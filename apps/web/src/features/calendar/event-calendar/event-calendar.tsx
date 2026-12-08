@@ -15,15 +15,7 @@ import {
   type EventCalendarRenderEventRoot,
   EventCalendarRenderRootContext,
   type UseEventCalendarStateOptions,
-  useEventCalendar,
-  useEventCalendarDay,
-  useEventCalendarMonthSlots,
-  useEventCalendarRenderEvent,
-  useEventCalendarRenderEventRoot,
-  useEventCalendarSelector,
-  useEventCalendarSettings,
   useEventCalendarState,
-  useEventCalendarWeek,
 } from "./event-calendar-context";
 import { EventCalendarDndProvider } from "./event-calendar-dnd";
 import { EventCalendarMonthView } from "./event-calendar-month-view";
@@ -158,19 +150,5 @@ function EventCalendarGrid<TData = unknown>({
   );
 }
 
-export type {
-  EventCalendarInstance,
-  EventCalendarRenderEventProps,
-  EventCalendarRenderEventRoot,
-};
-export {
-  EventCalendarGrid,
-  useEventCalendar,
-  useEventCalendarDay,
-  useEventCalendarMonthSlots,
-  useEventCalendarRenderEvent,
-  useEventCalendarRenderEventRoot,
-  useEventCalendarSelector,
-  useEventCalendarSettings,
-  useEventCalendarWeek,
-};
+export type { EventCalendarRenderEventProps, EventCalendarRenderEventRoot };
+export { EventCalendarGrid };

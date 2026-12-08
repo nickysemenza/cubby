@@ -194,6 +194,19 @@ export async function showDetailSection(
     )
     .first();
   await expect(section).toBeAttached();
+  // A tabbed dossier keeps non-active relation bands mounted with `hidden`;
+  // switch to the band's counted tab before scrolling it into view.
+  if ((await section.getAttribute("hidden")) !== null) {
+    const id = await section.getAttribute("id");
+    const tab = id
+      ? page.locator(`[data-dossier-tab="${id}"]`).first()
+      : page.locator('[data-dossier-tab="all"]').first();
+    if ((await tab.count()) > 0) await tab.click();
+    else {
+      const allTab = page.locator('[data-dossier-tab="all"]').first();
+      if ((await allTab.count()) > 0) await allTab.click();
+    }
+  }
   // A band still waiting on its batched count is busy until it resolves.
   await expect(section).not.toHaveAttribute("aria-busy", "true");
   await section.scrollIntoViewIfNeeded();

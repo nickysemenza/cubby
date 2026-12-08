@@ -54,6 +54,8 @@ export interface IndexedSection {
   pending?: boolean;
   /** The section has no title of its own: no gutter. */
   bare?: boolean;
+  /** Primary domain content: stays on Overview instead of moving into its own tab. */
+  overview?: boolean;
   /**
    * Pairs side by side with an adjacent small band, in reading order:
    * `always` (a short fact group), or `one-row` once it lists one record.

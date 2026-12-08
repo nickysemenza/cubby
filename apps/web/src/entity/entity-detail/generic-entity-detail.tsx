@@ -341,6 +341,7 @@ function declaredSections<E extends GenericDetailEntity>(
             id: section.id,
             title,
             bare: section.title === null,
+            overview: true,
             headerAction: section.explanationField ? (
               <WhyValue
                 entity={entity}

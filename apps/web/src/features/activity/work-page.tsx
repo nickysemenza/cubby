@@ -638,8 +638,7 @@ export function WorkPage({ fromRetiredJobs }: { fromRetiredJobs: boolean }) {
     <div className="flex min-w-0 flex-col gap-4 pb-8">
       {fromRetiredJobs ? (
         <p className="max-w-prose text-muted-foreground">
-          Open a record&rsquo;s machinery to inspect its scopes, Asks and
-          Passes.
+          Open a record's machinery to inspect its scopes, Asks and Passes.
         </p>
       ) : null}
       <LiveWork />

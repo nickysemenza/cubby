@@ -119,6 +119,7 @@
         "@vitest/.+",
         "@tailwindcss/vite",
         "cloudflare",
+        "shadcn",
         "vite-plugin-wasm",
         "vite-plugin-top-level-await"
       ],

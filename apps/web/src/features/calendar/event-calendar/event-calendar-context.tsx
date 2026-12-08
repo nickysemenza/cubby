@@ -41,7 +41,7 @@ import type {
   EventCalendarUpdateResult,
 } from "./event-calendar-types";
 
-export interface EventCalendarActivationConfig {
+interface EventCalendarActivationConfig {
   moveDistancePx: number;
   touchDelayMs: number;
   touchTolerancePx: number;
@@ -49,7 +49,7 @@ export interface EventCalendarActivationConfig {
   autoScrollMaxStepPx: number;
 }
 
-export interface EventCalendarCallbacks<TData> {
+interface EventCalendarCallbacks<TData> {
   onEventClick?: (
     occurrence: EventCalendarOccurrence<TData>,
     segment: EventCalendarSegment<TData>,
@@ -70,7 +70,7 @@ export interface EventCalendarCallbacks<TData> {
   onEventsChange?: (events: CalendarEvent<TData>[]) => void;
 }
 
-export interface EventCalendarRenderEventRootProps<TData> {
+interface EventCalendarRenderEventRootProps<TData> {
   occurrence: EventCalendarOccurrence<TData>;
   segment: EventCalendarSegment<TData>;
 }
@@ -114,9 +114,7 @@ export interface UseEventCalendarStateOptions<
   activation?: Partial<EventCalendarActivationConfig>;
 }
 
-export interface EventCalendarSettings<
-  TData,
-> extends EventCalendarCallbacks<TData> {
+interface EventCalendarSettings<TData> extends EventCalendarCallbacks<TData> {
   timeZone: string;
   locale?: Locale;
   weekStartsOn: WeekStartsOn;

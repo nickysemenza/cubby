@@ -310,14 +310,20 @@ const ALL = "all";
  */
 function tabForHash(
   hash: string,
-  facts: readonly IndexedSection[],
+  overviewBands: readonly IndexedSection[],
   tabbed: readonly IndexedSection[],
 ): string | null {
   const id = hash.replace(/^#/u, "");
   if (!id) return null;
   if (id === ACTIVITY) return ACTIVITY;
-  if (tabbed.some((section) => section.id === id)) return id;
-  if (facts.some((section) => section.id === id)) return OVERVIEW;
+  const tabMatch = tabbed.find(
+    (section) => section.id === id || section.anchor === id,
+  );
+  if (tabMatch) return tabMatch.id;
+  if (
+    overviewBands.some((section) => section.id === id || section.anchor === id)
+  )
+    return OVERVIEW;
   return ALL;
 }
 
@@ -417,28 +423,53 @@ export function RecordWorkspace({
 }) {
   const [hosted] = useState(isHosted);
   const fine = useFineDesktop();
-  const { workspaceRef, bodyRef, sectionStates, registerSection, activeId } =
-    useIndexedSections();
+  const {
+    workspaceRef,
+    bodyRef,
+    sectionStates,
+    registerSection,
+    activeId,
+    focusTarget,
+  } = useIndexedSections();
   const cursor = useRecordKeys(workspaceRef, keys && fine);
   const targets = useKeyTargets(workspaceRef);
   const titleRef = useRef<HTMLDivElement>(null);
   const titleGone = useTitleGone(titleRef, keys && !hosted);
   const bands = [...facts, ...sections];
   const current = bands.find((section) => section.id === activeId)?.title;
-  // Untitled bands read as part of the Overview, never as their own tab.
-  const tabbed = sections.filter((section) => !section.bare);
+  // Untitled and primary domain slot bands stay on Overview; relation and
+  // secondary bands get counted tabs.
+  const tabbed = sections.filter(
+    (section) => !section.bare && !section.overview,
+  );
+  const overviewBands = [
+    ...facts,
+    ...sections.filter((section) => section.bare || section.overview),
+  ];
+  const bandKey = bands
+    .map((section) => `${section.id}:${section.anchor ?? ""}`)
+    .join(",");
   const [tab, setTab] = useState(OVERVIEW);
   useEffect(() => {
     if (!tabs) return;
     const sync = () => {
-      const next = tabForHash(window.location.hash, facts, tabbed);
+      const next = tabForHash(window.location.hash, overviewBands, tabbed);
       if (next) setTab(next);
     };
     sync();
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
     // oxlint-disable-next-line react/exhaustive-deps -- the band ids, not their content, decide a fragment's tab
-  }, [tabs, bands.map((section) => section.id).join(",")]);
+  }, [tabs, bandKey]);
+  // A fragment that opens a previously hidden tab needs a scroll pass once
+  // React removes `hidden` from the target band.
+  useEffect(() => {
+    if (!tabs) return;
+    const id = window.location.hash.replace(/^#/u, "");
+    if (!id) return;
+    const frame = requestAnimationFrame(() => focusTarget(id));
+    return () => cancelAnimationFrame(frame);
+  }, [tabs, tab, focusTarget]);
   const tabList = tabs
     ? [
         { id: OVERVIEW, label: "Overview" },
