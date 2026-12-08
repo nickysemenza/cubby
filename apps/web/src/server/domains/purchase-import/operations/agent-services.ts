@@ -118,6 +118,24 @@ function withHostDatabase<T>(
 
 const ADMISSION_ATTEMPTS = 3;
 
+/** Retry a read-only host DB check on transient Hyperdrive/connection faults. */
+export function retryTransientHostRead<T>(
+  read: () => Promise<T>,
+  wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<T> {
+  return retryWithBackoff(read, {
+    delayFor: (outcome, attempt) =>
+      !outcome.ok &&
+      attempt + 1 < ADMISSION_ATTEMPTS &&
+      isTransientConnectionError(outcome.error)
+        ? 250 * (attempt + 1) ** 2
+        : null,
+    sleep: async (ms) => {
+      await wait(ms);
+    },
+  });
+}
+
 /**
  * Frontier admission runs before every coordinator model call, so a transient
  * pool-slot timeout there failed whole Runs. Retry those. A final database
@@ -130,17 +148,7 @@ export async function admissionRead<T>(
   wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): Promise<T> {
   try {
-    return await retryWithBackoff(read, {
-      delayFor: (outcome, attempt) =>
-        !outcome.ok &&
-        attempt + 1 < ADMISSION_ATTEMPTS &&
-        isTransientConnectionError(outcome.error)
-          ? 250 * (attempt + 1) ** 2
-          : null,
-      sleep: async (ms) => {
-        await wait(ms);
-      },
-    });
+    return await retryTransientHostRead(read, wait);
   } catch (error: unknown) {
     // A lost coordinator turn is a transport fault pi retries, never a
     // final admission refusal.
@@ -149,7 +157,12 @@ export async function admissionRead<T>(
     const pg = findPgError(error);
     if (!(error instanceof Error)) throw error;
     // A grant, quiet-hours or executability refusal is a plain Error and stays final.
-    if (!pg && !(error instanceof DrizzleQueryError)) throw error;
+    if (
+      !pg &&
+      !(error instanceof DrizzleQueryError) &&
+      !isTransientConnectionError(error)
+    )
+      throw error;
     const root = pg
       ? `${pg.code} ${pg.message ?? ""}`.trim()
       : error.cause instanceof Error
@@ -229,32 +242,81 @@ export function wakeWaitingDispatch(
   });
 }
 
-/** Fence on an already-open database handle or transaction without opening a second pool. */
-export async function fenceDispatchOnDb(
+/**
+ * Check retirement and fence a coordinator dispatch in one SQL query on `"Run"`.
+ * Returns `{ retired: true }` when the Run is missing or retired, throws
+ * {@link ClaimLapsedError} when live but no longer fenced to `generation`, and
+ * returns `{ retired: false }` when live and fenced.
+ */
+async function checkCoordinatorAndFenceOnDb(
   db: Database,
   runId: string,
   _token: string,
   generation?: string | null,
-): Promise<void> {
+): Promise<{ retired: boolean }> {
   const parsedRunId = runEntityId.parse(runId);
   const result = await repositoryQueries(db).execute<{
+    retired: boolean;
     hostedLive: boolean;
   }>(sql`
-    SELECT (
-      r."commitSeq" IS NOT NULL
-      AND r.status = ${runStatus.enum.running}
-      AND ${notDeleted("r")}
-      AND r."retiredAt" IS NULL
-      AND ${
-        generation ? sql`r."dispatchEventId"::text = ${generation}` : sql`false`
-      }
-    ) AS "hostedLive"
+    SELECT
+      (r."retiredAt" IS NOT NULL) AS retired,
+      (
+        r."commitSeq" IS NOT NULL
+        AND r.status = ${runStatus.enum.running}
+        AND ${notDeleted("r")}
+        AND r."retiredAt" IS NULL
+        AND ${
+          generation
+            ? sql`r."dispatchEventId"::text = ${generation}`
+            : sql`false`
+        }
+      ) AS "hostedLive"
     FROM "Run" r
     WHERE r.id = ${parsedRunId}::uuid
     FOR SHARE OF r`);
-  if (!result.rows[0]?.hostedLive) {
+  const row = result.rows[0];
+  if (!row || row.retired) return { retired: true };
+  if (!row.hostedLive) {
     throw new ClaimLapsedError();
   }
+  return { retired: false };
+}
+
+/** Fence on an already-open database handle or transaction without opening a second pool. */
+export async function fenceDispatchOnDb(
+  db: Database,
+  runId: string,
+  token: string,
+  generation?: string | null,
+): Promise<void> {
+  const { retired } = await checkCoordinatorAndFenceOnDb(
+    db,
+    runId,
+    token,
+    generation,
+  );
+  if (retired) {
+    throw new ClaimLapsedError();
+  }
+}
+
+/**
+ * Coalesce retirement check and dispatch fence into one background database
+ * scope and one SQL query, retrying transient Hyperdrive/connection failures.
+ */
+export function checkCoordinatorAndFenceDispatch(
+  env: Env,
+  ctx: HostContext,
+  runId: string,
+  token: string,
+  generation?: string | null,
+): Promise<{ retired: boolean }> {
+  return retryTransientHostRead(() =>
+    withHostDatabase(env, ctx, (db) =>
+      checkCoordinatorAndFenceOnDb(db, runId, token, generation),
+    ),
+  );
 }
 
 /** Host RPCs and every scoped effect require the Run's live coordinator claim. */
@@ -265,8 +327,10 @@ export function fenceDispatch(
   token: string,
   generation?: string | null,
 ): Promise<void> {
-  return withHostDatabase(env, ctx, (db) =>
-    fenceDispatchOnDb(db, runId, token, generation),
+  return retryTransientHostRead(() =>
+    withHostDatabase(env, ctx, (db) =>
+      fenceDispatchOnDb(db, runId, token, generation),
+    ),
   );
 }
 
@@ -376,9 +440,11 @@ export function runServicesFor(
         }),
       ),
     coordinatorRetired: () =>
-      withDatabase(async (db) => {
-        return coordinatorRetired(db, runId);
-      }),
+      retryTransientHostRead(() =>
+        withDatabase(async (db) => {
+          return coordinatorRetired(db, runId);
+        }),
+      ),
     authorizeRetirement: () =>
       withDatabase(async (db) => {
         return assertRetirableRun(db, runId);

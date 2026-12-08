@@ -420,6 +420,25 @@ const SPECS_BY_TARGET_AND_KEY = new Map(
 const specFor = (targetKind: string, edgeKey: string) =>
   SPECS_BY_TARGET_AND_KEY.get(`${targetKind}:${edgeKey}`);
 
+/**
+ * The id of the entity that owns edge row `s`, with the join it needs, or null
+ * when the edge has no entity owner. The join is a LEFT JOIN so a diagnostic
+ * read keeps rows whose owner is gone.
+ */
+export const edgeOwnerIdSql = (
+  targetKind: string,
+  edgeKey: string,
+): { join: SQL; ownerId: SQL } | null => {
+  const spec = specFor(targetKind, edgeKey);
+  if (!spec) return null;
+  if (spec.source.kind !== "via")
+    return { join: sql``, ownerId: sourceIdSql(spec) };
+  return {
+    join: sql`LEFT JOIN ${ident(spec.source.viaTable)} v ON v."id" = s.${ident(spec.source.column)}`,
+    ownerId: sql`v.${ident(spec.source.viaOwner)}`,
+  };
+};
+
 /** Resolve a read code to a live identity; a merged-away code is not found. */
 const liveSubject = async (
   db: Database | DrizzleTransaction,

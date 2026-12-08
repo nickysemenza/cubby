@@ -205,6 +205,8 @@ function claimRanks(registry: KernelRegistry, scopes: readonly ScopeRef[]) {
     sql`, `,
   );
   // Queue position is the order the runner claims: lane, upstream rank, availableAt, seq.
+  // Gate on this record's own ScopeDirty rows so clean records never scan or sort
+  // ScopeDirty; when dirty, count ahead via ScopeDirty_claim_idx without a window sort.
   return rowsToJson<{
     kind: string;
     key: string;
@@ -212,14 +214,40 @@ function claimRanks(registry: KernelRegistry, scopes: readonly ScopeRef[]) {
     of: number;
   }>(sql`
     WITH ranks (kind, rank) AS (VALUES ${ranks}),
-    queue AS (
-      SELECT d."scopeKind" AS kind, d."scopeKey" AS key,
-        row_number() OVER (PARTITION BY d.lane ORDER BY r.rank, d."availableAt", d.seq)::int AS position,
-        count(*) OVER (PARTITION BY d.lane)::int AS of
-      FROM "ScopeDirty" d JOIN ranks r ON r.kind = d."scopeKind"
+    mine AS MATERIALIZED (
+      SELECT d."scopeKind" AS kind, d."scopeKey" AS key, d.lane, r.rank, d."availableAt", d.seq
+      FROM ${scopeValues(scopes)} wanted
+      JOIN "ScopeDirty" d ON d."scopeKind" = wanted.kind AND d."scopeKey" = wanted.key
+      JOIN ranks r ON r.kind = d."scopeKind"
     )
-    SELECT queue.* FROM queue JOIN ${scopeValues(scopes)} wanted
-      ON wanted.kind = queue.kind AND wanted.key = queue.key`);
+    SELECT m.kind, m.key, counts.position, counts.of
+    FROM mine m
+    CROSS JOIN LATERAL (
+      SELECT
+        (count(*) FILTER (
+          WHERE ro.rank < m.rank
+            OR (
+              ro.rank = m.rank
+              AND (
+                other."availableAt" < m."availableAt"
+                OR (
+                  other."availableAt" = m."availableAt"
+                  AND (
+                    other.seq < m.seq
+                    OR (
+                      other.seq = m.seq
+                      AND (other."scopeKind", other."scopeKey") < (m.kind, m.key)
+                    )
+                  )
+                )
+              )
+            )
+        ) + 1)::int AS position,
+        count(*)::int AS of
+      FROM "ScopeDirty" other
+      JOIN ranks ro ON ro.kind = other."scopeKind"
+      WHERE other.lane = m.lane
+    ) counts`);
 }
 
 export async function machinery(

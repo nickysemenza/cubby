@@ -32,8 +32,13 @@ public final class RunConsoleSession {
         self.reportDiagnostic = reportDiagnostic
     }
 
+    /// Only a Run without a processor choice starts grouping from here, by hand or automatically.
+    /// A `cubby` Run's lifecycle groups on the server, and an `external` Run is a Claude/Codex
+    /// handoff the server refuses to group (`startPhotoGroupingForActor`), so the console shows
+    /// those Runs' lifecycle status instead.
     public var groupingReadiness: PhotoGroupingReadiness? {
-        review.map { PhotoGroupingReadiness(images: $0.images, runStatus: snapshot?.status) }
+        guard let review, review.lifecycle.processor == nil else { return nil }
+        return PhotoGroupingReadiness(images: review.images, runStatus: snapshot?.status)
     }
 
     public func refresh(runID: String, client: CubbyClient) async {

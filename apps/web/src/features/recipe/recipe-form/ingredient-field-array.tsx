@@ -415,7 +415,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
   form,
   sectionIndex,
 }) => {
-  const { fields, append, remove, move, update } = useFieldArray({
+  const { fields, append, insert, remove, move, update } = useFieldArray({
     control: form.control,
     name: `sections.${sectionIndex}.ingredients`,
   });
@@ -768,6 +768,10 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                   sectionIndex={sectionIndex}
                   ingredientIndex={ingredientIndex}
                   onApply={(updated) => update(ingredientIndex, updated)}
+                  onSplit={([first, ...rest]) => {
+                    update(ingredientIndex, first);
+                    insert(ingredientIndex + 1, rest);
+                  }}
                 />
               </div>
             );

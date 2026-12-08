@@ -430,7 +430,17 @@ export const { definition, readSchemas } = defineEntityModel(
           key: "tags",
           kind: "text-array",
           collection: { key: "value" },
-          control: { kind: "specialized", renderer: "tag-list" },
+          control: {
+            kind: "specialized",
+            renderer: "tag-list",
+            // A tag restating the location's own name, an alias, its type or
+            // its parent is proposed for removal. Deterministic only: the
+            // registry spends no decision call on the remaining tags.
+            suggest: {
+              basis: ["name", "aliases", "type", "parentId"],
+              mode: "prune",
+            },
+          },
           display: { list: false },
           validation: {
             read: z

@@ -67,7 +67,7 @@ const DROPPED_SOCKET_CODES = new Set(["ECONNRESET", "EPIPE", "ETIMEDOUT"]);
 // node-postgres raises these without a SQLSTATE: the socket closed mid-query,
 // the client is unusable after a drop, or the pool could not connect in time.
 const DROPPED_CONNECTION_MESSAGE =
-  /Connection terminated unexpectedly|Connection to the origin database was lost|timeout exceeded when trying to connect|^Client has encountered a connection error and is not queryable$/iu;
+  /Connection terminated unexpectedly|Connection terminated due to connection timeout|Connection to the origin database was lost|timeout exceeded when trying to connect|^Client has encountered a connection error and is not queryable$/iu;
 
 /** Walk an error's `cause` chain for a code-less driver or socket drop. */
 function isDroppedConnection(
@@ -549,4 +549,17 @@ export function translateDatabaseError(
     default:
       return null;
   }
+}
+
+export function isPgDeadlock(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "afterCommitFailure" in error &&
+    error.afterCommitFailure === true
+  ) {
+    return false;
+  }
+  const code = findPgError(error)?.code;
+  return code === "40P01" || code === "40001";
 }

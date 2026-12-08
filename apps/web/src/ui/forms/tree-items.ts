@@ -13,6 +13,9 @@ export interface TreePickerItemsOptions<T> {
   detailOf?: (node: T, ancestorLabels: readonly string[]) => string | null;
   /** Root ordering; default is alphabetical by label, stable for ties. */
   rootOrder?: (a: T, b: T) => number;
+  /** A node's own picker row (thumb, status, trailing chips) to arrange into
+   * the tree; the tree supplies its value path, group, depth and row label. */
+  itemOf?: (node: T) => ComboboxItem;
 }
 
 /**
@@ -31,7 +34,14 @@ export interface TreePickerItemsOptions<T> {
  */
 export function treePickerItems<T>(
   nodes: readonly T[],
-  { idOf, parentIdOf, labelOf, detailOf, rootOrder }: TreePickerItemsOptions<T>,
+  {
+    idOf,
+    parentIdOf,
+    labelOf,
+    detailOf,
+    rootOrder,
+    itemOf,
+  }: TreePickerItemsOptions<T>,
 ): ComboboxItem[] {
   const { roots: groupedRoots, childrenByParent } = groupForest(
     nodes,
@@ -51,7 +61,9 @@ export function treePickerItems<T>(
     depth: number,
     ancestorLabels: readonly string[],
   ) => {
+    const own = itemOf?.(node);
     items.push({
+      ...own,
       id: idOf(node),
       // The full path is the item's value label: it is what the closed
       // control shows once this node is selected and what typing filters
@@ -60,11 +72,12 @@ export function treePickerItems<T>(
       name: [...ancestorLabels, labelOf(node)].join(" / "),
       detail:
         depth === 0
-          ? undefined
+          ? own?.detail
           : detailOf
             ? (detailOf(node, ancestorLabels) ?? undefined)
             : ancestorLabels.join(" > "),
       presentation: {
+        ...own?.presentation,
         group: { id: rootId, label: rootLabel, order: rootOrderIndex },
         depth,
         rowLabel: labelOf(node),

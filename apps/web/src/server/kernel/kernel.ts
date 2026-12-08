@@ -81,7 +81,12 @@ import {
   type KernelRegistry,
 } from "./registry";
 import { repointOwnedReference, type OwnedReferenceRepoint } from "./repoint";
-import { reconcileNow, runKernel, type KernelRun } from "./runner";
+import {
+  reconcileNow,
+  runKernel,
+  type KernelRun,
+  type KernelRunOptions,
+} from "./runner";
 import { wakeAfterCommit } from "./wake";
 import { readNeedsYou, readRunWork, type NeedsYouOptions } from "./work";
 
@@ -198,7 +203,7 @@ export type Kernel = {
     ids: readonly string[],
   ): Promise<Map<string, MachineryListRow>>;
   /** Run due kernel work within a time budget; returns units run. */
-  run(db: Database, options: { budgetMs: number }): Promise<KernelRun>;
+  run(db: Database, options: KernelRunOptions): Promise<KernelRun>;
 };
 
 /**

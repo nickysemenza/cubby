@@ -101,10 +101,6 @@ export function IngredientModifier({
   );
 }
 
-/** Narrower variant for the cramped live-preview panel (uses text-2xs). */
-export const ingredientRowGridNarrow =
-  "grid grid-cols-[6.5rem_minmax(0,1fr)] items-baseline gap-2";
-
 /**
  * The mono quantity gutter: right-aligned amounts joined by " / ", derived
  * grams muted, "est." markers inline. Wraps within its column (no nowrap) so a

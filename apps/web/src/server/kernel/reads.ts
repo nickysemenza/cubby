@@ -160,9 +160,17 @@ const sortedRows = (
   rows: readonly ColumnValues[],
   identity: string | undefined,
 ) => {
-  const order = (row: ColumnValues) =>
-    identity === undefined ? fingerprint(row) : String(row[identity]);
-  return [...rows].sort((left, right) => (order(left) < order(right) ? -1 : 1));
+  if (rows.length <= 1) return [...rows];
+  if (identity !== undefined) {
+    return [...rows].sort((left, right) => {
+      const a = String(left[identity]);
+      const b = String(right[identity]);
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+  }
+  const keyed = rows.map((row) => [fingerprint(row), row] as const);
+  keyed.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return keyed.map(([, row]) => row);
 };
 
 /** A reconciled or evidence table's `id` column. */
@@ -655,6 +663,8 @@ export function createReads(
       : [];
     let whole: Fingerprint | undefined;
     let byId: Map<string, ColumnValues> | undefined;
+    const hasProjectedRows = rows.every((row) => Object.keys(row).length > 1);
+    const byIndex = new Map<ReadIndex, Map<string, ColumnValues[]>>();
     const byFamily = new Map<string, Map<Key, ColumnValues[]>>();
     const prints = new Map<Key, Fingerprint>();
     const residual: Key[] = [];
@@ -672,15 +682,24 @@ export function createReads(
       const index = indexes.find((candidate) =>
         key.startsWith(`index:${candidate.name}:`),
       );
-      if (index && rows.every((row) => Object.keys(row).length > 1)) {
+      if (index && hasProjectedRows) {
+        let members = byIndex.get(index);
+        if (!members) {
+          members = new Map();
+          for (const row of rows) {
+            for (const indexValue of new Set(index.values(row))) {
+              const keyed = members.get(indexValue);
+              if (keyed) keyed.push(row);
+              else members.set(indexValue, [row]);
+            }
+          }
+          byIndex.set(index, members);
+        }
         const value = key.slice(`index:${index.name}:`.length);
         prints.set(
           key,
           fingerprint(
-            sortedRows(
-              rows.filter((row) => index.values(row).includes(value)),
-              identity,
-            ).map((row) => [
+            sortedRows(members.get(value) ?? [], identity).map((row) => [
               identity === undefined
                 ? fingerprint(row)
                 : String(row[identity] ?? row.id),
@@ -1326,8 +1345,9 @@ export function createReads(
       );
       const identity = identityName(table);
       for (const [scope, own] of keys) {
-        const scoped = new Map(shared);
-        if (own.some((key) => scopeRead.has(key))) {
+        let scoped: ReadonlyMap<Key, Fingerprint> = shared;
+        if (scopeRead.size > 0 && own.some((key) => scopeRead.has(key))) {
+          const merged = new Map(shared);
           const print = fingerprint(
             sortedRows(
               // SAFETY: rows come from `select().from(table)` of this same table.
@@ -1335,7 +1355,8 @@ export function createReads(
               identity,
             ),
           );
-          for (const key of own) if (scopeRead.has(key)) scoped.set(key, print);
+          for (const key of own) if (scopeRead.has(key)) merged.set(key, print);
+          scoped = merged;
         }
         ledger.record(scope, scoped, own, source);
         ledger.recordLocal([scope], own);

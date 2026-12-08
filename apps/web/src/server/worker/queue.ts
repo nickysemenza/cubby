@@ -4,7 +4,6 @@ import {
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
 import * as Sentry from "@sentry/cloudflare";
-import { z } from "zod";
 
 import { quietHoursEnd } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
@@ -13,34 +12,79 @@ import { QUEUE_NAMES } from "~/server/worker-identity";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
 
 import { withInvocationDbOperationMetric } from "./db-operation-metric";
-import { forwardToPlaced } from "./placed";
+import {
+  captureForwardUnknownOutcome,
+  FORWARD_ID_HEADER,
+  forwardToPlaced,
+  placedQueueReceiptSchema,
+  type PlacedEvent,
+  type PlacedQueueMessage,
+  type PlacedQueueOutcome,
+} from "./placed";
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
 type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
   readonly queue: string;
 };
 
-const outcomesSchema = z.array(
-  z.discriminatedUnion("action", [
-    z.object({ action: z.literal("ack") }),
-    z.object({
-      action: z.literal("retry"),
-      delaySeconds: z.number().optional(),
-    }),
-  ]),
-);
-
-// The placed callee settles each message; the caller applies the outcomes.
+// The placed callee settles each message and returns a correlated receipt; the
+// caller verifies correlation before applying outcomes and never resends inline.
 async function forwardBackgroundQueue(batch: QueueDelivery, env: Env) {
-  const response = await forwardToPlaced(env, {
+  const event: Extract<PlacedEvent, { event: "queue" }> = {
     event: "queue",
     queue: batch.queue,
-    bodies: batch.messages.map((message) => message.body),
-  });
-  if (!response) return false;
-  const outcomes = outcomesSchema.parse(await response.json());
-  if (outcomes.length !== batch.messages.length)
-    throw new Error("Background forwarding returned an invalid outcome count");
+    messages: batch.messages.map((message) => ({
+      ...(message.id !== undefined ? { id: message.id } : {}),
+      ...(message.attempts !== undefined ? { attempts: message.attempts } : {}),
+      body: message.body,
+    })),
+  };
+  const forwarded = await forwardToPlaced(env, event);
+  if (!forwarded) return false;
+  const { response, forwardId, startedAt } = forwarded;
+  let outcomes: PlacedQueueOutcome[];
+  try {
+    const echoedForwardId = response.headers.get(FORWARD_ID_HEADER);
+    if (echoedForwardId !== null && echoedForwardId !== forwardId) {
+      throw new Error(
+        "Background forwarding returned a mismatched correlation header",
+      );
+    }
+    const receipt = placedQueueReceiptSchema.parse(await response.json());
+    if (receipt.forwardId !== null && receipt.forwardId !== forwardId) {
+      throw new Error(
+        "Background forwarding returned a mismatched receipt forwardId",
+      );
+    }
+    if (receipt.outcomes.length !== batch.messages.length) {
+      throw new Error(
+        "Background forwarding returned an invalid outcome count",
+      );
+    }
+    for (let index = 0; index < receipt.outcomes.length; index++) {
+      const outcome = receipt.outcomes[index]!;
+      const expectedId = batch.messages[index]!.id;
+      if (
+        expectedId !== undefined &&
+        outcome.id !== undefined &&
+        outcome.id !== expectedId
+      ) {
+        throw new Error(
+          "Background forwarding returned a mismatched message receipt id",
+        );
+      }
+    }
+    outcomes = receipt.outcomes;
+  } catch (error) {
+    captureForwardUnknownOutcome(error, {
+      event,
+      forwardId,
+      phase: "receipt",
+      startedAt,
+      response,
+    });
+    throw error;
+  }
   outcomes.forEach((outcome, index) => {
     const message = batch.messages[index]!;
     if (outcome.action === "ack") message.ack();
@@ -57,28 +101,45 @@ async function forwardBackgroundQueue(batch: QueueDelivery, env: Env) {
 /** The placed side of {@link forwardBackgroundQueue}. */
 export async function runPlacedQueue(
   queue: string,
-  bodies: readonly unknown[],
+  forwardedMessages: readonly PlacedQueueMessage[],
   env: Env,
   forwardId?: string,
 ) {
-  const outcomes: z.infer<typeof outcomesSchema> = [];
-  const messages = bodies.map((body, index) => ({
-    body,
+  const outcomes: (PlacedQueueOutcome | undefined)[] = [];
+  const messages = forwardedMessages.map((entry, index) => ({
+    ...(entry.id !== undefined ? { id: entry.id } : {}),
+    ...(entry.attempts !== undefined ? { attempts: entry.attempts } : {}),
+    body: entry.body,
     ack: () => {
-      outcomes[index] ??= { action: "ack" };
+      outcomes[index] ??= {
+        action: "ack",
+        ...(entry.id !== undefined ? { id: entry.id } : {}),
+        settled: "explicit",
+      };
     },
     retry: (options?: { delaySeconds: number }) => {
       outcomes[index] ??= {
         action: "retry",
+        ...(entry.id !== undefined ? { id: entry.id } : {}),
         delaySeconds: options?.delaySeconds,
+        settled: "explicit",
       };
     },
   }));
   await runQueueInvocation({ queue, messages }, env, true, forwardId);
-  // A delivery that returns without settling a message acknowledges it.
-  return Response.json(
-    bodies.map((_, index) => outcomes[index] ?? { action: "ack" }),
+  // A delivery that returns without settling a message acknowledges it implicitly.
+  const settledOutcomes: PlacedQueueOutcome[] = forwardedMessages.map(
+    (entry, index) =>
+      outcomes[index] ?? {
+        action: "ack",
+        ...(entry.id !== undefined ? { id: entry.id } : {}),
+        settled: "implicit",
+      },
   );
+  return Response.json({
+    forwardId: forwardId ?? null,
+    outcomes: settledOutcomes,
+  });
 }
 
 /** Partition R2 Event Notifications from background kernel permits. */
@@ -283,6 +344,14 @@ async function runQueueInvocation(
         ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
         "messaging.destination.name": batch.queue,
         "messaging.batch.message_count": batch.messages.length,
+        ...(batch.messages.some((message) => message.id)
+          ? {
+              "messaging.batch.message_ids": batch.messages
+                .flatMap((message) => (message.id ? [message.id] : []))
+                .slice(0, 50)
+                .join(","),
+            }
+          : {}),
         "service.version": env.CF_VERSION_METADATA.id,
         "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
       },

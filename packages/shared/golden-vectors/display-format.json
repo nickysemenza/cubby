@@ -1,5 +1,5 @@
 {
-  "_doc": "Field value display formats shared by web and native (en-US). Formatted by one Rust implementation (recipebridge display_format.rs, which reads this file) shared by web (WASM) and native (UniFFI); apps/web/src/lib/display-format.unit.test.ts and apps/apple CubbyKit ValueFormatTests are binding checks, including plain dates, grouped counts and empty text. Nonzero currency below display precision uses a signed threshold; exact zero remains $0.00. `currency`/`signedCurrency` map a number to USD text (signedCurrency adds no '+'; sign colour is a web-only concern). `plainDate` maps a YYYY-MM-DD string to 'MMM d, yyyy' and returns anything that is not a real calendar day unchanged. `text` preserves nonempty strings; missing or empty strings use a declared emptyLabel, otherwise an em dash in lists or Not recorded in detail. `count` groups numbers and rounds half away from zero to at most the declared decimals, dropping trailing zeroes. `number` is a bare numeric field: the shortest round-trip decimal, no grouping, no rounding. `compactEstimate` is the one-line macro/cost cell: `kcal` rounds to a whole number half-up, `macro` to one decimal half-up (dropping a trailing .0), both with thousands grouping; a range joins with an en dash; a partial estimate appends '+'; anything unavailable or pending is an em dash. `estimate` is the long form for detail pages and labels: the measure picks the number rule (`cost` USD, `kcal` whole and grouped, `macro` one decimal and grouped, `share` a fraction as a one-decimal percent), an optional `unit` follows the figure or range once, a partial estimate adds ' known · partial', an inferred-zero contribution adds ' · includes inferred zero', pending is 'Pending', not-applicable is 'N/A', and anything else unavailable is an em dash. `kcal` is a bare calorie figure ('1,234 kcal'). `currencyRange` joins two USD values with an en dash and no spaces; a missing or equal upper prints once. `amount` is a `{value, unit}` amount cell (`upper` is the optional range bound): the unit formatter's text, with `each` kept visible ('3 each', since it parses to a unit-less whole count) and an empty unit a bare count printed as a plain number ('1.5', not '1½'); a ranged bare count renders as `whole`.",
+  "_doc": "Field value display formats shared by web and native (en-US). Formatted by one Rust implementation (recipebridge display_format.rs, which reads this file) shared by web (WASM) and native (UniFFI); apps/web/src/lib/display-format.unit.test.ts and apps/apple CubbyKit ValueFormatTests are binding checks, including plain dates, grouped counts and empty text. Nonzero currency below display precision uses a signed threshold; exact zero remains $0.00. `currency`/`signedCurrency` map a number to USD text (signedCurrency adds no '+'; sign colour is a web-only concern). `plainDate` maps a YYYY-MM-DD string to 'MMM d, yyyy' and returns anything that is not a real calendar day unchanged. `text` preserves nonempty strings; missing or empty strings use a declared emptyLabel, otherwise an em dash in lists or Not recorded in detail. `count` groups numbers and rounds half away from zero to at most the declared decimals, dropping trailing zeroes. `number` is a bare numeric field: the shortest round-trip decimal, no grouping, no rounding. `compactEstimate` is the one-line macro/cost cell: `kcal` rounds to a whole number half-up, `macro` to one decimal half-up (dropping a trailing .0), both with thousands grouping; a range joins with an en dash, and one whose ends render the same text collapses to one figure; a partial estimate appends '+'; anything unavailable or pending is an em dash. `estimate` is the long form for detail pages and labels: the measure picks the number rule (`cost` USD, `kcal` whole and grouped, `macro` one decimal and grouped, `share` a fraction as a one-decimal percent), an optional `unit` follows the figure or range once (a range collapses when its ends render the same), a partial estimate adds ' known · partial', an inferred-zero contribution adds ' · includes inferred zero', pending is 'Pending', not-applicable is 'N/A', and anything else unavailable is an em dash. `kcal` is a bare calorie figure ('1,234 kcal'). `currencyRange` joins two USD values with an en dash and no spaces; a missing upper, or one that renders the same cents, prints once. `amount` is a `{value, unit}` amount cell (`upper` is the optional range bound): the unit formatter's text, with `each` kept visible ('3 each', since it parses to a unit-less whole count) and an empty unit a bare count printed as a plain number ('1.5', not '1½'); a ranged bare count renders as `whole`.",
   "currency": [
     {
       "value": 0,
@@ -331,6 +331,45 @@
         "reason": "totals_stale"
       },
       "out": "—"
+    },
+    {
+      "unit": "kcal",
+      "estimate": {
+        "status": "complete",
+        "lower": 420.2,
+        "upper": 420.4,
+        "coverage": {
+          "covered": 2,
+          "total": 2
+        }
+      },
+      "out": "420"
+    },
+    {
+      "unit": "macro",
+      "estimate": {
+        "status": "partial",
+        "lower": 12.31,
+        "upper": 12.34,
+        "coverage": {
+          "covered": 1,
+          "total": 2
+        }
+      },
+      "out": "12.3+"
+    },
+    {
+      "unit": "macro",
+      "estimate": {
+        "status": "complete",
+        "lower": 1.04,
+        "upper": 1.06,
+        "coverage": {
+          "covered": 2,
+          "total": 2
+        }
+      },
+      "out": "1–1.1"
     }
   ],
   "estimate": [
@@ -537,6 +576,33 @@
         "reason": "no_data"
       },
       "out": "—"
+    },
+    {
+      "measure": "cost",
+      "estimate": {
+        "status": "complete",
+        "lower": 3.201,
+        "upper": 3.204,
+        "coverage": {
+          "covered": 2,
+          "total": 2
+        }
+      },
+      "out": "$3.20"
+    },
+    {
+      "measure": "kcal",
+      "unit": "kcal",
+      "estimate": {
+        "status": "complete",
+        "lower": 420.2,
+        "upper": 420.4,
+        "coverage": {
+          "covered": 2,
+          "total": 2
+        }
+      },
+      "out": "420 kcal"
     }
   ],
   "kcal": [
@@ -573,6 +639,16 @@
       "lower": 1234.5,
       "upper": 2000,
       "out": "$1,234.50–$2,000.00"
+    },
+    {
+      "lower": 2.001,
+      "upper": 2.004,
+      "out": "$2.00"
+    },
+    {
+      "lower": 2.001,
+      "upper": 2.006,
+      "out": "$2.00–$2.01"
     }
   ],
   "amount": [

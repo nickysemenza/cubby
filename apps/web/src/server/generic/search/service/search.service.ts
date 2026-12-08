@@ -244,11 +244,17 @@ export async function findLexicalSearchCandidates(
   const tsQuery = buildPrefixTsQuery(input.query);
   if (!normalized || !tsQuery) return [];
   const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
+  const offset = Math.max(0, input.offset ?? 0);
+  const paged = input.offset !== undefined;
+  const fuzzyDirectThreshold = paged ? offset + limit : Math.min(limit, 12);
+  const fuzzyLimit = paged
+    ? Math.min((offset + limit) * 2, 200)
+    : Math.min(limit * 2, 60);
   const entityKinds = scopes(input.entityKinds);
   const matchTerms = textArray(searchTerms(input.query));
   // Direct index arms run first; GiST trigram fuzzy matching runs only when
-  // direct matches do not fill the requested limit (or on paged reads), so
-  // common prefix queries never pull GiST pages into Neon's LFC.
+  // direct matches do not fill the requested window, and caps its GiST probe
+  // so paged reads never scan the entire SearchDocument table.
   const rows = await withTrace(
     TraceNames.service("search", "lexicalCandidates"),
     async (span) => {
@@ -277,22 +283,13 @@ export async function findLexicalSearchCandidates(
     fuzzy AS (
       SELECT sd.id
       FROM "SearchDocument" sd
-      WHERE ${
-        input.offset === undefined
-          ? sql`(SELECT count(*) FROM direct) < ${Math.min(limit, 12)} AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}`
-          : sql`TRUE`
-      }
+      WHERE (SELECT count(*) FROM direct) < ${fuzzyDirectThreshold}
+        ${paged ? sql`` : sql`AND ${fuzzyEntityKindSql(sql`sd."entityKind"`)}`}
         AND ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
         AND ${typoMatch(normalized)}
       ORDER BY sd."normalizedText" <-> ${normalized}
-      ${
-        // Paged discovery must rank the complete fuzzy population on every
-        // page; a per-page candidate limit would hide later matches.
-        input.offset === undefined
-          ? sql`LIMIT ${Math.min(limit * 2, 60)}`
-          : sql``
-      }
+      LIMIT ${fuzzyLimit}
     ),
     candidates AS (
       SELECT id FROM direct
@@ -311,7 +308,7 @@ export async function findLexicalSearchCandidates(
       CROSS JOIN q
       CROSS JOIN LATERAL (SELECT ${lexicalTierSql(normalized)} AS tier) score
       ORDER BY tier, text_rank DESC, sim_rank DESC, sd."updatedAt" DESC, e."shortcode" ASC
-      LIMIT ${limit} OFFSET ${input.offset ?? 0}
+      LIMIT ${limit} OFFSET ${offset}
     ),
     classified AS (
       SELECT sd."entityId"::text AS "entityId", r."shortcode" AS id, sd."entityKind",
@@ -394,6 +391,42 @@ export async function findSearchHits(
   );
 }
 
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error("Related search timed out");
+}
+
+function raceWithSignal<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    // SILENT: prevent unhandled rejection if aborted background work later fails.
+    work.catch(() => undefined);
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      // SILENT: prevent unhandled rejection if aborted background work later fails.
+      work.catch(() => undefined);
+      reject(abortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Ranked semantic candidates without presentation hydration. */
 export async function findRelatedSearchCandidates(
   db: Database | undefined,
@@ -401,6 +434,7 @@ export async function findRelatedSearchCandidates(
   port: RelatedSearchPort = productionRelatedSearchPort,
   maxLimit = 50,
   timings = new SearchTimings(),
+  signal?: AbortSignal,
 ): Promise<InternalRelatedSearchCandidates> {
   const matchTerms = searchTerms(input.query);
   let cacheStatus: SearchDiagnostics["cacheStatus"] = "none";
@@ -420,8 +454,12 @@ export async function findRelatedSearchCandidates(
     return { status: "unavailable", results: [], diagnostics: diagnostics(0) };
   if (!db) throw new Error("Configured related search requires a database.");
   try {
-    const embedding = await timings.measure("embed", () =>
-      port.embedWithMeta(input.query, { db, interactive: true }),
+    if (signal?.aborted) throw abortError(signal);
+    const embedding = await raceWithSignal(
+      timings.measure("embed", () =>
+        port.embedWithMeta(input.query, { db, interactive: true }),
+      ),
+      signal,
     );
     if (!embedding)
       return {
@@ -429,15 +467,19 @@ export async function findRelatedSearchCandidates(
         results: [],
         diagnostics: diagnostics(0),
       };
+    if (signal?.aborted) throw abortError(signal);
     const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
     const entityKinds = scopes(input.entityKinds);
     cacheStatus = embedding.cacheStatus;
     const fetchLimit = Math.min(Math.max(limit * 2, 16), 24);
-    const scan = await timings.measure("vectorize", () =>
-      findSemanticEntityCandidates(db, port.vectorStore, embedding.vector, {
-        entityKinds,
-        limit: fetchLimit,
-      }),
+    const scan = await raceWithSignal(
+      timings.measure("vectorize", () =>
+        findSemanticEntityCandidates(db, port.vectorStore, embedding.vector, {
+          entityKinds,
+          limit: fetchLimit,
+        }),
+      ),
+      signal,
     );
     candidateCount = scan.candidates.length;
     let orderedCandidates: (EntityEmbeddingCandidate & {
@@ -445,21 +487,25 @@ export async function findRelatedSearchCandidates(
     })[] = scan.candidates;
     const rerank = port.rerank;
     if (orderedCandidates.length > 0 && rerank) {
-      const reranked = await timings.measure("rerank", () =>
-        rerank(
-          input.query,
-          orderedCandidates.map((candidate) =>
-            [
-              candidate.title,
-              candidate.subtitle,
-              candidate.body,
-              candidate.imageText,
-            ]
-              .filter(Boolean)
-              .join("\n"),
+      if (signal?.aborted) throw abortError(signal);
+      const reranked = await raceWithSignal(
+        timings.measure("rerank", () =>
+          rerank(
+            input.query,
+            orderedCandidates.map((candidate) =>
+              [
+                candidate.title,
+                candidate.subtitle,
+                candidate.body,
+                candidate.imageText,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            ),
+            { db, topK: limit, operation: "globalSearch", interactive: true },
           ),
-          { db, topK: limit, operation: "globalSearch", interactive: true },
         ),
+        signal,
       );
       if (reranked) {
         orderedCandidates = reranked
@@ -470,9 +516,11 @@ export async function findRelatedSearchCandidates(
           });
       }
     }
+    if (signal?.aborted) throw abortError(signal);
     const refs = orderedCandidates.slice(0, limit);
-    const candidates = await timings.measure("hydrate", () =>
-      readSearchHitRefs(db, refs),
+    const candidates = await raceWithSignal(
+      timings.measure("hydrate", () => readSearchHitRefs(db, refs)),
+      signal,
     );
     const candidateByRef = new Map(
       candidates.map(
@@ -517,6 +565,7 @@ export async function findRelatedSearchHits(
   db: Database | undefined,
   input: ServiceSearchQueryInput,
   port: RelatedSearchPort = productionRelatedSearchPort,
+  signal?: AbortSignal,
 ): Promise<RelatedSearchOut> {
   const timings = new SearchTimings();
   const related = await findRelatedSearchCandidates(
@@ -525,20 +574,37 @@ export async function findRelatedSearchHits(
     port,
     12,
     timings,
+    signal,
   );
   if (related.status === "unavailable") return related;
   if (!db) throw new Error("Configured related search requires a database.");
-  const results = publicHits(
-    await timings.measure("hydrate", () => hydrateHits(db, related.results)),
-  );
-  return {
-    status: "ready",
-    results,
-    diagnostics: timings.diagnostics({
-      ...related.diagnostics,
-      returnedCount: results.length,
-    }),
-  };
+  try {
+    if (signal?.aborted) throw abortError(signal);
+    const results = publicHits(
+      await raceWithSignal(
+        timings.measure("hydrate", () => hydrateHits(db, related.results)),
+        signal,
+      ),
+    );
+    return {
+      status: "ready",
+      results,
+      diagnostics: timings.diagnostics({
+        ...related.diagnostics,
+        returnedCount: results.length,
+      }),
+    };
+  } catch (error) {
+    log.warn("related failed", { message: getErrorMessage(error) });
+    return {
+      ...optionalAiUnavailable(error),
+      diagnostics: timings.diagnostics({
+        ...related.diagnostics,
+        returnedCount: 0,
+      }),
+      results: [],
+    };
+  }
 }
 
 /**

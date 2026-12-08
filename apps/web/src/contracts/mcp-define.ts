@@ -128,7 +128,8 @@ export interface McpActionSpec<
   readonly page?: McpPageSpec;
   /**
    * The entity a call acted on, for `mcp_tool_call` Analytics Engine telemetry
-   * (a batch passes its first item). Absent, an input `entity` field is used.
+   * (a batch passes each item, and each distinct entity gets a row). Absent,
+   * an input `entity` field is used.
    */
   readonly telemetryEntity?: (input: McpInput) => string | undefined;
 }

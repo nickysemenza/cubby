@@ -1,9 +1,9 @@
-import { cn } from "cn";
 import type { FC } from "react";
 import { type Control, useWatch } from "react-hook-form";
 
 import { buildRecipeKicker } from "~/entity/presentation/recipe-utils";
 import { MarkdownText } from "~/entity/prose/markdown";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { Row } from "~/ui/surfaces/row";
@@ -12,7 +12,6 @@ import { Stack } from "~/ui/surfaces/stack";
 import {
   type DisplayQuantity,
   IngredientQuantities,
-  ingredientRowGridNarrow,
 } from "../ingredient-quantities";
 import { RecipePartHeading } from "../recipe-part-heading";
 import type { RecipeFormValues } from "./types";
@@ -82,7 +81,7 @@ export const RecipeLivePreview: FC<{
           />
 
           {(section?.ingredients?.length ?? 0) > 0 && (
-            <ul className="my-0 ml-0 list-none divide-y divide-dashed divide-border">
+            <RecordList aria-label="Ingredients">
               {section?.ingredients?.map((ing, ingredientIndex) => {
                 const name =
                   (ing?.type === "recipe"
@@ -92,33 +91,35 @@ export const RecipeLivePreview: FC<{
                   .map((opt) => opt?.name?.trim())
                   .filter((optName): optName is string => Boolean(optName));
                 return (
-                  <li
+                  <RecordRow
                     // oxlint-disable-next-line react/no-array-index-key -- Draft ingredient rows are positional form values without stable ids; content changes while typing.
                     key={ingredientIndex}
-                    className={cn(ingredientRowGridNarrow, "py-1")}
-                  >
-                    <IngredientQuantities
-                      quantities={formatDraftQty(ing?.amounts)}
-                      className="text-2xs"
-                    />
-                    <span className="truncate text-sm">
-                      {name}
-                      {optionNames.length > 0 && (
-                        <span className="text-xs text-muted-foreground">
-                          {" or "}
-                          {optionNames.join(" or ")}
-                        </span>
-                      )}
-                      {ing?.optional && (
-                        <span className="ml-1 text-2xs text-muted-foreground italic">
-                          (optional)
-                        </span>
-                      )}
-                    </span>
-                  </li>
+                    primary={
+                      <span className="min-w-0 truncate">
+                        {name}
+                        {optionNames.length > 0 && (
+                          <span className="text-xs text-muted-foreground">
+                            {" or "}
+                            {optionNames.join(" or ")}
+                          </span>
+                        )}
+                        {ing?.optional && (
+                          <span className="ml-1 text-2xs text-muted-foreground italic">
+                            (optional)
+                          </span>
+                        )}
+                      </span>
+                    }
+                    trailing={
+                      <IngredientQuantities
+                        quantities={formatDraftQty(ing?.amounts)}
+                        className="text-2xs"
+                      />
+                    }
+                  />
                 );
               })}
-            </ul>
+            </RecordList>
           )}
 
           {(section?.instructions?.length ?? 0) > 0 && (

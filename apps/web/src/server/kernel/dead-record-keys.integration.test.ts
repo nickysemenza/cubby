@@ -179,7 +179,15 @@ describe("RecordKeys on removed records", () => {
       entityId: transaction.id,
     });
     // Two Vendor keys, and the transaction's manual and legacy keys.
-    expect(await findRecordKeyLivenessViolations(ctx.db)).toHaveLength(4);
+    const violations = await findRecordKeyLivenessViolations(ctx.db);
+    expect(violations).toHaveLength(4);
+    // A deleted target keeps its shortcode, so each finding names its record.
+    expect(
+      violations
+        .filter((violation) => violation.entity === "vendor")
+        .map((violation) => violation.entityHandle),
+    ).toEqual([merged.shortcode, merged.shortcode]);
+    expect(violations.every((violation) => violation.entityHandle)).toBe(true);
 
     const { registry } = await loadProductionKernel();
     const sweep = () =>

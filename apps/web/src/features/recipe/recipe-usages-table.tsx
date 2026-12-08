@@ -8,6 +8,7 @@ import {
   computeParseDrift,
   hasDrift,
   type ParseDrift,
+  trackedItemName,
 } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -79,7 +80,7 @@ export function RecipeUsagesTable({
               modifier: usage.modifier ?? null,
             },
             {
-              name: fresh.items[0]?.name ?? "",
+              name: trackedItemName(fresh, knownNames),
               amounts: fresh.effective_amounts,
               modifier: fresh.modifier,
             },

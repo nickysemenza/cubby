@@ -53,7 +53,7 @@ import {
 import { loadProductionKernel as productionKernel } from "./production-loader";
 import type { MachineryListRow } from "./projection";
 import type { OwnedReferenceRepoint } from "./repoint";
-import type { KernelRun } from "./runner";
+import type { KernelRun, KernelRunOptions } from "./runner";
 import type { NeedsYouOptions, RunAskSummary } from "./work";
 
 export {
@@ -475,7 +475,7 @@ export async function cancelWork(
 /** Run due kernel work within the queue or cron time budget. */
 export async function runProductionKernel(
   db: Database,
-  options: { budgetMs: number },
+  options: KernelRunOptions,
 ): Promise<KernelRun> {
   return (await productionKernel()).run(db, options);
 }

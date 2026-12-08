@@ -96,7 +96,7 @@ export const Route = createFileRoute("/_authenticated/recipes/$shortcode")({
       ensureDetailRecord(
         context.queryClient,
         entityDetailFor("recipe").queryOptions(params.shortcode),
-        { shortcode: params.shortcode, href: location.href },
+        { entity: "recipe", shortcode: params.shortcode, href: location.href },
       ),
       ensureEntityMetadata(context.queryClient, "recipe"),
     ]);

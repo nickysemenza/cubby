@@ -19,6 +19,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import {
   findPgError,
+  isPgDeadlock,
   noteDatabaseWriteTiming,
   transactionGateAdmissions,
 } from "~/server/errors/db-errors";
@@ -101,18 +102,7 @@ export function isHouseholdWriteBusy(error: unknown): boolean {
 }
 
 /** True when Postgres detected a row-lock deadlock (`40P01`) or serialization/lock-set retry (`40001`). */
-export function isPgDeadlock(error: unknown): boolean {
-  if (
-    error &&
-    typeof error === "object" &&
-    "afterCommitFailure" in error &&
-    error.afterCommitFailure === true
-  ) {
-    return false;
-  }
-  const code = findPgError(error)?.code;
-  return code === "40P01" || code === "40001";
-}
+export { isPgDeadlock };
 
 /** Retry a top-level write on transient admission refusal or Postgres deadlock (`40P01`). */
 export function retryWriteAdmission<T>(write: () => Promise<T>) {

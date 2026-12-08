@@ -2,6 +2,7 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import { format, parseISO } from "date-fns";
 import type { ReactNode } from "react";
 
@@ -136,11 +137,13 @@ function TodayMealsContent({
                 return (
                   <HomeRow
                     key={item.id}
-                    className={
-                      item.date === asOf.meals.from
-                        ? "font-medium text-foreground-strong"
-                        : undefined
-                    }
+                    // The meal link stretches over the row, so the whole
+                    // line (day label included) opens the meal.
+                    className={cn(
+                      "relative",
+                      item.date === asOf.meals.from &&
+                        "font-medium text-foreground-strong",
+                    )}
                     leading={
                       item.date === asOf.meals.from
                         ? "Today"
@@ -152,7 +155,7 @@ function TodayMealsContent({
                       id={item.id}
                       name={label}
                       qualifier={slot && slot !== label ? slot : null}
-                      className="max-w-full min-w-0"
+                      className="max-w-full min-w-0 after:absolute after:inset-0"
                     />
                     <FieldValueMark envelope={item.fields.mealType}>
                       {null}

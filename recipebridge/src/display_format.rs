@@ -241,16 +241,20 @@ fn compact_number_text(value: f64, unit: WCompactUnit) -> String {
     group_thousands(&format_number(rounded))
 }
 
-/// One compact nutrition figure or range: a range joins with an en dash, and a
-/// degenerate one (`upper == lower`) prints once.
-fn compact_range_text(lower: f64, upper: Option<f64>, unit: WCompactUnit) -> String {
-    let lower_text = compact_number_text(lower, unit);
-    match upper {
-        Some(upper) if upper != lower => {
-            format!("{lower_text}–{}", compact_number_text(upper, unit))
-        }
+/// A figure or a range joined with an en dash. A spread that is immaterial at
+/// display precision (both ends render the same text, e.g. `420.2–420.4 kcal`)
+/// collapses to one figure instead of printing `420–420`.
+fn range_text(lower: f64, upper: Option<f64>, text: impl Fn(f64) -> String) -> String {
+    let lower_text = text(lower);
+    match upper.map(&text) {
+        Some(upper_text) if upper_text != lower_text => format!("{lower_text}–{upper_text}"),
         _ => lower_text,
     }
+}
+
+/// One compact nutrition figure or range (see [`range_text`]).
+fn compact_range_text(lower: f64, upper: Option<f64>, unit: WCompactUnit) -> String {
+    range_text(lower, upper, |value| compact_number_text(value, unit))
 }
 
 /// The one-line macro/cost cell: a partial estimate ends in `+`, and anything
@@ -291,7 +295,8 @@ fn measure_number_text(value: f64, measure: WEstimateMeasure) -> String {
 }
 
 /// The long form of an estimate for detail pages and labels: the figure or
-/// range, then `unit` once (`1,500–2,250 kcal`), then the confidence language
+/// range (see [`range_text`]), then `unit` once (`1,500–2,250 kcal`), then the
+/// confidence language
 /// (` known · partial`, ` · includes inferred zero`). Pending is `Pending`,
 /// not-applicable `N/A`, and anything else unavailable `—`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
@@ -318,11 +323,7 @@ pub fn format_estimate(
             coverage,
         } => (lower, upper, coverage, true),
     };
-    let mut text = measure_number_text(lower, measure);
-    if let Some(upper) = upper.filter(|upper| *upper != lower) {
-        text.push('–');
-        text.push_str(&measure_number_text(upper, measure));
-    }
+    let mut text = range_text(lower, upper, |value| measure_number_text(value, measure));
     if measure == WEstimateMeasure::Share {
         text.push('%');
     }
@@ -345,17 +346,11 @@ pub fn format_kcal(value: f64) -> String {
     format!("{} kcal", compact_number_text(value, WCompactUnit::Kcal))
 }
 
-/// Two USD values joined by an en dash (`$2.00–$3.00`); a missing or equal
-/// upper prints once.
+/// Two USD values joined by an en dash (`$2.00–$3.00`); a missing upper, or
+/// one that rounds to the same cents, prints once.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_currency_range(lower: f64, upper: Option<f64>) -> String {
-    let lower_text = format_currency(lower, 2, 2);
-    match upper {
-        Some(upper) if upper != lower => {
-            format!("{lower_text}–{}", format_currency(upper, 2, 2))
-        }
-        _ => lower_text,
-    }
+    range_text(lower, upper, |value| format_currency(value, 2, 2))
 }
 
 #[cfg(test)]

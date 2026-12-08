@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 // Sunroom controls sit on the concentric radius ladder (`rounded-control`,
 // 9px), wear warm hairlines, and carry one filled CTA: Botanica forest in
-// light, electric citron in Warm Dark. Phone targets keep the 44px floor.
+// light, electric citron in Warm Dark. Phone hit targets keep the 44px floor.
 const ruled = "border-border active:opacity-90";
 
 const buttonVariants = cva(
@@ -41,9 +41,11 @@ const buttonVariants = cva(
         "icon-lg": "size-10 [&_svg:not([class*='size-'])]:size-4",
       },
       /**
-       * Web is desktop-first, but interactive controls still grow to the
-       * 44px phone floor by default while
-       * retaining their compact ledger density at the `md` desktop shell.
+       * Web is desktop-first. On phones `touch` extends the hit target to the
+       * 44px floor with a centred `::after` (the `checkbox.tsx` pattern), so an
+       * icon control keeps its drawn size and a dense row does not wrap.
+       * `relative` anchors the target; a caller's `absolute`/`fixed`/`sticky`
+       * replaces it and still contains it.
        *
        * `compact` is only for a composite whose enclosing interactive target
        * already supplies at least 44×44px (or desktop-only chrome). Document
@@ -51,7 +53,8 @@ const buttonVariants = cva(
        * actions into a phone row.
        */
       mobileSize: {
-        touch: "max-md:min-h-11 max-md:min-w-11",
+        touch:
+          "relative max-md:after:absolute max-md:after:top-1/2 max-md:after:left-1/2 max-md:after:h-[max(100%,2.75rem)] max-md:after:w-[max(100%,2.75rem)] max-md:after:-translate-x-1/2 max-md:after:-translate-y-1/2",
         compact: "",
       },
     },

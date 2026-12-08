@@ -56,7 +56,7 @@ export const withRequestDb = async (
   } catch (error) {
     // A handler that failed may still have registered waitUntil tasks using
     // these pools: close after they settle, and surface the original error.
-    if (!afterExecutionTasks(Promise.resolve(), () => closeScope(holder)))
+    if (!afterExecutionTasks(undefined, () => closeScope(holder)))
       await closeScope(holder);
     throw error;
   }
@@ -74,8 +74,10 @@ export const withRequestDb = async (
  * Worker; non-Worker tests/scripts use the supplied connection string. A
  * standalone client cannot isolate concurrent transactions by serializing
  * individual statements. One invocation holds one pool, closed when it
- * finishes; a nested call (a Durable Object service invoked inline from a
- * queue permit) reuses the open scope instead of opening a second pool.
+ * finishes and every `waitUntil` task it registered (a Durable Object's
+ * `afterResponse` work) has settled; a nested call (a Durable Object service
+ * invoked inline from a queue permit) reuses the open scope instead of opening
+ * a second pool.
  */
 export const withInvocationDb = async <T>(
   connectionString: string,
@@ -97,6 +99,7 @@ export const withInvocationDb = async <T>(
   try {
     return await requestDbStore.run(holder, run);
   } finally {
-    await closeScope(holder);
+    if (!afterExecutionTasks(undefined, () => closeScope(holder)))
+      await closeScope(holder);
   }
 };

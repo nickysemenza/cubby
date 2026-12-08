@@ -1,4 +1,7 @@
-import type { ImageIdentificationResult } from "@cubby/schemas/image-identification";
+import type {
+  ImageIdentificationCoverage,
+  ImageIdentificationResult,
+} from "@cubby/schemas/image-identification";
 
 import type { DecisionChoiceResult } from "~/server/ai/decision-model";
 import type {
@@ -21,11 +24,32 @@ export async function evaluateVisualProductCandidates(input: {
    * image comparison against the top 3 visual candidates.
    */
   preRankedByVision?: boolean;
-}): Promise<Pick<ImageIdentificationResult, "outcome" | "candidates">> {
+}): Promise<
+  Pick<ImageIdentificationResult, "outcome" | "candidates"> & {
+    coverage: ImageIdentificationCoverage;
+  }
+> {
   const candidates = input.candidates.filter(
     (candidate) => candidate.imageUrl !== null,
   );
-  if (!candidates.length) return { outcome: "no_candidates", candidates: [] };
+  const counts = {
+    retrieved: input.candidates.length,
+    referenced: candidates.length,
+  };
+  const rejected = () => ({
+    outcome: "no_match" as const,
+    candidates: [],
+    coverage: { ...counts, state: "compared_but_rejected" as const },
+  });
+  if (!candidates.length)
+    return {
+      outcome: "no_candidates",
+      candidates: [],
+      coverage: {
+        ...counts,
+        state: counts.retrieved ? "no_independent_reference" : "not_retrieved",
+      },
+    };
   let selected: Candidate[];
   if (input.preRankedByVision) {
     selected = candidates.slice(0, 3);
@@ -39,13 +63,12 @@ export async function evaluateVisualProductCandidates(input: {
       images: [input.source],
       allowNone: true,
     });
-    if (shortlist.selectedIndex === null)
-      return { outcome: "no_match", candidates: [] };
+    if (shortlist.selectedIndex === null) return rejected();
     selected = shortlist.ranked.slice(0, 3).flatMap(({ index }) => {
       const candidate = candidates[index];
       return candidate ? [candidate] : [];
     });
-    if (!selected.length) return { outcome: "no_match", candidates: [] };
+    if (!selected.length) return rejected();
   }
   const referenceImages = await Promise.all(
     selected.map((candidate) => input.loadImage(candidate.imageUrl!)),
@@ -62,10 +85,10 @@ export async function evaluateVisualProductCandidates(input: {
     images: [input.source, ...referenceImages],
     allowNone: true,
   });
-  if (compared.selectedIndex === null)
-    return { outcome: "no_match", candidates: [] };
+  if (compared.selectedIndex === null) return rejected();
   return {
     outcome: "suggestions",
+    coverage: counts,
     candidates: compared.ranked
       .slice(0, 3)
       .flatMap(({ index, probability }) => {

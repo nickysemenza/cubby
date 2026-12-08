@@ -56,10 +56,11 @@ import { entitySchema, entityRefKey, type Entity } from "@cubby/schemas/entity";
  * routed through `sql.identifier()`, values always bound parameters — sidesteps
  * both problems and keeps every branch visually inspectable.
  */
-import type {
-  EdgeRole,
-  EdgeSemantics,
-  ReferentialLivenessViolation,
+import {
+  type EdgeRole,
+  type EdgeSemantics,
+  referentialLivenessViolationSchema,
+  type ReferentialLivenessViolation,
 } from "@cubby/schemas/entity-integrity";
 import {
   ENTITY_LINK_KINDS,
@@ -93,7 +94,7 @@ import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
-import { getColumnTable } from "drizzle-orm";
+import { getColumnTable, getTableName } from "drizzle-orm";
 import { and, inArray, is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 
@@ -108,9 +109,15 @@ import {
   activeRecordKeySql,
   mergedRecordKeySql,
 } from "~/server/db/helpers/record-key";
-import { cookbook, entityLink, recipe } from "~/server/db/schema";
+import {
+  cookbook,
+  entityExternalId,
+  entityLink,
+  recipe,
+} from "~/server/db/schema";
 import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
 import { normalizeTitle } from "~/server/domains/recipe/repo/crud";
+import { edgeOwnerIdSql } from "~/server/generic/entity-links/repo/entity-edge-source";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -243,14 +250,24 @@ function buildEdgeAuditSpecs(): EdgeAuditSpec[] {
  * is exactly what it did until the integration test ran it for real.
  */
 function detailBranch(spec: EdgeAuditSpec): SQL {
+  const owner = edgeOwnerIdSql(spec.targetEntity, spec.edgeKey);
+  const identifier = spec.sourceTableName === getTableName(entityExternalId);
   return sql`(
+    -- includes-deleted: the owner's handle names the row even when it is deleted.
     SELECT ${spec.edgeKey}::text AS "edgeKey",
            ${spec.targetEntity}::text AS "targetEntity",
            s.${sql.identifier(spec.sourceIdColumnName)}::text AS "sourceId",
-           t.id::text AS "targetId"
+           t.id::text AS "targetId",
+           t.shortcode AS "targetHandle",
+           ${owner ? sql`source_entity.shortcode` : sql`NULL::text`} AS "sourceHandle",
+           ${identifier ? sql`s.source` : sql`NULL::text`} AS "identifierSource",
+           ${identifier ? sql`s.kind` : sql`NULL::text`} AS "identifierKind",
+           ${identifier ? sql`s."externalId"` : sql`NULL::text`} AS "identifierValue"
     FROM ${sql.identifier(spec.sourceTableName)} s
     JOIN ${sql.identifier(spec.targetTableName)} t
       ON t.id = s.${sql.identifier(spec.sourceColumnName)}
+    ${owner?.join ?? sql``}
+    ${owner ? sql`LEFT JOIN "Entity" source_entity ON source_entity.id = ${owner.ownerId}` : sql``}
     WHERE t."deletedAt" IS NOT NULL
     ${spec.sourceSoftDeletable ? sql`AND ${notDeleted("s")}` : sql``}
     ${scopeFilter(spec)}
@@ -292,11 +309,16 @@ function describeViolation(
   return base;
 }
 
-type DetailRow = Record<string, string> & {
+type DetailRow = Record<string, string | null> & {
   edgeKey: string;
   targetEntity: string;
   sourceId: string;
   targetId: string;
+  targetHandle: string;
+  sourceHandle: string | null;
+  identifierSource: string | null;
+  identifierKind: string | null;
+  identifierValue: string | null;
 };
 
 type CountRow = Record<string, string | number> & {
@@ -370,15 +392,25 @@ export const findReferentialLivenessViolations = async (
     const shown = shownByKey.get(specKey(row)) ?? 0;
     const trueCount = countByKey.get(specKey(row)) ?? shown;
 
-    return {
+    return referentialLivenessViolationSchema.parse({
       edgeKey: spec.edgeKey,
       role: spec.role,
       targetEntity: spec.targetEntity,
       targetId: row.targetId,
+      targetHandle: row.targetHandle,
       sourceTable: spec.sourceTableName,
       sourceId: row.sourceId,
+      sourceHandle: row.sourceHandle,
+      identifier:
+        row.identifierSource && row.identifierKind && row.identifierValue
+          ? {
+              source: row.identifierSource,
+              kind: row.identifierKind,
+              externalId: row.identifierValue,
+            }
+          : null,
       description: describeViolation(spec, shown, trueCount),
-    };
+    });
   });
 };
 
@@ -578,6 +610,7 @@ type RecordKeyLivenessRow = {
   entity: string;
   naturalKey: string;
   entityId: string;
+  entityHandle: string | null;
 };
 
 const AUDITED_RECORD_KEY_TARGETS = [
@@ -608,7 +641,8 @@ export async function findRecordKeyLivenessViolations(
         rk."scopeKey",
         rk.entity,
         rk."naturalKey",
-        rk."entityId"::text AS "entityId"
+        rk."entityId"::text AS "entityId",
+        t.shortcode AS "entityHandle"
       FROM "RecordKey" rk
       LEFT JOIN ${sql.identifier(table)} t ON t.id = rk."entityId"
       WHERE rk.entity = ${entity}
@@ -626,7 +660,8 @@ export async function findRecordKeyLivenessViolations(
       rk."scopeKey",
       rk.entity,
       rk."naturalKey",
-      rk."entityId"::text AS "entityId"
+      rk."entityId"::text AS "entityId",
+      ft.shortcode AS "entityHandle"
     FROM "RecordKey" rk
     JOIN "SourceTransactionRecord" o
       ON o.id::text = rk."scopeKey"
@@ -661,7 +696,7 @@ export async function findRecordKeyLivenessViolations(
       ...row,
       description:
         row.kind === "active_key_dead_target"
-          ? `Active ${row.scopeKind} RecordKey (${row.naturalKey}) targets missing or deleted ${row.entity} ${row.entityId}.`
+          ? `Active ${row.scopeKind} RecordKey (${row.naturalKey}) targets missing or deleted ${row.entity} ${row.entityHandle ?? row.entityId}.`
           : `Retired bankEvent RecordKey for live open occurrence ${row.scopeKey} has no active survivor.`,
     }),
   );

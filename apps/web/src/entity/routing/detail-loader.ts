@@ -1,4 +1,4 @@
-import { parseShortcode } from "@cubby/shared";
+import { parseShortcode, type ShortcodeType } from "@cubby/shared";
 import type {
   EnsureQueryDataOptions,
   QueryClient,
@@ -26,15 +26,27 @@ export async function ensureDetailRecord<
   queryClient: QueryClient,
   options: EnsureQueryDataOptions<TQueryFnData, TError, TData, TQueryKey>,
   /**
-   * The `$shortcode` as requested plus the page's href. A legacy alias
-   * (`P-`/`L-`) resolves to the same record; the route then redirects to the
-   * canonical code so links, titles and the browser history carry one spelling.
+   * The route's entity, the `$shortcode` as requested and the page's href. A
+   * legacy alias (`P-`/`L-`) resolves to the same record; the route then
+   * redirects to the canonical code so links, titles and the browser history
+   * carry one spelling.
    */
-  requested?: { shortcode: string; href: string },
+  requested?: { entity: ShortcodeType; shortcode: string; href: string },
 ): Promise<void> {
-  // A segment that is not a shortcode at all (a retired route such as
-  // `/inventory/session`) is a 404, not a validation error from the query.
-  if (requested && !parseShortcode(requested.shortcode)) throw notFound();
+  if (requested) {
+    const parsed = parseShortcode(requested.shortcode);
+    // A segment that is not a shortcode at all (a retired route such as
+    // `/inventory/session`) is a 404, not a validation error from the query.
+    if (!parsed) throw notFound();
+    // Another entity's code under this route (`/purchases/SHO-…`) would fail
+    // the detail query's shortcode contract: the `/$shortcode` landing route
+    // sends it to its own entity's page, or 404s.
+    if (parsed.type !== requested.entity)
+      throw redirect({
+        href: requested.href.replace(/^[^?#]*/u, `/${parsed.shortcode}`),
+        replace: true,
+      });
+  }
   const invalidated = queryClient.getQueryState(
     options.queryKey,
   )?.isInvalidated;

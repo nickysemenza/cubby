@@ -228,9 +228,7 @@ export function FinancialTransactionFormFields({
         // and so takes the broad `UseFormReturn<FieldValues>` RHF uses
         // internally; this form's own values (`FinancialTransactionFormValues`)
         // are a `FieldValues`-compatible shape, just not the literal generic
-        // parameter RHF's invariant-ish method signatures expect here — the
-        // same single-assertion escape `financial-form-fields.tsx`'s own
-        // `TextField`/`PickerField` use for a caller-owned dynamic path.
+        // parameter RHF's invariant-ish method signatures expect here.
         form: form as never,
         idPrefix,
         mode,

@@ -320,14 +320,33 @@ export type PreviewOperation = z.infer<typeof previewOperationSchema>;
  * One live source row pointing at a soft-deleted target, on an edge whose
  * liveness rule is `must-target-live`.
  */
+/** An entity shortcode; declarations cannot import the generated roster. */
+const entityHandleSchema = z.string().min(1);
+
 export const referentialLivenessViolationSchema = z.object({
   edgeKey: edgeKeySchema,
   role: edgeRoleSchema,
   /** The entity whose row was soft-deleted while still referenced. */
   targetEntity: entitySchema,
   targetId: z.uuid(),
+  /** The deleted target's shortcode, so a reader can name the record. */
+  targetHandle: entityHandleSchema,
   sourceTable: z.string().min(1),
   sourceId: z.uuid(),
+  /**
+   * The entity that owns the live source row: the row itself, or the owner
+   * `ENTITY_EDGE_OWNERS` names for a child or join row. Null when the table
+   * declares no owner (workflow evidence) or the owner row is gone.
+   */
+  sourceHandle: entityHandleSchema.nullable(),
+  /** The outside identifier itself, for `EntityExternalId` sources only. */
+  identifier: z
+    .object({
+      source: z.string().min(1),
+      kind: z.string().min(1),
+      externalId: z.string().min(1),
+    })
+    .nullable(),
   description: z.string().min(1),
 });
 export type ReferentialLivenessViolation = z.infer<

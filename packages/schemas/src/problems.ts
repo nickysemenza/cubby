@@ -142,7 +142,9 @@ const toolUsedOutsideOwnershipSchema = withFieldEnvelopes(
  */
 const rawProductWithTitleDerivableSizeSchema = z.object({
   ...productProblemFields,
-  category: z.string().nullable(),
+  // The category path as text ("Produce > Onions"). Not `category`: Product's
+  // public read field of that name is the embedded ProductCategory row.
+  categoryPath: z.string().nullable(),
   // `amount` — the Rust title grammar that produces `proposed` always parses
   // a real unit token (that's the substring `token` echoes), so the added
   // `unit.min(1)` can't reject it.
@@ -463,6 +465,15 @@ export const rawProblemDetectors = {
       entity: z.string().min(1),
       naturalKey: z.string().min(1),
       entityId: z.string().uuid(),
+      /** The target's shortcode; null when the row no longer exists. */
+      entityHandle: z
+        .union([
+          purchaseShortcode,
+          expenseShortcode,
+          financialTransactionShortcode,
+          vendorShortcode,
+        ])
+        .nullable(),
       description: z.string().min(1),
     }),
   ),
