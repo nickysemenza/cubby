@@ -19,26 +19,11 @@ view. Use the [open work rules](../../../docs/guide/work-queue.md#open-work) for
 
 Use supplied `PRD-` IDs regardless of stock. Enrichment never turns import lines into Products, receives stock, or invents prices or dates (unknown cost is an Expense with `cost: null` and no `date`). Pass `{ action, input }` with `{ entity, id }` selectors to `entity_read`, `entity_graph_read`, and `field_explanation` (discover schemas with `action: "describe"`). Page backlogs with `entity_read` (`action: "list"`, `entity: "product"`, `sort: [{ orderBy: "dataQuality", direction: "asc" }]`, `resultDetail: "compact"`, `pageSize: 25`), filtering `filters.dataGap` (`product_brand`, `product_external_id`, `product_category`, `product_price`, `product_image`, `amazon_asin`) to prioritize identity over photos. Deduplicate batch lookups via `product_enrichment_read.bulk_product_candidates` (with per-target `targetProductId`), `cubby call --batch`, or Code Mode. Fetch full records only for active candidates. Any nonblank `model` or live external ID satisfies `product_external_id`.
 
-A Product with `commodity: true` is interchangeable goods bought from any seller
-with no single listing (loose produce, bulk meat or fish, herb bunches); the
-brand, Identifier, Amazon ASIN and item-image checks do not apply to it. Set it only when
-that holds for every purchase on the Product: an unbranded good with a real
-listing (a cable, a mop pad) is not a commodity. A Product Category with
-`commodity: true` (inherited by its child categories unless one sets `false`)
-applies the same waiver to every Product filed under it, so prefer flagging a
-narrow category such as loose produce over flagging each Product. An unknown brand stays
-`brandId: null` so the gap remains visible. Select the system Generic / Unbranded
-Vendor only when the item is explicitly unbranded; that selection does not set
-commodity or waive identifier research.
+`commodity: true` marks interchangeable goods with no single listing (loose produce, bulk meat/fish, herb bunches) and waives brand, Identifier, ASIN, and item-image checks. Set it only when every purchase qualifies; unbranded listed goods (a cable, a mop pad) are not commodities. Setting `commodity: true` on a Product Category (inherited by child categories unless overridden with `false`) waives all Products under it; prefer flagging a narrow category like loose produce over flagging each Product. Leave an unknown brand `brandId: null` so the gap stays visible; select Generic / Unbranded only for explicitly unbranded items (it does not set commodity or waive identifier research).
 
 ### Product quality rules
 
-Brand, Identifier, and Category checks flag only active (≤1 year, non-consumable),
-stocked/stock-tracked, recurring (>1 acquisition), or durable goods (skipping
-one-off consumables, historical non-stocked items >1 year old, `commodity: true`
-on the Product or its category,
-services, and `misc:` collections). Missing images (`product_image`,
-`product_display_image`) are optional polish and do not block `research-queue`.
+Brand, Identifier, and Category checks flag active (≤1 year, non-consumable), stocked/stock-tracked, recurring (>1 acquisition), or durable goods, skipping one-off consumables, non-stocked items >1 year old, `commodity: true` (Product or category), services, and `misc:` collections. Missing images (`product_image`, `product_display_image`) are optional and do not block `research-queue`.
 
 Read a candidate immediately before every write. `imageCount` is the complete
 attachment count used by upload preconditions; `itemImageCount` and
