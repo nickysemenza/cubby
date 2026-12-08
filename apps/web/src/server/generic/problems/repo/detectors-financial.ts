@@ -10,7 +10,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { transactionImportRecord } from "~/server/db/retained-tables";
+import { incompleteTransactionImportsSql } from "~/server/domains/transaction-import/repo/incomplete-imports";
 
 /** Finance JSON is evidence received from imports/MCP; one malformed legacy row
  * must produce a defect, never make the complete Problems scan unavailable. */
@@ -54,7 +54,8 @@ export async function findInvalidFinancialJson(
 /**
  * Provider exports whose stored rows fall short of what the client declared —
  * a chunked ingest that stopped partway, which otherwise looks exactly like a
- * complete import that happened to be short.
+ * complete import that happened to be short — plus unfinished coverage windows
+ * no later completed import has superseded.
  *
  * Deliberately the only statement-ledger detector: unmatched rows are the drift
  * worklist, not defects, and 15k of them here would make Problems unusable.
@@ -68,19 +69,7 @@ export async function findIncompleteTransactionImports(
     fingerprint: string;
     rowCountDeclared: number;
     rowCountStored: number;
-  }>(sql`
-    SELECT si.source, si.label, si.fingerprint,
-           si."rowCountDeclared" AS "rowCountDeclared",
-           count(sr.id)::int AS "rowCountStored"
-    FROM "TransactionImport" si
-    LEFT JOIN ${transactionImportRecord} member ON member."importId" = si.id
-    LEFT JOIN "SourceTransactionRecord" sr
-      ON sr.id = member."statementRowId" AND ${notDeleted("sr")}
-    WHERE ${notDeleted("si")} AND si."rowCountDeclared" IS NOT NULL
-    GROUP BY si.id, si.source, si.label, si.fingerprint, si."rowCountDeclared", si.coverage, si."completedAt"
-    HAVING count(sr.id) < si."rowCountDeclared"
-      OR (si.coverage IS NOT NULL AND si."completedAt" IS NULL)
-  `);
+  }>(incompleteTransactionImportsSql);
   return result.rows.map((row) => ({
     source: row.source,
     label: row.label,

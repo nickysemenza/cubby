@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { transactionImportRecord } from "~/server/db/retained-tables";
+import { incompleteTransactionImportsSql } from "~/server/domains/transaction-import/repo/incomplete-imports";
 import { sourceObservationFacts } from "~/server/domains/transaction-import/repo/source-observation-state";
 import {
   selectWorkCandidates,
@@ -24,23 +25,7 @@ const source: WorkSource = {
   ],
   candidates: async (db, scope) => {
     if (scope.record) return null;
-    const incomplete = sql`(
-      SELECT
-        si.id,
-        si.source,
-        si.label,
-        si.fingerprint,
-        si."rowCountDeclared" AS "rowCountDeclared",
-        count(sr.id)::int AS "rowCountStored"
-      FROM "TransactionImport" si
-      LEFT JOIN ${transactionImportRecord} member ON member."importId" = si.id
-      LEFT JOIN "SourceTransactionRecord" sr
-        ON sr.id = member."statementRowId" AND ${notDeleted("sr")}
-      WHERE ${notDeleted("si")} AND si."rowCountDeclared" IS NOT NULL
-      GROUP BY si.id, si.source, si.label, si.fingerprint, si."rowCountDeclared", si.coverage, si."completedAt"
-      HAVING count(sr.id) < si."rowCountDeclared"
-        OR (si.coverage IS NOT NULL AND si."completedAt" IS NULL)
-    ) incomplete`;
+    const incomplete = sql`(${incompleteTransactionImportsSql}) incomplete`;
     const owners = sql`coalesce((
       SELECT array_agg(DISTINCT account."ledgerPartyId")
       FROM ${transactionImportRecord} member
