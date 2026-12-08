@@ -1147,3 +1147,35 @@ describe("product.tags deterministic prune", () => {
     expect(await prune(null)).toEqual([]);
   });
 });
+
+describe("location.tags deterministic prune", () => {
+  const spec = FIELD_SUGGEST_REGISTRY["location.tags"];
+
+  it("flags tags restating the name, an alias, the type or the parent", async () => {
+    expect(
+      await spec.deterministic(
+        {
+          name: "Tool wall",
+          aliases: JSON.stringify(["Pegboard"]),
+          type: "Shelf",
+          parentId: "Garage",
+        },
+        {
+          tags: JSON.stringify([
+            "tool-wall",
+            "pegboards",
+            "shelf",
+            "garage",
+            "m18",
+          ]),
+        },
+      ),
+    ).toEqual([
+      { value: "tool-wall", reason: "name", matched: "Tool wall" },
+      { value: "pegboards", reason: "alias", matched: "Pegboard" },
+      { value: "shelf", reason: "type", matched: "Shelf" },
+      { value: "garage", reason: "parent", matched: "Garage" },
+    ]);
+    expect(spec.maxDecisionCandidates).toBe(0);
+  });
+});

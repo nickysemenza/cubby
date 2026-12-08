@@ -95,28 +95,28 @@ function observedCallName(
 }
 
 /**
- * Which entity a call acted on, for `mcp_tool_call` Analytics Engine events.
+ * Every distinct entity a call acted on, for `mcp_tool_call` Analytics Engine
+ * events; a mixed-entity batch names each one.
  *
  * The extractor belongs to the tool's typed registration. Its result is
  * validated against the public entity discriminant, so telemetry never needs
  * to inspect or retain the argument payload.
  */
-function toolCallEntity(
+function toolCallEntities(
   server: McpServer,
   toolName: string,
   request: CallToolRequest,
-): Entity | undefined {
+): readonly Entity[] {
   const extractor = getToolEntityExtractor(server, toolName);
-  if (!extractor) return undefined;
+  if (!extractor) return [];
   try {
-    const parsed = entitySchema.safeParse(
-      extractor(request.params.arguments ?? {}),
+    return extractor(request.params.arguments ?? {}).flatMap(
+      (entity) => entitySchema.safeParse(entity).data ?? [],
     );
-    return parsed.success ? parsed.data : undefined;
   } catch {
     // Observation is best-effort; invalid tool arguments remain the owning
     // registration adapter's validation error and must not break dispatch.
-    return undefined;
+    return [];
   }
 }
 
@@ -172,22 +172,39 @@ export function installToolCallTelemetryHandler(server: McpServer): void {
           span.setAttribute("mcp.tool.duration_ms", durationMs);
           if (toolName && telemetry.success) {
             try {
-              telemetry.data.emit({
-                eventId: crypto.randomUUID(),
+              const call = {
                 release: getSourceRelease().commit,
                 toolName,
                 outcome,
                 registeredAtCall,
-                entity: toolCallEntity(server, toolName, request),
                 ...(callName && callName !== toolName
                   ? { action: callName.slice(toolName.length + 1) }
                   : {}),
                 ...(errorKind ? { errorKind } : {}),
+                ...telemetry.data.identity,
+              };
+              const [entity, ...others] = toolCallEntities(
+                server,
+                toolName,
+                request,
+              );
+              telemetry.data.emit({
+                ...call,
+                eventId: crypto.randomUUID(),
+                entity,
                 durationMs,
                 resultBytes,
                 sqlStatements: dbMetrics.queryCount,
-                ...telemetry.data.identity,
               });
+              // One attribution-only row per further entity: the entity
+              // breakdown counts it, call totals do not.
+              for (const other of others)
+                telemetry.data.emit({
+                  ...call,
+                  eventId: crypto.randomUUID(),
+                  entity: other,
+                  attributionOnly: true,
+                });
             } catch (error) {
               log.error("failed to record tool call", {
                 toolName: callName,

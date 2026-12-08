@@ -1,12 +1,13 @@
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  expense as expenseTable,
   product as productTable,
   orderMailEvent,
   user,
@@ -565,5 +566,117 @@ describe("create_refund findings", () => {
       "applied",
       "applied",
     ]);
+  });
+});
+
+describe("replace_aggregate_line findings", () => {
+  const ctx = withTestDb();
+
+  /** One aggregate Expense, and a Product whose name matches a receipt line. */
+  async function seed() {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Aggregate Test Buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendorId = await findOrCreateVendor(ctx.db, "Aggregate Test Vendor");
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId,
+      date: "2026-01-01",
+      displayLabel: "Aggregate order",
+      defaultTrade: "other",
+    });
+    const aggregate = await createPurchaseEventRecord(ctx.db, "expense", {
+      lineKind: "principal",
+      name: "Order total",
+      cost: 5000n,
+      date: "2026-01-01",
+      costType: "materials",
+      purchaseId: purchase.id,
+    });
+    const lookalike = await insertWithShortcode(ctx.db, "product", {
+      name: "Canvas work apron",
+      brandId: await findOrCreateVendor(ctx.db, "Lookalike Apron Mfr"),
+    });
+    return { party, purchase, aggregate, lookalike };
+  }
+
+  const line = (title: string, amount: number) => ({
+    title,
+    amount,
+    lineKind: "principal" as const,
+  });
+  const identity = (distinctFrom?: { productId: string }[]) => ({
+    productId: null,
+    promote: true,
+    expenseOnly: false,
+    variantDoubt: false,
+    unresolvedReason: null,
+    probability: 1,
+    lineKind: "principal" as const,
+    kitKind: "single" as const,
+    reversalKind: null,
+    ...(distinctFrom && {
+      distinctFrom: distinctFrom.map(({ productId }) => ({
+        productId,
+        url: "https://shop.example/apron-two",
+        quote: "Waxed canvas, not the cotton apron.",
+      })),
+    }),
+  });
+  const fileFinding = async (
+    fixture: Awaited<ReturnType<typeof seed>>,
+    distinctFrom?: { productId: string }[],
+  ) =>
+    (
+      await seedRunFinding(ctx.db, {
+        ledgerPartyId: fixture.party.id,
+        entityKind: "purchase",
+        entityId: fixture.purchase.id,
+        kind: "aggregate_line",
+        summary: "The receipt itemizes the aggregate Expense.",
+        proposedFix: {
+          kind: "replace_aggregate_line",
+          purchaseId: fixture.purchase.id,
+          lines: [line("Canvas work apron", 30), line("Leather gloves", 20)],
+          reviewedLineIdentities: [identity(distinctFrom), identity()],
+        },
+        evidenceFingerprint: `aggregate:${crypto.randomUUID()}`,
+      })
+    ).id;
+  const apply = (id: string) =>
+    reviewImportEvidence(ctx.db, { id, action: "apply" }, ctx.actor);
+
+  it("carries a reviewed Distinct-from decision into the replacement Product", async () => {
+    const fixture = await seed();
+    await expect(apply(await fileFinding(fixture))).rejects.toThrow(
+      fixture.lookalike.shortcode,
+    );
+    expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([5000]);
+
+    await apply(
+      await fileFinding(fixture, [{ productId: fixture.lookalike.id }]),
+    );
+    expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([
+      2000, 3000,
+    ]);
+    const lines = await getDb(ctx.db)
+      .select({
+        name: expenseTable.name,
+        productId: expenseTable.productId,
+        notes: productTable.notes,
+      })
+      .from(expenseTable)
+      .leftJoin(productTable, eq(productTable.id, expenseTable.productId))
+      .where(
+        and(
+          eq(expenseTable.purchaseId, fixture.purchase.id),
+          isNull(expenseTable.deletedAt),
+        ),
+      );
+    const apron = lines.find((row) => row.name === "Canvas work apron");
+    expect(apron?.productId).toBeTruthy();
+    expect(apron?.productId).not.toBe(fixture.lookalike.id);
+    expect(apron?.notes).toContain("Waxed canvas, not the cotton apron.");
   });
 });

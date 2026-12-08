@@ -202,6 +202,15 @@ const FIELD_SUGGEST_DECISION_OVERRIDES = {
     maxDecisionCandidates: 8,
     subject: productTagPruneSubject,
   } satisfies ArrayPruneSuggestDecision,
+  "location.tags": {
+    kind: "prune",
+    rules: "",
+    arrayKey: "tags",
+    // Only `redundantTokens` matches are proposed; no per-tag decision call.
+    maxDecisionCandidates: 0,
+    subject: (basis, value) =>
+      `${renderSubject("location", basis)}\nCandidate tag: "${value}"`,
+  } satisfies ArrayPruneSuggestDecision,
   "inventory.locationId": {
     kind: "reference",
     entity: "location",
