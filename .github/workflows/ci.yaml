@@ -73,10 +73,11 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
-          # The Apple filter names native sources and the files the Apple
-          # tasks read directly, not the generator's web inputs: a PR that
-          # changes only the generated Swift client (contracts, schemas) skips
-          # the Apple lanes, and the nightly run catches what that misses.
+          # The Apple filter names native sources, the files the Apple tasks
+          # read directly, and the entity definitions and native coverage
+          # declarations that NativeCoverageTests checks, so those breaks fail
+          # on their own PR. Other generator inputs (contracts, other schemas)
+          # skip the Apple lanes; the nightly run catches what that misses.
           filters: |
             rust: &rust
               - 'recipebridge/**'
@@ -101,6 +102,9 @@ jobs:
               - 'apps/web/tooling/{simulator-inventory-schema,mac-fixture-identity}.ts'
               - 'apps/web/generator/artifacts.ts'
               - 'packages/shared/src/apple-{client-version,app-identity}.ts'
+              # Generated native manifest and coverage inputs.
+              - 'packages/schemas/src/entity-definitions/**'
+              - 'packages/schemas/src/native-coverage.ts'
             purchase:
               - 'apps/web/src/server/domains/purchase-import/**'
               - 'apps/web/src/features/purchase/**'
@@ -215,7 +219,8 @@ jobs:
             run: CUBBY_VITEST_SHARD=4/4 pnpm exec nx run @cubby/web:vitest-ci --outputStyle=stream
     services: &test-databases
       postgres:
-        image: docker.io/pgvector/pgvector@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d
+        # The tag lets Renovate resolve the digest; Docker pulls by digest.
+        image: docker.io/pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: cubby
@@ -322,11 +327,11 @@ jobs:
       # One crate at a time: they share the workspace target directory.
       - run: pnpm exec nx run-many -t rust --parallel=1 --outputStyle=stream
 
-  # Native jobs use independent hosted VMs and compiler/artifact caches.
-  # Workflow concurrency cancels superseded PRs; repository-wide lane queues
-  # would serialize unrelated PRs even when macOS capacity is available.
-  apple-host:
-    name: Apple host tests
+  # One macOS VM runs both native checks: a separate host-test job repeated
+  # the runner start, Xcode selection, install, and FFI restore the simulator
+  # build already pays for. Workflow concurrency cancels superseded PRs.
+  apple:
+    name: Apple - host tests and simulator build
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
     runs-on: xcode-27
@@ -337,16 +342,17 @@ jobs:
         apps/apple/CubbyKit/.build/xcode/CompilationCache.noindex
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # The host resolves four small packages rather than transferring app SDK clones.
-      - id: apple
-        uses: ./.github/actions/setup-apple
+      # Xcode's content-addressed compiler cache replays unchanged inputs
+      # with ordinary checkout mtimes and filesystem identities. The host
+      # tests need the macOS slice, so the FFI output carries every slice.
+      - uses: ./.github/actions/setup-apple
+        id: apple
         with:
-          ffi-targets: mac
+          ffi-targets: all
           workspace-filter: "cubby @cubby/schemas..."
-          xcodegen: "false"
-          spm-cache: "false"
-      # Build products are disposable; unchanged compiler inputs replay through
-      # Xcode's compilation cache without forging checkout timestamps.
+          build-cache: "true"
+      # Host build products are disposable; unchanged compiler inputs replay
+      # through Xcode's compilation cache without forging checkout timestamps.
       - name: Restore cached host compilation
         id: host-build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -356,44 +362,34 @@ jobs:
           restore-keys: |
             xcode-host-v3-${{ runner.os }}-${{ steps.apple.outputs.toolchain-hash }}-${{ hashFiles('apps/apple/CubbyKit/Package.resolved') }}-
             xcode-host-v3-${{ runner.os }}-${{ steps.apple.outputs.toolchain-hash }}-
-      - name: Run CubbyKit host tests
-        run: pnpm exec nx run apple:host-tests --outputStyle=stream
-      # Publish only successful builds: exact-key cache entries are immutable.
-      - name: Save host compilation cache
-        uses: ./.github/actions/save-cache-main-only
-        with:
-          path: ${{ env.HOST_BUILD_CACHE_PATHS }}
-          key: ${{ steps.host-build.outputs.cache-primary-key }}
-          cache-hit: ${{ steps.host-build.outputs.cache-hit }}
-          matched-key: ${{ steps.host-build.outputs.cache-matched-key }}
-
-  apple-simulator:
-    name: Apple simulator build
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
-    runs-on: xcode-27
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Xcode's content-addressed compiler cache replays unchanged inputs
-      # with ordinary checkout mtimes and filesystem identities.
-      - uses: ./.github/actions/setup-apple
-        id: apple
-        with:
-          ffi-targets: sim
-          workspace-filter: "cubby @cubby/schemas..."
-          build-cache: "true"
+      # Each check keeps its own result even after the other one fails.
       - name: Run iOS app checks
+        id: simulator
         run: pnpm exec nx run apple:simulator-build --outputStyle=stream
-      # A canceled compile must not permanently populate an exact cache key.
+      - name: Run CubbyKit host tests
+        id: host
+        if: ${{ !cancelled() }}
+        run: pnpm exec nx run apple:host-tests --outputStyle=stream
+      # A failed or canceled compile must not permanently populate an exact
+      # cache key; each cache saves only after its own check succeeds.
       - name: Save simulator compilation cache
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         uses: ./.github/actions/save-cache-main-only
         with:
           path: ${{ steps.apple.outputs.cache-paths }}
           key: ${{ steps.apple.outputs.cache-key }}
           cache-hit: ${{ steps.apple.outputs.cache-hit }}
           matched-key: ${{ steps.apple.outputs.save-matched-key }}
+      - name: Save host compilation cache
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        uses: ./.github/actions/save-cache-main-only
+        with:
+          path: ${{ env.HOST_BUILD_CACHE_PATHS }}
+          key: ${{ steps.host-build.outputs.cache-primary-key }}
+          cache-hit: ${{ steps.host-build.outputs.cache-hit }}
+          matched-key: ${{ steps.host-build.outputs.cache-matched-key }}
       - name: Save SPM clone cache
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         uses: ./.github/actions/save-cache-main-only
         with:
           path: apps/apple/SourcePackages
@@ -405,7 +401,7 @@ jobs:
   # Manual diagnostics never satisfy the PR merge check.
   ci-passed:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || 'CI passed' }}
-    needs: [plan, validation, lanes, rust, apple-host, apple-simulator]
+    needs: [plan, validation, lanes, rust, apple]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -415,7 +411,7 @@ jobs:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-
             ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
-            ${{ needs.plan.outputs.apple != 'true' && 'apple-host,apple-simulator,' || '' }}
+            ${{ needs.plan.outputs.apple != 'true' && 'apple,' || '' }}
 
   # Informative: merges every Vitest and Playwright shard into one published
   # report. Outside `CI passed`, so merging never delays or fails the gate.
