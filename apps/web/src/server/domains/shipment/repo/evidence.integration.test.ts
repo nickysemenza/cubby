@@ -1955,6 +1955,41 @@ describe("Shipment retained evidence", () => {
     ).rejects.toThrow("nothing changed");
   });
 
+  it("reads a section heading above a Tracking ID label as no carrier", async () => {
+    const fedex = await createRepoIdentity(ctx, "vendor", { name: "FedEx" });
+    await createRepoIdentity(ctx, "vendor", { name: "UPS" });
+    const number = "999988887777";
+    const links = [
+      {
+        href: `https://www.fedex.com/apps/fedextrack?trknbr=${number}`,
+        text: "Track",
+      },
+    ];
+    const assess = (text: string) =>
+      assessCarrierPacket(
+        ctx.db,
+        { trackingNumber: number, extraTrackingNumbers: [] },
+        { texts: [text], links },
+      );
+    const heading = await assess(
+      `Tracking details\nTracking ID\n${number}\nShipment details`,
+    );
+    expect(heading.explicit.map(({ claim }) => claim.carrierName)).toEqual([
+      "FedEx",
+    ]);
+    expect(heading.primary).toMatchObject({ conflict: false });
+    expect(heading.primary.carrier?.code).toBe(fedex.output.id);
+    const handoff = await assess(`UPS Tracking ID ${number}`);
+    expect(
+      new Set(handoff.explicit.map(({ claim }) => claim.carrierName)),
+    ).toEqual(new Set(["FedEx", "UPS"]));
+    expect(handoff.primary).toMatchObject({ carrier: null, conflict: true });
+    const literal = await assess(
+      `Synthetic Relay Carrier\nTracking ID\n${number}`,
+    );
+    expect(literal.primary.conflict).toBe(true);
+  });
+
   it("keeps explicit source package reassignment through subsequent replay", async () => {
     const input = capture("misassociated");
     const source = await recordShipmentEvidence(ctx.db, input, ctx.actor);

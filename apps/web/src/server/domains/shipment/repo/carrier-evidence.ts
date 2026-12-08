@@ -53,11 +53,66 @@ export async function resolveCarrierName(db: Database, name: string | null) {
     : null;
 }
 
-// An unresolved literal name stays conflict evidence, but dates, greetings and links
-// laid out above a "Tracking" label are not a package attribution.
-const readsAsCarrierName = (name: string) =>
-  /^\p{L}[\p{L}&.'®\s-]*$/u.test(name.trim()) &&
-  name.trim().split(/\s+/).length <= 4;
+// Section-heading vocabulary, as in FedEx's "Tracking details" laid out above
+// its "Tracking ID" label. A carrier name always carries some other word.
+const headingWords = new Set([
+  "a",
+  "and",
+  "delivered",
+  "deliveries",
+  "delivery",
+  "detail",
+  "details",
+  "estimated",
+  "expected",
+  "for",
+  "id",
+  "info",
+  "information",
+  "label",
+  "my",
+  "number",
+  "of",
+  "order",
+  "orders",
+  "our",
+  "out",
+  "overview",
+  "package",
+  "packages",
+  "parcel",
+  "parcels",
+  "progress",
+  "reference",
+  "scheduled",
+  "ship",
+  "shipment",
+  "shipments",
+  "shipped",
+  "shipping",
+  "status",
+  "summary",
+  "the",
+  "track",
+  "tracking",
+  "update",
+  "updates",
+  "your",
+]);
+
+// An unresolved literal name stays conflict evidence, but dates, greetings, links
+// and section headings laid out above a "Tracking" label are not a package attribution.
+export const readsAsCarrierName = (name: string) => {
+  const words = name.trim().split(/\s+/);
+  return (
+    /^\p{L}[\p{L}&.'®\s-]*$/u.test(name.trim()) &&
+    words.length <= 4 &&
+    !words.every((word) => {
+      const bare = word.toLowerCase().replace(/[&.'®-]+$/u, "");
+      return !bare || headingWords.has(bare);
+    })
+  );
+};
 
 const escapePattern = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
