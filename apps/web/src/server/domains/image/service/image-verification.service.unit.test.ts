@@ -115,6 +115,25 @@ describe("verifyProductImages", () => {
     },
   );
 
+  it("normalizes MIME parameters on stored row contentType when verifying", async () => {
+    memory.rows = [{ ...stored, contentType: "image/png;charset=utf-8" }];
+    memory.response = new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { "content-type": "image/png" },
+    });
+
+    await expect(
+      verifyProductImages(
+        db,
+        testEntityId("product", "charset-param"),
+        memory.ports,
+      ),
+    ).resolves.toEqual([{ imageId: stored.id, storageStatus: "available" }]);
+    expect(memory.updates).toEqual([
+      { imageId: stored.id, integrity: inspected },
+    ]);
+  });
+
   it("retains recorded metadata and marks changed bytes as a mismatch", async () => {
     memory.rows = [{ ...stored, sha256: "original-hash" }];
 
