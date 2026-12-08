@@ -246,7 +246,7 @@ async function identityFindings(db: Database, partyId: string) {
     ),
     remembered AS MATERIALIZED (
       ${rememberedIdentityKeysSql(
-        sql`${partyId}`,
+        sql`${partyId}::uuid`,
         sql`EXISTS (SELECT 1 FROM active_reviews)`,
       )}
     )

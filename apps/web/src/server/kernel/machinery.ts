@@ -234,7 +234,10 @@ function claimRanks(registry: KernelRegistry, scopes: readonly ScopeRef[]) {
                   other."availableAt" = m."availableAt"
                   AND (
                     other.seq < m.seq
-                    OR (other.seq = m.seq AND other."scopeKind" < m.kind)
+                    OR (
+                      other.seq = m.seq
+                      AND (other."scopeKind", other."scopeKey") < (m.kind, m.key)
+                    )
                   )
                 )
               )
