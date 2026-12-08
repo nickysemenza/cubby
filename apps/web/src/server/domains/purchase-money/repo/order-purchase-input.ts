@@ -505,6 +505,33 @@ export async function loadOrderPurchaseInput(
     ),
   ]);
   const allPurchases = unique([...input.purchases, ...purchases.values()]);
+  // A capture whose recorded Purchase lives on under another scope (a legacy
+  // booking, or the survivor of a merge) belongs to that scope's booking: read
+  // the live owners so the order scope routes it there instead of minting a
+  // second Purchase for the same Vendor and printed order ID.
+  const recordedTargets = [
+    ...new Set(
+      observations.flatMap((row) => {
+        const id = row.purchaseId
+          ? (survivorOf.get(row.purchaseId) ?? row.purchaseId)
+          : null;
+        return id && allPurchases.some((p) => p.id === id && !p.deletedAt)
+          ? [id]
+          : [];
+      }),
+    ),
+  ];
+  const recordedOwners = recordedTargets.length
+    ? (
+        await reads.select(
+          recordKey,
+          recordedTargets.map((id) => `record:purchase:${id}`),
+          sql`${recordKey.entity} = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
+            AND ${recordKey.scopeKind} = 'purchaseEvent'
+            AND ${recordKey.entityId} = ANY(${textArrayParam(recordedTargets)}::uuid[])`,
+        )
+      ).filter(isActiveRecordKey)
+    : [];
   const allExpenses = unique([
     ...input.expenses,
     ...expenses,
@@ -551,11 +578,15 @@ export async function loadOrderPurchaseInput(
     ]),
   ]);
   const parties = await reads.rows(ledgerParty, [
-    ...new Set(
-      [...accounts.values()].flatMap((row) =>
+    ...new Set([
+      ...[...accounts.values()].flatMap((row) =>
         row.ledgerPartyId ? [row.ledgerPartyId] : [],
       ),
-    ),
+      // A Purchase's purchaser override can become the charge's purchaser.
+      ...allPurchases.flatMap((row) =>
+        row.purchaserOverrideId ? [row.purchaserOverrideId] : [],
+      ),
+    ]),
   ]);
   const allParties = unique([...input.parties, ...parties.values()]);
   const allAttributions = unique([...input.attributions, ...attributions]);
@@ -584,6 +615,18 @@ export async function loadOrderPurchaseInput(
       const target = allPurchases.find(
         (row) => row.id === targetId && !row.deletedAt,
       );
+      // Without an owner under its own scope, the recorded Purchase's sole
+      // live owner is where the capture is booked.
+      const recordedScopes = [
+        ...new Set(
+          recordedOwners
+            .filter((row) => row.entityId === target?.id)
+            .map((row) => row.scopeKey),
+        ),
+      ];
+      const ownerScope =
+        owner?.scopeKey ??
+        (recordedScopes.length === 1 ? recordedScopes[0] : undefined);
       const source = parseMailSourceKey(observation.sourceExternalKey);
       const original = observation.emailId
         ? sourceMail.get(observation.emailId)
@@ -601,8 +644,8 @@ export async function loadOrderPurchaseInput(
         purchaseDate: target?.date ?? null,
         receivedAt: sameOriginal ? original.receivedAt : null,
         purchaseOwner:
-          target && owner
-            ? { id: target.id, scope: owner.scopeKey }
+          target && ownerScope
+            ? { id: target.id, scope: ownerScope }
             : undefined,
       });
     }),

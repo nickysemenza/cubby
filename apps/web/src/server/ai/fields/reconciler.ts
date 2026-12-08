@@ -35,6 +35,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { prepareFieldQuestions } from "~/server/ai/fields/produce";
+import { liveReferenceValue } from "~/server/ai/fields/reference-value";
 import { productBrandAliases } from "~/server/ai/fields/repo/product-brand-aliases";
 import type { ModelInput } from "~/server/ai/model-asks";
 import {
@@ -1424,9 +1425,19 @@ export function fieldsReconciler(
               proposal,
             });
         if (verdict.kind === "write" && target) {
-          if (authored && valueKey(verdict.value) === valueKey(current))
-            continue;
-          const collision = fieldIdentityConflict(input, field, verdict.value);
+          // A reference names its live record: follow merges, and never write
+          // a record that no longer exists (the column's foreign key refuses it).
+          const value = field.reference
+            ? liveReferenceValue(
+                verdict.value,
+                field.reference,
+                (entity, ref) => c.reference(entity, ref),
+                field.undecided,
+              )
+            : verdict.value;
+          if (value === undefined) continue;
+          if (authored && valueKey(value) === valueKey(current)) continue;
+          const collision = fieldIdentityConflict(input, field, value);
           if (collision) {
             c.gap.agent("Proposed brand matches another Product.", {
               cause: "fields.proposed-brand-matches-another-product",
@@ -1440,11 +1451,11 @@ export function fieldsReconciler(
             currentUndecided &&
             !assignment &&
             proposal?.runnerUp === null &&
-            valueKey(proposal.value) === valueKey(verdict.value);
+            valueKey(proposal.value) === valueKey(value);
           c.patch(
             target,
             input.id,
-            { [field.key]: verdict.value },
+            { [field.key]: value },
             supportedFill
               ? { provenance: { [field.key]: "supported-field-fill" } }
               : undefined,
