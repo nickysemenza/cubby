@@ -6,6 +6,7 @@ import {
 } from "@cubby/schemas/source-transaction-record";
 import { testUserId } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { asc } from "drizzle-orm";
 import { withTestDb } from "tooling/test-setup";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -231,7 +232,6 @@ describe("MCP entity kernel boundary", () => {
       source: "copilot",
       rows: [observation()],
     });
-    const before = await getDb(ctx.db).select().from(sourceTransactionRecord);
     const scoped = (
       await getDb(ctx.db)
         .select(sourceObservationColumns)
@@ -255,6 +255,12 @@ describe("MCP entity kernel boundary", () => {
       },
       ctx.actor,
     );
+    const readRows = () =>
+      getDb(ctx.db)
+        .select()
+        .from(sourceTransactionRecord)
+        .orderBy(asc(sourceTransactionRecord.id));
+    const before = await readRows();
     const response = z.object({
       items: z.array(z.object({ id: z.string() })),
       totalCount: z.number(),
@@ -316,9 +322,7 @@ describe("MCP entity kernel boundary", () => {
         chargeKey: [head.chargeKey.slice(0, -1)],
       }),
     ).toMatchObject({ items: [], totalCount: 0 });
-    expect(await getDb(ctx.db).select().from(sourceTransactionRecord)).toEqual(
-      before,
-    );
+    expect(await readRows()).toEqual(before);
 
     await expect(
       executeEntity(context, {
@@ -331,9 +335,7 @@ describe("MCP entity kernel boundary", () => {
       items: [{ id: head.shortcode }],
       totalCount: 1,
     });
-    expect(await getDb(ctx.db).select().from(sourceTransactionRecord)).toEqual(
-      before,
-    );
+    expect(await readRows()).toEqual(before);
   });
 
   it("executes generated create, partial update, bulk marking, and delete definitions", async () => {
