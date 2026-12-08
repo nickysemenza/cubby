@@ -277,24 +277,20 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         if !observing { PHPhotoLibrary.shared().register(self); observing = true }
         completedLoadingSteps.append("Library observer active")
         loadingStep = "Reading local photos"
-        // Kept only to detect a modificationDate change below (the loop can't consult `index`
-        // for that — it is reset to empty for this load's fresh append-only build-up).
-        let oldIndex = index
+        // The previous load's assets, so the producer can flag edited photos (the loop can't
+        // consult `index` for that — it is reset to empty for this load's fresh build-up).
+        let previous = PhotoAssetsByID(assets: index.assetsByID)
         index = PhotoMonthIndex()
         var clock = ContinuousClock.now
         var publishedFirstBatch = false
-        for await batch in Self.assetBatches() {
+        for await batch in Self.assetBatches(previous: previous) {
             guard generation == token, !Task.isCancelled else { return }
             if let result = batch.fetchResult { fetchResult = result }
             if let total = batch.totalCount { totalAssetCount = total }
-            for asset in batch.assets {
-                if let old = oldIndex.asset(for: asset.localIdentifier),
-                    old.modificationDate != asset.modificationDate
-                {
-                    thumbnails.removeObject(forKey: asset.localIdentifier as NSString)
-                    checked.remove(asset.localIdentifier)
-                    deferredCloudIDs.remove(asset.localIdentifier)
-                }
+            for id in batch.modifiedIDs {
+                thumbnails.removeObject(forKey: id as NSString)
+                checked.remove(id)
+                deferredCloudIDs.remove(id)
             }
             index.append(batch.assets)
             // `count` is cheap (an `Int`) and updates every batch so the "x of y photos" caption
@@ -428,21 +424,9 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
             let state = try await analysisStore.matchState(host: host)
             let hashes = try await analysisStore.hashes(for: unchecked.map(\.localIdentifier))
             let delta = try PhotoMatchDelta(previous: state.indexDigests, current: entries)
-            var queries: [String: HashQuery] = [:]
-            var stored: [String: [DedupCandidate]] = [:]
-            var cold: [PHAsset] = []
-            for asset in unchecked {
-                let id = asset.localIdentifier
-                if let saved = state.matches[id], saved.modificationDate == asset.modificationDate,
-                    saved.hashRevision == PerceptualHash64.algorithmRevision,
-                    let record = hashes[id], Self.isCurrent(record, for: asset)
-                {
-                    queries[id] = Self.hashQuery(for: asset, hash: record.perceptualHash)
-                    stored[id] = saved.candidates
-                } else {
-                    cold.append(asset)
-                }
-            }
+            let partition = await Self.partitionSaved(
+                PhotoAssets(assets: unchecked), saved: state.matches, hashes: hashes)
+            let (queries, stored, cold) = (partition.queries, partition.stored, partition.cold)
             let updated =
                 delta.isEmpty ? stored : try await PhotoMatchStore.apply(delta, to: stored, queries: queries)
             // The index moved while applying (a repair batch): leave everything to the full scan.
@@ -541,9 +525,12 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                 await Task.yield()
                 return true
             }
+            let warmQueries = await Self.warmQueries(
+                for: PhotoAssets(assets: remaining), preloaded: preloadedHashes)
+            guard !Task.isCancelled, generation == token else { return }
             for asset in remaining where !checked.contains(asset.localIdentifier) {
-                if let record = preloadedHashes[asset.localIdentifier], Self.isCurrent(record, for: asset) {
-                    warm[asset.localIdentifier] = Self.hashQuery(for: asset, hash: record.perceptualHash)
+                if let query = warmQueries[asset.localIdentifier] {
+                    warm[asset.localIdentifier] = query
                     if warm.count >= 2_000, !(await flushWarm()) { return }
                 } else {
                     uncached.append(asset)
@@ -803,12 +790,60 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         return Self.hashQuery(for: asset, hash: hash)
     }
 
-    private static func isCurrent(_ record: PhotoHashRecord, for asset: PHAsset) -> Bool {
+    /// Saved results split into those still valid for the unedited photo and the photos that
+    /// need a full match.
+    private struct SavedPartition: @unchecked Sendable {
+        // `@unchecked Sendable`: see `AssetBatch`; built once off the main actor, then only read.
+        var queries: [String: HashQuery] = [:]
+        var stored: [String: [DedupCandidate]] = [:]
+        var cold: [PHAsset] = []
+    }
+
+    /// Off the main actor: each check reads `PHAsset.modificationDate` and pixel size, which
+    /// PhotoKit faults in from its store. Across a large library that blocked the main thread
+    /// for seconds (CUBBY-APPLE-AC, CUBBY-APPLE-94).
+    @concurrent
+    private nonisolated static func partitionSaved(
+        _ unchecked: PhotoAssets, saved: [String: StoredPhotoMatch], hashes: [String: PhotoHashRecord]
+    ) async -> SavedPartition {
+        var partition = SavedPartition()
+        for asset in unchecked.assets {
+            let id = asset.localIdentifier
+            if let match = saved[id], match.modificationDate == asset.modificationDate,
+                match.hashRevision == PerceptualHash64.algorithmRevision,
+                let record = hashes[id], isCurrent(record, for: asset)
+            {
+                partition.queries[id] = hashQuery(for: asset, hash: record.perceptualHash)
+                partition.stored[id] = match.candidates
+            } else {
+                partition.cold.append(asset)
+            }
+        }
+        return partition
+    }
+
+    /// The match query for every asset whose stored fingerprint is still current, built off the
+    /// main actor for the same reason as `partitionSaved`.
+    @concurrent
+    private nonisolated static func warmQueries(
+        for assets: PhotoAssets, preloaded: [String: PhotoHashRecord]
+    ) async -> [String: HashQuery] {
+        var queries: [String: HashQuery] = [:]
+        for asset in assets.assets {
+            guard !Task.isCancelled else { break }
+            if let record = preloaded[asset.localIdentifier], isCurrent(record, for: asset) {
+                queries[asset.localIdentifier] = hashQuery(for: asset, hash: record.perceptualHash)
+            }
+        }
+        return queries
+    }
+
+    private nonisolated static func isCurrent(_ record: PhotoHashRecord, for asset: PHAsset) -> Bool {
         record.hashRevision == PerceptualHash64.algorithmRevision
             && record.modificationDate == asset.modificationDate
     }
 
-    private static func hashQuery(for asset: PHAsset, hash: PerceptualHash64) -> HashQuery {
+    private nonisolated static func hashQuery(for asset: PHAsset, hash: PerceptualHash64) -> HashQuery {
         let ratio =
             Double(max(asset.pixelWidth, asset.pixelHeight))
             / Double(max(1, min(asset.pixelWidth, asset.pixelHeight)))
@@ -842,11 +877,32 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         let assets: [PHAsset]
         let totalCount: Int?
         let fetchResult: PHFetchResult<PHAsset>?
+        /// Assets the previous load held with a different `modificationDate`: edited photos.
+        let modifiedIDs: [String]
     }
 
-    private static func assetBatches() -> AsyncStream<AssetBatch> {
+    /// `PHAsset`s handed to work off the main actor; `@unchecked Sendable` as `AssetBatch`.
+    private struct PhotoAssets: @unchecked Sendable {
+        let assets: [PHAsset]
+    }
+
+    private struct PhotoAssetsByID: @unchecked Sendable {
+        let assets: [String: PHAsset]
+    }
+
+    /// `previous` is compared here, off the main actor: reading each `modificationDate` on the
+    /// main actor faulted every asset in from PhotoKit's store.
+    private static func assetBatches(previous: PhotoAssetsByID) -> AsyncStream<AssetBatch> {
         AsyncStream { continuation in
             let producer = Task.detached(priority: .userInitiated) {
+                func modifiedIDs(_ batch: [PHAsset]) -> [String] {
+                    batch.compactMap { asset in
+                        guard let old = previous.assets[asset.localIdentifier],
+                            old.modificationDate != asset.modificationDate
+                        else { return nil }
+                        return asset.localIdentifier
+                    }
+                }
                 let options = PHFetchOptions()
                 options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
                 let fetched = PHAsset.fetchAssets(with: .image, options: options)
@@ -860,7 +916,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                         continuation.yield(
                             AssetBatch(
                                 assets: batch, totalCount: isFirstBatch ? totalCount : nil,
-                                fetchResult: isFirstBatch ? fetched : nil))
+                                fetchResult: isFirstBatch ? fetched : nil, modifiedIDs: modifiedIDs(batch)))
                         isFirstBatch = false
                         batch.removeAll(keepingCapacity: true)
                     }
@@ -869,7 +925,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
                     continuation.yield(
                         AssetBatch(
                             assets: batch, totalCount: isFirstBatch ? totalCount : nil,
-                            fetchResult: isFirstBatch ? fetched : nil))
+                            fetchResult: isFirstBatch ? fetched : nil, modifiedIDs: modifiedIDs(batch)))
                 }
                 continuation.finish()
             }

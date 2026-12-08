@@ -44,14 +44,24 @@ package enum CubbyTokens {
     package static let onAccent = Color("OnAccent")
     /// Text and glyphs on an `interaction` fill. The Warm Dark link is a light blue, so dark mode
     /// flips to black for contrast; light mode stays white.
+    ///
+    /// UIKit and AppKit resolve a dynamic colour on whatever thread draws, so the provider must
+    /// be `nonisolated`: a closure written inline here inherits the module's MainActor isolation
+    /// and traps in `dispatch_assert_queue_fail` when resolved off the main thread
+    /// (CUBBY-APPLE-98).
     #if os(iOS)
-        package static let onInteraction = Color(
-            uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : .white })
+        package static let onInteraction = Color(uiColor: UIColor(dynamicProvider: onInteractionInk))
+
+        private nonisolated static func onInteractionInk(_ traits: UITraitCollection) -> UIColor {
+            traits.userInterfaceStyle == .dark ? .black : .white
+        }
     #else
         package static let onInteraction = Color(
-            nsColor: NSColor(name: nil) { appearance in
-                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
-            })
+            nsColor: NSColor(name: nil, dynamicProvider: onInteractionInk))
+
+        private nonisolated static func onInteractionInk(_ appearance: NSAppearance) -> NSColor {
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
+        }
     #endif
     /// Citron: Needs You badges and live counts only, always with `signalInk`.
     package static let signal = Color("Signal")

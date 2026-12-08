@@ -2,6 +2,7 @@ import CubbyKit
 import Foundation
 import OSLog
 import Observation
+import Security
 import Sentry
 
 @MainActor @Observable
@@ -74,6 +75,15 @@ package nonisolated enum Diagnostics {
             || host.hasPrefix("127.")
     }
 
+    /// A Debug or Simulator build: its hang stacks are unsymbolicated and never a user's.
+    private static var isLocalBuild: Bool {
+        #if DEBUG || targetEnvironment(simulator)
+            true
+        #else
+            false
+        #endif
+    }
+
     /// First thing in `CubbyApp.init`, before `AppModel` exists, so a crash during model setup is
     /// still caught.
     package static func start(baseURL: URL) {
@@ -93,6 +103,13 @@ package nonisolated enum Diagnostics {
             // presigned PUTs (`PresignedUpload`, which sends only `Content-Type` by contract)
             // and cover-image fetches leave the trace domain and must not carry them.
             options.tracePropagationTargets = [CubbyBaseURL.host(of: baseURL)]
+            // `report` already captures every `CubbyAPIError` with its operation, status and
+            // request id, and the Worker reports its own 5xx; the SDK's failed-request capture
+            // only duplicated both as `HTTPClientError` and skipped the 401/404 filter below.
+            options.enableCaptureFailedRequests = false
+            // Debug and Simulator builds ship no dSYM, so every hang arrives as `?` frames that
+            // split into a new issue per build: most of the project's hang issues were these.
+            options.enableAppHangTracking = !isLocalBuild && environment == "production"
             // No `beforeSend` scrubber: unlike the web's MCP `?key=` history, the app carries no
             // credential in a URL — bearer auth rides in a header (`NativeHTTPTransport`), and
             // `sendDefaultPii = false` keeps headers out of events.
@@ -115,14 +132,16 @@ package nonisolated enum Diagnostics {
         if let auth = error as? AuthError, auth == .invalidCredentials || auth == .rateLimited {
             return diagnostic
         }
-        if let api = error as? CubbyAPIError, api.isUnauthorized || api.status == 404 {
+        if let breadcrumb = expectedOutcome(error) {
             let crumb = Breadcrumb(level: .warning, category: context)
-            crumb.message = "HTTP \(api.status) \(api.operationID)"
+            crumb.message = breadcrumb
             SentrySDK.addBreadcrumb(crumb)
             return diagnostic
         }
+        let fingerprint = DiagnosticGrouping.fingerprint(for: error)
         let sentryId = SentrySDK.capture(error: sentryCapturableError(error)) { [diagnostic] scope in
             scope.setTag(value: context, key: "context")
+            if let fingerprint { scope.setFingerprint(fingerprint) }
             for (key, value) in [
                 ("operation", diagnostic.operation),
                 ("http.status_code", diagnostic.httpStatus.map(String.init)),
@@ -138,6 +157,23 @@ package nonisolated enum Diagnostics {
             diagnostic = diagnostic.attachingClientSentry(eventId: id)
         }
         return diagnostic
+    }
+
+    /// The breadcrumb text for a failure that is expected rather than a defect, or `nil` to
+    /// capture it: a 401 or 404, a server-retired companion lease, a transient network blip,
+    /// and the Simulator's missing keychain entitlement.
+    private static func expectedOutcome(_ error: any Error) -> String? {
+        if let api = error as? CubbyAPIError, api.isUnauthorized || api.status == 404 {
+            return "HTTP \(api.status) \(api.operationID)"
+        }
+        #if targetEnvironment(simulator)
+            if let keychain = error as? KeychainError, keychain.status == errSecMissingEntitlement {
+                return "Keychain \(keychain.status) on Simulator"
+            }
+        #endif
+        guard DiagnosticGrouping.isExpected(error) else { return nil }
+        let nsError = error as NSError
+        return "\(nsError.domain) \(nsError.code)"
     }
 
     /// Raw value of the deprecated `NSURLErrorFailingURLStringErrorKey`; `URLSession` still

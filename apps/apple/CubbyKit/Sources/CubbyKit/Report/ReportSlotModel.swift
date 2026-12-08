@@ -112,7 +112,9 @@ public enum ReportActionError: Error, LocalizedError, Equatable {
 public final class ReportSlotModel: PolledReadOwner {
     public private(set) var ownPresentation: ReportPresentation?
     public var isLoading: Bool { poll.isLoading }
-    public private(set) var loadError: String?
+    /// The last read's failure, kept whole so the app reports the cause, not its text.
+    public private(set) var loadFailure: (any Error)?
+    public var loadError: String? { loadFailure?.localizedDescription }
     public private(set) var busyActionID: String?
     public private(set) var actionError: String?
     public private(set) var actionNotice: String?
@@ -160,6 +162,8 @@ public final class ReportSlotModel: PolledReadOwner {
     public var live: Bool { presentation?.live ?? false }
     public var canLoadMore: Bool { batch == nil && presentation?.nextCursor != nil }
     public var failure: String? { batch.map(\.loadError) ?? loadError }
+    /// The error behind `failure`, for diagnostics.
+    public var failureError: (any Error)? { batch.map(\.loadFailure) ?? loadFailure }
 
     /// Reads the report. A refresh asked for while a read is in flight waits for it and reads
     /// again, so a change made just before (an action) is never hidden behind a stale poll.
@@ -171,9 +175,9 @@ public final class ReportSlotModel: PolledReadOwner {
                 let first = ReportPresentation(try await service.report(slot: slot, id: id, cursor: nil))
                 ownPresentation = laterPages.reduce(first) { $0.appending($1) }
                 noteStatus(first.status)
-                loadError = nil
+                loadFailure = nil
             } catch {
-                loadError = error.localizedDescription
+                loadFailure = error
             }
         }
     }
@@ -187,9 +191,9 @@ public final class ReportSlotModel: PolledReadOwner {
                 laterPages.append(page)
                 ownPresentation = current.appending(page)
                 noteStatus(page.status)
-                loadError = nil
+                loadFailure = nil
             } catch {
-                loadError = error.localizedDescription
+                loadFailure = error
             }
         }
     }

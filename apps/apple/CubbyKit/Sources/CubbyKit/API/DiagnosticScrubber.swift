@@ -93,12 +93,10 @@ public enum DiagnosticScrubber {
             return String(decoding: scrubbed, as: UTF8.self)
         }
         let text = bounded(text)
-        // Possessive quantifiers: an unterminated quote in a long body otherwise backtracks
-        // through every later character at every quote.
         let decoded =
             depth >= embeddedDepthLimit
             ? text
-            : replacingDiagnosticMatches(text, pattern: #""(?:[^"\\]++|\\[\s\S])*+""#) { encoded in
+            : replacingDiagnosticMatches(text, regex: Patterns.quotedString) { encoded in
                 guard let value = try? JSONDecoder().decode(String.self, from: Data(encoded.utf8))
                 else { return encoded }
                 let scrubbed = scrubDiagnosticText(
@@ -108,13 +106,67 @@ public enum DiagnosticScrubber {
                 }
                 return String(decoding: data, as: UTF8.self)
             }
+        let fields = preservingResponseFields ? decoded : redactEchoedFields(decoded)
+        // URL query names may themselves be percent-encoded.
+        let query =
+            preservingResponseFields
+            ? fields
+            : replacingDiagnosticMatches(fields, regex: Patterns.queryField) { field in
+                guard let equal = field.firstIndex(of: "=") else { return field }
+                let encoded = String(field[field.index(after: field.startIndex)..<equal])
+                let name = (encoded.removingPercentEncoding ?? encoded).lowercased().filter(\.isLetter)
+                guard
+                    [
+                        "token", "key", "secret", "password", "passwd", "signature", "credential", "cookie",
+                        "sig",
+                    ].contains(where: name.hasSuffix)
+                else { return field }
+                return String(field[...equal]) + "[REDACTED]"
+            }
+        let replacements =
+            preservingResponseFields
+            ? Patterns.credentials : Patterns.credentials + Patterns.unpreservedCredentials
+        let scrubbed = replacements.reduce(query) { result, replacement in
+            replacement.regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result),
+                withTemplate: replacement.template)
+        }
+        // "Basic" also occurs in ordinary diagnostic prose; a Basic credential decodes to user:password.
+        guard let basic = Patterns.basicCredential else { return scrubbed }
+        return basic.matches(in: scrubbed, range: NSRange(scrubbed.startIndex..., in: scrubbed))
+            .reversed().reduce(scrubbed) { result, match in
+                let value = (scrubbed as NSString).substring(with: match.range(at: 1))
+                guard let bytes = Data(base64Encoded: value),
+                    String(decoding: bytes, as: UTF8.self).contains(":"),
+                    let range = Range(match.range(at: 1), in: result)
+                else { return result }
+                return result.replacingCharacters(in: range, with: "[REDACTED]")
+            }
+    }
+
+    /// Every pattern compiled once per process. Building a dozen `NSRegularExpression`s per call
+    /// (ICU case-folding included) was most of a scrub's cost, and an error view scrubs while
+    /// SwiftUI evaluates its body on the main thread (CUBBY-APPLE-AF).
+    private enum Patterns {
+        struct Replacement: Sendable {
+            let regex: NSRegularExpression
+            let template: String
+        }
+
+        // Possessive quantifiers: an unterminated quote in a long body otherwise backtracks
+        // through every later character at every quote.
+        static let quotedString = compile(#""(?:[^"\\]++|\\[\s\S])*+""#)
+        static let queryField = compile(#"[?&][^=&\s"'<>#{}]+=[^&#\s"'<>{}]*"#)
+        static let basicCredential = compile(#"(?i)\bBasic\s+([A-Za-z0-9+/]{4,}={0,2})"#)
+
         // Keep these credential families aligned with worker-tracing/scrub-error-message.ts.
-        let paginationToken =
+        private static let paginationToken =
             #"[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token"#
-        let labels =
+        private static let labels =
             #"(?:password|passwd|secret|client[-_]?secret|code[-_]?verifier|api_?key|token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|authorization|cookie|set-cookie)"#
-        let value = #"[^\s,;}&"'<>]"#
-        var replacements: [(String, String)] = [
+        private static let value = #"[^\s,;}&"'<>]"#
+
+        static let credentials: [Replacement] = replacements([
             (
                 #"(?im)(\bauthorization\s*:\s*)(?:Bearer|Token|OAuth|Negotiate)\s+[^\s;,"']+"#,
                 "$1[REDACTED]"
@@ -150,52 +202,27 @@ public enum DiagnosticScrubber {
                 "$1[REDACTED]"
             ),
             (#"(?im)\b(request\s+(?:body|payload)\s*[:=]\s*)[^\r\n]+"#, "$1[REDACTED]"),
-        ]
-        if !preservingResponseFields {
-            replacements += [
-                (#"(?i)(\bBearer\s+)[^\s,;"'<>]+"#, "$1[REDACTED]"),
-                (#"(?im)(\b(?:x[-_])?api[-_]?key\s*[:=]\s*)[^\s,;}&"'<>]+"#, "$1[REDACTED]"),
-                (
-                    #"(?im)(\b(?:access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|client[-_]?secret|code[-_]?verifier|set-auth-token)\s*[:=]\s*)[^\s,;}&"'<>]+"#,
-                    "$1[REDACTED]"
-                ),
-            ]
+        ])
+
+        /// Applied after `credentials` unless response fields are preserved for CLI output.
+        static let unpreservedCredentials: [Replacement] = replacements([
+            (#"(?i)(\bBearer\s+)[^\s,;"'<>]+"#, "$1[REDACTED]"),
+            (#"(?im)(\b(?:x[-_])?api[-_]?key\s*[:=]\s*)[^\s,;}&"'<>]+"#, "$1[REDACTED]"),
+            (
+                #"(?im)(\b(?:access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|client[-_]?secret|code[-_]?verifier|set-auth-token)\s*[:=]\s*)[^\s,;}&"'<>]+"#,
+                "$1[REDACTED]"
+            ),
+        ])
+
+        private static func compile(_ pattern: String) -> NSRegularExpression? {
+            try? NSRegularExpression(pattern: pattern)
         }
-        let fields = preservingResponseFields ? decoded : redactEchoedFields(decoded)
-        // URL query names may themselves be percent-encoded.
-        let query =
-            preservingResponseFields
-            ? fields
-            : replacingDiagnosticMatches(
-                fields, pattern: #"[?&][^=&\s"'<>#{}]+=[^&#\s"'<>{}]*"#
-            ) { field in
-                guard let equal = field.firstIndex(of: "=") else { return field }
-                let encoded = String(field[field.index(after: field.startIndex)..<equal])
-                let name = (encoded.removingPercentEncoding ?? encoded).lowercased().filter(\.isLetter)
-                guard
-                    [
-                        "token", "key", "secret", "password", "passwd", "signature", "credential", "cookie",
-                        "sig",
-                    ].contains(where: name.hasSuffix)
-                else { return field }
-                return String(field[...equal]) + "[REDACTED]"
+
+        private static func replacements(_ pairs: [(String, String)]) -> [Replacement] {
+            pairs.compactMap { pattern, template in
+                compile(pattern).map { Replacement(regex: $0, template: template) }
             }
-        let scrubbed = replacements.reduce(query) { result, replacement in
-            result.replacingOccurrences(
-                of: replacement.0, with: replacement.1, options: .regularExpression)
         }
-        // "Basic" also occurs in ordinary diagnostic prose; a Basic credential decodes to user:password.
-        guard let basic = try? NSRegularExpression(pattern: #"(?i)\bBasic\s+([A-Za-z0-9+/]{4,}={0,2})"#)
-        else { return scrubbed }
-        return basic.matches(in: scrubbed, range: NSRange(scrubbed.startIndex..., in: scrubbed))
-            .reversed().reduce(scrubbed) { result, match in
-                let value = (scrubbed as NSString).substring(with: match.range(at: 1))
-                guard let bytes = Data(base64Encoded: value),
-                    String(decoding: bytes, as: UTF8.self).contains(":"),
-                    let range = Range(match.range(at: 1), in: result)
-                else { return result }
-                return result.replacingCharacters(in: range, with: "[REDACTED]")
-            }
     }
 
     /// Plain text can embed a multiline JSON request next to unrelated diagnostic evidence.
@@ -235,9 +262,9 @@ public enum DiagnosticScrubber {
     }
 
     private static func replacingDiagnosticMatches(
-        _ text: String, pattern: String, transform: (String) -> String
+        _ text: String, regex: NSRegularExpression?, transform: (String) -> String
     ) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        guard let regex else { return text }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
             .reversed().reduce(text) { result, match in
                 guard let range = Range(match.range, in: result) else { return result }

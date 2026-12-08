@@ -22,7 +22,9 @@ public final class ReportBatchModel: PolledReadOwner {
     public private(set) var presentations: [ReportSlot: ReportPresentation] = [:]
     public private(set) var isLoaded = false
     public var isLoading: Bool { poll.isLoading }
-    public private(set) var loadError: String?
+    /// The last read's failure, kept whole so the app reports the cause, not its text.
+    public private(set) var loadFailure: (any Error)?
+    public var loadError: String? { loadFailure?.localizedDescription }
     public private(set) var live = false
     /// The record's status as of the last read: a screen whose own header follows the record
     /// (a Run detail) reads it here instead of polling the record separately.
@@ -70,11 +72,11 @@ public final class ReportBatchModel: PolledReadOwner {
                     self.status = status
                     if poll.isStale(status, shown: shownStatus) { onRecordStale?() }
                 }
-                loadError = nil
+                loadFailure = nil
                 isLoaded = true
                 revision += 1
             } catch {
-                loadError = error.localizedDescription
+                loadFailure = error
             }
         }
     }
