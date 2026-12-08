@@ -8,6 +8,7 @@ import {
 import {
   type RunControlAction,
   type ExecutedRunPurpose,
+  type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -41,6 +42,7 @@ import {
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
+  getHouseholdMachineryStub,
   getProviderGateStub,
   getRunStub,
   hasRunActorBinding,
@@ -55,13 +57,16 @@ import {
 
 /**
  * Notify a hosted Run actor and clear any parked provider/shop waiters after
- * the Neon pause or cancellation commits.
+ * the Neon pause or cancellation commits. A cancellation also settles the
+ * Run's HouseholdMachinery summary, since a missing or emptied actor never
+ * lands its own `finishRun` and would otherwise read as live work.
  */
-async function stopHostedRunWork(
+export async function stopHostedRunWork(
   tx: Database,
   owner: {
     id: RunId;
-    purpose: ExecutedRunPurpose;
+    shortcode: string | null;
+    purpose: RunPurpose;
     commitSeq: number | null;
     actorUserId: string | null;
     ledgerPartyId: string | null;
@@ -109,6 +114,27 @@ async function stopHostedRunWork(
         .cancelPendingFetch(owner.id)
         .catch(() => {
           // SILENT: DO cleanup is best-effort; an alarm wake sees the stopped Run.
+        });
+    }
+    if (forwardToActor && action.kind === "cancel") {
+      const machinery = getHouseholdMachineryStub();
+      const now = new Date().toISOString();
+      await machinery
+        ?.finishRun({
+          runId: owner.id,
+          shortcode: owner.shortcode,
+          purpose: owner.purpose,
+          status: "cancelled",
+          waitingCause: null,
+          waitingGateKey: null,
+          waitingDetail: null,
+          retryAt: null,
+          yieldedToDaylight: false,
+          updatedAt: now,
+          finishedAt: now,
+        })
+        .catch(() => {
+          // SILENT: Best-effort; the watchdog prunes a summary whose actor is gone.
         });
     }
   });
@@ -186,6 +212,7 @@ export async function controlWorkflowRun(
         tx,
         {
           id: row.id,
+          shortcode: row.shortcode,
           purpose,
           commitSeq: row.commitSeq,
           actorUserId: row.actorUserId,
@@ -284,6 +311,7 @@ export async function controlWorkflowRun(
       tx,
       {
         id: row.id,
+        shortcode: row.shortcode,
         purpose,
         commitSeq: row.commitSeq,
         actorUserId: row.actorUserId,

@@ -21,6 +21,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { RUN_ASK_OUTCOME_WAIT, runStatus } from "@cubby/schemas/run-fields";
+import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { getTableColumns, getTableName, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -1108,6 +1109,7 @@ export async function readBackgroundWork(
           WHERE r.id = ANY(${textArrayParam(activeRunIds)}::uuid[])
             AND ${notDeleted("r")}
             AND r."retiredAt" IS NULL
+            AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))
             AND ${workRunVisibleTo(sql`r`, viewer.userId)}
             AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)
         `)

@@ -1633,6 +1633,16 @@ describe("machinery.backgroundWork MCP read", () => {
         values: { purpose: "background" as const, ledgerPartyId: null },
         visibleTo: "none",
       },
+      {
+        // Reaped in Neon while its actor's summary never settled.
+        key: "synthetic-reaped-mine",
+        values: {
+          status: "failed" as const,
+          failureCode: "stale_run_reaped",
+          endedAt: new Date(),
+        },
+        visibleTo: "none",
+      },
     ];
     const runs = await Promise.all(
       cases.map(async (entry) => {
@@ -1736,7 +1746,11 @@ describe("machinery.backgroundWork MCP read", () => {
           ),
         ].sort(),
       ).toEqual(expected);
-      for (const entry of runs.filter((entry) => entry.visibleTo !== who))
+      // An ended Run's own record scope may still name it; only its Run row must go.
+      for (const entry of runs.filter(
+        (entry) =>
+          entry.visibleTo !== who && entry.key !== "synthetic-reaped-mine",
+      ))
         expect(JSON.stringify(snapshot)).not.toContain(entry.row.shortcode);
     }
     expect(
