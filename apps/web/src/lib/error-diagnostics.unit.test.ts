@@ -7,21 +7,86 @@ import {
 } from "./error-diagnostics";
 
 describe("error diagnostics", () => {
-  it("captures only a scrubbed message, without causes or properties", () => {
+  it("captures only scrubbed messages, without response or arbitrary properties", () => {
     const upstream = Object.assign(
       new TypeError(
         'Gmail 401: {"error":"invalid_grant","refresh_token":"synthetic-token"}',
         { cause: new Error("Authorization: Bearer synthetic-bearer") },
       ),
-      { body: "access_token=synthetic-token" },
+      {
+        body: "access_token=synthetic-token",
+        response: { headers: { authorization: "Bearer synthetic-bearer" } },
+      },
     );
     const copy = scrubbedError(upstream);
     expect(copy.name).toBe("TypeError");
     expect(copy.message).toContain("invalid_grant");
-    expect(copy.cause).toBeUndefined();
-    expect(JSON.stringify({ ...copy, message: copy.message })).not.toMatch(
-      /synthetic-(token|bearer)/,
+    expect(copy).not.toHaveProperty("body");
+    expect(copy).not.toHaveProperty("response");
+    expect(copy.cause).toBeInstanceOf(Error);
+    const cause = copy.cause as Error;
+    expect(cause.message).toContain("Authorization");
+    expect(
+      JSON.stringify([
+        { ...copy, message: copy.message },
+        { ...cause, message: cause.message },
+      ]),
+    ).not.toMatch(/synthetic-(token|bearer)/);
+  });
+
+  it("keeps a scrubbed driver cause with its Postgres diagnostics", () => {
+    const driver = Object.assign(
+      new Error('duplicate key value violates unique constraint "Thing_pkey"'),
+      {
+        name: "NeonDbError",
+        code: "23505",
+        detail:
+          "Key (id)=(synthetic) already exists, password=synthetic-secret",
+        constraint: "Thing_pkey",
+        routine: "_bt_check_unique",
+        severity: { nested: true },
+        client: { password: "synthetic-secret" },
+      },
     );
+    const copy = scrubbedError(
+      new Error("Failed query: insert into thing", { cause: driver }),
+    );
+    const cause = copy.cause as Error & Record<string, unknown>;
+    expect(copy.message).toBe("Failed query: insert into thing");
+    expect(cause.name).toBe("NeonDbError");
+    expect(cause.message).toContain("Thing_pkey");
+    expect(cause).toMatchObject({
+      code: "23505",
+      constraint: "Thing_pkey",
+      routine: "_bt_check_unique",
+    });
+    expect(cause.detail).toContain("already exists");
+    expect(cause).not.toHaveProperty("severity");
+    expect(cause).not.toHaveProperty("client");
+    expect(JSON.stringify(cause)).not.toContain("synthetic-secret");
+  });
+
+  it("bounds cyclic and deep cause chains", () => {
+    const first = new Error("first");
+    const second = new Error("second", { cause: first });
+    first.cause = second;
+    const cyclic = scrubbedError(first);
+    expect((cyclic.cause as Error).message).toBe("second");
+    expect((cyclic.cause as Error).cause).toBeUndefined();
+
+    let deep = new Error("level 0");
+    for (let level = 1; level <= 20; level++)
+      deep = new Error(`level ${level}`, { cause: deep });
+    let depth = 0;
+    for (let node = scrubbedError(deep); node.cause; depth++)
+      node = node.cause as Error;
+    expect(depth).toBe(6);
+  });
+
+  it("captures a thrown primitive without a cause", () => {
+    const copy = scrubbedError("token=synthetic-token");
+    expect(copy.cause).toBeUndefined();
+    expect(copy.message).not.toContain("synthetic-token");
   });
 
   it("retains driver causes including Drizzle SQL and parameters", () => {
