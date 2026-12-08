@@ -59,7 +59,15 @@ export type BankInput = {
     transactionId: string | null;
     deferredToProviderId: string | null;
   }[];
-  history: { id: string; kind: string | null }[];
+  /**
+   * Past manual rows at this merchant. `direction` follows the row's amount
+   * (Cubby convention: positive is money out); null when it has none.
+   */
+  history: {
+    id: string;
+    kind: string | null;
+    direction: "outflow" | "inflow" | null;
+  }[];
   accepted: typeof financialTransaction.$inferSelect | null;
   dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
   /** Another bank event attaches, or another live occurrence accepts, this scope's transaction. */
