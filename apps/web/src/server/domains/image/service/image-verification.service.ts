@@ -46,6 +46,9 @@ const productionImageVerificationPorts: ImageVerificationPorts = {
   inspectImageFile,
 };
 
+const normalizeMimeType = (value: string): string =>
+  value.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
 /** Verify stored bytes only when explicitly requested. This backfills legacy
  * rows without making product/detail reads perform R2 network I/O. */
 export const verifyImageRows = async (
@@ -71,11 +74,12 @@ export const verifyImageRows = async (
     if (!response.ok)
       throw new Error(`Failed to read ${row.key}: ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
-    const storedContentType = response.headers
-      .get("content-type")
-      ?.split(";", 1)[0]
-      ?.trim()
-      .toLowerCase();
+    const rawStoredContentType = response.headers.get("content-type");
+    const storedContentType =
+      rawStoredContentType !== null
+        ? normalizeMimeType(rawStoredContentType)
+        : undefined;
+    const expectedContentType = normalizeMimeType(row.contentType);
     const inspected = await ports
       .inspectImageFile(bytes, row.contentType)
       .catch((error) => {
@@ -92,7 +96,7 @@ export const verifyImageRows = async (
     const metadataMismatch =
       !inspected ||
       (storedContentType !== undefined &&
-        storedContentType !== row.contentType.toLowerCase()) ||
+        storedContentType !== expectedContentType) ||
       bytes.length !== row.size ||
       (!swappedDimensions &&
         row.width !== null &&
