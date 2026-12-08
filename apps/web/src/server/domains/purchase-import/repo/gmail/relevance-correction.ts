@@ -43,6 +43,7 @@ import {
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { createAppError } from "~/server/errors/app-error";
 import { reconcileNow } from "~/server/kernel/api";
 
 import {
@@ -64,7 +65,12 @@ import {
   type PreparedOrderMailContent,
 } from "./persistence";
 import { gmailProviderForUser } from "./provider";
-import { boundedAttachment, exactMemberEmail } from "./real-time";
+import {
+  boundedAttachment,
+  exactMemberEmail,
+  excludedGmailOriginal,
+  missingGmailOriginal,
+} from "./real-time";
 
 type OwnedEmail = typeof emailTable.$inferSelect;
 async function correctionOwner(
@@ -86,7 +92,10 @@ async function correctionOwner(
     )
     .limit(1);
   if (!reference)
-    throw new Error("No live Gmail Email matches this correction.");
+    throw createAppError(
+      "EMAIL_NOT_FOUND",
+      "No live Gmail Email matches this correction.",
+    );
   const ownership = await exactMemberEmail(
     db,
     { mailboxId: reference.mailboxId, messageId: reference.messageId },
@@ -95,10 +104,14 @@ async function correctionOwner(
   );
   const { email } = ownership;
   if (email.id !== reference.id || email.checksum !== input.expectedChecksum)
-    throw new Error("Email correction checksum or original identity changed.");
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email correction checksum or original identity changed; read the Email again.",
+    );
   if (await deferClassificationRefresh(db, "classification_only", email))
-    throw new Error(
-      "Email correction refuses an admitted or ambiguous Run assignment; its original stays frozen.",
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Email correction refuses an admitted or ambiguous Run assignment; its original stays frozen until that Run settles it.",
     );
   return ownership;
 }
@@ -117,7 +130,7 @@ async function observedRead<T>(
       httpStatus: error instanceof GmailApiError ? error.status : null,
       error: error instanceof Error ? error.message : String(error),
     });
-    throw error;
+    throw missingGmailOriginal(error);
   }
 }
 function validateCorrectionOriginal(normalized: GmailNormalizedMessage) {
@@ -126,7 +139,7 @@ function validateCorrectionOriginal(normalized: GmailNormalizedMessage) {
       (label) => label === "SPAM" || label === "TRASH",
     )
   )
-    throw new Error("Email correction original is excluded in Spam or Trash.");
+    throw excludedGmailOriginal("The Email correction original");
   const body = [normalized.mail.bodyText ?? "", normalized.mail.bodyHtml ?? ""];
   if (
     body.reduce(
