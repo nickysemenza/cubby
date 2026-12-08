@@ -3227,6 +3227,19 @@ Rules:
         // index @>/&&/= ANY. EXPLAIN confirms a seq scan with a per-row SubPlan
         // either way, so the index was pure write cost.
         { trigram: "name" },
+        // Pre-filter candidate Products for productBrandAliases via GIN trigram
+        // `<%` instead of scanning every live Product on Vendor alias edits.
+        {
+          name: "Product_brand_basis_trgm_idx",
+          on: [
+            {
+              sql: "(lower(coalesce({name}, '') || ' ' || coalesce({model}, '') || ' ' || coalesce({notes}, ''))) gin_trgm_ops",
+            },
+          ],
+          using: "gin",
+          fastupdate: false,
+          where: "{deletedAt} IS NULL",
+        },
         { on: ["name", "brandId"] },
       ],
       // Values come from the `kind` select options. Widening the value array

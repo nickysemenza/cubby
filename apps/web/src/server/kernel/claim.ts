@@ -651,6 +651,40 @@ export const livePartitionClaims = (partition: SQL, at: SQL): SQL => sql`(
   SELECT count(*) FROM "Ask" WHERE "claimPartition" = ${partition} AND "claimToken" IS NOT NULL AND "claimDeadline" > ${at} AND "cancelledAt" IS NULL
 )::int`;
 
+const BACKGROUND_STATEMENT_TIMEOUT_MS = 60_000;
+
+/**
+ * Cap `statement_timeout` locally inside a background runner transaction
+ * without loosening any tighter outer limit, so `neondb_owner`
+ * (`statement_timeout = 0`) cannot pin an origin slot for minutes.
+ */
+export async function applyBackgroundStatementTimeout(
+  q: Pick<RepositoryQueryClient, "execute">,
+  statementMs = BACKGROUND_STATEMENT_TIMEOUT_MS,
+): Promise<void> {
+  await q.execute(sql`
+    SELECT set_config(
+      'statement_timeout',
+      least(
+        (SELECT nullif(setting::int, 0) FROM pg_settings WHERE name = 'statement_timeout'),
+        ${statementMs}
+      )::text,
+      true
+    )`);
+}
+
+/** Run a pure-DB background runner step inside a transaction with a local statement_timeout cap. */
+export function withBackgroundStatementTimeout<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+  statementMs = BACKGROUND_STATEMENT_TIMEOUT_MS,
+): Promise<T> {
+  return repositoryTransactionDatabase(db, async (tx) => {
+    await applyBackgroundStatementTimeout(repositoryQueries(tx), statementMs);
+    return work(tx);
+  });
+}
+
 /** Serialize only slot admission; no network work holds this transaction. */
 async function withPartition<T>(
   db: Database,
@@ -665,6 +699,7 @@ async function withPartition<T>(
   let parked = false;
   const result = await repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
+    await applyBackgroundStatementTimeout(q);
     await q.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended('kernel.partition:' || ${limit.partition}, 0))`,
     );
@@ -1125,10 +1160,12 @@ export async function stopUnregisteredWork(
 ): Promise<void> {
   const checked = lastUnregisteredCheck.get(registry) ?? 0;
   if (Date.now() - checked < UNREGISTERED_CHECK_MS) return;
-  const unregistered = await repositoryQueries(db).execute<{
-    kind: string;
-    key: string;
-  }>(sql`
+  await withBackgroundStatementTimeout(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const unregistered = await q.execute<{
+      kind: string;
+      key: string;
+    }>(sql`
     WITH scopes AS (
       UPDATE "ScopeDirty" SET "claimToken" = NULL, "claimDeadline" = NULL,
         "lastError" = ${UNREGISTERED_RECONCILER} || "scopeKind"
@@ -1144,12 +1181,13 @@ export async function stopUnregisteredWork(
       SELECT "scopeKind", "scopeKey", 0, 'unregistered', ${"stuck"}, ${"failed"}, "lastError" FROM scopes
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET stage = ${"stuck"}, "errorClass" = ${"failed"}, error = excluded.error
       RETURNING "scopeKind" AS kind, "scopeKey" AS key`);
-  if (unregistered.rows.length)
-    await syncWorkItemsForScopes(
-      repositoryQueries(db),
-      unregistered.rows,
-      workItemConsumers(registry),
-    );
+    if (unregistered.rows.length)
+      await syncWorkItemsForScopes(
+        q,
+        unregistered.rows,
+        workItemConsumers(registry),
+      );
+  });
   lastUnregisteredCheck.set(registry, Date.now());
 }
 

@@ -35,7 +35,12 @@ import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 import { recordPassPageMetric } from "~/server/observability/analytics-engine";
 import { withTrace } from "~/server/observability/tracing";
 
-import { CLAIM_LEASE_MS, ClaimLapsedError, rawError } from "./claim";
+import {
+  applyBackgroundStatementTimeout,
+  CLAIM_LEASE_MS,
+  ClaimLapsedError,
+  rawError,
+} from "./claim";
 import {
   kernelSliceExpired,
   touchDrainWork,
@@ -495,9 +500,10 @@ export async function runDispatchedPass(
         const failure = classifyWorkFailure(error);
         const raw = rawError(error);
         if (pass.afterFailure && failure.kind !== "interrupted") {
-          await repositoryTransactionDatabase(db, (tx) =>
-            pass.afterFailure!(tx, cursor),
-          );
+          await repositoryTransactionDatabase(db, async (tx) => {
+            await applyBackgroundStatementTimeout(repositoryQueries(tx));
+            await pass.afterFailure!(tx, cursor);
+          });
         }
 
         const failureKind =
