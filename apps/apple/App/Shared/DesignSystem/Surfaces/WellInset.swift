@@ -1,0 +1,20 @@
+import SwiftUI
+
+/// The Well step of the concentric ladder: a recessed 9pt region inside a sheet for quoted
+/// evidence, raw payloads, inline steppers, and grouped facts.
+struct WellInset<Content: View>: View {
+    private let padding: CGFloat
+    private let content: Content
+
+    init(padding: CGFloat = CubbyTokens.Space.sm, @ViewBuilder content: () -> Content) {
+        self.padding = padding
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(padding)
+            .sunroomSurface(.well)
+    }
+}

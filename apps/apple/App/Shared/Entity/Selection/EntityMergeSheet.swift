@@ -82,7 +82,7 @@ struct EntityMergeSheet: View {
                     Section {
                         ForEach(model.blockers, id: \.self) { blocker in
                             Label(blocker, systemImage: "exclamationmark.octagon")
-                                .foregroundStyle(FieldGuideTokens.destructive)
+                                .foregroundStyle(CubbyTokens.destructive)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } header: {
@@ -167,7 +167,7 @@ struct EntityMergeSheet: View {
             ForEach(mergedAway, id: \.id) { candidate in
                 if !candidate.connections.isEmpty {
                     Text(candidate.name ?? candidate.id)
-                        .font(.fieldGuideLabel)
+                        .font(.cubbyLabel)
                         .foregroundStyle(.secondary)
                     ForEach(candidate.connections, id: \.edgeKey) { group in
                         connectionRow(group)
@@ -184,14 +184,14 @@ struct EntityMergeSheet: View {
 
     private func connectionRow(_ group: EntityConnectionGroup) -> some View {
         let blocking = group.disposition?.effect == .block
-        return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             LabeledContent("\(group.label) (\(ValueFormat.count(group.count)))") {
                 let phrase = dispositionPhrase(group.disposition?.effect)
                 if let outcome = dispositionOutcome(group.disposition?.effect) {
                     ActionChip(outcome: outcome, text: phrase)
                 } else {
                     Text(phrase)
-                        .foregroundStyle(blocking ? FieldGuideTokens.destructive : .secondary)
+                        .foregroundStyle(blocking ? CubbyTokens.destructive : .secondary)
                 }
             }
             if let description = group.disposition?.description {

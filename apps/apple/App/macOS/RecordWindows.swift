@@ -13,7 +13,7 @@ struct RecordWindowScene: Scene {
             if let record = selection.wrappedValue {
                 RecordWindow(record: record)
                     .environment(model)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
             }
         }
         .defaultSize(width: 760, height: 860)

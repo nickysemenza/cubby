@@ -10,14 +10,11 @@ import type { GroupSummaryModel } from "~/entity/entity-list/group-drill-down";
 import { EntityPivot } from "~/entity/entity-list/pivot/entity-pivot";
 import { WorkActions } from "~/entity/work-queue/work-actions";
 import { formatCount } from "~/lib/number-format";
-import { IndexedSections } from "~/ui/data-table/indexed-sections";
-import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
-import { Panel } from "~/ui/layout/panel";
+import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Button } from "~/ui/primitives/button";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { Panel } from "~/ui/surfaces/panel";
 
 export function WorkQueueSummary({
   data,

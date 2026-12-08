@@ -7,9 +7,9 @@ import type {
   PipelinesPane,
   WorkQueueSearch,
 } from "~/features/work-queue/work-queue-search";
-import { Picker } from "~/ui/combobox/picker";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Stack } from "~/ui/layout/stack";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { Picker } from "~/ui/forms/picker";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { QueueSchedulerPage } from "./queue-scheduler-page";
 import { ScheduledJobsSection } from "./scheduled-jobs";

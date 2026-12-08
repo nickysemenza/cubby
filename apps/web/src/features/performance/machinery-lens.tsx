@@ -1,6 +1,6 @@
 import { Suspense, useEffect } from "react";
 
-import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
+import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
 /** ⌘⇧. on a Mac, Ctrl+Shift+. elsewhere; Shift turns "." into ">" on US keys. */

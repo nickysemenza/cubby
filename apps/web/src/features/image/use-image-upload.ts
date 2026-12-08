@@ -9,7 +9,7 @@ import { z } from "zod";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { putPresignedObject } from "~/lib/presigned-upload";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 export interface UploadedImage {
   id: string;

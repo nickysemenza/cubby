@@ -1,13 +1,14 @@
 import type { NutrientSummary, NutritionInfo } from "@cubby/usda";
 import { useMemo } from "react";
 
-import RTable from "../../entity/table/table";
-import { useTableColumnLayout } from "../../ui/data-table/column-layout";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   useCubbyTable,
-} from "../../ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+
+import RTable from "../../entity/table/table";
 
 export const NutritionInfoTable: React.FC<{
   n: NutritionInfo;

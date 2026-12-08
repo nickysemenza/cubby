@@ -45,7 +45,7 @@ import {
 import { AutoSuggestSlot } from "~/entity/suggestions/auto-suggest-slot";
 import { basisValueOf } from "~/entity/suggestions/field-suggestion";
 import { FormFieldResolution } from "~/entity/suggestions/form-field-resolution";
-import { isReferencePickerEntity } from "~/ui/combobox/reference-picker-entities";
+import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 
 const EntityEditFieldScopeContext = createContext<string | undefined>(
   undefined,
@@ -79,10 +79,10 @@ import {
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Textarea } from "~/ui/primitives/textarea";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
 
 import {
   entityFieldPresentation,

@@ -1,9 +1,9 @@
 import type { MerchantVendorInference } from "@cubby/schemas/financial-transaction";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const supportCopy = (count: number) =>
   `${count} previously settled ${count === 1 ? "transaction" : "transactions"}`;

@@ -1,66 +1,104 @@
 ---
-name: Cubby Dense Utility
-description: Dense, flat desktop workspaces in light or dark appearance, on a white or near-black surface with cool grey panels, one blue for links and primary controls, colour only for meaning, and record context beside every list.
+name: Cubby Sunroom Hybrid
+description: Botanica-default Sunroom Hybrid for the household record tool — warm Light and Warm Dark from one token source, a concentric Canvas → Tray → Sheet → Well ladder, colour that only ever means place, state, attention or urgency, and an iridescent hairline reserved for unconfirmed machinery proposals.
 ---
 
-# Design System: Cubby
+# Design System: Cubby — Sunroom Hybrid (Botanica)
 
 ## Overview
 
-Cubby is a very dense desktop utility, because vertical space is the scarce resource on a desktop record tool and width is not. A flat white working surface (#FFFFFF), a cool grey sidebar (#F7F8FA), 1px dividers, aligned facts and state marks make household records easy to scan and edit. Colour carries meaning only: state, progress, links and the primary action, money direction, and the area marker in the sidebar and breadcrumb. Mobile web remains usable; native Swift apps own fieldwork. Web follows the system light or dark appearance unless this browser's Settings → Appearance picks Light or Dark; hosted native workspaces always follow the system. The resolved scheme is `data-theme` on `<html>`, set before first paint; the dark palette is defined in the design tokens and `src/styles.css`, and components take dark colour only from those tokens.
+Cubby is a household record tool that you scan more than you read. Sunroom Hybrid keeps every record one glance away while softening the surface: warm paper neutrals, concentric radii, system type and SF Mono figures. Web and Apple OS 27 share one palette 1:1. Light and Warm Dark are both first-class, and neither is a cool-vs-warm split.
 
-**Key Characteristics:**
-
-- Dense desktop workspaces with visible information and actions: 12px body, 24px navigation items, 22px table rows (54px with a second line) and 22px column headers.
-- Density belongs to fine-pointer desktops. Below 768px, on coarse pointers and in hosted native workspaces (`:root[data-hosted-workspace]`), the base scale stays: 13px body, 28px navigation, 32px rows (54px with a second line), 44px phone targets, and those hosted workspaces keep their shipped colors and radii. One block in `src/styles.css` owns the switch; components consume `--table-row-height`, `--table-header-height`, `--nav-row-height`, `--pill-height`, `--record-pill-height`, `--fact-row-height`, `--control-height*`, `--input-height` and `--section-gap` rather than fixed heights.
-- Lists open records in a side inspector; the full record page is one sheet on a cool grey canvas: figures run across, properties run down the side, and records fill the middle.
-- Restrained color, the system sans with system mono figures, and flat 1px separators; record pages, the inspector, Settings, Today and the Work queue group their content in flat bordered cards on the page canvas.
-
-The canonical token source, `packages/design-tokens/tokens.json`, owns the palette, spacing, fonts, and separate web geometry (`packages/design-tokens/brand.css` is generated from it). Change tokens and CSS sources rather than generated outputs.
+- **One token source.** `packages/design-tokens/tokens.json` generates `packages/design-tokens/brand.css` (web) and the Apple `Colors.xcassets` / `CubbyTokens.swift`. `apps/web/src/styles.css` maps those `--brand-*` values onto semantic Tailwind roles. Change the tokens or `styles.css`, never the generated output.
+- **Appearance.** `data-theme` on `<html>` holds the resolved scheme (`system` / `light` / `dark`, see `lib/hooks/use-appearance`). It is set before first paint. Components never branch on theme: they bind semantic tokens, and `styles.css` redefines those tokens under `[data-theme="dark"]`. Tailwind `dark:` variants are banned (`cubby/no-dark-variant`).
+- **Type.** The system stack is SF Pro / `system-ui` for text and SF Mono / `ui-monospace` with `tabular-nums` for shortcodes, money, counts and figures. It loads in 0ms. Body text is 14px, dense controls 13px, headings 21–26px at weight 650 with `-0.025em` tracking, and hero KPI figures 28–36px SF Mono at regular weight (400). Hierarchy comes from size, never from bolder figures. Nothing renders under 11px.
 
 ## Colors
 
-### Primary
+### Concentric surface ladder
 
-One blue (#2563EB, dark #58A6FF) marks links, focus rings, primary controls and needs-you pills; ink (#1F2328, dark #E6EDF3) carries text and secondary ink (#656D76, dark #9198A1) carries labels. Work state uses meaning-only colours (`running`, `done`, `failed`, `stalled`, hollow `queued`, `paused`, completed progress). Every text pair maintains at least 4.5:1 contrast and every mark or fill at least 3:1 in both appearances. Citron remains one cell of the ink shelf-grid logo and a sparse focus mark; it never means success or warning.
+Each surface nests inside the one before it, and each inner radius is smaller than the one around it.
 
-### Secondary
+| Surface    | Light     | Warm Dark | Radius               | Tailwind                                 | Use                                                                  |
+| ---------- | --------- | --------- | -------------------- | ---------------------------------------- | -------------------------------------------------------------------- |
+| **Canvas** | `#F6F4EE` | `#131210` | —                    | `bg-canvas` / `bg-background`            | The page behind everything                                           |
+| **Tray**   | `#ECE8DF` | `#1B1A17` | 18px `rounded-tray`  | `bg-tray`, `<Tray>`                      | Grouping band: sidebar, section trays, sheet edges                   |
+| **Sheet**  | `#FFFFFF` | `#23211E` | 13px `rounded-sheet` | `bg-sheet` / `bg-card`, `<SunroomSheet>` | Working surface: record pages, dialogs, popovers, tables, calendar   |
+| **Well**   | `#F3F0E8` | `#171613` | 9px `rounded-well`   | `bg-well` / `bg-muted`, `<Well>`         | Inset inside a Sheet: entity pills, inputs at rest, tab tracks, code |
 
-Domain hues mark wayfinding across Plan (purple), Cook (ochre), Pantry (teal), Garden (olive), House (terracotta), Purchases (rose), and Finance (blue), plus calendar event edges. Identity glyphs and category pills outside navigation stay neutral ink and quiet tints. Positive, warning, destructive, info, and neutral status tokens communicate condition with text or icons rather than decorative colour.
+Hairlines are warm: `border-border` (`#E1DDD3` / `#2F2D28`), and `border-hairline-strong` (`#CFCAC0` / `#423F38`) for hover and emphasis. Controls use `rounded-control` (9px) and chips use `rounded-chip` (7px). Shared surface primitives live in `ui/surfaces/sunroom.tsx`: `Tray`, `TrayHeader`, `TrayTitle`, `SunroomSheet`, `Well`, `DomainDot` and `MonogramTile`.
 
-### Action
+### Colour grammar (non-negotiable)
 
-Action color marks pending decisions: create is blue, link/attach is neutral graphite, change is muted ochre, and remove is destructive.
+Colour always means something. Each role has exactly one job:
 
-### Neutral
+- **Domain = Place.** A record's home area tints its dot, monogram tile, calendar edge and sidebar section: Plan (plum `domain-plan`), Cook (amber `domain-cook`), Pantry/Inventory (teal `domain-pantry`), Garden (olive `domain-garden`), House (terracotta `domain-house`), Purchases (rose `domain-purchases`), Finance (cobalt `domain-finance`). Each also has a `*-surface` tint for monogram fills. A domain hue never encodes condition.
+- **Condition = State.** Positive (pine/mint `positive`), Warning (amber `warning` / `warning-ink`), Destructive (crimson `destructive`), Running (ocean `running` / `info`). Each pairs with its `*-surface` fill. A state is always a glyph plus a label (`StateBadge`, `STAGE_PRESENTATION`), never colour alone.
+- **Attention = Citron.** `bg-signal text-signal-ink` (`#DDF065` light, `#C8E65B` dark, always with dark ink) is used only for Needs You badges, the Needs You stage pill, and live counts. It never means success, warning or focus. Use `<Badge variant="signal">` or `<Alert variant="signal">`.
+- **Urgency = Terracotta.** `text-urgency` / `bg-urgency-surface` (`#C8553D` / `#EC7D5E`) marks low-stock countdowns, overdue tasks and the telemetry "now" line. Use `<Badge variant="urgency">`.
+- **Primary action = Botanica.** The one filled CTA per view is `bg-primary text-primary-foreground hover:bg-primary-hover`: forest `#1B4332` in light and electric citron `#C8E65B` with dark ink in Warm Dark. Links are `text-link` blue with `bg-link-surface` for selected link chips.
+- **Iridescent hairline = unconfirmed AI proposal only.** The `conic-gradient` border (`--brand-iridescent-border`, `IridescentProposalFrame` in `ui/machinery/`) marks a machinery proposal the household has not yet confirmed or dismissed. It disappears on decision. It is never decoration, a focus ring, or an ordinary card border.
 
-The white working surface (#FFFFFF / #0D1117), page canvas (#F5F6F8 / #010409), sidebar (#F7F8FA / #10151C), inset (#F4F5F7 / #181E26), and 1px hairlines (#E5E7EB / #2A3038) separate regions without decorating every record. Hosted native workspaces keep warm dark values from the native dark tokens.
+## Component architecture: six owned layers
 
-## Typography
+`apps/web/src/ui/` is six layers. Base UI (`@base-ui/react`) supplies behaviour (focus traps, popovers, dialogs, menus, ARIA). Visual skins are owned here; nothing is pulled from shadcn/ReUI registries.
 
-System sans (`system-ui`, SF Pro on Apple platforms) serves identity, body, labels, controls, and tables; system mono (`ui-monospace`, SF Mono) serves shortcodes, money, counts, and tabular figures. Desktop scales 11/12/13/15/20px (`text-xs` 11px captions/headers, `text-sm` 12px body, `text-base` 13px row titles/facts, `text-lg` 15px section titles, `text-xl` 20px page/record titles, `text-md` 12px controls; phone/coarse base raises body to 13px and captions to 12px). Nothing renders under 11px. Hierarchy comes from size and weight with sentence-case labels.
+| Layer         | Folder           | Owns                                                                                                                                                                                                         |
+| ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Primitives | `ui/primitives/` | `Button`, `Badge` / `Pill`, `Alert`, `Input`, `Textarea`, `Tabs` (counted), `Dialog`, `AlertDialog`, `Popover`, `Sheet`, `Tooltip`, `DropdownMenu`, `Select`, `Kbd`, `Skeleton`, `Spinner`, toasts, `Avatar` |
+| 2. Surfaces   | `ui/surfaces/`   | `Tray` / `SunroomSheet` / `Well`, `Overlay`, `SidePanel`, `PeekPopover`, `NestedSheet`, page header and route tabs, layouts, popover elevation                                                               |
+| 3. Data-Ink   | `ui/data-ink/`   | Entity table (46px ↔ 30px), `NivoChartCard`, spark bars, meter bars, `CurrencyValue`, `DateDisplay`, matrices, trees                                                                                         |
+| 4. Machinery  | `ui/machinery/`  | `IridescentProposalFrame`, `ProvenanceGlyph`, `LifecycleStepper`, `DispatchWidget`, value marks and source stacks                                                                                            |
+| 5. Domain     | `ui/domain/`     | `RecordPill`, `StateBadge`, `RecordList`, `KeyNumbers`, `ChipCluster`, `FilterChips`, `KindTag`, `MediaCover`, `IconTile`, facts and ledger                                                                  |
+| 6. Forms      | `ui/forms/`      | Fields, `Picker` / entity combobox, date spans, file drop, quantity and number inputs, chips input, sortable lists                                                                                           |
 
-## Layout & Elevation
+Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/features/calendar/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/features/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
 
-- Collapsible desktop sidebar (`176px` expanded / `40px` rail) owns global search and create (`Cmd+K`); there is no global desktop command header. Hub pages share one `36px` header row with underline tabs (`44px` on phone).
-- Width adapts to pane width (stepping around `912px`/`1100px`), never wrapping whole pages horizontally; only wide tables scroll horizontally inside their band.
-- Resting sections are open and flat, separated by 1px hairlines and whitespace; record cards use a 1px border and no shadow. Shadows belong only to floating layers (`Overlay`, popovers, menus, dialogs).
-- Motion marks arrival and consequence (`--brand-motion-exit` 100ms, `-fast` 120ms, `-standard` 180ms, `-slow` 240ms), respects reduced motion, animates only opacity/transform, and never slows keyboard navigation (`J`/`K`, `Enter`, `Esc`) or adds staggered row entrances, skeleton shimmer, or `transition-all`.
+### Primitive contract
 
-## Shapes
+- **Button.** It uses `rounded-control` and a warm hairline. Variants are `default` (Botanica CTA), `outline` (Sheet on hairline, Well on hover), `secondary` (Well), `ghost`, `destructive` (destructive surface + ink) and `link`. Interactive controls grow to the 44px phone floor (`mobileSize="touch"`). Only `default`/`lg` sizes get the 0.96 press scale.
+- **Badge / Pill.** They use chip geometry (`rounded-chip`, `--pill-height`). Tones sit on their `*-surface` token with matching ink: `default`, `outline`, `secondary`, `info`, `warning`, `destructive`, `positive`, `plum`, `slate`, plus `signal` (Needs You) and `urgency` (overdue/low stock).
+- **Tabs.** `TabsTrigger` takes `count` for counted tabs (`Overview · Recipes 12 · Purchases 4`). The figure is SF Mono tabular, and `0` dims instead of hiding so the row never reflows. Dossiers lead with an `All` tab. The active tab is a Sheet lifted out of the Well track, or an underline in `variant="line"`. Tab switches are instant.
+- **Overlays.** `Dialog`, `Popover` and `Sheet` render on `bg-sheet` with `rounded-sheet` (Sheet edge sheets use `rounded-tray`), a hairline border, and `shadow-[var(--shadow-overlay)]` via `popoverElevationClassName`. Backdrops are a 20% ink wash with a 2px blur. Shadows belong only to floating layers.
+- **Inputs.** They rest on `bg-sheet` with `rounded-control` and a hairline that strengthens on hover. When disabled they sink into the Well.
 
-Web controls use 6px radii, chips 4px, floating panels 8px, and record cards 12px. Inputs use the surface color and a hairline border; record pills keep a hairline outline and fill on hover.
+## Layout & navigation
+
+- **Everything at a glance.** The full `SIDEBAR_SECTIONS` tree (`Today · Work`, `Plan`, `Cook`, `Inventory`, `Garden`, `House`, `Purchases`, `Finance`, `Records`) stays visible at once on desktop (~232px Tray). It has domain dots, live counts, collapsible sections, `⌘\` collapse to a 48px icon rail, Search (`⌘K`), Quick Create (`+`), and the pinned **Dispatch** live-work card at the bottom.
+- **Universal `/command` composer.** `⌘K` opens one palette for global search, `entity:` scopes (`inventory:m18`), shortcodes, quick-add verbs (`add`, `buy`, `log`, `task`, `where's`) and slash commands: `/meal` drafts a Meal, `/recount` narrows to Inventory to recount, `/receipt` opens the photo inbox, and `/task` drafts a Task. Typing `/` lists them. Every draft opens the existing editor; nothing is saved until the member confirms.
+- **Rows.** The default entity row is **Compact Two-Line + Data-Ink** at 46px. It holds a monogram tile, the title over a mono shortcode and subline, an entity-specific HTML/CSS data-ink slot (stock burn, inline Gantt, event barcode, spark bars), a data-quality/proposal badge and the unit figure. A one-click toolbar toggle switches to the **30px Dense** mode (`[data-table-density="dense"]`) for bulk editing. Row selection raises a floating bulk bar. Lists end in a computed summary footer and an honest hidden-record footnote (archived/merged counts with a Show toggle). Action-queue rows (Today, Tasks, Needs You, Purchases) group by decision with inline primary actions (`Approve`, `Mark done`, `Confirm`, `Review`, `Snooze`).
+- **Detail continuum.** **Peek** (`Space` or single click) is a 380px floating popover with quick facts, inline recount `− / +` and provenance. **Nested Sheet** (`Enter` or double-click) is a 44% right slide-over with editable overview, proposals and linked records. **Dossier** (`⌘Enter` or deep link) is the full route with a lifecycle stepper, counted tabs, and a 300px right validation rail (data-quality meter, `✦ What needs to happen` gap cards, connected `<EntityRefLink />` pills).
+- **Charts.** Analytics use `@nivo/*` with the warm Sunroom theme (`lib/nivo-theme.ts`), native SVG pattern `defs`/`fill` hatching for projected or unreconciled series, and a `⇄ Rows` toggle on every chart card that flips to an exact table with totals and HTML bars. Inline table micro-visuals are plain HTML/CSS bars, not hand-drawn SVG.
+- **Motion.** Motion animates only transform and opacity, through CSS transitions, `@starting-style` and View Transitions (`--brand-motion-exit` 100ms, `-fast` 120ms, `-standard` 180ms, `-slow` 240ms, `ease-cozy`). Spring motion is limited to gesture surfaces: the photo review deck, Peek → Sheet morphs, and draggable drawers. Every 100+/day keyboard action (`J`/`K`, `⌘K`, tab switches, sidebar navigation) is instant. Motion respects reduced motion. There is no `transition-all`, no staggered row entrances and no skeleton shimmer.
 
 ## Do's and Don'ts
 
-### Do:
+### Do
 
-- **Do** show a fact once: every singular fact reads in its fact band, never repeated in another section, with quiet add/dash affordances when empty.
-- **Do** draw state with `StateBadge`, progress with `ProgressMeter`, kind with `KindTag`, money with `CurrencyValue` / `formatCurrency`, and ordinary overlays with `Overlay`.
-- **Do** preserve continuous section navigation, mounted drafts, and URL history, keeping Edit and the primary workflow visible and keyboard accessible.
+- **Do** pick the surface by nesting: Canvas → Tray → Sheet → Well. Pick the radius from that rung.
+- **Do** render every entity shortcode as an `<EntityRefLink />` pill, and every shortcut as `<Kbd>`.
+- **Do** draw state with `StateBadge`, money with `CurrencyValue` / `formatCurrency`, counts with `formatCount`, and ordinary overlays with `Overlay`.
+- **Do** keep 44px phone touch targets, visible focus rings, and 4.5:1 text / 3:1 mark contrast in both appearances.
 
-### Don't:
+### Don't
 
-- **Don't** restore a global desktop header, wrap resting analytical sections in cards, or add tabs to detail pages.
-- **Don't** expand desktop rows past 22px (54px in two-line mode) or add decorative cards, invented metrics, or placeholder illustrations.
-- **Don't** trade readable text, visible focus, or 44px phone touch targets for density.
+- **Don't** use `dark:` variants, hardcoded palette or hex colour classes, or inline `rgba` shadows. Bind semantic tokens instead.
+- **Don't** spend citron on anything except attention, or the iridescent hairline on anything except an unconfirmed proposal.
+- **Don't** add decorative cards, invented metrics, placeholder illustrations or hand-coded chart SVGs.
+- **Don't** pull visual skins from shadcn/ReUI registries, or bring back the retired pre-Sunroom token aliases and 12px/22px cramped defaults.
+
+## Enforcement
+
+These Oxlint rules hold the system in place (`.oxlintrc.json`, `tools/oxlint/cubby/`):
+
+| Invariant                                                         | Enforcer                                                                                                                                                                            |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Semantic tokens only, no `dark:` / palette classes / rgba shadows | `cubby/no-dark-variant`, `cubby/no-hardcoded-color-class`, `cubby/no-inline-rgba-shadow`                                                                                            |
+| Entity shortcodes render as pills                                 | `cubby/no-raw-entity-shortcode`, `cubby/no-placeholder-entity-ref-name`                                                                                                             |
+| Owned primitives instead of raw elements                          | `cubby/no-raw-kbd`, `cubby/no-raw-table`, `cubby/no-raw-details`, `cubby/no-native-select`, `cubby/no-raw-value-control`, `cubby/no-native-number-date-input`                       |
+| Ordinary overlays go through `Overlay`                            | `cubby/no-ordinary-dialog-bypass`                                                                                                                                                   |
+| One record-list engine                                            | `cubby/no-hand-rolled-record-list`, `cubby/no-direct-column-layout`                                                                                                                 |
+| Layer boundaries                                                  | `cubby/domain-layers`, `cubby/no-domain-barrel`, `cubby/no-deep-relative-imports`                                                                                                   |
+| Formatting through shared helpers                                 | `cubby/no-ad-hoc-number-format`, `cubby/no-ad-hoc-calendar-day`, `cubby/no-hand-rolled-plural`, `cubby/no-undefined-money-class`                                                    |
+| Data safety (never relaxed for UI work)                           | `cubby/no-unchecked-reconcile-now`, `cubby/require-live-record-key-filter`, `cubby/require-soft-delete-filter`, `cubby/purchase-agent-boundary`, `cubby/no-suggestion-table-insert` |
+| Every type assertion states its invariant                         | `anti-slop/require-safety-comment-for-type-assertion` (`// SAFETY: …`)                                                                                                              |

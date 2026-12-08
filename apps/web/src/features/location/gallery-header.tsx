@@ -3,8 +3,8 @@ import { type LocationType, locationType } from "@cubby/schemas/location";
 import { Picker } from "~/entity/picker/picker";
 import { locationTypeOptionsWithTheme } from "~/entity/presentation/location-icons";
 import { SearchField } from "~/ui/forms/search-field";
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
 
 export type EmptyFilter = "all" | "withItems" | "empty";
 

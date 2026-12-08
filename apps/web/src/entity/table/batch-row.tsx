@@ -14,18 +14,18 @@ import { fieldOptions } from "~/entity/display/list-renderers/generic-state";
 import { entities } from "~/entity/entities";
 import type { ServerTreeBatch } from "~/entity/hooks/use-server-tree-children";
 import { entityMetadata } from "~/entity/metadata";
-import { columnKindOf } from "~/ui/data-table/column-kind-widths";
-import { rowLineClasses } from "~/ui/data-table/density";
-import type { CubbyRow as Row } from "~/ui/data-table/table-features";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { ProgressMeter } from "~/ui/feedback/progress-meter";
-import { LazyMoreMenu } from "~/ui/navigation/more-menu-trigger";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
+import { columnKindOf } from "~/ui/data-ink/table/column-kind-widths";
+import { rowLineClasses } from "~/ui/data-ink/table/density";
+import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ProgressMeter } from "~/ui/primitives/progress-meter";
 import { TableCell, TableRow } from "~/ui/primitives/table";
-import { StateBadge } from "~/ui/records/state-badge";
-import { DateDisplay } from "~/ui/values/date-display";
-import { DenseCellContext } from "~/ui/values/stacked-value";
+import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 
 import type { BatchCommand } from "./batch-command";
 

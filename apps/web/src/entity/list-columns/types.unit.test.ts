@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 
 import { assertSpecialistColumnProvenance } from "./types";
 

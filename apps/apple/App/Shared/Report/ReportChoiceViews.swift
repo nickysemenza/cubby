@@ -29,7 +29,7 @@ struct ReportChoiceView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             // Ranked suggestions are selectable record chips, as web's inline choices: the chosen
             // one stays marked, and a mixed-kind group names each chip's type.
             let mixedKinds = Set(choice.suggestions.map(\.entity)).count > 1
@@ -38,7 +38,7 @@ struct ReportChoiceView: View {
                 let chosen = answer?.optionID == suggestion.optionID && answer?.pickID == suggestion.recordID
                 VStack(alignment: .leading, spacing: 2) {
                     if let entity = EntityKey(rawValue: suggestion.entity) {
-                        SelectableEntityChip(
+                        EntityRefPill(
                             reference: RecordReference(
                                 entity: entity, id: suggestion.recordID, title: suggestion.name),
                             selected: chosen, showsTypeCode: mixedKinds,
@@ -58,7 +58,7 @@ struct ReportChoiceView: View {
                         .accessibilityIdentifier("report.choice.suggest.\(choice.id).\(suggestion.recordID)")
                     }
                     if let subtitle = suggestion.subtitle {
-                        Text(subtitle).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                        Text(subtitle).font(.cubbyLabel).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -77,7 +77,7 @@ struct ReportChoiceView: View {
                     LabeledContent {
                         if let id = answers.answer(for: choice.id)?.pickID {
                             StoredRecordSelection(id: id, entity: entity)
-                                .foregroundStyle(FieldGuideTokens.graphite)
+                                .foregroundStyle(CubbyTokens.foreground)
                         } else {
                             Text("None").foregroundStyle(.secondary)
                         }
@@ -89,7 +89,7 @@ struct ReportChoiceView: View {
                                 .foregroundStyle(ActionOutcome.link.ink)
                         }
                     }
-                    .frame(minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -105,7 +105,7 @@ struct ReportChoiceView: View {
                 }
             }
             if let hint = option?.hint {
-                Text(hint).font(.fieldGuideLabel).foregroundStyle(.secondary)
+                Text(hint).font(.cubbyLabel).foregroundStyle(.secondary)
             }
             if let label = option?.text {
                 TextField(label, text: textBinding, axis: .vertical)
@@ -125,10 +125,10 @@ struct ReportChoiceView: View {
         let url = sourceBinding(record, \.url)
         let quote = sourceBinding(record, \.quote)
         let feedback = ReportChoiceAnswers.sourceFeedback(url: url.wrappedValue, quote: quote.wrappedValue)
-        return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text("Show with a Source how this differs from \(record.name)")
-                .font(.fieldGuideLabel).foregroundStyle(.secondary)
-            Text("Source URL for \(record.name)").font(.fieldGuideLabel)
+                .font(.cubbyLabel).foregroundStyle(.secondary)
+            Text("Source URL for \(record.name)").font(.cubbyLabel)
             TextField("Source URL for \(record.name)", text: url)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
@@ -141,9 +141,9 @@ struct ReportChoiceView: View {
                 .disabled(disabled)
                 .accessibilityIdentifier("report.choice.source.url.\(choice.id).\(record.id)")
             if let error = feedback.url {
-                Text(error).font(.fieldGuideLabel).foregroundStyle(FieldGuideTokens.destructive)
+                Text(error).font(.cubbyLabel).foregroundStyle(CubbyTokens.destructive)
             }
-            Text("Quoted difference from \(record.name)").font(.fieldGuideLabel)
+            Text("Quoted difference from \(record.name)").font(.cubbyLabel)
             TextField("Quoted difference from \(record.name)", text: quote, axis: .vertical)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
@@ -152,8 +152,8 @@ struct ReportChoiceView: View {
                 .disabled(disabled)
                 .accessibilityIdentifier("report.choice.source.quote.\(choice.id).\(record.id)")
             Text(feedback.quote ?? feedback.quoteLength)
-                .font(.fieldGuideLabel)
-                .foregroundStyle(feedback.quote == nil ? Color.secondary : FieldGuideTokens.destructive)
+                .font(.cubbyLabel)
+                .foregroundStyle(feedback.quote == nil ? Color.secondary : CubbyTokens.destructive)
         }
     }
 
@@ -191,7 +191,7 @@ struct ReportFormFooterView: View {
     private var busy: Bool { model.busyActionID != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let reason = form.disabledReason {
                 Text(reason).font(.footnote).foregroundStyle(.secondary)
             } else {
@@ -201,7 +201,7 @@ struct ReportFormFooterView: View {
                 Text(answers.progressText(form: form, rowChoices: rowChoices))
                     .font(.footnote).foregroundStyle(.secondary)
                 if let unsendable = answers.unsendableText(form: form, rowChoices: rowChoices) {
-                    Text(unsendable).font(.footnote).foregroundStyle(FieldGuideTokens.destructive)
+                    Text(unsendable).font(.footnote).foregroundStyle(CubbyTokens.destructive)
                 }
                 Button(busy ? "Importing…" : form.command.label) {
                     if form.command.confirm == nil {

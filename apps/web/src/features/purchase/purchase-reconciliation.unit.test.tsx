@@ -29,7 +29,7 @@ describe("purchase reconciliation statuses", () => {
     // A done stage: StateBadge's unfilled positive treatment, never the
     // filled Needs you pill.
     expect(pill).toHaveClass("text-positive");
-    expect(pill).not.toHaveClass("bg-needs");
+    expect(pill).not.toHaveClass("bg-signal");
   });
 
   it("reserves the warning tone and Needs review label for unexplained gaps", () => {
@@ -45,7 +45,7 @@ describe("purchase reconciliation statuses", () => {
     );
 
     const label = screen.getByText("Needs review -$127.10");
-    expect(label.closest("[data-enum-role]")).toHaveClass("bg-needs");
+    expect(label.closest("[data-enum-role]")).toHaveClass("bg-signal");
   });
 
   it("keeps a matched financial settlement quiet", () => {
@@ -75,7 +75,7 @@ describe("purchase reconciliation statuses", () => {
     const label = screen.getByText("Settled · 2");
     const pill = label.closest("[data-enum-role]");
     expect(pill).toHaveClass("text-positive");
-    expect(pill).not.toHaveClass("bg-needs");
+    expect(pill).not.toHaveClass("bg-signal");
   });
 
   it("pre-associates a new settlement transaction with its purchase", () => {

@@ -5,7 +5,8 @@ import type {
   CubbyColumnDef as ColumnDef,
   CubbyRow as Row,
   CubbyTable as Table,
-} from "../../ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+
 import type { EntityActionsEntry } from "../actions/entity-actions";
 
 export interface UseEntitySelectionReturn<TData extends { id: string }> {

@@ -76,7 +76,7 @@
       "inputs": [
         "{workspaceRoot}/packages/design-tokens/**/*",
         "{workspaceRoot}/scripts/design-tokens.ts",
-        "{workspaceRoot}/apps/apple/App/Shared/DesignSystem/FieldGuideMetrics.swift",
+        "{workspaceRoot}/apps/apple/App/Shared/DesignSystem/Tokens/CubbyMetrics.swift",
         "{workspaceRoot}/apps/apple/App/Assets.xcassets/**/*"
       ]
     },

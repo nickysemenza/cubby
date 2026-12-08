@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,7 +23,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "~/ui/primitives/alert-dialog";
-import { RecordPillHost } from "~/ui/records/record-pill";
 
 import { useRelationScope } from "../entity-detail/relation-scope";
 import { useActionMutation } from "../hooks/use-action-mutation";

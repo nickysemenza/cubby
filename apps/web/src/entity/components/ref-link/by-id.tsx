@@ -18,8 +18,8 @@ import {
 } from "~/entity/entity-query";
 import { readRecordField } from "~/entity/entity-references";
 import type { DetailEntity } from "~/entity/model/detail-contracts";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import type { RecordPillFact } from "~/ui/records/record-pill";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import type { RecordPillFact } from "~/ui/domain/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
 import { InlineRefLink } from "./inline";

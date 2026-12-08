@@ -1,7 +1,7 @@
 import { HourglassIcon } from "@phosphor-icons/react/dist/csr/Hourglass";
 
 import type { StepWait } from "~/features/run/run-view-model";
-import { EnumPill } from "~/ui/text/enum-pill";
+import { EnumPill } from "~/ui/primitives/enum-pill";
 
 const TONE = {
   info: "var(--info)",

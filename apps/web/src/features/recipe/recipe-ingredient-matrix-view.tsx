@@ -1,6 +1,6 @@
 import { memo } from "react";
 
-import { Panel } from "~/ui/layout/panel";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { formatYield } from "../../entity/presentation/recipe-yield";
 import { IngredientComponentGrid } from "./ingredient-component-grid";

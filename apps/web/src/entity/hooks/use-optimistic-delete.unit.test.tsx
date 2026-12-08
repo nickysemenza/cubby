@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EntityEditResult } from "~/entity/editing/types";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
-import { useCubbyTable } from "~/ui/data-table/table-features";
+import { useCubbyTable } from "~/ui/data-ink/table/table-features";
 
 import type { DeletableConfig } from "./use-deletable-config";
 import { useOptimisticDelete } from "./use-optimistic-delete";

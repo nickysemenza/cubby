@@ -4,8 +4,8 @@ import { cn } from "cn";
 
 import type { RecipeCosting } from "~/lib/recipe-costing";
 import { wasm } from "~/lib/wasm";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
 
-import { tryFormatAmount } from "../../ui/text/format-amount";
 import { EstimateMarker } from "./estimate-marker";
 
 /**

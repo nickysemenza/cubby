@@ -34,13 +34,13 @@ struct ExpenseSpendingCategoryView: View {
                 switch allocations {
                 case .success(let values): allocationRows(values)
                 case .failure(let error):
-                    Text(error.userMessage).foregroundStyle(FieldGuideTokens.destructive)
+                    Text(error.userMessage).foregroundStyle(CubbyTokens.destructive)
                         .task { Diagnostics.report(error, context: "expense.spending-category-allocations") }
                 }
             }
         } else {
             Text("Expense.fields.spendingCategoryId: required envelope is missing")
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
         }
     }
 

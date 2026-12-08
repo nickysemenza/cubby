@@ -13,14 +13,14 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
 import { formatRelative } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { useSectionCount } from "~/ui/data-table/detail-section-state";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Section } from "~/ui/layout/section";
+import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
+import { Section } from "~/ui/surfaces/section";
 
 import { runPollInterval } from "./run-polling";
 

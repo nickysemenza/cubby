@@ -72,7 +72,7 @@ struct EntityBoardListView: View {
                     current.id != EntityListSection.noValueKey || choice?.filter?.noValue == true
                 Section("\(current.label) · \(current.count)") {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        HStack(spacing: FieldGuideTokens.Space.xs) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
                             NavigationLink(value: Route.entityDetail(descriptor.key, id: row.id)) {
                                 EntityRowView(
                                     key: descriptor.key, row: row, columns: spec.cardFields,

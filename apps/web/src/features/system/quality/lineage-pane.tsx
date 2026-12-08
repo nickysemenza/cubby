@@ -1,10 +1,10 @@
 import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { MeterBar } from "~/ui/values/meter-bar";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   CodeLink,

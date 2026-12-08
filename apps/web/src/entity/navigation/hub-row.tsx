@@ -1,6 +1,6 @@
 import { useRouterState } from "@tanstack/react-router";
 
-import { RouteTabs, type RouteTab } from "~/ui/navigation/route-tabs";
+import { RouteTabs, type RouteTab } from "~/ui/surfaces/route-tabs";
 
 import { hubTabForPath, type Hub } from "./hubs";
 import { StuckTabStatus, WorkTabStatus } from "./work-nav-status";

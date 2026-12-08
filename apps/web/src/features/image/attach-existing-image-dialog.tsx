@@ -24,11 +24,11 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { Overlay } from "~/ui/overlays/overlay";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Label } from "~/ui/primitives/label";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 const PURPOSE_OPTIONS: readonly PickerOption[] = [
   { value: "item", label: "Item photo" },

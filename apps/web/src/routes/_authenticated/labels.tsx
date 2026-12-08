@@ -28,13 +28,13 @@ import { useShortcodeLookups } from "~/features/labels/use-shortcode-lookups";
 import { generateLabelCsv } from "~/lib/label-generator";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { LoadingLine } from "~/ui/feedback/loading-line";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { StatusText } from "~/ui/primitives/status-text";
 
 const searchParamsSchema = z.object({
   codes: urlStringParam,

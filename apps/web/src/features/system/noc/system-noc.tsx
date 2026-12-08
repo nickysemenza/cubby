@@ -6,9 +6,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import type {
   NocCanvas as NocCanvasComponent,

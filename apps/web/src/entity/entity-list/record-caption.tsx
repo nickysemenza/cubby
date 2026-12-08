@@ -13,7 +13,7 @@ import {
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
-import type { ImagePreviewMeta } from "~/ui/media/image";
+import type { ImagePreviewMeta } from "~/ui/domain/image";
 
 const qualitySummarySchema = dataQuality
   .pick({ status: true, gaps: true })

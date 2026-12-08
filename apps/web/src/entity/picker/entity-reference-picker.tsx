@@ -1,8 +1,8 @@
 import type { ShortcodeFor } from "@cubby/schemas/identifiers";
 
 import { Picker, type RecordPickerProps } from "~/entity/picker/picker";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
 import type { ProductPickerIntent } from "./combobox-builders";
 import type { EntitySearchScope } from "./entity-search-hooks";
 import {

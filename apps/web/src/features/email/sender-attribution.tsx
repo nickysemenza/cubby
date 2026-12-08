@@ -8,11 +8,11 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { Picker } from "~/entity/picker/picker";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
 import { broadcastSender } from "~/lib/vendor/domains";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { EmptyState } from "~/ui/feedback/empty-state";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 
 /** Evidence remains on the original records; this control edits only the exact-address decision. */
 export function SenderAttributionDetails({

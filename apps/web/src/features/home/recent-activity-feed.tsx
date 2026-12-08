@@ -17,15 +17,15 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Section } from "~/ui/layout/section";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { getStatusBadgeProps } from "~/ui/data-ink/status-colors";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { DateDisplay } from "~/ui/values/date-display";
-import { getStatusBadgeProps } from "~/ui/values/status-colors";
+import { Section } from "~/ui/surfaces/section";
 
 type AuditEntry = AuditLogListOut["entries"][number];
 

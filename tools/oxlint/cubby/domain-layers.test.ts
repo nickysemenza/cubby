@@ -268,7 +268,7 @@ test("http, mcp, worker, and workflows import like operations and stay importabl
 test("client boundaries and type-only imports", () => {
   assert.equal(
     violation(
-      "apps/web/src/ui/layout/stack.tsx",
+      "apps/web/src/ui/surfaces/stack.tsx",
       "apps/web/src/entity/entities",
       false,
     ),
@@ -332,7 +332,7 @@ test("shared UI imports no entity, feature or query code", () => {
     "apps/web/src/integrations/tanstack-query/cache-tags.ts",
   ])
     assert.equal(
-      violation("apps/web/src/ui/derived/value-mark.tsx", to, false),
+      violation("apps/web/src/ui/machinery/value-mark.tsx", to, false),
       "uiUpward",
     );
 });

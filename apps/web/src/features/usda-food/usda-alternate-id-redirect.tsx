@@ -4,10 +4,10 @@ import { useEffect } from "react";
 
 import { Page } from "~/entity/page/page";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Stack } from "~/ui/layout/stack";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Description } from "~/ui/text/description";
+import { Stack } from "~/ui/surfaces/stack";
 
 type AlternateId = Parameters<typeof usdaFood.alternateId.queryOptions>[0];
 

@@ -11,10 +11,10 @@ import { type GenericDetailEntity } from "~/entity/entity-detail/detail-record";
 import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
 import { readRecordField } from "~/entity/entity-references";
 import { Page } from "~/entity/page/page";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { QueryRefreshStatus } from "~/ui/feedback/query-refresh-status";
-import { useDetailTitle } from "~/ui/hooks/use-document-title";
+import { useDetailTitle } from "~/lib/hooks/use-document-title";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { QueryRefreshStatus } from "~/ui/primitives/query-refresh-status";
 
 /**
  * The `$shortcode` page bodies every entity detail route shares, as factories.

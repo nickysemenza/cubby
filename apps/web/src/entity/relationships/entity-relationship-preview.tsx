@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
 
 /** The overview requests counts; the Relations tab owns its graph items. */
 export function EntityRelationshipPreview({

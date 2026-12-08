@@ -112,10 +112,10 @@ struct DetailNeedsRow: View {
     }
 
     private var label: some View {
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Image(systemName: "circle.fill")
                 .font(.caption2)
-                .foregroundStyle(FieldGuideTokens.signal)
+                .foregroundStyle(CubbyTokens.signal)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Needs you \(Text(ValueFormat.count(count)).foregroundStyle(.secondary))")
@@ -129,7 +129,7 @@ struct DetailNeedsRow: View {
                 }
             }
         }
-        .frame(minHeight: FieldGuideTokens.touchTarget)
+        .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Needs you, \(count): \(summary)")
     }
@@ -169,7 +169,7 @@ struct DetailNeedsRow: View {
         ForEach(errors, id: \.self) { error in
             Text(error)
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
                 .textSelection(.enabled)
         }
     }
@@ -177,7 +177,7 @@ struct DetailNeedsRow: View {
     private func needLabel(_ item: DetailDisplayRow, linked: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(item.title).font(.subheadline)
-                .foregroundStyle(linked ? FieldGuideTokens.interaction : FieldGuideTokens.graphite)
+                .foregroundStyle(linked ? CubbyTokens.interaction : CubbyTokens.foreground)
             if let subtitle = item.subtitle, !subtitle.isEmpty {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
@@ -226,12 +226,12 @@ struct DetailQualityFoot: View {
             } label: {
                 HStack {
                     Text(label).monospacedDigit()
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Image(systemName: "info.circle").accessibilityHidden(true)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

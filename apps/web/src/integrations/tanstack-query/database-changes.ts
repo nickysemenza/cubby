@@ -15,7 +15,7 @@ import {
   subscribeBadgeFreshness,
 } from "~/lib/read-consistency";
 import { reconnectDelay } from "~/lib/reconnect-backoff";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { localWriteCoverage } from "./mutation-origin";
 import {

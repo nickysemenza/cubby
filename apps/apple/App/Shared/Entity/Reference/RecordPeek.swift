@@ -12,17 +12,17 @@ struct RecordPeek: View {
     private var descriptor: EntityDescriptor { EntityCatalog[ref.entity] }
 
     var body: some View {
-        HStack(alignment: .top, spacing: FieldGuideTokens.Space.md) {
+        HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Thumb(
                 url: row?.imageURL ?? ref.imageURL, size: 72,
                 symbol: row.map(descriptor.recordSymbol(in:)) ?? entitySymbol(for: ref.entity),
                 emoji: row.flatMap(descriptor.recordEmoji(in:)) ?? ref.emoji, contentMode: .fill)
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                Text(title).font(.fieldGuideTitle).lineLimit(3)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(title).font(.cubbyTitle).lineLimit(3)
                 if let subtitle = row?.subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     DomainMark(ref.entity, style: .symbol, size: 11, hued: true)
                     Text(descriptor.singular)
                 }
@@ -30,7 +30,7 @@ struct RecordPeek: View {
                 if row == nil && !failed { LoadingIndicator(label: "Loading") }
             }
         }
-        .padding(FieldGuideTokens.Space.md)
+        .padding(CubbyTokens.Space.md)
         .frame(minWidth: 280, idealWidth: 320, alignment: .topLeading)
         .task(id: ref) { await load() }
     }

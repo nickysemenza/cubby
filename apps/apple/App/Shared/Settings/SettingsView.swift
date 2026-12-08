@@ -33,8 +33,8 @@ struct SettingsView: View {
             AboutSettingsSection()
         }
         .formStyle(.grouped)
-        .font(.fieldGuideBody)
-        .fieldGuideScreen()
+        .font(.cubbyBody)
+        .cubbyScreen()
         .navigationTitle("Settings")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -110,7 +110,7 @@ struct SettingsView: View {
         private func pane(@ViewBuilder _ content: () -> some View) -> some View {
             Form(content: content)
                 .formStyle(.grouped)
-                .font(.fieldGuideBody)
+                .font(.cubbyBody)
                 // The toolbar pane already names the section.
                 .environment(\.settingsPaneHeadersHidden, true)
         }
@@ -139,7 +139,7 @@ extension View {
     /// iOS rows keep a comfortable touch height; the Mac grouped form uses system row metrics.
     fileprivate func settingsRowHeight() -> some View {
         #if os(iOS)
-            frame(minHeight: FieldGuideTokens.touchTarget - 12)
+            frame(minHeight: CubbyTokens.touchTarget - 12)
         #else
             self
         #endif
@@ -171,7 +171,7 @@ private struct ServerSettingsSection: View {
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .keyboardDismissBar()
-                        .font(.fieldGuideCode)
+                        .font(.cubbyCode)
                         .autocorrectionDisabled()
                         #if os(iOS)
                             .keyboardType(.URL)
@@ -184,8 +184,8 @@ private struct ServerSettingsSection: View {
 
                 if let customURLValidationMessage {
                     Text(customURLValidationMessage)
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.destructive)
                 }
 
                 if customServerURL != model.baseURL {
@@ -198,13 +198,13 @@ private struct ServerSettingsSection: View {
             // A custom URL row already shows the host it is using.
             if selectedServer != .custom || customServerURL != model.baseURL {
                 LabeledContent("Host") {
-                    Text(CubbyBaseURL.host(of: model.baseURL)).font(.fieldGuideCode)
+                    Text(CubbyBaseURL.host(of: model.baseURL)).font(.cubbyCode)
                 }
                 .id(model.baseURL)
                 .settingsRowHeight()
             }
             LabeledContent("Credential") {
-                Text(model.credentialSummary).font(.fieldGuideData)
+                Text(model.credentialSummary).font(.cubbyData)
             }
             .settingsRowHeight()
             if model.phase == .signedIn {
@@ -217,7 +217,7 @@ private struct ServerSettingsSection: View {
                     }
                 }
                 // The window's interaction tint overrides the destructive role's red.
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
                 .settingsRowHeight()
             }
         } header: {
@@ -311,7 +311,7 @@ private struct ThisDeviceSettingsSection: View {
                 }
             }
             Text("\(AppMachineIdentity.bundleLabel) · \(AppInstallationID.current.uuidString.lowercased())")
-                .font(.fieldGuideCode)
+                .font(.cubbyCode)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("settings.thisDevice.identity")
@@ -371,7 +371,7 @@ private struct AdvancedSettingsSection: View {
             if worker.remotePaused || worker.phase == .updateRequired {
                 LabeledContent("Status") {
                     Text(worker.statusTitle)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .foregroundStyle(CubbyTokens.destructive)
                 }
                 .settingsRowHeight()
             }
@@ -388,8 +388,8 @@ private struct AdvancedSettingsSection: View {
             Button(action: openDeveloperTools) {
                 HStack {
                     Label("Developer tools", systemImage: "wrench.and.screwdriver")
-                        .foregroundStyle(FieldGuideTokens.graphite)
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Image(systemName: "chevron.forward")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -526,7 +526,7 @@ private struct AboutSettingsSection: View {
             .settingsRowHeight()
             if model.requestTrace.clientUpdateRequired {
                 LabeledContent("Update") {
-                    Text("Required to save changes").foregroundStyle(FieldGuideTokens.destructive)
+                    Text("Required to save changes").foregroundStyle(CubbyTokens.destructive)
                 }
                 .settingsRowHeight()
                 OpenTestFlightButton()
@@ -561,8 +561,8 @@ private struct PhotoStorageRows: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(url.lastPathComponent)
                     Text(url.path(percentEncoded: false))
-                        .font(.fieldGuideCode)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .font(.cubbyCode)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)

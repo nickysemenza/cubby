@@ -18,9 +18,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
-import type { InventoryEntryBase } from "~/ui/data-table/inventory-column-helpers";
+import type { InventoryEntryBase } from "~/ui/data-ink/table/inventory-column-helpers";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
 import type { SearchProviderProps } from "../picker/with-search-hook";
 import { InventoryEntriesCell } from "./inventory-entries-cell";
 

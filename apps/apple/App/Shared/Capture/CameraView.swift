@@ -24,7 +24,7 @@ struct CameraView: View {
                 LoadingIndicator.screen(label: "Loading Camera")
             }
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
         .navigationTitle(AppSection.capture.title)
         .task(id: "\(model.host).\(credentialKey)") {
             loaded = false
@@ -73,6 +73,12 @@ private struct CameraSurface: View {
     @State private var expanded = false
     @State private var visible = false
     @State private var photoBatch: PhotoSelectionBatch?
+    /// A burst in the Stacked Photo Review Deck.
+    @State private var deckBatch: PhotoDeckBatch?
+    /// What the deck decided, applied once its sheet has gone so the import review can present.
+    @State private var deckOutcome: PhotoDeckOutcome?
+    /// Flagged and edited photos, routed one batch after the clean import review closes.
+    @State private var individualQueue: [PhotoSelectionItem] = []
     @State private var locationPhoto: PhotoCaptureModel?
     @State private var shutterCount = 0
 
@@ -98,7 +104,19 @@ private struct CameraSurface: View {
                 }
             #endif
             .sheet(isPresented: $pickingLocation) { LocationPickerSheet(capture: camera.capture) }
-            .sheet(item: $photoBatch) { batch in
+            .sheet(item: $deckBatch, onDismiss: applyDeckOutcome) { batch in
+                PhotoReviewDeckScreen(batch: batch) { deckOutcome = $0 }
+            }
+            .sheet(
+                item: $photoBatch,
+                onDismiss: {
+                    // Flagged and edited photos follow the clean batch, one review at a time.
+                    guard !individualQueue.isEmpty else { return }
+                    let next = individualQueue
+                    individualQueue = []
+                    photoBatch = PhotoSelectionBatch(items: next, appModel: appModel)
+                }
+            ) { batch in
                 PhotoDestinationSheet(manifest: batch.manifest) { _ in photoBatch = nil }
             }
             .sheet(item: $locationPhoto) { capture in
@@ -109,6 +127,16 @@ private struct CameraSurface: View {
                 camera.capture.session.chips.first.flatMap { ScanFeedbackKind(chipStatus: $0.status) },
                 trigger: camera.capture.session.chips
             )
+    }
+
+    /// The clean batch goes to the shared import review first; flagged and edited photos queue
+    /// behind it. With no clean photos the individual batch opens straight away.
+    private func applyDeckOutcome() {
+        guard let outcome = deckOutcome else { return }
+        deckOutcome = nil
+        let first = outcome.clean.isEmpty ? outcome.individual : outcome.clean
+        individualQueue = outcome.clean.isEmpty ? [] : outcome.individual
+        if !first.isEmpty { photoBatch = PhotoSelectionBatch(items: first, appModel: appModel) }
     }
 
     @ViewBuilder
@@ -123,11 +151,12 @@ private struct CameraSurface: View {
     /// The scanner runs only while Camera is the visible screen and no other photo source or
     /// review sheet is up, so it never holds the camera behind another tab or a second capture.
     private var cameraLive: Bool {
-        visible && !camera.usingLibrary && photoBatch == nil && locationPhoto == nil
+        visible && !camera.usingLibrary && photoBatch == nil && deckBatch == nil && locationPhoto == nil
     }
 
     private var showsShutter: Bool {
-        (camera.mode == .photo || camera.mode == .identify) && cameraLive
+        // Photo mode's shutter lives in the Capture Tray.
+        camera.mode == .identify && cameraLive
     }
 
     private var hint: String {
@@ -166,7 +195,7 @@ private struct CameraSurface: View {
                         )
                         .ignoresSafeArea()
                     }
-                    VStack(spacing: FieldGuideTokens.Space.sm) {
+                    VStack(spacing: CubbyTokens.Space.sm) {
                         LocationPill(location: camera.capture.location, overCamera: true) {
                             pickingLocation = true
                         }
@@ -183,8 +212,8 @@ private struct CameraSurface: View {
                             .clipShape(.rect(cornerRadius: 28))
                         CameraModeSwitcher(mode: $camera.mode, overCamera: true)
                     }
-                    .padding(.horizontal, FieldGuideTokens.Space.md)
-                    .padding(.bottom, FieldGuideTokens.Space.sm)
+                    .padding(.horizontal, CubbyTokens.Space.md)
+                    .padding(.bottom, CubbyTokens.Space.sm)
                 }
             }
             // Controls sit on a live picture, so they keep the dark appearance in either theme.
@@ -217,18 +246,18 @@ private struct CameraSurface: View {
 
     private var plain: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 LocationPill(location: camera.capture.location, overCamera: false) {
                     pickingLocation = true
                 }
                 CameraModeSwitcher(mode: $camera.mode, overCamera: false)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.top, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.top, CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
             modeContent
         }
-        .frame(maxWidth: FieldGuideTokens.readingWidth)
+        .frame(maxWidth: CubbyTokens.readingWidth)
         .frame(maxWidth: .infinity)
     }
 
@@ -257,8 +286,8 @@ private struct CameraSurface: View {
                 InlineLoadFailure(message: error, isRetrying: camera.capture.loadingLocations) {
                     await camera.capture.loadLocations()
                 }
-                .padding(.horizontal, FieldGuideTokens.Space.md)
-                .padding(.vertical, FieldGuideTokens.Space.sm)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.sm)
             }
             switch camera.mode {
             case .code:
@@ -266,8 +295,8 @@ private struct CameraSurface: View {
             case .count:
                 CountModePanel(camera: camera) { pickingLocation = true }
             case .photo:
-                PhotoModePanel(camera: camera) { items in
-                    photoBatch = PhotoSelectionBatch(items: items, appModel: appModel)
+                PhotoModePanel(camera: camera) { items, tags in
+                    deckBatch = PhotoDeckBatch(items: items, tags: tags)
                 } onLocationPhoto: { location, shot in
                     let capture = PhotoCaptureModel(
                         client: appModel.client, entity: .location, entityID: location.id.rawValue,
@@ -290,7 +319,7 @@ private struct LocationPill: View {
 
     var body: some View {
         Button(action: pick) {
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Image(systemName: "mappin.and.ellipse")
                 if let path = location?.path, !path.isEmpty {
                     Text("\(path) ›").foregroundStyle(.secondary).lineLimit(1)
@@ -299,8 +328,8 @@ private struct LocationPill: View {
                 Image(systemName: "chevron.down").font(.caption.weight(.semibold))
             }
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .contentShape(Capsule())
         }
         .pillStyle(overCamera: overCamera)
@@ -326,13 +355,13 @@ private struct CameraModeSwitcher: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
+                        .padding(.horizontal, CubbyTokens.Space.md)
                         .frame(
                             maxWidth: overCamera ? nil : .infinity,
-                            minHeight: FieldGuideTokens.touchTarget - 6
+                            minHeight: CubbyTokens.touchTarget - 6
                         )
-                        .foregroundStyle(selected ? FieldGuideTokens.onInteraction : Color.primary)
-                        .background(selected ? FieldGuideTokens.interaction : .clear, in: Capsule())
+                        .foregroundStyle(selected ? CubbyTokens.onInteraction : Color.primary)
+                        .background(selected ? CubbyTokens.interaction : .clear, in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -355,10 +384,10 @@ private struct SwitcherSurface: ViewModifier {
             content.glassEffect(.regular, in: .capsule)
         } else {
             content
-                .background(FieldGuideTokens.inset, in: Capsule())
+                .background(CubbyTokens.inset, in: Capsule())
                 .overlay(
                     Capsule().strokeBorder(
-                        FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth))
+                        CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
         }
     }
 }
@@ -370,10 +399,10 @@ extension View {
             buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
         } else {
             buttonStyle(.plain)
-                .background(FieldGuideTokens.surface, in: Capsule())
+                .background(CubbyTokens.surface, in: Capsule())
                 .overlay(
                     Capsule().strokeBorder(
-                        FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth))
+                        CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
         }
     }
 }
@@ -391,12 +420,12 @@ struct CodeEntryField: View {
         // Accessibility sizes put the button under the field so neither is squeezed.
         let layout =
             dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: FieldGuideTokens.Space.sm))
-            : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.sm))
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: CubbyTokens.Space.sm))
+            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
         layout {
             TextField(prompt, text: $text)
                 .keyboardDismissBar()
-                .font(.fieldGuideCode)
+                .font(.cubbyCode)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 #if os(iOS)
@@ -404,22 +433,22 @@ struct CodeEntryField: View {
                     .textInputAutocapitalization(.characters)
                 #endif
                 .onSubmit { if !disabled { submit() } }
-                .padding(.horizontal, FieldGuideTokens.Space.md)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .background(
-                    RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                        .fill(FieldGuideTokens.surface)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                        .fill(CubbyTokens.surface)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                        .strokeBorder(FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
             Button(actionTitle, action: submit)
-                .font(.fieldGuideTitle)
+                .font(.cubbyTitle)
                 .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.roundedRectangle(radius: FieldGuideTokens.radiusControl))
-                .tint(FieldGuideTokens.interaction)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                .tint(CubbyTokens.interaction)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .disabled(disabled || text.trimmingCharacters(in: .whitespaces).isEmpty)
         }
     }

@@ -8,9 +8,9 @@ import { z } from "zod";
 import { renderSuggestedListFieldValue } from "~/entity/display/field-value-renderers";
 import { useEntityMetadata } from "~/entity/metadata";
 import { suggestion as suggestionApi } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 import {
   type FieldSuggestionSource,

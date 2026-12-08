@@ -11,7 +11,7 @@ import type {
   EntityListResultByEntity,
   ListEntity,
 } from "~/entity/model/list-contracts";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 
 import { flattenUniquePageItems } from "./infinite-page-utils";
 

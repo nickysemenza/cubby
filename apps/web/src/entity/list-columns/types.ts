@@ -14,7 +14,7 @@ import type {
   createCubbyColumnCollection,
   CubbyColumnDef,
   CubbyColumnCollection,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 
 /**
  * What the generic list hands an override module: the route's validated

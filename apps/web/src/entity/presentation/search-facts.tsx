@@ -6,7 +6,7 @@ import { Suspense } from "react";
 import { entitySearchFacts } from "~/entity/display/entity-display";
 import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
-import { FactsDensityProvider } from "~/ui/records/facts";
+import { FactsDensityProvider } from "~/ui/domain/facts";
 
 function LoadedRowFacts({
   item,

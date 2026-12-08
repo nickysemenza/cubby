@@ -2,8 +2,8 @@ import type { Entity } from "@cubby/schemas/entity";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 
-import { QuerySection } from "~/ui/feedback/query-section";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
+import { QuerySection } from "~/ui/primitives/query-section";
 
 import type { EntityReferenceFlowCanvas as EntityReferenceFlowCanvasComponent } from "./entity-reference-flow-canvas";
 import { schemaOverviewQueryOptions } from "./schema-presentation";

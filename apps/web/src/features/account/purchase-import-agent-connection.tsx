@@ -3,14 +3,14 @@ import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { ActionFailureNotice } from "~/ui/feedback/load-failure";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Row } from "~/ui/layout/row";
+import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ActionFailureNotice } from "~/ui/primitives/load-failure";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
-import { DateDisplay } from "~/ui/values/date-display";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
 
 export function PurchaseImportAgentConnection({
   feedback,

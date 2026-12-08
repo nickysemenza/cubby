@@ -2,10 +2,10 @@ import type { QualityOverview } from "@cubby/schemas/observability";
 import { useId } from "react";
 
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
-import { Facts } from "~/ui/records/facts";
-import { StateBadge } from "~/ui/records/state-badge";
 
 /** The snapshot facts Sources and Quality share: both read through the night cache. */
 type SnapshotMeta = Pick<

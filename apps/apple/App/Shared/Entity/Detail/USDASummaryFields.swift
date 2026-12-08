@@ -9,7 +9,7 @@ struct USDASummaryFields: View {
     let keys: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             ForEach(keys, id: \.self) { key in
                 if let field = descriptor.field(key), let value = row.raw[key], value != .null {
                     switch key {

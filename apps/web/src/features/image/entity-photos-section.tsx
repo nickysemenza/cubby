@@ -14,10 +14,10 @@ import {
 import { type EntityMutationTransport } from "~/entity/entity-mutation-command";
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
 import type { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { Spinner } from "~/ui/primitives/spinner";
+import { Stack } from "~/ui/surfaces/stack";
 
 import EntityImageList from "../../entity/components/entity-image-list";
 import { useActionMutation } from "../../entity/hooks/use-action-mutation";

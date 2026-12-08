@@ -35,16 +35,16 @@ import { entityMutation } from "~/integrations/tanstack-query/generated/domains/
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import type { EntityBrowserMutationResult } from "~/server/entity-kernel/contracts";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { DatePickerInput } from "~/ui/dates/date-picker-input";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
-import { Badge } from "~/ui/reui/badge";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { mealListLabel } from "./meal-format";
 import { summarizeRecipeDecisions } from "./recipe-decision-summary";

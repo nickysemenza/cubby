@@ -2,24 +2,24 @@ import { Button as ButtonPrimitive } from "@base-ui/react/button";
 import { cn } from "cn";
 import { cva, type VariantProps } from "class-variance-authority";
 
-
-// Field Guide controls use modest radii, compact desktop heights, and a
-// crisp ink focus ring. Phone targets retain the 44px interaction floor.
-const ruled = "border-[var(--border)] active:opacity-90";
+// Sunroom controls sit on the concentric radius ladder (`rounded-control`,
+// 9px), wear warm hairlines, and carry one filled CTA: Botanica forest in
+// light, electric citron in Warm Dark. Phone targets keep the 44px floor.
+const ruled = "border-border active:opacity-90";
 
 const buttonVariants = cva(
-  "focus-visible:border-ring focus-visible:ring-ring/35 aria-invalid:ring-destructive/20 aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 rounded-sm border border-transparent bg-clip-padding text-md font-medium focus-visible:ring-[2px] aria-invalid:ring-[2px] [&_svg:not([class*='size-'])]:size-3.5 inline-flex items-center justify-center whitespace-nowrap transition-colors duration-150 ease-cozy disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none shrink-0 [&_svg]:shrink-0 outline-none group/button select-none",
+  "focus-visible:border-ring focus-visible:ring-ring/35 aria-invalid:ring-destructive/25 aria-invalid:border-destructive rounded-control border border-transparent bg-clip-padding text-md font-medium focus-visible:ring-[2px] aria-invalid:ring-[2px] [&_svg:not([class*='size-'])]:size-3.5 inline-flex items-center justify-center whitespace-nowrap transition-colors duration-150 ease-cozy disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none shrink-0 [&_svg]:shrink-0 outline-none group/button select-none",
   {
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground hover:bg-[var(--brand-ultramarine-dark)] active:opacity-90",
-        outline: `bg-card hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground ${ruled}`,
-        secondary: `bg-secondary text-secondary-foreground hover:bg-[var(--brand-hairline)] aria-expanded:bg-[var(--brand-hairline)] aria-expanded:text-secondary-foreground ${ruled}`,
+          "bg-primary text-primary-foreground hover:bg-primary-hover active:opacity-90",
+        outline: `bg-sheet hover:bg-well hover:border-hairline-strong hover:text-foreground aria-expanded:bg-well aria-expanded:text-foreground ${ruled}`,
+        secondary: `bg-well text-foreground hover:bg-tray aria-expanded:bg-tray aria-expanded:text-foreground ${ruled}`,
         ghost:
-          "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
-        destructive: `border-destructive/30 bg-destructive/10 text-foreground hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40 ${ruled}`,
-        link: "text-primary underline-offset-4 hover:underline",
+          "text-foreground-secondary hover:bg-well hover:text-foreground aria-expanded:bg-well aria-expanded:text-foreground",
+        destructive: `border-destructive/30 bg-destructive-surface text-destructive hover:border-destructive/50 hover:bg-destructive/15 focus-visible:ring-destructive/25 ${ruled}`,
+        link: "text-link underline-offset-4 hover:underline",
       },
       size: {
         // `default`/`lg` are the only sizes with spatial press feedback
@@ -34,7 +34,7 @@ const buttonVariants = cva(
           "h-(--control-height) gap-1.5 px-2.5 text-md has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5 transition-[color,background-color,border-color,transform,opacity] duration-[160ms] ease-cozy active:scale-[0.96] active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
         xs: "h-(--control-height-xs) gap-1 px-1.5 text-2xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-2.5",
         sm: "h-(--control-height-sm) gap-1 px-2 text-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        lg: "h-10 gap-2 px-3.5 text-sm [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-[160ms] ease-cozy active:scale-[0.96] active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
+        lg: "h-10 gap-2 px-3.5 text-base [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-[160ms] ease-cozy active:scale-[0.96] active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
         icon: "size-(--control-height) [&_svg:not([class*='size-'])]:size-3.5",
         "icon-xs": "size-(--control-height-xs) [&_svg:not([class*='size-'])]:size-2.5",
         "icon-sm": "size-(--control-height-sm) [&_svg:not([class*='size-'])]:size-3",

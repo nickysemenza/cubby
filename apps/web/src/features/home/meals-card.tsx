@@ -3,18 +3,26 @@ import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { format, parseISO } from "date-fns";
+import type { ReactNode } from "react";
 
 import { actionsForSurface } from "~/entity/actions/action-items";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { mealListLabel } from "~/features/meal/meal-format";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { FieldValueMark } from "~/ui/derived/value-mark";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Section } from "~/ui/layout/section";
-import { DenseCellContext } from "~/ui/values/stacked-value";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
+import { FieldValueMark } from "~/ui/machinery/value-mark";
+import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
+import {
+  DomainDot,
+  SunroomSheet,
+  Tray,
+  TrayHeader,
+  TrayTitle,
+} from "~/ui/surfaces/sunroom";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeList, HomeRow, HomeRowsLoading } from "./home-list";
@@ -28,9 +36,32 @@ const MEAL_ROWS = 5;
 /** The recurring meal verbs: "What can I make?" and the shopping list. */
 const mealActions = actionsForSurface("home-quick");
 
+function TonightsTable({ children }: { children: ReactNode }) {
+  return (
+    <Tray aria-labelledby="today-meals">
+      <TrayHeader>
+        <TrayTitle id="today-meals">
+          <DomainDot domain="cook" />
+          Tonight&rsquo;s table
+        </TrayTitle>
+        <Button
+          size="sm"
+          variant="ghost"
+          nativeButton={false}
+          render={<Link to="/meals" />}
+        >
+          Week plan →
+        </Button>
+      </TrayHeader>
+      <SunroomSheet className="px-3.5 py-3">{children}</SunroomSheet>
+    </Tray>
+  );
+}
+
 /**
- * Home's Meals rail: what's planned between today and a week out, read from a
- * bounded projection over the calendar's canonical date ordering.
+ * Home's Tonight's table: today's planned meals lead, then what's planned up
+ * to a week out, read from a bounded projection over the calendar's canonical
+ * date ordering.
  *
  * The date window is computed once in the household timezone by the route
  * loader, so SSR and hydration use the same query key and the same "today".
@@ -41,14 +72,9 @@ export function TodayMeals(props: Parameters<typeof TodayMealsContent>[0]) {
       title="meals"
       resetKey={props.asOf.meals.from}
       fallback={
-        <Section
-          title="Meals"
-          headingAs="h2"
-          ruled
-          actions={<Link to="/meals">Plan</Link>}
-        >
+        <TonightsTable>
           <HomeRowsLoading label="Loading meals" rows={2} />
-        </Section>
+        </TonightsTable>
       }
     >
       <TodayMealsContent {...props} />
@@ -68,13 +94,9 @@ function TodayMealsContent({
   const mealsQuery = useSuspenseQuery(upcomingSummary.queryOptions(asOf.meals));
   const meals = mealsQuery.data ?? [];
   const later = meals.length - MEAL_ROWS;
+  const tonight = meals.filter((item) => item.date === asOf.meals.from);
   return (
-    <Section
-      title="Meals"
-      headingAs="h2"
-      ruled
-      actions={<Link to="/meals">Plan</Link>}
-    >
+    <TonightsTable>
       {mealsQuery.isError ? (
         <ErrorDisplay
           error={mealsQuery.error}
@@ -85,7 +107,7 @@ function TodayMealsContent({
       ) : mealsQuery.data === undefined ? (
         <HomeRowsLoading label="Loading meals" rows={2} />
       ) : meals.length === 0 ? (
-        <EmptyState size="inline" className="mt-2">
+        <EmptyState size="inline">
           Nothing planned this week. <Link to="/meals">Plan a meal</Link>.
         </EmptyState>
       ) : (
@@ -95,6 +117,13 @@ function TodayMealsContent({
             .map((item) => ({ entityKind: "meal", entityId: item.id }))}
         >
           <DenseCellContext.Provider value={{ linksTo: null }}>
+            <p className="mb-1.5 text-xs text-muted-foreground">
+              {tonight.length === 0
+                ? "Nothing planned for today yet."
+                : tonight.length === 1
+                  ? "1 meal planned today"
+                  : `${tonight.length} meals planned today`}
+            </p>
             <HomeList label="Meals ahead">
               {meals.slice(0, MEAL_ROWS).map((item) => {
                 const mealType = fieldValueOf(item.fields.mealType);
@@ -107,6 +136,11 @@ function TodayMealsContent({
                 return (
                   <HomeRow
                     key={item.id}
+                    className={
+                      item.date === asOf.meals.from
+                        ? "font-medium text-foreground-strong"
+                        : undefined
+                    }
                     leading={
                       item.date === asOf.meals.from
                         ? "Today"
@@ -130,14 +164,21 @@ function TodayMealsContent({
           </DenseCellContext.Provider>
         </EntityDisplayImagesProvider>
       )}
-      <p className="flex flex-wrap gap-x-3 pt-2 text-xs text-muted-foreground [&>a]:inline-flex [&>a]:items-center [&>a]:hover:text-foreground [&>a]:hover:underline [&>a]:max-md:min-h-11">
-        {later > 0 && <span>{later} more this week</span>}
+      <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        {later > 0 && <span className="me-1">{later} more this week</span>}
         {mealActions.map((action) => (
-          <Link key={action.id} to={action.path} search={action.search}>
+          <Button
+            key={action.id}
+            size="xs"
+            variant="outline"
+            nativeButton={false}
+            className="rounded-full"
+            render={<Link to={action.path} search={action.search} />}
+          >
             {action.name}
-          </Link>
+          </Button>
         ))}
       </p>
-    </Section>
+    </TonightsTable>
   );
 }

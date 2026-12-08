@@ -11,11 +11,11 @@ import { cn } from "cn";
 import { type FC, useState } from "react";
 
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Image } from "~/ui/media/image";
-import { TileOverlay } from "~/ui/media/tile-overlay";
+import { Image } from "~/ui/domain/image";
+import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { buttonVariants } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Row } from "~/ui/surfaces/row";
 
 import {
   PhotoCornerPill,

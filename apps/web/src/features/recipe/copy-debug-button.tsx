@@ -2,7 +2,7 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { ClipboardIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
 
 import { copyTextWithToast } from "~/lib/clipboard";
-import { useCopiedFlag } from "~/ui/hooks/use-copied-flag";
+import { useCopiedFlag } from "~/lib/hooks/use-copied-flag";
 import { Button } from "~/ui/primitives/button";
 
 /**

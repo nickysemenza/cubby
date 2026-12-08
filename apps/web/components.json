@@ -6,7 +6,7 @@
   "tailwind": {
     "config": "",
     "css": "src/styles.css",
-    "baseColor": "zinc",
+    "baseColor": "stone",
     "cssVariables": true,
     "prefix": ""
   },
@@ -18,9 +18,6 @@
     "utils": "~/lib/utils",
     "ui": "~/ui/primitives",
     "lib": "~/lib",
-    "hooks": "~/ui/hooks"
-  },
-  "registries": {
-    "@reui": "https://reui.io/r/{style}/{name}.json"
+    "hooks": "~/lib/hooks"
   }
 }

@@ -9,9 +9,9 @@ import {
   useSecondClock,
 } from "~/features/run/run-health-model";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";

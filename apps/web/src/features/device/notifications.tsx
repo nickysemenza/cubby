@@ -8,9 +8,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { devicePush } from "~/integrations/tanstack-query/generated/domains/devicePush.gen";
-import { Stack } from "~/ui/layout/stack";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { deviceInstallsQueryOptions } from "./installs";
 

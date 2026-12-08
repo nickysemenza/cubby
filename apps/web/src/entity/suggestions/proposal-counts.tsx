@@ -4,7 +4,7 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { useState, type ReactNode } from "react";
 
 import { RecordProposals } from "~/entity/suggestions/queue/record-proposals";
-import { rowIdentity } from "~/ui/data-table/row-activity";
+import { rowIdentity } from "~/ui/data-ink/table/row-activity";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,

@@ -6,9 +6,9 @@ import { z } from "zod";
 import { Page } from "~/entity/page/page";
 import { CookbookSelect } from "~/features/recipe/cookbook-select";
 import { pageTitle } from "~/lib/page-title";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
-import type { GraphFilters } from "~/ui/visualizations/dependency-graph-model";
+import type { GraphFilters } from "~/ui/data-ink/dependency-graph-model";
+import { Description } from "~/ui/primitives/description";
+import { Stack } from "~/ui/surfaces/stack";
 
 const RecipeDependencyGraph = lazy(() =>
   import("~/entity/graphs/recipe-dependency-graph").then((module) => ({

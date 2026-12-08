@@ -22,9 +22,11 @@ import { createContext, useContext, useId, type ReactNode } from "react";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { recordSuggestionPage } from "~/entity/suggestions/queue/record-scope";
+import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
 import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
-import { Ledger, LedgerCell, LedgerRow } from "~/ui/records/ledger";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 
 type Breakdown = NonNullable<FieldExplanationOutput["qualityBreakdown"]>;
 export type RecordQualityCheck = Pick<
@@ -420,6 +422,57 @@ export function QualityTally() {
 }
 
 /**
+ * The record's score as a bar: the weight its checks satisfy out of the
+ * weight they expect, from the same explanation the What-If popover reads.
+ * Nothing until that explanation answers — never an estimated score.
+ */
+function QualityMeter({ entity, id }: { entity: Entity; id: string }) {
+  const hydrated = useHydrated();
+  const query = useQuery({
+    ...fieldExplanation.explain.queryOptions({
+      entityKind: entity,
+      entityId: id,
+      field: "dataQuality",
+      surface: "detail",
+    }),
+    enabled: hydrated,
+  });
+  const breakdown = query.data?.qualityBreakdown;
+  if (!breakdown || breakdown.expectedWeight <= 0) return null;
+  const percent = Math.round(
+    (100 * Math.min(breakdown.satisfiedWeight, breakdown.expectedWeight)) /
+      breakdown.expectedWeight,
+  );
+  return (
+    <div data-quality-meter className="grid min-w-0 gap-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-muted-foreground">Data quality</span>
+        <span className="font-mono text-xs font-semibold text-foreground-strong tabular-nums">
+          {percent}%
+        </span>
+      </div>
+      {/* The percentage above is the accessible reading; the bar draws it. */}
+      <div
+        aria-hidden="true"
+        className="h-1.5 min-w-0 overflow-hidden rounded-full bg-well"
+      >
+        <div
+          className={cn(
+            "h-full rounded-full",
+            percent >= 100
+              ? "bg-positive"
+              : percent >= 60
+                ? "bg-info"
+                : "bg-warning",
+          )}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
  * Gaps and recorded exceptions beside the link to the full assessment.
  */
 export function RecordQualityChecks() {
@@ -441,6 +494,7 @@ export function RecordQualityChecks() {
       <h3 id={heading} className="text-xs font-medium">
         <QualityTally />
       </h3>
+      <QualityMeter entity={assessment.entity} id={assessment.id} />
       {all.length > 0 ? (
         <ul className="grid min-w-0 gap-0.5">
           {all.map((check) => (

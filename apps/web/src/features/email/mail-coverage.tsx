@@ -22,33 +22,33 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import RTable from "~/entity/table/table";
 import { SenderAttributionDetails } from "~/features/email/sender-attribution";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatExactCurrency } from "~/lib/number-format";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { DateRangeShortcuts } from "~/ui/data-ink/date-range-shortcuts";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { DatePickerInput } from "~/ui/dates/date-picker-input";
-import { DateRangeShortcuts } from "~/ui/dates/date-range-shortcuts";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { SidePanel } from "~/ui/overlays/side-panel";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { Facts } from "~/ui/domain/facts";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { STAGE_PRESENTATION } from "~/ui/domain/state-badge";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { StatusText } from "~/ui/primitives/status-text";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
-import { Facts } from "~/ui/records/facts";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { STAGE_PRESENTATION } from "~/ui/records/state-badge";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { SidePanel } from "~/ui/surfaces/side-panel";
 
 const activeRunStatuses = new Set<string>(ACTIVE_RUN_STATUSES);
 /** Controlled work follows the member's Run; automatic discovery follows its windows. */

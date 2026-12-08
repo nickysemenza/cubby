@@ -67,26 +67,26 @@ struct InlineFieldEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             EntityFieldControl(field: session.field, model: model, pickedTitles: $pickedTitles)
                 .disabled(model.isLoading || model.isSaving)
                 .onSubmit { save() }
             if let message = model.loadError ?? model.bannerError {
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .foregroundStyle(CubbyTokens.destructive)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(accessibilityID).error")
             }
             if !inSheet {
-                HStack(spacing: FieldGuideTokens.Space.md) {
+                HStack(spacing: CubbyTokens.Space.md) {
                     Spacer(minLength: 0)
                     Button("Cancel", action: cancel)
                         .buttonStyle(.borderless)
                         .keyboardShortcut(.cancelAction)
                         .disabled(model.isSaving)
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                     saveButton.buttonStyle(.borderedProminent)
                 }
             }

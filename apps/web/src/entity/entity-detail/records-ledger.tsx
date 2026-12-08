@@ -14,19 +14,19 @@ import { entities } from "~/entity/entities";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
-import { CloudflareIcon } from "~/ui/icons/cloudflare";
-import { Image } from "~/ui/media/image";
-import { Button, buttonVariants } from "~/ui/primitives/button";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { Image } from "~/ui/domain/image";
 import {
   RecordDetail,
   RecordDot,
   RecordHeading,
   RecordList,
   RecordRow,
-} from "~/ui/records/record-list";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { Badge } from "~/ui/reui/badge";
-import { DateDisplay } from "~/ui/values/date-display";
+} from "~/ui/domain/record-list";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Badge } from "~/ui/primitives/badge";
+import { Button, buttonVariants } from "~/ui/primitives/button";
+import { CloudflareIcon } from "~/ui/primitives/cloudflare";
 
 import { DetailAction } from "./detail-action-bar";
 import { type ChoiceAnswerState, ChoiceControl } from "./report-choices";

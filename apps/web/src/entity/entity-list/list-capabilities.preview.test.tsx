@@ -13,6 +13,7 @@ import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { listOverrides } from "~/entity/list-columns/list-overrides.fixtures";
 import { listPage } from "~/entity/routing/list-page";
@@ -26,6 +27,10 @@ const taskListItem = getEntityListItemSchema("task");
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
 
 installFeatures();
+await Promise.all([
+  preloadEntityActions("product"),
+  preloadEntityActions("task"),
+]);
 let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
 let restoreOptions: (() => void) | undefined;
 afterEach(() => {
@@ -486,8 +491,9 @@ it("fits populated declared money, count, date and identifier columns", async ()
     expect(width("expenseCount")).toBeLessThanOrEqual(48);
     // Money keeps its six-figure floor: fit samples only the first rows.
     expect(width("cost")).toBeLessThanOrEqual(104);
-    // One line at 24px rows: "Sep 3 · ’25 · 1y ago".
-    expect(width("purchaseDate")).toBeLessThanOrEqual(128);
+    // One line in either density at the Sunroom type scale:
+    // "Sep 3 · ’25 · 1y ago".
+    expect(width("purchaseDate")).toBeLessThanOrEqual(132);
     expect(width("primaryGtin")).toBeLessThanOrEqual(96);
   });
   const dateLines = row?.querySelectorAll(

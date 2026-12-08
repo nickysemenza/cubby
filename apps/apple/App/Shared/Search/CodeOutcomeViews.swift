@@ -12,21 +12,21 @@ struct ProductMatchesPanel: View {
     let onSelect: (EntityRow) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: 2) {
-                Eyebrow("\(rows.count) products carry this code")
-                Text(code).font(.fieldGuideCode).foregroundStyle(.secondary).textSelection(.enabled)
+                Text("\(rows.count) products carry this code").cubbyEyebrow()
+                Text(code).font(.cubbyCode).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            Panel(padding: 0, spacing: 0) {
+            SheetCard(padding: 0, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
-                        PanelDivider(inset: FieldGuideTokens.Space.md + RecordRowMetrics.thumbnail)
+                        SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
                     }
                     Button {
                         onSelect(row)
                     } label: {
                         EntityRowView(key: .product, row: row)
-                            .padding(.horizontal, FieldGuideTokens.Space.md)
+                            .padding(.horizontal, CubbyTokens.Space.md)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -50,14 +50,14 @@ struct UnknownCodePanel: View {
     let onStock: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: 2) {
-                Eyebrow("No product carries this code")
-                Text(code).font(.fieldGuideCode).foregroundStyle(.secondary).textSelection(.enabled)
+                Text("No product carries this code").cubbyEyebrow()
+                Text(code).font(.cubbyCode).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            Panel {
+            SheetCard {
                 if let catalog {
-                    RecordListRow(
+                    CompactEntityRow(
                         title: catalog.name, imageURL: catalog.imageURL, symbol: "shippingbox"
                     ) {
                         Text(
@@ -71,8 +71,8 @@ struct UnknownCodePanel: View {
                     .accessibilityElement(children: .combine)
                 } else {
                     Text("The barcode catalog doesn't recognize this code either.")
-                        .font(.fieldGuideBody)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 choice(
                     "Create product",
@@ -98,18 +98,18 @@ struct UnknownCodePanel: View {
     private func choice(_ title: String, detail: String, prominent: Bool, action: @escaping () -> Void)
         -> some View
     {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if prominent {
                 Button(title, action: action)
                     .buttonStyle(.borderedProminent)
-                    .tint(FieldGuideTokens.interaction)
+                    .tint(CubbyTokens.interaction)
             } else {
                 Button(title, action: action)
                     .buttonStyle(.bordered)
             }
             Text(detail)
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .disabled(creating)

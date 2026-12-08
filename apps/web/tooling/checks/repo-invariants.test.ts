@@ -64,7 +64,7 @@ test("apps/web keeps PWA manifests and native fieldwork routes absent", () => {
   assert.deepEqual(manifests, []);
 });
 
-test("apps/web/src/styles.css overrides every literal color across dark and hosted theme blocks", () => {
+test("apps/web/src/styles.css overrides every literal color in dark mode with unified hosted theme", () => {
   const css = read("apps/web/src/styles.css");
   const extractBlock = (selector: RegExp) => {
     const match = selector.exec(css);
@@ -95,12 +95,6 @@ test("apps/web/src/styles.css overrides every literal color across dark and host
 
   const rootBlock = extractBlock(/^:root\s*\{([^}]+)\}/mu);
   const darkBlock = extractBlock(/^:root\[data-theme="dark"\]\s*\{([^}]+)\}/mu);
-  const hostedBlock = extractBlock(
-    /^:root\[data-hosted-workspace\]\s*\{([^}]+)\}/mu,
-  );
-  const hostedDarkBlock = extractBlock(
-    /^:root\[data-hosted-workspace\]\[data-theme="dark"\]\s*\{([^}]+)\}/mu,
-  );
 
   assert.deepEqual(
     [...rawColorLiteralVars(rootBlock)].filter(
@@ -109,12 +103,10 @@ test("apps/web/src/styles.css overrides every literal color across dark and host
     [],
     "Every literal color in :root must have a dark counterpart in :root[data-theme='dark'].",
   );
-  assert.deepEqual(
-    [...rawColorLiteralVars(hostedBlock)].filter(
-      (name) => !declaredVars(hostedDarkBlock).has(name),
-    ),
-    [],
-    "Every literal color in :root[data-hosted-workspace] must have a dark counterpart.",
+  assert.equal(
+    /^:root\[data-hosted-workspace\]/mu.test(css),
+    false,
+    "Sunroom Hybrid unifies web and native tokens; hosted workspaces must inherit the shared theme rather than pinning a separate color block.",
   );
 });
 

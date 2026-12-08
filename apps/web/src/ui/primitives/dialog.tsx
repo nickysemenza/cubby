@@ -3,11 +3,11 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 
 import { cn } from "cn";
-import { popoverElevationClassName } from "~/ui/overlays/popover-elevation";
+import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 import { Button } from "~/ui/primitives/button";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
-import { Unfolded } from "~/ui/layout/disclosure";
+import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
+import { Unfolded } from "~/ui/surfaces/disclosure";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -30,7 +30,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "bg-foreground/25 fixed inset-0 isolate z-50",
+        "bg-foreground/20 fixed inset-0 isolate z-50 backdrop-blur-[2px]",
         !instant &&
           "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 duration-(--brand-motion-fast) ease-cozy data-closed:duration-(--brand-motion-exit)",
         className,
@@ -80,7 +80,7 @@ function DialogContent({
           popoverElevationClassName,
           !instant &&
             "data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] duration-(--brand-motion-slow) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0",
-          "bg-popover border-[var(--border)] fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-lg border p-4 text-sm/relaxed outline-none",
+          "bg-sheet text-foreground border-border fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] max-h-[90vh] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-sheet border p-5 text-sm/relaxed outline-none",
           dialogSizes[size],
           className,
         )}
@@ -93,8 +93,8 @@ function DialogContent({
             disabled={closeDisabled}
             render={
               <Button
-                variant="outline"
-                className="absolute top-2 right-2 max-md:min-h-11 max-md:min-w-11"
+                variant="ghost"
+                className="absolute top-2.5 right-2.5 max-md:min-h-11 max-md:min-w-11"
                 size="icon-sm"
               />
             }
@@ -125,7 +125,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "font-heading text-base/5 font-bold tracking-[-0.01em]",
+        "font-heading text-lg/6 font-[650] tracking-[-0.02em] text-foreground-strong",
         className,
       )}
       {...props}
@@ -141,7 +141,7 @@ function DialogDescription({
     <DialogPrimitive.Description
       data-slot="dialog-description"
       className={cn(
-        "text-muted-foreground *:[a]:hover:text-foreground text-xs/4 *:[a]:underline *:[a]:underline-offset-3",
+        "text-foreground-secondary *:[a]:text-link *:[a]:hover:text-foreground text-sm/5 *:[a]:underline *:[a]:underline-offset-3",
         className,
       )}
       {...props}

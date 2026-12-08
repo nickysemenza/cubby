@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import type { CubbyRow } from "~/ui/data-table/table-features";
+import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 
 import { useRedundantOverrideBulkAction } from "./field-resolution";
 

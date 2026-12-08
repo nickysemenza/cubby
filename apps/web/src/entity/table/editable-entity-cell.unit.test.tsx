@@ -9,7 +9,8 @@ import {
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+
 import type { SearchProviderProps } from "../picker/with-search-hook";
 import { EditableEntityCell } from "./editable-entity-cell";
 

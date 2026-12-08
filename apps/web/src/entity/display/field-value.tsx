@@ -1,8 +1,8 @@
 import type { ComponentProps } from "react";
 import { z } from "zod";
 
-import { NoneValue } from "~/ui/text/none-value";
-import { CurrencyValue } from "~/ui/values/currency-value";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 export function renderMoneyValue(
   value: number | null | undefined,

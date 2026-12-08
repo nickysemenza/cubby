@@ -499,9 +499,9 @@ export function CalendarPlanner({
                 aria-current={day.key === today ? "date" : undefined}
                 className={cn(
                   rowClassName,
-                  "cursor-pointer text-left outline-none hover:bg-muted focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                  "cursor-pointer text-left outline-none hover:bg-well focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
                   day.key === today && "border-s-primary bg-primary/6",
-                  day.key === openDay && "bg-muted",
+                  day.key === openDay && "bg-well",
                 )}
                 style={{ gridTemplateColumns }}
               >
@@ -522,7 +522,7 @@ export function CalendarPlanner({
                 </span>
                 <span
                   aria-hidden
-                  className="flex h-1.5 overflow-hidden rounded-[1px] bg-muted"
+                  className="flex h-1.5 overflow-hidden rounded-[1px] bg-well"
                 >
                   {spend !== 0 && (
                     <i

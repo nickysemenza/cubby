@@ -39,7 +39,7 @@ struct EntityListSectionHeader: View {
     private var identifier: String { "browse.\(entity.rawValue).section.\(section.id)" }
 
     var body: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             if let toggle = actions.toggle {
                 Button(action: toggle) {
                     title.frame(minHeight: minHeight).contentShape(Rectangle())
@@ -63,20 +63,20 @@ struct EntityListSectionHeader: View {
         // A list section header dims its content's hierarchical styles, and a Menu label (unlike
         // a Button's) does not reset them; anchor the hierarchy so the label reads as primary.
         .foregroundStyle(Color.primary)
-        .padding(.leading, FieldGuideTokens.Space.md + CGFloat(section.depth) * FieldGuideTokens.Space.md)
-        .padding(.trailing, FieldGuideTokens.Space.md)
-        .padding(.vertical, FieldGuideTokens.Space.xs)
+        .padding(.leading, CubbyTokens.Space.md + CGFloat(section.depth) * CubbyTokens.Space.md)
+        .padding(.trailing, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
         .background {
             if section.depth > 0 {
-                FieldGuideTokens.inset
+                CubbyTokens.inset
             } else {
                 Rectangle().fill(.bar)
             }
         }
         .overlay(alignment: .bottom) {
             if section.isParentGroup {
-                FieldGuideTokens.hairline.frame(height: FieldGuideTokens.hairlineWidth)
+                CubbyTokens.hairline.frame(height: CubbyTokens.hairlineWidth)
             }
         }
         // The rest of the band toggles too; its buttons keep their own taps.
@@ -85,7 +85,7 @@ struct EntityListSectionHeader: View {
     }
 
     private var title: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             if actions.toggle != nil {
                 Image(systemName: actions.collapsed ? "chevron.right" : "chevron.down")
                     .font(.caption.weight(.semibold))
@@ -137,7 +137,7 @@ struct EntityListSectionHeader: View {
     /// A compact 28-point header; one with controls keeps the 44-point phone target.
     private var minHeight: CGFloat {
         #if os(iOS)
-            actions.toggle != nil || actions.hasMenu ? FieldGuideTokens.touchTarget : 28
+            actions.toggle != nil || actions.hasMenu ? CubbyTokens.touchTarget : 28
         #else
             28
         #endif
@@ -162,7 +162,7 @@ struct RecordRailTotals: View {
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
             } else {
-                HStack(spacing: FieldGuideTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     ForEach(visible) { cell in
                         if let value = cell.value {
                             Text(value)
@@ -190,7 +190,7 @@ struct EntityListSummary: View {
         let layout =
             textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.sm))
+            : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
         layout {
             Text(text)
                 .font(.caption)

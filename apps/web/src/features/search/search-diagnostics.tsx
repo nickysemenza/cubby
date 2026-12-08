@@ -3,9 +3,9 @@ import { useState } from "react";
 
 import { copyTextWithToast } from "~/lib/clipboard";
 import { roundTo } from "~/lib/round-to";
-import { Disclosure } from "~/ui/layout/disclosure";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { SearchLaneId, SearchLaneMetrics } from "./use-search-lane-timing";
 

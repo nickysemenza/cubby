@@ -10,10 +10,10 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ResolvedListValue } from "~/entity/display/resolved-list-value";
 import { isBrowserRoutedEntity } from "~/entity/entity-identity";
 import { formatCurrency } from "~/lib/number-format";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { ExternalLinkText } from "~/ui/text/external-link";
-import { NoneValue } from "~/ui/text/none-value";
-import { DateDisplay } from "~/ui/values/date-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { ExternalLinkText } from "~/ui/primitives/external-link";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 export type ExplanationSource = z.infer<typeof fieldExplanationSource>;
 export type ExplanationValue = ExplanationSource["value"];

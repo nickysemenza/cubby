@@ -25,7 +25,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
 import {

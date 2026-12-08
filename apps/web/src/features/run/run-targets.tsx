@@ -6,23 +6,23 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import RTable from "~/entity/table/table";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { Picker } from "~/ui/combobox/picker";
-import { useSectionCount } from "~/ui/data-table/detail-section-state";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
+import { useSectionCount } from "~/ui/data-ink/table/detail-section-state";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useLocalTable } from "~/ui/data-table/use-local-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { SidePanel, useTableRowStep } from "~/ui/overlays/side-panel";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { StateBadge } from "~/ui/records/state-badge";
-import { StatusText } from "~/ui/text/status-text";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { StatusText } from "~/ui/primitives/status-text";
+import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
 import { runPollInterval } from "./run-polling";
 import {

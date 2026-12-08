@@ -8,8 +8,8 @@ import type { ReactNode } from "react";
 
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { locationChildGroupLabel } from "~/lib/location-child-label";
-import { Image } from "~/ui/media/image";
-import { Badge } from "~/ui/reui/badge";
+import { Image } from "~/ui/domain/image";
+import { Badge } from "~/ui/primitives/badge";
 
 import { LocationIcon } from "../../entity/presentation/location-icons";
 import { resolveLocationVisual } from "../../entity/presentation/location-visual-resolver";

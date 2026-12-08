@@ -7,7 +7,7 @@ import {
   RecordChartTick,
   useRecordEmojiById,
 } from "~/entity/components/record-mark";
-import { RankedBarBreakdown } from "~/ui/charts/kit";
+import { RankedBarBreakdown } from "~/ui/data-ink/kit";
 
 /**
  * Net spend by project — sourced from `expense.analytics`'s `byProject`

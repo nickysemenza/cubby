@@ -1,8 +1,8 @@
 import { cn } from "cn";
 import { type ReactNode } from "react";
 
-import { Panel } from "~/ui/layout/panel";
-import { Image } from "~/ui/media/image";
+import { Image } from "~/ui/domain/image";
+import { Panel } from "~/ui/surfaces/panel";
 
 export type PhotoGridImage = {
   id: string;

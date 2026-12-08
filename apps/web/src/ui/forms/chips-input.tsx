@@ -11,11 +11,11 @@ import {
 } from "react";
 
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
-import { Badge } from "~/ui/reui/badge";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 export interface ChipsInputProps {
   id?: string;

@@ -54,29 +54,31 @@ import {
   savedRecordShortcode,
 } from "~/entity/suggestions/field-suggestion";
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
-import { Row } from "~/ui/layout/row";
-import { LazyMoreMenu } from "~/ui/navigation/more-menu-trigger";
-import { Button } from "~/ui/primitives/button";
-import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
-import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { tryFormatAmount } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
-import { renderScalarValue } from "~/ui/values/scalar-value";
-
-import type { UnitMappingDisplay } from "../../features/units/unit-mapping-display";
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
-import { RowLinesContext } from "../../ui/data-table/density";
-import { nameLabel } from "../../ui/data-table/name-label";
+import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { renderScalarValue } from "~/ui/data-ink/scalar-value";
+import { RowLinesContext } from "~/ui/data-ink/table/density";
+import { nameLabel } from "~/ui/data-ink/table/name-label";
 import type {
   CubbyCellContext as CellContext,
   CubbyColumnDef,
   CubbyColumnHelper as ColumnHelper,
-} from "../../ui/data-table/table-features";
-import type { ColumnExplanation } from "../../ui/data-table/table-meta";
+} from "~/ui/data-ink/table/table-features";
+import type { ColumnExplanation } from "~/ui/data-ink/table/table-meta";
 import {
   attachCubbyColumnMeta,
   type FilterConfig,
-} from "../../ui/data-table/table-meta";
+} from "~/ui/data-ink/table/table-meta";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Button } from "~/ui/primitives/button";
+import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
+import { Row } from "~/ui/surfaces/row";
+import { MonogramTile } from "~/ui/surfaces/sunroom";
+
+import type { UnitMappingDisplay } from "../../features/units/unit-mapping-display";
 import { renderOptionCell } from "../display/enum-field-display";
 import { isOpenDeadline, renderMoneyValue } from "../display/field-value";
 import { useEntityDisplayImage } from "../entity-media/entity-display-images";
@@ -162,29 +164,51 @@ export const rowImages = <T extends ImageRow>(row: T) =>
       isDisplayableImageFile({ ...img, contentType: img.contentType }),
   );
 
+const RECORD_CODE = /^[A-Z]{2,5}-[A-Z0-9]{2,}$/u;
+
 /**
- * The title with its declared kind tag and second line. Single rows put the
- * tag after the title, which truncates first so the tag stays; two-line rows draw the
- * tag and the second line's values, joined by " · ", under the title.
+ * The title with its declared kind tag and second line. Dense rows put the
+ * tag after the title, which truncates first so the tag stays. Comfortable
+ * (46px) rows draw the Sunroom two-line identity: the title over a subline of
+ * the tag and the second line's values, joined by " · ", or the record's own
+ * mono key when the entity declares no second line.
  */
 function IdentityLines({
   children,
   kindTag,
   secondLine,
+  code,
 }: {
   children: ReactNode;
   kindTag: ReactNode;
   secondLine: readonly { key: string; node: ReactNode }[];
+  code?: string;
 }) {
   const lines = useContext(RowLinesContext);
   if (lines === "double") {
-    const parts = [
+    const declared = [
       ...(kindTag ? [{ key: "kind", node: kindTag }] : []),
       ...secondLine,
     ];
+    const parts =
+      declared.length > 0 || !code || !RECORD_CODE.test(code)
+        ? declared
+        : [
+            {
+              key: "code",
+              node: (
+                <CopyableShortcode
+                  code={code}
+                  className="text-2xs tracking-tight text-muted-foreground [&_svg]:hidden hover:[&_svg]:inline"
+                />
+              ),
+            },
+          ];
     return (
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="min-w-0 truncate font-medium">{children}</span>
+        <span className="min-w-0 truncate font-medium text-foreground-strong">
+          {children}
+        </span>
         {parts.length > 0 ? (
           <span className="flex min-w-0 items-center gap-1 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
             {parts.map((part, index) => (
@@ -330,17 +354,15 @@ export function createNameColumn<T extends BaseRow>(
           nameEl
         );
 
-      const withLines = (nameEl: ReactNode) =>
-        options?.kindTag || options?.secondLine ? (
-          <IdentityLines
-            kindTag={options.kindTag?.(info.row.original)}
-            secondLine={options.secondLine?.(info.row.original) ?? []}
-          >
-            {nameEl}
-          </IdentityLines>
-        ) : (
-          nameEl
-        );
+      const withLines = (nameEl: ReactNode) => (
+        <IdentityLines
+          kindTag={options?.kindTag?.(info.row.original)}
+          secondLine={options?.secondLine?.(info.row.original) ?? []}
+          code={String(info.row.original.id)}
+        >
+          {nameEl}
+        </IdentityLines>
+      );
 
       // Tree affordance: depth indent + chevron toggle. Only applied when the
       // `expandable` option is set (opt-in per table), so non-tree tables emit
@@ -657,12 +679,25 @@ function RowImageThumbnail({
             photoCount: count,
           }
         : undefined;
+  // No cover, emoji or glyph: the Sunroom monogram tile in the entity's
+  // domain hue stands in for the generic type icon.
+  const domain = entity ? entityRoster[entity].domain : undefined;
+  const mark =
+    fallback ??
+    (title && images.length === 0 ? (
+      <MonogramTile
+        label={title}
+        domain={domain ?? undefined}
+        size="xs"
+        className="[[data-table-density=dense]_&]:size-5 [[data-table-density=dense]_&]:text-[9px]"
+      />
+    ) : undefined);
   return (
     <ImageThumbnail
       images={images}
       alt={title ?? "Image"}
       entity={entity}
-      fallback={fallback}
+      fallback={mark}
       totalCount={count}
       previewMeta={previewMeta}
     />

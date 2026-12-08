@@ -7,14 +7,14 @@ import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatSmallCurrency } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Disclosure } from "~/ui/layout/disclosure";
+import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { Facts, FactsDensityProvider } from "~/ui/records/facts";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { DetailRecordOf } from "./detail-record";
 import { EntityReportSlot } from "./report-slot";

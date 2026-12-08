@@ -15,10 +15,10 @@ import { RecipeTag } from "~/features/recipe/recipe-tag";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import { defineListOverride } from "../../entity/list-columns/types";
 

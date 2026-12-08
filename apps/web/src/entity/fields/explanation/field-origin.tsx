@@ -16,8 +16,8 @@ import { machinery as machineryApi } from "~/integrations/tanstack-query/generat
 import { suggestion } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 const suggestable = z.enum(shortcodeEntities);
 const percent = (confidence: number) => `${Math.round(confidence * 100)}%`;

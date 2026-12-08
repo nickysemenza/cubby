@@ -11,10 +11,10 @@ import {
   type BaseKind,
   conversionCoverage,
 } from "~/lib/conversion-coverage";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { unitKindOrNull, wasm } from "~/lib/wasm";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Row } from "~/ui/surfaces/row";
 
 import { KindIcon } from "./kind-icon";
 

@@ -6,7 +6,7 @@ import SwiftUI
 /// newer TestFlight build clears it.
 struct UpdateAvailableBanner: View {
     var body: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             Label {
                 Text("This version of Cubby can't save changes. Update it from TestFlight.")
             } icon: {
@@ -19,8 +19,8 @@ struct UpdateAvailableBanner: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
-        .padding(.horizontal, FieldGuideTokens.Space.md)
-        .padding(.vertical, FieldGuideTokens.Space.sm)
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.sm)
         .frame(maxWidth: .infinity)
         .background(.bar)
     }

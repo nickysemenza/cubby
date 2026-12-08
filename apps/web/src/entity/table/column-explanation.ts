@@ -7,7 +7,7 @@ import { entityMetadata } from "~/entity/metadata";
 import type {
   ColumnExplanation,
   RowColumnExplanation,
-} from "~/ui/data-table/table-meta";
+} from "~/ui/data-ink/table/table-meta";
 
 /** Declare the same explanation before sizing that the row fallback renders. */
 export function declaredColumnExplanation(

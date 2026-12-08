@@ -13,16 +13,16 @@ import {
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { SubtaskProgress } from "~/features/task/subtask-progress";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import { DateDisplay } from "~/ui/values/date-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Badge } from "~/ui/primitives/badge";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 type ActionableTasksOut = Awaited<ReturnType<typeof task.listActionable.call>>;
 type ActionableTaskOut = ActionableTasksOut["next"][number];

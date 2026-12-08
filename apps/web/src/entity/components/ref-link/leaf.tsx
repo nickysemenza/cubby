@@ -31,18 +31,18 @@ import {
   hoverPreviewEntities,
   type HoverPreviewEntity,
 } from "~/entity/preview/preview-entities";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
-import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
-import { Spinner } from "~/ui/primitives/spinner";
-import { LazyTooltip } from "~/ui/primitives/tooltip";
+import { useIdentityCell } from "~/ui/data-ink/stacked-value";
 import {
   RecordPill,
   type RecordPillFact,
   RecordPillHost,
   useRecordPillSlots,
-} from "~/ui/records/record-pill";
-import { ExternalLinkIcon } from "~/ui/text/external-link";
-import { useIdentityCell } from "~/ui/values/stacked-value";
+} from "~/ui/domain/record-pill";
+import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
+import { ExternalLinkIcon } from "~/ui/primitives/external-link";
+import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
+import { Spinner } from "~/ui/primitives/spinner";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import {
   isTitledReferenceEntity,
@@ -286,7 +286,7 @@ export function SelectableEntityChip({
         }}
         {...triggerProps}
         className={cn(
-          "inline-flex max-w-full min-w-0 cursor-pointer rounded-(--brand-web-radius-chip) align-middle outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          "inline-flex max-w-full min-w-0 cursor-pointer rounded-(--brand-radius-chip) align-middle outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
           !selected && "text-muted-foreground",
           className,
         )}

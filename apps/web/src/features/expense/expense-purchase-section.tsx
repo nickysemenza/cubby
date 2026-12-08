@@ -19,17 +19,17 @@ import { readRecordField } from "~/entity/entity-references";
 import { partitionReceiptLines } from "~/features/purchase/purchase-receipt-lines";
 import { expense as expenseOperations } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
+import { RecordList, RecordRow, RecordTotal } from "~/ui/domain/record-list";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
-import { RecordList, RecordRow, RecordTotal } from "~/ui/records/record-list";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { Description } from "~/ui/text/description";
-import { NoneValue } from "~/ui/text/none-value";
-import { DateDisplay } from "~/ui/values/date-display";
-import { SourceMoneySubtext } from "~/ui/values/source-money-subtext";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const SIBLING_COLUMNS = [
   { id: "date", label: "Date" },

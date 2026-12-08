@@ -22,13 +22,13 @@ import {
   startCollectors,
   stopCollectors,
 } from "~/lib/perf/perf-store";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { type Fact, Facts } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
-import { type Fact, Facts } from "~/ui/records/facts";
-import { MeterBar } from "~/ui/values/meter-bar";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { type LiveQueryStats, readLiveQueryStats } from "./use-query-stats";
 

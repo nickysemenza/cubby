@@ -14,7 +14,7 @@ import {
   serverTreeChildCount,
 } from "~/entity/hooks/use-server-tree-children";
 import type { ListEntity } from "~/entity/model/list-contracts";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 
 const TREE_PAGE_SIZE = 500;
 

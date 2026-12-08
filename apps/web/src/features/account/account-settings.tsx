@@ -22,16 +22,16 @@ import {
 import { authClient } from "~/lib/auth-client";
 import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
-import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Row } from "~/ui/layout/row";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { DateDisplay } from "~/ui/values/date-display";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
 
 /**
  * The signed-in member's own identity and access, as the leading groups of

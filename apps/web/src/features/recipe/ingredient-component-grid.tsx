@@ -6,9 +6,9 @@ import { formatCurrencyRange } from "~/lib/number-format";
 import {
   type CrossTabFooterRow,
   CrossTabTable,
-} from "~/ui/matrix/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/matrix/group-columns";
-import { EMPTY_MARK, totalCell } from "~/ui/matrix/matrix-chrome";
+} from "~/ui/data-ink/cross-tab-table";
+import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
+import { EMPTY_MARK, totalCell } from "~/ui/data-ink/matrix-chrome";
 
 import { formatMakes, gramText } from "../../entity/presentation/recipe-utils";
 import {

@@ -11,11 +11,11 @@ import {
   browserEntityDetailLink,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
-import { DetailSpecPlateLoading } from "~/ui/feedback/loading-skeletons";
-import { Row } from "~/ui/layout/row";
-import { Image } from "~/ui/media/image";
-import { Description } from "~/ui/text/description";
-import { Eyebrow } from "~/ui/text/eyebrow";
+import { Image } from "~/ui/domain/image";
+import { Description } from "~/ui/primitives/description";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { DetailSpecPlateLoading } from "~/ui/primitives/loading-skeletons";
+import { Row } from "~/ui/surfaces/row";
 
 import {
   entityDisplayImageKey,

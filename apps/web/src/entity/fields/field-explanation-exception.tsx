@@ -8,8 +8,8 @@ import { lazy, Suspense, useId, useMemo, useState } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { dataQuality } from "~/integrations/tanstack-query/generated/domains/dataQuality.gen";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
 

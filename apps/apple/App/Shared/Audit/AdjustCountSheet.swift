@@ -31,33 +31,33 @@ struct AdjustCountSheet: View {
                 Section {
                     LabeledContent(row.product.name) {
                         Text(BinRowView.amountText(row.amount))
-                            .font(.fieldGuideData)
+                            .font(.cubbyData)
                     }
                     .accessibilityLabel("\(row.product.name), recorded \(BinRowView.amountText(row.amount))")
                 } footer: {
                     Text(stagingNote)
                 }
                 Section {
-                    HStack(spacing: FieldGuideTokens.Space.sm) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
                         TextField("Count", text: $draft.text)
                             .keyboardDismissBar()
                             #if os(iOS)
                                 .keyboardType(.decimalPad)
                             #endif
-                            .font(.fieldGuideData)
+                            .font(.cubbyData)
                             .focused($countFocused)
                             .onSubmit(save)
                             .accessibilityIdentifier("audit.adjust-count.amount")
                         Text(row.amount.unit)
-                            .font(.fieldGuideLabel)
-                            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                            .font(.cubbyLabel)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 } header: {
                     Text("Counted")
                 } footer: {
                     if hasValidationError {
                         Label("Enter an amount greater than zero.", systemImage: "exclamationmark.circle")
-                            .foregroundStyle(FieldGuideTokens.destructive)
+                            .foregroundStyle(CubbyTokens.destructive)
                             .accessibilityIdentifier("audit.adjust-count.error")
                     }
                 }

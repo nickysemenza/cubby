@@ -7,7 +7,7 @@ import {
   RecordPill,
   type RecordPillFact,
   useRecordPillSlots,
-} from "~/ui/records/record-pill";
+} from "~/ui/domain/record-pill";
 
 import { EntityIdentityMark } from "./entity-identity-mark";
 import { recordTypeCode, titleWithoutQualifier } from "./record-pill-identity";

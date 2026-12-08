@@ -100,7 +100,7 @@ struct AuditEntryRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Group {
                 if let record {
                     Button {
@@ -132,7 +132,7 @@ struct AuditEntryRow: View {
     }
 
     private var content: some View {
-        RecordListRow(
+        CompactEntityRow(
             title: entry.entityName ?? entry.entityKind.rawValue.capitalized,
             imageURL: entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) },
             symbol: EntityKey(rawValue: entry.entityKind.rawValue).map { EntityCatalog[$0].sfSymbol }
@@ -339,6 +339,10 @@ struct TodayView: View {
         .task(id: model.host) {
             await TodayNeedsYouModel.onReconnect { await needsYou?.refresh() }
         }
+        // The iPhone Work badge and the Mac sidebar read the same live count.
+        .onChange(of: needsYou?.digest?.count, initial: true) { _, count in
+            if let count { model.needsYouCount = count }
+        }
     }
 
     private var displayDate: String {
@@ -444,30 +448,117 @@ struct TodayContent: View {
             // Explicit section identity avoids SwiftUI's collection-cell cast crash when these
             // heterogeneous section bodies are generated through a ForEach in iOS 27 previews.
             List {
+                Section {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                        DawnDuskHeader(title: "Today", subtitle: dateText)
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                        if !kpis.isEmpty {
+                            KPICapsuleStrip(capsules: kpis, onSelect: openKPI)
+                        }
+                    }
+                    .padding(.vertical, CubbyTokens.Space.xs)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
                 if let needsYou {
-                    Section(TodaySection.needsYou.rawValue) {
-                        TodayNeedsYouRows(model: needsYou)
+                    Section {
+                        TodayNeedsYouRows(model: needsYou).sunroomRow()
+                    } header: {
+                        sectionHeader(.needsYou, symbol: "sparkles")
                     }
                 }
-                Section(TodaySection.tasks.rawValue) { taskContent }
-                Section(TodaySection.meals.rawValue) { mealContent }
-                Section(TodaySection.nutrition.rawValue) { nutritionContent }
+                Section {
+                    taskContent.sunroomRow()
+                } header: {
+                    sectionHeader(.tasks, symbol: "checklist")
+                }
+                Section {
+                    mealContent.sunroomRow()
+                } header: {
+                    sectionHeader(.meals, symbol: "fork.knife")
+                }
+                Section {
+                    nutritionContent.sunroomRow()
+                } header: {
+                    sectionHeader(.nutrition, symbol: "chart.bar")
+                }
                 if !browseEntities.isEmpty {
-                    Section(TodaySection.browse.rawValue) { browseRecordsContent }
+                    Section {
+                        browseRecordsContent.sunroomRow()
+                    } header: {
+                        sectionHeader(.browse, symbol: "square.grid.2x2")
+                    }
                 }
-                Section(TodaySection.changes.rawValue) { recentChanges }
+                Section {
+                    recentChanges.sunroomRow()
+                } header: {
+                    sectionHeader(.changes, symbol: "clock")
+                }
                 if !pinned.isEmpty {
-                    Section(TodaySection.views.rawValue) { pinnedViewLinks }
+                    Section {
+                        pinnedViewLinks.sunroomRow()
+                    } header: {
+                        sectionHeader(.views, symbol: "pin")
+                    }
                 }
-                Section(TodaySection.work.rawValue) { workLinks }
+                Section {
+                    workLinks.sunroomRow()
+                } header: {
+                    sectionHeader(.work, symbol: "bolt")
+                }
             }
-            .fieldGuideSectionStyle()
-            .environment(\.defaultMinListRowHeight, FieldGuideTokens.touchTarget)
+            .cubbySectionStyle()
+            .environment(\.defaultMinListRowHeight, CubbyTokens.touchTarget)
+            .scrollContentBackground(.hidden)
             .refreshControl(onRefresh)
             .accessibilityIdentifier("today.sections")
             .frame(maxWidth: horizontalSizeClass == .regular ? 760 : .infinity)
             .frame(maxWidth: .infinity)
-            .background(FieldGuideTokens.canvas)
+            .background(CubbyTokens.canvas)
+        }
+
+        private func sectionHeader(_ section: TodaySection, symbol: String) -> some View {
+            Label(section.rawValue, systemImage: symbol)
+                .font(.cubbyTitle)
+                .foregroundStyle(CubbyTokens.foreground)
+                .textCase(nil)
+        }
+
+        /// Today's headline figures: Needs You (citron), the briefing's own stats (Overdue reads
+        /// as urgency once above zero), and today's meals.
+        private var kpis: [KPICapsule] {
+            var capsules: [KPICapsule] = []
+            if let digest = needsYou?.digest {
+                capsules.append(
+                    KPICapsule(
+                        id: "needsYou", label: "Needs you", value: ValueFormat.count(Double(digest.count)),
+                        symbol: "sparkles", tone: digest.count > 0 ? .attention : .plain))
+            }
+            if case .loaded(let briefing) = tasks {
+                for figure in TodayBriefingPresentation(briefing).statFigures {
+                    let urgent = figure.tone == .destructive && (figure.value ?? 0) > 0
+                    capsules.append(
+                        KPICapsule(
+                            id: "task.\(figure.key ?? figure.label)", label: figure.label, value: figure.text,
+                            symbol: "checklist", tone: urgent ? .urgency : .plain))
+                }
+            }
+            if case .loaded(let rows) = meals {
+                capsules.append(
+                    KPICapsule(
+                        id: "meals", label: "Meals today", value: ValueFormat.count(Double(rows.count)),
+                        symbol: "fork.knife"))
+            }
+            return capsules
+        }
+
+        private func openKPI(_ capsule: KPICapsule) {
+            switch capsule.id {
+            case "needsYou": model.navigator.openActivity(nil)
+            case "meals": model.navigator.push(.entityList(.meal))
+            default: model.navigator.push(.entityList(.task))
+            }
         }
     #endif
 
@@ -561,7 +652,7 @@ struct TodayContent: View {
 
     @ViewBuilder private var browseRecordsContent: some View {
         ForEach(browseEntities, id: \.key) { descriptor in
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 NavigationLink(value: Route.entityList(descriptor.key)) {
                     TodayLinkLabel(
                         title: descriptor.plural,
@@ -601,10 +692,10 @@ struct TodayContent: View {
         OpenOnWebButton(
             target: .route(path: "/system/pipelines", query: ["pane": "queue", "view": "problems"])
         ) {
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Label("Problems on web", systemImage: "safari")
-                    .foregroundStyle(FieldGuideTokens.graphite)
-                Spacer(minLength: FieldGuideTokens.Space.sm)
+                    .foregroundStyle(CubbyTokens.foreground)
+                Spacer(minLength: CubbyTokens.Space.sm)
                 Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
             }
             .todayRowFrame()
@@ -633,12 +724,12 @@ struct TodayContent: View {
             ScrollView {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize || macDashboardWidth < 760 {
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                             macLeftColumn
                             macRightColumn
                         }
                     } else {
-                        HStack(alignment: .top, spacing: FieldGuideTokens.Space.xl) {
+                        HStack(alignment: .top, spacing: CubbyTokens.Space.xl) {
                             macLeftColumn.frame(maxWidth: .infinity, alignment: .topLeading)
                             macRightColumn.frame(maxWidth: .infinity, alignment: .topLeading)
                         }
@@ -651,16 +742,16 @@ struct TodayContent: View {
                     macDashboardWidth = $0
                 }
                 .frame(maxWidth: .infinity, alignment: .top)
-                .padding(FieldGuideTokens.Space.xl)
+                .padding(CubbyTokens.Space.xl)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .background(FieldGuideTokens.canvas)
+            .background(CubbyTokens.canvas)
             .refreshControl(onRefresh)
             .accessibilityIdentifier("today.sections")
         }
 
         private var macLeftColumn: some View {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                 if let needsYou {
                     MacTodayGroup(title: TodaySection.needsYou.rawValue) {
                         TodayNeedsYouRows(model: needsYou)
@@ -678,7 +769,7 @@ struct TodayContent: View {
         }
 
         private var macRightColumn: some View {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xl) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                 MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
                 MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
                 MacTodayGroup(title: "Recent changes") { recentChanges }
@@ -697,7 +788,7 @@ struct TodayContent: View {
     /// first real row replaces it.
     private func loadingRow(_ label: String) -> some View {
         LoadingIndicator(label: label)
-            .frame(minHeight: FieldGuideTokens.touchTarget, alignment: .leading)
+            .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
     }
 
     private func mealRow(_ meal: EntityRow) -> some View {
@@ -744,10 +835,10 @@ private struct TodayLinkLabel: View {
     var count: Int?
 
     var body: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             Label(title, systemImage: symbol)
-                .foregroundStyle(FieldGuideTokens.graphite)
-            Spacer(minLength: FieldGuideTokens.Space.sm)
+                .foregroundStyle(CubbyTokens.foreground)
+            Spacer(minLength: CubbyTokens.Space.sm)
             if let count {
                 Text(ValueFormat.count(Double(count)))
                     .font(.callout.monospacedDigit())
@@ -772,7 +863,7 @@ extension View {
             frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 .contentShape(Rectangle())
         #else
-            frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget, alignment: .leading)
+            frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
                 .contentShape(Rectangle())
         #endif
     }
@@ -798,11 +889,11 @@ extension View {
         @ViewBuilder let content: Content
 
         var body: some View {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
-                HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(title).font(.headline)
                         .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     if let detail {
                         Text(detail).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     }
@@ -811,20 +902,20 @@ extension View {
                     Group(subviews: content) { rows in
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                             if index > 0 { Divider() }
-                            row.padding(.vertical, FieldGuideTokens.Space.xs)
+                            row.padding(.vertical, CubbyTokens.Space.xs)
                         }
                     }
                 }
-                .padding(.horizontal, FieldGuideTokens.Space.md)
-                .padding(.vertical, FieldGuideTokens.Space.xs)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel).fill(
-                        FieldGuideTokens.surface)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel).fill(
+                        CubbyTokens.surface)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
-                        .strokeBorder(FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                        .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
                 )
             }
         }

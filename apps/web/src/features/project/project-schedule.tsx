@@ -30,9 +30,9 @@ import {
 } from "~/features/schedule/schedule-grid";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Panel } from "~/ui/layout/panel";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Panel } from "~/ui/surfaces/panel";
 
 import {
   buildPortfolioScheduleRows,
@@ -175,7 +175,7 @@ function ProjectScheduleSurface({
                   current === entry.id ? null : entry.id,
                 )
               }
-              className="inline-flex size-10 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
+              className="inline-flex size-10 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6"
             >
               <NetworkIcon className="size-3.5" aria-hidden="true" />
             </button>

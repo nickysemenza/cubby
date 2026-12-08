@@ -10,9 +10,9 @@ import { toast } from "sonner";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
 import {
   buildSearchHitComboboxItem,
   buildVendorComboboxItem,

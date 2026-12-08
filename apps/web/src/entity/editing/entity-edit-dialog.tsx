@@ -4,8 +4,8 @@ import { z } from "zod";
 
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Overlay } from "~/ui/overlays/overlay";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import type {
   EntityEditIntent as TypedEntityEditIntent,

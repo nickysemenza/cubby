@@ -77,6 +77,10 @@ final class CameraModel {
 
     // Photo
     private(set) var shots: [PhotoSelectionItem] = []
+    /// The Capture Tray tag each still was taken under, by shot id.
+    private(set) var shotTags: [String: CaptureTag] = [:]
+    /// The tag the next still is taken under.
+    var captureTag: CaptureTag = .receipt
     private(set) var takingPhoto = false
     var photoError: String?
     private let preparation = CameraPhotoPreparation()
@@ -236,11 +240,21 @@ final class CameraModel {
     }
 
     func addShot() async {
-        if let shot = await takeStill() { shots.append(shot) }
+        guard let shot = await takeStill() else { return }
+        shotTags[shot.id] = captureTag
+        shots.append(shot)
+    }
+
+    /// The burst as the Capture Tray draws it.
+    var trayShots: [CaptureTrayShot] {
+        shots.map { CaptureTrayShot(id: $0.id, preview: $0.preview, tag: shotTags[$0.id] ?? captureTag) }
     }
 
     func takeShots() -> [PhotoSelectionItem] {
-        defer { shots = [] }
+        defer {
+            shots = []
+            shotTags = [:]
+        }
         return shots
     }
 

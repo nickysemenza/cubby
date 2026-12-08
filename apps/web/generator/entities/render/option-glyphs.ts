@@ -5,7 +5,7 @@ import { generatedHeader } from "../../artifacts.ts";
 import {
   booleanCellOptions,
   expenseLineAutoOption,
-} from "#web/src/ui/combobox/select-options.ts";
+} from "#web/src/ui/forms/select-options.ts";
 
 /** Static paths keep browser chunks bounded; declarations own the inventory. */
 export function renderOptionGlyphs(
@@ -35,7 +35,7 @@ export function renderOptionGlyphs(
   }
   const sorted = [...names].sort();
   return {
-    relativePath: "apps/web/src/ui/media/option-glyphs.gen.ts",
+    relativePath: "apps/web/src/ui/domain/option-glyphs.gen.ts",
     source: rawSource(
       generatedHeader +
         'import type {Icon} from "@phosphor-icons/react/lib";\n' +

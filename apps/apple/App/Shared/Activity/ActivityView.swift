@@ -35,7 +35,7 @@ struct ActivityView: View {
                 OpenOnWebButton(target: .route(path: "/work"), label: "Open Work on web")
             }
         }
-        .fieldGuideSectionStyle()
+        .cubbySectionStyle()
         .navigationTitle("Work")
         .refreshControl { await load() }
         .task(id: hasLocalWork) { await load() }
@@ -120,7 +120,7 @@ struct ActivityView: View {
                     activityDestination(.entityList(.run, filters: Self.phaseFilters(phase))) {
                         HStack {
                             Text("Show all")
-                            Spacer(minLength: FieldGuideTokens.Space.sm)
+                            Spacer(minLength: CubbyTokens.Space.sm)
                             Text(ValueFormat.count(Double(total)))
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
@@ -162,7 +162,7 @@ struct ActivityView: View {
         case .unavailable(let message):
             // Not a transient failure: Retry would ask the same unsupported question again.
             Label(message, systemImage: "exclamationmark.triangle")
-                .font(.callout).foregroundStyle(FieldGuideTokens.warning)
+                .font(.callout).foregroundStyle(CubbyTokens.warning)
         case .loaded:
             if model.rows.isEmpty { Text("None right now").font(.callout).foregroundStyle(.secondary) }
             if let error = model.refreshError {
@@ -236,7 +236,7 @@ private struct LocalActivityRow: View {
                     ProgressView()
                 }
             }
-            .fieldGuideIconSlot(width: 22)
+            .cubbyIconSlot(width: 22)
             VStack(alignment: .leading, spacing: 4) {
                 Text(activity.title).font(.headline)
                 if let detail = activity.detail {
@@ -280,7 +280,7 @@ struct LocalActivityDetailView: View {
                     }
                     LabeledContent("Progress") {
                         if let progress = activity.progress {
-                            HStack(spacing: FieldGuideTokens.Space.sm) {
+                            HStack(spacing: CubbyTokens.Space.sm) {
                                 ProgressView(value: progress).frame(maxWidth: 160)
                                 Text(progress, format: .percent.precision(.fractionLength(0)))
                                     .monospacedDigit()
@@ -304,7 +304,7 @@ struct LocalActivityDetailView: View {
                 ContentUnavailableView("Finished", systemImage: "checkmark.circle")
             }
         }
-        .fieldGuideSectionStyle()
+        .cubbySectionStyle()
         .navigationTitle(activity?.title ?? "Activity")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

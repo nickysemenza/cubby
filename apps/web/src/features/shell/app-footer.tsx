@@ -2,7 +2,7 @@ import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
 
 import type { BuildMetadata } from "~/lib/build-metadata";
 import { formatBuildDate } from "~/lib/date-format";
-import { Row } from "~/ui/layout/row";
+import { Row } from "~/ui/surfaces/row";
 
 export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
   const buildDate = metadata.date && formatBuildDate(metadata.date);

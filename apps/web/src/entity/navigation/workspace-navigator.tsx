@@ -4,12 +4,12 @@ import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { actionItems } from "~/entity/actions/action-items";
-import { BackgroundRefreshStatus } from "~/ui/feedback/background-refresh-status";
-import { focusOnMount } from "~/ui/hooks/focus-on-mount";
-import { Overlay } from "~/ui/overlays/overlay";
+import { focusOnMount } from "~/lib/hooks/focus-on-mount";
+import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Input } from "~/ui/primitives/input";
+import { domainChipClass } from "~/ui/surfaces/domain-wayfinding";
+import { Overlay } from "~/ui/surfaces/overlay";
 
-import { domainChipClass } from "../../ui/navigation/domain-wayfinding";
 import {
   hubPageLeaves,
   sidebarSections,

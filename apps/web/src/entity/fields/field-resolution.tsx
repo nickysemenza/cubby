@@ -24,7 +24,7 @@ import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.g
 import { entityMetadata } from "~/entity/metadata";
 import { fieldEnvelopeAtPath } from "~/entity/read-path";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
-import type { BulkAction } from "~/ui/data-table/bulk-actions.types";
+import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
 import { Button } from "~/ui/primitives/button";
 
 const resolutionPatchSchema = z.record(z.string(), z.json());

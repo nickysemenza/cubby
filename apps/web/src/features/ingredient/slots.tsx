@@ -6,8 +6,8 @@ import { RecipeUsagesTable } from "~/features/recipe/recipe-usages-table";
 import { useReparseUsage } from "~/features/recipe/use-reparse-usage";
 import { labelNutrientsPer100 } from "~/lib/label-nutrition";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * The ingredient's nutrition, shown from the one product the server chose

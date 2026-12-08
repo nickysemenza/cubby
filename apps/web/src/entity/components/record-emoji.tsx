@@ -12,7 +12,7 @@ import {
 } from "~/entity/entities";
 import { readRecordField } from "~/entity/entity-references";
 import { readPathValue } from "~/entity/read-path";
-import { OptionGlyph } from "~/ui/media/option-glyph";
+import { OptionGlyph } from "~/ui/domain/option-glyph";
 
 const markValue = z.string().nullish();
 const markedRecord = z.looseObject({});

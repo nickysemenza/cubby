@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 
 import { type BaseKind, gradedKinds } from "~/lib/conversion-coverage";
-import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-table/table-features";
+import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-ink/table/table-features";
 const UnitMappingDisplay = lazy(() =>
   import("./unit-mapping-display").then((m) => ({
     default: m.UnitMappingDisplay,

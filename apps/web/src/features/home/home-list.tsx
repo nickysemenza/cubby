@@ -1,12 +1,12 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-import { Panel } from "~/ui/layout/panel";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
-import "~/ui/data-table/record-workspace.css";
+import "~/ui/data-ink/table/record-workspace.css";
 
-/** One Today card on the page canvas: a section with its heading and link. */
+/** One Today sheet inside its tray: a section with its heading and link. */
 export function HomeCard({
   className,
   children,
@@ -15,9 +15,9 @@ export function HomeCard({
   children: ReactNode;
 }) {
   return (
-    <Panel tone="record" className={className}>
+    <SunroomSheet className={cn("px-3.5 py-3", className)}>
       {children}
-    </Panel>
+    </SunroomSheet>
   );
 }
 
@@ -51,7 +51,7 @@ export function HomeRow({
   return (
     <li
       className={cn(
-        "flex min-h-(--table-row-height) min-w-0 items-center gap-2 border-b border-border text-sm max-md:min-h-11",
+        "flex min-h-(--table-row-height) min-w-0 items-center gap-2 border-b border-hairline-soft text-sm last:border-b-0 max-md:min-h-11",
         className,
       )}
     >

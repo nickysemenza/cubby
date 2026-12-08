@@ -25,19 +25,19 @@ struct LoginView: View {
             // accessibility sizes), rather than pinning to the top over an empty lower half.
             GeometryReader { proxy in
                 ScrollView {
-                    VStack(spacing: FieldGuideTokens.Space.xl) {
-                        Panel(padding: FieldGuideTokens.Space.xl, spacing: FieldGuideTokens.Space.md) {
-                            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(spacing: CubbyTokens.Space.xl) {
+                        SheetCard(padding: CubbyTokens.Space.xl, spacing: CubbyTokens.Space.md) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text("Cubby")
-                                    .font(.fieldGuideDisplay)
+                                    .font(.cubbyDisplay)
                                     .tracking(-0.6)
-                                    .foregroundStyle(FieldGuideTokens.graphite)
+                                    .foregroundStyle(CubbyTokens.foreground)
                                 Text("Household operating software")
-                                    .font(.fieldGuideBody)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                    .font(.cubbyBody)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
 
-                            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                                 FieldBox(focused: focused == .email) {
                                     TextField("Email", text: $email)
                                         .textContentType(.username)
@@ -70,52 +70,52 @@ struct LoginView: View {
                                     if submitting {
                                         LoadingIndicator(label: "Signing in").controlSize(.small)
                                     } else {
-                                        Text("Sign in").font(.fieldGuideTitle)
+                                        Text("Sign in").font(.cubbyTitle)
                                     }
                                 }
                                 .loginButtonWidth()
                             }
                             .keyboardShortcut(.defaultAction)
                             .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.roundedRectangle(radius: FieldGuideTokens.radiusControl))
-                            .tint(FieldGuideTokens.interaction)
+                            .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                            .tint(CubbyTokens.interaction)
                             .disabled(submitting || email.isEmpty || password.isEmpty)
 
-                            HStack(spacing: FieldGuideTokens.Space.sm) {
+                            HStack(spacing: CubbyTokens.Space.sm) {
                                 Rectangle()
-                                    .fill(FieldGuideTokens.hairline)
-                                    .frame(maxWidth: .infinity, maxHeight: FieldGuideTokens.hairlineWidth)
+                                    .fill(CubbyTokens.hairline)
+                                    .frame(maxWidth: .infinity, maxHeight: CubbyTokens.hairlineWidth)
                                 Text("or")
-                                    .font(.fieldGuideLabel)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                    .font(.cubbyLabel)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 Rectangle()
-                                    .fill(FieldGuideTokens.hairline)
-                                    .frame(maxWidth: .infinity, maxHeight: FieldGuideTokens.hairlineWidth)
+                                    .fill(CubbyTokens.hairline)
+                                    .frame(maxWidth: .infinity, maxHeight: CubbyTokens.hairlineWidth)
                             }
 
                             Button {
                                 Task { await submitGoogle() }
                             } label: {
                                 Text("Continue with Google")
-                                    .font(.fieldGuideTitle)
+                                    .font(.cubbyTitle)
                                     .loginButtonWidth()
                             }
                             .buttonStyle(.bordered)
-                            .buttonBorderShape(.roundedRectangle(radius: FieldGuideTokens.radiusControl))
-                            .tint(FieldGuideTokens.interaction)
+                            .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                            .tint(CubbyTokens.interaction)
                             .disabled(submitting)
 
                             Button {
                                 showServer = true
                             } label: {
-                                HStack(spacing: FieldGuideTokens.Space.xs) {
+                                HStack(spacing: CubbyTokens.Space.xs) {
                                     Text("Signing in to \(model.host)")
-                                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                                    Text("·").foregroundStyle(FieldGuideTokens.hairline)
-                                    Text("Change").foregroundStyle(FieldGuideTokens.interaction)
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    Text("·").foregroundStyle(CubbyTokens.hairline)
+                                    Text("Change").foregroundStyle(CubbyTokens.interaction)
                                 }
-                                .font(.fieldGuideLabel)
-                                .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget - 16)
+                                .font(.cubbyLabel)
+                                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 16)
                             }
                             .buttonStyle(.plain)
                             .disabled(submitting)
@@ -123,12 +123,12 @@ struct LoginView: View {
                         .frame(maxWidth: 420)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(FieldGuideTokens.Space.xl)
+                    .padding(CubbyTokens.Space.xl)
                     .frame(minHeight: proxy.size.height)
                 }
                 .scrollBounceBehavior(.basedOnSize)
             }
-            .fieldGuideScreen()
+            .cubbyScreen()
             .sheet(isPresented: $showServer) {
                 NavigationStack { SettingsView() }.environment(model)
                     .nativeSheet(.editor)
@@ -161,7 +161,7 @@ extension View {
         #if os(macOS)
             frame(minHeight: 22)
         #else
-            frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget - 12)
+            frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget - 12)
         #endif
     }
 }
@@ -175,7 +175,7 @@ private struct FieldBox<Content: View>: View {
     var body: some View {
         #if os(macOS)
             content
-                .font(.fieldGuideBody)
+                .font(.cubbyBody)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
         #else
@@ -185,19 +185,19 @@ private struct FieldBox<Content: View>: View {
 
     private var box: some View {
         content
-            .font(.fieldGuideBody)
+            .font(.cubbyBody)
             .textFieldStyle(.plain)
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .frame(height: FieldGuideTokens.touchTarget)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .frame(height: CubbyTokens.touchTarget)
             .background(
-                RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                    .fill(FieldGuideTokens.surface)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                    .fill(CubbyTokens.surface)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
+                RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
                     .strokeBorder(
-                        focused ? FieldGuideTokens.interaction : FieldGuideTokens.hairline,
-                        lineWidth: focused ? 2 : FieldGuideTokens.hairlineWidth
+                        focused ? CubbyTokens.interaction : CubbyTokens.hairline,
+                        lineWidth: focused ? 2 : CubbyTokens.hairlineWidth
                     )
             )
     }

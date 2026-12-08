@@ -17,11 +17,11 @@ import { formatCurrency } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const EMBEDDED_TABLE_STATE = {
   initialSort: "effectiveDate",

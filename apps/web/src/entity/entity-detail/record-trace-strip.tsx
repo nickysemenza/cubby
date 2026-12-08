@@ -9,9 +9,9 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type Step = RecordTrace["steps"][number];
 

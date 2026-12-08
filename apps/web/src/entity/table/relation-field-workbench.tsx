@@ -10,13 +10,12 @@ import {
   isInspectableFieldProvenance,
 } from "~/entity/fields/field-provenance";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { TableCellWorkbench } from "~/ui/data-ink/table/table-cell-workbench";
 import { Button } from "~/ui/primitives/button";
-
-import { TableCellWorkbench } from "../../ui/data-table/table-cell-workbench";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 type RelationWorkbenchOperations = Pick<typeof entityGraph, "graph">;
 

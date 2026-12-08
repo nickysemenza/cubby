@@ -2,8 +2,8 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Section } from "~/ui/layout/section";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Section } from "~/ui/surfaces/section";
 
 type Month = NonNullable<SourcesOverview["data"]>["coverageCalendar"][number];
 type CoverageState = Month["mailState"];

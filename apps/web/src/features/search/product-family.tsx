@@ -17,9 +17,9 @@ import { enumFieldLabel } from "~/entity/display/enum-field-display";
 import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { tryFormatAmount } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   getSearchMatchText,

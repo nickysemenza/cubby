@@ -15,20 +15,20 @@ struct StraysView: View {
                 if !session.strays.isEmpty {
                     Section {
                         ForEach(session.strays) { stray in
-                            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                                 Text(stray.productName)
-                                    .font(.fieldGuideTitle)
-                                    .foregroundStyle(FieldGuideTokens.graphite)
+                                    .font(.cubbyTitle)
+                                    .foregroundStyle(CubbyTokens.foreground)
                                     .lineLimit(2)
                                 ForEach(stray.rows) { row in
-                                    HStack(spacing: FieldGuideTokens.Space.sm) {
+                                    HStack(spacing: CubbyTokens.Space.sm) {
                                         DomainMark(.location)
                                         Text(row.location.name)
-                                            .font(.fieldGuideBody)
-                                            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                            .font(.cubbyBody)
+                                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                                             .lineLimit(1)
                                         if row.ambiguousQuantity {
-                                            StatusChip(text: "More than one unit", tone: .warning)
+                                            StatusPill(text: "More than one unit", tone: .warning)
                                         }
                                         FieldValueStatus(
                                             raw: (try? JSONValue(encoding: row)) ?? .null,
@@ -36,7 +36,7 @@ struct StraysView: View {
                                     }
                                 }
                             }
-                            .padding(.vertical, FieldGuideTokens.Space.xs)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .swipeActions {
                                 Button("Skip", role: .destructive) { session.dismissStray(stray.productID) }
                             }
@@ -49,12 +49,12 @@ struct StraysView: View {
                 }
                 if let summary {
                     Text(summary)
-                        .font(.fieldGuideBody)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             }
             .listStyle(.plain)
-            .fieldGuideScreen()
+            .cubbyScreen()
             .overlay {
                 if session.strays.isEmpty && summary == nil {
                     ContentUnavailableView(

@@ -23,12 +23,12 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnCollection,
-} from "~/ui/data-table/table-features";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { SidePanel } from "~/ui/overlays/side-panel";
-import { Description } from "~/ui/text/description";
+} from "~/ui/data-ink/table/table-features";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Section } from "~/ui/surfaces/section";
+import { SidePanel } from "~/ui/surfaces/side-panel";
+import { Stack } from "~/ui/surfaces/stack";
 
 type CategoryRow = ListRowOf<"spendingCategory">;
 type CategoryTreeRow = CategoryContextRow<CategoryRow>;

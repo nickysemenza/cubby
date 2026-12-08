@@ -7,12 +7,12 @@ import {
   AuditLogList,
 } from "~/entity/audit-log/audit-log-list";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordDot, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
-import { RecordDot, RecordRow } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Stack } from "~/ui/surfaces/stack";
 
 const SOURCE_LABEL = {
   run: "Run log",

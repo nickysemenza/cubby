@@ -19,14 +19,14 @@ import {
 } from "~/features/schedule/schedule-grid";
 import { plantingGuides } from "~/lib/garden-guides";
 import { gardenPractice, gardenPracticeSources } from "~/lib/garden-practice";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Toolbar } from "~/ui/layout/toolbar";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
+import { Toolbar } from "~/ui/surfaces/toolbar";
 
 import {
   cropName,

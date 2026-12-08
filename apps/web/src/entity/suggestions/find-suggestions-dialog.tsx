@@ -21,11 +21,11 @@ import { Picker } from "~/entity/picker/picker";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
-import { Description } from "~/ui/text/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 type SweepFieldTarget = z.infer<typeof sweepFieldTargets>[number];
 // Undefined filter values drop out, as they would on the wire.

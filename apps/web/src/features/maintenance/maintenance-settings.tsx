@@ -3,9 +3,9 @@ import { RUN_KINDS } from "@cubby/schemas/run-fields";
 import { MaintenanceRunCard } from "~/features/maintenance/maintenance-run-card";
 import { MaintenanceTools } from "~/features/maintenance/maintenance-tools";
 import { DefinedRunSteps, WorkEffects } from "~/features/run/work-definition";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * Operator controls, open like every band: the run status reads once the card

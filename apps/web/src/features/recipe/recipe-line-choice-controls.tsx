@@ -243,7 +243,7 @@ function LineDefaultActionsMenu({
         disabled={isMutating}
         aria-label={`Default options for ${label}`}
         title="Save choice as default"
-        className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground opacity-70 transition-opacity hover:bg-muted hover:text-foreground hover:opacity-100"
+        className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground opacity-70 transition-opacity hover:bg-well hover:text-foreground hover:opacity-100"
       >
         <DotsThreeIcon className="size-3.5" weight="bold" />
       </DropdownMenuTrigger>

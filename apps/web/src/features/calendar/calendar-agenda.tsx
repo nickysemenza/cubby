@@ -2,8 +2,8 @@ import type { CalendarItem } from "@cubby/schemas/calendar";
 import { addDays, format, parseISO } from "date-fns";
 
 import { formatCalendarDay } from "~/lib/date-format";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Panel } from "~/ui/layout/panel";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { CalendarDayList } from "./calendar-day-list";
 
@@ -108,7 +108,7 @@ export function CalendarAgenda({
         {groups.map((group) => (
           <section key={group.day} data-day={group.day}>
             {/* Keep the day named while scrolling through its events. */}
-            <h3 className="sticky top-0 z-10 border-b bg-muted text-xs font-medium">
+            <h3 className="sticky top-0 z-10 border-b bg-well text-xs font-medium">
               <button
                 type="button"
                 className="flex min-h-11 w-full items-center gap-2 px-2 py-1 text-left outline-none hover:bg-muted-foreground/5 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"

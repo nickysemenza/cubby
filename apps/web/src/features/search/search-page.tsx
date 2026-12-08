@@ -33,16 +33,16 @@ import {
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useLocalStorage } from "~/ui/hooks/use-local-storage";
-import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { splitHighlightTerms } from "~/ui/primitives/highlight-match";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { splitHighlightTerms } from "~/ui/text/highlight-match";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   type EntityPreviewRowData,

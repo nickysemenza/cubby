@@ -5,9 +5,9 @@ import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { useRender } from "@base-ui/react/use-render"
 
 import { cn } from "cn"
-import { popoverElevationClassName } from "~/ui/overlays/popover-elevation"
-import { CellSurfaceProvider } from "~/ui/data-table/cell-surface"
-import { Unfolded } from "~/ui/layout/disclosure";
+import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation"
+import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface"
+import { Unfolded } from "~/ui/surfaces/disclosure";
 
 function Popover<Payload = unknown>({
   ...props
@@ -51,7 +51,7 @@ function PopoverContent({
           data-slot="popover-content"
           className={cn(
             popoverElevationClassName,
-            "bg-popover text-popover-foreground origin-(--transform-origin) duration-(--brand-motion-standard) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 border-[var(--border)] flex flex-col gap-2 rounded-lg border p-3 text-sm z-50 w-72 origin-(--transform-origin) outline-hidden",
+            "bg-sheet text-foreground origin-(--transform-origin) duration-(--brand-motion-standard) ease-cozy data-closed:duration-(--brand-motion-exit) data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 border-border flex flex-col gap-2 rounded-sheet border p-3 text-sm z-50 w-72 outline-hidden",
             className
           )}
           {...props}
@@ -77,7 +77,7 @@ function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
   return (
     <PopoverPrimitive.Title
       data-slot="popover-title"
-      className={cn("text-sm font-medium", className)}
+      className={cn("text-sm font-semibold text-foreground-strong", className)}
       {...props}
     />
   )
@@ -95,7 +95,7 @@ function PopoverDescription({
   return (
     <PopoverPrimitive.Description
       data-slot="popover-description"
-      className={cn("text-muted-foreground", className)}
+      className={cn("text-foreground-secondary", className)}
       {...props}
     />
   )

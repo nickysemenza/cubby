@@ -28,13 +28,12 @@ import {
   resolveOpeningFilters,
   sortToParam,
 } from "~/entity/filters";
-
 import {
   buildSortParams,
   buildSortsParams,
   defaultPagination,
   defaultSortState,
-} from "../../ui/data-table/table-utils";
+} from "~/ui/data-ink/table/table-utils";
 
 export interface TableStateOptions {
   /**

@@ -11,22 +11,22 @@ import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-o
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
-import { Spinner } from "~/ui/primitives/spinner";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   RecordDot,
   RecordHeading,
   RecordList,
   RecordRow,
-} from "~/ui/records/record-list";
-import { DateDisplay } from "~/ui/values/date-display";
+} from "~/ui/domain/record-list";
+import { Button } from "~/ui/primitives/button";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Spinner } from "~/ui/primitives/spinner";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   ActivityFilterChips,

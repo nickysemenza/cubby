@@ -26,19 +26,19 @@ import { purchase as purchaseOperations } from "~/integrations/tanstack-query/ge
 import { isUnknownBrandName } from "~/lib/brand-name-utils";
 import { formatCurrency } from "~/lib/number-format";
 import { purchaseLabel } from "~/lib/purchase-label";
-import { buildSelectColumn } from "~/ui/data-table/row-selection";
+import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { EmptyState } from "~/ui/feedback/empty-state";
+} from "~/ui/data-ink/table/table-features";
 import { SearchField } from "~/ui/forms/search-field";
-import { Row } from "~/ui/layout/row";
-import { Overlay } from "~/ui/overlays/overlay";
-import { ActionGlyph } from "~/ui/text/action-chip";
-import { Description } from "~/ui/text/description";
-import { NoneValue } from "~/ui/text/none-value";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { ActionGlyph } from "~/ui/primitives/action-chip";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
 
 const isRowSelectionUpdater = (
   value: Updater<RowSelectionState>,

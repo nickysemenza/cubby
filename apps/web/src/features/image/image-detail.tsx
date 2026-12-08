@@ -6,12 +6,12 @@ import { useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
-import { Picker } from "~/ui/combobox/picker";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Panel } from "~/ui/layout/panel";
-import { Image } from "~/ui/media/image";
+import { Image } from "~/ui/domain/image";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Panel } from "~/ui/surfaces/panel";
 
 interface ImageDetailProps {
   image: ImageWithEntity;

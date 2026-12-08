@@ -30,7 +30,7 @@ struct BinRowView: View {
         .accessibilityAction(named: "Move to Unknown") { Task { await session.relocateToUnknown(row.id) } }
         .swipeActions(edge: .leading) {
             Button("Verify") { session.stage(.verify, for: row.id) }
-                .tint(FieldGuideTokens.positive)
+                .tint(CubbyTokens.positive)
         }
         .swipeActions(edge: .trailing) {
             Button("Remove", role: .destructive) { session.stage(.remove, for: row.id) }
@@ -61,7 +61,7 @@ struct BinRowView: View {
     }
 
     private var rowContent: some View {
-        RecordListRow(
+        CompactEntityRow(
             title: row.product.name,
             imageURL: row.product.coverImageURL,
             symbol: "shippingbox"
@@ -71,7 +71,7 @@ struct BinRowView: View {
             Text(quantityText).font(.subheadline.weight(.medium)).monospacedDigit()
         } supplement: {
             if let pending {
-                HStack(spacing: FieldGuideTokens.Space.xs) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Image(systemName: pending.symbol)
                     Text(pending.label)
                 }
@@ -96,7 +96,7 @@ struct BinRowView: View {
         return stored
     }
 
-    private var pending: (label: String, symbol: String, tone: StatusChip.Tone)? {
+    private var pending: (label: String, symbol: String, tone: StatusPill.Tone)? {
         switch resolution {
         case nil: nil
         case .verify: ("Verify pending", "checkmark.circle", .positive)
@@ -141,7 +141,7 @@ private struct BinMoveToSheet: View {
                     session.stage(.relocate(entry.node.id, name: entry.node.name), for: id)
                     dismiss()
                 } label: {
-                    RecordListRow(
+                    CompactEntityRow(
                         title: entry.node.name, imageURL: entry.node.coverImageURL,
                         symbol: EntityCatalog[.location].sfSymbol
                     ) {
@@ -156,7 +156,7 @@ private struct BinMoveToSheet: View {
                 .recordListRowInsets()
             }
             .recordListStyle()
-            .fieldGuideScreen()
+            .cubbyScreen()
             .searchable(text: $query, prompt: "Filter locations")
             .navigationTitle("Move to")
             .toolbar {

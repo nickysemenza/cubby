@@ -12,7 +12,7 @@ import { SkulletProvider } from "skullet/react";
 import { z } from "zod";
 
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import {
   EMPTY_INVALIDATION_TAG_SET,
@@ -252,8 +252,8 @@ const EMPTY_REFS = [] as const;
 const SKULLET_THEME = {
   animation: "none",
   light: {
-    base: "var(--brand-paper-alt)",
-    highlight: "var(--brand-paper-alt)",
+    base: "var(--brand-inset)",
+    highlight: "var(--brand-inset)",
   },
 } as const;
 

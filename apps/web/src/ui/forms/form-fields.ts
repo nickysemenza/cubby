@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
-import { ComboboxItem } from "~/ui/combobox/combobox-types";
+import { ComboboxItem } from "~/ui/forms/combobox-types";
 
 /** An id-valued location picker (`PickerField` `store="id"`) that must be filled;
  * the picker writes "" when cleared. */

@@ -17,8 +17,8 @@ import { featureRegistry } from "~/entity/feature-registry";
 import { useEntityMetadata } from "~/entity/metadata";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { product } from "~/integrations/tanstack-query/generated/domains/product.gen";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
-import type { ComboboxItem } from "../../ui/combobox/combobox-types";
 import {
   buildLocationComboboxItem,
   buildLocationComboboxItemFromDetail,

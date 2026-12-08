@@ -1,40 +1,69 @@
-// Shared Field Guide chart styling: mono ticks/labels in the graphite
-// ladder with a cool hairline grid. Kept dependency-free so
-// lazy-loaded chart chunks (sunburst/treemap) don't pull in unrelated modules.
+// Shared Sunroom Hybrid chart styling: warm semantic ink on the sheet surface,
+// system sans for labels and tabular mono for figures, with a hairline grid.
+// Kept dependency-free so lazy-loaded chart chunks (sunburst/treemap) don't
+// pull in unrelated modules.
 //
 // NOTE: brand tokens are oklch/hex — never wrap them in hsl(var(...)); the
 // result is an invalid color and nivo silently falls back to its defaults.
 import { formatCompactCurrency } from "~/lib/number-format";
 
+const figureText = {
+  fill: "var(--muted-foreground)",
+  fontSize: 10.5,
+  fontFamily: "var(--font-mono)",
+};
+
 export const nivoChartTheme = {
-  text: { fill: "var(--foreground)", fontFamily: "var(--font-mono)" },
+  background: "transparent",
+  text: {
+    fill: "var(--foreground)",
+    fontFamily: "var(--font-sans)",
+    fontSize: 11,
+  },
   axis: {
+    domain: { line: { stroke: "var(--border)", strokeWidth: 1 } },
     ticks: {
-      text: {
-        fill: "var(--muted-foreground)",
-        fontSize: 10,
-        fontFamily: "var(--font-mono)",
-      },
+      line: { stroke: "var(--border)", strokeWidth: 1 },
+      text: figureText,
     },
     legend: {
       text: {
-        fill: "var(--slate)",
-        fontSize: 10,
-        fontFamily: "var(--font-mono)",
+        fill: "var(--muted-foreground)",
+        fontSize: 11,
+        fontFamily: "var(--font-sans)",
       },
     },
   },
   grid: {
-    line: { stroke: "var(--border)", strokeWidth: 1 },
+    line: { stroke: "var(--border)", strokeWidth: 1, strokeDasharray: "2 3" },
   },
   crosshair: {
-    line: { stroke: "var(--muted-foreground)", strokeWidth: 1 },
+    line: {
+      stroke: "var(--muted-foreground)",
+      strokeWidth: 1,
+      strokeOpacity: 0.7,
+    },
   },
   legends: {
     text: {
       fill: "var(--muted-foreground)",
-      fontSize: 10,
+      fontSize: 11,
+      fontFamily: "var(--font-sans)",
+    },
+  },
+  labels: {
+    text: {
+      fill: "var(--foreground)",
+      fontSize: 10.5,
       fontFamily: "var(--font-mono)",
+    },
+  },
+  tooltip: {
+    container: {
+      background: "var(--card)",
+      color: "var(--foreground)",
+      fontFamily: "var(--font-sans)",
+      fontSize: 12,
     },
   },
 };
@@ -56,13 +85,13 @@ export const nivoChartTheme = {
  */
 export const nivoMotion = { animate: false } as const;
 
-// Bar chrome shared by the nivo bar charts — hairline outline and square
-// corners so bars read as flat printed figures, not stickers. Carries
-// `nivoMotion`. Spread into <ResponsiveBar {...nivoBarChrome}>.
+// Bar chrome shared by the nivo bar charts — a sheet-colored hairline between
+// stacked segments and softly squared corners so bars read as printed figures,
+// not stickers. Carries `nivoMotion`. Spread into <ResponsiveBar {...nivoBarChrome}>.
 export const nivoBarChrome = {
   borderWidth: 1,
-  borderColor: "var(--border)",
-  borderRadius: 0,
+  borderColor: "var(--card)",
+  borderRadius: 2,
   ...nivoMotion,
 } as const;
 
@@ -74,3 +103,82 @@ export const nivoCurrencyAxis = {
   tickValues: 5,
   format: (v: number) => formatCompactCurrency(v),
 } as const;
+
+/**
+ * How a series is drawn when it is not settled fact: `hatch` for projected,
+ * committed or unreconciled amounts, `dots` for scenarios and estimates.
+ */
+export type SunroomPattern = "hatch" | "dots";
+
+type SunroomPatternDatum = {
+  id?: string | number;
+  indexValue?: string | number;
+};
+
+/**
+ * What nivo hands a fill matcher. Pie and line datums carry `id` themselves;
+ * bars are typed as `ComputedBarDatum`, but nivo's bar binding passes its
+ * `data` (the datum with `id` and `indexValue`), so read whichever holds them.
+ */
+type NivoFillDatum = SunroomPatternDatum & { data?: unknown };
+
+function patternDatum(datum: NivoFillDatum): SunroomPatternDatum {
+  if (datum.id !== undefined) return datum;
+  if (typeof datum.data !== "object" || datum.data === null) return datum;
+  const inner: { id?: unknown; indexValue?: unknown } = datum.data;
+  const read = (value: unknown) =>
+    typeof value === "string" || typeof value === "number" ? value : undefined;
+  return { id: read(inner.id), indexValue: read(inner.indexValue) };
+}
+
+type SunroomPatternSeries = {
+  /** The nivo datum id the pattern fills: a bar key, a slice id, a node id. */
+  key: string;
+  color: string;
+  pattern: SunroomPattern;
+  /** Matches other than by `id`, such as one bar of a single-key chart by its index. */
+  match?: (datum: SunroomPatternDatum) => boolean;
+};
+
+function patternId(key: string, pattern: SunroomPattern) {
+  return `sunroom-${pattern}-${key.replaceAll(/[^A-Za-z0-9_-]/gu, "_")}`;
+}
+
+/**
+ * Nivo's native SVG `<pattern>` defs and fill rules for the series that are
+ * not settled fact. Each series keeps its own hue as the stroke over the sheet
+ * color, so a hatched bar still reads as its legend swatch. Spread the result
+ * into any nivo chart that accepts `defs`/`fill`:
+ * `<ResponsiveBar {...sunroomHatchDefs(series)} />`.
+ */
+export function sunroomHatchDefs(series: readonly SunroomPatternSeries[]) {
+  const defs = series.map(({ key, color, pattern }) =>
+    pattern === "hatch"
+      ? {
+          id: patternId(key, pattern),
+          type: "patternLines" as const,
+          background: "var(--card)",
+          color,
+          rotation: -45,
+          lineWidth: 2.5,
+          spacing: 5,
+        }
+      : {
+          id: patternId(key, pattern),
+          type: "patternDots" as const,
+          background: "var(--card)",
+          color,
+          size: 3,
+          padding: 2,
+          stagger: true,
+        },
+  );
+  const fill = series.map(({ key, pattern, match }) => ({
+    match: (datum: NivoFillDatum) => {
+      const resolved = patternDatum(datum);
+      return match ? match(resolved) : resolved.id === key;
+    },
+    id: patternId(key, pattern),
+  }));
+  return { defs, fill };
+}

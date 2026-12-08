@@ -2,11 +2,11 @@ import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
 import { useMemo, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import { Row } from "~/ui/layout/row";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
-import { Description } from "~/ui/text/description";
+import { Row } from "~/ui/surfaces/row";
 
 const EMPTY: readonly PhotoGroupProposal[] = [];
 type ReviewScope = {

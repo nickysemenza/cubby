@@ -17,20 +17,20 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
-import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   CodeBlock,
   CodeBlockContent,
   CodeBlockHeader,
-} from "~/ui/text/code-block";
-import { Description } from "~/ui/text/description";
-import { EnumPill } from "~/ui/text/enum-pill";
+} from "~/ui/primitives/code-block";
+import { Description } from "~/ui/primitives/description";
+import { EnumPill } from "~/ui/primitives/enum-pill";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { Skeleton } from "~/ui/primitives/skeleton";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const clock = (iso: string) => formatInstant(iso, "clock");
 

@@ -5,10 +5,10 @@ import {
   useEntityDisplayImageMap,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { Stack } from "~/ui/layout/stack";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { NoneValue } from "~/ui/text/none-value";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { InlineRefLinkProps } from "./inline";
 import { InlineRefLink } from "./inline";

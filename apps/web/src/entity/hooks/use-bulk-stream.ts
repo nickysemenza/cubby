@@ -4,7 +4,7 @@ import { toast } from "sonner";
 
 import { type BulkProgressEvent, collectBulkStream } from "~/lib/bulk-progress";
 import { type UnparsedError } from "~/lib/error-utils";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 interface BulkStreamState<Result> {
   /** Latest `{ done, total }`, or null before the first event. */

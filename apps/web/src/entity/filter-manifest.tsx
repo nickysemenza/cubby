@@ -10,19 +10,19 @@ import { EntityIcon } from "~/entity/entities";
 import { isPickerEntity, recordSource } from "~/entity/picker/picker";
 import { resolveDateRange } from "~/lib/date-range-presets";
 import {
+  barFieldFromConfig,
+  type FilterBarField,
+  type FilterValueType,
+} from "~/ui/data-ink/table/filter-bar-core";
+import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
+import { OptionGlyph } from "~/ui/domain/option-glyph";
+import {
   deferredFilterOptionSource,
   deferredRosterControls,
   filterOptionItems,
   type RuntimeFilterOptions,
-} from "~/ui/combobox/filter-option-types";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import {
-  barFieldFromConfig,
-  type FilterBarField,
-  type FilterValueType,
-} from "~/ui/data-table/filter-bar-core";
-import type { FilterConfig } from "~/ui/data-table/table-meta";
-import { OptionGlyph } from "~/ui/media/option-glyph";
+} from "~/ui/forms/filter-option-types";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 import * as behavior from "./filter-behavior";
 import {

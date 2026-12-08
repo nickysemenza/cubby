@@ -5,8 +5,8 @@ import { Link } from "@tanstack/react-router";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { useEntityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Section } from "~/ui/layout/section";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Section } from "~/ui/surfaces/section";
 
 import { ambiguousConnectionLabels, connectionRefs } from "./connection-paths";
 import { GraphRecordLink } from "./graph-record-content";

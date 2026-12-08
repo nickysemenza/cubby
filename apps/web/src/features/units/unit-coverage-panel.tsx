@@ -4,11 +4,11 @@ import { lazy, Suspense, useId, useMemo, useState } from "react";
 
 import type { BaseKind } from "~/lib/conversion-coverage";
 import { unitKindOrNull } from "~/lib/wasm";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilities } from "./conversion-capabilities";
 import { ServingAliasField } from "./serving-alias-field";

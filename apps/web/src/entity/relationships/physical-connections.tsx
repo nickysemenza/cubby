@@ -10,9 +10,9 @@ import {
   isShortcodeRoutedEntity,
 } from "~/entity/entities";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
-import { RecordGroup, RecordList, RecordRow } from "~/ui/records/record-list";
+import { RecordGroup, RecordList, RecordRow } from "~/ui/domain/record-list";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * One-hop physical connections (the runtime edge source, ADR 0006)

@@ -21,22 +21,22 @@ import { EntityIcon, entityLabel } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
+import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useHydratedLoading } from "~/ui/hooks/use-hydrated";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { Description } from "~/ui/text/description";
+import { Panel } from "~/ui/surfaces/panel";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   GRAPH_BRANCH_PAGE_SIZE,

@@ -35,20 +35,20 @@ import { IdentifyProductButton } from "~/features/product/identify-product-with-
 import { UnitMappingPairField } from "~/features/units/unit-mapping-pair-field";
 import { upc as upcLookup } from "~/integrations/tanstack-query/generated/domains/upc.gen";
 import { barcodeForLookup } from "~/lib/barcode";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { Image } from "~/ui/domain/image";
 import { ArrayFieldManager } from "~/ui/forms/array-field-manager";
 import { ChipsInput } from "~/ui/forms/chips-input";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { NullableNumericField, UnifiedTextField } from "~/ui/forms/form-utils";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { FieldError } from "~/ui/primitives/field";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Description } from "~/ui/text/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { SpecializedIntentRendererProps } from "../../entity/editing/entity-primitive-fields";
 import { mergeOwnedIds } from "../../entity/editing/shared-id-field";

@@ -29,6 +29,12 @@ import {
   SENTRY_RELEASE_META,
 } from "~/lib/build-metadata";
 import {
+  appearanceScript,
+  useAppearanceSync,
+} from "~/lib/hooks/use-appearance";
+import { useDebug } from "~/lib/hooks/use-debug";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import {
   isNativeRunEvidence,
   isNativeConnections,
   isNativeWork,
@@ -37,12 +43,9 @@ import {
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
 import { seedClientSession } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
-import { ErrorDetailsDialogHost } from "~/ui/feedback/error-details-dialog";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
-import { RouteNotFound } from "~/ui/feedback/route-not-found";
-import { appearanceScript, useAppearanceSync } from "~/ui/hooks/use-appearance";
-import { useDebug } from "~/ui/hooks/use-debug";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
+import { RouteNotFound } from "~/ui/primitives/route-not-found";
 import { Toaster } from "~/ui/primitives/sonner";
 
 import { Provider } from "../integrations/tanstack-query/root-provider";
@@ -267,8 +270,8 @@ function CommandMenuHost({ ref }: { ref: React.Ref<CommandMenuHandle> }) {
     setCommandMenuOpen(true);
   }, []);
 
-  // Shell-owned ⌘K hotkey (toggles), so the shortcut works before the lazily
-  // loaded menu has mounted. The menu no longer registers its own listener.
+  // Shell-owned ⌘K (toggles) and `/` (opens when not typing in an input)
+  // hotkeys so shortcuts work before the lazily loaded menu has mounted.
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
@@ -277,11 +280,31 @@ function CommandMenuHost({ ref }: { ref: React.Ref<CommandMenuHandle> }) {
         preloadCommandMenu();
         setCommandMenuMounted(true);
         setCommandMenuOpen((prev) => !prev);
+        return;
+      }
+      if (
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !commandMenuOpen
+      ) {
+        const target = e.target;
+        const editable =
+          target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.getAttribute("role") === "textbox");
+        if (editable) return;
+        e.preventDefault();
+        openCommandMenu();
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [commandMenuOpen]);
+  }, [commandMenuOpen, openCommandMenu]);
 
   React.useImperativeHandle(ref, () => ({ open: openCommandMenu }), [
     openCommandMenu,
@@ -337,7 +360,7 @@ function DevtoolsWrapper() {
 }
 
 function RootDocument({ children }: { children: React.ReactNode }) {
-  // Hosted Apple workspaces keep their shipped look and density (styles.css).
+  // Hosted Apple workspaces inherit the unified Sunroom Hybrid theme.
   const nativeWorkspace = Route.useSearch({
     select: (search) => search.nativeWorkspace,
   });

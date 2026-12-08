@@ -21,7 +21,7 @@ struct ProductNutritionDetailSlot: View {
         switch display {
         case .success(let display): nutritionContents(display)
         case .failure(let error):
-            Text(error.userMessage).foregroundStyle(FieldGuideTokens.destructive)
+            Text(error.userMessage).foregroundStyle(CubbyTokens.destructive)
                 .task { Diagnostics.report(error, context: "product.nutrition-display") }
         }
     }
@@ -30,7 +30,7 @@ struct ProductNutritionDetailSlot: View {
         if display.rows.isEmpty {
             Text(display.title).foregroundStyle(.secondary)
         } else {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text(display.title).font(.headline)
                 Text(display.basis).font(.caption).foregroundStyle(.secondary)
                 ForEach(display.rows, id: \.key) { nutrient in
@@ -61,7 +61,7 @@ struct ProductUnitMappingsDetailSlot: View {
         } else {
             ForEach(Array(mappings.enumerated()), id: \.offset) { indexed in
                 let mapping = indexed.element
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(amount(mapping["a"])) = \(amount(mapping["b"]))")
                     if let source = mapping["source"]?.stringValue {
                         Text(source).font(.caption).foregroundStyle(.secondary)

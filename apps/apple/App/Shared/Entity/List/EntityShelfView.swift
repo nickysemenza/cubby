@@ -53,7 +53,7 @@ struct EntityShelfView: View {
     }
 
     private var gridSpacing: CGFloat {
-        density == .compact ? FieldGuideTokens.Space.sm : FieldGuideTokens.Space.md
+        density == .compact ? CubbyTokens.Space.sm : CubbyTokens.Space.md
     }
 
     var body: some View {
@@ -78,14 +78,14 @@ struct EntityShelfView: View {
                     }
                 }
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
         } else {
             LazyVGrid(columns: columns, alignment: .leading, spacing: gridSpacing) {
                 cards(rows)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
         }
     }
 
@@ -183,7 +183,7 @@ struct EntityCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: density == .compact ? 4 : FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: density == .compact ? 4 : CubbyTokens.Space.sm) {
             GeometryReader { geometry in
                 Thumb(
                     url: imageURL,
@@ -194,7 +194,7 @@ struct EntityCard: View {
 
             Text(title)
                 .font(density == .compact ? .caption.weight(.semibold) : .body.weight(.semibold))
-                .foregroundStyle(FieldGuideTokens.graphite)
+                .foregroundStyle(CubbyTokens.foreground)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 .multilineTextAlignment(.leading)
 
@@ -210,12 +210,12 @@ struct EntityCard: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             } else if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             }
             if loadingDetails || failedDetails {
@@ -226,18 +226,18 @@ struct EntityCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(density == .compact ? 6 : FieldGuideTokens.Space.sm)
+        .padding(density == .compact ? 6 : CubbyTokens.Space.sm)
         .background(
-            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
-                .fill(FieldGuideTokens.surface)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
+                .fill(CubbyTokens.surface)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel)
                 .strokeBorder(
-                    selected ? FieldGuideTokens.interaction : FieldGuideTokens.hairline,
-                    lineWidth: selected ? 2 : FieldGuideTokens.hairlineWidth)
+                    selected ? CubbyTokens.interaction : CubbyTokens.hairline,
+                    lineWidth: selected ? 2 : CubbyTokens.hairlineWidth)
         }
-        .contentShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
+        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -4,8 +4,8 @@ import { Link } from "@tanstack/react-router";
 import { useCallback, useSyncExternalStore } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { ChipCluster } from "~/ui/records/chip-cluster";
-import { NoneValue } from "~/ui/text/none-value";
+import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 const viewAllClass =
   "text-xs text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground";

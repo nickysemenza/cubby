@@ -304,34 +304,34 @@ struct ShelfLabel: View {
 
     private var tone: Color {
         switch annotation.tone {
-        case .expected: FieldGuideTokens.interaction
-        case .verified: FieldGuideTokens.positive
-        case .unexpected: FieldGuideTokens.warning
-        case .pending: FieldGuideTokens.graphiteSecondary
+        case .expected: CubbyTokens.interaction
+        case .verified: CubbyTokens.positive
+        case .unexpected: CubbyTokens.warning
+        case .pending: CubbyTokens.graphiteSecondary
         }
     }
 
     var body: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             RoundedRectangle(cornerRadius: 1).fill(tone).frame(width: 3)
             VStack(alignment: .leading, spacing: 1) {
-                Text(annotation.title).font(.fieldGuideLabel).foregroundStyle(FieldGuideTokens.graphite)
+                Text(annotation.title).font(.cubbyLabel).foregroundStyle(CubbyTokens.foreground)
                     .lineLimit(1)
                 if let detail = annotation.detail {
-                    Text(detail).font(.fieldGuideData).foregroundStyle(tone).lineLimit(1)
+                    Text(detail).font(.cubbyData).foregroundStyle(tone).lineLimit(1)
                 }
             }
         }
-        .padding(.vertical, FieldGuideTokens.Space.xs)
-        .padding(.horizontal, FieldGuideTokens.Space.sm)
+        .padding(.vertical, CubbyTokens.Space.xs)
+        .padding(.horizontal, CubbyTokens.Space.sm)
         .frame(maxWidth: 220, alignment: .leading)
         .background(
-            FieldGuideTokens.surface.opacity(0.94),
-            in: RoundedRectangle(cornerRadius: FieldGuideTokens.radiusChip)
+            CubbyTokens.surface.opacity(0.94),
+            in: RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusChip)
-                .strokeBorder(FieldGuideTokens.hairline, lineWidth: FieldGuideTokens.hairlineWidth)
+            RoundedRectangle(cornerRadius: CubbyTokens.radiusChip)
+                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
         )
         .fixedSize()
     }

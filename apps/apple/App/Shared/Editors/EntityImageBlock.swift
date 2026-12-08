@@ -39,12 +39,12 @@ struct EntityImageBlock: View {
         Section {
             let existing = existing
             ForEach(model.imageOrder, id: \.rawValue) { id in
-                HStack(spacing: FieldGuideTokens.Space.md) {
+                HStack(spacing: CubbyTokens.Space.md) {
                     Thumb(url: existing[id]?.url, size: 48)
                     Text(name(of: id, in: existing) ?? "Photo").lineLimit(1)
                     Spacer()
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .swipeActions(edge: .trailing) {
                     Button("Remove", role: .destructive) { remove(id) }
                 }
@@ -65,12 +65,12 @@ struct EntityImageBlock: View {
             }
             .disabled(disabled)
             ForEach(selections) { item in
-                HStack(spacing: FieldGuideTokens.Space.md) {
+                HStack(spacing: CubbyTokens.Space.md) {
                     Image(item.preview, scale: 1, label: Text("New photo"))
                         .resizable()
                         .scaledToFill()
                         .frame(width: 48, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
+                        .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusControl))
                     VStack(alignment: .leading) {
                         Text("New photo")
                         if let day = item.capturedAt {
@@ -88,7 +88,7 @@ struct EntityImageBlock: View {
                     .disabled(disabled)
                     .accessibilityLabel("Remove new photo")
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
             }
             if remainingCapacity > 0 {
                 PhotoSourceButtons(maxSelectionCount: remainingCapacity) { items in
@@ -96,7 +96,7 @@ struct EntityImageBlock: View {
                 }
                 .disabled(disabled)
             }
-            if let uploadStatus { Text(uploadStatus).font(.fieldGuideLabel) }
+            if let uploadStatus { Text(uploadStatus).font(.cubbyLabel) }
         } header: {
             HStack {
                 Text("Photos")

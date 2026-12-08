@@ -34,18 +34,18 @@ import SwiftUI
                     Section {
                         ForEach(webDestinations, id: \.route) { destination in
                             OpenOnWebButton(target: destination.webTarget) {
-                                HStack(spacing: FieldGuideTokens.Space.md) {
+                                HStack(spacing: CubbyTokens.Space.md) {
                                     if let key = destination.entity {
                                         DomainMark(key, style: .symbol, size: 15, hued: true)
-                                            .fieldGuideIconSlot()
+                                            .cubbyIconSlot()
                                     }
                                     Text("Open \(destination.label) on web")
-                                        .font(.fieldGuideBody)
-                                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                                        .font(.cubbyBody)
+                                    Spacer(minLength: CubbyTokens.Space.sm)
                                     Image(systemName: "arrow.up.right")
                                         .foregroundStyle(.secondary)
                                 }
-                                .frame(minHeight: FieldGuideTokens.touchTarget)
+                                .frame(minHeight: CubbyTokens.touchTarget)
                             }
                             .accessibilityIdentifier(
                                 "browse.web.\(destination.entity?.rawValue ?? destination.route)"
@@ -61,19 +61,19 @@ import SwiftUI
                     // Work tab; Today's Work section shows only what needs attention.
                     NavigationLink(value: Route.activityList) {
                         Label("Work", systemImage: AppSection.activity.symbol)
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     .accessibilityIdentifier("library.work")
                     .listRowInsets(browseRowInsets)
                     NavigationLink(value: Route.auditHistory) {
                         Label("Changes", systemImage: "clock")
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     .accessibilityIdentifier("library.changes")
                     .listRowInsets(browseRowInsets)
                     NavigationLink(value: Route.photosLibrary) {
                         Label("All photos", systemImage: "photo.on.rectangle.angled")
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     .accessibilityIdentifier("library.photos")
                     .listRowInsets(browseRowInsets)
@@ -81,7 +81,7 @@ import SwiftUI
                         model.navigator.openGraph()
                     } label: {
                         Label("Graph", systemImage: "point.3.connected.trianglepath.dotted")
-                            .frame(minHeight: FieldGuideTokens.touchTarget)
+                            .frame(minHeight: CubbyTokens.touchTarget)
                     }
                     .listRowInsets(browseRowInsets)
                 } header: {
@@ -90,7 +90,7 @@ import SwiftUI
             }
             .accessibilityIdentifier("browse.catalog")
             .listStyle(.automatic)
-            .fieldGuideScreen()
+            .cubbyScreen()
             .navigationTitle(title)
             // "Filter lists", not "Search": the Search tab beside it searches records.
             .searchable(text: $query, prompt: "Filter lists")
@@ -112,15 +112,15 @@ import SwiftUI
         }
 
         private func headerTitle(_ title: String, domain: AppDomain? = nil) -> some View {
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 if let domain { DomainMark(domain, style: .chip, size: 7) }
                 Text(title).font(.subheadline.weight(.semibold)).textCase(nil)
                 Spacer()
             }
             .listRowInsets(
                 EdgeInsets(
-                    top: 0, leading: FieldGuideTokens.Space.md,
-                    bottom: 0, trailing: FieldGuideTokens.Space.md
+                    top: 0, leading: CubbyTokens.Space.md,
+                    bottom: 0, trailing: CubbyTokens.Space.md
                 )
             )
         }
@@ -137,8 +137,8 @@ import SwiftUI
         /// The row owns its own 44pt height, so the list must not add its default vertical padding.
         private var browseRowInsets: EdgeInsets {
             EdgeInsets(
-                top: 0, leading: FieldGuideTokens.Space.md,
-                bottom: 0, trailing: FieldGuideTokens.Space.md
+                top: 0, leading: CubbyTokens.Space.md,
+                bottom: 0, trailing: CubbyTokens.Space.md
             )
         }
 
@@ -191,15 +191,15 @@ final class BrowseCountsModel {
         let count: Int?
 
         var body: some View {
-            HStack(spacing: FieldGuideTokens.Space.md) {
+            HStack(spacing: CubbyTokens.Space.md) {
                 DomainMark(descriptor.key, style: .symbol, size: 15, hued: true)
-                    .fieldGuideIconSlot()
+                    .cubbyIconSlot()
                 Text(descriptor.plural)
-                    .font(.fieldGuideBody)
-                Spacer(minLength: FieldGuideTokens.Space.sm)
+                    .font(.cubbyBody)
+                Spacer(minLength: CubbyTokens.Space.sm)
                 if let count { NativeCountBadge(count: count) }
             }
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .accessibilityIdentifier("browse.catalog.\(descriptor.key.rawValue)")
         }
     }

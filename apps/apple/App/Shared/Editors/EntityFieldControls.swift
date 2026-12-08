@@ -31,7 +31,7 @@ struct EntityFieldControl: View {
             control
             footer
         } else {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 control
                 footer
             }
@@ -57,7 +57,7 @@ struct EntityFieldControl: View {
         if let error = model.dateRangeErrors[key] ?? model.fieldErrors[key] {
             Text(error)
                 .font(.caption)
-                .foregroundStyle(FieldGuideTokens.destructive)
+                .foregroundStyle(CubbyTokens.destructive)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("\(field.label) error: \(error)")
                 .accessibilityIdentifier("editor.\(model.descriptor.key.rawValue).\(key).error")
@@ -91,12 +91,12 @@ struct EntityFieldControl: View {
             : resolutionCaption(envelope, hasActions: !actions.isEmpty)
         let explains = field.explanation != nil && model.recordID != nil
         if caption != nil || !actions.isEmpty || explains {
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Image(systemName: state.systemImage).imageScale(.small).accessibilityHidden(true)
                 if let caption {
                     Text(caption).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: FieldGuideTokens.Space.sm)
+                Spacer(minLength: CubbyTokens.Space.sm)
                 if !actions.isEmpty || explains {
                     resolutionMenu {
                         ForEach(actions) { action in
@@ -201,7 +201,7 @@ struct EntityFieldControl: View {
         Menu(content: content) {
             Image(systemName: "ellipsis.circle")
                 .imageScale(.large)
-                .frame(minWidth: FieldGuideTokens.touchTarget, minHeight: FieldGuideTokens.touchTarget)
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
@@ -248,8 +248,8 @@ struct EntityFieldControl: View {
                 }
             }
         case .textarea:
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-                Text(label).font(.fieldGuideLabel).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
                 TextField(
                     label, text: stringBinding, prompt: Text(emptyPrompt), axis: .vertical
                 )
@@ -383,7 +383,7 @@ struct EntityFieldControl: View {
     /// replacement needs no deleting first. Mac opens the system Emoji & Symbols palette.
     private var emojiControl: some View {
         LabeledContent(label) {
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 #if os(macOS)
                     Button("Emoji & Symbols", systemImage: "face.smiling") {
                         NSApp.orderFrontCharacterPalette(nil)
@@ -410,7 +410,7 @@ struct EntityFieldControl: View {
 
     private var moneyControl: some View {
         LabeledContent(label) {
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(verbatim: "$").foregroundStyle(.secondary).accessibilityHidden(true)
                 moneyField
             }
@@ -436,7 +436,7 @@ struct EntityFieldControl: View {
     }
 
     private func singleReference(_ reference: FieldReference) -> some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack {
                 Button {
                     picking = true
@@ -444,12 +444,12 @@ struct EntityFieldControl: View {
                     LabeledContent(label) {
                         if let id = value.stringValue, !id.isEmpty {
                             referenceIdentity(id, reference: reference)
-                                .foregroundStyle(FieldGuideTokens.graphite)
+                                .foregroundStyle(CubbyTokens.foreground)
                         } else {
                             Text("None").foregroundStyle(.secondary)
                         }
                     }
-                    .frame(minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -494,14 +494,14 @@ struct EntityFieldControl: View {
 
     private func multiReference(_ reference: FieldReference) -> some View {
         let ids = value.arrayValue?.compactMap(\.stringValue) ?? []
-        return VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Button {
                 picking = true
             } label: {
                 LabeledContent(label) {
                     Text(ids.isEmpty ? "None" : "\(ids.count) selected").foregroundStyle(.secondary)
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -513,7 +513,7 @@ struct EntityFieldControl: View {
                             await resolveReference([id], reference: reference, retry: true)
                         }
                     } else {
-                        referenceIdentity(id, reference: reference).font(.fieldGuideLabel)
+                        referenceIdentity(id, reference: reference).font(.cubbyLabel)
                     }
                     Spacer()
                     Button {
@@ -548,7 +548,7 @@ struct EntityFieldControl: View {
 
     private var referenceActionTarget: CGFloat {
         #if os(iOS)
-            FieldGuideTokens.touchTarget
+            CubbyTokens.touchTarget
         #else
             24
         #endif
@@ -673,8 +673,8 @@ struct EntityFieldControl: View {
     }
 
     private var dateRangeControl: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
-            Text(label).font(.fieldGuideLabel).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(label).font(.cubbyLabel).foregroundStyle(.secondary)
             dateRangeEndpoint("start", title: "Start")
             dateRangeEndpoint("end", title: "End")
         }
@@ -761,7 +761,7 @@ private struct TokenListRow: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(token)")
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
             }
             TextField("Add \(singular)", text: $draft)
                 .accessibilityIdentifier(entryID)
@@ -774,7 +774,7 @@ private struct TokenListRow: View {
         } label: {
             LabeledContent(title) {
                 Text(tokens.isEmpty ? "None" : tokens.joined(separator: ", "))
-                    .foregroundStyle(tokens.isEmpty ? .secondary : FieldGuideTokens.graphite)
+                    .foregroundStyle(tokens.isEmpty ? .secondary : CubbyTokens.foreground)
                     .lineLimit(2)
             }
         }

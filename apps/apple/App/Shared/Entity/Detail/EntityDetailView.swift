@@ -60,7 +60,7 @@ struct EntityDetailView: View {
         let model = model
         let titled =
             content
-            .fieldGuideScreen()
+            .cubbyScreen()
             #if os(iOS)
                 .navigationTitle(descriptor.singular)
                 .navigationBarTitleDisplayMode(.inline)
@@ -339,7 +339,7 @@ struct EntityDetailView: View {
                 if let error = model.refreshError {
                     InlineLoadFailure(message: error) { await model.refresh(id: row.id) }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(FieldGuideTokens.Space.md)
+                        .padding(CubbyTokens.Space.md)
                 }
                 EntityDetailContent(
                     descriptor: descriptor, row: row, requestedID: id, machinery: machinery,
@@ -732,7 +732,7 @@ struct EntityDetailContent: View {
         #else
             .listStyle(.inset)
         #endif
-        .fieldGuideDetailDensity()
+        .cubbyDetailDensity()
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity, alignment: .top)
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
@@ -808,11 +808,11 @@ struct EntityDetailContent: View {
                 } label: {
                     HStack {
                         Label(action.label, systemImage: action.symbol)
-                        Spacer(minLength: FieldGuideTokens.Space.sm)
+                        Spacer(minLength: CubbyTokens.Space.sm)
                         Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(
                             true)
                     }
-                    .frame(minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minHeight: CubbyTokens.touchTarget)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

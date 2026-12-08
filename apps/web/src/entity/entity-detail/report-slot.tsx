@@ -21,24 +21,24 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { savedSentryEventId, sentryEventUrl } from "~/lib/error-diagnostics";
 import { formatCurrency } from "~/lib/number-format";
-import { useSectionEmpty } from "~/ui/data-table/detail-section-state";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   StaticTable,
   type StaticTableColumn,
-} from "~/ui/data-table/static-table";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+} from "~/ui/data-ink/table/static-table";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
-import { KeyNumbers } from "~/ui/records/key-numbers";
-import { Description } from "~/ui/text/description";
-import { EnumPill } from "~/ui/text/enum-pill";
-import { Eyebrow } from "~/ui/text/eyebrow";
-import { CurrencyValue } from "~/ui/values/currency-value";
-import { MeterBar } from "~/ui/values/meter-bar";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { EnumPill } from "~/ui/primitives/enum-pill";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";

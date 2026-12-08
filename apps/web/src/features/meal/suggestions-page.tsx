@@ -6,16 +6,16 @@ import { cn } from "cn";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Grid } from "~/ui/layout/grid";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Grid } from "~/ui/surfaces/grid";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { AddToMeal } from "./add-to-meal";
 import {
@@ -197,7 +197,7 @@ function RecipeCoverageCard({ recipe }: { recipe: RecipeAvailability }) {
   return (
     <Panel
       tone="default"
-      className="space-y-2 p-3 transition-colors hover:bg-muted/50"
+      className="space-y-2 p-3 transition-colors hover:bg-well/50"
     >
       <Link
         {...entityDetailLink("recipe", recipe.recipeId)}

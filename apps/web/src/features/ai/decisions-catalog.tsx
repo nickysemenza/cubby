@@ -9,26 +9,26 @@ import { EntityIcon } from "~/entity/entities";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatCount } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import { useTableColumnLayout } from "~/ui/data-table/column-layout";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   useCubbyTable,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import type { GroupConfig } from "~/ui/data-table/use-grouped-list";
-import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
-import { QuerySection } from "~/ui/feedback/query-section";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import { Facts } from "~/ui/domain/facts";
+import { Picker } from "~/ui/forms/picker";
 import { SearchField } from "~/ui/forms/search-field";
-import { Stack } from "~/ui/layout/stack";
-import { SidePanel, SidePanelLayout } from "~/ui/overlays/side-panel";
-import { Facts } from "~/ui/records/facts";
-import { Badge } from "~/ui/reui/badge";
-import { PayloadBlock } from "~/ui/text/code-block";
-import { Description } from "~/ui/text/description";
-import { NoneValue } from "~/ui/text/none-value";
-import { MeterBar } from "~/ui/values/meter-bar";
+import { Badge } from "~/ui/primitives/badge";
+import { PayloadBlock } from "~/ui/primitives/code-block";
+import { Description } from "~/ui/primitives/description";
+import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { SidePanel, SidePanelLayout } from "~/ui/surfaces/side-panel";
+import { Stack } from "~/ui/surfaces/stack";
 
 const helper = createCubbyColumnHelper<DecisionCatalogRow>();
 const decisionScope = (row: DecisionCatalogRow) =>

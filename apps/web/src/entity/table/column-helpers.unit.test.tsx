@@ -17,15 +17,15 @@ import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { ProductCostValue } from "~/entity/display/product-cost-value";
 import { formatCurrency } from "~/lib/number-format";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
-import { booleanCellOptions } from "~/ui/combobox/select-options";
-
 import {
   type CubbyColumnDef as ColumnDef,
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   cubbyTableFeatures,
   materializeCubbyColumns,
-} from "../../ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+import { booleanCellOptions } from "~/ui/forms/select-options";
+
 import { EntityActionsProvider } from "../actions/entity-actions";
 import {
   createActionsColumn,

@@ -21,10 +21,10 @@ import { financialTransaction as financeOperations } from "~/integrations/tansta
 import { purchase as purchaseOperations } from "~/integrations/tanstack-query/generated/domains/purchase.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
-import { Description } from "~/ui/text/description";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
   SettlementCandidateList,

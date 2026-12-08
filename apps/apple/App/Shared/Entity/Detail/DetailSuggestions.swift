@@ -87,12 +87,12 @@ struct FieldSuggestionMarker: View {
 
     var body: some View {
         let busy = model.busy.contains(suggestion.id)
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Image(systemName: "sparkles").foregroundStyle(.tint).accessibilityHidden(true)
             Text("Suggested: \(proposed)")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: FieldGuideTokens.Space.xs)
+            Spacer(minLength: CubbyTokens.Space.xs)
             if busy {
                 ProgressView().controlSize(.small)
             } else {
@@ -110,7 +110,7 @@ struct FieldSuggestionMarker: View {
         }
         .font(.caption)
         .buttonStyle(.borderless)
-        .frame(minHeight: FieldGuideTokens.touchTarget)
+        .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(field.label) suggestion: \(proposed)")
     }

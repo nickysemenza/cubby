@@ -37,7 +37,7 @@ struct PurchaseReceivingSlot: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             if let error {
                 InlineLoadFailure(message: error) { await load() }
             } else if lines == nil {
@@ -132,7 +132,7 @@ struct ReceiveExpenseSheet: View {
             }
             if let refusal = model.refusal {
                 Section {
-                    Text(refusal).foregroundStyle(FieldGuideTokens.destructive).textSelection(.enabled)
+                    Text(refusal).foregroundStyle(CubbyTokens.destructive).textSelection(.enabled)
                         .accessibilityIdentifier("receive.refusal")
                 }
             }

@@ -33,6 +33,10 @@ import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenan
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordEmoji, recordEmojiOf } from "~/entity/components/record-emoji";
 import { heroChipLabel } from "~/entity/display/enum-field-display";
+import {
+  fieldOptions,
+  readRecordState,
+} from "~/entity/display/list-renderers/generic-state";
 import { detailEditRequest } from "~/entity/editing/editor-requests";
 import {
   EntityEditDialog,
@@ -60,15 +64,16 @@ import {
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import type { IndexedSection } from "~/ui/data-table/indexed-sections";
-import { focusFirstProperty } from "~/ui/data-table/record-workspace";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
+import { focusFirstProperty } from "~/ui/data-ink/table/record-workspace";
+import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
+import { FactsAddProvider } from "~/ui/domain/facts";
+import { KindTag } from "~/ui/domain/kind-tag";
+import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { FactsAddProvider } from "~/ui/records/facts";
-import { KindTag } from "~/ui/records/kind-tag";
-import { Badge } from "~/ui/reui/badge";
 
-import { DocumentViewerList } from "../../ui/media/document-viewer-list";
 import {
   actionVerbs,
   type ActionVerbId,
@@ -83,6 +88,7 @@ import {
   type EntityTimelineOperations,
 } from "../timeline/entity-timeline";
 import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
+import { DetailActivity } from "./detail-activity";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
@@ -162,6 +168,43 @@ function headerStatus<E extends GenericDetailEntity>(
       {kind ? <KindTag option={kind} /> : null}
       {chip !== null ? <Badge variant="secondary">{chip}</Badge> : null}
     </>
+  );
+}
+
+/**
+ * The record's lifecycle from its declared `presentation.state`: the state
+ * field's options in declared order, a failure (Stuck) or closed outcome
+ * only when it is where the record stands. Null for a record without a
+ * declared state or with fewer than three steps to show.
+ */
+function RecordLifecycle<E extends GenericDetailEntity>({
+  entity,
+  record,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+}) {
+  const queryClient = useQueryClient();
+  const state = readRecordState(queryClient, entity, record);
+  const declared = presentationOf(queryClient, entity).state;
+  if (!state || !declared) return null;
+  const steps = fieldOptions(queryClient, entity, declared.field).filter(
+    (option) =>
+      option.value === state.option.value ||
+      (option.stage !== "stuck" && option.closed !== true),
+  );
+  const current = steps.findIndex(
+    (option) => option.value === state.option.value,
+  );
+  if (steps.length < 3 || current === -1) return null;
+  return (
+    <LifecycleStepper
+      label={`${presentationOf(queryClient, entity).singular} lifecycle`}
+      steps={steps.map((option) => ({ id: option.value, label: option.label }))}
+      current={current}
+      failed={state.failed}
+      finished={state.phase === "finished"}
+    />
   );
 }
 
@@ -769,6 +812,11 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         content: <EntityProvenanceInspector entity={entity} id={bag.id} />,
       }
     : null;
+  // On its own page the record's timeline is the dossier's Activity tab.
+  const timeline =
+    page &&
+    (entityMetadata(queryClient, entity).descriptor.auditable ||
+      detail.activityRelations.length > 0);
   const bodySections = [
     ...(map ? [map] : []),
     ...sections,
@@ -802,7 +850,21 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               }
             />
           }
-          machinery={<RecordMachineryColumn entity={entity} record={record} />}
+          machinery={
+            <RecordMachineryColumn
+              entity={entity}
+              record={record}
+              activity={!timeline}
+            />
+          }
+          lifecycle={
+            page ? <RecordLifecycle entity={entity} record={record} /> : null
+          }
+          activity={
+            timeline ? (
+              <DetailActivity entity={entity} id={record.id} />
+            ) : undefined
+          }
           strip={<RecordMachineryStrip entity={entity} record={record} />}
           page={page}
         />

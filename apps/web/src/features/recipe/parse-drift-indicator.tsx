@@ -4,8 +4,7 @@ import {
   INGREDIENT_PART_COLOR,
   type IngredientPart,
 } from "~/lib/ingredient-part-colors";
-
-import { InlineTextDiff } from "../../ui/text/inline-text-diff";
+import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 
 type DriftAxis = IngredientPart;
 

@@ -17,19 +17,20 @@ import {
   nivoCurrencyAxis,
 } from "~/lib/nivo-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartTooltip } from "~/ui/charts/chart-tooltip";
-import { HorizontalBarChart } from "~/ui/charts/kit";
-import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/matrix/group-columns";
-import { HEAT_CLASSES, heatBucket } from "~/ui/matrix/heat-scale";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
+import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
+import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
+import { HorizontalBarChart } from "~/ui/data-ink/kit";
 import {
   cellMono,
   EMPTY_MARK,
   emptyCell,
   totalCell,
-} from "~/ui/matrix/matrix-chrome";
-import { getCostTypeColor } from "~/ui/values/status-colors";
-import { Visualization } from "~/ui/visualizations/visualization";
+} from "~/ui/data-ink/matrix-chrome";
+import { NivoChartCard } from "~/ui/data-ink/nivo-chart-card";
+import { getCostTypeColor } from "~/ui/data-ink/status-colors";
+import { Visualization } from "~/ui/data-ink/visualization";
 
 import { pivotTradeCostContributions } from "./trade-cost-pivot";
 
@@ -104,8 +105,25 @@ export function TradeBarsAggregate({
     return trade ? TRADE_LABELS[trade] : value;
   };
 
+  const breakdown = (row: (typeof rows)[number]) =>
+    COST_KEYS.flatMap((key) => {
+      const value = Number(row[key] ?? 0);
+      return value > 0
+        ? [`${capitalize(key)} ${formatCurrency(value, 0)}`]
+        : [];
+    }).join(" · ");
+
   return (
-    <div className="flex flex-col gap-1">
+    <NivoChartCard
+      rows={[...rows].reverse().map((row) => ({
+        key: row.trade,
+        label: tradeLabel(row.trade),
+        value: row.total,
+        detail: breakdown(row),
+      }))}
+      rowsLabel="Net spend by trade"
+      totalLabel={hiddenCount > 0 ? "Total of positive trades" : "Total"}
+    >
       <HorizontalBarChart
         data={rows}
         minHeight={300}
@@ -154,7 +172,7 @@ export function TradeBarsAggregate({
           (refunds/credits).
         </p>
       )}
-    </div>
+    </NivoChartCard>
   );
 }
 

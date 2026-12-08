@@ -39,14 +39,14 @@ struct DevOverlayText: View {
                     Text(line).lineLimit(1).minimumScaleFactor(0.6)
                 }
             }
-            .font(.fieldGuideCode)
+            .font(.cubbyCode)
             .foregroundStyle(.white)
             .padding(.horizontal, 3)
             .padding(.vertical, 2)
             .background(.black.opacity(0.6), in: .rect(cornerRadius: 5))
         } else {
             Text(text)
-                .font(.fieldGuideCode)
+                .font(.cubbyCode)
                 .foregroundStyle(.secondary)
         }
     }
@@ -87,8 +87,8 @@ enum DiagnosticJSON {
 
         var body: some View {
             DevOverlayText("\(entry.operationID) · \(Int(entry.ms))ms · \(entry.status)")
-                .padding(.horizontal, FieldGuideTokens.Space.md)
-                .padding(.vertical, FieldGuideTokens.Space.sm)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.bar)
         }

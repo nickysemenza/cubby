@@ -48,16 +48,16 @@ import {
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { savedWithBackgroundWork } from "~/lib/recompute-summary";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { LoadingLine } from "~/ui/feedback/loading-line";
 import { requiredLocationCode } from "~/ui/forms/form-fields";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
-import { Alert, AlertDescription, AlertTitle } from "~/ui/reui/alert";
-import { Description } from "~/ui/text/description";
-import { tryFormatAmount } from "~/ui/text/format-amount";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const formSchema = z.object({
   location: requiredLocationCode,

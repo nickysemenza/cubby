@@ -20,14 +20,14 @@ import { imageUpload } from "~/integrations/tanstack-query/generated/domains/ima
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
-import { Eyebrow } from "~/ui/text/eyebrow";
-import { tryFormatAmount } from "~/ui/text/format-amount";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { BackfillButton } from "./backfill-button";
 import { BACKFILL } from "./backfill-registry";

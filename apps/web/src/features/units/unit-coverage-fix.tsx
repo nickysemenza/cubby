@@ -8,12 +8,12 @@ import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { UnitCoverageItem } from "./unit-coverage-items";
 

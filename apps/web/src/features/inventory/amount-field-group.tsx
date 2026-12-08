@@ -6,12 +6,13 @@ import type {
   UseFormReturn,
 } from "react-hook-form";
 
+import { getHoverableMeasureUnitIcon } from "~/ui/primitives/format-amount";
+
 import {
   NullableNumericField,
   SideBySideFields,
   UnifiedTextField,
 } from "../../ui/forms/form-utils";
-import { getHoverableMeasureUnitIcon } from "../../ui/text/format-amount";
 
 /**
  * The unit every new inventory row starts with.

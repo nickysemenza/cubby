@@ -10,7 +10,7 @@ import { cn } from "cn";
 import {
   domainForEntity,
   domainIconClass,
-} from "~/ui/navigation/domain-wayfinding";
+} from "~/ui/surfaces/domain-wayfinding";
 
 import { generatedBrowserDefinitions } from "./model/browser-definitions";
 import type { EntityColor } from "./types";

@@ -8,13 +8,13 @@ import { toast } from "sonner";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { putPresignedObject } from "~/lib/presigned-upload";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { FileDropField } from "~/ui/file-upload/file-drop-field";
+import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { Label } from "~/ui/primitives/label";
-import { Description } from "~/ui/text/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { PendingImage } from "./pending-image-upload";
 

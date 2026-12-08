@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import { z } from "zod";
 
 import { entityDetailLink, isBrowserRoutedEntity } from "~/entity/entities";
-import { selfLinkLabel } from "~/ui/text/link-label";
+import { selfLinkLabel } from "~/ui/primitives/link-label";
 
 import { ShortcodeProse } from "./shortcode-prose";
 

@@ -66,7 +66,7 @@ struct RecordSelectionIdentity: View {
 
     var body: some View {
         if let row = resolver.rows[id] {
-            HStack(spacing: FieldGuideTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Thumb(
                     url: row.imageURL, size: RecordRowMetrics.thumbnail,
                     symbol: descriptor.recordSymbol(in: row), emoji: descriptor.recordEmoji(in: row))

@@ -21,10 +21,10 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnCollection,
-} from "~/ui/data-table/table-features";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { SidePanel } from "~/ui/overlays/side-panel";
-import { Description } from "~/ui/text/description";
+} from "~/ui/data-ink/table/table-features";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { SidePanel } from "~/ui/surfaces/side-panel";
 
 type CategoryRow = ListRowOf<"productCategory">;
 type CategoryTreeRow = CategoryContextRow<CategoryRow>;

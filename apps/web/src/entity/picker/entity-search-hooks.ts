@@ -14,11 +14,7 @@ import { getEntityFilters } from "~/entity/filter-manifest";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-
-import type {
-  ComboboxItem,
-  PickerEntity,
-} from "../../ui/combobox/combobox-types";
+import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
 
 /** Every lexical picker pages the same ranked search.find population. */
 export function pickerLexicalQueryOptions(

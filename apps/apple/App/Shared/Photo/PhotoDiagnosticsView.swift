@@ -77,7 +77,7 @@ struct PhotoDiagnosticsView: View {
             Section { LoadingIndicator(label: stage) }
         case .failed(let message):
             Section {
-                Text(message).foregroundStyle(FieldGuideTokens.destructive)
+                Text(message).foregroundStyle(CubbyTokens.destructive)
             }
         case .ready(let report):
             if let photo {
@@ -113,18 +113,18 @@ private struct IdentitySection: View {
         Section("Identity") {
             LabeledContent("Dimensions") {
                 Text("\(report.file.width)×\(report.file.height) \(report.file.contentType)")
-                    .font(Font.fieldGuideData)
+                    .font(Font.cubbyData)
             }
             LabeledContent("Captured") {
                 if let date = report.file.capturedAt { DateDisplay(date: date) } else { Text("Unknown") }
             }
             LabeledContent("SHA-256") {
-                Text(report.identity.sha256).font(Font.fieldGuideCode).lineLimit(1)
+                Text(report.identity.sha256).font(Font.cubbyCode).lineLimit(1)
                     .truncationMode(.middle)
             }
             if let perceptualHash = report.identity.perceptualHash {
                 LabeledContent("Perceptual hash") {
-                    Text(perceptualHash).font(Font.fieldGuideCode)
+                    Text(perceptualHash).font(Font.cubbyCode)
                 }
             }
             if let fingerprint = report.identity.sourceFingerprint {
@@ -176,7 +176,7 @@ private struct ConfidenceGauge: View {
     private var clamped: Double { max(0, min(1, value)) }
 
     var body: some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             Gauge(value: clamped) { Text("Confidence") }
                 .gaugeStyle(.accessoryLinearCapacity)
                 .labelsHidden()
@@ -227,7 +227,7 @@ private struct RoutingVerdictRow: View {
                 if verdict.meetsMinimumScore {
                     Label("PASS", systemImage: "checkmark.circle.fill")
                         .labelStyle(.iconOnly)
-                        .foregroundStyle(FieldGuideTokens.positive)
+                        .foregroundStyle(CubbyTokens.positive)
                         .accessibilityLabel("Meets minimum score")
                 }
             }
@@ -477,7 +477,7 @@ struct ImageDiagnosticsCompareView: View {
             Section { LoadingIndicator(label: "Analyzing photo…") }
         }
         if let error = model.error {
-            Section { DiagnosticMessage(message: error).foregroundStyle(FieldGuideTokens.destructive) }
+            Section { DiagnosticMessage(message: error).foregroundStyle(CubbyTokens.destructive) }
         }
         if model.server != nil || model.device != nil {
             let rows = rows
@@ -535,27 +535,27 @@ private struct CompareRow: View {
             } label: {
                 HStack {
                     Text(label)
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Label("Same", systemImage: "equal.circle").foregroundStyle(.secondary)
                 }
             }
         case .differs, .unknown:
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack {
-                    Text(label).font(.fieldGuideLabel)
-                    Spacer(minLength: FieldGuideTokens.Space.sm)
+                    Text(label).font(.cubbyLabel)
+                    Spacer(minLength: CubbyTokens.Space.sm)
                     Label(
                         outcome == .differs ? "Differs" : "Not available on one side",
                         systemImage: outcome == .differs
                             ? "exclamationmark.triangle" : "questionmark.circle"
                     )
                     .font(.caption)
-                    .foregroundStyle(outcome == .differs ? FieldGuideTokens.warning : .secondary)
+                    .foregroundStyle(outcome == .differs ? CubbyTokens.warning : .secondary)
                 }
                 #if os(macOS)
-                    HStack(alignment: .top, spacing: FieldGuideTokens.Space.md) { columns }
+                    HStack(alignment: .top, spacing: CubbyTokens.Space.md) { columns }
                 #else
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) { columns }
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) { columns }
                 #endif
             }
             .accessibilityElement(children: .contain)
@@ -570,7 +570,7 @@ private struct CompareRow: View {
 
     private func valueText(_ value: String) -> some View {
         Text(value)
-            .font(isCode ? .fieldGuideCode : .callout)
+            .font(isCode ? .cubbyCode : .callout)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -596,7 +596,7 @@ private struct CompareColumn: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             Text(shown ?? (value == nil ? "Not available" : "None"))
-                .font(isCode && shown != nil ? .fieldGuideCode : .callout)
+                .font(isCode && shown != nil ? .cubbyCode : .callout)
                 .foregroundStyle(shown == nil ? .secondary : .primary)
                 .textSelection(.enabled)
             if let value = shown {

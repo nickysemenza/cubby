@@ -3,9 +3,9 @@ import { useMemo } from "react";
 
 import type { purchaseSettlementCandidateRead } from "~/contracts/purchase.contract";
 import { formatCurrency } from "~/lib/number-format";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
 
 export type SettlementCandidate =
   typeof purchaseSettlementCandidateRead._output;
@@ -79,7 +79,7 @@ export function SettlementCandidateList({
               type="button"
               aria-pressed={selectedId === transaction.id}
               data-suggested={suggested ? "true" : undefined}
-              className="flex w-full items-start justify-between gap-3 rounded-md border border-border p-3 text-left text-sm aria-pressed:border-primary aria-pressed:bg-primary/5 data-[suggested=true]:border-primary/60"
+              className="flex w-full items-start justify-between gap-3 rounded-well border border-border p-3 text-left text-sm aria-pressed:border-primary aria-pressed:bg-action-create-surface data-[suggested=true]:border-primary/60"
               onClick={() => onSelect(candidate)}
             >
               <span className="min-w-0">

@@ -2,10 +2,10 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 
 import { formatSmallCurrency, formatCompactCount } from "~/lib/number-format";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { formatMinuteRange } from "./import-helpers";
 import type { BookEstimate } from "./types";
@@ -28,7 +28,7 @@ export function EstimatePanel({
   disabled?: boolean;
 }) {
   return (
-    <Stack gap="sm" className="border border-border bg-muted/30 p-3">
+    <Stack gap="sm" className="border border-border bg-well/30 p-3">
       <Row align="center" justify="between" gap="sm" wrap>
         <Row as="span" wrap align="baseline" gap="sm">
           <span className="font-medium">

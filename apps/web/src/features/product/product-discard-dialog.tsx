@@ -35,12 +35,12 @@ import { PickerField } from "~/entity/forms/picker-field";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { DiscardLineFields } from "~/features/inventory/discard-line-fields";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import { DecisionSteps } from "~/ui/records/decision-steps";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { NullableNumericField } from "../../ui/forms/form-utils";
 

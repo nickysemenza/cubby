@@ -4,10 +4,10 @@ import { cn } from "cn";
 import type * as React from "react";
 
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useNavAuthed } from "~/lib/use-nav-authed";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
 
 import { MainNavEnhancements } from "../../entity/navigation/main-nav-enhancements";
 

@@ -1,34 +1,50 @@
 import CubbyKit
 import SwiftUI
 
-/// Photo mode: stills from the shared camera, or photos chosen from the library, handed to the
-/// existing review. Nothing is added until the member confirms it there.
+/// Photo mode: stills from the shared camera through the Camera Capture Tray, or photos chosen
+/// from the library, handed to the Stacked Photo Review Deck. Nothing is added until the member
+/// confirms it in the import review.
 struct PhotoModePanel: View {
     @Bindable var camera: CameraModel
-    /// Opens the batch review for these photos.
-    let onReview: ([PhotoSelectionItem]) -> Void
+    /// Opens the review deck for these photos, with the tag each was taken under.
+    let onReview: ([PhotoSelectionItem], [String: CaptureTag]) -> Void
     /// Opens the add-photo sheet for the location, with a still when the camera took one.
     let onLocationPhoto: (CaptureModel.LocationOption, PhotoSelectionItem?) -> Void
+
+    @State private var shutterCount = 0
 
     private var usesCamera: Bool { LiveCamera.isSupported && !camera.usingLibrary }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if usesCamera {
-                    shots
+                    CameraCaptureTrayView(
+                        tag: $camera.captureTag,
+                        shots: camera.trayShots,
+                        isCapturing: camera.takingPhoto,
+                        onShutter: {
+                            shutterCount += 1
+                            Task { await camera.addShot() }
+                        },
+                        onReview: {
+                            let tags = camera.shotTags
+                            onReview(camera.takeShots(), tags)
+                        }
+                    )
+                    .sensoryFeedback(.impact, trigger: shutterCount)
                 } else {
                     PhotoSourceButtons(
                         maxSelectionCount: SharedConstants.photoRunImageLimit, reviewsUploads: false,
-                        onSelection: onReview)
+                        onSelection: { onReview($0, [:]) })
                 }
                 if let error = camera.photoError {
                     Text(error)
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.destructive)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     if let location = camera.capture.location {
                         Button("Add a photo of \(location.name)", systemImage: "mappin.and.ellipse") {
                             Task {
@@ -55,46 +71,12 @@ struct PhotoModePanel: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .tint(FieldGuideTokens.interaction)
+                .tint(CubbyTokens.interaction)
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.bottom, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.bottom, CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fieldGuideScreen()
-    }
-
-    @ViewBuilder
-    private var shots: some View {
-        if camera.shots.isEmpty {
-            Text("Take a photo of each thing to add. You review every photo before anything is added.")
-                .font(.fieldGuideLabel)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            ScrollView(.horizontal) {
-                HStack(spacing: FieldGuideTokens.Space.sm) {
-                    ForEach(camera.shots) { shot in
-                        Image(decorative: shot.preview, scale: 1)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 56, height: 56)
-                            .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl))
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-            .accessibilityLabel("\(camera.shots.count) photos taken")
-            Button {
-                onReview(camera.takeShots())
-            } label: {
-                Text(camera.shots.count == 1 ? "Review 1 photo" : "Review \(camera.shots.count) photos")
-                    .font(.fieldGuideTitle)
-                    .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget - 14)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(FieldGuideTokens.interaction)
-            .accessibilityIdentifier("camera.photo.review")
-        }
+        .cubbyScreen()
     }
 }

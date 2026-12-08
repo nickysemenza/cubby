@@ -7,9 +7,9 @@ import {
   type CoverageTier,
   conversionCoverage,
 } from "~/lib/conversion-coverage";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { StatusText } from "~/ui/text/status-text";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { CoverageChips, MacroChips } from "./coverage-chips";
 import { KindIcon } from "./kind-icon";

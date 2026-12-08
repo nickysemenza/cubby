@@ -28,13 +28,12 @@ import {
   hubForPath,
   hubForRoute,
 } from "~/entity/navigation/hubs";
-
 import {
   domainForEntity,
   domainForRoute,
   domainIconClass,
   domainSurfaceClass,
-} from "../../ui/navigation/domain-wayfinding";
+} from "~/ui/surfaces/domain-wayfinding";
 
 export type NavItem = {
   to: LinkProps["to"];

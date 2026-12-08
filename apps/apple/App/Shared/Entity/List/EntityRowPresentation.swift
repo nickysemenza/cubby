@@ -306,7 +306,7 @@ struct EntityRowPresentation: Sendable, Hashable {
     }
 
     static func statusField(descriptor: EntityDescriptor) -> FieldDescriptor? {
-        // A declared `presentation.state` draws as the row's StateBadge instead.
+        // A declared `presentation.state` draws as the row's state StatusPill instead.
         if let state = descriptor.presentation.recordState { return descriptor.field(state.field) }
         return descriptor.fields.first { $0.valueOptions?.contains { $0.quiet == true } == true }
             ?? descriptor.presentation.heroChip.flatMap(descriptor.field)

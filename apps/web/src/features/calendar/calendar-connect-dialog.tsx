@@ -12,14 +12,14 @@ import { useRef, useState } from "react";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { DialogTrigger } from "~/ui/primitives/dialog";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 const FEEDS = [
   { file: "all.ics", label: "Everything" },
@@ -128,7 +128,7 @@ function SetupNotes() {
   return (
     <Stack
       gap="xs"
-      className="rounded border border-border bg-muted/25 px-4 py-3"
+      className="rounded border border-border bg-well/25 px-4 py-3"
     >
       <span className="text-sm font-medium">Calendar.app setup</span>
       <Description size="xs">

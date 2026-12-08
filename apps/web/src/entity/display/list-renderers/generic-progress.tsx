@@ -6,15 +6,15 @@ import { z } from "zod";
 
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
-import { RowLinesContext } from "~/ui/data-table/density";
+import { RowLinesContext } from "~/ui/data-ink/table/density";
 import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
   type CubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { ProgressMeter } from "~/ui/feedback/progress-meter";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { ProgressMeter } from "~/ui/primitives/progress-meter";
 
 import { readRecordState } from "./generic-state";
 

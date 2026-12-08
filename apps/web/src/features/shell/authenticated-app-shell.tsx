@@ -9,6 +9,7 @@ import {
   type ReactNode,
   memo,
   Suspense,
+  useEffect,
   useId,
   useMemo,
   useSyncExternalStore,
@@ -24,20 +25,21 @@ import {
   type NavigationCountFor,
 } from "~/entity/navigation/navigation-count-badge";
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
+import { ShellDispatch } from "~/entity/navigation/work-nav-status";
 import { preloadCommandMenu } from "~/features/command-menu/command-menu-loader";
 import { MainNav } from "~/features/shell/main-nav";
+import { ShellCommandsProvider } from "~/features/shell/shell-commands";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
-import {
-  BackgroundRefreshStatus,
-  ShellStatusSlot,
-} from "~/ui/feedback/background-refresh-status";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { useLocalStorage } from "~/ui/hooks/use-local-storage";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import {
   useAppViewportBounds,
   useVirtualKeyboard,
-} from "~/ui/hooks/use-virtual-keyboard";
+} from "~/lib/hooks/use-virtual-keyboard";
 import { Button } from "~/ui/primitives/button";
+import { Kbd } from "~/ui/primitives/kbd";
+import { createInAppHistory } from "~/ui/surfaces/in-app-history";
+import { DomainDot } from "~/ui/surfaces/sunroom";
 
 import {
   AuthenticatedShellAccount,
@@ -59,8 +61,6 @@ import {
   SidebarRailGroup as RailGroupFlyout,
   SidebarRailLeaf as RailLeaf,
 } from "../../entity/navigation/sidebar-rail-group";
-import { domainChipClass } from "../../ui/navigation/domain-wayfinding";
-import { createInAppHistory } from "../../ui/navigation/in-app-history";
 
 const LOGO_SRC = import.meta.env.DEV ? "/favicon-dev.svg" : "/favicon.svg";
 const collapsedPreferenceSchema = z.boolean();
@@ -77,10 +77,23 @@ type AuthenticatedAppShellProps = {
   onSearchClick: () => void;
 };
 
+/** ⌘\ on Apple platforms, Ctrl+\ elsewhere: collapse or expand the sidebar. */
+function isSidebarShortcut(event: KeyboardEvent) {
+  return (
+    event.key === "\\" &&
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey
+  );
+}
+
 /**
- * The authenticated workspace frame. The md rail is intentionally forced: a
- * person's wide/compact preference applies only when there is space for the
- * full 176px sidebar, and a tablet visit must never overwrite that preference.
+ * The authenticated workspace frame, on the Sunroom ladder: the canvas page
+ * beside a tray-toned sidebar that keeps the whole sidebar tree in view at
+ * once. The md rail is intentionally forced: a person's wide/compact
+ * preference applies only when there is space for the full 232px sidebar, and
+ * a tablet visit must never overwrite that preference. ⌘\ (Ctrl+\) toggles
+ * the 48px icon rail instantly.
  */
 export function AuthenticatedAppShell({
   children,
@@ -101,46 +114,57 @@ export function AuthenticatedAppShell({
   const keyboardOpen = useVirtualKeyboard();
   const hydrated = useHydrated();
   useDatabaseChanges();
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isSidebarShortcut(event)) return;
+      event.preventDefault();
+      setCollapsed((value) => !value);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [setCollapsed]);
 
   return (
-    <div
-      data-app-shell="authenticated"
-      data-hydrated={hydrated ? "true" : "false"}
-      data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
-      className={cn(
-        "min-h-dvh bg-card [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] [--app-chrome-top:calc(3rem+1px+env(safe-area-inset-top))] md:flex md:[--app-chrome-bottom:0rem] md:[--app-chrome-top:0rem]",
-        keyboardOpen && "[--app-chrome-bottom:0rem]",
-        // Viewport pages subtract the desktop hub row; phones hide it there.
-        onHubTab && "md:[--app-hub-row:calc(2.25rem+1px)]",
-      )}
-    >
-      <WorkspaceSidebar
-        expanded={expanded}
-        onToggle={() => setCollapsed((value) => !value)}
-        onSearchClick={onSearchClick}
-      />
-      <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
-        {/* Today owns the Cubby mark. Working routes use semantic local chrome
+    <ShellCommandsProvider openSearch={onSearchClick}>
+      <div
+        data-app-shell="authenticated"
+        data-hydrated={hydrated ? "true" : "false"}
+        data-mobile-keyboard={keyboardOpen ? "open" : "closed"}
+        className={cn(
+          "min-h-dvh bg-canvas [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] [--app-chrome-top:calc(3rem+1px+env(safe-area-inset-top))] md:flex md:[--app-chrome-bottom:0rem] md:[--app-chrome-top:0rem]",
+          keyboardOpen && "[--app-chrome-bottom:0rem]",
+          // Viewport pages subtract the desktop hub row; phones hide it there.
+          onHubTab && "md:[--app-hub-row:calc(2.25rem+1px)]",
+        )}
+      >
+        <WorkspaceSidebar
+          expanded={expanded}
+          onToggle={() => setCollapsed((value) => !value)}
+          onSearchClick={onSearchClick}
+        />
+        <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+          {/* Today owns the Cubby mark. Working routes use semantic local chrome
             so a deep link still says where it is and where Back will go. */}
-        <div className="safe-top sticky top-0 z-40 border-b border-border bg-card md:hidden print:hidden">
-          <MobileRouteBar pathname={pathname} onSearchClick={onSearchClick} />
-          {navigationProgress}
+          <div className="safe-top sticky top-0 z-40 border-b border-border bg-sidebar md:hidden print:hidden">
+            <MobileRouteBar pathname={pathname} onSearchClick={onSearchClick} />
+            {navigationProgress}
+          </div>
+          <div className="fixed inset-x-0 top-0 z-40 hidden h-0.5 md:block print:hidden">
+            {navigationProgress}
+          </div>
+          {/* Phone clearance tracks the fixed bar and home-indicator inset. */}
+          <main
+            id={mainContentId}
+            tabIndex={-1}
+            className="min-w-0 flex-1 pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0"
+          >
+            <HubRow />
+            {children}
+          </main>
+          <div className="hidden md:block">{footer}</div>
         </div>
-        <div className="fixed inset-x-0 top-0 z-40 hidden h-0.5 md:block print:hidden">
-          {navigationProgress}
-        </div>
-        {/* Phone clearance tracks the fixed bar and home-indicator inset. */}
-        <main
-          id={mainContentId}
-          tabIndex={-1}
-          className="min-w-0 flex-1 pb-[calc(var(--app-chrome-bottom)+1rem)] md:pb-0"
-        >
-          <HubRow />
-          {children}
-        </main>
-        <div className="hidden md:block">{footer}</div>
       </div>
-    </div>
+    </ShellCommandsProvider>
   );
 }
 
@@ -213,15 +237,21 @@ function WorkspaceSidebar({
   return (
     <aside
       className={cn(
-        "sticky top-0 hidden h-dvh shrink-0 border-r border-border bg-sidebar md:flex md:w-[var(--app-sidebar-collapsed-width)] md:flex-col print:hidden",
+        "sticky top-0 hidden h-dvh shrink-0 border-r border-sidebar-border bg-sidebar md:flex md:w-[var(--app-sidebar-collapsed-width)] md:flex-col print:hidden",
         expanded
           ? "lg:w-[var(--app-sidebar-expanded-width)]"
           : "lg:w-[var(--app-sidebar-collapsed-width)]",
       )}
       aria-label="Workspace navigation"
       data-app-rail
+      data-sidebar-state={expanded ? "expanded" : "collapsed"}
     >
-      <div className="flex h-(--app-sidebar-header-height) shrink-0 items-center px-2.5">
+      <div
+        className={cn(
+          "flex h-(--app-sidebar-header-height) shrink-0 items-center justify-center px-2.5",
+          expanded && "lg:justify-between",
+        )}
+      >
         <Link
           to="/"
           aria-label="Cubby home"
@@ -229,13 +259,25 @@ function WorkspaceSidebar({
         >
           <img src={LOGO_SRC} alt="" className="size-5 shrink-0" />
           {expanded && (
-            <span className="hidden truncate font-heading text-base font-semibold tracking-tight lg:block">
+            <span className="hidden truncate font-heading text-base font-semibold tracking-[-0.025em] text-foreground-strong lg:block">
               Cubby
             </span>
           )}
         </Link>
+        {expanded && (
+          <SidebarToggle
+            expanded
+            onToggle={onToggle}
+            className="hidden lg:flex"
+          />
+        )}
       </div>
-      <div className="flex shrink-0 flex-col gap-1 px-1.5 pb-2">
+      <div
+        className={cn(
+          "flex shrink-0 flex-col items-center gap-1 px-1.5 pb-2",
+          expanded && "lg:flex-row lg:items-stretch",
+        )}
+      >
         <Button
           variant="outline"
           size="sm"
@@ -244,21 +286,23 @@ function WorkspaceSidebar({
           onFocus={preloadCommandMenu}
           onTouchStart={preloadCommandMenu}
           className={cn(
-            "size-7 rounded-lg bg-background p-0 text-muted-foreground",
-            expanded && "lg:h-7.5 lg:w-full lg:justify-start lg:px-2",
+            "size-7 rounded-well bg-card p-0 text-muted-foreground",
+            expanded && "lg:h-7.5 lg:w-auto lg:flex-1 lg:justify-start lg:px-2",
           )}
           aria-label="Search"
-          title="Search Cubby"
+          aria-keyshortcuts="Meta+K Control+K"
+          title="Search Cubby (⌘K)"
         >
           <MagnifyingGlassIcon className="size-3.5" />
           {expanded && (
             <span className="hidden lg:contents">
-              Search<span className="ml-auto font-mono text-2xs">⌘K</span>
+              Search
+              <Kbd className="ml-auto bg-well font-mono">⌘K</Kbd>
             </span>
           )}
         </Button>
-        <Suspense fallback={<div className="h-7" aria-hidden="true" />}>
-          <QuickActionsMenu expanded={expanded} />
+        <Suspense fallback={<div className="size-7" aria-hidden="true" />}>
+          <QuickActionsMenu expanded={false} />
         </Suspense>
       </div>
       <nav
@@ -294,19 +338,21 @@ function WorkspaceSidebar({
           />
         ))}
       </nav>
-      <ShellStatusSlot>
-        <span className={cn("flex", expanded && "lg:hidden")}>
-          <BackgroundRefreshStatus compact />
-        </span>
+      {/* Dispatch is pinned under the scrolling tree: live work is never
+          scrolled out of view. */}
+      <div className={cn("shrink-0 px-1.5 pt-1.5", expanded && "lg:px-2")}>
+        <div className={cn("flex", expanded && "lg:hidden")}>
+          <ShellDispatch variant="rail" />
+        </div>
         {expanded && (
-          <span className="hidden lg:flex">
-            <BackgroundRefreshStatus />
-          </span>
+          <div className="hidden lg:block">
+            <ShellDispatch variant="card" />
+          </div>
         )}
-      </ShellStatusSlot>
+      </div>
       <div
         className={cn(
-          "flex flex-col items-center gap-0.5 border-t border-border p-1.5",
+          "flex flex-col items-center gap-0.5 p-1.5",
           expanded && "lg:min-h-10 lg:flex-row lg:py-0",
         )}
       >
@@ -323,23 +369,45 @@ function WorkspaceSidebar({
             active={activeTo === settingsNavItem.to}
           />
         </Suspense>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={onToggle}
-          className="hidden size-7 text-muted-foreground lg:flex"
-          aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"}
-          title={expanded ? "Collapse sidebar" : "Expand sidebar"}
-        >
-          {expanded ? (
-            <SidebarSimpleIcon className="size-3.5" />
-          ) : (
-            <CaretRightIcon className="size-3.5" />
-          )}
-        </Button>
+        {!expanded && (
+          <SidebarToggle
+            expanded={false}
+            onToggle={onToggle}
+            className="hidden lg:flex"
+          />
+        )}
       </div>
     </aside>
+  );
+}
+
+function SidebarToggle({
+  expanded,
+  onToggle,
+  className,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  className?: string;
+}) {
+  const label = expanded ? "Collapse sidebar" : "Expand sidebar";
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      onClick={onToggle}
+      className={cn("size-7 text-muted-foreground", className)}
+      aria-label={label}
+      aria-keyshortcuts="Meta+Backslash Control+Backslash"
+      title={`${label} (⌘\\)`}
+    >
+      {expanded ? (
+        <SidebarSimpleIcon className="size-3.5" />
+      ) : (
+        <CaretRightIcon className="size-3.5" />
+      )}
+    </Button>
   );
 }
 
@@ -436,28 +504,24 @@ function SidebarExpandedDomainGroup({
   const routesId = useId();
 
   return (
-    <section className="mt-2.5" aria-label={group.label}>
+    <section className="mt-3" aria-label={group.label}>
       <button
         type="button"
         onClick={onToggleFolded}
         aria-expanded={!folded}
         aria-controls={routesId}
-        className="flex h-6 w-full items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        className="group/fold flex h-6 w-full items-center gap-2 rounded-well px-2 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase hover:text-foreground"
       >
-        {group.domain && (
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-1.5 shrink-0 rounded-[2px]",
-              domainChipClass(group.domain),
-            )}
-          />
+        {group.domain ? (
+          <DomainDot domain={group.domain} className="size-1.5" />
+        ) : (
+          <span aria-hidden="true" className="size-1.5 shrink-0" />
         )}
-        {group.label}
+        <span className="min-w-0 truncate">{group.label}</span>
         <CaretDownIcon
           className={cn(
-            "size-2.5 transition-transform",
-            folded && "-rotate-90",
+            "ml-auto size-2.5 opacity-0 group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100",
+            folded && "-rotate-90 opacity-100",
           )}
           aria-hidden="true"
         />
@@ -511,9 +575,9 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
         <Link
           {...navItemLinkProps(item, active)}
           className={cn(
-            "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-lg px-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground-strong",
+            "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-well px-2 text-sm text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
             active && [
-              "font-medium text-foreground-strong",
+              "bg-card font-medium text-foreground-strong shadow-(--shadow-sheet)",
               navActiveClass(item),
             ],
           )}

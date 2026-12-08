@@ -24,9 +24,9 @@ import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
   type CubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   implemented,

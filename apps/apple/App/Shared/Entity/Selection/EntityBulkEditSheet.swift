@@ -54,7 +54,7 @@ struct EntityBulkEditSheet: View {
                     }
                 } footer: {
                     if let outcome = pendingOutcome {
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             ActionChip(
                                 outcome: outcome,
                                 text:
@@ -114,7 +114,7 @@ struct EntityBulkEditSheet: View {
                     Section {
                         Text(validation)
                             .font(.footnote)
-                            .foregroundStyle(FieldGuideTokens.destructive)
+                            .foregroundStyle(CubbyTokens.destructive)
                     }
                 }
             }

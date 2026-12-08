@@ -198,7 +198,7 @@ struct EntityEditorSheet: View {
         Form {
             if let suggestionFeedbackError {
                 Text(suggestionFeedbackError)
-                    .foregroundStyle(FieldGuideTokens.destructive)
+                    .foregroundStyle(CubbyTokens.destructive)
                     .accessibilityIdentifier("editor.suggestions.feedback-error")
             }
             if let context {

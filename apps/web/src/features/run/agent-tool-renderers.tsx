@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
-import { EmptyState } from "~/ui/feedback/empty-state";
+import { EmptyState } from "~/ui/primitives/empty-state";
 
 const jsonValue = z.json();
 type JsonValue = z.infer<typeof jsonValue>;

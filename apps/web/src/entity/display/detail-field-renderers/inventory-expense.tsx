@@ -15,10 +15,10 @@ import { entityListFor } from "~/entity/entity-list";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 export function InventoryExpenseActions({
   record,

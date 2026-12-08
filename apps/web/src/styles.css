@@ -1,59 +1,116 @@
 @import "tailwindcss";
 @import "@daveyplate/better-auth-ui/css";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
-/* Field Guide primitives (surface ramp, ink, signal, semantic tones,
-   categories and type stacks) are generated from the shared design tokens.
-   Imported first; everything below only references these vars. */
+/* Sunroom Hybrid (Botanica) tokens — generated from packages/design-tokens/tokens.json.
+   Unified Light + Warm Dark palette shared 1:1 between Web and Apple OS 27. */
 @import "@cubby/design-tokens/brand.css";
 
-/* `data-theme` on <html> holds the resolved scheme (ui/hooks/use-appearance). */
+/* `data-theme` on <html> holds the resolved scheme (lib/hooks/use-appearance). */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
-/*
-  ---break---
-*/
+
+/* Owned headless state variants for @base-ui/react primitives (replaces shadcn/tailwind.css). */
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-selected {
+  &:where([data-selected="true"]) {
+    @slot;
+  }
+}
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
 
 @theme {
-  /* Semantic type roles generated from the shared design source. */
+  /* System SF Pro / SF Mono stacks — 0ms font load, 1:1 Web <-> Apple parity. */
   --font-display: var(--brand-font-display);
   --font-heading: var(--brand-font-heading);
   --font-sans: var(--brand-font-sans);
   --font-mono: var(--brand-font-mono);
 
-  /* Base scale for phones, coarse pointers and hosted native workspaces. The
-     desktop density block below rebinds these roles. */
-  --text-sm: 0.8125rem; /* 13px */
-  --text-sm--line-height: 1.25rem;
-  --text-base: 0.9375rem; /* 15px */
-  --text-base--line-height: 1.375rem;
-
-  /* Caption sizes. Nothing renders under 11px; 3xs is kept as a name for
-     existing callers. */
-  --text-2xs: 0.6875rem; /* 11px */
-  --text-2xs--line-height: 0.9375rem;
+  /* Sunroom Hybrid comfortable type scale (14px body, 12.5-13px dense controls, 11px floor). */
   --text-3xs: 0.6875rem; /* 11px */
   --text-3xs--line-height: 0.9375rem;
+  --text-2xs: 0.6875rem; /* 11px */
+  --text-2xs--line-height: 0.9375rem;
+  --text-xs: 0.75rem; /* 12px */
+  --text-xs--line-height: 1.0625rem;
+  --text-md: 0.8125rem; /* 13px dense control label */
+  --text-md--line-height: 1.25rem;
+  --text-sm: 0.8125rem; /* 13px */
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem; /* 14px */
+  --text-base--line-height: 1.3125rem;
+  --text-lg: 1rem; /* 16px */
+  --text-lg--line-height: 1.375rem;
+  --text-xl: 1.375rem; /* 22px */
+  --text-xl--line-height: 1.75rem;
 
-  /* Control labels keep a fixed size in every density. `md` is a t-shirt name
-     so stock tailwind-merge (`cn`) classifies it as a font size. */
-  --text-md: 0.75rem; /* 12px */
-  --text-md--line-height: 1.625;
-
-  /* Mirrored from @cubby/design-tokens so motion tokens exist as utilities. */
+  /* Motion tokens mirrored from @cubby/design-tokens. */
   --ease-cozy: var(--brand-ease-cozy);
   --ease-move: var(--brand-ease-move);
   --default-transition-duration: var(--brand-motion-fast);
   --default-transition-timing-function: var(--brand-ease-cozy);
+
+  @keyframes accordion-down {
+    from {
+      height: 0;
+    }
+    to {
+      height: var(--accordion-panel-height, auto);
+    }
+  }
+
+  @keyframes accordion-up {
+    from {
+      height: var(--accordion-panel-height, auto);
+    }
+    to {
+      height: 0;
+    }
+  }
 }
 
-/*
-  The default border color has changed to `currentColor` in Tailwind CSS v4,
-  so we've added these compatibility styles to make sure everything still
-  looks the same as it did with Tailwind CSS v3.
-
-  If we ever want to remove these styles, we need to add an explicit border
-  color utility to any element that depends on these defaults.
-*/
 @layer base {
   *,
   ::after,
@@ -63,49 +120,37 @@
     border-color: var(--border, currentColor);
   }
 
-  /* headings from
-  https://ui.shadcn.com/docs/components/typography
-  https://tailwindcss.com/docs/adding-custom-styles#adding-base-styles
-  https://tailwindcss.com/docs/functions-and-directives#apply-directive */
   h1,
   h2,
   h3,
   h4 {
     font-family: var(--font-heading);
   }
-  /* The editorial face belongs to page and record identity only. */
   h1 {
-    @apply scroll-m-20 font-display text-xl font-semibold tracking-[-0.015em] text-foreground-strong;
+    @apply scroll-m-20 font-display text-xl font-semibold tracking-[-0.025em] text-foreground-strong;
   }
   h2,
   h3,
   h4 {
-    @apply font-heading text-foreground-strong;
+    @apply font-heading tracking-[-0.015em] text-foreground-strong;
   }
   ::selection {
-    background: color-mix(in oklab, var(--link) 22%, var(--background));
+    background: color-mix(in oklab, var(--link) 20%, var(--background));
   }
   a {
     text-underline-offset: 3px;
   }
   code {
-    @apply bg-muted relative rounded px-[0.3rem] py-[0.2rem] font-mono text-sm font-semibold;
+    @apply relative rounded bg-well px-[0.3rem] py-[0.15rem] font-mono text-xs font-medium;
   }
   * {
     @apply border-border outline-ring/50;
   }
   body {
-    /* font-sans must be explicit: Tailwind v4 preflight doesn't wire --font-sans
-       to the document. */
-    @apply bg-background font-sans text-sm text-foreground antialiased;
-    /* iOS PWA target: suppress the default gray tap-highlight box; shared
-       active states provide press feedback. */
+    @apply bg-background font-sans text-base text-foreground antialiased;
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* A fieldset's UA min-inline-size is min-content, so a scrolling or
-     wrapping flex fieldset would otherwise widen the page instead of
-     shrinking. */
   fieldset {
     min-inline-size: 0;
   }
@@ -113,14 +158,11 @@
   input:focus:not([cmdk-input]),
   textarea:focus,
   [data-slot="combobox-trigger"]:focus {
-    /* Crisp ink focus without glow or layout shift. */
     box-shadow:
-      0 0 0 1px var(--background),
-      0 0 0 3px oklch(from var(--ring) l c h / 0.45);
+      0 0 0 1px var(--card),
+      0 0 0 3px oklch(from var(--ring) l c h / 0.4);
   }
 
-  /* Respect users who prefer reduced motion - neutralize our animations.
-     !important is required so this wins over the animation/transition utilities. */
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -138,10 +180,6 @@
   }
 }
 
-/*
-  ---break---
-  iOS Safe Area support for PWA
-*/
 @layer utilities {
   .safe-top {
     padding-top: env(safe-area-inset-top);
@@ -169,97 +207,96 @@
   }
 }
 
-/* Compact captions — navigation, table column headers, supporting labels.
-   One home for the class cluster that was inlined ~30× across components; the
-   `EYEBROW_CLASS` constant and `<Eyebrow>` component both resolve to this. */
+@utility no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @utility eyebrow {
-  @apply font-sans text-2xs font-medium text-muted-foreground;
+  @apply font-sans text-2xs font-medium tracking-[0.02em] text-muted-foreground;
 }
 
 /*
-  ---break---
-  Cubby Theme - Field Guide
+  Sunroom Hybrid (Botanica) — Semantic Runtime Variables
+  All palette values flow from @cubby/design-tokens/brand.css (:root and :root[data-theme="dark"]).
 */
 :root {
-  /* Web workspace palette: Cool neutral. The native app keeps tokens.json
-     colors. The web runs flat in light or dark appearance: a white or
-     near-black working surface, a cool grey sidebar and insets, 1px
-     dividers, ink for primary controls, one blue (#2a47c2, shared with the
-     native Interaction asset) for links and interaction, and colour only where
-     it means something (running, done, failed, stalled). Every text pair
-     clears 4.5:1 on the surface, sidebar, row hover and its own tint; marks
-     and fills clear 3:1. The dark block below sets every colour this block
-     sets. */
   color-scheme: light;
-  --brand-foreground: #1f2328;
-  --brand-graphite-secondary: #656d76;
-  --brand-canvas: #ffffff;
-  --brand-surface: #ffffff;
-  --brand-inset: #f4f5f7;
-  --brand-hairline: #e5e7eb;
-  --brand-ink: #1d1d1f;
-  --brand-interaction: #2a47c2;
-  --brand-interaction-hover: #2039a3;
-  --brand-slate: #656d76;
-  --brand-neutral-status: #656d76;
-  --brand-positive: #2d6a39;
-  --brand-positive-surface: #e4f1e7;
-  --brand-warning: #744a08;
-  --brand-warning-ink: #744a08;
-  --brand-warning-surface: #f7e8c6;
-  /* Warning callouts are a quieter wash than warning chips. */
-  --brand-warning-panel: #fdf5e1;
-  --brand-destructive: #a8251c;
-  --brand-destructive-surface: #fbe6e3;
-  --brand-info: #0e6a86;
-  --brand-info-surface: #e1eff4;
-  --brand-action-create: #2563eb;
-  --brand-action-create-surface: #edf3ff;
-  --brand-elevation-popover:
-    0 12px 32px -8px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
-  --brand-focus-ring: 0 0 0 2px var(--brand-surface), 0 0 0 4px var(--link);
-  --foreground-strong: #111418;
-  --link: #2a47c2;
-  --hairline-soft: #eef0f3;
-  /* Dashed empty-state slots: one step stronger than a hairline. */
-  --hairline-strong: #d1d5db;
-  --row-current: #eef0f3;
-  --row-hover: #f6f8fa;
 
-  /* Work state. Running is the info hue and done and failed are the positive
-     and destructive hues; the rest are named here. Needs-you is the primary
-     blue with white ink. */
-  --needs: var(--link);
-  --needs-foreground: #ffffff;
+  /* Concentric Surface Ladder: Canvas -> Tray -> Sheet -> Well */
+  --background: var(--brand-canvas);
+  --page-canvas: var(--brand-canvas);
+  --tray: var(--brand-tray);
+  --card: var(--brand-surface);
+  --card-foreground: var(--brand-foreground);
+  --popover: var(--brand-surface);
+  --popover-foreground: var(--brand-foreground);
+  --well: var(--brand-inset);
+
+  /* Ink Ladder */
+  --foreground: var(--brand-foreground);
+  --foreground-strong: var(--brand-foreground);
+  --foreground-secondary: var(--brand-foreground-secondary);
+  --muted: var(--brand-inset);
+  --muted-foreground: var(--brand-graphite-secondary);
+  --secondary: var(--brand-inset);
+  --secondary-foreground: var(--brand-foreground);
+  --accent: var(--brand-tray);
+  --accent-foreground: var(--brand-foreground);
+
+  /* Borders & Interactive States */
+  --border: var(--brand-hairline);
+  --input: var(--brand-hairline-strong);
+  --hairline-soft: color-mix(in srgb, var(--brand-hairline) 60%, transparent);
+  --hairline-strong: var(--brand-hairline-strong);
+  --checkbox-border: var(--brand-hairline-strong);
+
+  /* CTA, Links, Selection, Attention, Urgency */
+  --primary: var(--brand-interaction);
+  --primary-hover: var(--brand-interaction-hover);
+  --primary-foreground: var(--brand-on-accent);
+  --destructive-foreground: var(--brand-on-accent);
+  --link: var(--brand-link);
+  --ring: var(--brand-link);
+  --highlight: var(--brand-link);
+  --signal: var(--brand-signal);
+  --plum: var(--brand-domain-plan);
+
+  /* Row Hover & Selection Washes */
+  --row-hover: color-mix(
+    in srgb,
+    var(--brand-foreground) 4.5%,
+    var(--brand-surface)
+  );
+  --row-current: color-mix(
+    in srgb,
+    var(--brand-interaction) 8.5%,
+    var(--brand-surface)
+  );
+  --row-selected: color-mix(in oklab, var(--link) 9%, var(--brand-surface));
+  --row-selected-hover: color-mix(in srgb, var(--link) 12%, var(--card));
+  --row-current-selected: var(--row-selected-hover);
+  --row-current-selected-hover: color-mix(
+    in srgb,
+    var(--link) 15%,
+    var(--card)
+  );
+
+  /* Work & Action States */
+  --needs: var(--brand-signal);
+  --needs-foreground: var(--brand-work-needs-ink);
   --stalled-surface: var(--brand-warning-surface);
-  --stalled-mark: #a86c12;
-  --queued: #848d97;
-  --paused: #7d8590;
-  --progress-done: #32383f;
+  --stalled-mark: var(--brand-work-stalled-mark);
+  --queued: var(--brand-work-queued);
+  --paused: var(--brand-work-paused);
+  --progress-done: var(--brand-work-progress-done);
   --progress-track: var(--brand-hairline);
+  --brand-warning-panel: var(--brand-warning-surface);
 
-  /* Geometry for phones, coarse pointers and hosted native workspaces. */
-  --table-row-height: 32px;
-  --table-row-height-two-line: 54px;
-  --table-header-height: 32px;
-  --table-cell-leading: 1.25rem;
-  --table-checkbox-size: 1rem;
-  --table-checkbox-glyph: 0.875rem;
-  --table-section-surface: var(--card);
-  --nav-row-height: 28px;
-  --pill-height: 20px;
-  --pill-font-size: var(--text-2xs);
-  --record-pill-height: 22px;
-  --record-pill-mark: 18px;
-  --fact-row-height: 2rem;
-  --control-height: 32px;
-  --control-height-sm: 28px;
-  --control-height-xs: 24px;
-  --input-height: 30px;
-  --section-gap: 1.25rem;
-
-  /* The docked side panel's width; the panel's resize handle overrides it. */
-  --side-panel-width: 25rem;
   --action-create: var(--brand-action-create);
   --action-create-surface: var(--brand-action-create-surface);
   --action-change: var(--brand-action-change);
@@ -268,89 +305,12 @@
   --action-link-surface: var(--brand-inset);
   --action-remove: var(--brand-destructive);
 
-  /* The Field Guide palette itself lives in @cubby/design-tokens
-     (imported above). Only cubby-web-specific derivations stay here. */
-  --brand-sage: oklch(0.94 0.025 145);
-
-  /* Ordinary surfaces use tone and hairlines. Elevation is reserved for
-     floating overlays. */
-  --shadow-overlay: var(--brand-elevation-popover);
-  /* Logical sticky-column boundary shadows shared by header, body, and footer. */
-  --shadow-pin-start: 3px 0 4px -3px rgb(15 23 42 / 0.35);
-  --shadow-pin-end: -3px 0 4px -3px rgb(15 23 42 / 0.35);
-  /* Barcode-scanner viewfinder keeps a dark edge scrim without ambient glow. */
-  --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.55);
-  --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.55);
-  /* Chart labels sit on flat matte fills now, so no text shadow is needed. */
-  --text-shadow-chart: none;
-  --border-spine: 1px;
-  --border-spine-card: 1px;
-
-  /* Core colors: white canvas and working surfaces, quiet cool insets. */
-  --background: var(--brand-paper);
-  --foreground: var(--brand-foreground);
-  --card: var(--brand-cream);
-  --card-foreground: var(--brand-foreground);
-  --popover: var(--brand-cream);
-  --popover-foreground: var(--brand-foreground);
-
-  /* Ink owns primary controls; the interaction blue owns links; citron is a
-     separate sparse focus/attention signal. */
-  --primary: var(--brand-ink);
-  --primary-foreground: var(--brand-on-accent);
-  --signal: var(--brand-signal);
-
-  /* Secondary and muted remain neutral so domain wayfinding stays legible. */
-  --secondary: var(--brand-paper-alt);
-  --secondary-foreground: var(--brand-foreground);
-
-  /* Muted - inset paper surface */
-  --muted: var(--brand-paper-alt);
-  --muted-foreground: var(--brand-shelf);
-
-  /* Accent is a neutral hover wash; interaction and signal stay explicit. */
-  --accent: var(--brand-paper-alt);
-  --accent-foreground: var(--brand-foreground);
-
-  --destructive-foreground: var(--brand-on-accent);
-
-  /* Borders and inputs use a cool, low-contrast hairline. */
-  --border: var(--brand-hairline);
-  --input: var(--brand-hairline);
-  /* Checkbox border - a visible ink-leaning hairline so unchecked boxes read as
-     empty controls against the paper surfaces */
-  --checkbox-border: #848d97;
-  --ring: var(--link);
-
-  /* A batch-selected row carries a faint link wash; the inspected row is grey.
-     Hover and inspected selected rows deepen the wash only as far as muted
-     text and links keep 4.5:1. */
-  --row-selected: color-mix(in oklab, var(--link) 7%, var(--brand-surface));
-  --row-selected-hover: color-mix(in srgb, var(--link) 9%, var(--card));
-  --row-current-selected: var(--row-selected-hover);
-  --row-current-selected-hover: color-mix(
-    in srgb,
-    var(--link) 9.5%,
-    var(--card)
-  );
-
-  /* Extended palette */
-  --highlight: var(--brand-ultramarine);
-  --plum: var(--brand-aubergine); /* recipe/cookbook accent → aubergine */
-  /* Slate - the single muted-ink neutral for mono micro-labels (eyebrows, table
-     column headers, stat-card labels), quiet entity accents (ingredient,
-     location, image), and neutral status pills. Consolidates the former
-     eyebrow/subtle/slate trio into one tone. Value in @cubby/design-tokens. */
-
-  /* Ingredient parts - one tone per section of the "amount name modifier"
-     display format. Kept deliberately off the pure red/green axis and now on
-     the ink + ultramarine scale: amount = accent, name = ink, modifier = muted
-     ink. Used by parse-drift underlines and the rich-text ingredient line. */
-  --ingredient-amount: var(--brand-ultramarine);
+  /* Ingredient parse-drift tones */
+  --ingredient-amount: var(--brand-link);
   --ingredient-name: var(--brand-foreground);
-  --ingredient-modifier: var(--brand-shelf);
+  --ingredient-modifier: var(--brand-graphite-secondary);
 
-  /* Data colors stay independent of the deliberately neutral interaction ink. */
+  /* Chart series & sequential ramp */
   --chart-1: var(--category-1);
   --chart-2: var(--category-2);
   --chart-3: var(--category-3);
@@ -359,120 +319,104 @@
   --chart-6: var(--category-6);
   --chart-7: var(--category-7);
   --chart-8: var(--category-8);
-
-  /* Sequential ramp for heatmaps: paper to the blue data series. */
-  --chart-seq-1: color-mix(in oklab, var(--chart-1) 8%, var(--brand-paper));
-  --chart-seq-2: color-mix(in oklab, var(--chart-1) 28%, var(--brand-paper));
-  --chart-seq-3: color-mix(in oklab, var(--chart-1) 42%, var(--brand-paper));
-  --chart-seq-4: color-mix(in oklab, var(--chart-1) 96%, var(--brand-paper));
+  --chart-seq-1: color-mix(in oklab, var(--chart-1) 10%, var(--brand-canvas));
+  --chart-seq-2: color-mix(in oklab, var(--chart-1) 28%, var(--brand-canvas));
+  --chart-seq-3: color-mix(in oklab, var(--chart-1) 52%, var(--brand-canvas));
+  --chart-seq-4: color-mix(in oklab, var(--chart-1) 82%, var(--brand-canvas));
   --chart-seq-5: var(--chart-1);
-
-  /* Semantic chart tones (ratings stay off the blue axis) */
   --chart-positive: var(--positive);
   --chart-negative: var(--destructive);
   --chart-neutral: var(--neutral-status);
 
-  /* Trade *phase* families — a specialist categorical exception,
-     scoped to task trade marks where grouping 20 trades into six build phases
-     needs a colour channel the monochrome ramp can't give. Deliberately muted
-     (chroma ≤ 0.085) and mid-lightness so they harmonise with the cool planes
-     rather than reading as a rainbow. Six distinct hues spread around the
-     wheel: terracotta / teal / ochre / plum / sage / slate. */
-  --phase-structure: oklch(0.58 0.085 45); /* demo · framing · drywall */
-  --phase-mep: oklch(0.56 0.07 220); /* electrical · plumbing · mechanical */
-  --phase-surfaces: oklch(
-    0.64 0.075 75
-  ); /* cabinetry · counters · floors · trim */
-  --phase-finish: oklch(0.55 0.075 350); /* paint · appliances */
-  --phase-site: oklch(0.57 0.065 150); /* landscaping · logistics · specialty */
-  --phase-planning: oklch(0.55 0.04 260); /* planning · coordination */
+  /* Trade phase categorical families */
+  --phase-structure: oklch(0.58 0.085 45);
+  --phase-mep: oklch(0.56 0.07 220);
+  --phase-surfaces: oklch(0.64 0.075 75);
+  --phase-finish: oklch(0.55 0.075 350);
+  --phase-site: oklch(0.57 0.065 150);
+  --phase-planning: oklch(0.55 0.04 260);
 
-  /* Web workspace geometry; native retains its platform metrics. */
-  --radius: var(--brand-web-radius-panel);
+  /* Radii & Shadows */
+  --radius: var(--brand-radius-sheet);
+  --shadow-sheet: var(--brand-elevation-sheet);
+  --shadow-overlay: var(--brand-elevation-popover);
+  --shadow-pin-start: 3px 0 4px -3px rgb(26 25 22 / 0.25);
+  --shadow-pin-end: -3px 0 4px -3px rgb(26 25 22 / 0.25);
+  --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.55);
+  --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.55);
+  --text-shadow-chart: none;
+  --border-spine: 1px;
+  --border-spine-card: 1px;
 
-  /* The canvas record pages, the inspector and Settings lay their white cards
-     on; list pages keep the white surface. */
-  --page-canvas: #f5f6f8;
+  /* Geometry: Sunroom 46px Compact Two-Line + Data-Ink default / 30px Dense mode */
+  --table-row-height: 46px;
+  --table-row-height-dense: 30px;
+  --table-row-height-two-line: 46px;
+  --table-header-height: 32px;
+  --table-cell-leading: 1.25rem;
+  --table-checkbox-size: 1rem;
+  --table-checkbox-glyph: 0.875rem;
+  --table-section-surface: var(--tray);
+  --nav-row-height: 30px;
+  --pill-height: 22px;
+  --pill-font-size: var(--text-2xs);
+  --record-pill-height: 22px;
+  --record-pill-mark: 16px;
+  --fact-row-height: 2rem;
+  --control-height: 32px;
+  --control-height-sm: 28px;
+  --control-height-xs: 24px;
+  --input-height: 32px;
+  --section-gap: 1.25rem;
 
-  /* Sidebar */
-  --sidebar: #f7f8fa;
+  /* Sidebar: Everything-at-a-Glance ~232px expanded, 48px collapsed rail */
+  --sidebar: var(--brand-tray);
   --sidebar-foreground: var(--brand-foreground);
-  --sidebar-primary: var(--brand-ink);
+  --sidebar-primary: var(--brand-interaction);
   --sidebar-primary-foreground: var(--brand-on-accent);
   --sidebar-accent: var(--row-current);
   --sidebar-accent-foreground: var(--brand-foreground);
   --sidebar-border: var(--brand-hairline);
-  --sidebar-ring: var(--link);
-  /* Behind contained marks (vendor logos, product cutouts). */
+  --sidebar-ring: var(--brand-link);
   --logo-plate: var(--card);
-  --app-sidebar-expanded-width: 11rem;
-  --app-sidebar-collapsed-width: 2.5rem;
-  --app-sidebar-header-height: 2.5rem;
+  --app-sidebar-expanded-width: 14.5rem;
+  --app-sidebar-collapsed-width: 3rem;
+  --app-sidebar-header-height: 3rem;
+  --side-panel-width: 28rem;
 }
 
-/* Cool dark counterpart of the palette above: GitHub-dark planes with a
-   lighter blue that takes dark ink. Shadows deepen and gain a faint edge
-   because ambient shadow barely reads on a dark canvas. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --brand-foreground: #e6edf3;
-  --brand-graphite-secondary: #9198a1;
-  --brand-canvas: #0d1117;
-  --brand-surface: #0d1117;
-  --brand-inset: #181e26;
-  --brand-hairline: #2a3038;
-  --brand-ink: #f5f5f7;
-  --brand-interaction: #8fa3f0;
-  --brand-interaction-hover: #b0bff5;
-  --brand-on-accent: #0d1117;
-  --brand-slate: #9198a1;
-  --brand-neutral-status: #9198a1;
-  --brand-positive: #3fb950;
-  --brand-positive-surface: #12261a;
-  --brand-warning: #d29922;
-  --brand-warning-ink: #d29922;
-  --brand-warning-surface: #2e2410;
-  --brand-warning-panel: #1d1a10;
-  --brand-destructive: #f85149;
-  --brand-destructive-surface: #2d1416;
-  --brand-info: #39b8d6;
-  --brand-info-surface: #0c2633;
-  --brand-action-create: #58a6ff;
-  --brand-action-create-surface: #13233d;
-  --brand-elevation-popover:
-    0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.4),
-    0 0 0 1px rgb(240 246 252 / 0.06);
-  --foreground-strong: #f0f6fc;
-  --link: #8fa3f0;
-  --hairline-soft: #1f252d;
-  --hairline-strong: #3d444d;
-  --row-current: #1c232c;
-  --row-hover: #151b23;
-  --needs-foreground: #0d1117;
-  --stalled-mark: #bb8009;
-  --queued: #6e7681;
-  --paused: #8b949e;
-  --progress-done: #c9d1d9;
-  --brand-sage: oklch(0.32 0.03 145);
+  --row-hover: color-mix(
+    in srgb,
+    var(--brand-foreground) 5.5%,
+    var(--brand-surface)
+  );
+  --row-current: color-mix(
+    in srgb,
+    var(--brand-interaction) 11%,
+    var(--brand-surface)
+  );
   --shadow-pin-start: 3px 0 4px -3px rgb(0 0 0 / 0.8);
   --shadow-pin-end: -3px 0 4px -3px rgb(0 0 0 / 0.8);
   --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.7);
   --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.7);
-  --checkbox-border: #6e7681;
   --phase-structure: oklch(0.72 0.085 45);
   --phase-mep: oklch(0.72 0.07 220);
   --phase-surfaces: oklch(0.72 0.075 75);
   --phase-finish: oklch(0.72 0.075 350);
   --phase-site: oklch(0.72 0.065 150);
   --phase-planning: oklch(0.72 0.04 260);
-  --page-canvas: #010409;
-  --sidebar: #10151c;
-  /* A soft light plate: most logos are drawn dark on transparent. */
-  --logo-plate: #e3e6ea;
+  --logo-plate: #e8e4dc;
 }
-/*
-  ---break---
-*/
+
+/* Explicit 30px Ultra-Dense table mode scope */
+[data-table-density="dense"] {
+  --table-row-height: var(--table-row-height-dense);
+  --table-row-height-two-line: var(--table-row-height-dense);
+  --table-header-height: 28px;
+}
+
 @theme inline {
   --color-action-create: var(--action-create);
   --color-action-create-surface: var(--action-create-surface);
@@ -483,47 +427,64 @@
   --color-action-remove: var(--action-remove);
 
   --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-foreground-strong: var(--foreground-strong);
-  --color-link: var(--link);
-  --color-hairline-soft: var(--hairline-soft);
-  --color-hairline-strong: var(--hairline-strong);
-  --color-row-current: var(--row-current);
-  --color-card: var(--card);
-  --color-logo-plate: var(--logo-plate);
+  --color-canvas: var(--background);
+  --color-tray: var(--tray);
+  --color-sheet: var(--card);
+  --color-well: var(--well);
   --color-page-canvas: var(--page-canvas);
+  --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-signal: var(--signal);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
+  --color-logo-plate: var(--logo-plate);
+
+  --color-foreground: var(--foreground);
+  --color-foreground-strong: var(--foreground-strong);
+  --color-foreground-secondary: var(--foreground-secondary);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
-  --color-warning: var(--warning);
-  --color-warning-ink: var(--warning-ink);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-link: var(--link);
+  --color-link-surface: var(--link-surface);
+  --color-signal: var(--signal);
+  --color-signal-ink: var(--signal-ink);
+  --color-urgency: var(--urgency);
+  --color-urgency-surface: var(--urgency-surface);
+
+  --color-hairline: var(--border);
+  --color-hairline-soft: var(--hairline-soft);
+  --color-hairline-strong: var(--hairline-strong);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-checkbox-border: var(--checkbox-border);
   --color-ring: var(--ring);
+  --color-row-current: var(--row-current);
+  --color-row-hover: var(--row-hover);
+
   --color-highlight: var(--highlight);
   --color-plum: var(--plum);
   --color-slate: var(--slate);
   --color-positive: var(--positive);
   --color-positive-surface: var(--positive-surface);
+  --color-warning: var(--warning);
+  --color-warning-ink: var(--warning-ink);
   --color-warning-surface: var(--warning-surface);
   --color-warning-panel: var(--brand-warning-panel);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive-surface: var(--destructive-surface);
   --color-info: var(--info);
   --color-info-surface: var(--info-surface);
   --color-neutral-status: var(--neutral-status);
-  --color-running: var(--info);
+
+  --color-running: var(--brand-work-running);
   --color-running-surface: var(--info-surface);
   --color-needs: var(--needs);
   --color-needs-foreground: var(--needs-foreground);
@@ -534,7 +495,23 @@
   --color-paused: var(--paused);
   --color-progress-done: var(--progress-done);
   --color-progress-track: var(--progress-track);
-  --color-row-hover: var(--row-hover);
+
+  /* Domain place tokens */
+  --color-domain-plan: var(--brand-domain-plan);
+  --color-domain-cook: var(--brand-domain-cook);
+  --color-domain-pantry: var(--brand-domain-pantry);
+  --color-domain-garden: var(--brand-domain-garden);
+  --color-domain-house: var(--brand-domain-house);
+  --color-domain-purchases: var(--brand-domain-purchases);
+  --color-domain-finance: var(--brand-domain-finance);
+  --color-domain-plan-surface: var(--brand-domain-plan-surface);
+  --color-domain-cook-surface: var(--brand-domain-cook-surface);
+  --color-domain-pantry-surface: var(--brand-domain-pantry-surface);
+  --color-domain-garden-surface: var(--brand-domain-garden-surface);
+  --color-domain-house-surface: var(--brand-domain-house-surface);
+  --color-domain-purchases-surface: var(--brand-domain-purchases-surface);
+  --color-domain-finance-surface: var(--brand-domain-finance-surface);
+
   --color-category-1: var(--category-1);
   --color-category-2: var(--category-2);
   --color-category-3: var(--category-3);
@@ -543,25 +520,18 @@
   --color-category-6: var(--category-6);
   --color-category-7: var(--category-7);
   --color-category-8: var(--category-8);
+
   --color-phase-structure: var(--phase-structure);
   --color-phase-mep: var(--phase-mep);
   --color-phase-surfaces: var(--phase-surfaces);
   --color-phase-finish: var(--phase-finish);
   --color-phase-site: var(--phase-site);
   --color-phase-planning: var(--phase-planning);
-  /* Compatibility mirrors keep existing utilities working during migration;
-     they remain reachable as Tailwind utilities such as bg-paper-alt,
-     text-ink, text-ultramarine, border-hairline, and bg-paper-surface. */
-  --color-paper: var(--brand-paper);
-  --color-paper-alt: var(--brand-paper-alt);
-  --color-paper-surface: var(--brand-cream);
-  --color-ink: var(--brand-foreground);
-  --color-ultramarine: var(--brand-ultramarine);
-  --color-ultramarine-dark: var(--brand-ultramarine-dark);
-  --color-hairline: var(--brand-hairline);
+
   --color-ingredient-amount: var(--ingredient-amount);
   --color-ingredient-name: var(--ingredient-name);
   --color-ingredient-modifier: var(--ingredient-modifier);
+
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -578,50 +548,78 @@
   --color-chart-positive: var(--chart-positive);
   --color-chart-negative: var(--chart-negative);
   --color-chart-neutral: var(--chart-neutral);
-  --radius-sm: var(--brand-web-radius-control);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
-  --radius-4xl: calc(var(--radius) + 16px);
-}
-/*
-  ---break---
-*/
 
-/*
-  ---break---
-  Component utility classes - extracted from long inline classNames
-*/
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Concentric Radius Ladder */
+  --radius-chip: var(--brand-radius-chip);
+  --radius-well: var(--brand-radius-well);
+  --radius-control: var(--brand-radius-control);
+  --radius-sheet: var(--brand-radius-sheet);
+  --radius-tray: var(--brand-radius-tray);
+  --radius-sm: var(--brand-radius-chip);
+  --radius-md: var(--brand-radius-well);
+  --radius-lg: var(--brand-radius-sheet);
+  --radius-xl: var(--brand-radius-tray);
+  --radius-2xl: calc(var(--brand-radius-tray) + 4px);
+  --radius-3xl: calc(var(--brand-radius-tray) + 8px);
+  --radius-4xl: calc(var(--brand-radius-tray) + 12px);
+}
+
 @layer components {
-  /* SVG child defaults - consistent SVG styling in interactive elements */
   .svg-child-defaults {
     @apply [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4;
   }
 
-  /* Menu item base - shared styles for dropdown/select/context menu items */
   .menu-item-base {
-    @apply focus:bg-accent focus:text-accent-foreground relative flex cursor-default items-center gap-2 rounded-sm py-1.5 text-sm outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
+    @apply relative flex cursor-default items-center gap-2 rounded-sm py-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
   }
 
-  /* Command dialog group headings stay compact and quiet. */
   .command-dialog-styles {
-    @apply [&_[cmdk-group-heading]]:text-slate [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group]]:px-2 [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-input-wrapper]_svg]:h-5 [&_[cmdk-input-wrapper]_svg]:w-5 [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-3 [&_[cmdk-item]_svg]:h-5 [&_[cmdk-item]_svg]:w-5;
+    @apply [&_[cmdk-group]]:px-2 [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-slate [&_[cmdk-input]]:h-12 [&_[cmdk-input-wrapper]_svg]:h-5 [&_[cmdk-input-wrapper]_svg]:w-5 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-3 [&_[cmdk-item]_svg]:h-5 [&_[cmdk-item]_svg]:w-5;
   }
 
-  /* Sonner injects its own border/shadow, hence the overrides. */
   .cn-toast {
     border-color: var(--border) !important;
     box-shadow: var(--shadow-overlay) !important;
+  }
+
+  /* Reserved EXCLUSIVELY for unconfirmed AI/machinery proposals. */
+  .iridescent-proposal-frame {
+    position: relative;
+    padding: 1.5px;
+    border-radius: calc(var(--brand-radius-sheet) + 1.5px);
+    background: var(--brand-iridescent-border);
+    box-shadow: var(--shadow-sheet);
+  }
+  .iridescent-proposal-inner {
+    border-radius: var(--brand-radius-sheet);
+    background: var(--card);
+  }
+
+  /* Concentric Sunroom surfaces */
+  .sunroom-tray {
+    border-radius: var(--brand-radius-tray);
+    background: var(--tray);
+    border: 1px solid var(--border);
+  }
+  .sunroom-sheet {
+    border-radius: var(--brand-radius-sheet);
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sheet);
+  }
+  .sunroom-well {
+    border-radius: var(--brand-radius-well);
+    background: var(--well);
+    border: 1px solid var(--border);
   }
 
   @keyframes progress-travel {
@@ -644,12 +642,7 @@
     }
   }
 
-  /*
-    ---break---
-    Field Guide surfaces
-  */
-
-  /* Table row hover uses a quiet wash and a precise current-domain mark. */
+  /* Table row surfaces */
   .table-row-hover {
     @apply transition-colors duration-100;
   }
@@ -657,7 +650,6 @@
     background: var(--row-hover);
   }
 
-  /* Record states stay distinct, including the opaque parked cells. */
   .table-record-row {
     --table-row-surface: var(--card);
     background: var(--table-row-surface);
@@ -688,14 +680,14 @@
     background: var(--table-row-surface);
   }
 
-  /* Active nav gets a crisp cobalt route line. */
+  /* Active nav underline */
   .nav-link-animated {
     @apply relative;
   }
   .nav-link-animated::after {
     content: "";
-    @apply absolute -bottom-0.5 left-1 right-1 h-px;
-    background: var(--brand-ultramarine);
+    @apply absolute right-1 -bottom-0.5 left-1 h-px;
+    background: var(--primary);
     transform: scaleX(0);
     transition: transform 150ms ease-out;
   }
@@ -704,21 +696,14 @@
     transform: scaleX(1);
   }
 
-  /* Image thumbnail ring overlay - requires ::after for inset ring */
   .thumbnail-ring::after {
     content: "";
-    /* pointer-events-none: this overlay sits above the thumbnail's tooltip
-       trigger; without it, hover never reaches the trigger and the image
-       hover-preview silently never opens. */
-    @apply pointer-events-none absolute inset-0 ring-1 ring-inset ring-foreground/5 transition-shadow;
+    @apply pointer-events-none absolute inset-0 ring-1 ring-foreground/5 transition-shadow ring-inset;
   }
   .thumbnail-ring:hover::after {
     @apply ring-2 ring-primary/30;
   }
 
-  /* Print: the recipe spread is literally a cookbook page — let it print
-     like one. Chrome hides via print:hidden utilities on the components;
-     these are the global resets (true-white paper, no shadows/texture). */
   @media print {
     body {
       background: white;
@@ -728,15 +713,11 @@
     }
   }
 
-  /* Auth page background: flat Porcelain canvas, no decorative gradient. */
   .auth-background {
     @apply bg-background;
   }
 }
 
-/* The bulk-action component subscribes directly to TanStack's row-selection
-   atom and returns null at rest. This lives outside Tailwind's cascade layers
-   so it can deliberately override the query row's `flex` utility. */
 .data-table-query-tier:not(:has([data-bulk-action-bar])) [data-query-bulk],
 .data-table-query-tier:has([data-bulk-action-bar]) [data-query-rest],
 [data-workbench-band]:has([data-bulk-action-bar])
@@ -757,16 +738,11 @@
     min-height: 2.75rem;
   }
 
-  /* A checkbox keeps its drawn box (table cells are 32px wide); the invisible
-     ::after hit area grows the 16px box to a 44px touch target instead. */
   :where([data-slot="checkbox"])::after {
     inset: calc((var(--table-checkbox-size) - 2.75rem) / 2);
   }
 
-  /* Compact chrome is sized for fine pointers; touch gets room for 44px
-     targets so rail and command-band controls never overflow their frame. */
   :root {
-    /* The docked side panel's width; the panel's resize handle overrides it. */
     --side-panel-width: 25rem;
     --app-sidebar-collapsed-width: 3.5rem;
     --app-sidebar-header-height: 3rem;
@@ -785,137 +761,6 @@
   }
 }
 
-/*
-  Desktop density. Vertical space is the scarce resource on a fine-pointer
-  desktop, so body type and row geometry tighten here. Phones, coarse-pointer
-  tablets (iOS zooms inputs under 16px) and hosted native workspaces keep the
-  base scale. Row geometry lives in --table-row-height and
-  --table-row-height-two-line; density.ts mirrors those values for the
-  virtualizer, so a change here changes both.
-*/
-@media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
-  :root:not([data-hosted-workspace]) {
-    --text-xs: 0.6875rem;
-    --text-xs--line-height: 0.9375rem;
-    --text-sm: 0.75rem;
-    --text-sm--line-height: 1rem;
-    --text-base: 0.8125rem;
-    --text-base--line-height: 1.125rem;
-    --text-lg: 0.9375rem; /* 15px section title */
-    --text-lg--line-height: 1.25rem;
-    --text-xl: 1.25rem; /* 20px page title */
-    --text-xl--line-height: 1.625rem;
-    --table-row-height: 22px;
-    --table-row-height-two-line: 54px;
-    --table-header-height: 22px;
-    --table-cell-leading: 1rem;
-    --table-checkbox-size: 0.875rem;
-    --table-checkbox-glyph: 0.75rem;
-    --table-section-surface: var(--brand-paper);
-    --nav-row-height: 24px;
-    --pill-height: 18px;
-    --pill-font-size: 0.6875rem; /* 11px */
-    --record-pill-height: 18px;
-    --record-pill-mark: 14px;
-    --fact-row-height: 1.25rem;
-    --control-height: 26px;
-    --control-height-sm: 24px;
-    --control-height-xs: 20px;
-    --input-height: 26px;
-    --section-gap: 0.625rem;
-  }
-}
-
-/* Hosted native workspaces keep the look the Apple apps shipped with: every
-   colour the web palette above sets is pinned here, and the dark block below
-   pins its warm dark counterpart from the native dark tokens. */
-:root[data-hosted-workspace] {
-  --brand-foreground: #333333;
-  --brand-graphite-secondary: #655c52;
-  --brand-canvas: #fbf9f5;
-  --brand-surface: #fbf9f5;
-  --brand-inset: #efebe3;
-  --brand-hairline: #ebebeb;
-  --brand-ink: #202020;
-  --brand-interaction: #2a47c2;
-  --brand-interaction-hover: #2039a3;
-  --brand-slate: #655c52;
-  --brand-neutral-status: #655c52;
-  --brand-positive-surface: #e2eddb;
-  --brand-warning-panel: #f6efdc;
-  --brand-destructive-surface: #f8e0da;
-  --brand-info-surface: #dcedf1;
-  --brand-action-create: #2a47c2;
-  --brand-action-create-surface: #e1e6f7;
-  --foreground-strong: #202020;
-  --link: #2a47c2;
-  --hairline-soft: #eee9e0;
-  --hairline-strong: #d3cbbe;
-  --row-current: #e9e4da;
-  --row-hover: #f6f3ed;
-  --row-selected-hover: color-mix(in srgb, var(--link) 12%, var(--card));
-  --row-current-selected: color-mix(
-    in srgb,
-    var(--link) 10%,
-    var(--row-current)
-  );
-  --row-current-selected-hover: color-mix(
-    in srgb,
-    var(--link) 14%,
-    var(--row-current)
-  );
-  --queued: #8e8578;
-  --paused: #857b6e;
-  --progress-done: #3a342d;
-  --checkbox-border: #8e8578;
-  --sidebar: #f3f0e9;
-  --page-canvas: var(--card);
-  --brand-web-radius-control: 8px;
-  --brand-web-radius-panel: 12px;
-  --brand-web-radius-chip: 6px;
-}
-
-:root[data-hosted-workspace][data-theme="dark"] {
-  --brand-foreground: #f2efe9;
-  --brand-graphite-secondary: #b0a89c;
-  --brand-canvas: #1a1917;
-  --brand-surface: #1a1917;
-  --brand-inset: #2e2b27;
-  --brand-hairline: #3a3631;
-  --brand-ink: #f2efe9;
-  --brand-interaction: #8fa3f0;
-  --brand-interaction-hover: #b0bff5;
-  --brand-on-accent: #1d1d1f;
-  --brand-slate: #b0a89c;
-  --brand-neutral-status: #b0a89c;
-  --brand-positive: #7ac798;
-  --brand-positive-surface: #1f3328;
-  --brand-warning: #e8b75f;
-  --brand-warning-ink: #e8b75f;
-  --brand-warning-surface: #3a3020;
-  --brand-warning-panel: #2c2519;
-  --brand-destructive: #f18b7d;
-  --brand-destructive-surface: #3e2420;
-  --brand-info: #8ec0e6;
-  --brand-info-surface: #1f2e3a;
-  --brand-action-create: #91b5ff;
-  --brand-action-create-surface: #24344f;
-  --foreground-strong: #faf8f4;
-  --link: #8fa3f0;
-  --hairline-soft: #2a2724;
-  --hairline-strong: #4d4840;
-  --row-current: #2e2b26;
-  --row-hover: #22201d;
-  --needs-foreground: #1d1d1f;
-  --stalled-mark: #d9a24a;
-  --queued: #857c70;
-  --paused: #9a9082;
-  --progress-done: #e0d9ce;
-  --checkbox-border: #857c70;
-  --sidebar: #211f1c;
-}
-
-/* Menu and command choices retain their existing touch sizes at each breakpoint. */
 @layer utilities {
   @media (width < 40rem) {
     :is(

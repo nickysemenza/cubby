@@ -7,7 +7,7 @@ struct InheritedMarker: View {
     var body: some View {
         Image(systemName: FieldValueState.inheritedSymbol)
             .font(.caption)
-            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
             .help("Inherited")
             .accessibilityLabel("Inherited")
     }

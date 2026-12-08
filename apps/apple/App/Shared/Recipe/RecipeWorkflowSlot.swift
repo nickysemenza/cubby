@@ -43,7 +43,7 @@ struct RecipeWorkflowView: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             if let recipeID {
                 ReportDetailSlot(slot: .recipeAvailability, id: recipeID)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }
@@ -55,7 +55,7 @@ struct RecipeWorkflowView: View {
             }
             scaleControls
             ForEach(plan.sections) { section in
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let name = section.name {
                         Text(name).font(.headline)
                     }
@@ -69,7 +69,7 @@ struct RecipeWorkflowView: View {
                 appModel.recipeCooking.open(recipeID: recipeID, plan: plan, factor: factor)
             } label: {
                 Label("Start cooking", systemImage: "frying.pan")
-                    .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget)
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
             }
             .buttonStyle(.borderedProminent)
             .disabled(plan.steps.isEmpty)
@@ -92,7 +92,7 @@ struct RecipeWorkflowView: View {
     }
 
     private var scaleControls: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             // Plain buttons on Mac: a segmented NSSegmentedControl inside this List row froze
             // AttributeGraph in a permanent layout loop.
             ChoiceStrip("Scale", selection: presetSelection, options: scaleOptions)
@@ -114,7 +114,7 @@ struct RecipeWorkflowView: View {
                 }
             }
             // The other two ways to scale stay one tap away instead of permanently open.
-            HStack(spacing: FieldGuideTokens.Space.md) {
+            HStack(spacing: CubbyTokens.Space.md) {
                 if !customOpen {
                     Button("Custom scale…") { customOpen = true }
                         .accessibilityIdentifier("recipe.workflow.customOpen")
@@ -233,7 +233,7 @@ struct RecipeCookModeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: FieldGuideTokens.Space.md) {
+            VStack(spacing: CubbyTokens.Space.md) {
                 if session.plan.steps.isEmpty {
                     Text("This recipe has no method steps.").foregroundStyle(.secondary)
                 } else {
@@ -245,7 +245,7 @@ struct RecipeCookModeView: View {
                     controls
                 }
             }
-            .padding(FieldGuideTokens.Space.md)
+            .padding(CubbyTokens.Space.md)
             .navigationTitle(session.plan.title)
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -301,7 +301,7 @@ struct RecipeCookModeView: View {
 
     private func page(_ step: RecipeCookPlan.Step) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 if let name = step.sectionName {
                     Text("\(name) · step \(step.numberInSection)")
                         .font(.headline).foregroundStyle(.secondary)
@@ -324,7 +324,7 @@ struct RecipeCookModeView: View {
             }
             .frame(maxWidth: 720, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.sm)
         }
     }
 
@@ -333,15 +333,15 @@ struct RecipeCookModeView: View {
     @ViewBuilder private var controls: some View {
         #if os(macOS)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: FieldGuideTokens.Space.md) { controlButtons }
-                VStack(spacing: FieldGuideTokens.Space.sm) { controlButtons }
+                HStack(spacing: CubbyTokens.Space.md) { controlButtons }
+                VStack(spacing: CubbyTokens.Space.sm) { controlButtons }
             }
             .font(.headline)
         #else
             let layout =
                 dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: FieldGuideTokens.Space.sm))
-                : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.md))
+                ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
+                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.md))
             layout { controlButtons }
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
@@ -354,7 +354,7 @@ struct RecipeCookModeView: View {
             session.index -= 1
         } label: {
             Text("Previous")
-                .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget)
+                .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
         }
         .buttonStyle(.bordered)
         .disabled(session.index == 0)
@@ -365,7 +365,7 @@ struct RecipeCookModeView: View {
                 dismiss()
             } label: {
                 Text("Done")
-                    .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget)
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("recipe.cook.finish")
@@ -374,7 +374,7 @@ struct RecipeCookModeView: View {
                 session.index += 1
             } label: {
                 Text("Next")
-                    .frame(maxWidth: .infinity, minHeight: FieldGuideTokens.touchTarget)
+                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget)
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.rightArrow, modifiers: [])

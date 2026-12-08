@@ -81,7 +81,7 @@ struct SearchContent: View {
 
     var body: some View {
         content
-            .fieldGuideScreen()
+            .cubbyScreen()
             .navigationTitle("Search")
             .searchable(text: $search.query, placement: Self.searchPlacement, prompt: searchPrompt)
             #if os(iOS)
@@ -169,9 +169,9 @@ struct SearchContent: View {
         } else if let outcome = search.lookupOutcome {
             ScrollView {
                 codePanel(for: outcome)
-                    .padding(FieldGuideTokens.Space.md)
+                    .padding(CubbyTokens.Space.md)
             }
-            .fieldGuideScreen()
+            .cubbyScreen()
         } else {
             switch search.phase {
             case .idle:
@@ -282,12 +282,12 @@ struct SearchContent: View {
         _ groups: [SearchModel.ResultGroup], density: ListPresentationChoice
     ) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 ForEach(groups) { group in
                     let descriptor = EntityCatalog[group.key]
                     Text(group.heading ?? descriptor.plural)
                         .font(.headline)
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
+                        .padding(.horizontal, CubbyTokens.Space.md)
                         .accessibilityAddTraits(.isHeader)
                     EntityShelfView(
                         descriptor: descriptor,
@@ -296,7 +296,7 @@ struct SearchContent: View {
                         section: .search)
                 }
             }
-            .padding(.vertical, FieldGuideTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.sm)
         }
     }
 
@@ -364,7 +364,7 @@ private struct SearchHitRow: View {
     let hit: SearchHit
 
     var body: some View {
-        RecordListRow(
+        CompactEntityRow(
             title: hit.title, imageURL: hit.imageURL,
             symbol: hit.key.map(entitySymbol(for:)) ?? "questionmark.square",
             emoji: hit.emoji.valueIfPresent.flatMap { $0 }

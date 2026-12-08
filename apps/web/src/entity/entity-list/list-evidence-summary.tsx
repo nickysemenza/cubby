@@ -3,13 +3,13 @@ import type { ListGroupMetric } from "@cubby/schemas/pagination";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
 
 import { formatCount } from "~/lib/number-format";
+import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { CurrencyValue } from "~/ui/values/currency-value";
 
 type MetricDefinition = EntitySummary["list"]["evidenceMetrics"][number];
 

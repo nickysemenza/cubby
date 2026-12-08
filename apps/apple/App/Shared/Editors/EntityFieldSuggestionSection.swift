@@ -20,17 +20,17 @@ struct EntityFieldSuggestionSection: View {
                 LoadingIndicator(label: "Considering available evidence")
             }
             if let errorMessage {
-                Text(errorMessage).foregroundStyle(FieldGuideTokens.destructive)
+                Text(errorMessage).foregroundStyle(CubbyTokens.destructive)
             }
             if review.response != nil {
                 ForEach(review.fields, id: \.key) { field in
                     if let proposal = review.proposal(field.key) {
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(field.label).font(.headline)
                             Text(proposal.label ?? proposal.value ?? "")
                             Text("Currently \(currentText(field))").font(.caption).foregroundStyle(.secondary)
                             DisclosureGroup("Why") {
-                                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     if let detail = proposal.detail {
                                         Text(detail).foregroundStyle(.secondary)
                                     }
@@ -79,7 +79,7 @@ struct EntityFieldSuggestionSection: View {
                         }
                         .accessibilityElement(children: .contain)
                     } else {
-                        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(field.label).font(.headline)
                             Text(outcomeText(field.key)).foregroundStyle(.secondary)
                         }

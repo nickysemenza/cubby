@@ -3,7 +3,6 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { EntityIcon, entityIdentity } from "~/entity/entity-identity";
-import { domainForEntity } from "~/ui/navigation/domain-wayfinding";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -18,6 +17,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
+import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 
 import { actionsForSurface } from "../actions/action-items";
 import { navGroups } from "./nav-items";

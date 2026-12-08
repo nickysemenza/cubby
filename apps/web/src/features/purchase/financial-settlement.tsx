@@ -15,10 +15,10 @@ import { formatFieldProvenance } from "~/entity/fields/field-provenance";
 import { useEntityMetadata } from "~/entity/metadata";
 import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { formatCurrency } from "~/lib/number-format";
-import { TableCellWorkbench } from "~/ui/data-table/table-cell-workbench";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
+import { TableCellWorkbench } from "~/ui/data-ink/table/table-cell-workbench";
+import { Description } from "~/ui/primitives/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { LinkedTransactions } from "../finance/linked-transactions";
 import { MatchStatementButton } from "./match-statement";

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 
 // Match candidate tokens in prose; parseShortcode owns the actual code rules.
 const candidate = /(^|[^A-Z0-9_/-])([A-Z]+-[A-Z0-9]+)(?![A-Z0-9_-])/gi;

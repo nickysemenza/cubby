@@ -11,17 +11,17 @@ import { FieldEnumValue } from "~/features/fields/field-enum-value";
 import { ContributionGapsTable } from "~/features/finance/household-contribution-format";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { DatePickerInput } from "~/ui/dates/date-picker-input";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { KeyNumbers } from "~/ui/records/key-numbers";
-import { Alert, AlertDescription, AlertTitle } from "~/ui/reui/alert";
-import { Badge } from "~/ui/reui/badge";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 function CheckMark({ ok }: { ok: boolean }) {
   return ok ? (

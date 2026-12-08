@@ -12,11 +12,11 @@ import { cookbook } from "~/integrations/tanstack-query/generated/domains/cookbo
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { Row } from "~/ui/layout/row";
-import { Badge } from "~/ui/reui/badge";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { Badge } from "~/ui/primitives/badge";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Row } from "~/ui/surfaces/row";
 
 import { defineListOverride } from "../../entity/list-columns/types";
 

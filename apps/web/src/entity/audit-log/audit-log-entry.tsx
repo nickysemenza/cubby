@@ -18,15 +18,15 @@ import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { dateSpanParts } from "~/lib/date-span";
 import { formatCount } from "~/lib/number-format";
 import { wasm } from "~/lib/wasm";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { getStatusBadgeProps } from "~/ui/data-ink/status-colors";
+import { RecordDot, RecordRow } from "~/ui/domain/record-list";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";
-import { RecordDot, RecordRow } from "~/ui/records/record-list";
-import { InlineTextDiff } from "~/ui/text/inline-text-diff";
-import { DateDisplay } from "~/ui/values/date-display";
-import { getStatusBadgeProps } from "~/ui/values/status-colors";
+import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { foldedFields } from "./audit-log-fold";
 

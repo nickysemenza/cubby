@@ -15,7 +15,11 @@ export type QuickAddDraft =
       thing: string;
       place: string | null;
     }
-  | { verb: "task"; title: string };
+  | { verb: "task"; title: string }
+  /** `/recount <thing>`: narrow the palette to Inventory to peek and recount. */
+  | { verb: "recount"; term: string }
+  /** `/receipt`: open the photo inbox to drop a receipt. */
+  | { verb: "receipt" };
 
 export type QuickAddVerb = QuickAddDraft["verb"];
 
@@ -51,6 +55,35 @@ export const QUICK_ADD_EXAMPLES: readonly {
   },
   { verb: "task", text: "task fix gate latch", label: "New task" },
 ];
+
+/**
+ * The universal composer's slash commands. Each one is sugar over a verb the
+ * palette already owns, so `/meal` and `log` draft the same Meal.
+ */
+const SLASH_COMMANDS = [
+  { command: "meal", label: "Log a meal", example: "/meal lunch: lentil soup" },
+  {
+    command: "recount",
+    label: "Recount pantry stock",
+    example: "/recount flour",
+  },
+  { command: "receipt", label: "Drop a receipt photo", example: "/receipt" },
+  { command: "task", label: "New task", example: "/task fix gate latch" },
+] as const;
+
+export type SlashCommand = (typeof SLASH_COMMANDS)[number];
+
+/**
+ * The slash commands a partial `/` entry can still become: `/` lists all four,
+ * `/re` narrows to `/recount` and `/receipt`. Null when the text is not a
+ * bare slash prefix (a complete command with arguments parses as a draft).
+ */
+export function matchingSlashCommands(input: string): SlashCommand[] | null {
+  const text = input.trim();
+  if (!text.startsWith("/") || /\s/.test(text)) return null;
+  const prefix = text.slice(1).toLocaleLowerCase();
+  return SLASH_COMMANDS.filter((entry) => entry.command.startsWith(prefix));
+}
 
 /** A unit glued to the number: `2lb`, `1.5kg`. */
 const GLUED_AMOUNT = /^(\d+(?:\.\d+)?)([a-z]+)$/i;
@@ -96,12 +129,26 @@ function parseAdd(rest: string): QuickAddDraft | null {
   return { verb: "add", amount: { value, unit }, thing, place };
 }
 
+function parseSlashCommand(text: string): QuickAddDraft | null {
+  const match = /^\/([a-z]+)(?:\s+(.*))?$/i.exec(text);
+  const command = match?.[1]?.toLowerCase();
+  const rest = match?.[2]?.trim() ?? "";
+  if (command === "receipt") return { verb: "receipt" };
+  if (!rest) return null;
+  if (command === "meal") return parseQuickAdd(`log ${rest}`);
+  if (command === "task") return { verb: "task", title: rest };
+  if (command === "recount") return { verb: "recount", term: rest };
+  return null;
+}
+
 /**
- * Parse one of the five quick-add verbs, or null when the text is ordinary
- * search. Case-insensitive; a verb with nothing after it is not a draft.
+ * Parse one of the quick-add verbs or `/` commands, or null when the text is
+ * ordinary search. Case-insensitive; a verb with nothing after it is not a
+ * draft (except `/receipt`, which takes no argument).
  */
 export function parseQuickAdd(input: string): QuickAddDraft | null {
   const text = input.trim();
+  if (text.startsWith("/")) return parseSlashCommand(text);
   const where =
     /^where(?:'s|’s|s|\s+is|\s+are)\s+(?:the\s+|my\s+|our\s+)?(.+?)\??$/i.exec(
       text,

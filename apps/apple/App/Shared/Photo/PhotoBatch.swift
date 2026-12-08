@@ -89,12 +89,12 @@ struct PhotoCornerPill: View {
     var body: some View {
         Text(text)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(prominent ? FieldGuideTokens.onInteraction : Color.primary)
+            .foregroundStyle(prominent ? CubbyTokens.onInteraction : Color.primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
                 Capsule()
-                    .fill(prominent ? FieldGuideTokens.interaction.opacity(0.92) : Color.clear)
+                    .fill(prominent ? CubbyTokens.interaction.opacity(0.92) : Color.clear)
                     .background(.ultraThinMaterial, in: Capsule())
             )
             .accessibilityLabel(text)
@@ -190,8 +190,8 @@ struct PhotoBatch: View {
                     } label: {
                         PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
                             .frame(maxWidth: .infinity).frame(height: 110)
-                            .background(FieldGuideTokens.inset)
-                            .clipShape(RoundedRectangle(cornerRadius: FieldGuideTokens.radiusPanel))
+                            .background(CubbyTokens.inset)
+                            .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel))
                             .overlay(alignment: .topLeading) {
                                 if photo.isCover {
                                     PhotoCornerPill(text: "Cover", prominent: true).padding(6)
@@ -246,7 +246,7 @@ struct PhotoPreview: View {
     var body: some View {
         NavigationStack {
             if let photo = currentPhoto {
-                VStack(spacing: FieldGuideTokens.Space.sm) {
+                VStack(spacing: CubbyTokens.Space.sm) {
                     #if os(iOS)
                         TabView(selection: $index) {
                             ForEach(Array(photos.enumerated()), id: \.element.id) { offset, item in
@@ -292,7 +292,7 @@ struct PhotoPreview: View {
                         if let mutationNotice {
                             Text(mutationNotice)
                                 .font(.caption)
-                                .foregroundStyle(FieldGuideTokens.interaction)
+                                .foregroundStyle(CubbyTokens.interaction)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,7 +318,7 @@ struct PhotoPreview: View {
                         .font(.subheadline)
                     }
                 }
-                .padding(FieldGuideTokens.Space.md)
+                .padding(CubbyTokens.Space.md)
                 .navigationTitle(photo.filename)
                 #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)

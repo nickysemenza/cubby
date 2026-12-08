@@ -14,7 +14,7 @@ import { z } from "zod";
 
 import { enumFieldLabel } from "~/entity/display/enum-field-display";
 import { entityMetadata } from "~/entity/metadata";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
 import { basisValueOf } from "./field-suggestion";
 import {

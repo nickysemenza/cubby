@@ -32,44 +32,61 @@ extension TableColumn {
     }
 }
 
-/// Mac table rows are single-line and about 20 points, like Finder's list view. The system cell
-/// adds 4 points above and below its content and holds rows to `rowHeight` at least, so a
-/// 12-point content frame lands every row at 20 points; a 16-point thumbnail or a chip overflows
-/// into that padding instead of growing the row.
+/// Mac table rows are 2-line figure rows, about 38 points: a 28-point monogram or thumbnail, the
+/// title over its mono shortcode and subline, and data-ink cells (bars, pills, two-line values).
+/// The system cell adds 4 points above and below its content, so a 30-point content frame lands
+/// every row at 38 points.
 enum EntityTableLayout {
-    static let rowHeight: CGFloat = 20
-    static let cellContentHeight: CGFloat = 12
-    static let thumbnailSize: CGFloat = 16
+    static let rowHeight: CGFloat = 38
+    static let cellContentHeight: CGFloat = 30
+    static let thumbnailSize: CGFloat = 28
 }
 
 extension View {
-    /// One Mac table cell: one line, leading, inside the 20-point row.
+    /// One Mac table cell: up to two lines, leading, inside the 38-point row.
     func entityTableCell() -> some View {
-        lineLimit(1)
+        lineLimit(2)
             .frame(maxWidth: .infinity, maxHeight: EntityTableLayout.cellContentHeight, alignment: .leading)
     }
 }
 
-/// The Mac table's title cell: the record image (else its emoji or glyph) at 16 points, then
-/// the title and the declared `titleSubtitle` on one line in the body type scale every cell uses.
+/// The Mac table's title cell, a 2-line figure: the record image (else its emoji, else a
+/// domain-hued monogram) at 28 points, then the title over the mono shortcode and the declared
+/// `titleSubtitle` subline.
 struct EntityTableTitleCell: View {
     let title: String
     let subtitle: String?
     let imageURL: URL?
     let symbol: String
     let emoji: String?
+    var shortcode: String? = nil
+    var domain: AppDomain? = nil
 
     var body: some View {
-        HStack(spacing: FieldGuideTokens.Space.xs) {
-            Thumb(url: imageURL, size: EntityTableLayout.thumbnailSize, symbol: symbol, emoji: emoji)
-            Text(title)
-                .fontWeight(.medium)
-                .layoutPriority(1)
-            if let subtitle {
-                Text(subtitle).foregroundStyle(.secondary)
+        HStack(spacing: CubbyTokens.Space.sm) {
+            if imageURL == nil, emoji?.isEmpty ?? true, let domain {
+                MonogramTile(title: title, domain: domain, size: EntityTableLayout.thumbnailSize)
+            } else {
+                Thumb(url: imageURL, size: EntityTableLayout.thumbnailSize, symbol: symbol, emoji: emoji)
             }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(CubbyTokens.foreground)
+                if shortcode != nil || subtitle != nil {
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        if let shortcode {
+                            Text(shortcode).font(.caption.monospaced())
+                        }
+                        if let subtitle {
+                            Text(subtitle).font(.caption)
+                        }
+                    }
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+            .layoutPriority(1)
         }
-        .font(.body)
         .lineLimit(1)
         .truncationMode(.tail)
     }

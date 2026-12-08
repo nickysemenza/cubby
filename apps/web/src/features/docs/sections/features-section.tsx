@@ -1,5 +1,5 @@
-import { Grid } from "~/ui/layout/grid";
-import { Section } from "~/ui/layout/section";
+import { Grid } from "~/ui/surfaces/grid";
+import { Section } from "~/ui/surfaces/section";
 
 import { Prose } from "../components/prose";
 

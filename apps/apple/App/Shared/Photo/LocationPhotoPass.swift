@@ -180,7 +180,7 @@ struct LocationPhotoPassView: View {
                 LoadingIndicator.screen(label: "Loading photo pass")
             }
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
         .navigationTitle("Location photo pass")
         .task(id: taskKey) {
             let pass = LocationPhotoPassModel(
@@ -202,11 +202,11 @@ struct LocationPhotoPassView: View {
             LoadFailureView(title: "Couldn't load locations", message: message) { await pass.load() }
         case .ready:
             ScrollView {
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     Text(
                         "\(pass.remaining) stops left · \(pass.completed) photographed · \(pass.skipped) skipped"
                     )
-                    .font(.fieldGuideData)
+                    .font(.cubbyData)
                     HStack {
                         TextField(
                             "Scan a location label",
@@ -224,16 +224,16 @@ struct LocationPhotoPassView: View {
                             .frame(height: 180)
                     #endif
                     if let scanError = pass.scanError {
-                        Text(scanError).foregroundStyle(FieldGuideTokens.destructive)
+                        Text(scanError).foregroundStyle(CubbyTokens.destructive)
                     }
                     if let stop = pass.current {
-                        Panel {
-                            Eyebrow(pass.scannedStop == nil ? "Next stop" : "Scanned stop")
-                            Text(stop.name).font(.fieldGuideTitle)
+                        SheetCard {
+                            Text(pass.scannedStop == nil ? "Next stop" : "Scanned stop").cubbyEyebrow()
+                            Text(stop.name).font(.cubbyTitle)
                             if let tree = pass.tree {
                                 Text(tree.breadcrumb(of: stop.id).map(\.name).joined(separator: " / "))
-                                    .font(.fieldGuideLabel)
-                                    .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                    .font(.cubbyLabel)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                             }
                             NavigationLink(value: Route.entityDetail(.location, id: stop.id.rawValue)) {
                                 Label("Open location", systemImage: "arrow.up.right.square")
@@ -248,13 +248,13 @@ struct LocationPhotoPassView: View {
                         .buttonStyle(.borderedProminent)
                         Button("Skip this stop") { pass.advance(photoAdded: false) }
                     } else {
-                        Panel { Text("Photo pass complete").font(.fieldGuideTitle) }
+                        SheetCard { Text("Photo pass complete").font(.cubbyTitle) }
                     }
                     Button("Start this pass over") { Task { await pass.restart() } }
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                .padding(FieldGuideTokens.Space.md)
-                .frame(maxWidth: FieldGuideTokens.readingWidth, alignment: .leading)
+                .padding(CubbyTokens.Space.md)
+                .frame(maxWidth: CubbyTokens.readingWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
         }

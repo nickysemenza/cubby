@@ -33,24 +33,24 @@ import {
 } from "~/lib/recipe-decisions";
 import type { RecipeTotalsGap } from "~/lib/recipe-totals-gaps";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
-import { NoneValue } from "~/ui/text/none-value";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+  useCubbyTable,
+} from "~/ui/data-ink/table/table-features";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { Description } from "~/ui/primitives/description";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   createActionsColumnBase,
   createImageColumn,
 } from "../../entity/table/column-helpers";
 import RTable from "../../entity/table/table";
-import { useTableColumnLayout } from "../../ui/data-table/column-layout";
-import {
-  createCubbyColumnCollection,
-  createCubbyColumnHelper,
-  useCubbyTable,
-} from "../../ui/data-table/table-features";
-import { tryFormatAmount } from "../../ui/text/format-amount";
 import { UnitMappingDisplay } from "../units/unit-mapping-display";
 import { CopyCorpusButton } from "./copy-corpus-button";
 import { EstimateMarker } from "./estimate-marker";

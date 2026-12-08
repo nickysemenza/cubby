@@ -9,11 +9,10 @@ import {
   manifestFilterFields,
 } from "~/entity/filter-manifest";
 import { decodeFilters, encodeFilters } from "~/entity/filters";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
-
-import { FilterBar } from "../../ui/data-table/filter-bar";
-import { filterStateToBarFilters } from "../../ui/data-table/filter-bar-core";
-import { useFilterBarDraft } from "../../ui/data-table/use-filter-bar-draft";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
+import { filterStateToBarFilters } from "~/ui/data-ink/table/filter-bar-core";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 interface ManifestFilterBarProps {
   specs: readonly FilterSpec[];

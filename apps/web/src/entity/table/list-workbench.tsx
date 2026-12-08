@@ -3,13 +3,13 @@ import type { RowData } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 
 import type { QueryTiming } from "~/lib/query-timing";
-
-import { useTableColumnLayout } from "../../ui/data-table/column-layout";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   type CubbyTable,
   useCubbyTable,
-} from "../../ui/data-table/table-features";
-import type { GroupConfig } from "../../ui/data-table/use-grouped-list";
+} from "~/ui/data-ink/table/table-features";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+
 import type { EntityActionsEntry } from "../actions/entity-actions";
 import type { InfiniteScrollControls } from "../hooks/use-infinite-table-list";
 import RTable, { type NestToggle, type RTableProps } from "./table";
@@ -83,7 +83,8 @@ type CallerOwnedProps<TItem extends RowData> = Pick<
   | "onRowHoverEnd"
   | "showColumnMenu"
   | "verticalAlign"
-  | "rowLines"
+  | "rowOverlay"
+  | "onRowOpen"
   | "toolbarMode"
   | "withoutImages"
 >;

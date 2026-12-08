@@ -6,20 +6,20 @@ import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle"
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMinutesSeconds } from "~/lib/format-duration";
 import { formatSmallCurrency } from "~/lib/number-format";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import {
   formatCountedProgressNote,
   type CountedProgressState,
-} from "~/ui/feedback/progress-eta";
+} from "~/ui/primitives/progress-eta";
 import {
   ProgressStepStrip,
   type ProgressStepItem,
   type ProgressStepState,
-} from "~/ui/feedback/progress-step-strip";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Button } from "~/ui/primitives/button";
+} from "~/ui/primitives/progress-step-strip";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Description } from "~/ui/text/description";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { formatMinuteRange } from "./import-helpers";
 import type { Book, ExtractLiveState, ExtractStageKey } from "./types";
@@ -518,7 +518,7 @@ export function ExtractProgressPanel({
     : undefined;
 
   return (
-    <Stack gap="xs" className="border border-border bg-muted/30 p-3">
+    <Stack gap="xs" className="border border-border bg-well/30 p-3">
       <Row align="center" justify="between" gap="sm" wrap>
         <Row as="span" align="center" gap="xs" className="text-sm">
           <Spinner className="size-3" />

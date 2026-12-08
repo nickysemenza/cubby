@@ -1,0 +1,173 @@
+import SwiftUI
+
+/// Where a value came from, as an inline glyph beside the value: `↳ Inherited`, `✦ AI suggested`,
+/// `◆ Direct`, or `⚠ Conflict`. Tapping opens the What-If sheet with the inheritance chain, the
+/// source evidence, and what changing it would cascade to.
+enum Provenance: Hashable, CaseIterable {
+    case inherited, aiSuggested, direct, conflict
+
+    var glyph: String {
+        switch self {
+        case .inherited: "↳"
+        case .aiSuggested: "✦"
+        case .direct: "◆"
+        case .conflict: "⚠"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .inherited: "Inherited"
+        case .aiSuggested: "AI suggested"
+        case .direct: "Direct"
+        case .conflict: "Conflict"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .inherited: CubbyTokens.graphiteSecondary
+        case .aiSuggested: CubbyTokens.info
+        case .direct: CubbyTokens.positive
+        case .conflict: CubbyTokens.warningInk
+        }
+    }
+}
+
+/// One step in a value's inheritance chain, newest first.
+struct ProvenanceStep: Identifiable, Hashable {
+    let id: String
+    let title: String
+    var detail: String? = nil
+    /// The source evidence shortcode (`EML-…`, `RUN-…`), drawn as a code, never a raw link.
+    var evidence: String? = nil
+}
+
+/// The What-If explanation for one value.
+struct ProvenanceExplanation: Hashable {
+    let field: String
+    let value: String
+    let provenance: Provenance
+    var chain: [ProvenanceStep] = []
+    /// How many other records the rule would change, when the server says.
+    var cascadeCount: Int? = nil
+}
+
+struct ProvenanceChip: View {
+    let explanation: ProvenanceExplanation
+    /// Applies the value to this record only; nil hides the choice.
+    var onOverrideItem: (() -> Void)? = nil
+    /// Changes the rule the value inherits from; nil hides the choice.
+    var onUpdateRule: (() -> Void)? = nil
+
+    @State private var showingWhatIf = false
+
+    var body: some View {
+        Button {
+            showingWhatIf = true
+        } label: {
+            HStack(spacing: 3) {
+                Text(explanation.provenance.glyph).accessibilityHidden(true)
+                Text(explanation.provenance.label)
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(explanation.provenance.tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(explanation.provenance.tint.opacity(0.1)))
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(explanation.provenance.label) value")
+        .accessibilityHint("Shows where \(explanation.field) came from")
+        .sheet(isPresented: $showingWhatIf) {
+            WhatIfSheet(
+                explanation: explanation, onOverrideItem: onOverrideItem, onUpdateRule: onUpdateRule)
+        }
+    }
+}
+
+/// The What-If sheet: the exact inheritance chain, its source evidence, and a cascade preview
+/// that separates "Override this item only" from "Update rule".
+struct WhatIfSheet: View {
+    let explanation: ProvenanceExplanation
+    var onOverrideItem: (() -> Void)? = nil
+    var onUpdateRule: (() -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    SheetCard {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(explanation.field).cubbyEyebrow()
+                            Spacer()
+                            Text("\(explanation.provenance.glyph) \(explanation.provenance.label)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(explanation.provenance.tint)
+                        }
+                        Text(explanation.value).font(.cubbyHeadline).monospacedDigit()
+                    }
+                    if !explanation.chain.isEmpty {
+                        TrayContainer("Inheritance chain", symbol: "arrow.turn.down.right") {
+                            ForEach(Array(explanation.chain.enumerated()), id: \.element.id) { index, step in
+                                HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
+                                    Text(index == 0 ? "◆" : "↳")
+                                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(step.title).font(.subheadline.weight(.medium))
+                                        if let detail = step.detail {
+                                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        if let evidence = step.evidence {
+                                            Text(evidence).font(.cubbyCode)
+                                                .foregroundStyle(CubbyTokens.interaction)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(CubbyTokens.Space.sm)
+                                .sunroomSurface(.sheet)
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    if onOverrideItem != nil || onUpdateRule != nil {
+                        TrayContainer("If you change it", symbol: "arrow.triangle.branch") {
+                            if let onOverrideItem {
+                                CubbyButton("Override this item only", role: .secondary, fullWidth: true) {
+                                    onOverrideItem()
+                                    dismiss()
+                                }
+                            }
+                            if let onUpdateRule {
+                                CubbyButton(
+                                    explanation.cascadeCount.map { "Update rule · \($0) records" }
+                                        ?? "Update rule",
+                                    role: .primary, fullWidth: true
+                                ) {
+                                    onUpdateRule()
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(CubbyTokens.Space.md)
+            }
+            .background(CubbyTokens.canvas)
+            .navigationTitle("What if")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}

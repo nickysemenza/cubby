@@ -9,7 +9,7 @@ struct CodeModePanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: FieldGuideTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 CodeEntryField(
                     prompt: "Barcode, ISBN, or label", text: $camera.codeEntry, actionTitle: "Look up",
                     submit: camera.submitCodeEntry)
@@ -19,17 +19,17 @@ struct CodeModePanel: View {
                     result(outcome)
                 } else if let error = camera.codeError {
                     DiagnosticMessage(message: error)
-                        .font(.fieldGuideBody)
-                        .foregroundStyle(FieldGuideTokens.destructive)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.destructive)
                 } else {
                     note("Reading a code writes nothing.")
                 }
             }
-            .padding(.horizontal, FieldGuideTokens.Space.md)
-            .padding(.bottom, FieldGuideTokens.Space.md)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.bottom, CubbyTokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
     }
 
     @ViewBuilder
@@ -52,16 +52,16 @@ struct CodeModePanel: View {
             heading(
                 rows.count == 1 ? "1 product carries this code" : "\(rows.count) products carry this code",
                 detail: code, symbol: "barcode")
-            Panel(padding: 0, spacing: 0) {
+            SheetCard(padding: 0, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
-                        PanelDivider(inset: FieldGuideTokens.Space.md + RecordRowMetrics.thumbnail)
+                        SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
                     }
                     Button {
                         open(.entity(.product, id: row.id))
                     } label: {
                         EntityRowView(key: .product, row: row)
-                            .padding(.horizontal, FieldGuideTokens.Space.md)
+                            .padding(.horizontal, CubbyTokens.Space.md)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -104,38 +104,38 @@ struct CodeModePanel: View {
     private func heading(
         _ title: String, detail: String?, symbol: String = EntityCatalog[.location].sfSymbol
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
-            Image(systemName: symbol).foregroundStyle(FieldGuideTokens.graphiteSecondary)
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            Image(systemName: symbol).foregroundStyle(CubbyTokens.graphiteSecondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.fieldGuideTitle)
-                    .foregroundStyle(FieldGuideTokens.graphite)
+                    .font(.cubbyTitle)
+                    .foregroundStyle(CubbyTokens.foreground)
                     .textSelection(.enabled)
                 if let detail {
                     Text(detail)
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .textSelection(.enabled)
                 }
             }
-            Spacer(minLength: FieldGuideTokens.Space.sm)
+            Spacer(minLength: CubbyTokens.Space.sm)
             Button("Clear", systemImage: "xmark.circle.fill", action: camera.clearOutcome)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 
     private func actions(@ViewBuilder _ buttons: () -> some View) -> some View {
-        HStack(spacing: FieldGuideTokens.Space.sm) { buttons() }
+        HStack(spacing: CubbyTokens.Space.sm) { buttons() }
             .buttonStyle(.bordered)
-            .tint(FieldGuideTokens.interaction)
+            .tint(CubbyTokens.interaction)
     }
 
     private func note(_ text: String) -> some View {
         Text(text)
-            .font(.fieldGuideLabel)
-            .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+            .font(.cubbyLabel)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

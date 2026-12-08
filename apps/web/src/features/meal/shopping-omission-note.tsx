@@ -6,9 +6,9 @@ import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * Honesty footnotes for the shopping list — two omissions, deliberately
@@ -82,7 +82,7 @@ export function ShoppingOmissionNote({
       {omittedMeals.length > 0 && (
         <Stack
           gap="tight"
-          className="border border-[var(--border)] bg-muted/30 px-2 py-2 text-2xs"
+          className="border border-[var(--border)] bg-well/30 px-2 py-2 text-2xs"
         >
           <Row gap="xs" align="center" className="text-muted-foreground">
             <InfoIcon className="size-3" />

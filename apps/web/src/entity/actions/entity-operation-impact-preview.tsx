@@ -5,9 +5,9 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * Short verb phrase for a disposition's `effect`, from the delete/merge

@@ -35,38 +35,38 @@ import {
   entityDisplayImageKey,
 } from "~/entity/entity-media/entity-display-images";
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
+import {
+  EventCalendarGrid,
+  type EventCalendarRenderEventProps,
+  type EventCalendarRenderEventRoot,
+} from "~/features/calendar/event-calendar/event-calendar";
+import type {
+  CalendarEvent,
+  CalendarPeriod,
+  EventCalendarProposedUpdate,
+} from "~/features/calendar/event-calendar/event-calendar-types";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
 import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { Picker } from "~/ui/combobox/picker";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { ListLoadingSkeleton } from "~/ui/feedback/loading-skeletons";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { PrevNextButtons } from "~/ui/navigation/prev-next-buttons";
-import { Overlay } from "~/ui/overlays/overlay";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Picker } from "~/ui/forms/picker";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { createPopoverHandle, PopoverTrigger } from "~/ui/primitives/popover";
-import { KeyNumbers } from "~/ui/records/key-numbers";
-import {
-  EventCalendarGrid,
-  type EventCalendarRenderEventProps,
-  type EventCalendarRenderEventRoot,
-} from "~/ui/reui/event-calendar/event-calendar";
-import type {
-  CalendarEvent,
-  CalendarPeriod,
-  EventCalendarProposedUpdate,
-} from "~/ui/reui/event-calendar/event-calendar-types";
-import { Description } from "~/ui/text/description";
+import { QuerySection } from "~/ui/primitives/query-section";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { CalendarAgenda } from "./calendar-agenda";
 import type { CalendarCreateDialog as CalendarCreateDialogComponent } from "./calendar-create-dialog";

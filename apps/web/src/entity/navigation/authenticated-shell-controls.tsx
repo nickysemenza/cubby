@@ -1,6 +1,6 @@
 import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
-import { Row } from "~/ui/layout/row";
-import { UserAvatarDropdown } from "~/ui/navigation/user-avatar-dropdown";
+import { Row } from "~/ui/surfaces/row";
+import { UserAvatarDropdown } from "~/ui/surfaces/user-avatar-dropdown";
 
 type AuthenticatedShellControlsProps = {
   includeAccount?: boolean;

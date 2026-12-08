@@ -25,7 +25,7 @@ import {
 import { recordFilterOption } from "~/entity/filter-option-presentation";
 import { isPickerEntity, recordSource } from "~/entity/picker/picker";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
-import type { RuntimeFilterOptions } from "~/ui/combobox/filter-option-types";
+import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 /**
  * Live rosters for declared reference and tag filters, including embedded

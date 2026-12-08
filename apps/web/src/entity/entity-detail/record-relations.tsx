@@ -25,12 +25,12 @@ import {
   useBand,
   useSectionCount,
   useSectionEmpty,
-} from "~/ui/data-table/detail-section-state";
-import type { IndexedSection } from "~/ui/data-table/indexed-sections";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Panel } from "~/ui/layout/panel";
+} from "~/ui/data-ink/table/detail-section-state";
+import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Panel } from "~/ui/surfaces/panel";
 
 import type { GenericDetailEntity } from "./detail-record";
 
@@ -473,6 +473,73 @@ export function connectionMapBand(
       />
     ),
   };
+}
+
+/**
+ * The rail's Connected Records: every loaded connection as a pill, from the
+ * same preview the Connections band reads (one request), with the full
+ * count when more exist. Null on an entity outside the graph or with no
+ * links.
+ */
+export function RecordConnectedPills({
+  entity,
+  recordId,
+}: {
+  entity: GenericDetailEntity;
+  recordId: string;
+}) {
+  const query = useQuery({
+    ...connectionsPreviewOptions(entity, recordId),
+    enabled: supportsEntityGraph(entity),
+  });
+  const views = (query.data?.views ?? []).filter((view) => view.totalCount > 0);
+  if (views.length === 0) return null;
+  const seen = new Set<string>();
+  const targets = views
+    .flatMap((view) => view.items.map((item) => item.target))
+    .filter((target) => {
+      const key = `${target.entityKind}:${target.entityId}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  const total = views.reduce((sum, view) => sum + view.totalCount, 0);
+  return (
+    <div data-connected-records className="grid min-w-0 gap-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-muted-foreground">Connected records</span>
+        <span className="font-mono text-xs font-semibold text-foreground-strong tabular-nums">
+          {formatCount(total)}
+        </span>
+      </div>
+      <RecordPillHost host="strip">
+        <ul className="flex min-w-0 flex-wrap gap-1">
+          {targets.map((target) => (
+            <li
+              key={`${target.entityKind}:${target.entityId}`}
+              className="flex max-w-full min-w-0"
+            >
+              <EntityRefLink
+                entity={target.entityKind}
+                id={target.entityId}
+                name={target.label}
+                displayImage={target.image}
+              />
+            </li>
+          ))}
+        </ul>
+      </RecordPillHost>
+      {total > targets.length ? (
+        <Link
+          to="/graph"
+          search={{ source: entity, id: recordId }}
+          className="w-fit text-xs text-link hover:underline"
+        >
+          All {formatCount(total)} in the graph
+        </Link>
+      ) : null}
+    </div>
+  );
 }
 
 /**

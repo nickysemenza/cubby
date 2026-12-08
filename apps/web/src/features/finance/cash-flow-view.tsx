@@ -25,29 +25,26 @@ import {
 import { monthLabel } from "~/features/project/project-formatting";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { Picker } from "~/ui/combobox/picker";
+import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import {
   type IndexedSection,
   type IndexedSectionGroup,
   IndexedSections,
-} from "~/ui/data-table/indexed-sections";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { DatePickerInput } from "~/ui/dates/date-picker-input";
-import { QuerySection } from "~/ui/feedback/query-section";
+} from "~/ui/data-ink/table/indexed-sections";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
+import { Picker } from "~/ui/forms/picker";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
-import { KeyNumbers } from "~/ui/records/key-numbers";
-import { Description } from "~/ui/text/description";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 function Choice<T extends string>({
   label,

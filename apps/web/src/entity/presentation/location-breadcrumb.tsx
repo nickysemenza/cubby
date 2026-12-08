@@ -14,7 +14,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "~/ui/primitives/breadcrumb";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
 
 import { LocationIcon } from "./location-icons";
 

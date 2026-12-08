@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { MemberSessionAction } from "~/entity/machinery/member-session-action";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 
 import { WorkActions } from "./work-actions";
 import { GapChip, OwnerPill } from "./work-queue-display";

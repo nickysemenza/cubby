@@ -14,10 +14,10 @@ import {
   createCubbyColumnCollection,
   type CubbyColumnCollection,
   type CubbyColumnHelper,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { StateBadge } from "~/ui/records/state-badge";
-import { NoneValue } from "~/ui/text/none-value";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 const optionalText = z.string().nullish();
 const optionalBoolean = z.boolean().nullish();

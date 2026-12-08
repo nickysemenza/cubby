@@ -27,8 +27,8 @@ import {
   type UseAutoFieldSuggestionResult,
   useAutoFieldSuggestion,
 } from "~/entity/suggestions/use-auto-field-suggestion";
-import type { ComboboxItem, PickerEntity } from "~/ui/combobox/combobox-types";
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 import { FormFieldGroup } from "../../ui/forms/form-field-group";
 

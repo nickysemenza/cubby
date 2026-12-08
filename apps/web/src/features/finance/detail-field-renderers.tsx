@@ -7,8 +7,8 @@ import {
 } from "~/entity/components/entity-ref-link";
 import { PossibleVendor } from "~/features/finance/possible-vendor";
 import { formatCurrency } from "~/lib/number-format";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { EntityDetailFieldRenderers } from "../../entity/display/detail-field-renderers/index";
 import { renderSpendingCategorySummary } from "../../entity/display/detail-field-renderers/spending-category-summary";

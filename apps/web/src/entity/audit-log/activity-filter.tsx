@@ -3,8 +3,8 @@ import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
 import { useState } from "react";
 import type { z } from "zod";
 
-import { Row } from "~/ui/layout/row";
-import { FilterChipGroup } from "~/ui/records/filter-chips";
+import { FilterChipGroup } from "~/ui/domain/filter-chips";
+import { Row } from "~/ui/surfaces/row";
 
 type AuditAction = z.infer<typeof auditLogActionSchema>;
 type ActivityWriter = "people" | "agents";

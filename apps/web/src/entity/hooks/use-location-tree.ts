@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 
 /**
  * Shared fetch for the canonical location tree (`location.makeTree`).

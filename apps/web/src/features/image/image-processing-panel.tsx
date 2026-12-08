@@ -26,17 +26,17 @@ import { image as imageOperations } from "~/integrations/tanstack-query/generate
 import { imageProcessing } from "~/integrations/tanstack-query/generated/domains/imageProcessing.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Section } from "~/ui/layout/section";
-import { Image } from "~/ui/media/image";
-import { Overlay } from "~/ui/overlays/overlay";
+import { Image } from "~/ui/domain/image";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Textarea } from "~/ui/primitives/textarea";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Section } from "~/ui/surfaces/section";
 
 import { workStateLabel } from "./image-processing-state";
 

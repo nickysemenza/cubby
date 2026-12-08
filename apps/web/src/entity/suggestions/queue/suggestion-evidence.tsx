@@ -12,9 +12,9 @@ import {
   suggestionBasisLabels,
 } from "~/entity/suggestions/suggestion-body";
 import { formatCurrency } from "~/lib/number-format";
-import { Facts, FactsDensityProvider } from "~/ui/records/facts";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { DateDisplay } from "~/ui/values/date-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 
 import { acceptItem, wrongItem } from "./suggestion-review";
 import { useSuggestionReview } from "./suggestion-review-context";

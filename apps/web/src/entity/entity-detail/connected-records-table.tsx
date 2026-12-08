@@ -12,12 +12,12 @@ import {
 } from "~/entity/relationships/connection-paths";
 import { GraphRecordLink } from "~/entity/relationships/graph-record-content";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { Button } from "~/ui/primitives/button";
 import {
   RecordList,
   type RecordListState,
   RecordRow,
-} from "~/ui/records/record-list";
+} from "~/ui/domain/record-list";
+import { Button } from "~/ui/primitives/button";
 
 import {
   relationshipMovementSource,

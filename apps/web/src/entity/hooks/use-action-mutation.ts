@@ -22,7 +22,7 @@ import {
   mutationReceipt,
   settleReceiptProjection,
 } from "~/integrations/tanstack-query/receipt-reconciliation";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 type ActionSuccess<TData> = ReactNode | ((data: TData) => ReactNode);
 /**

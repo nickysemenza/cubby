@@ -8,9 +8,9 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
-import { Section } from "~/ui/layout/section";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Section } from "~/ui/surfaces/section";
 
 import { HomeCard } from "./home-list";
 import { type PulseData, useHouseholdPulse } from "./household-pulse";

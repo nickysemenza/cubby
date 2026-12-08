@@ -2,15 +2,15 @@ import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { type ReactNode, Suspense, useState } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { Image } from "~/ui/domain/image";
+import { RecordDetail } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordDetail } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
-import { Eyebrow } from "~/ui/text/eyebrow";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   DetailAction,

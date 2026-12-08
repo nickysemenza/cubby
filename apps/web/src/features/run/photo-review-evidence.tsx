@@ -14,14 +14,14 @@ import {
   EntityRouteLink,
 } from "~/entity/components/entity-ref-link";
 import { formatCurrency } from "~/lib/number-format";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
-import { tryFormatAmount } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
-import { DateDisplay } from "~/ui/values/date-display";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { Image } from "~/ui/domain/image";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import type { ImagesById } from "./photo-review-model";
 

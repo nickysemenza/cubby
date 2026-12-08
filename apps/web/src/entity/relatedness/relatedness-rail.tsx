@@ -5,13 +5,13 @@ import type { RelatednessInput } from "~/contracts/relatedness.contract";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { relatedness } from "~/integrations/tanstack-query/generated/domains/relatedness.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
+import { RecordList } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { RecordList } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { RelatedRecordRow } from "./related-record-row";
 import { useEmbeddingReadinessPoll } from "./use-embedding-readiness-poll";

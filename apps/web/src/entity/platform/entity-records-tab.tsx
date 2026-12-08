@@ -32,31 +32,31 @@ import { ImageThumbnail } from "~/entity/table/image-thumbnail";
 import RTable from "~/entity/table/table";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { copyShortcodes } from "~/lib/clipboard";
-import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
-import { BulkActionBar } from "~/ui/data-table/bulk/bulk-action-bar";
-import { useTableColumnLayout } from "~/ui/data-table/column-layout";
-import { FilterBar } from "~/ui/data-table/filter-bar";
+import { renderScalarValue } from "~/ui/data-ink/scalar-value";
+import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
+import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
+import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
+import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import {
   filterStateToBarFilters,
   type FilterBarField,
-} from "~/ui/data-table/filter-bar-core";
+} from "~/ui/data-ink/table/filter-bar-core";
 import {
   buildSelectColumn,
   reconcileRowSelection,
-} from "~/ui/data-table/row-selection";
+} from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyRow,
   useCubbyTable,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { useBulkActions } from "~/ui/data-table/use-bulk-actions";
-import { useFilterBarDraft } from "~/ui/data-table/use-filter-bar-draft";
-import { Stack } from "~/ui/layout/stack";
-import { Description } from "~/ui/text/description";
-import { EnumPill } from "~/ui/text/enum-pill";
-import { renderScalarValue } from "~/ui/values/scalar-value";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useBulkActions } from "~/ui/data-ink/table/use-bulk-actions";
+import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
+import { Description } from "~/ui/primitives/description";
+import { EnumPill } from "~/ui/primitives/enum-pill";
+import { Stack } from "~/ui/surfaces/stack";
 
 type EntityRecord = z.infer<typeof entityRecordSchema>;
 

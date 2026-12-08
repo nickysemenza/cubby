@@ -7,9 +7,9 @@ import { cn } from "cn";
 import { memo } from "react";
 
 import { useFlowZoomTier } from "~/entity/relationships/flow/flow-studio-shell";
-import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
-import { domainChipClass } from "~/ui/navigation/domain-wayfinding";
-import { StageGlyph, StateBadge } from "~/ui/records/state-badge";
+import { StageGlyph, StateBadge } from "~/ui/domain/state-badge";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
+import { domainChipClass } from "~/ui/surfaces/domain-wayfinding";
 
 import {
   meterLabel,

@@ -37,15 +37,15 @@ import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { AmountFieldGroup } from "~/features/inventory/amount-field-group";
 import { inventory as inventoryOperations } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
-import { FieldRecordValue } from "~/ui/derived/record-value";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
+import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { NumberInput } from "~/ui/forms/number-input";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
+import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
-import { DecisionSteps } from "~/ui/records/decision-steps";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 // A null quantity is "not entered yet": an already-counted Product starts
 // blank so units can never be added without typing a number.

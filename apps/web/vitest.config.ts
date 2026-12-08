@@ -184,8 +184,8 @@ const requiredCapabilityTests = [
   "src/entity/table/date-range.preview.test.tsx",
   "src/features/run/photo-run-detail.preview.test.tsx",
   "src/features/finance/financial-booking-review.preview.test.tsx",
-  "src/ui/data-table/table-density.preview.test.tsx",
-  "src/ui/data-table/rendered-column-fit.preview.test.tsx",
+  "src/ui/data-ink/table/table-density.preview.test.tsx",
+  "src/ui/data-ink/table/rendered-column-fit.preview.test.tsx",
 ];
 
 const mcpContractTests = [

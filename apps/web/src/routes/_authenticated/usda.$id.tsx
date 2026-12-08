@@ -6,8 +6,8 @@ import { Page } from "~/entity/page/page";
 import { USDAFoodDetail } from "~/features/usda-food/usda-food-detail";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { pageTitle } from "~/lib/page-title";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { RouteErrorComponent } from "~/ui/feedback/route-error";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/usda/$id")({
   loader: async ({ params, context }) => {

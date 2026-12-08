@@ -1,8 +1,8 @@
 import type { FC } from "react";
 import { type Control, useFormState } from "react-hook-form";
 
-import { ConfirmDialog } from "~/ui/dialogs/confirm-dialog";
-import { useNavigationGuard } from "~/ui/hooks/use-navigation-guard";
+import { useNavigationGuard } from "~/lib/hooks/use-navigation-guard";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 
 import type { RecipeFormValues } from "./types";
 

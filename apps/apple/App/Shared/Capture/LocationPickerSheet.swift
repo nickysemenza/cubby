@@ -23,7 +23,7 @@ struct LocationPickerSheet: View {
                     capture.select(option)
                     dismiss()
                 } label: {
-                    RecordListRow(
+                    CompactEntityRow(
                         title: option.name, imageURL: option.imageURL,
                         symbol: EntityCatalog[.location].sfSymbol
                     ) {
@@ -34,7 +34,7 @@ struct LocationPickerSheet: View {
                         if option.id == capture.session.location {
                             Image(systemName: "checkmark")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(FieldGuideTokens.interaction)
+                                .foregroundStyle(CubbyTokens.interaction)
                         }
                     }
                 }
@@ -44,7 +44,7 @@ struct LocationPickerSheet: View {
                 .accessibilityIdentifier("capture.location.\(option.id.rawValue)")
             }
             .recordListStyle()
-            .fieldGuideScreen()
+            .cubbyScreen()
             .overlay {
                 if capture.locations.isEmpty, capture.loadingLocations {
                     LoadingIndicator(label: "Loading locations")

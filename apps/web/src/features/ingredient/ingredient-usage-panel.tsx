@@ -5,15 +5,12 @@ import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Stack } from "~/ui/layout/stack";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
+import { Description } from "~/ui/primitives/description";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Description } from "~/ui/text/description";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { IngredientUsageChart } from "./ingredient-usage-chart";
 

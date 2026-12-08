@@ -82,6 +82,8 @@ struct EntityListView: View {
         @Environment(\.openWindow) private var openWindow
         /// Column hides, order and widths per entity, restored with the window.
         @SceneStorage private var columnCustomization: TableColumnCustomization<EntityRow>
+        /// The data-quality inspector beside the table, shared by every list in the window.
+        @SceneStorage("cubby.table.inspector") private var showsInspector = true
     #endif
     @State private var rowActions = EntityRowActionRunner()
     @State private var selection = EntitySelectionController()
@@ -224,7 +226,7 @@ struct EntityListView: View {
                 LoadingIndicator.screen(label: "Loading \(descriptor.plural)")
             }
         }
-        .fieldGuideScreen()
+        .cubbyScreen()
         .environment(\.fieldExplanationListFilters, model?.filters ?? initialFilters)
         .environment(\.logoPlate, key.showsLogo)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -778,7 +780,7 @@ struct EntityListView: View {
         if let model {
             let meta = model.visibleSummary
             if model.resultMembership == .unresolved || (meta?.unresolvedCount ?? 0) > 0 {
-                HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(
                         model.resultMembership == .unresolved
                             ? "Unresolved records"
@@ -808,8 +810,8 @@ struct EntityListView: View {
                         .accessibilityIdentifier("browse.\(key.rawValue).membership")
                     }
                 }
-                .padding(.horizontal, FieldGuideTokens.Space.md)
-                .padding(.vertical, FieldGuideTokens.Space.xs)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .background(.background)
                 .overlay(alignment: .bottom) { Divider() }
             }
@@ -1025,8 +1027,8 @@ struct EntityListView: View {
                 #if !os(macOS)
                     if let meta {
                         listSummary(meta: meta, filtered: !model.filters.isEmpty)
-                            .padding(.horizontal, FieldGuideTokens.Space.md)
-                            .padding(.top, FieldGuideTokens.Space.sm)
+                            .padding(.horizontal, CubbyTokens.Space.md)
+                            .padding(.top, CubbyTokens.Space.sm)
                     }
                 #endif
                 EntityShelfView(
@@ -1035,7 +1037,7 @@ struct EntityListView: View {
                     usesColumn: usesBrowseSelection,
                     sections: model.visibleSections,
                     sectionActions: sectionActions(model))
-                loadMore(model).padding(FieldGuideTokens.Space.md)
+                loadMore(model).padding(CubbyTokens.Space.md)
             }
         }
     }
@@ -1095,6 +1097,35 @@ struct EntityListView: View {
     }
 
     #if os(macOS)
+        /// The selected record's validation rail, or a prompt while nothing (or several) is selected.
+        @ViewBuilder
+        private func inspectorRail(rows: [EntityRow]) -> some View {
+            let ids = tableSelection.wrappedValue
+            if ids.count == 1, let id = ids.first, let row = rows.first(where: { $0.id == id }) {
+                EntityInspectorRail(descriptor: descriptor, row: row) {
+                    openDossier(id: row.id)
+                }
+                .id(row.id)
+            } else {
+                ContentUnavailableView(
+                    ids.count > 1 ? "\(ids.count) selected" : "No selection",
+                    systemImage: "checkmark.seal",
+                    description: Text(
+                        ids.count > 1
+                            ? "Select one record to check its data." : "Select a record to check its data."))
+            }
+        }
+
+        /// The full Dossier: pushed in the list's own stack, or shown in the Browse detail column.
+        private func openDossier(id: String) {
+            let record = RecordSelection(key: key, id: id)
+            if usesBrowseSelection {
+                appModel.navigator.push(.entityDetail(key, id: id))
+            } else {
+                open(record)
+            }
+        }
+
         /// Edit › Copy (⌘C) on the selected row puts its `RecordCopyText` on the pasteboard.
         private func copyItems(_ id: String?, in rows: [EntityRow]) -> [String] {
             guard let id, let row = rows.first(where: { $0.id == id }) else { return [] }
@@ -1215,7 +1246,7 @@ struct EntityListView: View {
             let nextSort = current == key ? "-\(key)" : key
             Task { await model.apply(sort: nextSort) }
         } label: {
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(title)
                 if let key, model.sort == key || model.sort == "-\(key)" {
                     Image(systemName: model.sort == key ? "arrow.up" : "arrow.down")
@@ -1224,7 +1255,7 @@ struct EntityListView: View {
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-            .frame(minWidth: FieldGuideTokens.touchTarget, minHeight: FieldGuideTokens.touchTarget)
+            .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1283,7 +1314,7 @@ struct EntityListView: View {
         switch node?.content {
         case .batch(let batch)?:
             let summary = ListBatchSummary(batch: batch, descriptor: descriptor)
-            HStack(spacing: FieldGuideTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 TreeDisclosure(
                     depth: node?.depth ?? 0, expandable: true, expanded: node?.expanded ?? false,
                     title: summary.title, toggle: toggle)
@@ -1317,7 +1348,9 @@ struct EntityListView: View {
             title: titleParts.title,
             subtitle: descriptor.presentation.titleSubtitle ? subtitle : nil,
             imageURL: row.imageURL, symbol: descriptor.recordSymbol(in: row),
-            emoji: descriptor.recordEmoji(in: row)
+            emoji: descriptor.recordEmoji(in: row),
+            shortcode: descriptor.shortcodePrefix != nil ? row.id : nil,
+            domain: key.domain
         )
         .entityTableCell()
         .accessibilityElement(children: .combine)
@@ -1347,8 +1380,8 @@ struct EntityListView: View {
             #if !os(macOS)
                 if let visibleMeta {
                     listSummary(meta: visibleMeta, filtered: !model.filters.isEmpty)
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
-                        .padding(.vertical, FieldGuideTokens.Space.xs)
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("browse.\(key.rawValue).table.summary")
                 }
@@ -1473,6 +1506,23 @@ struct EntityListView: View {
                     }
                 }
                 .accessibilityIdentifier("browse.\(key.rawValue).table")
+                .inspector(isPresented: $showsInspector) {
+                    inspectorRail(rows: visibleRows)
+                        .environment(cellAppModel)
+                        .inspectorColumnWidth(min: 260, ideal: 300, max: 380)
+                }
+                .toolbar {
+                    ToolbarItem {
+                        Button(
+                            showsInspector ? "Hide Inspector" : "Show Inspector",
+                            systemImage: "sidebar.trailing"
+                        ) {
+                            showsInspector.toggle()
+                        }
+                        .keyboardShortcut("i", modifiers: [.command, .option])
+                        .help("Show or hide the data-quality inspector (⌥⌘I)")
+                    }
+                }
             #else
                 ScrollView([.horizontal, .vertical]) {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -1491,8 +1541,8 @@ struct EntityListView: View {
                                 .frame(width: regularColumnWidth(field), alignment: .leading)
                             }
                         }
-                        .padding(.horizontal, FieldGuideTokens.Space.md)
-                        .padding(.vertical, FieldGuideTokens.Space.sm)
+                        .padding(.horizontal, CubbyTokens.Space.md)
+                        .padding(.vertical, CubbyTokens.Space.sm)
                         .background(.quaternary.opacity(0.5))
                         if let sections {
                             ForEach(sections) { section in
@@ -1522,7 +1572,7 @@ struct EntityListView: View {
                 if hasMore {
                     loadMore(model)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, FieldGuideTokens.Space.sm)
+                        .padding(.vertical, CubbyTokens.Space.sm)
                 }
             #endif
         }
@@ -1559,12 +1609,12 @@ struct EntityListView: View {
                             ) {
                                 Task { await model.toggle(node: node.id) }
                             }
-                            .padding(.horizontal, FieldGuideTokens.Space.md)
+                            .padding(.horizontal, CubbyTokens.Space.md)
                             Divider()
                         }
                     case .more, .loading, .failed:
                         TreeBranchStatusRow(node: node, model: model).padding(
-                            .horizontal, FieldGuideTokens.Space.md)
+                            .horizontal, CubbyTokens.Space.md)
                     }
                 }
             } else {
@@ -1611,7 +1661,7 @@ struct EntityListView: View {
                             }
                         }
                         .frame(width: regularColumnWidth(nil), alignment: .leading)
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                         .contentShape(Rectangle())
                         .accessibilityIdentifier(
                             "browse.\(key.rawValue).table.row.\(row.id)")
@@ -1622,8 +1672,8 @@ struct EntityListView: View {
                             .frame(width: regularColumnWidth(field), alignment: .leading)
                     }
                 }
-                .padding(.horizontal, FieldGuideTokens.Space.md)
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .padding(.horizontal, CubbyTokens.Space.md)
+                .frame(minHeight: CubbyTokens.touchTarget)
                 .contentShape(Rectangle())
                 .contextMenu {
                     EntityRowContextMenu(
@@ -1640,7 +1690,7 @@ struct EntityListView: View {
         let label = Text(value)
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .frame(
-                minWidth: FieldGuideTokens.touchTarget,
+                minWidth: CubbyTokens.touchTarget,
                 minHeight: tableCellMinimumHeight, alignment: .leading
             )
             .contentShape(Rectangle())
@@ -1661,7 +1711,7 @@ struct EntityListView: View {
         #if os(macOS)
             nil
         #else
-            FieldGuideTokens.touchTarget
+            CubbyTokens.touchTarget
         #endif
     }
 
@@ -1679,7 +1729,7 @@ struct EntityListView: View {
                 let summary = ListBatchSummary(batch: batch, descriptor: descriptor)
                 Group {
                     if field.key == descriptor.presentation.recordState?.field, let lead = summary.lead {
-                        StateBadge(state: lead, trailing: .some(nil))
+                        StatusPill(state: lead, trailing: .some(nil))
                     } else if field.key == descriptor.presentation.recordProgress?.field {
                         ProgressMeter(value: summary.progress, variant: .row)
                     }
@@ -1703,7 +1753,7 @@ struct EntityListView: View {
             if field.key == descriptor.presentation.recordState?.field,
                 let state = descriptor.recordState(in: row.raw)
             {
-                StateBadge(state: state)
+                StatusPill(state: state)
             } else if field.key == descriptor.presentation.recordProgress?.field,
                 let progress = descriptor.recordProgress(in: row.raw)
             {
@@ -1718,7 +1768,7 @@ struct EntityListView: View {
                 #if os(macOS)
                     tableValue(field, row: row, fact: fact)
                 #else
-                    VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         tableValue(field, row: row, fact: fact)
                         FieldProvenanceCaption(raw: row.raw, field: field)
                     }
@@ -1738,12 +1788,12 @@ struct EntityListView: View {
     private func tableValue(
         _ field: FieldDescriptor, row: EntityRow, fact: EntityRowPresentation.Fact
     ) -> some View {
-        HStack(spacing: FieldGuideTokens.Space.xs) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             FieldValueStatus(raw: row.raw, field: field)
             if field.listRenderer == .dataQuality {
                 if EntityRowPresentation.needsData(in: row) {
-                    HStack(spacing: FieldGuideTokens.Space.xs) {
-                        Circle().fill(FieldGuideTokens.warning).frame(width: 6, height: 6)
+                    HStack(spacing: CubbyTokens.Space.xs) {
+                        Circle().fill(CubbyTokens.warning).frame(width: 6, height: 6)
                         Text("Needs data")
                     }
                 } else if let status = row.raw.recordValue("dataQuality")?["status"]?.stringValue {
@@ -1759,7 +1809,7 @@ struct EntityListView: View {
                 if fact.inherited { InheritedMarker() }
             } else if let option = EntityFieldValue.option(
                 in: row.raw, field: field, surface: "list"),
-                let chip = StatusChip(text: fact.value, option: option)
+                let chip = StatusPill(text: fact.value, option: option)
             {
                 chip
             } else {
@@ -1777,7 +1827,7 @@ struct EntityListView: View {
                 }
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
     }
@@ -1796,8 +1846,8 @@ struct EntityListView: View {
                 listSummary(meta: meta, filtered: !model.filters.isEmpty)
                     .listRowInsets(
                         EdgeInsets(
-                            top: FieldGuideTokens.Space.xs, leading: FieldGuideTokens.Space.md,
-                            bottom: FieldGuideTokens.Space.xs, trailing: FieldGuideTokens.Space.md))
+                            top: CubbyTokens.Space.xs, leading: CubbyTokens.Space.md,
+                            bottom: CubbyTokens.Space.xs, trailing: CubbyTokens.Space.md))
             }
         #endif
         if let sections = model.visibleSections {

@@ -11,10 +11,10 @@ import {
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { scaleEstimate } from "~/lib/nutrition-estimates";
 import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
-import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
-import { Row } from "~/ui/layout/row";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
-import { NoneValue } from "~/ui/text/none-value";
+import { NoneValue } from "~/ui/primitives/none-value";
+import { Row } from "~/ui/surfaces/row";
 
 import type { ListRenderer, ListRowOf } from "../list-renderer-types";
 

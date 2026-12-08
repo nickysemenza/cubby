@@ -1,25 +1,38 @@
-import tokens from "../packages/design-tokens/tokens.json" with { type: "json" };
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import tokens from "../packages/design-tokens/tokens.json" with { type: "json" };
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// Ink (`interaction`) is the primary-control accent; `link` is the shared
-// link/interaction blue that web `--link` and native `Interaction` both use.
+
+// Unified Sunroom Hybrid (Botanica) asset roles emitted to Apple Assets.xcassets.
+// AccentColor is the primary CTA fill (`interaction`); Interaction is the shared
+// selection/link cobalt (`link`); Signal is citron attention (`signal`).
 const assetRoles = {
   AccentColor: "interaction",
   Interaction: "link",
+  LinkSurface: "link-surface",
+  OnAccent: "on-accent",
+  Foreground: "foreground",
+  ForegroundSecondary: "foreground-secondary",
+  GraphiteSecondary: "graphite-secondary",
   Signal: "signal",
+  SignalInk: "signal-ink",
+  Urgency: "urgency",
+  UrgencySurface: "urgency-surface",
   ActionCreate: "action-create",
   ActionCreateSurface: "action-create-surface",
   ActionChange: "action-change",
   ActionChangeSurface: "action-change-surface",
   Canvas: "canvas",
+  Tray: "tray",
   Surface: "surface",
   Inset: "inset",
   Hairline: "hairline",
+  HairlineStrong: "hairline-strong",
   Positive: "positive",
   Warning: "warning",
+  WarningInk: "warning-ink",
   Destructive: "destructive",
   Slate: "slate",
   PositiveSurface: "positive-surface",
@@ -35,6 +48,13 @@ const assetRoles = {
   DomainHouse: "domain-house",
   DomainPurchases: "domain-purchases",
   DomainFinance: "domain-finance",
+  DomainPlanSurface: "domain-plan-surface",
+  DomainCookSurface: "domain-cook-surface",
+  DomainPantrySurface: "domain-pantry-surface",
+  DomainGardenSurface: "domain-garden-surface",
+  DomainHouseSurface: "domain-house-surface",
+  DomainPurchasesSurface: "domain-purchases-surface",
+  DomainFinanceSurface: "domain-finance-surface",
   Category1: "category-1",
   Category2: "category-2",
   Category3: "category-3",
@@ -58,17 +78,15 @@ type ColorRole = typeof tokens.colors.signal;
 
 export function renderBrandCss(
   roles: Record<string, ColorRole>,
-  aliases: Record<string, string>,
   values: Record<string, string>,
+  iridescentCss: string,
 ) {
+  const iridFormatted = formatGradientCss(iridescentCss);
   const lines = [
     "/* Generated from tokens.json. Edit the source and run pnpm generate. */",
     ":root {",
     ...Object.entries(roles).map(
       ([name, role]) => `  --brand-${name}: ${role.light.toLowerCase()};`,
-    ),
-    ...Object.entries(aliases).map(
-      ([name, target]) => `  --brand-${name}: var(--brand-${target});`,
     ),
     ...Object.entries(values).map(([name, value]) => {
       const declaration = `  --brand-${name}: ${value};`;
@@ -76,6 +94,7 @@ export function renderBrandCss(
         ? `  --brand-${name}:\n${wrapList(`${value};`)}`
         : declaration;
     }),
+    `  --brand-iridescent-border: ${iridFormatted};`,
     "  --positive: var(--brand-positive);",
     "  --warning: var(--brand-warning);",
     "  --warning-ink: var(--brand-warning-ink);",
@@ -87,13 +106,18 @@ export function renderBrandCss(
     "  --info: var(--brand-info);",
     "  --info-surface: var(--brand-info-surface);",
     "  --neutral-status: var(--brand-neutral-status);",
+    "  --urgency: var(--brand-urgency);",
+    "  --urgency-surface: var(--brand-urgency-surface);",
+    "  --signal-ink: var(--brand-signal-ink);",
+    "  --link-surface: var(--brand-link-surface);",
     ...Array.from(
       { length: 8 },
       (_, index) =>
         `  --category-${index + 1}: var(--brand-category-${index + 1});`,
     ),
-    "  --brand-elevation-popover: 0 12px 32px rgb(27 33 27 / 0.14);",
-    "  --brand-focus-ring:\n    0 0 0 2px var(--brand-surface), 0 0 0 4px var(--brand-interaction);",
+    "  --brand-elevation-sheet:\n    0 1px 2px rgb(26 25 22 / 0.05), 0 4px 14px rgb(26 25 22 / 0.035);",
+    "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);",
+    "  --brand-focus-ring:\n    0 0 0 2px var(--brand-surface), 0 0 0 4px var(--brand-link);",
     "  --rule-ink: 1px solid var(--brand-hairline);",
     "}",
     "",
@@ -101,6 +125,8 @@ export function renderBrandCss(
     ...Object.entries(roles).map(
       ([name, role]) => `  --brand-${name}: ${role.dark.toLowerCase()};`,
     ),
+    "  --brand-elevation-sheet:\n    0 1px 2px rgb(0 0 0 / 0.35), 0 6px 18px rgb(0 0 0 / 0.25);",
+    "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35),\n    0 0 0 1px rgb(242 239 232 / 0.06);",
     "}",
     "",
   ];
@@ -109,6 +135,14 @@ export function renderBrandCss(
 
 // Matches oxfmt's fill wrapping of long comma lists so `--check` agrees with
 // the committed (formatted) file.
+function formatGradientCss(css: string) {
+  const match = /^([a-z-]+)\((.+)\)$/i.exec(css.trim());
+  if (!match) return css.toLowerCase();
+  const [, fn, inner] = match;
+  const parts = inner!.split(",").map((part) => part.trim().toLowerCase());
+  return `${fn}(\n${parts.map((part) => `    ${part}`).join(",\n")}\n  )`;
+}
+
 function wrapList(value: string) {
   const lines: string[] = [];
   let line = "";
@@ -164,8 +198,22 @@ export function renderColorAsset(role: ColorRole) {
   )}\n`;
 }
 
-export function renderMetricsSwift(values: Record<string, string>) {
+function swiftHexLiteral(hex: string) {
+  if (!/^#[0-9A-Fa-f]{6}$/.test(hex)) throw new Error(`Invalid color ${hex}`);
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `Color(.sRGB, red: ${r} / 255, green: ${g} / 255, blue: ${b} / 255)`;
+}
+
+export function renderMetricsSwift(
+  values: Record<string, string>,
+  swiftStops: readonly string[],
+) {
   const names = [
+    "radius-tray",
+    "radius-sheet",
+    "radius-well",
     "radius-control",
     "radius-panel",
     "radius-chip",
@@ -173,9 +221,9 @@ export function renderMetricsSwift(values: Record<string, string>) {
     "space-1",
     "space-2",
     "space-3",
-    // space-4 and space-6 repeat space-3 and space-5 for web's layout scale; native
-    // keeps one name per value (FieldGuideTokens.Space).
+    "space-4",
     "space-5",
+    "space-6",
   ];
   const declarations = names.map((name) => {
     const value = values[name];
@@ -186,21 +234,40 @@ export function renderMetricsSwift(values: Record<string, string>) {
     );
     return `    static let ${identifier}: CGFloat = ${value.slice(0, -2)}`;
   });
+  const domainColors = Object.entries(assetRoles).filter(
+    ([, role]) => role.startsWith("domain-") && !role.endsWith("-surface"),
+  );
+  const domainSurfaceColors = Object.entries(assetRoles).filter(
+    ([, role]) => role.startsWith("domain-") && role.endsWith("-surface"),
+  );
   return [
     "// Generated from packages/design-tokens/tokens.json. Do not edit.",
     "import SwiftUI",
     "",
-    "enum FieldGuideMetrics {",
+    "enum CubbyMetrics {",
     ...declarations,
+    "",
+    "    /// Reserved exclusively for unconfirmed AI/machinery proposals.",
+    "    static let iridescentProposalStops: [Color] = [",
+    ...swiftStops.map((hex) => `        ${swiftHexLiteral(hex)},`),
+    "    ]",
     "",
     "    static func domainColor(_ domain: String) -> Color? {",
     "        switch domain {",
-    ...Object.entries(assetRoles)
-      .filter(([, role]) => role.startsWith("domain-"))
-      .map(
-        ([asset, role]) =>
-          `        case "${role.slice("domain-".length)}": Color("${asset}")`,
-      ),
+    ...domainColors.map(
+      ([asset, role]) =>
+        `        case "${role.slice("domain-".length)}": Color("${asset}")`,
+    ),
+    "        default: nil",
+    "        }",
+    "    }",
+    "",
+    "    static func domainSurfaceColor(_ domain: String) -> Color? {",
+    "        switch domain {",
+    ...domainSurfaceColors.map(
+      ([asset, role]) =>
+        `        case "${role.slice("domain-".length, -"-surface".length)}": Color("${asset}")`,
+    ),
     "        default: nil",
     "        }",
     "    }",
@@ -216,7 +283,14 @@ export function renderMetricsSwift(values: Record<string, string>) {
           !role.startsWith("action-") &&
           !role.startsWith("domain-") &&
           !role.startsWith("work-") &&
-          role !== "link",
+          role !== "link" &&
+          role !== "link-surface" &&
+          role !== "foreground" &&
+          role !== "foreground-secondary" &&
+          role !== "graphite-secondary" &&
+          role !== "on-accent" &&
+          role !== "signal-ink" &&
+          role !== "warning-ink",
       )
       .map(
         ([asset, role]) =>
@@ -236,21 +310,22 @@ function sync(path: string, content: string, check: boolean) {
       throw new Error(`Design token output is stale: ${path}`);
     }
   } else {
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
   }
 }
 
 function main() {
-  const { colors, aliases, values } = tokens;
+  const { colors, values, iridescentProposalBorder } = tokens;
   const check = process.argv.includes("--check");
   sync(
     join(root, "packages/design-tokens/brand.css"),
-    renderBrandCss(colors, aliases, values),
+    renderBrandCss(colors, values, iridescentProposalBorder.css),
     check,
   );
   sync(
-    join(root, "apps/apple/App/Shared/DesignSystem/FieldGuideMetrics.swift"),
-    renderMetricsSwift(values),
+    join(root, "apps/apple/App/Shared/DesignSystem/Tokens/CubbyMetrics.swift"),
+    renderMetricsSwift(values, iridescentProposalBorder.swiftStops),
     check,
   );
   for (const [asset, role] of Object.entries(assetRoles)) {
@@ -258,7 +333,6 @@ function main() {
       root,
       `apps/apple/App/Assets.xcassets/${asset}.colorset/Contents.json`,
     );
-    if (!check) mkdirSync(dirname(path), { recursive: true });
     sync(path, renderColorAsset(colors[role]), check);
   }
 }

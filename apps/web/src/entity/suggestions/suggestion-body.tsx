@@ -6,19 +6,19 @@ import type { ReactNode } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityMetadata } from "~/entity/metadata";
 import { getAppErrorDetails } from "~/lib/error-utils";
-import { DecisionLevels } from "~/ui/derived/decision-levels";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { DecisionLevels } from "~/ui/machinery/decision-levels";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { Description } from "~/ui/text/description";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** The manifest fields a field's decision reads: Jev and Clef return no
  * prose, so these, the runner-up and provenance are the suggestion's "why". */

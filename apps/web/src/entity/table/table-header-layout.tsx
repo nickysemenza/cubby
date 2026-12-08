@@ -29,10 +29,25 @@ import { type ReactNode, useCallback, useMemo, useRef } from "react";
 import { EntityIcon } from "~/entity/entities";
 import { FieldProvenance } from "~/entity/fields/field-provenance";
 import {
+  pinnedColumnPosition,
+  isLockedColumn,
+  moveColumn,
+  useColumnLayoutDndProps,
+} from "~/ui/data-ink/table/column-layout";
+import {
   ColumnEntityMark,
   columnEntityTarget,
-} from "~/ui/data-table/column-presentation";
-import { mobileColumnLabel } from "~/ui/data-table/table-meta";
+} from "~/ui/data-ink/table/column-presentation";
+import { ColumnResizeHandle } from "~/ui/data-ink/table/column-resize-handle";
+import type {
+  cubbyTableFeatures,
+  CubbyTable as Table,
+} from "~/ui/data-ink/table/table-features";
+import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
+import {
+  hasColumnFilterEditor,
+  requestColumnFilterEdit,
+} from "~/ui/data-ink/table/table-meta";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -44,22 +59,6 @@ import {
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
 import { TableHead, TableRow } from "~/ui/primitives/table";
-
-import {
-  pinnedColumnPosition,
-  isLockedColumn,
-  moveColumn,
-  useColumnLayoutDndProps,
-} from "../../ui/data-table/column-layout";
-import { ColumnResizeHandle } from "../../ui/data-table/column-resize-handle";
-import type {
-  cubbyTableFeatures,
-  CubbyTable as Table,
-} from "../../ui/data-table/table-features";
-import {
-  hasColumnFilterEditor,
-  requestColumnFilterEdit,
-} from "../../ui/data-table/table-meta";
 
 type HeaderStyles = { header: string; sortIcon: string };
 

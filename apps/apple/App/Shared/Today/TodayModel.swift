@@ -14,7 +14,7 @@ enum TodaySectionState<Value> {
 enum TodaySection: String, CaseIterable, Identifiable {
     case needsYou = "Needs you"
     case tasks = "Next up"
-    case meals = "Meals today"
+    case meals = "Tonight’s meals"
     case nutrition = "Nutrition today"
     case browse = "Browse records"
     case changes = "Recent changes"
@@ -187,12 +187,17 @@ struct TodayBriefingPresentation {
         }
     }
 
-    /// The bounded stats as "Overdue 0 · Due this week 2", from the server's own labels and text.
-    var statsSummary: String? {
-        let figures = ReportPresentation(stats).blocks.flatMap { block -> [ReportPresentation.Figure] in
+    /// The bounded stats (Overdue, Due this week) in the server's own labels and text.
+    var statFigures: [ReportPresentation.Figure] {
+        ReportPresentation(stats).blocks.flatMap { block -> [ReportPresentation.Figure] in
             if case .stats(_, let figures) = block { return figures }
             return []
         }
+    }
+
+    /// The bounded stats as "Overdue 0 · Due this week 2", from the server's own labels and text.
+    var statsSummary: String? {
+        let figures = statFigures
         return figures.isEmpty ? nil : figures.map { "\($0.label) \($0.text)" }.joined(separator: " · ")
     }
 

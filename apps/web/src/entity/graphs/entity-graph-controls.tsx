@@ -2,18 +2,17 @@ import { parseShortcode } from "@cubby/shared";
 import { useId, useMemo } from "react";
 
 import { EntityIcon } from "~/entity/entities";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Checkbox } from "~/ui/primitives/checkbox";
-import { Input } from "~/ui/primitives/input";
-
 import type {
   GraphData,
   GraphFilters,
-} from "../../ui/visualizations/dependency-graph-model";
+} from "~/ui/data-ink/dependency-graph-model";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { Checkbox } from "~/ui/primitives/checkbox";
+import { Input } from "~/ui/primitives/input";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /** Above this many locations a typed filter beats scanning the list. */
 const CHOOSE_MODE_MAX = 12;

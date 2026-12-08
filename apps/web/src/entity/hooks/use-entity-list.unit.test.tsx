@@ -11,8 +11,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { preloadEntityActions } from "~/entity/actions/entity-actions";
 import { installFeatures } from "~/features/registry";
-import type { BulkActionsConfig } from "~/ui/data-table/bulk-actions.types";
-import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
+import type { BulkActionsConfig } from "~/ui/data-ink/table/bulk-actions.types";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 
 import { useEntityList } from "./use-entity-list";
 

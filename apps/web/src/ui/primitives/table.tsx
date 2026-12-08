@@ -3,7 +3,7 @@ import * as React from "react";
 
 import { cn } from "cn";
 
-import { CellSurfaceProvider } from "~/ui/data-table/cell-surface";
+import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
 
 type TableProps = React.ComponentProps<"table"> & {
   containerClassName?: string;

@@ -5,8 +5,8 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { AttachExistingImageDialog } from "~/features/image/attach-existing-image-dialog";
 import { ImageDetailMedia } from "~/features/image/image-detail";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { ImageProcessingPanel } from "./image-processing-panel";
 

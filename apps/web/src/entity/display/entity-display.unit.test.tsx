@@ -32,7 +32,7 @@ import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   type CubbyColumnDef,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 
 import {
   createEntityDisplayColumns,

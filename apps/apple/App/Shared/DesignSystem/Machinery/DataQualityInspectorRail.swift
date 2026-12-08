@@ -1,0 +1,161 @@
+import SwiftUI
+
+/// One actionable gap in the rail's `✦ What needs to happen` tray.
+struct InspectorGap: Identifiable, Hashable {
+    let id: String
+    let label: String
+    var detail: String? = nil
+}
+
+/// One provenance line in the rail.
+struct InspectorFact: Identifiable, Hashable {
+    var id: String { label }
+    let label: String
+    let value: String
+}
+
+/// The validation and action rail beside a selected record: the live quality meter, the
+/// `✦ What needs to happen` gap cards, pending proposals (iridescent, unconfirmed), and a provenance
+/// summary. It is presentation only: the caller loads the record and supplies every value, so the
+/// same rail fills the Mac `.inspector` and a Dossier column.
+struct DataQualityInspectorRail<Header: View>: View {
+    typealias Gap = InspectorGap
+    typealias Fact = InspectorFact
+
+    /// 0...100, nil while the record has no score.
+    let score: Double?
+    /// The status word ("Needs data", "Complete").
+    let statusLabel: String?
+    let gaps: [Gap]
+    var pendingProposals: Int = 0
+    var provenance: [Fact] = []
+    var isLoading = false
+    var error: String? = nil
+    var onOpenDossier: (() -> Void)? = nil
+    var onReviewProposals: (() -> Void)? = nil
+    @ViewBuilder var header: () -> Header
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                header()
+                qualityCard
+                if pendingProposals > 0 { proposalsCard }
+                gapsTray
+                if !provenance.isEmpty { provenanceTray }
+                if let onOpenDossier {
+                    CubbyButton(
+                        "Open Dossier", systemImage: "arrow.up.forward.square", role: .primary,
+                        fullWidth: true
+                    ) {
+                        onOpenDossier()
+                    }
+                    .keyboardShortcut(.return, modifiers: [])
+                    .help("Open the full record (Return)")
+                }
+            }
+            .padding(CubbyTokens.Space.md)
+        }
+        .background(CubbyTokens.canvas)
+    }
+
+    private var qualityCard: some View {
+        SheetCard(spacing: CubbyTokens.Space.sm) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Data quality").cubbyEyebrow()
+                Spacer()
+                if isLoading { ProgressView().controlSize(.small) }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Text(score.map { "\(Int($0.rounded()))" } ?? "—")
+                    .font(.cubbyFigure)
+                    .foregroundStyle(CubbyTokens.foreground)
+                if let statusLabel {
+                    Text(statusLabel).font(.subheadline).foregroundStyle(meterTint)
+                }
+            }
+            ProgressView(value: min(max((score ?? 0) / 100, 0), 1))
+                .tint(meterTint)
+                .accessibilityLabel("Quality score")
+                .accessibilityValue(score.map { "\(Int($0.rounded())) of 100" } ?? "Not scored")
+            if let error {
+                Text(error).font(.caption).foregroundStyle(CubbyTokens.destructive)
+            }
+        }
+    }
+
+    private var meterTint: Color {
+        guard let score else { return CubbyTokens.graphiteSecondary }
+        if score >= 90 { return CubbyTokens.positive }
+        if score >= 60 { return CubbyTokens.warning }
+        return CubbyTokens.urgency
+    }
+
+    private var proposalsCard: some View {
+        SheetCard(spacing: CubbyTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Text("✦").accessibilityHidden(true)
+                Text("\(pendingProposals) \(pendingProposals == 1 ? "proposal" : "proposals") to confirm")
+                    .font(.subheadline.weight(.semibold))
+            }
+            if let onReviewProposals {
+                Button("Review", action: onReviewProposals)
+                    .buttonStyle(.cubbyQuiet)
+            }
+        }
+        .iridescentProposal()
+    }
+
+    private var gapsTray: some View {
+        TrayContainer("✦ What needs to happen") {
+            if gaps.isEmpty {
+                Text(isLoading ? "Checking…" : "Nothing. This record is complete.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, CubbyTokens.Space.xs)
+            } else {
+                ForEach(gaps) { gap in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(gap.label).font(.subheadline.weight(.medium))
+                        if let detail = gap.detail, !detail.isEmpty {
+                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(CubbyTokens.Space.sm)
+                    .sunroomSurface(.sheet)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        } accessory: {
+            if !gaps.isEmpty { LiveCountBadge(count: gaps.count) }
+        }
+    }
+
+    private var provenanceTray: some View {
+        TrayContainer("Provenance", symbol: "arrow.turn.down.right") {
+            WellInset {
+                ForEach(provenance) { fact in
+                    LabeledContent(fact.label) {
+                        Text(fact.value).monospacedDigit().foregroundStyle(CubbyTokens.foreground)
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+    }
+}
+
+extension DataQualityInspectorRail where Header == EmptyView {
+    init(
+        score: Double?, statusLabel: String?, gaps: [Gap], pendingProposals: Int = 0,
+        provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
+        onOpenDossier: (() -> Void)? = nil, onReviewProposals: (() -> Void)? = nil
+    ) {
+        self.init(
+            score: score, statusLabel: statusLabel, gaps: gaps, pendingProposals: pendingProposals,
+            provenance: provenance, isLoading: isLoading, error: error, onOpenDossier: onOpenDossier,
+            onReviewProposals: onReviewProposals, header: { EmptyView() })
+    }
+}

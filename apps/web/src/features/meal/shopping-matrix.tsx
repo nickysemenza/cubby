@@ -6,12 +6,12 @@ import { useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
-import { Row } from "~/ui/layout/row";
-import { CrossTabTable } from "~/ui/matrix/cross-tab-table";
-import type { CrossTabColumn } from "~/ui/matrix/group-columns";
-import { HEAT_CLASSES, heatBucket } from "~/ui/matrix/heat-scale";
-import { totalCell } from "~/ui/matrix/matrix-chrome";
+import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
+import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
+import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
+import { totalCell } from "~/ui/data-ink/matrix-chrome";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Row } from "~/ui/surfaces/row";
 
 import {
   formatAmount,

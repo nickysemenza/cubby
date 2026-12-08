@@ -19,7 +19,7 @@ struct SourceStackView<Content: View>: View {
             ForEach(Array(levels.enumerated()), id: \.element.id) { position, level in
                 // The text owns the row height; the rail is a background sized to that measured row
                 // so its flexible connector can never stretch the row (it once filled the viewport).
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if showsTitles {
                         title(level)
                     } else {
@@ -27,8 +27,8 @@ struct SourceStackView<Content: View>: View {
                     }
                     content(level)
                 }
-                .padding(.vertical, FieldGuideTokens.Space.xs)
-                .padding(.leading, Self.railWidth + FieldGuideTokens.Space.sm)
+                .padding(.vertical, CubbyTokens.Space.xs)
+                .padding(.leading, Self.railWidth + CubbyTokens.Space.sm)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(alignment: .topLeading) {
                     rail(level.status, first: position == 0, last: position == levels.count - 1)
@@ -45,7 +45,7 @@ struct SourceStackView<Content: View>: View {
     @ViewBuilder
     private func title(_ level: SourceStackLevel) -> some View {
         let emphasis: Font = level.status == .deciding ? .callout.weight(.semibold) : .callout
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.xs) {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
             if let target = level.target {
                 RecordReferenceLink(
                     ref: RecordReference(entity: target.entity, id: target.id, title: level.title)
@@ -65,9 +65,9 @@ struct SourceStackView<Content: View>: View {
     private func statusCaption(_ status: SourceStackLevel.Status) -> some View {
         switch status {
         case .blocked:
-            Text(status.label).font(.caption).foregroundStyle(FieldGuideTokens.destructive)
+            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.destructive)
         case .unsupported:
-            Text(status.label).font(.caption).foregroundStyle(FieldGuideTokens.warning)
+            Text(status.label).font(.caption).foregroundStyle(CubbyTokens.warning)
         case .deciding, .skipped:
             EmptyView()
         }
@@ -76,15 +76,15 @@ struct SourceStackView<Content: View>: View {
     private func rail(_ status: SourceStackLevel.Status, first: Bool, last: Bool) -> some View {
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
-                Rectangle().fill(first ? .clear : FieldGuideTokens.hairline).frame(width: 1, height: 10)
-                Rectangle().fill(last ? .clear : FieldGuideTokens.hairline).frame(width: 1)
+                Rectangle().fill(first ? .clear : CubbyTokens.hairline).frame(width: 1, height: 10)
+                Rectangle().fill(last ? .clear : CubbyTokens.hairline).frame(width: 1)
             }
             Circle()
-                .fill(status == .deciding ? FieldGuideTokens.graphite : Color.clear)
+                .fill(status == .deciding ? CubbyTokens.foreground : Color.clear)
                 .overlay {
                     Circle().strokeBorder(
                         status == .blocked
-                            ? FieldGuideTokens.destructive : FieldGuideTokens.graphiteSecondary,
+                            ? CubbyTokens.destructive : CubbyTokens.graphiteSecondary,
                         lineWidth: 1)
                 }
                 .frame(width: 8, height: 8)
@@ -171,7 +171,7 @@ struct SourceStackImageStrip: View {
             Text("No images").font(.caption).foregroundStyle(.secondary)
         } else {
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: FieldGuideTokens.Space.sm) {
+                HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
                     ForEach(images) { image in
                         let displayURL = image.originalURL ?? image.url
                         let primaryLine = [
@@ -196,8 +196,8 @@ struct SourceStackImageStrip: View {
                                     }
                                     .overlay {
                                         if image.chosen {
-                                            RoundedRectangle(cornerRadius: FieldGuideTokens.radiusControl)
-                                                .strokeBorder(FieldGuideTokens.info, lineWidth: 2)
+                                            RoundedRectangle(cornerRadius: CubbyTokens.radiusControl)
+                                                .strokeBorder(CubbyTokens.info, lineWidth: 2)
                                         }
                                     }
                                 PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)

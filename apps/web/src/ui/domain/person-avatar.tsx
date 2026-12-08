@@ -1,0 +1,101 @@
+import { cn } from "cn";
+
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+
+/** Literal classes so Tailwind emits every category surface. */
+const AVATAR_TONES = [
+  "bg-category-1",
+  "bg-category-2",
+  "bg-category-3",
+  "bg-category-4",
+  "bg-category-5",
+  "bg-category-6",
+  "bg-category-7",
+  "bg-category-8",
+] as const;
+
+/**
+ * A stable category slot for a person: the same party keeps its color on
+ * every surface and across reloads, independent of list order.
+ */
+function avatarToneIndex(id: string): number {
+  let hash = 0;
+  for (let index = 0; index < id.length; index += 1)
+    hash = (Math.imul(hash, 31) + id.charCodeAt(index)) | 0;
+  return Math.abs(hash) % AVATAR_TONES.length;
+}
+
+/** "Alex Rivera" → "AR"; "Sam" → "SA"; empty → "?". */
+export function personInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  const letters =
+    words.length === 1
+      ? [...(words[0] ?? "")].slice(0, 2)
+      : [words[0]?.[0], words.at(-1)?.[0]];
+  return letters.join("").toUpperCase();
+}
+
+/**
+ * A 16px initials disc before a person's name. Decorative: the name beside
+ * it is the accessible label.
+ */
+export function PersonAvatar({
+  id,
+  name,
+  className,
+}: {
+  id: string;
+  name: string;
+  className?: string;
+}) {
+  return (
+    <Avatar
+      aria-hidden
+      className={cn("inline-flex size-4 rounded-full after:hidden", className)}
+    >
+      <AvatarFallback
+        aria-hidden
+        data-person-avatar={avatarToneIndex(id) + 1}
+        className={cn(
+          "rounded-full text-3xs leading-none font-semibold tracking-tight text-primary-foreground",
+          AVATAR_TONES[avatarToneIndex(id)],
+        )}
+      >
+        {personInitials(name)}
+      </AvatarFallback>
+    </Avatar>
+  );
+}
+
+/**
+ * A person reference no evidence resolves: a hollow dashed avatar and a muted
+ * label, so "nobody known" reads as a person slot rather than a stray dash.
+ */
+export function UnknownPersonValue({ label = "Unknown" }: { label?: string }) {
+  const dense = useDenseCell();
+  if (dense) {
+    return (
+      <LazyTooltip content={label}>
+        <span className="inline-flex items-center text-muted-foreground">
+          <span
+            aria-hidden
+            className="inline-flex size-4 shrink-0 rounded-full border border-dashed border-hairline-strong"
+          />
+          <span className="sr-only">{label}</span>
+        </span>
+      </LazyTooltip>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-muted-foreground">
+      <span
+        aria-hidden
+        className="inline-flex size-4 shrink-0 rounded-full border border-dashed border-hairline-strong"
+      />
+      <span className="min-w-0 truncate">{label}</span>
+    </span>
+  );
+}

@@ -5,8 +5,8 @@ import { sentenceCase } from "@cubby/shared/text-case";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { type Fact, Facts, FactsDensityProvider } from "~/ui/records/facts";
+import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { GATE_STATUS_LABEL } from "../system/sources/provider-gate-model";
 import { formatAge, VERDICT_BADGE, waitCauseLabel } from "./run-health-model";

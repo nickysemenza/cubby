@@ -7,7 +7,7 @@ import type {
 import type {
   CubbyColumnCollection,
   CubbyColumnHelper,
-} from "~/ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
 
 /** The row a kernel list of `E` pages. */
 export type ListRowOf<E extends ListEntity> =

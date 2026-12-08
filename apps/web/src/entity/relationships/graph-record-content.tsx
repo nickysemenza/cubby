@@ -8,9 +8,9 @@ import {
 } from "~/entity/display/entity-display";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Image } from "~/ui/media/image";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { Image } from "~/ui/domain/image";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { QuerySection } from "~/ui/primitives/query-section";
 
 type RecordNode = Pick<EntityGraphNode, "entityKind" | "entityId" | "label"> &
   Partial<Pick<EntityGraphNode, "image" | "preview">>;

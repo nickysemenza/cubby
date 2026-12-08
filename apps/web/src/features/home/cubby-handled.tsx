@@ -5,10 +5,10 @@ import { Link } from "@tanstack/react-router";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCount } from "~/lib/number-format";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { Section } from "~/ui/layout/section";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { showErrorToast } from "~/ui/primitives/error-details";
+import { Section } from "~/ui/surfaces/section";
 
 import { HomeRowsLoading } from "./home-list";
 import {

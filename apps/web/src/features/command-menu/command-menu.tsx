@@ -31,10 +31,10 @@ import {
   SearchShortcode,
 } from "~/entity/presentation/search-facts";
 import { SearchServiceNotice } from "~/features/search/search-service-notice";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { useDebug } from "~/ui/hooks/use-debug";
-import { useLocalStorage } from "~/ui/hooks/use-local-storage";
-import { useMachineryLens } from "~/ui/hooks/use-machinery-lens";
+import { useDebug } from "~/lib/hooks/use-debug";
+import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
+import { Badge } from "~/ui/primitives/badge";
 import {
   CommandDialog,
   CommandGroup,
@@ -43,9 +43,9 @@ import {
   CommandList,
   CommandSeparator,
 } from "~/ui/primitives/command";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Badge } from "~/ui/reui/badge";
 
 import { completeNavLeaves } from "../../entity/navigation/nav-items";
 import type { NavItem } from "../../entity/navigation/nav-items";
@@ -79,8 +79,12 @@ import {
 import { parsePastedShortcode } from "./pasted-shortcode";
 import { quickActions } from "./quick-actions";
 import type { QuickAction } from "./quick-actions";
-import { parseQuickAdd } from "./quick-add";
-import { QuickAddDraftGroup, QuickAddExamples } from "./quick-add-draft";
+import { matchingSlashCommands, parseQuickAdd } from "./quick-add";
+import {
+  QuickAddDraftGroup,
+  QuickAddExamples,
+  SlashCommandGroup,
+} from "./quick-add-draft";
 import {
   CommandSearchPreviewPane,
   searchGroupItemValue,
@@ -193,8 +197,14 @@ export function GlobalCommandMenu({
     retry,
     countsByKind,
     laneMetrics,
-  } = useGlobalSearch(search, searchScope ?? undefined);
-  const conversion = useConversionAnswer(searchScope ? "" : search);
+  } = useGlobalSearch(
+    // A `/command` is composer input, never search text.
+    !searchScope && search.trimStart().startsWith("/") ? "" : search,
+    searchScope ?? undefined,
+  );
+  const conversion = useConversionAnswer(
+    searchScope || search.trimStart().startsWith("/") ? "" : search,
+  );
   const { parsedShortcode, shortcodeName } = useShortcodePreview(
     search,
     searchScope,
@@ -259,11 +269,15 @@ export function GlobalCommandMenu({
   const trimmedSearch = search.trim();
   const hasSearch = trimmedSearch.length > 0;
   const quickAdd = searchScope ? null : parseQuickAdd(search);
-  const pages = searchScope || quickAdd ? [] : matchingPages(search);
+  const slashCommands =
+    searchScope || quickAdd ? null : matchingSlashCommands(search);
+  const pages =
+    searchScope || quickAdd || slashCommands ? [] : matchingPages(search);
   const hasResults = (results?.length ?? 0) > 0;
   const hasRelatedResults = relatedResults.length > 0;
   const scopeLabel = searchScope ? entities[searchScope].pluralLabel : null;
-  const showSplitView = hasSearch && !quickAdd && !parsedShortcode;
+  const showSplitView =
+    hasSearch && !quickAdd && !slashCommands && !parsedShortcode;
 
   // Keep unscoped per-type counts visible for the current query while a filter
   // chip is active so clicking between types never drops the chip strip.
@@ -440,7 +454,7 @@ export function GlobalCommandMenu({
                           setSearch("");
                           searchInputRef.current?.focus();
                         }}
-                        className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                        className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-well hover:text-foreground"
                       >
                         <XIcon className="size-3.5" />
                       </button>
@@ -477,6 +491,13 @@ export function GlobalCommandMenu({
                     draft={quickAdd}
                     onOpenEditor={openDraftEditor}
                     onFindWhere={findWhere}
+                    onDropReceipt={() => goToPage("/images", { upload: true })}
+                  />
+                )}
+                {slashCommands && (
+                  <SlashCommandGroup
+                    commands={slashCommands}
+                    onFill={fillSearch}
                   />
                 )}
 
@@ -683,7 +704,7 @@ export function GlobalCommandMenu({
                 countsByKind={countsByKind}
               />
             )}
-            <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/20 px-3 py-1.5 text-2xs text-muted-foreground">
+            <div className="flex items-center justify-between gap-3 border-t border-border bg-well/20 px-3 py-1.5 text-2xs text-muted-foreground">
               {hasSearch ? (
                 <button
                   type="button"
@@ -694,7 +715,7 @@ export function GlobalCommandMenu({
                   <span className="truncate">
                     See all results for &ldquo;{trimmedSearch}&rdquo;
                   </span>
-                  <Kbd className="border border-border bg-card font-mono">
+                  <Kbd className="border border-border bg-sheet font-mono">
                     ⌘↵
                   </Kbd>
                 </button>

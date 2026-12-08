@@ -12,13 +12,13 @@ import type { z } from "zod";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
-import { SourceStack } from "~/ui/derived/source-stack";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Image } from "~/ui/media/image";
+import { Image } from "~/ui/domain/image";
+import { SourceStack } from "~/ui/machinery/source-stack";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
 
 import { ExplanationEntityLink } from "./explanation-primitives";
 

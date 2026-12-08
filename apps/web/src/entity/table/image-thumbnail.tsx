@@ -3,8 +3,8 @@ import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import type { ReactNode } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
-import { useRowDensity } from "~/ui/data-table/density";
-import type { ImagePreviewMeta } from "~/ui/media/image";
+import { useRowDensity } from "~/ui/data-ink/table/density";
+import type { ImagePreviewMeta } from "~/ui/domain/image";
 
 interface ImageThumbnailProps {
   images: Array<ImageUrlSummary & { id?: string; filename?: string }>;

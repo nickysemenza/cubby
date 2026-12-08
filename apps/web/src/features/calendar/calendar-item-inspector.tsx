@@ -25,8 +25,11 @@ import { CategoryLabelById } from "~/entity/presentation/category-label";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { formatDateSpan } from "~/lib/date-span";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
+import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { DateRangeField } from "~/ui/forms/date-span-field";
 import {
   FormWrapper,
@@ -34,9 +37,6 @@ import {
   PlainDateField,
   UnifiedTextField,
 } from "~/ui/forms/form-utils";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Stack } from "~/ui/layout/stack";
-import { Overlay } from "~/ui/overlays/overlay";
 import { Button } from "~/ui/primitives/button";
 import {
   Popover,
@@ -45,8 +45,8 @@ import {
   PopoverHeader,
   PopoverTitle,
 } from "~/ui/primitives/popover";
-import { Facts, FactsDensityProvider } from "~/ui/records/facts";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { DuplicateMealButton } from "../meal/copy-meals";
 import {
@@ -464,7 +464,7 @@ function ReadOnlyCalendarItem({
         <p className="text-xs text-warning-ink">{item.evidenceNote}</p>
       )}
       <p className="text-xs text-muted-foreground">{reason}</p>
-      <div className="sticky -bottom-3 -mx-4 -mb-3 border-t bg-popover/95 px-4 py-2.5 backdrop-blur-xs">
+      <div className="sticky -bottom-3 -mx-4 -mb-3 border-t bg-sheet/95 px-4 py-2.5 backdrop-blur-xs">
         <OpenFullRecord item={item} />
       </div>
     </Stack>

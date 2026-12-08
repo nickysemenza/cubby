@@ -56,9 +56,9 @@ struct EntityCardRenderingTests {
         #expect(EntityTableColumnWidth(notes) == EntityTableColumnWidth(bucket: "xl"))
     }
 
-    /// A table title cell stays one line however long its title and subtitle run, and the cell
-    /// frame holds the row at 20 points.
-    @Test func tableTitleCellStaysOnOneLine() throws {
+    /// A table title cell is a 2-line figure (title over shortcode and subline) however long its
+    /// title and subtitle run, and the cell frame holds the row at 38 points.
+    @Test func tableTitleCellIsATwoLineFigure() throws {
         func height(_ view: some View) throws -> Int {
             let renderer = ImageRenderer(
                 content: view.frame(width: 180).environment(\.dynamicTypeSize, .large))
@@ -66,11 +66,12 @@ struct EntityCardRenderingTests {
             return try #require(renderer.cgImage).height
         }
         let short = EntityTableTitleCell(
-            title: "Skillet", subtitle: nil, imageURL: nil, symbol: "shippingbox", emoji: nil)
+            title: "Skillet", subtitle: "Kitchen", imageURL: nil, symbol: "shippingbox", emoji: nil,
+            shortcode: "INV-4K7M", domain: .pantry)
         let long = EntityTableTitleCell(
             title: "Extra-Long Household Inventory Record Name for Layout Review",
             subtitle: "Pantry shelf · extended descriptive caption", imageURL: nil,
-            symbol: "shippingbox", emoji: nil)
+            symbol: "shippingbox", emoji: nil, shortcode: "INV-9Q2W", domain: .pantry)
         #expect(try height(long) == height(short))
         #expect(
             try height(long.entityTableCell())
@@ -109,7 +110,7 @@ struct EntityCardRenderingTests {
             )
             .frame(width: spec.width)
             .padding(16)
-            .background(FieldGuideTokens.canvas)
+            .background(CubbyTokens.canvas)
             .environment(\.colorScheme, spec.colorScheme)
             .environment(\.dynamicTypeSize, spec.dynamicTypeSize)
 
@@ -152,7 +153,7 @@ struct EntityCardRenderingTests {
             )
             .frame(width: spec.width)
             .fixedSize(horizontal: false, vertical: true)
-            .background(FieldGuideTokens.canvas)
+            .background(CubbyTokens.canvas)
             .environment(AppModel.preview(signedIn: true))
             .environment(\.horizontalSizeClass, spec.sizeClass)
             .environment(\.dynamicTypeSize, .large)

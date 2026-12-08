@@ -12,13 +12,13 @@ import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { imageProcessing } from "~/integrations/tanstack-query/generated/domains/imageProcessing.gen";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Image } from "~/ui/domain/image";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Stack } from "~/ui/surfaces/stack";
 
 const labelValue = (nutrition: ProductLabelNutrition, key: NutrientKey) => {
   const measured = nutrition.nutrients[key];

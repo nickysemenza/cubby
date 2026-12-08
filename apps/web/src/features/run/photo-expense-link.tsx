@@ -9,15 +9,15 @@ import { photoImport } from "~/integrations/tanstack-query/generated/domains/pho
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatCurrency } from "~/lib/number-format";
-import { showErrorToast } from "~/ui/feedback/error-details";
-import { InlineLoadFailure } from "~/ui/feedback/load-failure";
-import { Row } from "~/ui/layout/row";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
-import { DateDisplay } from "~/ui/values/date-display";
+import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
 
 /** Links an applied photo group's Product to an existing unlinked Expense after a reviewed reconciliation preview. */
 export function ExpenseLinkReview({

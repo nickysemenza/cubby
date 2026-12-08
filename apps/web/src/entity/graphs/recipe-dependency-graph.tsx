@@ -4,14 +4,14 @@ import { useRouter } from "@tanstack/react-router";
 import { useMemo } from "react";
 
 import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { Stack } from "~/ui/layout/stack";
-
 import type {
   GraphData,
   GraphFilters,
-} from "../../ui/visualizations/dependency-graph-model";
-import { DependencyGraphViewer } from "../../ui/visualizations/dependency-graph-viewer";
+} from "~/ui/data-ink/dependency-graph-model";
+import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Stack } from "~/ui/surfaces/stack";
+
 import { EntityGraphControls } from "./entity-graph-controls";
 
 export function RecipeDependencyGraph({

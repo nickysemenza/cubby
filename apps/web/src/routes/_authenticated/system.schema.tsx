@@ -11,8 +11,8 @@ import { Page } from "~/entity/page/page";
 import { EntityManifestGrid } from "~/entity/platform/entity-manifest-grid";
 import { EntityRecordsTab } from "~/entity/platform/entity-records-tab";
 import { schemaSheetSchema } from "~/entity/platform/schema-sheet";
+import { useTabParam } from "~/lib/hooks/use-tab-param";
 import { pageTitle } from "~/lib/page-title";
-import { useTabParam } from "~/ui/hooks/use-tab-param";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 
 const tabSchema = z.enum(["schema", "records"]);

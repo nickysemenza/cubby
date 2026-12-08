@@ -5,7 +5,7 @@ import type {
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { Badge } from "~/ui/reui/badge";
+import { Badge } from "~/ui/primitives/badge";
 
 import {
   buildConcentricRingSegments,

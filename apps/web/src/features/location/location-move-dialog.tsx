@@ -1,7 +1,7 @@
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
 
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
-import type { ComboboxItem } from "~/ui/combobox/combobox-types";
+import type { ComboboxItem } from "~/ui/forms/combobox-types";
 
 /** A disabled-reason resolver that refuses every location in `sources`. */
 export const refuseSourceLocations =

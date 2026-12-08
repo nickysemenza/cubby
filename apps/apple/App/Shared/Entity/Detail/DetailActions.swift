@@ -246,10 +246,10 @@ struct DetailActionBar: View {
     private var tiles: some View {
         #if os(macOS)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: FieldGuideTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     ForEach(actions) { action in tile(action) }
                 }
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     ForEach(actions) { action in tile(action) }
                 }
             }
@@ -257,8 +257,8 @@ struct DetailActionBar: View {
         #else
             let layout =
                 dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: FieldGuideTokens.Space.sm))
-                : AnyLayout(HStackLayout(spacing: FieldGuideTokens.Space.sm))
+                ? AnyLayout(VStackLayout(spacing: CubbyTokens.Space.sm))
+                : AnyLayout(HStackLayout(spacing: CubbyTokens.Space.sm))
             layout {
                 ForEach(actions) { action in tile(action) }
             }
@@ -297,18 +297,18 @@ struct DetailActionBar: View {
                                 .multilineTextAlignment(.center)
                         }
                     } else {
-                        HStack(spacing: FieldGuideTokens.Space.sm) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
                             Image(systemName: action.symbol)
                             Text(action.label).lineLimit(2)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: stacked ? 52 : FieldGuideTokens.touchTarget)
+                .frame(maxWidth: .infinity, minHeight: stacked ? 52 : CubbyTokens.touchTarget)
                 // The interaction ink flips to near-white in dark mode, so the filled label takes the
                 // canvas colour rather than the prominent style's fixed white.
                 .foregroundStyle(
                     action.prominence == .filled
-                        ? AnyShapeStyle(FieldGuideTokens.canvas) : AnyShapeStyle(.tint))
+                        ? AnyShapeStyle(CubbyTokens.canvas) : AnyShapeStyle(.tint))
             #endif
         }
         .opacity(action.enabled ? 1 : 0.45)
@@ -320,7 +320,7 @@ struct DetailActionBar: View {
             .help(action.reason ?? action.label)
         #endif
         if action.prominence == .filled {
-            button.buttonStyle(.borderedProminent).tint(FieldGuideTokens.interaction)
+            button.buttonStyle(.borderedProminent).tint(CubbyTokens.interaction)
         } else {
             button.buttonStyle(.bordered)
         }

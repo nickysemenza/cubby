@@ -19,11 +19,11 @@ import {
   useRunningSweep,
 } from "~/entity/suggestions/queue/sweep-status";
 import { formatInstant } from "~/lib/date-format";
-import { Picker } from "~/ui/combobox/picker";
+import { Picker } from "~/ui/forms/picker";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { type HandledSearch, wayfindingDomain } from "./handled-search";
 

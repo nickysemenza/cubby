@@ -18,18 +18,18 @@ import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 import { REFERENTIAL_LIVENESS_INPUT } from "~/entity/entity-integrity";
 import { entityIntegrity } from "~/integrations/tanstack-query/generated/domains/entityIntegrity.gen";
 import { integrityProblems } from "~/integrations/tanstack-query/generated/domains/integrityProblems.gen";
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
-import { EmptyState } from "~/ui/feedback/empty-state";
-import { LoadingLine } from "~/ui/feedback/loading-line";
-import { Grid } from "~/ui/layout/grid";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { KeyNumbers } from "~/ui/records/key-numbers";
-import { Badge, type BadgeVariant } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import { Eyebrow } from "~/ui/text/eyebrow";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
+import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Grid } from "~/ui/surfaces/grid";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   type EntityGraphLens,

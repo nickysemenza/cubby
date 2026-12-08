@@ -7,7 +7,7 @@ import {
   urlShortcodeListParam,
   urlStringParam,
 } from "~/lib/search-params";
-import { tableSearchFields } from "~/ui/data-table/table-search";
+import { tableSearchFields } from "~/ui/data-ink/table/table-search";
 
 // Route search schemas are evaluated eagerly by the route tree, so this module
 // and everything it imports land in the app entry. Keep it Zod-only and lazy:

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { readRecordField } from "~/entity/entity-references";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
-import type { RecordPillFact } from "~/ui/records/record-pill";
+import type { RecordPillFact } from "~/ui/domain/record-pill";
 
 const factValue = z
   .union([

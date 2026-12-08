@@ -16,10 +16,10 @@ import { EntityConnectionContext } from "~/entity/relationships/entity-connectio
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { GraphExplorer } from "~/entity/relationships/graph-explorer";
 import { pageTitle } from "~/lib/page-title";
+import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Kbd } from "~/ui/primitives/kbd";
-import { RecordPillHost } from "~/ui/records/record-pill";
-import { Description } from "~/ui/text/description";
 
 // A partial or stale link still offers a starting-record picker.
 const searchSchema = z.object({

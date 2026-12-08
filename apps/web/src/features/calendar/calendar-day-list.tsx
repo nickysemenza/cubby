@@ -2,13 +2,13 @@ import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
 import { differenceInCalendarDays } from "date-fns";
 import { Fragment, type ReactNode } from "react";
 
+import { LONG_BAR_DAYS } from "~/features/calendar/event-calendar/event-calendar-lib";
 import { parsePlainDate } from "~/lib/plain-date";
 import {
   DisclosureBody,
   DisclosureRoot,
   DisclosureTrigger,
-} from "~/ui/layout/disclosure";
-import { LONG_BAR_DAYS } from "~/ui/reui/event-calendar/event-calendar-lib";
+} from "~/ui/surfaces/disclosure";
 
 export const isOngoingItem = (item: CalendarItem) =>
   differenceInCalendarDays(

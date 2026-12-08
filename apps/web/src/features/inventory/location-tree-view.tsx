@@ -7,16 +7,13 @@ import {
   indexLocations,
 } from "~/features/location/location-browser-model";
 import { LocationOutline } from "~/features/location/location-outline";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { SearchField } from "~/ui/forms/search-field";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import { Row } from "~/ui/layout/row";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { Row } from "~/ui/surfaces/row";
 
 function LocationTree({ data }: { data: LocationTreeNode[] }) {
   const inventoryId = useId();

@@ -7,10 +7,10 @@ import { createActionFor } from "~/entity/actions/action-items";
 import { entities } from "~/entity/entities";
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
 import { authClient } from "~/lib/auth-client";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCompactCount } from "~/lib/number-format";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Eyebrow } from "~/ui/text/eyebrow";
 
 const getCountLabel = (
   pluralLabel: string,

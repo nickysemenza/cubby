@@ -20,7 +20,7 @@ struct BinStraysSheet: View {
                 summaryRow
             }
             .listStyle(.plain)
-            .fieldGuideScreen()
+            .cubbyScreen()
             .overlay {
                 if session.strays.isEmpty && session.adoptions.isEmpty && summary == nil && failure == nil {
                     ContentUnavailableView(
@@ -55,24 +55,24 @@ struct BinStraysSheet: View {
     @ViewBuilder
     private var foundElsewhereSection: some View {
         if !session.strays.isEmpty {
-            Eyebrow("Found elsewhere")
-                .listRowBackground(FieldGuideTokens.canvas)
+            Text("Found elsewhere").cubbyEyebrow()
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
             ForEach(session.strays) { stray in
-                VStack(alignment: .leading, spacing: FieldGuideTokens.Space.sm) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     Text(stray.productName)
-                        .font(.fieldGuideTitle)
-                        .foregroundStyle(FieldGuideTokens.graphite)
+                        .font(.cubbyTitle)
+                        .foregroundStyle(CubbyTokens.foreground)
                         .lineLimit(2)
                     ForEach(stray.rows) { row in
-                        HStack(spacing: FieldGuideTokens.Space.sm) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
                             DomainMark(.location)
                             Text("in \(row.location.name)")
-                                .font(.fieldGuideBody)
-                                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                                .font(.cubbyBody)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
                                 .lineLimit(1)
                             if row.ambiguousQuantity {
-                                StatusChip(text: "1 of several units", tone: .warning)
+                                StatusPill(text: "1 of several units", tone: .warning)
                             }
                             FieldValueStatus(
                                 raw: (try? JSONValue(encoding: row)) ?? .null,
@@ -80,7 +80,7 @@ struct BinStraysSheet: View {
                         }
                     }
                 }
-                .padding(.vertical, FieldGuideTokens.Space.xs)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .swipeActions {
                     Button("Dismiss", role: .destructive) { session.dismissStray(stray.productID) }
                 }
@@ -91,18 +91,18 @@ struct BinStraysSheet: View {
     @ViewBuilder
     private var adoptSection: some View {
         if !session.adoptions.isEmpty {
-            Eyebrow("Bins to adopt")
-                .listRowBackground(FieldGuideTokens.canvas)
+            Text("Bins to adopt").cubbyEyebrow()
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
             ForEach(session.adoptions) { bin in
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(bin.name) — now in \(bin.currentParentName)")
-                        .font(.fieldGuideBody)
-                        .foregroundStyle(FieldGuideTokens.graphite)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.foreground)
                         .lineLimit(2)
                     Text("Adopted when you finish this bin.")
-                        .font(.fieldGuideLabel)
-                        .foregroundStyle(FieldGuideTokens.graphiteSecondary)
+                        .font(.cubbyLabel)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
                 .swipeActions {
                     Button("Dismiss", role: .destructive) { session.dismissAdoption(bin.id) }
@@ -116,14 +116,14 @@ struct BinStraysSheet: View {
         if let failure {
             // The Move action stays in the toolbar, so the notice offers no second retry.
             ActionFailureNotice(title: "Couldn't move", diagnostic: failure)
-                .listRowBackground(FieldGuideTokens.canvas)
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
         }
         if let summary {
             Text(summary)
-                .font(.fieldGuideBody)
-                .foregroundStyle(FieldGuideTokens.graphiteSecondary)
-                .listRowBackground(FieldGuideTokens.canvas)
+                .font(.cubbyBody)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
         }
     }

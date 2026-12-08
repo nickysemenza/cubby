@@ -1,13 +1,13 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { useDisplayNow } from "~/ui/hooks/use-display-now";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Facts } from "~/ui/records/facts";
-import { StateBadge } from "~/ui/records/state-badge";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 type Timeline = NonNullable<SourcesOverview["data"]>["shopTimeline"];
 type SyncWindow = Timeline["recentWindows"][number];

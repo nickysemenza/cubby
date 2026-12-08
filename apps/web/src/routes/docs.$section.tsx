@@ -5,10 +5,10 @@ import { useId } from "react";
 import { DEFAULT_DOC_SLUG } from "~/features/docs/doc-paths";
 import { getDocSection } from "~/features/docs/docs-registry";
 import { pageTitle } from "~/lib/page-title";
-import { QuerySection } from "~/ui/feedback/query-section";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Description } from "~/ui/text/description";
 
 export const Route = createFileRoute("/docs/$section")({
   // The loader resolves the section lazily so the markdown glob registry stays

@@ -16,7 +16,7 @@ import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ImageChainQueryOptions } from "~/entity/fields/explanation/image-chain";
-import { Image } from "~/ui/media/image";
+import { Image } from "~/ui/domain/image";
 
 import { PhotoViewer, type PhotoViewerMetadata } from "./photo-viewer";
 

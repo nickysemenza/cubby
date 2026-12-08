@@ -1,11 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldEmptyLabel } from "@cubby/schemas/field-envelope-presentation";
 
-import { createCubbyColumnCollection } from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { CellBar } from "~/ui/data-table/visuals/cell-visual";
-import { FieldValueMark } from "~/ui/derived/value-mark";
-import { useDenseCell } from "~/ui/values/stacked-value";
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { CellBar } from "~/ui/data-ink/table/visuals/cell-visual";
+import { FieldValueMark } from "~/ui/machinery/value-mark";
 
 import type { ListRenderer, ListRowOf } from "../list-renderer-types";
 

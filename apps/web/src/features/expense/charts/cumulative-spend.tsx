@@ -3,8 +3,8 @@ import { TrendUpIcon } from "@phosphor-icons/react/dist/csr/TrendUp";
 import { useMemo } from "react";
 
 import { monthLabel } from "~/features/project/project-formatting";
-import { SpendTrend } from "~/ui/charts/kit";
-import { Visualization } from "~/ui/visualizations/visualization";
+import { SpendTrend } from "~/ui/data-ink/kit";
+import { Visualization } from "~/ui/data-ink/visualization";
 
 /**
  * Monthly cumulative net spend — the analytics-view lens over
@@ -55,6 +55,15 @@ export function CumulativeSpend({
         tickValues: monthTicks,
       }}
       colors={["var(--chart-1)"]}
+      rows={[...cumulative].reverse().map((p) => ({
+        key: p.month,
+        label: monthLabel(p.month),
+        value: p.cumulativeNet,
+        color: p.cumulativeNet < 0 ? "var(--chart-negative)" : "var(--chart-1)",
+      }))}
+      rowsLabel="Cumulative net spend by month"
+      // A running total: its last row already is the total.
+      total={null}
     />
   );
 }

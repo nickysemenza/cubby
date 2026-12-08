@@ -6,9 +6,9 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import {
   createCubbyColumnHelper,
   useCubbyTable,
-} from "~/ui/data-table/table-features";
-import type { FilterConfig } from "~/ui/data-table/table-meta";
-import { useTableRowStep } from "~/ui/overlays/side-panel";
+} from "~/ui/data-ink/table/table-features";
+import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
+import { useTableRowStep } from "~/ui/surfaces/side-panel";
 
 import RTable from "./table";
 

@@ -20,15 +20,15 @@ import { createTextColumn } from "~/entity/table/column-helpers";
 import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { persistedVendorId } from "~/lib/vendor-logo";
-import type { PickerOption } from "~/ui/combobox/picker-option";
+import { getStatusBadgeProps } from "~/ui/data-ink/status-colors";
 import {
   type CubbyColumnHelper as ColumnHelper,
   type CubbyFilterFn as FilterFn,
-} from "~/ui/data-table/table-features";
-import { attachCubbyColumnMeta } from "~/ui/data-table/table-meta";
-import { badgeVariantColor } from "~/ui/reui/badge";
-import { NoneValue } from "~/ui/text/none-value";
-import { getStatusBadgeProps } from "~/ui/values/status-colors";
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import type { PickerOption } from "~/ui/forms/picker-option";
+import { badgeVariantColor } from "~/ui/primitives/badge";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 export function StatusIcon({ status }: { status: ProjectStatus | TaskStatus }) {
   const { icon: Icon, variant } = getStatusBadgeProps("project", status);

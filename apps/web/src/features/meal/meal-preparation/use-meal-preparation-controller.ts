@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { showErrorToast } from "~/ui/feedback/error-details";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import type {
   MealPreparationsView,

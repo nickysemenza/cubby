@@ -16,7 +16,7 @@ import {
 import { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { ComboboxItem } from "~/ui/combobox/combobox-types";
+import { ComboboxItem } from "~/ui/forms/combobox-types";
 
 // Draft shape for an ingredient amount, edited via separate qty/unit inputs.
 // Either part may be blank so an amount-less ingredient (e.g. oil for frying) can

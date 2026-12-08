@@ -49,24 +49,24 @@ import {
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { additiveForRecord } from "~/ui/data-table/bulk/table-money";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { QuerySection } from "~/ui/feedback/query-section";
-import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/text/description";
-
+import { additiveForRecord } from "~/ui/data-ink/table/bulk/table-money";
 import {
   useBand,
   useSectionCount,
   useSectionEmpty,
   useSectionPath,
   useSectionTotal,
-} from "../../ui/data-table/detail-section-state";
+} from "~/ui/data-ink/table/detail-section-state";
 import {
   createCubbyColumnHelper,
   createCubbyColumnCollection,
   type CubbyTable,
-} from "../../ui/data-table/table-features";
+} from "~/ui/data-ink/table/table-features";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { QuerySection } from "~/ui/primitives/query-section";
+
 import { type BaseListRow, useEntityList } from "../hooks/use-entity-list";
 import { useEntityFieldSave } from "../hooks/use-update-mutation";
 import { ListQueryProvider } from "../table/list-query-context";

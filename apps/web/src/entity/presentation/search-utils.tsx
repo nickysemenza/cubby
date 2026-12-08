@@ -6,8 +6,8 @@ import { EntityCover } from "~/entity/components/entity-cover";
 import { RecordEmoji } from "~/entity/components/record-emoji";
 import { EntityIcon, entities, entityDetailParams } from "~/entity/entities";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
-import { IconTile } from "~/ui/media/icon-tile";
-import { HighlightMatch } from "~/ui/text/highlight-match";
+import { IconTile } from "~/ui/domain/icon-tile";
+import { HighlightMatch } from "~/ui/primitives/highlight-match";
 
 import { getLocationIcon, getLocationTypeColor } from "./location-type-theme";
 

@@ -30,10 +30,10 @@ import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-p
 import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
 import type { UnparsedError } from "~/lib/error-utils";
 import { toastMutationWarnings } from "~/lib/recompute-summary";
-import { showErrorToast } from "~/ui/feedback/error-details";
 import { FormWrapper } from "~/ui/forms/form-utils";
-import { Overlay } from "~/ui/overlays/overlay";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
   type EntityEditorPresentation,

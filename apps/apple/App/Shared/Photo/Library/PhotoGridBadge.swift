@@ -174,7 +174,7 @@ enum PhotoCategoryTint {
         guard
             let index = PhotoImportCatalog.categories.firstIndex(where: { categories.contains($0.key) })
         else { return nil }
-        return FieldGuideTokens.categoryRamp[index % FieldGuideTokens.categoryRamp.count]
+        return CubbyTokens.categoryRamp[index % CubbyTokens.categoryRamp.count]
     }
 }
 

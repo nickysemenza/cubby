@@ -23,7 +23,7 @@ import { calendarItemPresentation } from "./calendar-kind-registry";
 const STRIP_PILLS = 5;
 
 const pillClassName =
-  "flex min-h-11 min-w-0 shrink-0 items-center gap-1 rounded-sm bg-muted px-1.5 text-left outline-none hover:bg-muted-foreground/10 focus-visible:ring-2 focus-visible:ring-primary md:h-[18px] md:min-h-0 md:shrink";
+  "flex min-h-11 min-w-0 shrink-0 items-center gap-1 rounded-sm bg-well px-1.5 text-left outline-none hover:bg-muted-foreground/10 focus-visible:ring-2 focus-visible:ring-primary md:h-[18px] md:min-h-0 md:shrink";
 
 /** Where an ongoing record meets the view: its start when inside, else its end. */
 function ongoingHint(item: CalendarItem, viewStart: string) {

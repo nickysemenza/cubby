@@ -4,10 +4,10 @@ import { type Control, useWatch } from "react-hook-form";
 
 import { buildRecipeKicker } from "~/entity/presentation/recipe-utils";
 import { MarkdownText } from "~/entity/prose/markdown";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Eyebrow } from "~/ui/text/eyebrow";
-import { tryFormatAmount } from "~/ui/text/format-amount";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   type DisplayQuantity,

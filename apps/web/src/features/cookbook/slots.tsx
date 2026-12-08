@@ -15,14 +15,14 @@ import { IngredientUsagePanel } from "~/features/ingredient/ingredient-usage-pan
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { recipeStreams } from "~/integrations/tanstack-query/generated/domains/recipeStreams.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Description } from "~/ui/text/description";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 /**
  * A book stored in the retired extraction format. Nothing reads it any

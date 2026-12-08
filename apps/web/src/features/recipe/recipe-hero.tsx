@@ -15,10 +15,10 @@ import {
 } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Image } from "~/ui/media/image";
-import { RecordPillHost } from "~/ui/records/record-pill";
+import { Image } from "~/ui/domain/image";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
 
 import { RecipeSourceLink } from "../../entity/presentation/recipe-source";
 import { recipeTimeEntries } from "../../entity/presentation/recipe-utils";
@@ -180,7 +180,7 @@ export function RecipeHero({ recipe }: RecipeHeroProps) {
   // title lives in the page header, so the photo doesn't repeat it as an
   // overlay — the caption names the figure instead.
   return (
-    <figure className="my-0 border border-[var(--border)] bg-card p-2">
+    <figure className="my-0 border border-[var(--border)] bg-sheet p-2">
       <Image
         src={preferredImageUrl(heroImage)}
         alt={recipe.name}

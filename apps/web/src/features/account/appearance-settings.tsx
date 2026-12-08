@@ -2,12 +2,12 @@ import { MonitorIcon } from "@phosphor-icons/react/dist/csr/Monitor";
 import { MoonIcon } from "@phosphor-icons/react/dist/csr/Moon";
 import { SunIcon } from "@phosphor-icons/react/dist/csr/Sun";
 
-import { Picker } from "~/ui/combobox/picker";
-import type { PickerOption } from "~/ui/combobox/picker-option";
 import {
   type AppearanceSetting,
   useAppearanceSetting,
-} from "~/ui/hooks/use-appearance";
+} from "~/lib/hooks/use-appearance";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 
 const APPEARANCE_OPTIONS: readonly (PickerOption & {
   value: AppearanceSetting;

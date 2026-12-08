@@ -3,12 +3,12 @@ import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCount, formatPercent } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { countedProgress, ProgressMeter } from "~/ui/feedback/progress-meter";
-import { Panel } from "~/ui/layout/panel";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { Facts } from "~/ui/records/facts";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
+import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
+import { Panel } from "~/ui/surfaces/panel";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 type Data = NonNullable<SourcesOverview["data"]>;
 type VendorFunnel = Data["vendorFunnels"][number];

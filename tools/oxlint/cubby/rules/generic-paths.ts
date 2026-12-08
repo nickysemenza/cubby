@@ -342,7 +342,7 @@ export const noNativeNumberDateInputRule = defineRule({
     messages: {
       number:
         'Use NumberInput (ui/forms/number-input) instead of a type="number" input; it owns parsing, steppers and the hydration gate.',
-      date: 'Use DatePickerInput (ui/dates/date-picker-input) instead of a type="date" input; it offers typed entry and the shared calendar.',
+      date: 'Use DatePickerInput (ui/data-ink/date-picker-input) instead of a type="date" input; it offers typed entry and the shared calendar.',
     },
   },
   createOnce(context) {
@@ -368,7 +368,7 @@ export const noRawDetailsRule = defineRule({
     docs: { description: "Collapse detail through Disclosure." },
     messages: {
       details:
-        "Use Disclosure (ui/layout/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body.",
+        "Use Disclosure (ui/surfaces/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body.",
     },
   },
   createOnce(context) {
@@ -549,7 +549,7 @@ export const noHandRolledRecordListRule = defineRule({
     },
     messages: {
       recordList:
-        "Use RecordList (ui/records/record-list.tsx) instead of a divide-y list; prose lists such as recipe ingredients may baseline.",
+        "Use RecordList (ui/domain/record-list.tsx) instead of a divide-y list; prose lists such as recipe ingredients may baseline.",
     },
   },
   createOnce(context) {
@@ -1411,7 +1411,7 @@ export const noDirectColumnLayoutRule = defineRule({
     },
     messages: {
       directLayout:
-        "Use `moveColumn` or `applyColumnLayout` from `~/ui/data-table/column-layout` instead of calling `.{{method}}()` directly so column groups and locked end columns stay intact.",
+        "Use `moveColumn` or `applyColumnLayout` from `~/ui/data-ink/table/column-layout` instead of calling `.{{method}}()` directly so column groups and locked end columns stay intact.",
     },
   },
   createOnce(context) {

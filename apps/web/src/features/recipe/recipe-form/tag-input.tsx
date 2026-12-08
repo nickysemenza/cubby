@@ -2,7 +2,7 @@ import type { FC } from "react";
 
 import { useTagOptions } from "~/entity/hooks/use-entity-options";
 import { ChipsInput } from "~/ui/forms/chips-input";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
 
 import {
   getTagColor,

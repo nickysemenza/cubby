@@ -9,16 +9,16 @@ import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import { ExpenseLedgerSummary } from "~/features/expense/list-columns";
 import { task } from "~/integrations/tanstack-query/generated/domains/task.gen";
 import { householdLocalDate } from "~/lib/household-date";
-import { ErrorDisplay } from "~/ui/feedback/error-display";
-import { LoadingLine } from "~/ui/feedback/loading-line";
+import { DateDisplay } from "~/ui/data-ink/date-display";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { Row } from "~/ui/layout/row";
-import { Section } from "~/ui/layout/section";
-import { Stack } from "~/ui/layout/stack";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
-import { DateDisplay } from "~/ui/values/date-display";
+import { Description } from "~/ui/primitives/description";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
+import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Row } from "~/ui/surfaces/row";
+import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
 
 const taskColumnVisibility = {
   dataQuality: false,

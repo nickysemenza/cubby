@@ -17,18 +17,18 @@ import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { StaticTable } from "~/ui/data-table/static-table";
-import { Row } from "~/ui/layout/row";
+import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
+import { formatAmounts } from "~/ui/primitives/format-amount";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Spinner } from "~/ui/primitives/spinner";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "~/ui/primitives/tooltip";
-import { Description } from "~/ui/text/description";
-import { formatAmounts } from "~/ui/text/format-amount";
-import { NoneValue } from "~/ui/text/none-value";
+import { Row } from "~/ui/surfaces/row";
 
 import { DecompositionView } from "../decomposition-view";
 import {

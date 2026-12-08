@@ -24,10 +24,10 @@ import {
   useState,
 } from "react";
 
-import { useColorScheme } from "~/ui/hooks/use-appearance";
-import { useIsMobile } from "~/ui/hooks/use-mobile";
-import { Overlay } from "~/ui/overlays/overlay";
+import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { Button } from "~/ui/primitives/button";
+import { Overlay } from "~/ui/surfaces/overlay";
 
 import "@xyflow/react/dist/style.css";
 import "../graph-map.css";

@@ -6,8 +6,8 @@ import { formatCurrency } from "~/lib/number-format";
 import { costPerNutrient, proteinPer100Kcal } from "~/lib/nutrition-intel";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
-import { Row } from "~/ui/layout/row";
-import { Description } from "~/ui/text/description";
+import { Description } from "~/ui/primitives/description";
+import { Row } from "~/ui/surfaces/row";
 
 import {
   entityDisplayImageKey,

@@ -1,6 +1,6 @@
 import type { NutritionInfo } from "@cubby/usda";
 
-import { Disclosure } from "~/ui/layout/disclosure";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { NutritionInfoTable } from "../usda-food/nutrition";
 

@@ -184,10 +184,7 @@ struct RootSplitView: View {
                     } header: {
                         HStack(spacing: 6) {
                             if let domain = section.domain {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(AppDomain(domain).color)
-                                    .frame(width: 6, height: 6)
-                                    .accessibilityHidden(true)
+                                DomainMark(AppDomain(domain), style: .dot, size: 7, hued: true)
                             }
                             Text(section.label)
                         }
@@ -196,6 +193,12 @@ struct RootSplitView: View {
             }
         }
         .listStyle(.sidebar)
+        // Everything at a glance: the pinned Dispatch card keeps live work and Needs You in view
+        // however far the tree scrolls.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            DispatchStatusCard()
+                .padding(CubbyTokens.Space.sm)
+        }
         .environment(\.sidebarRowSize, .small)
         .accessibilityIdentifier("sidebar.destinations")
         .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
@@ -261,7 +264,10 @@ struct RootSplitView: View {
                 .foregroundStyle(domain.map { AppDomain($0).color } ?? .secondary)
             }
             Spacer(minLength: 4)
-            if let entity = destination.entity, let count = model.browseCounts.count(for: entity) {
+            if destination.nativeDestination == .section(.activity), model.needsYouCount > 0 {
+                LiveCountBadge(count: model.needsYouCount, attention: true)
+                    .help("Needs you")
+            } else if let entity = destination.entity, let count = model.browseCounts.count(for: entity) {
                 NativeCountBadge(count: count)
             }
             if destination.nativeDestination == nil {
@@ -446,6 +452,66 @@ private struct SidebarWorkingSection: View {
                     .accessibilityHint("Opens Activity")
                 }
             }
+        }
+    }
+}
+
+/// The pinned Dispatch card at the foot of the sidebar: live background work (with progress) and
+/// the Needs You count, refreshed on its own so the count is live on every sidebar destination.
+private struct DispatchStatusCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let working = model.backgroundActivity.visibleActivities
+        Button {
+            model.navigator.openActivity(working.count == 1 ? working.first?.link : nil)
+        } label: {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                ZStack {
+                    Circle().fill(working.isEmpty ? CubbyTokens.well : CubbyTokens.Work.running.opacity(0.16))
+                    if working.isEmpty {
+                        Image(systemName: "bolt").font(.caption.weight(.semibold))
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else {
+                        ProgressView().controlSize(.mini)
+                    }
+                }
+                .frame(width: 24, height: 24)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Dispatch").font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Text(statusLine(working))
+                        .font(.caption2)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if model.needsYouCount > 0 {
+                    LiveCountBadge(count: model.needsYouCount, attention: true)
+                }
+            }
+            .padding(CubbyTokens.Space.sm)
+            .sunroomSurface(.sheet)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open Work")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Dispatch, \(statusLine(working)), \(model.needsYouCount) need you")
+        .accessibilityIdentifier("sidebar.dispatch")
+        .task(id: model.host) {
+            while !Task.isCancelled {
+                if let page = try? await model.client.todayNeedsYou() { model.needsYouCount = page.count }
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            }
+        }
+    }
+
+    private func statusLine(_ working: [BackgroundActivity]) -> String {
+        switch working.count {
+        case 0: "Idle"
+        case 1: working[0].title
+        default: "\(working.count) running"
         }
     }
 }

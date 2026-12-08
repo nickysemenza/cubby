@@ -3,9 +3,9 @@ import {
   type RunStepDeclaration,
 } from "@cubby/schemas/run-fields";
 
-import { Facts } from "~/ui/records/facts";
-import { RecordList, RecordRow } from "~/ui/records/record-list";
-import { Description } from "~/ui/text/description";
+import { Facts } from "~/ui/domain/facts";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Description } from "~/ui/primitives/description";
 
 /** The same effects contract is read before launch and alongside actual outcomes. */
 export function WorkEffects({

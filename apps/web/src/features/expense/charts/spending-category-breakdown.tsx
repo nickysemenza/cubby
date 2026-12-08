@@ -8,13 +8,10 @@ import {
   RecordChartTick,
 } from "~/entity/components/record-mark";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";
-import { RankedBarBreakdown } from "~/ui/charts/kit";
-import { useHydrated } from "~/ui/hooks/use-hydrated";
-import {
-  Visualization,
-  visualizationState,
-} from "~/ui/visualizations/visualization";
+import { RankedBarBreakdown } from "~/ui/data-ink/kit";
+import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 
 /** Unresolved buckets read as gaps in the record, not as a category. */
 const UNRESOLVED = new Set(["uncategorized", "unclassified"]);
@@ -111,6 +108,9 @@ export function SpendingCategoryBreakdown({
               ? "var(--chart-neutral)"
               : "var(--chart-1)"
         }
+        // Uncategorized and Unclassified are unreconciled gaps, not spend
+        // classes: they draw hatched in the chart and its rows.
+        pattern={(row) => (UNRESOLVED.has(row.key) ? "hatch" : undefined)}
         renderTick={(tick) => (
           <RecordChartTick
             entity="spendingCategory"

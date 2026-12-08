@@ -6,17 +6,17 @@ import { type ReactNode, useState } from "react";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
-import { ProgressMeter, countedProgress } from "~/ui/feedback/progress-meter";
-import { Disclosure } from "~/ui/layout/disclosure";
-import { type KeyNumber, KeyNumbers } from "~/ui/records/key-numbers";
+import { InspectableValue } from "~/ui/data-ink/inspectable-value";
+import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import {
   RecordDot,
   type RecordDotState,
   RecordList,
   RecordRow,
-} from "~/ui/records/record-list";
-import { InspectableValue } from "~/ui/values/inspectable-value";
-import { MeterBar } from "~/ui/values/meter-bar";
+} from "~/ui/domain/record-list";
+import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import {
   humanizeKey,

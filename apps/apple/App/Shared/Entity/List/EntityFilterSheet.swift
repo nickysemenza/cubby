@@ -516,7 +516,7 @@ struct EntityFilterSheet: View {
         if !chips.isEmpty {
             Section("Active") {
                 ForEach(chips) { chip in
-                    HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                         Text(chip.label)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -528,8 +528,8 @@ struct EntityFilterSheet: View {
                         .buttonStyle(.borderless)
                         #if os(iOS)
                             .frame(
-                                minWidth: FieldGuideTokens.touchTarget,
-                                minHeight: FieldGuideTokens.touchTarget)
+                                minWidth: CubbyTokens.touchTarget,
+                                minHeight: CubbyTokens.touchTarget)
                         #endif
                         .contentShape(Rectangle())
                         .accessibilityLabel("Remove \(chip.label)")
@@ -668,7 +668,7 @@ struct EntityFilterSheet: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(summary)")
             }
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .accessibilityIdentifier("filter.\(filter.columnId).excluded")
         }
     }
@@ -719,7 +719,7 @@ struct EntityFilterSheet: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(value)")
                 }
-                .frame(minHeight: FieldGuideTokens.touchTarget)
+                .frame(minHeight: CubbyTokens.touchTarget)
             }
             TextField(
                 filter.placeholder,
@@ -754,7 +754,7 @@ struct EntityFilterSheet: View {
                     get: { draft.selects(token.value, in: filter, side: side) },
                     set: { draft.set(token.value, $0, for: filter, side: side) })
             )
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             // `@me` → `filter.<column>.me`, `@household` → `filter.<column>.household`.
             .accessibilityIdentifier("filter.\(filter.columnId).\(token.value.trimmingPrefix("@"))")
         }
@@ -764,7 +764,7 @@ struct EntityFilterSheet: View {
         } label: {
             LabeledContent("Choose…") {
                 if let target = filter.targetEntity, !ids.isEmpty {
-                    VStack(alignment: .trailing, spacing: FieldGuideTokens.Space.xs) {
+                    VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                         // The sheet's `names` already reads every picked record for its chips.
                         ForEach(ids, id: \.self) {
                             RecordSelectionIdentity(
@@ -775,7 +775,7 @@ struct EntityFilterSheet: View {
                     Text(side == .include ? "Any" : "None").foregroundStyle(.secondary)
                 }
             }
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -795,7 +795,7 @@ struct EntityFilterSheet: View {
                     get: { draft.includesSubtree(filter) }, set: { draft.setIncludesSubtree($0, for: filter) }
                 )
             )
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .accessibilityIdentifier("filter.\(filter.columnId).subtree")
         }
     }
@@ -807,13 +807,13 @@ struct EntityFilterSheet: View {
             toggle(!selected)
         } label: {
             HStack {
-                Text(label).foregroundStyle(FieldGuideTokens.graphite)
+                Text(label).foregroundStyle(CubbyTokens.foreground)
                 Spacer()
                 if selected {
-                    Image(systemName: "checkmark").foregroundStyle(FieldGuideTokens.interaction)
+                    Image(systemName: "checkmark").foregroundStyle(CubbyTokens.interaction)
                 }
             }
-            .frame(minHeight: FieldGuideTokens.touchTarget)
+            .frame(minHeight: CubbyTokens.touchTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

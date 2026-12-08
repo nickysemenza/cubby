@@ -13,16 +13,16 @@ import { memo, useMemo } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MarkdownText } from "~/entity/prose/markdown";
 import { wasm } from "~/lib/wasm";
-import { Panel } from "~/ui/layout/panel";
-import { Row } from "~/ui/layout/row";
-import { Stack } from "~/ui/layout/stack";
-import { Image } from "~/ui/media/image";
+import { Image } from "~/ui/domain/image";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { Description } from "~/ui/primitives/description";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Badge } from "~/ui/reui/badge";
-import { Description } from "~/ui/text/description";
-import { StatusText } from "~/ui/text/status-text";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import {
   entityDisplayImageKey,

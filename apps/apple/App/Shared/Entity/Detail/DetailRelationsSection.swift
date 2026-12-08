@@ -60,9 +60,9 @@ struct ConnectedRecordRow: View {
     let item: ConnectedRecord
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FieldGuideTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             NavigationLink(value: Route.entityDetail(item.target.entityKind, id: item.target.entityId)) {
-                RecordListRow(
+                CompactEntityRow(
                     title: item.target.label,
                     imageURL: item.target.imageURL,
                     symbol: EntityCatalog[item.target.entityKind].sfSymbol
@@ -86,13 +86,13 @@ struct RelationGroupHeading: View {
     var count: String? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: FieldGuideTokens.Space.sm) {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Text(title).font(.subheadline.weight(.semibold))
             if let count {
                 Text(count).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
             }
         }
-        .frame(minHeight: FieldGuideTokens.touchTarget)
+        .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
@@ -169,7 +169,7 @@ struct ConnectedRecordGroups: View {
             if view.totalCount > min(view.items.count, RelationSectionView.previewRows) {
                 NavigationLink(value: Route.connectedRecords(source, viewKey: view.viewKey)) {
                     Text("Open all · \(ValueFormat.count(view.totalCount))")
-                        .frame(minHeight: FieldGuideTokens.touchTarget)
+                        .frame(minHeight: CubbyTokens.touchTarget)
                 }
                 .accessibilityIdentifier("detail.relations.connected.\(view.viewKey)")
             }
@@ -192,7 +192,7 @@ struct SimilarRecordsGroup: View {
         } else {
             loading(
                 Text("Similar").font(.subheadline.weight(.semibold))
-                    .frame(minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minHeight: CubbyTokens.touchTarget)
                     .accessibilityAddTraits(.isHeader))
             if let group {
                 if group.status != .ready {
@@ -206,7 +206,7 @@ struct SimilarRecordsGroup: View {
                 ForEach(Array(group.items.prefix(visibleCount).enumerated()), id: \.offset) { indexed in
                     let proposal = indexed.element
                     NavigationLink(value: Route.entityDetail(proposal.entity, id: proposal.shortcode)) {
-                        RecordListRow(
+                        CompactEntityRow(
                             title: proposal.title, symbol: EntityCatalog[proposal.entity].sfSymbol
                         ) {
                             Text(
@@ -226,7 +226,7 @@ struct SimilarRecordsGroup: View {
                     Button("Show \(min(12, group.items.count - visibleCount)) more records") {
                         visibleCount += 12
                     }
-                    .frame(minHeight: FieldGuideTokens.touchTarget)
+                    .frame(minHeight: CubbyTokens.touchTarget)
                 }
             } else if error == nil {
                 LoadingIndicator(label: "Loading similar records")
