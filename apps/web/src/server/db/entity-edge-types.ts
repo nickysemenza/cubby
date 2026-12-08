@@ -4,7 +4,7 @@ import type { EntityManifest } from "@cubby/schemas/entity-manifest";
 import type { AnyColumn } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 
-import type { ENTITY_EDGES } from "./generated/entity-edges.gen";
+import type { ENTITY_EDGES } from "~/server/generated/entity-edges.gen";
 export interface EntityEdge {
   /** The FK column, on the referencing table, that points at this entity's `id`. */
   column: AnyColumn;

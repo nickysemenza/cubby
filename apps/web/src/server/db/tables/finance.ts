@@ -27,7 +27,6 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { externalSource } from "../external-identifier-tables";
 import {
   expense,
   financialTransaction,
@@ -35,7 +34,9 @@ import {
   purchase,
   sourceTransactionRecord,
   transactionImport,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
+import { externalSource } from "../external-identifier-tables";
 import { sqlEnumList } from "../sql-enum";
 
 export const financialTransactionAllocation = pgTable(

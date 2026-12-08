@@ -8,7 +8,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { run } from "./generated/entity-table-definitions.gen";
+import { run } from "~/server/generated/entity-table-definitions.gen";
 
 export const qualitySnapshotCohort = pgTable(
   "QualitySnapshotCohort",

@@ -56,12 +56,6 @@ import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { externalSource } from "~/server/db/external-identifier-tables";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
-import {
-  DECLARED_EDGE_MERGE_HOOKS,
-  DECLARED_EDGE_DELETE_HOOKS,
-} from "~/server/db/generated/declared-edges.gen";
 import {
   getDb,
   databaseForTransaction,
@@ -154,6 +148,12 @@ import {
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
+import {
+  DECLARED_EDGE_MERGE_HOOKS,
+  DECLARED_EDGE_DELETE_HOOKS,
+} from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { loadVendorPurchaseEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";

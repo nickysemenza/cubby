@@ -14,10 +14,6 @@ import {
   deviceInstallSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.deviceInstall.gen";
 import type { Database } from "~/server/db";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-} from "~/server/db/generated/declared-edges.gen";
 import { withTransaction } from "~/server/db/helpers/core";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { deviceInstall } from "~/server/db/schema";
@@ -30,6 +26,10 @@ import {
   defineRepository,
   type MutationReceipt,
 } from "~/server/entity-kernel/repo/repository";
+import {
+  DECLARED_EDGE_DELETE_HOOKS,
+  DECLARED_EDGE_DELETE_POLICIES,
+} from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";

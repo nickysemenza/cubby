@@ -3,13 +3,13 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
-import { product } from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { product } from "~/server/generated/identity-storage-tables.gen";
 
 export type ExternalIdPair = Pick<ExternalIdInput, "source" | "externalId"> &
   Partial<Pick<ExternalIdInput, "kind">>;

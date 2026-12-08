@@ -315,7 +315,7 @@ test("specifiers resolve against the alias and the importer", () => {
 test("services consume the nominal handle, not storage table or query capabilities", () => {
   const service = `${S}/domains/image/service/image-storage.service.ts`;
   for (const target of [
-    "db/generated/identity-storage-tables.gen",
+    "generated/identity-storage-tables.gen",
     "db/external-identifier-tables",
     "db/repository-access.boundary",
     "db/retained-tables",

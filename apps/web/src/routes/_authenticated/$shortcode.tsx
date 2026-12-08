@@ -11,12 +11,7 @@
  */
 
 import { parseShortcode } from "@cubby/shared";
-import {
-  createFileRoute,
-  Link,
-  notFound,
-  redirect,
-} from "@tanstack/react-router";
+import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 
 import {
   entityDetailParams,
@@ -24,10 +19,8 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
-import { Page } from "~/entity/page/page";
+import { ShortcodeNotFoundPage } from "~/features/shell/pages/shortcode-not-found-page";
 import { shortcodeHead } from "~/lib/page-title";
-import { Button } from "~/ui/primitives/button";
-import { EmptyState } from "~/ui/primitives/empty-state";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/$shortcode")({
@@ -52,26 +45,6 @@ export const Route = createFileRoute("/_authenticated/$shortcode")({
   },
   pendingComponent: DetailPagePending,
   errorComponent: RouteErrorComponent,
-  notFoundComponent: () => (
-    <Page variant="list" title="Not found">
-      <EmptyState
-        size="page"
-        description="This address doesn't match anything in Cubby."
-        action={
-          <>
-            <Button
-              variant="outline"
-              render={<Link to="/" />}
-              nativeButton={false}
-            >
-              Back to Today
-            </Button>
-          </>
-        }
-      >
-        Nothing found for that code
-      </EmptyState>
-    </Page>
-  ),
+  notFoundComponent: ShortcodeNotFoundPage,
   head: shortcodeHead,
 });

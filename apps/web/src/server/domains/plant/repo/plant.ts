@@ -13,7 +13,6 @@ import { uniq } from "es-toolkit";
 import { plantRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.plant.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { withTransaction } from "~/server/db/helpers/core";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { plant } from "~/server/db/schema";
@@ -26,6 +25,7 @@ import {
 } from "~/server/domains/plant/repo/windows";
 import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
 import { resolveNames } from "~/server/entity-kernel/resolve";
+import { DECLARED_EDGE_MERGE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
