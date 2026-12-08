@@ -19,7 +19,7 @@ import { dateSpanParts } from "~/lib/date-span";
 import { formatCount } from "~/lib/number-format";
 import { wasm } from "~/lib/wasm";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { getStatusBadgeProps } from "~/ui/data-ink/status-colors";
+import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
 import { RecordDot, RecordRow } from "~/ui/domain/record-list";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";

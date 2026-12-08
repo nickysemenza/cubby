@@ -91,10 +91,6 @@ import {
 } from "~/server/db/computed/product-category-sql";
 import { productClassificationEvidenceSql } from "~/server/db/computed/product-classification-evidence";
 import {
-  DECLARED_EDGE_DELETE_POLICIES,
-  DECLARED_EDGE_DELETE_HOOKS,
-} from "~/server/db/generated/declared-edges.gen";
-import {
   databaseForTransaction,
   getDb,
   isTransaction,
@@ -192,6 +188,10 @@ import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-id
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
+import {
+  DECLARED_EDGE_DELETE_POLICIES,
+  DECLARED_EDGE_DELETE_HOOKS,
+} from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntry,

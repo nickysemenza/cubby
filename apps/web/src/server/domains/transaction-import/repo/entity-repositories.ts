@@ -13,10 +13,6 @@ import {
 } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
-import {
-  DECLARED_EDGE_DELETE_HOOKS,
-  DECLARED_EDGE_DELETE_POLICIES,
-} from "~/server/db/generated/declared-edges.gen";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { sourceTransactionRecordSearch } from "~/server/domains/transaction-import/repo/search-read-source-transaction-record";
@@ -36,6 +32,10 @@ import {
   type MutationReceipt,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
+import {
+  DECLARED_EDGE_DELETE_HOOKS,
+  DECLARED_EDGE_DELETE_POLICIES,
+} from "~/server/generated/declared-edges.gen";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { type ListReadOptions } from "~/server/generic/list/repo/list-projection";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

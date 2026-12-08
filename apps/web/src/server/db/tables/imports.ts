@@ -39,7 +39,8 @@ import {
   run,
   vendor,
   vendorAccount,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
 import { sqlEnumList } from "../sql-enum";
 
 export const importSourceClaim = pgTable(

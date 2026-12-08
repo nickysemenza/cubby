@@ -1,12 +1,12 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 
 import { DetailPagePending } from "~/entity/navigation/route-pending";
-import { Page } from "~/entity/page/page";
-import { USDAFoodDetail } from "~/features/usda-food/usda-food-detail";
+import {
+  USDAFoodDetailPage,
+  USDAFoodNotFoundPage,
+} from "~/features/usda-food/pages/usda-food-detail-page";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { pageTitle } from "~/lib/page-title";
-import { EmptyState } from "~/ui/primitives/empty-state";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/usda/$id")({
@@ -21,16 +21,7 @@ export const Route = createFileRoute("/_authenticated/usda/$id")({
   pendingMs: 0,
   pendingMinMs: 0,
   errorComponent: RouteErrorComponent,
-  notFoundComponent: () => (
-    <Page variant="list" title="USDA food not found" entity="usda-food">
-      <EmptyState
-        size="page"
-        description="This USDA food record is not available in Cubby."
-      >
-        USDA food not found
-      </EmptyState>
-    </Page>
-  ),
+  notFoundComponent: USDAFoodNotFoundPage,
   head: ({ params, loaderData }) => ({
     meta: [
       {
@@ -44,17 +35,3 @@ export const Route = createFileRoute("/_authenticated/usda/$id")({
   }),
   component: USDAFoodDetailPage,
 });
-
-function USDAFoodDetailPage() {
-  const { id } = Route.useParams();
-  const numericId = parseInt(id, 10);
-
-  const { data: food } = useSuspenseQuery(
-    usdaFood.detail.queryOptions({ id: numericId }),
-  );
-
-  // Loader throws notFound() for null — guaranteed non-null at runtime
-  if (!food) throw notFound();
-
-  return <USDAFoodDetail id={numericId} food={food} />;
-}

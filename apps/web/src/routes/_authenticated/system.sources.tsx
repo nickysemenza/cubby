@@ -3,12 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { ensureEntityMetadata } from "~/entity/metadata";
-import { Page } from "~/entity/page/page";
-import { MailCoveragePage } from "~/features/email/mail-coverage";
-import {
-  SourcesObservability,
-  sourcesOverviewQueryOptions,
-} from "~/features/system/sources/sources-observability";
+import { SourcesPage } from "~/features/system/pages/sources-page";
+import { sourcesOverviewQueryOptions } from "~/features/system/sources/sources-observability";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { pageTitle } from "~/lib/page-title";
 
@@ -44,30 +40,5 @@ export const Route = createFileRoute("/_authenticated/system/sources")({
     void context.queryClient.prefetchQuery(sourcesOverviewQueryOptions());
   },
   head: () => ({ meta: [{ title: pageTitle("Sources") }] }),
-  component: CoverageRoute,
+  component: SourcesPage,
 });
-
-function CoverageRoute() {
-  const navigate = Route.useNavigate();
-  const { vendor, mailbox, account, view } = Route.useSearch();
-  return (
-    <Page variant="list" title="Sources" layout="full">
-      <SourcesObservability
-        mailCoverage={
-          <MailCoveragePage
-            vendorId={vendor}
-            mailboxId={mailbox}
-            accountId={account}
-            view={view}
-            onViewChange={(next) =>
-              void navigate({
-                search: (previous) => ({ ...previous, view: next }),
-                replace: true,
-              })
-            }
-          />
-        }
-      />
-    </Page>
-  );
-}

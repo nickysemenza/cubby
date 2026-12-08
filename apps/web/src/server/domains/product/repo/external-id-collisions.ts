@@ -5,11 +5,11 @@ import { groupBy } from "es-toolkit";
 
 import type { Database } from "~/server/db/database";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
-import { product } from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendorSourceIssuers } from "~/server/domains/product/repo/product-identifier-source";
+import { product } from "~/server/generated/identity-storage-tables.gen";
 
 const externalIdKey = (value: {
   source: string;

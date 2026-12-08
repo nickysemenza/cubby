@@ -19,7 +19,6 @@ import {
   externalIdKindCheckSql,
   externalIdPrimaryCheckSql,
 } from "~/server/db/external-id-schema";
-import { vendor } from "~/server/db/generated/identity-storage-tables.gen";
 import {
   baseTimestamps,
   softDeletedAt,
@@ -27,6 +26,7 @@ import {
   entityRef,
   entityRefFk,
 } from "~/server/db/schema-primitives";
+import { vendor } from "~/server/generated/identity-storage-tables.gen";
 
 export const externalSource = pgTable(
   "ExternalSource",

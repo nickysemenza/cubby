@@ -21,10 +21,6 @@ import {
 import { groupBy } from "es-toolkit";
 
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import {
-  product,
-  vendor,
-} from "~/server/db/generated/identity-storage-tables.gen";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries as unwrapDb,
@@ -45,6 +41,10 @@ import {
   type PurchaseSpendingLineInput,
 } from "~/server/domains/purchase/repo/purchase-spending-events";
 import { liveSettlementAllocationWhere } from "~/server/domains/purchase/repo/settlement-predicates";
+import {
+  product,
+  vendor,
+} from "~/server/generated/identity-storage-tables.gen";
 
 type PurchaseSpendingPurchase = {
   id: PurchaseShortcode;

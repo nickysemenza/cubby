@@ -1,7 +1,7 @@
 import { expenseSchemaBindings } from "~/entity/generated/entity-schema-bindings.expense.gen";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/db/generated/declared-edges.gen";
 import { recomputeRecipesForPriceAffectedProducts } from "~/server/domains/expense/repo/price-affected-recipes";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
+import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 
 import {
   createExpense,

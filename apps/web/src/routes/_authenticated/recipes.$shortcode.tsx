@@ -1,23 +1,16 @@
 import { nutritionBasis as nutritionBasisSchema } from "@cubby/schemas/nutrition";
-import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-import {
-  createFileRoute,
-  stripSearchParams,
-  useNavigate,
-} from "@tanstack/react-router";
+import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { entityDetailFor } from "~/entity/entity-detail";
-import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
 import { ensureEntityMetadata } from "~/entity/metadata";
-import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { DetailPagePending } from "~/entity/navigation/route-pending";
-import { Page } from "~/entity/page/page";
 import { ensureDetailRecord } from "~/entity/routing/detail-loader";
-import { detailPage, notFoundPage } from "~/entity/routing/detail-page";
-import EditRecipeForm from "~/features/recipe/edit-recipe";
+import {
+  RecipeDetailPage,
+  RecipeNotFoundPage,
+} from "~/features/recipe/pages/recipe-detail-page";
 import { shortcodeHead } from "~/lib/page-title";
-import { Button } from "~/ui/primitives/button";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 /**
@@ -43,51 +36,6 @@ const searchDefaults = {
   scale: undefined,
 } as const;
 
-function RecipeDetailBody({
-  recipe,
-}: {
-  recipe: EntityDetailByEntity["recipe"];
-}) {
-  const { edit: isEditing } = Route.useSearch();
-  const navigate = useNavigate();
-  if (!isEditing)
-    return <GenericEntityDetail entity="recipe" record={recipe} />;
-  const stopEditing = () => {
-    void navigate({ to: ".", search: { edit: undefined } });
-  };
-  return (
-    <Page
-      variant="detail"
-      entity="recipe"
-      title={recipe.name}
-      rawData={recipe}
-      heroNo={recipe.id}
-      heroActions={{
-        primary: (
-          <Button onClick={stopEditing} variant="outline" size="sm">
-            <XIcon />
-            Cancel
-          </Button>
-        ),
-      }}
-    >
-      <EditRecipeForm recipe={recipe} onCancel={stopEditing} />
-    </Page>
-  );
-}
-
-const RecipeNotFound = notFoundPage("recipe");
-
-// Bound to a const, not inlined into the options object: the router plugin's
-// splitter re-parses an inlined call expression with a JSX-less babel config,
-// so only the identifier path survives a page body that renders JSX.
-const RecipeDetailPage = detailPage({
-  entity: "recipe",
-  query: (shortcode) => entityDetailFor("recipe").queryOptions(shortcode),
-  render: (recipe) => <RecipeDetailBody recipe={recipe} />,
-  title: (recipe) => recipe.name,
-});
-
 export const Route = createFileRoute("/_authenticated/recipes/$shortcode")({
   validateSearch: searchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
@@ -105,7 +53,7 @@ export const Route = createFileRoute("/_authenticated/recipes/$shortcode")({
   pendingMs: 0,
   pendingMinMs: 0,
   errorComponent: RouteErrorComponent,
-  notFoundComponent: RecipeNotFound,
+  notFoundComponent: RecipeNotFoundPage,
   head: shortcodeHead,
   component: RecipeDetailPage,
 });

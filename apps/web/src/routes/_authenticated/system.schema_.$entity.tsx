@@ -1,10 +1,8 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { Link, createFileRoute, notFound } from "@tanstack/react-router";
+import { createFileRoute, notFound } from "@tanstack/react-router";
 
-import { Page } from "~/entity/page/page";
-import { EntitySchemaDetail } from "~/entity/platform/entity-schema-inspector";
+import { EntitySchemaPage } from "~/features/system/pages/entity-schema-page";
 import { pageTitle } from "~/lib/page-title";
-import { buttonVariants } from "~/ui/primitives/button";
 
 export const Route = createFileRoute("/_authenticated/system/schema_/$entity")({
   params: {
@@ -20,26 +18,3 @@ export const Route = createFileRoute("/_authenticated/system/schema_/$entity")({
     meta: [{ title: pageTitle(`${params.entity} schema`) }],
   }),
 });
-
-function EntitySchemaPage() {
-  const { entity } = Route.useParams();
-  return (
-    <Page
-      variant="list"
-      listChrome="workbench"
-      title="Entity schema"
-      bodyGutter="standard"
-      actions={
-        <Link
-          to="/system/schema"
-          search={{ entity }}
-          className={buttonVariants({ variant: "outline", size: "sm" })}
-        >
-          Back to schema sheet
-        </Link>
-      }
-    >
-      <EntitySchemaDetail entity={entity} />
-    </Page>
-  );
-}

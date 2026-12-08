@@ -5,11 +5,6 @@ import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
-  device,
-  deviceInstall,
-  ledgerParty,
-} from "~/server/db/generated/entity-table-definitions.gen";
-import {
   textArrayParam,
   columnArrayParam,
 } from "~/server/db/helpers/array-param";
@@ -18,6 +13,11 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import {
+  device,
+  deviceInstall,
+  ledgerParty,
+} from "~/server/generated/entity-table-definitions.gen";
 
 const backgroundRunPurposes = Object.entries(RUN_KINDS)
   .filter(([, kind]) => kind.trigger === "scheduled")

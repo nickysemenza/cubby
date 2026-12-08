@@ -12,7 +12,7 @@ import { useMemo } from "react";
 import { RecordMark } from "~/entity/components/record-mark";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { getStatusChartColor } from "~/ui/data-ink/status-colors";
+import { getStatusChartColor } from "~/ui/data-ink/status-tone";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { NoneValue } from "~/ui/primitives/none-value";
 

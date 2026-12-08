@@ -53,7 +53,8 @@ import {
   ledgerParty,
   run,
   vendor,
-} from "../generated/entity-table-definitions.gen";
+} from "~/server/generated/entity-table-definitions.gen";
+
 import { aiUsage } from "../retained-tables";
 
 export const emailCandidateObservation = pgTable(

@@ -46,7 +46,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import type { EntityEdgeOwner } from "~/server/db/entity-edge-types";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
-import { ENTITY_EDGE_OWNERS } from "~/server/db/generated/declared-edges.gen";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -58,6 +57,7 @@ import {
 } from "~/server/entity-kernel/repo/entity-identity";
 import { ENTITY_LIFECYCLE_REGISTRY } from "~/server/entity-kernel/repo/entity-lifecycle-registry";
 import { createAppError } from "~/server/errors/app-error";
+import { ENTITY_EDGE_OWNERS } from "~/server/generated/declared-edges.gen";
 import {
   type EntityListScaffold,
   repositoryConnectionRows,
