@@ -93,15 +93,17 @@ test("apps/web/src/styles.css overrides every literal color in dark mode with un
     return vars;
   };
 
-  const rootBlock = extractBlock(/^:root\s*\{([^}]+)\}/mu);
-  const darkBlock = extractBlock(/^:root\[data-theme="dark"\]\s*\{([^}]+)\}/mu);
+  const rootBlock = extractBlock(/^:root,\s*\[data-theme\]\s*\{([^}]+)\}/mu);
+  const darkBlock = extractBlock(
+    /^:root\[data-theme="dark"\],\s*\[data-theme="dark"\]\s*\{([^}]+)\}/mu,
+  );
 
   assert.deepEqual(
     [...rawColorLiteralVars(rootBlock)].filter(
       (name) => !declaredVars(darkBlock).has(name),
     ),
     [],
-    "Every literal color in :root must have a dark counterpart in :root[data-theme='dark'].",
+    "Every literal color in :root, [data-theme] must have a dark counterpart in [data-theme='dark'].",
   );
   assert.equal(
     /^:root\[data-hosted-workspace\]/mu.test(css),

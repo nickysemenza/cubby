@@ -1,0 +1,30 @@
+import { globSync } from "node:fs";
+import { join } from "node:path";
+
+import { expect, it } from "vitest";
+
+import { NON_VISUAL_UI_FILES, UI_SPECIMENS } from "./catalog";
+
+const src = join(import.meta.dirname, "../../..");
+
+it("registers every ui/ component file exactly once", () => {
+  const onDisk = globSync("ui/**/*.tsx", { cwd: src })
+    .filter((file) => !file.endsWith(".test.tsx"))
+    .sort();
+  const registered = [
+    ...UI_SPECIMENS.flatMap((specimen) => specimen.files),
+    ...NON_VISUAL_UI_FILES.map((entry) => entry.file),
+  ];
+  const known = new Set(registered);
+  const present = new Set(onDisk);
+
+  expect(onDisk.length).toBeGreaterThan(0);
+  expect(onDisk.filter((file) => !known.has(file))).toEqual([]);
+  expect(registered.filter((file) => !present.has(file))).toEqual([]);
+  expect(
+    registered.filter((file, index) => registered.indexOf(file) !== index),
+  ).toEqual([]);
+  expect(new Set(UI_SPECIMENS.map((specimen) => specimen.id)).size).toBe(
+    UI_SPECIMENS.length,
+  );
+});

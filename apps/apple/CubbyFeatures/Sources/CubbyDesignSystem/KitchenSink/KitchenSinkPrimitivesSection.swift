@@ -1,0 +1,325 @@
+import CubbyKit
+import SwiftUI
+
+/// Layer 2 — Primitives specimens (`CubbyButton`, `StatusPill`, `ActionChip`, `ChipCluster`,
+/// `ChoiceStrip`, `NativeCountBadge`).
+enum KitchenSinkPrimitivesSection {
+    static let entries: [DesignSystemCatalogEntry] = [
+        .rendered(
+            "cubbyButton",
+            layer: .primitives,
+            title: "CubbyButton & CubbyButtonStyle",
+            files: ["Primitives/CubbyButton.swift"],
+            summary:
+                "Primary, secondary, quiet, and destructive pill buttons with platform hit targets and full-width option."
+        ) { CubbyButtonSpecimen(config: $0) },
+        .rendered(
+            "statusPill",
+            layer: .primitives,
+            title: "StatusPill, KindExplanation & Eyebrow",
+            files: ["Primitives/StatusPill.swift"],
+            summary:
+                "Condition, record-state (8 roles in row/header sizes), and kind pills, plus KindExplanation disclosure and Text.cubbyEyebrow()."
+        ) { StatusPillSpecimen(config: $0) },
+        .rendered(
+            "actionChip",
+            layer: .primitives,
+            title: "ActionChip & ActionOutcome",
+            files: ["Primitives/ActionChip.swift"],
+            summary: "Action colour channel chips for pending create, link, change, and remove outcomes."
+        ) { ActionChipSpecimen(config: $0) },
+        .rendered(
+            "chipCluster",
+            layer: .primitives,
+            title: "ChipCluster",
+            files: ["Primitives/ChipCluster.swift"],
+            summary:
+                "Single-line horizontal chip cluster that collapses overflow into a tabular +N more readout."
+        ) { ChipClusterSpecimen(config: $0) },
+        .rendered(
+            "choiceStrip",
+            layer: .primitives,
+            title: "ChoiceStrip",
+            files: ["Primitives/ChoiceStrip.swift"],
+            summary: "Segmented picker on iOS and plain button strip on macOS for one-of-N row switchers."
+        ) { ChoiceStripSpecimen(config: $0) },
+        .rendered(
+            "nativeCountBadge",
+            layer: .primitives,
+            title: "NativeCountBadge",
+            files: ["Primitives/NativeCountBadge.swift"],
+            summary: "Plain, muted, monospaced-digit trailing record counts with no badge box."
+        ) { NativeCountBadgeSpecimen(config: $0) },
+    ]
+}
+
+private struct CubbyButtonSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var tapCount = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                CubbyButton(
+                    config.worstCase ? "Approve all 148 pending proposals now" : "Approve",
+                    systemImage: "checkmark",
+                    role: .primary
+                ) { tapCount += 1 }
+                CubbyButton(
+                    config.worstCase ? "Review conflicting vendor matches" : "Review",
+                    systemImage: "eye",
+                    role: .secondary
+                ) { tapCount += 1 }
+                CubbyButton(
+                    config.worstCase ? "Defer until next weekly inventory pass" : "Later",
+                    role: .quiet
+                ) { tapCount += 1 }
+                CubbyButton(
+                    config.worstCase ? "Discard all unsaved shelf changes" : "Discard",
+                    systemImage: "trash",
+                    role: .destructive
+                ) { tapCount += 1 }
+            }
+
+            HStack(spacing: CubbyTokens.Space.sm) {
+                CubbyButton("Disabled primary", role: .primary) {}
+                    .disabled(true)
+                CubbyButton("Disabled secondary", role: .secondary) {}
+                    .disabled(true)
+            }
+
+            CubbyButton(
+                config.worstCase
+                    ? "Full-width confirmation action with an unusually verbose household prompt"
+                    : "Full-width primary CTA",
+                systemImage: "checkmark.circle",
+                role: .primary,
+                fullWidth: true
+            ) { tapCount += 1 }
+
+            Text("Taps recorded: \(tapCount)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+private struct StatusPillSpecimen: View {
+    let config: KitchenSinkConfig
+
+    private var stateFixtures: [RecordState] {
+        let trailing =
+            config.worstCase
+            ? "Waiting on upstream reconciliation across 142 unverified receipt lines"
+            : "3 items waiting"
+        return [
+            RecordState(
+                option: LabeledOption(value: "needs_you", label: "Needs you", stage: .needsYou),
+                reason: config.worstCase
+                    ? "Confirm 12 duplicate product matches before posting" : "2 decisions",
+                waitReason: nil, waitLabel: nil, jobs: "4 pending review · 1 blocked", stalled: false),
+            RecordState(
+                option: LabeledOption(value: "stalled", label: "Stalled", stage: .stuck),
+                reason: trailing, waitReason: nil, waitLabel: nil, jobs: "2 backing off", stalled: true),
+            RecordState(
+                option: LabeledOption(value: "failed", label: "Failed", stage: .ended),
+                reason: "HTTP 502 from upstream", waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
+            RecordState(
+                option: LabeledOption(value: "running", label: "Running", stage: .working),
+                reason: nil, waitReason: "in_progress", waitLabel: "Scanning 18 photos",
+                jobs: "2 in progress · 16 queued", stalled: false),
+            RecordState(
+                option: LabeledOption(value: "queued", label: "Queued", stage: .waiting),
+                reason: nil, waitReason: "rate_limit", waitLabel: "Queued · retry in 4m",
+                jobs: "14 queued", stalled: false),
+            RecordState(
+                option: LabeledOption(value: "paused", label: "Paused", stage: .working),
+                reason: nil, waitReason: "paused", waitLabel: "Paused by member", jobs: nil, stalled: false),
+            RecordState(
+                option: LabeledOption(value: "done", label: "Done", stage: .done),
+                reason: nil, waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
+            RecordState(
+                option: LabeledOption(value: "ended", label: "Cancelled", stage: .ended),
+                reason: nil, waitReason: nil, waitLabel: nil, jobs: nil, stalled: false),
+        ]
+    }
+
+    private var sampleKindOption: LabeledOption {
+        LabeledOption(
+            value: "photo_inventory",
+            label: config.worstCase ? "Household photo inventory & pantry grouping" : "Photo import",
+            glyph: KitchenSinkFixtures.optionIcon(sfSymbol: "photo.stack")
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("Condition voice & category option").cubbyEyebrow()
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    StatusPill(text: "Neutral", tone: .neutral, symbol: "circle")
+                    StatusPill(text: "Complete", tone: .positive, symbol: "checkmark.circle.fill")
+                    StatusPill(text: "Needs data", tone: .warning, symbol: "exclamationmark.triangle.fill")
+                    StatusPill(text: "Overdue", tone: .destructive, symbol: "flame.fill")
+                    StatusPill(
+                        text: config.worstCase ? "Bulk dry-goods & specialty baking" : "Dry goods",
+                        color: CubbyTokens.categoryRamp[2],
+                        symbol: "tag",
+                        category: true
+                    )
+                }
+            }
+
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("State voice (.row size)").cubbyEyebrow()
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    ForEach(stateFixtures, id: \.option.value) { state in
+                        StatusPill(state: state, size: .row)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("State voice (.header size with live jobs)").cubbyEyebrow()
+                StatusPill(state: stateFixtures[0], size: .header)
+                StatusPill(state: stateFixtures[3], size: .header)
+            }
+
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text("Kind voice & KindExplanation").cubbyEyebrow()
+                StatusPill(kind: sampleKindOption)
+                KindExplanation(
+                    option: sampleKindOption,
+                    explanation: KitchenSinkFixtures.sampleOptionExplanation(worstCase: config.worstCase)
+                )
+            }
+        }
+    }
+}
+
+private struct ActionChipSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+            ForEach(ActionOutcome.allCases, id: \.self) { outcome in
+                ActionChip(outcome: outcome, text: label(for: outcome))
+            }
+        }
+    }
+
+    private func label(for outcome: ActionOutcome) -> String {
+        switch (outcome, config.worstCase) {
+        case (.create, false): "Create product"
+        case (.create, true): "Create normalized pantry product with GTIN-14"
+        case (.link, false): "Link receipt"
+        case (.link, true): "Link to existing Costco wholesale purchase order"
+        case (.change, false): "Update quantity"
+        case (.change, true): "Change storage location from Garage Bin 4 to Pantry"
+        case (.remove, false): "Remove duplicate"
+        case (.remove, true): "Remove superseded unconfirmed unit mapping"
+        }
+    }
+}
+
+private struct ChipClusterSpecimen: View {
+    let config: KitchenSinkConfig
+
+    private struct TagItem: Identifiable {
+        let id: String
+        let name: String
+        let tone: StatusPill.Tone
+    }
+
+    private var tags: [TagItem] {
+        if config.worstCase {
+            return [
+                TagItem(id: "1", name: "Organic Whole-Grain", tone: .positive),
+                TagItem(id: "2", name: "Pantry Shelf B-14", tone: .neutral),
+                TagItem(id: "3", name: "Expiring Soon", tone: .warning),
+                TagItem(id: "4", name: "Low Stock Alert", tone: .destructive),
+                TagItem(id: "5", name: "Bulk Wholesale", tone: .neutral),
+                TagItem(id: "6", name: "Gluten-Free Verified", tone: .positive),
+                TagItem(id: "7", name: "Unreconciled Invoice", tone: .warning),
+                TagItem(id: "8", name: "Needs Nutrition", tone: .warning),
+            ]
+        }
+        return [
+            TagItem(id: "1", name: "Pantry", tone: .neutral),
+            TagItem(id: "2", name: "Verified", tone: .positive),
+            TagItem(id: "3", name: "Organic", tone: .positive),
+            TagItem(id: "4", name: "Low stock", tone: .warning),
+            TagItem(id: "5", name: "Baking", tone: .neutral),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text("Full available width").cubbyEyebrow()
+            ChipCluster(tags, label: \.name, more: config.worstCase ? 4 : 0) { tag in
+                StatusPill(text: tag.name, tone: tag.tone)
+            }
+
+            Text("Constrained width (240 pt)").cubbyEyebrow()
+            ChipCluster(tags, label: \.name, more: config.worstCase ? 4 : 0) { tag in
+                StatusPill(text: tag.name, tone: tag.tone)
+            }
+            .frame(maxWidth: 240, alignment: .leading)
+            .padding(CubbyTokens.Space.sm)
+            .sunroomSurface(.well)
+        }
+    }
+}
+
+private struct ChoiceStripSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var mode = "sweep"
+    @State private var scale = "1x"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            ChoiceStrip(
+                "Count mode",
+                selection: $mode,
+                options: [
+                    ("sweep", config.worstCase ? "Continuous sweep" : "Sweep"),
+                    ("recount", config.worstCase ? "Guarded shelf recount" : "Recount"),
+                ]
+            )
+            ChoiceStrip(
+                "Recipe yield",
+                selection: $scale,
+                options: [
+                    ("0.5x", "½×"),
+                    ("1x", "1×"),
+                    ("2x", "2×"),
+                    ("custom", config.worstCase ? "Custom weight" : "Custom"),
+                ],
+                showsTitle: true
+            )
+            Text("Selected: mode=\(mode), yield=\(scale)")
+                .font(.caption.monospaced())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+private struct NativeCountBadgeSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        WellInset {
+            row("Pantry products", count: config.worstCase ? 1_428_900 : 184)
+            row("Active recipes", count: config.worstCase ? 48_320 : 42)
+            row("Pending imports", count: 0)
+        }
+    }
+
+    private func row(_ title: String, count: Int) -> some View {
+        HStack {
+            Text(title).font(.subheadline)
+            Spacer()
+            NativeCountBadge(count: count)
+        }
+    }
+}

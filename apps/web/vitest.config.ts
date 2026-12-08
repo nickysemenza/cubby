@@ -186,6 +186,7 @@ const requiredCapabilityTests = [
   "src/features/finance/financial-booking-review.preview.test.tsx",
   "src/ui/data-ink/table/table-density.preview.test.tsx",
   "src/ui/data-ink/table/rendered-column-fit.preview.test.tsx",
+  "src/features/system/ui-catalog/ui-catalog.preview.test.tsx",
 ];
 
 const mcpContractTests = [

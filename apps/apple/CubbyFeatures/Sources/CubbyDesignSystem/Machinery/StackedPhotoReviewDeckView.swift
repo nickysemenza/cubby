@@ -62,8 +62,11 @@ package struct StackedPhotoReviewDeckView: View {
     /// removal transition reads the decision made in the same update that removed the card.
     @State private var exit = DeckExit()
     @AccessibilityFocusState private var focus: DeckFocus?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     package var body: some View {
         let byID = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -292,7 +295,10 @@ private struct DeckCard: View {
 
     @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.75)))
     private var drag: CGSize = .zero
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     private static let threshold: CGFloat = 110
     private static let flingVelocity: CGFloat = 700

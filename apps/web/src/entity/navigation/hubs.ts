@@ -13,6 +13,7 @@ import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { SwatchesIcon } from "@phosphor-icons/react/dist/csr/Swatches";
 import { TrayArrowDownIcon } from "@phosphor-icons/react/dist/csr/TrayArrowDown";
 import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
@@ -31,6 +32,8 @@ export type HubTab = {
   name: string;
   icon: Icon;
   entity?: BrowserRoutedEntity;
+  /** Other names search matches for this page. */
+  aliases?: readonly string[];
 };
 
 /**
@@ -207,6 +210,13 @@ export const HUBS: readonly Hub[] = [
         label: "Schema",
         name: "Schema",
         icon: TreeStructureIcon,
+      },
+      {
+        to: "/system/ui",
+        label: "UI",
+        name: "Design system",
+        icon: SwatchesIcon,
+        aliases: ["UI kitchen sink", "Sunroom components"],
       },
     ],
   },

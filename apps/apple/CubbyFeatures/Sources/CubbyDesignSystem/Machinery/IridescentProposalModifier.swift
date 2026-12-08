@@ -45,8 +45,11 @@ private struct IridescentBorder: View {
     let cornerRadius: CGFloat
     let lineWidth: CGFloat
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.previewReduceMotion) private var previewReduceMotion
     @State private var turn: Double = 0
+
+    private var reduceMotion: Bool { systemReduceMotion || previewReduceMotion }
 
     var body: some View {
         GeometryReader { proxy in

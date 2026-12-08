@@ -19,9 +19,9 @@
   --record-sheet-pad: 0.75rem;
   --record-machinery-width: 18.75rem;
   --record-ghost-height: 1.75rem;
-  --record-machinery-surface: var(--sidebar);
 }
 .record-workspace {
+  --record-machinery-surface: var(--sidebar);
   min-width: 0;
   display: flex;
   flex-direction: column;

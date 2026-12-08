@@ -75,6 +75,228 @@ const assetRoles = {
 } as const;
 
 type ColorRole = typeof tokens.colors.signal;
+type ColorRoleName = keyof typeof tokens.colors;
+
+interface TokenColorGroupDef {
+  readonly id: string;
+  readonly label: string;
+  readonly rule: string;
+  readonly roles: readonly ColorRoleName[];
+}
+
+// Single source of truth for how Sunroom colour tokens group in Web (/system/ui)
+// and Apple (DesignSystemKitchenSinkView). Every key in tokens.json must appear
+// in exactly one group; adding a color fails `pnpm check:design-tokens` until grouped.
+const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
+  {
+    id: "surfaces",
+    label: "Surface ladder",
+    rule: "Concentric Canvas → Tray → Sheet → Well.",
+    roles: ["canvas", "tray", "surface", "inset"],
+  },
+  {
+    id: "neutrals",
+    label: "Neutrals and ink",
+    rule: "The paper ladder hairlines and its text.",
+    roles: [
+      "foreground",
+      "foreground-secondary",
+      "graphite-secondary",
+      "hairline",
+      "hairline-strong",
+      "input-border",
+      "slate",
+      "neutral-status",
+    ],
+  },
+  {
+    id: "domains",
+    label: "Domain = Place",
+    rule: "A record's home area. Never encodes condition.",
+    roles: [
+      "domain-plan",
+      "domain-cook",
+      "domain-pantry",
+      "domain-garden",
+      "domain-house",
+      "domain-purchases",
+      "domain-finance",
+      "domain-plan-surface",
+      "domain-cook-surface",
+      "domain-pantry-surface",
+      "domain-garden-surface",
+      "domain-house-surface",
+      "domain-purchases-surface",
+      "domain-finance-surface",
+    ],
+  },
+  {
+    id: "conditions",
+    label: "Condition = State",
+    rule: "Always a glyph plus a label, never colour alone.",
+    roles: [
+      "positive",
+      "positive-surface",
+      "warning",
+      "warning-ink",
+      "warning-surface",
+      "destructive",
+      "destructive-surface",
+      "info",
+      "info-surface",
+    ],
+  },
+  {
+    id: "attention",
+    label: "Attention = Citron",
+    rule: "Needs You badges and live counts only.",
+    roles: ["signal", "signal-ink"],
+  },
+  {
+    id: "urgency",
+    label: "Urgency = Terracotta",
+    rule: "Low stock, overdue, the telemetry now line.",
+    roles: ["urgency", "urgency-surface"],
+  },
+  {
+    id: "interaction",
+    label: "Primary action and link",
+    rule: "One filled CTA per view; links are blue.",
+    roles: [
+      "interaction",
+      "interaction-hover",
+      "on-accent",
+      "link",
+      "link-surface",
+      "action-create",
+      "action-create-surface",
+      "action-change",
+      "action-change-surface",
+    ],
+  },
+  {
+    id: "work",
+    label: "Work states",
+    rule: "Dispatch, runs and progress meters.",
+    roles: [
+      "work-needs-ink",
+      "work-running",
+      "work-done",
+      "work-failed",
+      "work-stalled",
+      "work-stalled-mark",
+      "work-queued",
+      "work-paused",
+      "work-progress-done",
+    ],
+  },
+  {
+    id: "categories",
+    label: "Categories",
+    rule: "Chart series and category tints, in order.",
+    roles: [
+      "category-1",
+      "category-2",
+      "category-3",
+      "category-4",
+      "category-5",
+      "category-6",
+      "category-7",
+      "category-8",
+    ],
+  },
+];
+
+const SPACE_STEPS = [
+  ["xs", "space-1"],
+  ["sm", "space-2"],
+  ["md", "space-3"],
+  ["lg", "space-4"],
+  ["xl", "space-5"],
+  ["xxl", "space-6"],
+] as const;
+
+const RADIUS_STEPS = [
+  ["tray", "radius-tray"],
+  ["sheet", "radius-sheet"],
+  ["well", "radius-well"],
+  ["control", "radius-control"],
+  ["panel", "radius-panel"],
+  ["chip", "radius-chip"],
+  ["pill", "radius-pill"],
+] as const;
+
+const assetByRole = new Map<string, string>(
+  Object.entries(assetRoles).map(([asset, role]) => [role, asset]),
+);
+
+function assertColorGroupsCoverAll(colors: Record<string, ColorRole>) {
+  const seen = new Set<string>();
+  for (const group of TOKEN_COLOR_GROUPS) {
+    for (const role of group.roles) {
+      if (!(role in colors)) {
+        throw new Error(
+          `Token color group "${group.id}" names unknown role: ${role}`,
+        );
+      }
+      if (seen.has(role)) {
+        throw new Error(`Token color role appears in multiple groups: ${role}`);
+      }
+      seen.add(role);
+    }
+  }
+  const missing = Object.keys(colors).filter((role) => !seen.has(role));
+  if (missing.length > 0) {
+    throw new Error(
+      `Ungrouped color roles in tokens.json: ${missing.join(", ")}`,
+    );
+  }
+}
+
+export function renderCatalogJson(values: Record<string, string>) {
+  const pxValue = (token: string) => {
+    const raw = values[token];
+    if (!raw || !/^\d+px$/.test(raw)) {
+      throw new Error(`Invalid metric ${token}: ${raw}`);
+    }
+    return Number(raw.slice(0, -2));
+  };
+  const json = `${JSON.stringify(
+    {
+      colorGroups: TOKEN_COLOR_GROUPS.map((group) => ({
+        id: group.id,
+        label: group.label,
+        rule: group.rule,
+        names: [...group.roles],
+      })),
+      radii: RADIUS_STEPS.map(([name, token]) => ({
+        name,
+        token,
+        value: values[token],
+        px: pxValue(token),
+      })),
+      spaces: SPACE_STEPS.map(([name, token]) => ({
+        name,
+        token,
+        value: values[token],
+        px: pxValue(token),
+      })),
+    },
+    null,
+    2,
+  )}\n`;
+  // Match oxfmt's single-line collapse for short string arrays so `--check` agrees with formatted output.
+  return json.replace(
+    /^([ ]+"names": )\[\n((?:[ ]+"[^"]+",?\n)+)[ ]+\]/gm,
+    (whole, prefix: string, body: string) => {
+      const items = [...body.matchAll(/"([^"]+)"/g)].map((m) =>
+        JSON.stringify(m[1]),
+      );
+      const inline = `${prefix}[${items.join(", ")}]`;
+      return inline.length <= 80 ? inline : whole;
+    },
+  );
+}
 
 export function renderBrandCss(
   roles: Record<string, ColorRole>,
@@ -84,7 +306,10 @@ export function renderBrandCss(
   const iridFormatted = formatGradientCss(iridescentCss);
   const lines = [
     "/* Generated from tokens.json. Edit the source and run pnpm generate. */",
-    ":root {",
+    "/* A nested data-theme subtree re-scopes either palette (the /system/ui",
+    "   side-by-side panes), so a Light pane renders inside Warm Dark and back. */",
+    ":root,",
+    '[data-theme="light"] {',
     ...Object.entries(roles).map(
       ([name, role]) => `  --brand-${name}: ${role.light.toLowerCase()};`,
     ),
@@ -95,6 +320,23 @@ export function renderBrandCss(
         : declaration;
     }),
     `  --brand-iridescent-border: ${iridFormatted};`,
+    "  --brand-elevation-sheet:\n    0 1px 2px rgb(26 25 22 / 0.05), 0 4px 14px rgb(26 25 22 / 0.035);",
+    "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);",
+    "}",
+    "",
+    ':root[data-theme="dark"],',
+    '[data-theme="dark"] {',
+    ...Object.entries(roles).map(
+      ([name, role]) => `  --brand-${name}: ${role.dark.toLowerCase()};`,
+    ),
+    "  --brand-elevation-sheet:\n    0 1px 2px rgb(0 0 0 / 0.35), 0 6px 18px rgb(0 0 0 / 0.25);",
+    "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35),\n    0 0 0 1px rgb(242 239 232 / 0.06);",
+    "}",
+    "",
+    "/* Aliases resolve where they are declared, so each themed subtree redeclares",
+    "   them instead of inheriting the root scheme's resolved colours. */",
+    ":root,",
+    "[data-theme] {",
     "  --positive: var(--brand-positive);",
     "  --warning: var(--brand-warning);",
     "  --warning-ink: var(--brand-warning-ink);",
@@ -115,18 +357,8 @@ export function renderBrandCss(
       (_, index) =>
         `  --category-${index + 1}: var(--brand-category-${index + 1});`,
     ),
-    "  --brand-elevation-sheet:\n    0 1px 2px rgb(26 25 22 / 0.05), 0 4px 14px rgb(26 25 22 / 0.035);",
-    "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);",
     "  --brand-focus-ring:\n    0 0 0 2px var(--brand-surface), 0 0 0 4px var(--brand-link);",
     "  --rule-ink: 1px solid var(--brand-hairline);",
-    "}",
-    "",
-    ':root[data-theme="dark"] {',
-    ...Object.entries(roles).map(
-      ([name, role]) => `  --brand-${name}: ${role.dark.toLowerCase()};`,
-    ),
-    "  --brand-elevation-sheet:\n    0 1px 2px rgb(0 0 0 / 0.35), 0 6px 18px rgb(0 0 0 / 0.25);",
-    "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35),\n    0 0 0 1px rgb(242 239 232 / 0.06);",
     "}",
     "",
   ];
@@ -298,6 +530,68 @@ export function renderMetricsSwift(
     "        default: nil",
     "        }",
     "    }",
+    "",
+    "    struct ColorRoleDescriptor: Identifiable, Sendable {",
+    "        let id: String",
+    "        let assetName: String",
+    "    }",
+    "",
+    "    struct ColorGroupDescriptor: Identifiable, Sendable {",
+    "        let id: String",
+    "        let label: String",
+    "        let rule: String",
+    "        let roles: [ColorRoleDescriptor]",
+    "    }",
+    "",
+    "    struct MetricStep: Identifiable, Sendable {",
+    "        let id: String",
+    "        let value: CGFloat",
+    "    }",
+    "",
+    "    static let colorGroups: [ColorGroupDescriptor] = [",
+    ...TOKEN_COLOR_GROUPS.map((group) => {
+      const swiftRoles = group.roles
+        .map((role) => {
+          const asset = assetByRole.get(role);
+          return asset ? { role, asset } : null;
+        })
+        .filter(
+          (entry): entry is { role: ColorRoleName; asset: string } =>
+            entry !== null,
+        );
+      return [
+        "        ColorGroupDescriptor(",
+        `            id: ${JSON.stringify(group.id)},`,
+        `            label: ${JSON.stringify(group.label)},`,
+        `            rule: ${JSON.stringify(group.rule)},`,
+        "            roles: [",
+        ...swiftRoles.map(
+          ({ role, asset }) =>
+            `                ColorRoleDescriptor(id: ${JSON.stringify(role)}, assetName: ${JSON.stringify(asset)}),`,
+        ),
+        "            ]",
+        "        ),",
+      ].join("\n");
+    }),
+    "    ]",
+    "",
+    "    static let spaceSteps: [MetricStep] = [",
+    ...SPACE_STEPS.map(([name, token]) => {
+      const id = token.replace(/-([a-z\d])/g, (_, letter: string) =>
+        letter.toUpperCase(),
+      );
+      return `        MetricStep(id: ${JSON.stringify(name)}, value: ${id}),`;
+    }),
+    "    ]",
+    "",
+    "    static let radiusSteps: [MetricStep] = [",
+    ...RADIUS_STEPS.map(([name, token]) => {
+      const id = token.replace(/-([a-z\d])/g, (_, letter: string) =>
+        letter.toUpperCase(),
+      );
+      return `        MetricStep(id: ${JSON.stringify(name)}, value: ${id}),`;
+    }),
+    "    ]",
     "}",
     "",
   ].join("\n");
@@ -399,10 +693,16 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
 function main() {
   const { colors, values, iridescentProposalBorder } = tokens;
   assertContrastFloors(colors);
+  assertColorGroupsCoverAll(colors);
   const check = process.argv.includes("--check");
   sync(
     join(root, "packages/design-tokens/brand.css"),
     renderBrandCss(colors, values, iridescentProposalBorder.css),
+    check,
+  );
+  sync(
+    join(root, "packages/design-tokens/catalog.json"),
+    renderCatalogJson(values),
     check,
   );
   sync(

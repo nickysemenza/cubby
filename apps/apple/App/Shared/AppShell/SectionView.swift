@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyDesignSystem
 import CubbyKit
 import CubbyPhoto
 import CubbyRecords
@@ -82,7 +83,162 @@ struct AppRouteDestinationView: View {
             EntityListView(key: key, filters: filters, savedViewID: savedView)
         case .locationPhotoPass(let scope): LocationPhotoPassView(scope: scope)
         case .dev: DevView()
+        case .designSystem(let layer):
+            DesignSystemKitchenSinkView(
+                initialLayer: layer,
+                entityChromeEntries: KitchenSinkEntityChromeCatalog.entries
+            )
         case .settings: SettingsView()
+        }
+    }
+}
+
+/// Curated higher-module chrome (`CubbyRecords`, `CubbyAppCore`) injected into
+/// `DesignSystemKitchenSinkView` as standard `DesignSystemCatalogEntry` items so search, card
+/// chrome, counts, and Worst-case simulation stay unified with `CubbyDesignSystem`.
+private enum KitchenSinkEntityChromeCatalog {
+    static let entries: [DesignSystemCatalogEntry] = [
+        .entityChrome(
+            "entityRefPill",
+            title: "EntityRefPill",
+            files: ["CubbyRecords/Entity/Reference/EntityRefPill.swift"],
+            summary:
+                "Selectable record choice pill across domains with type codes, facts, badges, and disabled state."
+        ) { EntityRefPillSpecimen(config: $0) },
+        .entityChrome(
+            "openOnWebButton",
+            title: "OpenOnWebButton",
+            files: ["CubbyAppCore/AppShell/OpenOnWebButton.swift"],
+            summary:
+                "Reviewed web handoff control with Safari symbol, trailing arrow, and Copy link context menu."
+        ) { OpenOnWebButtonSpecimen(config: $0) },
+    ]
+}
+
+private struct EntityRefPillSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var selectedID = "PRD-4K7M"
+
+    private var sampleRefs: [(ref: RecordReference, fact: String?, badge: String?, disabled: Bool)] {
+        [
+            (
+                RecordReference(
+                    entity: .product,
+                    id: "PRD-4K7M",
+                    title: config.pick(
+                        "Extra-Virgin Olive Oil",
+                        "Extra-Virgin Cold-Pressed Koroneiki Olive Oil, 3 L Tin (Case of 6)"
+                    ),
+                    emoji: "🫒"
+                ),
+                config.pick("750 mL", "18,000 mL · 6 tins"),
+                "default",
+                false
+            ),
+            (
+                RecordReference(
+                    entity: .recipe,
+                    id: "RCP-2M8K",
+                    title: config.pick(
+                        "Sheet-Pan Lemon Chicken",
+                        "Slow-Roasted Meyer Lemon & Rosemary Sheet-Pan Chicken with Preserved Olives"
+                    ),
+                    emoji: "🍋"
+                ),
+                config.pick("4 servings", "12 servings"),
+                nil,
+                false
+            ),
+            (
+                RecordReference(
+                    entity: .location,
+                    id: "LOC-A3F2",
+                    title: config.pick(
+                        "Pantry Shelf B",
+                        "Basement / Utility Room / Tall Steel Shelving Unit / Clear Bin #3"
+                    )
+                ),
+                config.pick("18 items", "1,482 items"),
+                nil,
+                false
+            ),
+            (
+                RecordReference(
+                    entity: .purchase,
+                    id: "PUR-9Q1T",
+                    title: config.pick(
+                        "Local Co-op Order #4182",
+                        "Northern Distribution Wholesale Partners Consolidated Quarterly Order #418299"
+                    )
+                ),
+                config.pick("$84.20", "$14,829.75"),
+                nil,
+                false
+            ),
+            (
+                RecordReference(
+                    entity: .task,
+                    id: "TSK-5V3N",
+                    title: "Replace water filter"
+                ),
+                nil,
+                "disabled",
+                true
+            ),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                ForEach(sampleRefs, id: \.ref.id) { item in
+                    EntityRefPill(
+                        reference: item.ref,
+                        selected: selectedID == item.ref.id,
+                        showsTypeCode: true,
+                        fact: item.fact,
+                        badge: item.badge,
+                        disabled: item.disabled,
+                        allowsOpenRecord: false
+                    ) {
+                        selectedID = item.ref.id
+                    }
+                }
+            }
+            Text("Selected pill: \(selectedID) (synthetic preview — open disabled)")
+                .font(.caption.monospaced())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+private struct OpenOnWebButtonSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var lastTappedPath: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            OpenOnWebButton(
+                target: .record(key: .product, id: "PRD-4K7M", section: "data-quality"),
+                label: config.pick(
+                    "Review data quality on web",
+                    "Review synthetic product data quality, provenance & enrichment gaps on web"
+                ),
+                onOpenOverride: { lastTappedPath = $0.path }
+            )
+            OpenOnWebButton(
+                target: .route(path: "/work"),
+                label: config.pick(
+                    "Open Work on web",
+                    "Open Household Work Queue & Reconciliation Inbox on web"
+                ),
+                onOpenOverride: { lastTappedPath = $0.path }
+            )
+            if let lastTappedPath {
+                Text("Preview intercepted browser launch → \(lastTappedPath)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
         }
     }
 }

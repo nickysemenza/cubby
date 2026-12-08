@@ -15,6 +15,7 @@ import Foundation
 /// - `cubby://today` opens Today.
 /// - `cubby://search` opens the Search tab (home-screen quick action).
 /// - `cubby://dev` opens the Dev screen.
+/// - `cubby://ui` opens the Design System kitchen sink (`cubby://ui?layer=<name>` jumps to a layer).
 /// - `cubby://activity` opens Activity; `cubby://activity/<IPR-…|RUN-…>` opens that Image job or
 ///   Run beside it (both are catalog entities; the prefix chooses the detail).
 /// - `cubby://activity/local/<id>` opens one running device-local activity.
@@ -37,6 +38,7 @@ public enum CubbyLink: Sendable, Hashable {
     case identify
     case search
     case dev
+    case designSystem(layer: String?)
     case activity(run: String?)
     case localActivity(String)
     case cliAuth(port: UInt16, nonce: String)
@@ -86,6 +88,9 @@ public enum CubbyLink: Sendable, Hashable {
             self = .search
         case ("dev", 0):
             self = .dev
+        case ("ui", 0):
+            guard let layer = Self.designSystemLayer(components.queryItems) else { return nil }
+            self = .designSystem(layer: layer)
         case ("activity", 0):
             self = .activity(run: nil)
         case ("activity", 1):
@@ -121,6 +126,16 @@ public enum CubbyLink: Sendable, Hashable {
             raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
         else { return nil }
         return raw
+    }
+
+    /// Absent → `.some(nil)` (all layers); a safe ASCII layer token → `.some(layer)`; malformed → `nil`.
+    private static func designSystemLayer(_ queryItems: [URLQueryItem]?) -> String?? {
+        let matches = (queryItems ?? []).filter { $0.name == "layer" }
+        if matches.isEmpty { return .some(nil) }
+        guard matches.count == 1, let raw = matches[0].value, !raw.isEmpty, raw.count <= 40,
+            raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return .some(raw)
     }
 
     /// A `cli-auth` link carries exactly one numeric port and one nonce. Anything else is a
@@ -168,6 +183,9 @@ public enum CubbyLink: Sendable, Hashable {
             components.host = "search"
         case .dev:
             components.host = "dev"
+        case .designSystem(let layer):
+            components.host = "ui"
+            components.queryItems = layer.map { [URLQueryItem(name: "layer", value: $0)] }
         case .activity(let run):
             components.host = "activity"
             components.path = run.map { "/\($0)" } ?? ""

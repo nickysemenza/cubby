@@ -312,6 +312,30 @@ struct NavigationTests {
         #endif
     }
 
+    @Test func designSystemDeepLinkAndHelperFollowPlatformShell() {
+        let navigator = Navigator()
+        navigator.section = .photos
+
+        navigator.open(.designSystem(layer: "machinery"))
+
+        #expect(navigator.launchLinkApplied)
+        #if os(iOS)
+            #expect(navigator.section == .photos)
+            #expect(navigator.paths[.browse] == [.designSystem(layer: "machinery")])
+        #else
+            #expect(navigator.section == .dev)
+            #expect(navigator.paths[.dev] == [.designSystem(layer: "machinery")])
+        #endif
+
+        navigator.openDesignSystem()
+        #if os(iOS)
+            #expect(navigator.paths[.browse]?.last == .designSystem(layer: nil))
+        #else
+            #expect(navigator.section == .dev)
+            #expect(navigator.paths[.dev] == [.designSystem(layer: nil)])
+        #endif
+    }
+
     @Test func menuCommandsTargetTheRecordInFrontThenTheList() {
         let navigator = Navigator()
         let handoff = WebHandoff(baseURL: URL(string: "https://cubby.example.invalid")!)

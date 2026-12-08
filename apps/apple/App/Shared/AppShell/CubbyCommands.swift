@@ -74,6 +74,9 @@ struct CubbyCommands: Commands {
                 }
                 Divider()
                 devButton
+                Button("Design System") {
+                    AppModel.active?.navigator.openDesignSystem()
+                }
             }
         #else
             CommandGroup(after: .toolbar) {

@@ -21,6 +21,8 @@ package enum Route: Hashable, Codable {
     case locationPhotoPass(scope: LocationCode?)
     /// Dev is a pushed screen on iOS (see `AppSection.tabs`), reached via `Navigator.openDev()`.
     case dev
+    /// Sunroom Hybrid design system kitchen sink, optionally focused on one layer (`cubby://ui`).
+    case designSystem(layer: String? = nil)
     case settings
 }
 

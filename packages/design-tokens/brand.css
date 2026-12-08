@@ -1,5 +1,8 @@
 /* Generated from tokens.json. Edit the source and run pnpm generate. */
-:root {
+/* A nested data-theme subtree re-scopes either palette (the /system/ui
+   side-by-side panes), so a Light pane renders inside Warm Dark and back. */
+:root,
+[data-theme="light"] {
   --brand-foreground: #1a1916;
   --brand-foreground-secondary: #4d4a43;
   --brand-graphite-secondary: #68635a;
@@ -101,39 +104,14 @@
     #c38bff,
     #f59e6b
   );
-  --positive: var(--brand-positive);
-  --warning: var(--brand-warning);
-  --warning-ink: var(--brand-warning-ink);
-  --destructive: var(--brand-destructive);
-  --slate: var(--brand-slate);
-  --positive-surface: var(--brand-positive-surface);
-  --warning-surface: var(--brand-warning-surface);
-  --destructive-surface: var(--brand-destructive-surface);
-  --info: var(--brand-info);
-  --info-surface: var(--brand-info-surface);
-  --neutral-status: var(--brand-neutral-status);
-  --urgency: var(--brand-urgency);
-  --urgency-surface: var(--brand-urgency-surface);
-  --signal-ink: var(--brand-signal-ink);
-  --link-surface: var(--brand-link-surface);
-  --category-1: var(--brand-category-1);
-  --category-2: var(--brand-category-2);
-  --category-3: var(--brand-category-3);
-  --category-4: var(--brand-category-4);
-  --category-5: var(--brand-category-5);
-  --category-6: var(--brand-category-6);
-  --category-7: var(--brand-category-7);
-  --category-8: var(--brand-category-8);
   --brand-elevation-sheet:
     0 1px 2px rgb(26 25 22 / 0.05), 0 4px 14px rgb(26 25 22 / 0.035);
   --brand-elevation-popover:
     0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);
-  --brand-focus-ring:
-    0 0 0 2px var(--brand-surface), 0 0 0 4px var(--brand-link);
-  --rule-ink: 1px solid var(--brand-hairline);
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+[data-theme="dark"] {
   --brand-foreground: #f2efe8;
   --brand-foreground-secondary: #b9b4aa;
   --brand-graphite-secondary: #9e978b;
@@ -204,4 +182,36 @@
   --brand-elevation-popover:
     0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35),
     0 0 0 1px rgb(242 239 232 / 0.06);
+}
+
+/* Aliases resolve where they are declared, so each themed subtree redeclares
+   them instead of inheriting the root scheme's resolved colours. */
+:root,
+[data-theme] {
+  --positive: var(--brand-positive);
+  --warning: var(--brand-warning);
+  --warning-ink: var(--brand-warning-ink);
+  --destructive: var(--brand-destructive);
+  --slate: var(--brand-slate);
+  --positive-surface: var(--brand-positive-surface);
+  --warning-surface: var(--brand-warning-surface);
+  --destructive-surface: var(--brand-destructive-surface);
+  --info: var(--brand-info);
+  --info-surface: var(--brand-info-surface);
+  --neutral-status: var(--brand-neutral-status);
+  --urgency: var(--brand-urgency);
+  --urgency-surface: var(--brand-urgency-surface);
+  --signal-ink: var(--brand-signal-ink);
+  --link-surface: var(--brand-link-surface);
+  --category-1: var(--brand-category-1);
+  --category-2: var(--brand-category-2);
+  --category-3: var(--brand-category-3);
+  --category-4: var(--brand-category-4);
+  --category-5: var(--brand-category-5);
+  --category-6: var(--brand-category-6);
+  --category-7: var(--brand-category-7);
+  --category-8: var(--brand-category-8);
+  --brand-focus-ring:
+    0 0 0 2px var(--brand-surface), 0 0 0 4px var(--brand-link);
+  --rule-ink: 1px solid var(--brand-hairline);
 }

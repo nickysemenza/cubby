@@ -340,6 +340,7 @@ jobs:
       # The restore and save steps must name the same paths.
       HOST_BUILD_CACHE_PATHS: |
         apps/apple/CubbyKit/.build/xcode/CompilationCache.noindex
+        apps/apple/CubbyFeatures/.build/xcode/CompilationCache.noindex
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Xcode's content-addressed compiler cache replays unchanged inputs

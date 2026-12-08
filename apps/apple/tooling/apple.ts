@@ -53,6 +53,7 @@ import type { SimulatorInventory } from "../../web/tooling/simulator-inventory-s
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const APPLE = join(ROOT, "apps/apple");
 const KIT = join(APPLE, "CubbyKit");
+const FEATURES = join(APPLE, "CubbyFeatures");
 // Frozen-lockfile semantics for the swift CLI: without this every build and
 // test re-resolves and rewrites CubbyKit/Package.resolved (only the originHash,
 // which differs per tool and checkout path). Pins change only via a deliberate
@@ -272,6 +273,32 @@ const buildCheck = (scope: string | undefined) => {
     ],
     host ? KIT : ROOT,
   );
+  if (host) {
+    // Also run CubbyDesignSystemTests (catalog completeness & design system logic)
+    // on the macOS host using the same compilation cache.
+    run(
+      "xcodebuild",
+      [
+        "-scheme",
+        "CubbyFeatures",
+        "-configuration",
+        "Debug",
+        "-destination",
+        "platform=macOS,arch=arm64",
+        ...appleBuildArguments(
+          APPLE,
+          join(FEATURES, ".build/xcode"),
+          ci,
+          join(FEATURES, ".build/SourcePackages"),
+        ),
+        ...(ci ? ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"] : []),
+        "-showBuildTimingSummary",
+        "CODE_SIGNING_ALLOWED=NO",
+        "test",
+      ],
+      FEATURES,
+    );
+  }
 };
 
 const xcodebuild = (
@@ -545,6 +572,7 @@ const test = () => {
     FROZEN,
     "--disable-index-store",
   ]);
+  run("swift", ["test", "--package-path", FEATURES, "--disable-index-store"]);
 };
 
 // ---------------------------------------------------------------------------

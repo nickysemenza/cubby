@@ -33,6 +33,25 @@ struct DevView: View {
 
     var body: some View {
         Form {
+            Section("Design system") {
+                NavigationLink(value: Route.designSystem(layer: nil)) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Open Kitchen Sink")
+                            Text(
+                                "Sunroom Hybrid · \(DesignSystemCatalog.allRegisteredFiles.count) catalog files"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "paintpalette")
+                            .foregroundStyle(CubbyTokens.cta)
+                    }
+                }
+                .accessibilityIdentifier("dev.openKitchenSink")
+            }
+
             Section("Rust ingredient parser (UniFFI)") {
                 TextField("Ingredient line", text: $line)
                     .keyboardDismissBar()
@@ -125,22 +144,7 @@ struct DevView: View {
     }
 
     private static var previewError: ErrorDiagnostic {
-        let raw = #"""
-            {
-              "code": "VALIDATION_FAILED", "message": "The sample record could not be saved.",
-              "requestId": "preview-request", "reason": "invalid_input",
-              "validationIssues": [{"path":["fields","title"],"code":"required","message":"Enter a title."}],
-              "diagnostics": {
-                "origin":"server", "operation":"entity.mutate", "entity":"product", "module":"preview", "stage":"validate",
-                "sentryEventId":"0123456789abcdef0123456789abcdef", "cfRayId":"0000000000000001-SJC",
-                "causes":[{"name":"ValidationError","message":"Missing title.","stack":"validateTitle()\nsavePreviewRecord()"}],
-                "http":{"url":"https://example.invalid/preview","status":422,"statusText":"Unprocessable Content",
-                        "contentType":"text/plain","elapsedMs":18,"body":"Missing title."}
-              }
-            }
-            """#
-        let error = CubbyAPIError.decode(status: 400, operationID: "entity.mutate", body: Data(raw.utf8))
-        return ErrorDiagnostic(error: error, context: "dev.preview")
+        KitchenSinkFixtures.sampleDiagnostic(worstCase: false, context: "dev.preview")
     }
 
     /// Raw values stay selectable so a diagnostic can be copied out of the form.
