@@ -128,6 +128,22 @@ the run.
 
 The same migration name and hash checks and deployment serialization apply.
 
+## Contraction markers
+
+Deploy applies migrations before the new Worker serves, so the old Worker and
+older native clients briefly read the new schema. Every statement in a new
+migration that drops or renames a public table or column, or moves a table out
+of `public`, needs `-- cubby:contract <reason>` in the comment lines directly
+above it. The reason names why no deployed reader still needs the shape: the
+last reader shipped earlier, the non-graceful default accepts the failure, or a
+staged sequence covers it. Tables the same migration creates are exempt.
+
+`apps/web/tooling/checks/migration-contraction.ts` enforces this in the
+`scripts` Vitest project; run it directly with
+`node apps/web/tooling/checks/migration-contraction.ts`. It records the
+author's review and infers no compatibility. Migrations merged before it are
+immutable and exempt (`CHECKED_AFTER`).
+
 ## Foreign-key indexes
 
 Check foreign-key indexes before applying SQL that deletes or rekeys many rows.
