@@ -63,6 +63,7 @@ import {
   loadRunScope,
   loadRunScopeByShortcode,
 } from "~/server/domains/run/repo/run-control";
+import { createAppError } from "~/server/errors/app-error";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { advancePhotoRunQuietly } from "./lifecycle";
@@ -238,11 +239,12 @@ export async function finalizePhotoRun(
 ): Promise<PhotoImportFinalizeOutput> {
   const scope = await loadRunScopeByShortcode(db, input.runId);
   if (scope.public.purpose !== "photo_inventory") {
-    throw new Error("Import run is not a photo-inventory run");
+    throw createAppError(
+      "RUN_CONTROL_UNSUPPORTED",
+      "Import run is not a photo-inventory run",
+    );
   }
-  if (scope.public.status !== "running") {
-    throw new Error(`Import run is fenced in status ${scope.public.status}`);
-  }
+  assertRunActive(scope.public.status);
   // The upload barrier: a chosen-processor Run takes new photos only inside
   // the named, still-open batch. Checked here for a clear early error, and
   // again atomically where the targets are inserted.

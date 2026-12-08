@@ -235,7 +235,8 @@ async function importRunScope(
       await resolveOrThrow(db, "run", execution.run),
       actor,
     );
-  throw new Error(
+  throw createAppError(
+    "REQUIRED_FIELD_MISSING",
     "Name the import Run (`run`) that this import's preparation returned.",
   );
 }

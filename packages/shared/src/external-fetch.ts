@@ -12,6 +12,9 @@ const BLOCKED_HOSTNAMES = new Set([
 ]);
 
 export class ExternalFetchError extends Error {
+  /** The external site's HTTP status, for `upstream-refused`. */
+  readonly status?: number;
+
   constructor(
     message: string,
     readonly code:
@@ -20,10 +23,14 @@ export class ExternalFetchError extends Error {
       | "redirect-limit"
       | "missing-location"
       | "unexpected-content-type"
-      | "body-too-large",
+      | "body-too-large"
+      // The external site refused, rate-limited or failed the request.
+      | "upstream-refused",
+    options: { status?: number; cause?: unknown } = {},
   ) {
-    super(message);
+    super(message, { cause: options.cause });
     this.name = "ExternalFetchError";
+    this.status = options.status;
   }
 }
 

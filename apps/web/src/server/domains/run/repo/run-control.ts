@@ -626,7 +626,10 @@ export const STALE_RUN_MS = 2 * 60 * 60_000;
 
 export const assertRunActive = (status: string) => {
   if (status !== "running")
-    throw new Error(`Import run is fenced in status ${status}`);
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      `Import run is fenced in status ${status}`,
+    );
 };
 
 /**

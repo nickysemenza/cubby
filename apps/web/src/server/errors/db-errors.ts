@@ -360,6 +360,28 @@ export function isUniqueViolation(
   return constraint ? pg.constraint === constraint : true;
 }
 
+/**
+ * The root cause of a database failure, for grouping: one lock wait, pool or
+ * connection incident is one cause however many statements it failed. Null
+ * when the error holds no database failure.
+ */
+export function databaseFailureClass(
+  error: UnparsedDatabaseError,
+): string | null {
+  const pg = findPgError(error);
+  if (pg?.code === "55P03") return "lock_timeout";
+  if (pg?.code === "57014")
+    return /statement timeout/iu.test(pg.message ?? "")
+      ? "statement_timeout"
+      : "query_canceled";
+  if (isTransactionTimeout(error)) return "transaction_timeout";
+  if (pg?.code === "58000" && /open slot in the pool/iu.test(pg.message ?? ""))
+    return "pool_exhausted";
+  if (pg?.code === "53200") return "pg_oom";
+  if (isTransientConnectionError(error)) return "connection_lost";
+  return pg ? `pg_${pg.code}` : null;
+}
+
 /** True when Postgres cancelled the statement (`statement_timeout`). */
 export function isStatementTimeout(error: UnparsedDatabaseError): boolean {
   return findPgError(error)?.code === "57014";
