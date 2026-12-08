@@ -1,3 +1,4 @@
+import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { createLogger } from "@cubby/worker-tracing";
 import { sql } from "drizzle-orm";
@@ -7,11 +8,18 @@ import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { UnparsedError } from "~/lib/error-utils";
 import { askResponseClaims } from "~/server/ai/response-cache";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import {
+  CLOUD_IMAGE_ATTEMPT_STARTED_EVENT,
+  CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT,
+  CLOUD_IMAGE_UNSENT_RELEASE_FEATURES,
+  IMAGE_PROCESS_ASK_FEATURE,
+} from "~/server/domains/image-processing/repo/processor-policy";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import {
   askRecoveryPolicies,
@@ -353,6 +361,7 @@ export async function expireAsks(
     return false;
   });
   const inspected: NonNullable<typeof work>["lapsed"] = [];
+  let publishedCached = false;
   for (const row of work?.lapsed ?? []) {
     if (kernelSliceExpired()) {
       touchDrainWork("ask", "", row.id);
@@ -366,8 +375,8 @@ export async function expireAsks(
     try {
       const receipt = await askResponseClaims.claim(row.inputHash);
       cached = receipt.kind === "hit";
-      if (receipt.kind === "hit")
-        await commitAnswer(
+      if (receipt.kind === "hit") {
+        const committed = await commitAnswer(
           db,
           registry,
           { ...kind, promptVersion: row.promptVersion },
@@ -376,7 +385,8 @@ export async function expireAsks(
           null,
           "background",
         );
-      else if (receipt.kind === "claimed")
+        if (committed) publishedCached = true;
+      } else if (receipt.kind === "claimed")
         await askResponseClaims.release(row.inputHash, receipt.token);
     } catch (error) {
       const outcome =
@@ -413,7 +423,15 @@ export async function expireAsks(
     if (!laneRows.length && !includePinned) continue;
     const laneSettled = await repositoryTransactionDatabase(db, async (tx) => {
       await enterHouseholdGate(tx, "background", undefined, lane);
-      return settleUncertainSends(
+      const releasedUnsent =
+        lane === "media" && laneRows.length
+          ? await releaseUnsentCloudImageAsks(
+              tx,
+              laneRows.map(({ id }) => id),
+              recovery,
+            )
+          : false;
+      const uncertainSettled = await settleUncertainSends(
         tx,
         registry,
         sql`NOT (${terminalAskRecovery(sql`a`, recovery)}) AND (
@@ -427,6 +445,7 @@ export async function expireAsks(
         )`,
         LAPSED_SEND_ERROR,
       );
+      return releasedUnsent || uncertainSettled;
     }).catch(async (error: UnparsedError) => {
       if (!isHouseholdGateRefusal(error)) throw error;
       const hosted = laneRows.filter((row) => row.hosted);
@@ -457,5 +476,113 @@ export async function expireAsks(
     SELECT 1 FROM "ScopeState" s WHERE s."scopeKind" = ${unknownAskScope} AND s."scopeKey" = a.id::text
   )`,
     );
-  return retired || expired || work?.retryCandidates === true;
+  return (
+    retired || publishedCached || expired || work?.retryCandidates === true
+  );
+}
+
+/**
+ * Release lapsed cloud image claims only when positive, per-attempt-token
+ * evidence proves no provider request left: a start record, no request record,
+ * and no AiUsage row for that attempt token. Pre-protocol claims (no start
+ * record) and device image Asks are explicitly excluded and stay on the
+ * existing uncertain-send path. Locks Ask before ImageProcessingJob.
+ */
+async function releaseUnsentCloudImageAsks(
+  tx: Database,
+  askIds: readonly string[],
+  recovery: ReturnType<typeof askRecoveryPolicies>,
+): Promise<boolean> {
+  if (!askIds.length) return false;
+  const q = repositoryQueries(tx);
+  const receiptIdExpr = sql`CASE WHEN a.feature = ANY(${textArrayParam(CLOUD_IMAGE_UNSENT_RELEASE_FEATURES)})
+    AND (a.input->'input'->>'receiptId') ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    THEN (a.input->'input'->>'receiptId')::uuid END`;
+  const released = await q.execute<{
+    id: string;
+    token: string;
+    receiptId: string;
+  }>(sql`
+    WITH locked_asks AS (
+      SELECT a.id, a."claimToken" AS token, ${receiptIdExpr} AS "receiptId"
+      FROM "Ask" a
+      WHERE a.id = ANY(${uuidArrayParam(askIds)})
+        AND a.feature = ANY(${textArrayParam(CLOUD_IMAGE_UNSENT_RELEASE_FEATURES)})
+        AND a.state = ${ASK.sent}
+        AND a."claimDeadline" <= now()
+        AND a."cancelledAt" IS NULL
+        AND a."claimToken" IS NOT NULL
+        AND NOT (${terminalAskRecovery(sql`a`, recovery)})
+        AND NOT EXISTS (SELECT 1 FROM "Answer" ans WHERE ans."inputHash" = a."inputHash")
+        AND (${receiptIdExpr}) IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM "ImageProcessingEvent" started
+          WHERE started."jobId" = ${receiptIdExpr}
+            AND started.event = ${CLOUD_IMAGE_ATTEMPT_STARTED_EVENT}
+            AND started."eventKey" = a."claimToken"::text || ':cloud-attempt-started'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "ImageProcessingEvent" requested
+          WHERE requested."jobId" = ${receiptIdExpr}
+            AND requested.event = ${CLOUD_IMAGE_PROVIDER_REQUESTED_EVENT}
+            AND requested."eventKey" = a."claimToken"::text || ':cloud-provider-requested'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "AiUsage" u
+          WHERE u."jobKind" = 'image_processing_attempt'
+            AND u."jobId" = a."claimToken"::text
+        )
+      ORDER BY a.id
+      FOR UPDATE OF a
+    ), updated_asks AS (
+      UPDATE "Ask" a SET
+        state = ${ASK.queued},
+        "sentAt" = NULL,
+        "claimToken" = NULL,
+        "claimDeadline" = NULL,
+        "waitCause" = NULL,
+        "availableAt" = now(),
+        executor = CASE WHEN a.feature = ${IMAGE_PROCESS_ASK_FEATURE} THEN NULL ELSE a.executor END,
+        "updatedAt" = now()
+      FROM locked_asks l
+      WHERE a.id = l.id
+      RETURNING a.id, l.token, l."receiptId"
+    )
+    SELECT id, token, "receiptId" FROM updated_asks`);
+  if (!released.rows.length) return false;
+  await q.execute(sql`
+    WITH targets AS (
+      SELECT r."receiptId", r.token
+      FROM jsonb_to_recordset(${JSON.stringify(
+        released.rows.map((row) => ({
+          receiptId: row.receiptId,
+          token: row.token,
+        })),
+      )}::jsonb) AS r("receiptId" uuid, token uuid)
+    ), locked_jobs AS (
+      SELECT j.id, t.token
+      FROM "ImageProcessingJob" j
+      JOIN targets t ON j.id = t."receiptId" AND j."attemptId" = t.token
+      WHERE j.state = ${imageProcessingJobState.enum.pending}
+      ORDER BY j.id
+      FOR UPDATE OF j
+    ), updated_jobs AS (
+      UPDATE "ImageProcessingJob" j SET
+        "leaseUntil" = NULL,
+        "waitReason" = NULL,
+        "runAt" = least(j."runAt", now())
+      FROM locked_jobs l
+      WHERE j.id = l.id
+      RETURNING j.id, l.token
+    )
+    INSERT INTO "ImageProcessingEvent" ("jobId", "eventKey", event, level, source, details)
+    SELECT u.id, u.token::text || ':unsent-released', 'dispatch.released', ${"info"}, ${"server"},
+      jsonb_build_object(
+        'reason', 'Cloud image claim lapsed before any provider request left',
+        'attemptId', u.token::text
+      )
+    FROM updated_jobs u
+    ON CONFLICT ("jobId", "eventKey") DO NOTHING`);
+  await wakeAfterCommit(tx);
+  return true;
 }

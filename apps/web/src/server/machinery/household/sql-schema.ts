@@ -33,6 +33,7 @@ export const scheduledPasses = sqliteTable(
     yieldedToDaylight: integer("yielded_to_daylight").notNull().default(0),
     claimToken: text("claim_token"),
     claimDeadlineMs: integer("claim_deadline_ms"),
+    fundingWoken: integer("funding_woken").notNull().default(0),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(5),
     transientFailures: integer("transient_failures").notNull().default(0),

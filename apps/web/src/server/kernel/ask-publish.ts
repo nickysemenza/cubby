@@ -819,7 +819,18 @@ export async function commitAnswer(
           : sql``
       }
       FOR UPDATE`);
-    if (!held.rows.length) return null;
+    if (!held.rows.length) {
+      // If another claim or expiry already published the immutable Answer for
+      // this non-cancelled Ask, adopt the committed Answer without mutating Ask.
+      const existing = await q.execute<{ answered: boolean }>(sql`
+        SELECT (state = ${ASK.answered} AND "cancelledAt" IS NULL) AS answered
+        FROM "Ask" WHERE id = ${ask.id}::uuid`);
+      if (existing.rows[0]?.answered) {
+        const committed = await readAnswerOutput(q, ask.inputHash);
+        if (committed !== undefined) return { output: committed };
+      }
+      return null;
+    }
     const output = kernelJson.parse(produced.output);
     const request = answerRequestColumns(kind.feature, held.rows[0]?.input);
     const inserted = await q
@@ -901,7 +912,7 @@ export async function publishAnswer(
         produced,
         runId,
         kind.hosted ? "background" : mode,
-        retry ? ask.token : undefined,
+        ask.token,
         retry,
       );
       if (published) return published.output;

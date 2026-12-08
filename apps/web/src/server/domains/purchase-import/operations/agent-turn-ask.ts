@@ -1,6 +1,8 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
+import { fundingResumeAt } from "~/server/ai/budget-window";
+import { gatewayProviderStop } from "~/server/ai/gateway-egress-client";
 import type { Database } from "~/server/db/database";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
@@ -10,7 +12,10 @@ import {
 } from "~/server/domains/run/repo/run-work-retirement";
 import { AskUnknownError, withAsk } from "~/server/kernel/api";
 import { defineAsk } from "~/server/kernel/declare";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
+import {
+  declaredRefusal,
+  refusedBeforeSending,
+} from "~/server/kernel/produce-ledger";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 
 const agentTurnResponse = z.object({
@@ -37,6 +42,21 @@ export const agentTurnAsk = defineAsk({
 /** The error types Cubby's agent transport answers with before sending. */
 const CUBBY_LOCAL_REFUSAL =
   /"(?:type|code)"\s*:\s*"(?:cubby_admission_refused|cubby_plan_budget_reached|cubby_credit_refused|cubby_transport_failed|subscription_unavailable)"/u;
+
+/** Pre-send funding refusal types emitted before any provider charge. */
+const CUBBY_FUNDING_REFUSAL =
+  /"(?:type|code)"\s*:\s*"(?:cubby_plan_budget_reached|cubby_credit_refused|subscription_unavailable)"/u;
+
+const CREDIT_REFUSED_UNTIL = /refused until (\d{4}-\d{2}-\d{2}T[^;\s"]+)/u;
+
+function creditRefusalUntil(body: string): Date | null {
+  const match = CREDIT_REFUSED_UNTIL.exec(body);
+  if (!match?.[1]) return null;
+  const parsed = Date.parse(match[1]);
+  return Number.isFinite(parsed) && parsed > Date.now()
+    ? new Date(parsed)
+    : null;
+}
 
 /**
  * A failed model response reaches Pi as it arrived and is never an Answer:
@@ -89,7 +109,14 @@ export async function runAgentTurn(
       await fence().catch((error: unknown) => {
         throw refusedBeforeSending(error);
       });
-      const response = await send();
+      let response: Response;
+      try {
+        response = await send();
+      } catch (error) {
+        const recorded = declaredRefusal();
+        if (recorded instanceof WorkDeferredError) throw recorded;
+        throw error;
+      }
       const output = {
         status: response.status,
         headers: Object.fromEntries(
@@ -99,16 +126,58 @@ export async function runAgentTurn(
       };
       if (response.ok) return { output };
       const failure = new ModelTurnResponseError(output);
-      const deferral =
-        response.status === 403 || response.status === 429
+      const recorded = declaredRefusal();
+      // Preserve a transport's declared capacity or rate-limit wait (cause and
+      // time) so the Ask keeps its wait and the coordinator parks instead of
+      // burning its retry ladder.
+      if (
+        recorded instanceof WorkDeferredError &&
+        (recorded.reason === "provider_capacity" ||
+          recorded.reason === "rate_limit")
+      ) {
+        throw recorded;
+      }
+      if (
+        recorded instanceof WorkDeferredError &&
+        recorded.reason === "ai_funding_window"
+      ) {
+        // Keep the transport's funding wait in the produce ledger while
+        // returning the provider refusal response to the funding ladder.
+        throw failure;
+      }
+      const providerStop = gatewayProviderStop(output.status, output.body);
+      const runFunding =
+        output.status === 400 ||
+        output.status === 402 ||
+        output.status === 403 ||
+        output.status === 429
           ? await fundingDeferral(db, runId)
           : null;
+      if (
+        CUBBY_FUNDING_REFUSAL.test(output.body) ||
+        providerStop?.kind === "funding" ||
+        runFunding !== null
+      ) {
+        const until =
+          runFunding?.until ??
+          creditRefusalUntil(output.body) ??
+          providerStop?.until ??
+          fundingResumeAt();
+        const fundingWait =
+          runFunding ??
+          new WorkDeferredError(
+            "Model turn waits for funding",
+            until,
+            "ai_funding_window",
+          );
+        refusedBeforeSending(failure, fundingWait);
+        throw failure;
+      }
       // Cubby's own refusals answer before any transport; the transports
       // record what they sent, so the ledger proves which ones were unsent.
-      // A funding refusal settles the Ask as a funding wait.
-      if (CUBBY_LOCAL_REFUSAL.test(output.body))
-        refusedBeforeSending(failure, deferral ?? failure);
-      throw deferral ?? failure;
+      if (CUBBY_LOCAL_REFUSAL.test(output.body) && !recorded)
+        refusedBeforeSending(failure, failure);
+      throw failure;
     },
   };
   try {

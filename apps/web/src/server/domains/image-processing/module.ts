@@ -14,6 +14,7 @@ import { imageEvidence } from "~/server/db/retained-tables";
 import {
   IMAGE_CLOUD_ASK_FEATURE,
   IMAGE_DEVICE_ASK_FEATURE,
+  IMAGE_PROCESS_ASK_FEATURE,
 } from "~/server/domains/image-processing/repo/processor-policy";
 import { defineAsk, defineEvidence } from "~/server/kernel/declare";
 
@@ -53,7 +54,7 @@ export const cloudImageAsk = defineAsk({
 });
 export const imageProcessAsk = defineAsk({
   ...cloudImageAsk,
-  feature: "image.process",
+  feature: IMAGE_PROCESS_ASK_FEATURE,
   maxAttempts: 4,
   claimLimit: { partition: "image.ai", slots: 8 },
   gateLane: "media",

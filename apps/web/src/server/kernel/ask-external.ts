@@ -70,6 +70,7 @@ export type ExternalAskClaim<I> = {
   id: string;
   token: string;
   deadline: Date;
+  wakeVersion: number;
   executor: string;
   input: I;
 };
@@ -99,6 +100,7 @@ export async function claimExternalAsk<I, O>(
     token: row.token,
     executor: options.executor,
     deadline: row.deadline,
+    wakeVersion: row.wakeVersion,
     input: kind.input.parse(
       z.object({ input: z.unknown() }).parse(row.input).input,
     ),

@@ -89,7 +89,13 @@ export async function readImageIdentificationRendition(
 /** No identity writes: immutable observations are adopted only by the fenced job completion. */
 export async function identifyOriginalImage(
   db: Database,
-  input: { imageId: ImageId; attemptId: string; runId?: RunId },
+  input: {
+    imageId: ImageId;
+    attemptId: string;
+    runId?: RunId;
+    /** Called as soon as any provider call in this multi-call identification returns. */
+    onProviderResult?: () => void;
+  },
 ) {
   const source = await getUploadedImageProcessingSource(db, input.imageId);
   if (!source)
@@ -175,6 +181,7 @@ export async function identifyOriginalImage(
       request(imageIdentificationNutritionFactsPrompt(original.media)),
       request(imageIdentificationRecipePagePrompt(original.media)),
     ]);
+  input.onProviderResult?.();
   const subject =
     composition!.selectedIndex === null
       ? "unclear"

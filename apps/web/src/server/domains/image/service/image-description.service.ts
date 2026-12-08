@@ -77,6 +77,8 @@ export async function describeOriginalImage(
     runId?: RunId;
     funding?: InferenceFunding;
     rendition?: { key: string; sha256: string } | null;
+    /** Called as soon as a provider call returns a result (even before later calls or adoption). */
+    onProviderResult?: () => void;
   },
 ): Promise<{
   result: ImageDescriptionResult;
@@ -198,6 +200,7 @@ export async function describeOriginalImage(
       },
     },
   );
+  input.onProviderResult?.();
   const embeddedImage: DecisionImage = {
     content_type: "image/jpeg",
     base64: encodeBase64(bytes),
