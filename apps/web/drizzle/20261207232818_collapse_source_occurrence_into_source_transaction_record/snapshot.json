@@ -1331,6 +1331,90 @@
         "e|col|public.Entity.kind"
       ],
       "sqlHash": "895bda5ed7315790"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityLink",
+        "EntityLink_from_fk_idx"
+      ],
+      "writes": [
+        "s|idx|public.EntityLink_from_fk_idx",
+        "n|idx|public.EntityLink_from_fk_idx",
+        "e|idx|public.EntityLink_from_fk_idx",
+        "n|rel|public.EntityLink_from_fk_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EntityLink",
+        "n|sch|public",
+        "n|col|public.EntityLink.fromEntityId",
+        "n|col|public.EntityLink.fromKind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityLink",
+        "EntityLink_to_fk_idx"
+      ],
+      "writes": [
+        "s|idx|public.EntityLink_to_fk_idx",
+        "n|idx|public.EntityLink_to_fk_idx",
+        "e|idx|public.EntityLink_to_fk_idx",
+        "n|rel|public.EntityLink_to_fk_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EntityLink",
+        "n|sch|public",
+        "n|col|public.EntityLink.toEntityId",
+        "n|col|public.EntityLink.toKind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ImageEvidence",
+        "ImageEvidence_entity_fk_idx"
+      ],
+      "writes": [
+        "s|idx|public.ImageEvidence_entity_fk_idx",
+        "n|idx|public.ImageEvidence_entity_fk_idx",
+        "e|idx|public.ImageEvidence_entity_fk_idx",
+        "n|rel|public.ImageEvidence_entity_fk_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ImageEvidence",
+        "n|sch|public",
+        "n|col|public.ImageEvidence.entityId",
+        "n|col|public.ImageEvidence.entityKind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_entity_fk_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_entity_fk_idx",
+        "n|idx|public.SearchDocument_entity_fk_idx",
+        "e|idx|public.SearchDocument_entity_fk_idx",
+        "n|rel|public.SearchDocument_entity_fk_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.entityId",
+        "n|col|public.SearchDocument.entityKind"
+      ]
     }
   ],
   "deltas": [
@@ -2650,6 +2734,130 @@
       "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
       "set": {
         "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'deviceInstall' THEN \"shortcode\" LIKE 'DVI-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' ELSE false END"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityLink",
+        "name": "EntityLink_from_fk_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "fromEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "fromKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityLink",
+        "name": "EntityLink_to_fk_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "toEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "toKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ImageEvidence",
+        "name": "ImageEvidence_entity_fk_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entityKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "SearchDocument",
+        "name": "SearchDocument_entity_fk_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entityKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
       }
     }
   ]

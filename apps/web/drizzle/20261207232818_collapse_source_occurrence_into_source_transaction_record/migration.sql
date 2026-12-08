@@ -214,6 +214,10 @@ WHERE u."entityKind" = 'sourceOccurrence'
   AND u."entityId" = m."occurrenceId";--> statement-breakpoint
 DELETE FROM "SearchDocument" WHERE "entityKind" = 'sourceOccurrence';--> statement-breakpoint
 DELETE FROM "DataException" WHERE "entityKind" = 'sourceOccurrence';--> statement-breakpoint
+CREATE INDEX "EntityLink_from_fk_idx" ON "EntityLink" ("fromEntityId","fromKind");--> statement-breakpoint
+CREATE INDEX "EntityLink_to_fk_idx" ON "EntityLink" ("toEntityId","toKind");--> statement-breakpoint
+CREATE INDEX "ImageEvidence_entity_fk_idx" ON "ImageEvidence" ("entityId","entityKind");--> statement-breakpoint
+CREATE INDEX "SearchDocument_entity_fk_idx" ON "SearchDocument" ("entityId","entityKind");--> statement-breakpoint
 DROP TABLE "SourceOccurrence";--> statement-breakpoint
 DELETE FROM "Entity" WHERE kind = 'sourceOccurrence';--> statement-breakpoint
 ALTER TABLE "SourceTransactionRecord" DROP CONSTRAINT "SourceTransactionRecord_id_occurrence_key";--> statement-breakpoint
