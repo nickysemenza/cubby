@@ -56,6 +56,7 @@ const dateSearch = (search: {
 }) => ({ date: search.date, dateFrom: search.dateFrom, dateTo: search.dateTo });
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 
+import { AllocationShareNote } from "./allocation-share-note";
 import { ExpenseSummaryStrip } from "./expense-summary-strip";
 
 const route = getRouteApi("/_authenticated/finance/expenses/");
@@ -293,6 +294,11 @@ function ExpenseAnalytics({
               : "ledger"
           }
           summary={summary}
+        />
+        <AllocationShareNote
+          filters={filters}
+          net={summary.net}
+          onOpenLedger={onOpenLedger}
         />
 
         <ExpenseAnalyticsSections
