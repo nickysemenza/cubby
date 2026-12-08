@@ -12,6 +12,11 @@ package protocol HostedWorkspaceSession: AnyObject {
 @MainActor
 package final class NativeWorkspaceContext {
     private var hosts: [ObjectIdentifier: any HostedWorkspaceSession] = [:]
+    /// Drops the signed-in identity from the persistent WebKit stores. `AppModel.preview` replaces
+    /// it so previews and tests never touch the app's real browser data.
+    package var forgetBrowserIdentity: @MainActor () async -> Void = {
+        await NativeWorkspaceBrowserData.forgetIdentity()
+    }
     package func register(_ host: any HostedWorkspaceSession) { hosts[ObjectIdentifier(host)] = host }
     package func release(_ host: any HostedWorkspaceSession) { hosts[ObjectIdentifier(host)] = nil }
     /// Sign-out and a server switch: stop every workspace and drop the signed-in identity (cookies
@@ -21,7 +26,7 @@ package final class NativeWorkspaceContext {
         let active = Array(hosts.values)
         hosts.removeAll()
         for host in active { host.stop() }
-        Task { await NativeWorkspaceBrowserData.forgetIdentity() }
+        Task { [forgetBrowserIdentity] in await forgetBrowserIdentity() }
     }
 }
 
