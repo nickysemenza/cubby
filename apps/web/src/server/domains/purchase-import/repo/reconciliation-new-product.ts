@@ -344,10 +344,11 @@ const preparationSnapshot = ({ order, lines }: AcceptedPreparation) =>
 
 /**
  * Read the immutable original preparation under its member and source
- * ownership. Mail evidence is the message itself, so its evidence checksum
- * must equal the source checksum. Other sources may prepare from separate
- * evidence; that preparation proves the original only with the same retained
- * document and screenshot. Repeated identical preparations are one original:
+ * ownership. Mail evidence (a message or one of its attachments) is the
+ * message itself, so its evidence checksum must equal the source checksum.
+ * Other sources may prepare from separate evidence; that preparation proves
+ * the original only with the same retained document and screenshot, and only
+ * when the original retained at least one of them. Repeated identical preparations are one original:
  * every match must be an equivalent snapshot, earliest first.
  */
 export async function readAcceptedPreparation(
@@ -363,6 +364,14 @@ export async function readAcceptedPreparation(
   const selectedRunId = selection
     ? await resolveOrThrow(tx, "run", selection.run)
     : null;
+  const isMail =
+    source.kind === importSourceKind.enum.mail_message ||
+    source.kind === importSourceKind.enum.mail_attachment;
+  // Equal null image IDs prove nothing: only a retained document or
+  // screenshot can stand in for the original's evidence checksum.
+  const hasRetainedImages =
+    observation.primaryDocumentImageId !== null ||
+    observation.screenshotImageId !== null;
   const readOrders = (runId: RunId | null) =>
     tx
       .select({ order: importPreparedOrder })
@@ -388,7 +397,7 @@ export async function readAcceptedPreparation(
             : undefined,
           eq(importPreparedOrder.sourceExternalKey, source.externalKey),
           eq(importPreparedOrder.sourceChecksum, observation.checksum),
-          source.kind === importSourceKind.enum.mail_message
+          isMail
             ? eq(importPreparedOrder.evidenceChecksum, observation.checksum)
             : undefined,
         ),
@@ -398,7 +407,9 @@ export async function readAcceptedPreparation(
       .for("share", { of: importPreparedOrder });
   const authentic = (order: typeof importPreparedOrder.$inferSelect) =>
     order.evidenceChecksum === observation.checksum ||
-    (order.primaryDocumentImageId === observation.primaryDocumentImageId &&
+    (!isMail &&
+      hasRetainedImages &&
+      order.primaryDocumentImageId === observation.primaryDocumentImageId &&
       order.screenshotImageId === observation.screenshotImageId);
   const fingerprint = (
     outcome: typeof observation.extraction,

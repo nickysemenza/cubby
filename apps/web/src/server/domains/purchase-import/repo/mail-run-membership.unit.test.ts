@@ -94,4 +94,21 @@ describe("orderKeyAdmissionGroups", () => {
       ),
     ).toEqual({ deferred: ["ship", "refund"], groups: [] });
   });
+
+  it("defers every Email joined to a held order, transitively", () => {
+    expect(
+      admit(
+        [
+          email("confirm", "SYN-5"),
+          email("other", "SYN-7"),
+          email("bridge", "SYN-5", "SYN-6"),
+          email("ship", "SYN-6", "SYN-100"),
+        ],
+        ["SYN-100"],
+      ),
+    ).toEqual({
+      deferred: ["confirm", "bridge", "ship"],
+      groups: [["other"]],
+    });
+  });
 });

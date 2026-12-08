@@ -120,47 +120,43 @@ const mailRunEndedTransientlySql = sql`(${run.status} = ${"failed"} AND (
     AND coalesce(${run.dispatchError}, '') ~* ${TRANSIENT_FAILURE_DETAIL})))`;
 
 /**
- * Automatic admission keeps one order's Emails in one Mail import. An Email
- * printing an order key a live Mail import already researches waits for that
- * Run to end. The rest are grouped by shared order keys, transitively, so
- * each group is admitted into one Run. Groups keep first-appearance order.
+ * Automatic admission keeps one order's Emails in one Mail import. Emails are
+ * grouped by shared order keys, transitively, so each group is admitted into
+ * one Run. A group with any order key a live Mail import already researches
+ * waits whole for that Run to end, so no Email of that order is split from
+ * it. Groups keep first-appearance order.
  */
 export function orderKeyAdmissionGroups<Row extends { id: string }>(
   rows: readonly Row[],
   keysOf: (row: Row) => readonly string[],
   heldKeys: ReadonlySet<string>,
 ): { deferred: Row[]; groups: Row[][] } {
-  const deferred: Row[] = [];
-  const admitted = rows.filter((row) => {
-    if (!keysOf(row).some((key) => heldKeys.has(key))) return true;
-    deferred.push(row);
-    return false;
-  });
-  const parent = admitted.map((_, index) => index);
+  const parent = rows.map((_, index) => index);
   const root = (index: number): number => {
     while (parent[index] !== index)
       index = parent[index] = parent[parent[index]!]!;
     return index;
   };
   const owner = new Map<string, number>();
-  admitted.forEach((row, index) => {
+  rows.forEach((row, index) => {
     for (const key of keysOf(row)) {
       const first = owner.get(key);
       if (first === undefined) owner.set(key, index);
       else parent[root(index)] = root(first);
     }
   });
-  const groups = new Map<number, Row[]>();
-  admitted.forEach((row, index) => {
-    const group = root(index);
-    groups.set(group, [...(groups.get(group) ?? []), row]);
+  const held = new Set<number>();
+  rows.forEach((row, index) => {
+    if (keysOf(row).some((key) => heldKeys.has(key))) held.add(root(index));
   });
-  return {
-    deferred,
-    groups: [...groups.values()].sort(
-      (a, b) => admitted.indexOf(a[0]!) - admitted.indexOf(b[0]!),
-    ),
-  };
+  const deferred: Row[] = [];
+  const groups = new Map<number, Row[]>();
+  rows.forEach((row, index) => {
+    const group = root(index);
+    if (held.has(group)) deferred.push(row);
+    else groups.set(group, [...(groups.get(group) ?? []), row]);
+  });
+  return { deferred, groups: [...groups.values()] };
 }
 
 export const MAIL_SOURCE_TRANSFER_OPERATION = "mail_source_transfer";

@@ -1011,6 +1011,15 @@ export async function admitMailImport(
   const selectedSources = new Set(
     input.expectedChecksums?.map((source) => source.orderMailId),
   );
+  // A first automatic admission keeps one order's Emails in one Run. A
+  // recheck revisits an Email whose own wait or proof decides its Run.
+  const firstAutomatic = Boolean(
+    input.automatic &&
+    !input.waitRecheck &&
+    !input.senderRecheck &&
+    !input.sourceRecheck &&
+    !input.capabilityRecheck,
+  );
   const memberSelected =
     !input.automatic &&
     !input.parentRunId &&
@@ -1122,12 +1131,11 @@ export async function admitMailImport(
         throw new Error(
           "A controlled import admits only its selected Vendor's mailbox sources.",
         );
-      const sources = controlled
-        ? selected.filter(
-            (source) =>
-              !source.vendorId || source.vendorId === parent?.vendorId,
-          )
-        : selected;
+      const sources = await admissionSources(tx, partyId, selected, {
+        controlled: Boolean(controlled),
+        firstAutomatic,
+        vendorId: parent?.vendorId,
+      });
       if (
         !sources.length ||
         !(await admitStandingPurchaserWait(
@@ -1717,28 +1725,103 @@ async function orderKeyAdmission<
     derived.get(row.id) ??
     (row.keysChecksum === row.checksum ? (row.orderKeys ?? []) : []);
   const printed = [...new Set(pending.flatMap(keysOf))];
-  const held = printed.length
-    ? await transaction((tx) =>
-        getDb(tx)
-          .select({ orderKeys: emailTable.orderKeys })
-          .from(emailTable)
-          .innerJoin(run, eq(run.id, emailTable.runId))
-          .where(
-            and(
-              eq(emailTable.ledgerPartyId, partyId),
-              eq(run.purpose, "mail_import"),
-              notInArray(run.status, [...ENDED_MAIL_IMPORT_STATUSES]),
-              notDeleted(run),
-              notDeleted(emailTable),
-              sql`${emailTable.orderKeys} ?| ${textArrayParam(printed)}`,
-            ),
-          ),
-      )
-    : [];
+  const held = await transaction((tx) =>
+    liveHeldOrderKeys(tx, partyId, printed),
+  );
   return orderKeyAdmissionGroups(
     pending,
     keysOf,
-    new Set(held.flatMap((row) => row.orderKeys ?? [])),
+    new Set(held.flatMap((row) => row.orderKeys)),
+  );
+}
+
+/**
+ * Emails a live Mail import holds that print any of these order keys. Only
+ * keys derived from the Email's current checksum count; stale keys may name
+ * an order the Email no longer prints.
+ */
+async function liveHeldOrderKeys(
+  db: Database,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  printed: readonly string[],
+) {
+  if (!printed.length) return [];
+  const rows = await getDb(db)
+    .select({
+      orderMailId: emailTable.orderMailId,
+      orderKeys: emailTable.orderKeys,
+    })
+    .from(emailTable)
+    .innerJoin(run, eq(run.id, emailTable.runId))
+    .where(
+      and(
+        eq(emailTable.ledgerPartyId, partyId),
+        eq(run.purpose, "mail_import"),
+        notInArray(run.status, [...ENDED_MAIL_IMPORT_STATUSES]),
+        notDeleted(run),
+        notDeleted(emailTable),
+        eq(emailTable.mailKeysChecksum, emailTable.checksum),
+        sql`${emailTable.orderKeys} ?| ${textArrayParam(printed)}`,
+      ),
+    );
+  return rows.map((row) => ({
+    orderMailId: row.orderMailId,
+    orderKeys: row.orderKeys ?? [],
+  }));
+}
+
+/**
+ * A controlled import admits only its Vendor's sources; a first automatic
+ * admission leaves out sources whose order a live Mail import holds.
+ */
+function admissionSources(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  selected: RetainedMail[],
+  scope: {
+    controlled: boolean;
+    firstAutomatic: boolean;
+    vendorId?: string | null;
+  },
+) {
+  if (scope.controlled)
+    return selected.filter(
+      (source) => !source.vendorId || source.vendorId === scope.vendorId,
+    );
+  return scope.firstAutomatic
+    ? withoutHeldOrders(tx, partyId, selected)
+    : selected;
+}
+
+/**
+ * Automatic admission rechecks order holders under the member lock: a Run
+ * created after the pass read its order keys may now research a source's
+ * order. Sources joined to a held order, transitively, wait for that Run; a
+ * source the live Run already holds stays for ownership to settle.
+ */
+async function withoutHeldOrders(
+  tx: DrizzleTransaction,
+  partyId: NonNullable<typeof run.$inferSelect.ledgerPartyId>,
+  sources: RetainedMail[],
+) {
+  if (!sources.length) return sources;
+  const db = databaseForTransaction(tx);
+  const keys = await readEmailMailKeysForMails(db, sources);
+  const keysOf = (source: RetainedMail) => keys.get(source.id)?.orderKeys ?? [];
+  const held = await liveHeldOrderKeys(db, partyId, [
+    ...new Set(sources.flatMap(keysOf)),
+  ]);
+  if (!held.length) return sources;
+  const holding = new Set(held.map((row) => row.orderMailId));
+  const waiting = new Set(
+    orderKeyAdmissionGroups(
+      sources,
+      keysOf,
+      new Set(held.flatMap((row) => row.orderKeys)),
+    ).deferred.map((source) => source.id),
+  );
+  return sources.filter(
+    (source) => holding.has(source.id) || !waiting.has(source.id),
   );
 }
 

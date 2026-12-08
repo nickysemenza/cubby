@@ -221,6 +221,8 @@ type ChargeRoutingInput = Input & {
   bookedExpenses: readonly (typeof expense.$inferSelect)[];
   statementHeads: readonly (typeof sourceTransactionRecord.$inferSelect)[];
   statementOwners: readonly (typeof sourceTransactionRecord.$inferSelect)[];
+  /** Statement rows the scope's stored bindings name, with their successors. */
+  statementRecords: readonly StatementRecord[];
 };
 
 function uniqueSellerCandidates(input: ChargeRoutingInput, c: Pure) {
@@ -377,89 +379,154 @@ function keep(c: Pure, target: ColumnRef, key: string) {
   if (decided) record(c, target, key, {});
   else c.retire(target, key, "keep");
 }
+type StatementRecord = Pick<
+  typeof sourceTransactionRecord.$inferSelect,
+  | "id"
+  | "eventId"
+  | "currentObservationId"
+  | "deletedAt"
+  | "retiredAt"
+  | "withdrawnAt"
+  | "disposition"
+  | "supersededByEventId"
+  | "replacementObservationId"
+>;
+/**
+ * Every statement row a stored binding names, read by id so an occurrence
+ * this charge no longer reaches through its record keys (merged or moved) is
+ * still judged, plus each observation's owning occurrence and every
+ * supersession successor. Each id is requested once, so a cycle ends.
+ */
+async function boundStatementRecords(
+  scoped: ScopeReads,
+  bindings: readonly Binding[],
+) {
+  const records = new Map<
+    string,
+    typeof sourceTransactionRecord.$inferSelect
+  >();
+  const requested = new Set<string>();
+  let next = bindings.flatMap(({ fact, basis }) =>
+    basis !== "baseline" && fact.kind === "statementObservation"
+      ? [fact.id]
+      : [],
+  );
+  while (next.length) {
+    const ids = [...new Set(next)].filter((id) => !requested.has(id));
+    for (const id of ids) requested.add(id);
+    next = [];
+    if (!ids.length) break;
+    for (const row of (
+      await scoped.rows(sourceTransactionRecord, ids)
+    ).values()) {
+      records.set(row.id, row);
+      for (const id of [
+        row.eventId,
+        row.supersededByEventId,
+        row.replacementObservationId,
+      ])
+        if (id && !requested.has(id)) next.push(id);
+    }
+  }
+  return [...records.values()];
+}
 /**
  * A booking that waits keeps its records and exactly the statement bindings
- * of its current evidence. A bound occurrence's binding covers its current
- * observation; a superseded occurrence's binding moves to its successor; a
- * withdrawn, ignored or removed occurrence loses it. Bindings this read
- * cannot judge, such as evidence of an occurrence it did not load, stay.
+ * of its current evidence. Each bound statement row resolves to its owning
+ * occurrence (an observation through its `eventId`), then along its
+ * supersession chain to the terminal occurrence; a revision or replacement
+ * without a recorded successor event is superseded too. A live terminal
+ * binds itself and its current observation; a deleted, retired, withdrawn or
+ * ignored one, or a chain that loops or loses its successor, loses the
+ * binding. A moved binding never re-binds a fact a live occurrence or
+ * unjudged evidence already holds, in any basis. Bindings whose rows this
+ * read did not load stay as stored.
  */
-export function retained(
-  c: Pure,
-  occurrences: readonly Pick<
-    typeof sourceTransactionRecord.$inferSelect,
-    | "id"
-    | "currentObservationId"
-    | "deletedAt"
-    | "retiredAt"
-    | "withdrawnAt"
-    | "disposition"
-    | "supersededByEventId"
-    | "replacementObservationId"
-  >[],
-) {
-  type Bound = Pick<Binding, "fact" | "eventKey"> & {
+export function retained(c: Pure, records: readonly StatementRecord[]) {
+  const byId = new Map<string, StatementRecord>(
+    records.map((row) => [row.id, row]),
+  );
+  const superseded = (row: StatementRecord) =>
+    row.supersededByEventId !== null || row.replacementObservationId !== null;
+  // `undefined`: unjudged, keep as stored. Otherwise the facts it binds now
+  // and whether it reached them through supersession.
+  const resolve = (
+    id: string,
+  ): { ids: readonly string[]; moved: boolean } | undefined => {
+    const row = byId.get(id);
+    if (!row) return undefined;
+    // A retired occurrence may name another event; only an observation
+    // belongs to the occurrence its eventId names.
+    const owner =
+      row.id !== row.eventId && !row.retiredAt ? byId.get(row.eventId) : row;
+    if (!owner) return undefined;
+    let terminal = owner;
+    let replacement: string | null = null;
+    const seen = new Set<string>();
+    while (superseded(terminal)) {
+      if (seen.has(terminal.id)) return { ids: [], moved: true };
+      seen.add(terminal.id);
+      replacement = terminal.replacementObservationId ?? replacement;
+      const successor =
+        terminal.supersededByEventId ??
+        (terminal.replacementObservationId
+          ? byId.get(terminal.replacementObservationId)?.eventId
+          : undefined);
+      const next = successor ? byId.get(successor) : undefined;
+      if (!next) return { ids: [], moved: true };
+      terminal = next;
+    }
+    const moved = terminal !== owner;
+    if (
+      terminal.deletedAt ||
+      terminal.retiredAt ||
+      terminal.withdrawnAt ||
+      terminal.disposition === "ignored"
+    )
+      return { ids: [], moved };
+    return {
+      ids: [terminal.id, terminal.currentObservationId ?? replacement].filter(
+        (fact): fact is string => !!fact,
+      ),
+      moved,
+    };
+  };
+  type Bound = {
+    fact: Binding["fact"];
+    eventKey: string;
     basis: "proven" | "decision";
   };
-  const stored = c.existingBindings();
-  const bound = new Map<string, Bound[]>();
-  for (const { fact, eventKey, basis } of stored)
-    if (basis !== "baseline" && fact.kind === "statementObservation")
-      bound.set(fact.id, [
-        ...(bound.get(fact.id) ?? []),
-        { fact, eventKey, basis },
-      ]);
-  const judged = occurrences.filter((row) => bound.has(row.id));
-  const key = (id: string, basis: string) => JSON.stringify([id, basis]);
-  const current = new Map<string, Bound>();
-  // Live occurrences first, so a successor keeps its own binding.
-  for (const occurrence of judged.toSorted(
-    (a, b) => Number(!!a.supersededByEventId) - Number(!!b.supersededByEventId),
-  )) {
-    const facts =
-      occurrence.deletedAt ||
-      occurrence.retiredAt ||
-      occurrence.withdrawnAt ||
-      occurrence.disposition === "ignored"
-        ? []
-        : occurrence.supersededByEventId
-          ? [
-              occurrence.supersededByEventId,
-              occurrence.replacementObservationId,
-            ]
-          : [occurrence.id, occurrence.currentObservationId];
-    for (const { fact, eventKey, basis } of bound.get(occurrence.id) ?? [])
-      for (const id of facts)
-        if (id && !current.has(key(id, basis)))
-          current.set(key(id, basis), {
-            fact: { ...fact, id },
-            eventKey,
-            basis,
-          });
-  }
-  const judgedIds = new Set<string>(judged.map((row) => row.id));
-  // The reconciler binds an occurrence and its observation together, so an
-  // observation beside a judged occurrence's binding that is not current
-  // was superseded by a revision.
-  const judgedSlots = new Set(
-    judged.flatMap((row) =>
-      (bound.get(row.id) ?? []).map(({ eventKey, basis }) =>
-        key(eventKey, basis),
-      ),
-    ),
-  );
-  for (const { fact, eventKey, basis } of stored) {
-    if (basis === "baseline") c.keepBaselineBinding(fact, eventKey);
-    else if (
-      fact.kind !== "statementObservation" ||
-      (!current.has(key(fact.id, basis)) &&
-        !judgedIds.has(fact.id) &&
-        !judgedSlots.has(key(eventKey, basis)))
-    )
-      c.bind(fact, eventKey, basis);
-  }
-  for (const { fact, eventKey, basis } of current.values())
+  const claimed = new Set<string>();
+  const emitted = new Set<string>();
+  const emit = ({ fact, eventKey, basis }: Bound) => {
+    const slot = JSON.stringify([fact.id, basis]);
+    if (emitted.has(slot)) return;
+    emitted.add(slot);
+    claimed.add(fact.id);
     c.bind(fact, eventKey, basis);
+  };
+  const moved: Bound[] = [];
+  for (const { fact, eventKey, basis } of c.existingBindings()) {
+    if (basis === "baseline") {
+      c.keepBaselineBinding(fact, eventKey);
+      continue;
+    }
+    if (fact.kind !== "statementObservation") {
+      c.bind(fact, eventKey, basis);
+      continue;
+    }
+    const resolved = resolve(fact.id);
+    if (!resolved) emit({ fact, eventKey, basis });
+    else
+      for (const id of resolved.ids) {
+        const binding = { fact: { ...fact, id }, eventKey, basis };
+        if (resolved.moved) moved.push(binding);
+        else emit(binding);
+      }
+  }
+  // Live occurrences and unjudged evidence keep their own bindings first; a
+  // moved binding takes only a fact none of them holds in any basis.
+  for (const binding of moved) if (!claimed.has(binding.fact.id)) emit(binding);
   for (const target of purchaseEventTargets)
     for (const key of c.existing(target)) keep(c, target, key);
 }
@@ -2521,6 +2588,10 @@ export function createPurchaseEvent({
                   ),
                   statementHeads: [...statementHeads.values()],
                   statementOwners,
+                  statementRecords: await boundStatementRecords(
+                    scoped,
+                    input.bindings,
+                  ),
                 },
               ] as const;
             },
@@ -2532,7 +2603,7 @@ export function createPurchaseEvent({
     reconcile(input, c) {
       const subject = `purchaseEvent:${input.key}`;
       if (c.decision("rejection", subject)?.kind === "reject") {
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       // Manual entries and the later order-evidence writer's reviewed record decisions
@@ -2780,7 +2851,7 @@ export function createPurchaseEvent({
           (survivor !== null && survivor !== input.key) ||
           !purchaseEventTargets.some((target) => c.existing(target).length)
         ) {
-          retained(c, input.occurrences);
+          retained(c, input.statementRecords);
           return c.done();
         }
         if (decidedBooking(c, subject)) {
@@ -2791,7 +2862,7 @@ export function createPurchaseEvent({
                 "purchaseEvent.charge-no-longer-supports-spending-booking-carries",
             },
           );
-          retained(c, input.occurrences);
+          retained(c, input.statementRecords);
           return c.done();
         }
         // The Purchase it created stays while it holds other spending: its
@@ -2853,7 +2924,7 @@ export function createPurchaseEvent({
       ) {
         if (prior?.kind === "review")
           c.gap.agent(prior.reason, { cause: "purchaseEvent.prior-booking" });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const account = input.accounts.find(
@@ -2863,7 +2934,7 @@ export function createPurchaseEvent({
         c.gap.evidence("a live financial account", "cubby", {
           cause: "purchaseEvent.live-financial-account",
         });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const accountParty =
@@ -2993,7 +3064,7 @@ export function createPurchaseEvent({
           "agent",
           { cause: "purchaseEvent.supported-vendor-retained-merchant" },
         );
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const identityAnswer = identityInput
@@ -3046,7 +3117,7 @@ export function createPurchaseEvent({
         c.gap.evidence(FUNDED_STATEMENT_SPENDING, "cubby", {
           cause: "purchaseEvent.funded-statement-spending",
         });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const storedAdvice = {
@@ -3172,7 +3243,7 @@ export function createPurchaseEvent({
                 : [exact];
             }),
         });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       if (
@@ -3245,7 +3316,7 @@ export function createPurchaseEvent({
             },
           );
         }
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       if (blocker) {
@@ -3281,7 +3352,7 @@ export function createPurchaseEvent({
               ),
           });
         }
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const bookings = [
@@ -3295,7 +3366,7 @@ export function createPurchaseEvent({
       const creations = bookingVendorCreations(bookings, [checked]);
       if (creations.kind !== "ready") {
         c.gap.agent(creations.reason, { cause: "purchaseEvent.creations" });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const vendorNaturalKey = ownKey(
@@ -3316,7 +3387,7 @@ export function createPurchaseEvent({
       );
       if (selection.kind !== "ready") {
         c.gap.agent(selection.reason, { cause: "purchaseEvent.selection" });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const vendorRow = selection.rows[0]!;
@@ -3433,7 +3504,7 @@ export function createPurchaseEvent({
             ],
           },
         );
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       // A charge with an accepted allocation keeps that settlement when another
@@ -3449,7 +3520,7 @@ export function createPurchaseEvent({
           recordSubject("purchase", recorded[0]!.purchaseId),
         )?.kind !== "distinct"
       ) {
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const hardBlock = candidates.find((candidate) => candidate.hardBlock);
@@ -3507,7 +3578,7 @@ export function createPurchaseEvent({
             cohort: JSON.stringify([vendorRow.shortcode, account.shortcode]),
           },
         );
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       if (automatic) {
@@ -3673,7 +3744,7 @@ export function createPurchaseEvent({
             });
           }
         }
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const targetOwner =
@@ -3701,7 +3772,7 @@ export function createPurchaseEvent({
             },
           ],
         });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       // Only a member's explicit category is stored and must be live. Absent,
@@ -3722,7 +3793,7 @@ export function createPurchaseEvent({
         c.gap.evidence("a live spending category", "cubby", {
           cause: "purchaseEvent.live-spending-category",
         });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       // A charge joins an existing Purchase only where its lines leave room
@@ -3755,7 +3826,7 @@ export function createPurchaseEvent({
               "purchaseEvent.chosen-purchase-has-unpriced-unclassified-line-unc",
           },
         );
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const reimbursementCodes = new Set(
@@ -3785,7 +3856,7 @@ export function createPurchaseEvent({
       });
       if (capacity.kind === "refused") {
         c.gap.agent(capacity.reason, { cause: "purchaseEvent.capacity" });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       // Moving the charge retires the Purchase this scope created for it, which
@@ -3802,7 +3873,7 @@ export function createPurchaseEvent({
               "purchaseEvent.purchase-charge-booked-holds-other-spending-reconc",
           },
         );
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       const rows = statementBookingRows({
@@ -3853,7 +3924,7 @@ export function createPurchaseEvent({
       });
       if (violation) {
         c.gap.agent(violation, { cause: "purchaseEvent.allocation-violation" });
-        retained(c, input.occurrences);
+        retained(c, input.statementRecords);
         return c.done();
       }
       // The member's attach decision carries the whole move: what it points at
