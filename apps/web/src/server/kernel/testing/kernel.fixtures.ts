@@ -279,6 +279,12 @@ export type FixtureHooks = {
    * its own RecordKey rows in one batch statement per table.
    */
   batchKernelReads?: boolean;
+  /**
+   * The purchase load reads only the `accept` slot of each order's
+   * `fixture.note:<order>` Decisions, and its reconcile takes the merchant
+   * from the subject's `note` slot through the kernel's Decision loader.
+   */
+  filteredNote?: boolean;
 };
 
 /** The Decision subject `batchKernelReads` reads for one order. */
@@ -423,7 +429,9 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
               "entityId",
             ]),
           ]
-        : []),
+        : hooks.filteredNote
+          ? [source.table(decision, ["subject", "slot", "value"])]
+          : []),
       ...(hooks.predicateReceipts
         ? [
             source.table(fixtureReceipt, [
@@ -493,6 +501,14 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
             sql`${recordKey.scopeKind} = ${PURCHASE_SCOPE} AND ${recordKey.scopeKey} = ANY(${textArrayParam(keys)})`,
           ),
         ]);
+      if (hooks.filteredNote)
+        await reads.selectEach(
+          decision,
+          new Map(
+            keys.map((key) => [key, [decisionKey(fixtureNoteSubject(key))]]),
+          ),
+          sql`${decision.subject} = ANY(${textArrayParam(keys.map(fixtureNoteSubject))}) AND ${decision.slot} = ${"accept"}`,
+        );
       const entries = await Promise.all(
         keys.map(async (key) => {
           const scoped = reads.for(key);
@@ -575,11 +591,16 @@ export function fixtureModule(hooks: FixtureHooks = {}) {
           null)
         : null;
       const observed = receipt?.merchant ?? null;
-      const merchant = assigned
-        ? assigned.kind === "set"
-          ? String(assigned.value)
-          : null
-        : receiptMerchant(observed, version);
+      const note = hooks.filteredNote
+        ? c.decision("assignment", fixtureNoteSubject(input.orderRef), "note")
+        : null;
+      const merchant = note
+        ? String(note.value)
+        : assigned
+          ? assigned.kind === "set"
+            ? String(assigned.value)
+            : null
+          : receiptMerchant(observed, version);
       const purchaseId = c.record(
         purchaseWrites,
         "event",

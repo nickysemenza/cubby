@@ -5093,6 +5093,68 @@ describe("evidence-facts kernel", () => {
     ]);
   });
 
+  it("re-runs a visited scope when a Decision outside its filtered selectEach changes a subject the kernel loads", async () => {
+    const order = "ORD-FILTERED-NOTE";
+    const { kernel } = kernelWith({ filteredNote: true });
+    await kernel.append(ctx.db, [
+      charge(order, 1250),
+      receipt(order, "Synthetic shop"),
+    ]);
+    await settle(kernel);
+    expect((await purchases(ctx.db))[0]).toMatchObject({
+      merchant: "Synthetic shop",
+    });
+    const q = repositoryQueries(ctx.db);
+    const reconciler = kernel.registry.reconcilers.get(PURCHASE_SCOPE)!;
+    const scope = { kind: PURCHASE_SCOPE, key: order };
+    const visit = {
+      locked: false,
+      hideBaseline: false,
+      visit: { followups: new Set<string>() },
+    };
+    // Nothing changed: the visit keeps the accepted computation.
+    const [quiet] = await computeBatch(
+      q,
+      kernel.registry,
+      reconciler,
+      [scope],
+      visit,
+    );
+    expect(quiet!.stampOnly).toBeDefined();
+
+    // The load's filtered read sees no `accept` row either way; the kernel's
+    // own read of the subject sees the new `note`.
+    await kernel.decide(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: fixtureNoteSubject(order),
+        field: "note",
+        value: "Member note seller",
+      },
+    ]);
+    const [visited] = await computeBatch(
+      q,
+      kernel.registry,
+      reconciler,
+      [scope],
+      visit,
+    );
+    expect(visited!.stampOnly).toBeUndefined();
+    await settle(kernel);
+    expect((await purchases(ctx.db))[0]).toMatchObject({
+      merchant: "Member note seller",
+    });
+    const [settled] = await computeBatch(
+      q,
+      kernel.registry,
+      reconciler,
+      [scope],
+      visit,
+    );
+    expect(settled!.stampOnly).toBeDefined();
+  });
+
   it("fingerprints each selectEach scope by its own Decision and RecordKey rows, so a batch-swept Drift approves alone", async () => {
     const orders = ["ORD-EACH-A", "ORD-EACH-B"];
     const { kernel: first } = kernelWith({ batchKernelReads: true });

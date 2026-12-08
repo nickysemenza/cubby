@@ -371,18 +371,30 @@ export class KeyLedger {
     const ledger = this.scopes.get(scopeKey);
     if (!ledger) return new Map();
     return new Map(
-      [...ledger].map(([key, bySource]) => {
-        if (bySource.size === 1) return [key, bySource.values().next().value!];
-        return [
-          key,
-          fingerprint(
-            [...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-          ),
-        ];
-      }),
+      [...ledger].map(([key, bySource]) => [key, sourcesPrint(bySource)]),
     );
   }
+
+  /** The fingerprint `key` would read once `source` also records `print`. */
+  printWith(
+    scopeKey: string,
+    key: Key,
+    source: string,
+    print: Fingerprint,
+  ): Fingerprint {
+    const bySource = new Map(this.scopes.get(scopeKey)?.get(key));
+    if (!bySource.has(source)) bySource.set(source, print);
+    return sourcesPrint(bySource);
+  }
 }
+
+/** One source reads as its own print; several as their sorted pairs. */
+const sourcesPrint = (bySource: ReadonlyMap<string, Fingerprint>) =>
+  bySource.size === 1
+    ? bySource.values().next().value!
+    : fingerprint(
+        [...bySource].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      );
 
 /** The reads one scope makes; every read records its keys for that scope. */
 export { acceptedContentKey };
