@@ -67,6 +67,7 @@ type RecentRunRow = {
   endedAt: string | null;
   failureCode: string | null;
   dispatchError: string | null;
+  waitingUntil: string | null;
   durationMs: number | null;
 };
 
@@ -85,7 +86,15 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
     if (run.status !== "failed" && run.status !== "dispatch_failed") break;
     consecutiveFailures += 1;
   }
-  const base = { latestStartedAt: latest.startedAt, waitCause: null };
+  const base: {
+    latestStartedAt: string | null;
+    waitCause: string | null;
+    availableAt: string | null;
+  } = {
+    latestStartedAt: latest.startedAt,
+    waitCause: null,
+    availableAt: null,
+  };
   const rawError = errorText(latest.dispatchError ?? latest.failureCode);
 
   if (consecutiveFailures > 0) {
@@ -110,6 +119,16 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
     };
   }
   if (latest.status === "running") {
+    if (latest.failureCode === "rate_limited") {
+      return {
+        ...base,
+        outcome: "waiting" as const,
+        consecutiveFailures: 0,
+        waitCause: "rate_limited",
+        availableAt: latest.waitingUntil,
+        lastError: null,
+      };
+    }
     return {
       ...base,
       outcome: "running" as const,
@@ -227,15 +246,16 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       WITH ranked AS (
         SELECT purpose, shortcode, status,
           ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
-          "failureCode", "dispatchError",
+          "failureCode", "dispatchError", progress->>'waitingUntil' AS "waitingUntil",
           CASE WHEN "endedAt" IS NOT NULL
             THEN greatest(0, extract(epoch FROM "endedAt" - "startedAt") * 1000)::float8 END AS "durationMs",
           row_number() OVER (PARTITION BY purpose ORDER BY "createdAt" DESC, id DESC) AS rn
         FROM "Run" run
         WHERE purpose IN (${runPurpose.enum.maintenance}, ${runPurpose.enum.mail_discovery}, ${runPurpose.enum.shop_sync})
           AND ${notDeleted("run")}
+          AND run."retiredAt" IS NULL
       )
-      SELECT purpose, shortcode, status, "startedAt", "endedAt", "failureCode", "dispatchError", "durationMs"
+      SELECT purpose, shortcode, status, "startedAt", "endedAt", "failureCode", "dispatchError", "waitingUntil", "durationMs"
       FROM ranked
       WHERE rn <= 20
       ORDER BY purpose, rn`),
@@ -347,6 +367,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
         ...projected,
         outcome: "waiting",
         lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
+        availableAt: runSummary.availableAt ?? projected.availableAt,
         waitCause: runSummary.waitCause,
         lastError: runSummary.lastError ?? projected.lastError,
       };

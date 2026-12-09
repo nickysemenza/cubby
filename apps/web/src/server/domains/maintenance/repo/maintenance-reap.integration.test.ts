@@ -1,5 +1,5 @@
 import type { RunId } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -46,6 +46,43 @@ describe("maintenance stale Run reaper", () => {
       failureCode: null,
     });
     expect(await readRun(abandoned)).toEqual({
+      status: "failed",
+      failureCode: "stale_run_reaped",
+    });
+  });
+
+  it("preserves running Runs waiting on a scheduled rate-limit or quiet-hours wake", async () => {
+    const waiting = await hostedRun(8 * HOUR_MS);
+    const futureWait = new Date(Date.now() + 2 * HOUR_MS).toISOString();
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        failureCode: "rate_limited",
+        progress: sql`jsonb_build_object('attempt', 1, 'waitingUntil', ${futureWait}::text)`,
+        updatedAt: new Date(Date.now() - 8 * HOUR_MS),
+        heartbeatAt: null,
+      })
+      .where(eq(run.id, waiting));
+
+    const expiredWait = await hostedRun(14 * HOUR_MS);
+    const pastWait = new Date(Date.now() - 8 * HOUR_MS).toISOString();
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        failureCode: "rate_limited",
+        progress: sql`jsonb_build_object('attempt', 1, 'waitingUntil', ${pastWait}::text)`,
+        updatedAt: new Date(Date.now() - 14 * HOUR_MS),
+        heartbeatAt: null,
+      })
+      .where(eq(run.id, expiredWait));
+
+    await admitMaintenancePass(ctx.db, ctx.actor, "manual");
+
+    expect(await readRun(waiting)).toEqual({
+      status: "running",
+      failureCode: "rate_limited",
+    });
+    expect(await readRun(expiredWait)).toEqual({
       status: "failed",
       failureCode: "stale_run_reaped",
     });

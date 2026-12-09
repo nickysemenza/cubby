@@ -25,7 +25,7 @@ import {
 } from "@cubby/schemas/run-fields";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { createLogger } from "@cubby/worker-tracing";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
@@ -642,6 +642,30 @@ async function executeMailDiscoveryStep(
             progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor'`,
           })
           .where(eq(runTable.id, row.id));
+        // A clean mailbox discovery proves OAuth is healthy; retire older paused_auth runs for the same mailbox.
+        const mailboxId =
+          typeof row.input === "object" &&
+          row.input !== null &&
+          "mailboxId" in row.input &&
+          typeof row.input.mailboxId === "string"
+            ? row.input.mailboxId
+            : null;
+        if (row.ledgerPartyId && mailboxId) {
+          await getDb(db)
+            .update(runTable)
+            .set({ retiredAt: new Date(), updatedAt: new Date() })
+            .where(
+              and(
+                notDeleted(runTable),
+                eq(runTable.purpose, "mail_discovery"),
+                eq(runTable.ledgerPartyId, row.ledgerPartyId),
+                eq(runTable.status, "paused_auth"),
+                isNull(runTable.retiredAt),
+                ne(runTable.id, row.id),
+                sql`${runTable.input}->>'mailboxId' = ${mailboxId}`,
+              ),
+            );
+        }
         return { status: "terminal", runStatus: "completed" };
       }
 
@@ -794,11 +818,17 @@ async function saveShopCursor(
   runId: RunId,
   generation: number,
   cursor: ShopSyncCursor,
+  wait?: { failureCode: string | null; waitingUntil: string | null },
 ): Promise<void> {
+  const waitingUntil = wait?.waitingUntil ?? null;
+  const progressSql = waitingUntil
+    ? sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb, 'waitingUntil', ${waitingUntil}::text)`
+    : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'waitingUntil') || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb)`;
   await getDb(db)
     .update(runTable)
     .set({
-      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb)`,
+      progress: progressSql,
+      failureCode: wait?.failureCode ?? null,
       heartbeatAt: new Date(),
     })
     .where(and(eq(runTable.id, runId), eq(runTable.status, "running")));
@@ -933,10 +963,19 @@ async function executeShopSyncStep(
         priorCounts.localDeferralCount +
         (response.source === "local_gate" ? 1 : 0),
     };
-    await saveShopCursor(db, row.id, generation, {
-      ...page,
-      counts: updatedCounts,
-    });
+    await saveShopCursor(
+      db,
+      row.id,
+      generation,
+      {
+        ...page,
+        counts: updatedCounts,
+      },
+      {
+        failureCode: "rate_limited",
+        waitingUntil: new Date(readyAt).toISOString(),
+      },
+    );
     await retryDoCall(
       () =>
         account.schedulePendingFetch({
@@ -1122,6 +1161,12 @@ async function executeShopSyncStep(
     const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
     const quietEnd = quietHoursEndAt(rawReadyAt);
     const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+    if (quietEnd !== null) {
+      await saveShopCursor(db, row.id, generation, nextCursor, {
+        failureCode: null,
+        waitingUntil: new Date(readyAt).toISOString(),
+      });
+    }
     await retryDoCall(
       () =>
         account.schedulePendingFetch({
@@ -1164,8 +1209,9 @@ async function completeShopSyncRun(
     .update(runTable)
     .set({
       status: "completed",
+      failureCode: null,
       endedAt: new Date(),
-      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopCursor') || ${JSON.stringify(progressPatch)}::jsonb`,
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopCursor' - 'waitingUntil') || ${JSON.stringify(progressPatch)}::jsonb`,
     })
     .where(and(eq(runTable.id, runId), eq(runTable.status, "running")))
     .returning({
