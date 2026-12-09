@@ -1,3 +1,4 @@
+import { getCronGateNamespace } from "~/server/cf-env";
 import { retryDoCall } from "~/server/lib/do-retry";
 
 import type {
@@ -29,12 +30,9 @@ export function getCronGateStubFromNamespace(
   });
 }
 
-/**
- * Returns the singleton `CronGateDO` stub from the active Worker env.
- * Wired to `getCronGateNamespace()` once `CRON_GATE` is bound in `cloudflare.config.ts`.
- */
+/** Returns the singleton `CronGateDO` stub from the active Worker env. */
 export function getCronGateStub(): CronGateRpc | null {
-  return getCronGateStubFromNamespace(undefined);
+  return getCronGateStubFromNamespace(getCronGateNamespace());
 }
 
 export async function tickCronGate(

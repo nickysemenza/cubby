@@ -221,6 +221,10 @@ export const productionWorker = defineWorker({
       worker: "cubby",
       exportName: "RunDurableObject",
     }),
+    CRON_GATE: bindings.durableObject({
+      worker: "cubby",
+      exportName: "CronGateDurableObject",
+    }),
 
     AI: bindings.ai({}),
     IMAGES: bindings.images({}),
@@ -266,6 +270,9 @@ export const productionWorker = defineWorker({
       storage: "sqlite",
     }),
     RunDurableObject: exports.durableObject({
+      storage: "sqlite",
+    }),
+    CronGateDurableObject: exports.durableObject({
       storage: "sqlite",
     }),
     CoordinatorGateDurableObject: exports.durableObject({ state: "deleted" }),

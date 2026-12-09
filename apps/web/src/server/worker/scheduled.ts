@@ -4,8 +4,10 @@ import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { withCfEnv } from "~/server/cf-env";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
+import type { CronGateTickResult } from "~/server/machinery/cron-gate/rpc";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
@@ -54,13 +56,21 @@ async function runScheduledInvocation(
           householdLocalDate(tick) !== householdLocalDate(now)
         )
           return;
-        const machinery = env.HOUSEHOLD_MACHINERY.getByName("household", {
+        const cronGate = env.CRON_GATE.getByName("household", {
           locationHint: "wnam",
         });
-        await retryDoCall(
-          () => machinery.watchdogTick(controller.scheduledTime),
+        const tickResult = await retryDoCall<CronGateTickResult>(
+          () => cronGate.tick(controller.scheduledTime),
           { maxAttempts: 2 },
         );
+        if (tickResult.skipped === "quiet_hours") return;
+        for (const jobKey of tickResult.dueJobs) {
+          await enqueueBackgroundJob({
+            version: 4,
+            kind: "scheduled_job",
+            jobKey,
+          });
+        }
       },
       {
         "cubby.workload": placed ? "scheduled.placed" : "scheduled",

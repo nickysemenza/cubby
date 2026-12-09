@@ -264,6 +264,7 @@ export const getHouseholdMachineryNamespace = () =>
   currentEnv()?.HOUSEHOLD_MACHINERY;
 export const getProviderGateNamespace = () => currentEnv()?.PROVIDER_GATE;
 export const getRunNamespace = () => currentEnv()?.RUN;
+export const getCronGateNamespace = () => currentEnv()?.CRON_GATE;
 
 export const getAiGatewayEgress = (gatewayId: string) =>
   currentEnv()?.AI_GATEWAY_EGRESS?.getByName(gatewayId);

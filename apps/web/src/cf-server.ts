@@ -21,6 +21,7 @@ export { UsdaReleaseDurableObject } from "./server/domains/usda-release/operatio
 export { HouseholdMachineryDurableObject } from "./server/machinery/household/durable-object";
 export { ProviderGateDurableObject } from "./server/machinery/provider-gate/durable-object";
 export { RunDurableObject } from "./server/machinery/run/durable-object";
+export { CronGateDurableObject } from "./server/machinery/cron-gate/durable-object";
 
 registerMediaBlobStorage();
 

@@ -12,6 +12,7 @@ import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 // runtime implementations. ConfiguredWorkerRpc checks live config declarations;
 // config-runtime-boundary.test.ts checks the entry module's actual re-export names.
 import type { DurableSqlRpc, DurableSqlEntrypointRpc } from "./durable-sql-rpc";
+import type { CronGateRpc } from "./machinery/cron-gate/rpc";
 import type { HouseholdMachineryRpc } from "./machinery/household/rpc";
 import type { ProviderGateRpc } from "./machinery/provider-gate/rpc";
 import type { RunActorRpc } from "./machinery/run/rpc";
@@ -47,6 +48,7 @@ export type ProviderGateDurableObject = ProviderGateRpc &
 export type RunDurableObject = RunActorRpc &
   DurableSqlRpc &
   Rpc.DurableObjectBranded;
+export type CronGateDurableObject = CronGateRpc & Rpc.DurableObjectBranded;
 
 export type AiGatewayEgressDurableObject =
   import("./ai/gateway-egress-contract").AiGatewayEgressRpc &
@@ -71,6 +73,7 @@ export interface WorkerRpc {
   HouseholdMachineryDurableObject: HouseholdMachineryDurableObject;
   ProviderGateDurableObject: ProviderGateDurableObject;
   RunDurableObject: RunDurableObject;
+  CronGateDurableObject: CronGateDurableObject;
 }
 
 type Worker = typeof import("../../cloudflare.config").productionWorker;
