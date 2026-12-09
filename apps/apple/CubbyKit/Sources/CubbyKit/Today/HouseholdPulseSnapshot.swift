@@ -41,6 +41,16 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var hasShop: Bool
         public var hasCharge: Bool
         public var delivered: Bool
+        /// The carrier has it out for delivery today.
+        public var outForDelivery: Bool
+        /// The carrier reported a delay; the package is still moving.
+        public var delayed: Bool
+        /// The earliest current estimate when sources disagree (`yyyy-MM-dd`), else nil.
+        public var etaFrom: String?
+        /// What this box holds when the Shipment names its items (a split order's share).
+        public var itemNames: [String]
+        /// Stock-tracked lines in a delivered box not yet received into Inventory.
+        public var receivableCount: Int
 
         public var id: String { shipmentShortcode }
 
@@ -48,7 +58,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
             carrier: String?, etaDate: String?, itemSummary: String? = nil, itemCount: Int = 0,
             imageURL: String? = nil, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
-            delivered: Bool
+            delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
+            etaFrom: String? = nil, itemNames: [String] = [], receivableCount: Int = 0
         ) {
             self.shipmentShortcode = shipmentShortcode
             self.purchaseShortcode = purchaseShortcode
@@ -62,12 +73,18 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             self.hasShop = hasShop
             self.hasCharge = hasCharge
             self.delivered = delivered
+            self.outForDelivery = outForDelivery
+            self.delayed = delayed
+            self.etaFrom = etaFrom
+            self.itemNames = itemNames
+            self.receivableCount = receivableCount
         }
 
         private enum CodingKeys: String, CodingKey {
             case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate
             case itemSummary, itemCount, imageURL
             case hasEmail, hasShop, hasCharge, delivered
+            case outForDelivery, delayed, etaFrom, itemNames, receivableCount
         }
 
         public init(from decoder: any Decoder) throws {
@@ -84,6 +101,17 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             hasShop = try container.decode(Bool.self, forKey: .hasShop)
             hasCharge = try container.decode(Bool.self, forKey: .hasCharge)
             delivered = try container.decode(Bool.self, forKey: .delivered)
+            // A snapshot stored before these fields held only out-for-delivery packages.
+            outForDelivery = try container.decodeIfPresent(Bool.self, forKey: .outForDelivery) ?? true
+            delayed = try container.decodeIfPresent(Bool.self, forKey: .delayed) ?? false
+            etaFrom = try container.decodeIfPresent(String.self, forKey: .etaFrom)
+            itemNames = try container.decodeIfPresent([String].self, forKey: .itemNames) ?? []
+            receivableCount = try container.decodeIfPresent(Int.self, forKey: .receivableCount) ?? 0
+        }
+
+        /// "In this box: A ×2, B" for a box whose Shipment names more than one item.
+        public var boxContentsLine: String? {
+            itemNames.count > 1 ? "In this box: \(itemNames.joined(separator: ", "))" : nil
         }
 
         /// Human-readable primary title: item summary when known, otherwise vendor/shipment name.
@@ -132,7 +160,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public var statusTone: Tone
     public var needsYouCount: Int
     public var arrivingCount: Int
-    /// Only shipments with `outForDelivery == true`; the rest of `arriving` is a count.
+    /// Shipments out for delivery, delayed, or delivered since yesterday; the rest of `arriving`
+    /// is a count.
     public var outForDeliveryItems: [Delivery]
     public var quietHoursActive: Bool
     public var quietHoursUntil: Date?

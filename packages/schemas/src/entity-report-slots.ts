@@ -1,6 +1,26 @@
+import { ENTITY_KEYS } from "@cubby/shared/entity-keys";
 import { z } from "zod";
 
-const reportSlots = [
+type OperatorSlot = `${(typeof ENTITY_KEYS)[number]}.operator`;
+
+/**
+ * Every entity's Operator Inspector (`<entity>.operator`): the generic baseline every record
+ * gets, plus the deep pipeline view a domain declares under the same key in its report
+ * bindings. See docs/guide/operator-inspector.md.
+ */
+const operatorSlots = ENTITY_KEYS.map(
+  (entity): OperatorSlot => `${entity}.operator`,
+);
+
+/** The Operator Inspector slot of one entity. */
+export const operatorSlotOf = <const E extends (typeof ENTITY_KEYS)[number]>(
+  entity: E,
+): `${E}.operator` => `${entity}.operator`;
+
+export const isOperatorSlot = (slot: string): slot is OperatorSlot =>
+  slot.endsWith(".operator");
+
+const declaredSlots = [
   "task.briefing",
   "shipment.tracking",
   "email.review",
@@ -64,4 +84,9 @@ const reportSlots = [
   "run.diagnostics",
   "run.changes",
 ] as const;
+// SAFETY: `declaredSlots` is a non-empty literal tuple, so the spread array has a first element.
+const reportSlots = [...declaredSlots, ...operatorSlots] as [
+  (typeof declaredSlots)[number] | OperatorSlot,
+  ...((typeof declaredSlots)[number] | OperatorSlot)[],
+];
 export const reportSlot = z.enum(reportSlots);

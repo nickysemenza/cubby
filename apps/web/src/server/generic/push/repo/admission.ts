@@ -1,9 +1,17 @@
 import { auditLogActionSchema } from "@cubby/schemas/audit";
 import { backgroundResultAlertEntities } from "@cubby/schemas/entity-roster";
 import { RUN_KINDS, runTrigger } from "@cubby/schemas/run-fields";
+import {
+  shipmentEventKind,
+  shipmentTimeBasis,
+} from "@cubby/schemas/shipment-evidence";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 import { sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import {
   textArrayParam,
   columnArrayParam,
@@ -58,6 +66,62 @@ export async function admitBackgroundAlerts(
               OR (trigger = ${runTrigger.enum.manual} AND NOT (purpose = ANY(${textArrayParam(backgroundRunPurposes)}))))
         )
       )
+    ON CONFLICT DO NOTHING RETURNING id`);
+  return admitted.rows.length > 0;
+}
+
+/** The delivery moments a household hears about, each once per Shipment and device. */
+export const shipmentMilestoneKind = z.enum([
+  shipmentEventKind.enum.out_for_delivery,
+  shipmentEventKind.enum.delivered,
+  shipmentEventKind.enum.delayed,
+]);
+
+/** `DeviceAlertDelivery.creationKey` of one Shipment milestone; the dispatcher reads it back. */
+export const SHIPMENT_MILESTONE_KEY_PREFIX = "shipment-milestone:";
+
+/**
+ * Admit a push for each Shipment's newest carrier-reported milestone (out for delivery,
+ * delivered, delayed) to every install with background alerts on. A milestone is admitted only
+ * when its event happened since yesterday and its observation was first seen in the last 36
+ * hours, so a backfill of old tracking never pushes. The per-device creation key
+ * `shipment-milestone:<shipmentId>:<kind>` makes each milestone push at most once; its own batch
+ * keeps it apart from result alerts. `auditId` holds the observation the milestone came from.
+ */
+export async function admitShipmentMilestoneAlerts(
+  db: RepositoryQueryInput,
+  shipmentIds: readonly string[],
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!shipmentIds.length) return false;
+  const today = sql`${householdLocalDate(now)}::date`;
+  const admitted = await repositoryQueries(db).execute<{ id: string }>(sql`
+    WITH milestone AS (
+      SELECT DISTINCT ON (s.id) s.id AS "shipmentId", o.id AS "observationId", o.event->>'kind' AS kind
+      FROM "Shipment" s
+      JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
+      CROSS JOIN LATERAL (SELECT CASE
+        WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
+        WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
+        WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date
+      END AS day) d
+      WHERE s.id = ANY(${columnArrayParam(shipmentIds)}) AND ${notDeleted("s")}
+        AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing}, ${shipmentPurpose.enum.return})
+        AND o.event->>'timeBasis' IS DISTINCT FROM ${shipmentTimeBasis.enum.estimate}
+        AND o.event->>'kind' = ANY(${textArrayParam(shipmentMilestoneKind.options)})
+        AND d.day >= ${today} - 1 AND o."firstSeenAt" > ${now.toISOString()}::timestamp - interval '36 hours'
+      ORDER BY s.id, d.day DESC, o."lastSeenAt" DESC, o.id
+    )
+    INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
+    SELECT di.id, m."observationId", ${SHIPMENT_MILESTONE_KEY_PREFIX} || m."shipmentId"::text || ':' || m.kind,
+      (di."pushRegistration"->>'generation')::uuid, gen_random_uuid(), now()
+    FROM milestone m CROSS JOIN "DeviceInstall" di
+    JOIN "Device" d ON d.id = di."deviceId" AND ${notDeleted(alias(device, "d"))}
+    JOIN "LedgerParty" owner ON owner.id = d."ledgerPartyId"
+      AND owner."userId" = di."pushRegistration"->>'userId' AND ${notDeleted(alias(ledgerParty, "owner"))}
+    JOIN "session" login ON login.id = di."pushRegistration"->>'sessionId'
+      AND login.user_id = di."pushRegistration"->>'userId' AND login.expires_at > now()
+    WHERE ${notDeleted(alias(deviceInstall, "di"))} AND di."backgroundAlerts" AND di."pushRegistration" IS NOT NULL
     ON CONFLICT DO NOTHING RETURNING id`);
   return admitted.rows.length > 0;
 }

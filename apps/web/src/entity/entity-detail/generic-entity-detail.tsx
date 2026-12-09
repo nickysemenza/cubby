@@ -101,6 +101,7 @@ import {
   planRelationSection,
   RelationSectionActions,
 } from "./entity-relation-table";
+import { OperatorSection } from "./operator-section";
 import { factBandIds, factBands } from "./record-facts";
 import {
   aiSummaryOf,
@@ -819,10 +820,17 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     page &&
     (entityMetadata(queryClient, entity).descriptor.auditable ||
       detail.activityRelations.length > 0);
+  // Last on the sheet: folded while healthy, open when its pipeline warns, fails or stalls.
+  const operatorSection: IndexedSection = {
+    id: "operator",
+    title: "Operator",
+    content: <OperatorSection entity={entity} id={bag.id} />,
+  };
   const bodySections = [
     ...(map ? [map] : []),
     ...sections,
     ...(provenanceSection ? [provenanceSection] : []),
+    operatorSection,
   ];
   return (
     <FactsAddProvider onAdd={onEdit}>

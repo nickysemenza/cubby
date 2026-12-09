@@ -172,7 +172,14 @@ const detailSlots = {
     ),
   },
   imageJob: { attempts: reportSlot<"imageJob">("imageJob.attempts") },
-  shipment: { tracking: reportSlot<"shipment">("shipment.tracking") },
+  shipment: {
+    tracking: slot<"shipment">(() =>
+      named(
+        import("~/features/shipment/shipment-tracking-slot"),
+        "ShipmentTrackingSlot",
+      ),
+    ),
+  },
   shopOrder: {
     payload: slot<"shopOrder">(() =>
       named(import("~/features/shop/shop-order-payload"), "ShopOrderPayload"),

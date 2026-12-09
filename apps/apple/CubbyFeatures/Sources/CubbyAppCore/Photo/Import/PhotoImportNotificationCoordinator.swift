@@ -29,6 +29,18 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
     package func start(model: AppModel) {
         self.model = model
         UNUserNotificationCenter.current().delegate = self
+        // A delivered box with receivable lines offers Receive; like a plain tap it opens the
+        // Shipment, whose detail holds the per-line receive sheets.
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(
+                identifier: "SHIPMENT_DELIVERED_RECEIVE",
+                actions: [
+                    UNNotificationAction(
+                        identifier: "RECEIVE_INTO_INVENTORY", title: "Receive into Inventory",
+                        options: [.foreground])
+                ],
+                intentIdentifiers: [])
+        ])
         observeWork()
         Task {
             if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus

@@ -5,6 +5,7 @@
 - Default to no new tests unless requested or verifying high-risk logic. Use synthetic data only (never real household records or identifiers).
 - File issues only for deferred work; apply a kind and `area:*` label.
 - Use bounded `rg` and file reads, absolute paths, `git -C`, and `pnpm --dir`; never `cd`.
+- A pipeline that writes records reports its health through that entity's `<entity>.operator` slot, bound in the domain's `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
 - Run `pnpm generate` after schema or contract edits, then verify with `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check <files>`, and targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple edits).
 
 | Rule                                                  | Enforcer                                                                      |

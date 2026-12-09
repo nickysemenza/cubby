@@ -1,0 +1,348 @@
+import type {
+  EntityReportOut,
+  OperatorHealth,
+  ReportBlock,
+  ReportRecordRow,
+} from "@cubby/schemas/entity-report";
+import { runPurpose } from "@cubby/schemas/run-fields";
+import { countLabel } from "@cubby/shared/pluralize";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { operationCommandRequest } from "~/contracts/define";
+import { shopContract } from "~/contracts/shop.contract";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { loadShopOrderEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
+import {
+  shopFulfillmentEstimate,
+  shopShipmentLineItems,
+} from "~/server/domains/shop/policy/shipments";
+import {
+  isoText,
+  operatorRows,
+  operatorRunRow,
+  readRuns,
+  runsHealth,
+} from "~/server/generic/entity-report/repo/operator-baseline";
+import {
+  getCronGateStub,
+  readCronGateStatus,
+} from "~/server/machinery/cron-gate/client";
+
+/** A Shop order not re-read this long while still undelivered means sync stopped reaching it. */
+const SYNC_STALE_MS = 3 * 24 * 60 * 60_000;
+
+const orderRow = z.object({
+  id: z.uuid(),
+  shortcode: z.string(),
+  ledgerPartyId: z.string().nullable(),
+  status: z.string().nullable(),
+  deliveryStatus: z.string().nullable(),
+  shopifyOrderId: z.string().nullable(),
+  orderStatusToken: z.boolean(),
+  displayName: z.string().nullable(),
+  purchase: z.string().nullable(),
+  purchaseOrderId: z.string().nullable(),
+  lastSyncedAt: z.string().nullable(),
+  rawPayload: z.unknown(),
+});
+
+const aliasRow = z.object({
+  source: z.string(),
+  kind: z.string(),
+  externalId: z.string(),
+});
+
+const shipmentRow = z.object({
+  shortcode: z.string(),
+  trackingNumber: z.string().nullable(),
+  carrier: z.string().nullable(),
+});
+
+async function shopGates() {
+  try {
+    const status = await readCronGateStatus(getCronGateStub());
+    return (status?.gates ?? []).filter((gate) => /shop/iu.test(gate.provider));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * `shopOrder.operator`: Shop's raw delivery status beside Cubby's cross-source
+ * `effectiveDeliveryStatus`, the member's last Shop sync with its rate-limit gate, the order's
+ * aliases, and the fulfillment promise and per-parcel lines the payload carries.
+ */
+export async function shopOrderOperatorReport(
+  db: Database,
+  code: string,
+): Promise<EntityReportOut> {
+  const [order] = await operatorRows(
+    db,
+    orderRow,
+    sql`SELECT so.id::text AS id, so.shortcode, so."ledgerPartyId"::text AS "ledgerPartyId", so.status, so."deliveryStatus",
+      so."shopifyOrderId", so."orderStatusToken" IS NOT NULL AS "orderStatusToken", so."displayName",
+      p.shortcode AS purchase, p."orderId" AS "purchaseOrderId", ${isoText(sql`so."lastSyncedAt"`)} AS "lastSyncedAt", so."rawPayload"
+    FROM "ShopOrder" so LEFT JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
+    WHERE so.shortcode = ${code} AND ${notDeleted("so")} LIMIT 1`,
+  );
+  if (!order)
+    return {
+      blocks: [
+        { kind: "note", text: "This Shop order is deleted.", tone: "muted" },
+      ],
+    };
+  const [effective, runs, aliases, shipments, gates] = await Promise.all([
+    loadShopOrderEffectiveDeliveryStatuses(db, [order.id]),
+    order.ledgerPartyId
+      ? readRuns(
+          db,
+          sql`r.purpose = ${runPurpose.enum.shop_sync} AND r."ledgerPartyId" = ${order.ledgerPartyId}::uuid`,
+          5,
+        )
+      : Promise.resolve([]),
+    operatorRows(
+      db,
+      aliasRow,
+      sql`SELECT x.source, x.kind, x."externalId" FROM "EntityExternalId" x
+      JOIN "ShopOrder" so ON so.id = ${order.id}::uuid
+      WHERE x."entityId" = so."linkedPurchaseId" AND ${notDeleted("x")} ORDER BY x.kind, x."externalId" LIMIT 20`,
+    ),
+    operatorRows(
+      db,
+      shipmentRow,
+      sql`SELECT DISTINCT s.shortcode, s."trackingNumber", v.name AS carrier
+      FROM "ShipmentSourceCapture" c JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id
+      JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")} LEFT JOIN "Vendor" v ON v.id = s."carrierId"
+      WHERE c."shopOrderId" = ${order.id}::uuid ORDER BY s.shortcode LIMIT 20`,
+    ),
+    shopGates(),
+  ]);
+  const derived = effective.get(order.id) ?? null;
+  const record = z
+    .record(z.string(), z.json())
+    .safeParse(order.rawPayload).data;
+  const estimate = record ? shopFulfillmentEstimate(record) : null;
+  const parcels = record ? shopShipmentLineItems(record) : new Map();
+  const blocked = gates.filter(
+    (gate) =>
+      gate.status !== "open" &&
+      gate.blockedUntilMs !== null &&
+      gate.blockedUntilMs > Date.now(),
+  );
+  const fromRuns = runsHealth(runs);
+  const undelivered =
+    derived !== "delivered" && order.deliveryStatus !== "delivered";
+  const syncStale =
+    undelivered &&
+    order.lastSyncedAt !== null &&
+    Date.now() - Date.parse(order.lastSyncedAt) > SYNC_STALE_MS;
+  const disagree =
+    derived !== null &&
+    order.deliveryStatus !== null &&
+    derived !== order.deliveryStatus.toLowerCase();
+
+  let health: OperatorHealth = fromRuns?.health ?? "ok";
+  const notes: string[] = [];
+  if (syncStale) {
+    if (health === "ok") health = "stalled";
+    notes.push(`Not synced since ${order.lastSyncedAt!.slice(0, 10)}`);
+  }
+  if (blocked.length) {
+    if (health === "ok") health = "warning";
+    notes.push(
+      `Shop gate ${blocked[0]!.status.replaceAll("_", " ")} until ${new Date(blocked[0]!.blockedUntilMs!).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+    );
+  }
+  if (fromRuns && fromRuns.health !== "ok") notes.push(fromRuns.summary);
+  const summary = [
+    `Shop ${order.deliveryStatus ?? "unknown"} · Cubby ${derived?.replaceAll("_", " ") ?? "no parcels"}`,
+    ...notes,
+  ].join(" · ");
+
+  const parcelRows: ReportRecordRow[] = [...parcels.entries()].map(
+    ([tracking, items]): ReportRecordRow => {
+      const shipment = shipments.find((row) => row.trackingNumber === tracking);
+      return {
+        entity: shipment ? "shipment" : null,
+        id: shipment?.shortcode ?? null,
+        key: `parcel:${tracking}`,
+        title: tracking,
+        trailing: `${countLabel(items.length, "line")}`,
+        badges: shipment
+          ? undefined
+          : [{ label: "No Shipment", tone: "warning" }],
+        lines: items
+          .slice(0, 8)
+          .map((item: { title: string | null; quantity: number | null }) => ({
+            text: `${item.title ?? "Untitled line"}${item.quantity ? ` × ${item.quantity}` : ""}`,
+            tone: "muted" as const,
+          })),
+      };
+    },
+  );
+
+  const blocks: ReportBlock[] = [
+    {
+      kind: "stats",
+      title: "Delivery",
+      figures: [
+        {
+          label: "Shop reports",
+          value: null,
+          format: "text",
+          text: order.deliveryStatus ?? "—",
+        },
+        {
+          label: "Cubby derives",
+          value: null,
+          format: "text",
+          text: derived?.replaceAll("_", " ") ?? "—",
+          tone: disagree ? "warning" : undefined,
+        },
+        {
+          label: "Order status",
+          value: null,
+          format: "text",
+          text: order.status ?? "—",
+        },
+        {
+          label: "Promised",
+          value: null,
+          format: "text",
+          text: estimate?.description ?? "—",
+        },
+      ],
+    },
+    ...(disagree
+      ? [
+          {
+            kind: "note" as const,
+            text: `Shop's snapshot says ${order.deliveryStatus}; Cubby's linked Shipments say ${derived?.replaceAll("_", " ")}. Cubby's projection wins on the Purchase; the raw Shop value stays as reported.`,
+            tone: "muted" as const,
+          },
+        ]
+      : []),
+    {
+      kind: "records",
+      key: "operator:sync",
+      title: "Shop sync",
+      empty: "No Shop sync Run for this member yet.",
+      rows: [
+        ...runs.map(operatorRunRow),
+        ...gates.map((gate): ReportRecordRow => ({
+          entity: null,
+          id: null,
+          key: `gate:${gate.provider}`,
+          title: `Rate-limit gate · ${gate.provider}`,
+          trailing: gate.upstream429Count
+            ? `${gate.upstream429Count} × 429`
+            : null,
+          state:
+            gate.status === "open"
+              ? { kind: "done", label: "Open" }
+              : { kind: "warning", label: gate.status.replaceAll("_", " ") },
+          lines: gate.blockedUntilMs
+            ? [
+                {
+                  text: `Blocked until ${new Date(gate.blockedUntilMs).toISOString()}`,
+                  tone: "muted",
+                },
+              ]
+            : undefined,
+        })),
+      ],
+      commands: [
+        {
+          id: `operator:shop-sync:${order.shortcode}`,
+          label: "Sync Shop now",
+          prominent: health !== "ok",
+          confirm: null,
+          request: operationCommandRequest(shopContract, "syncNow", {
+            mode: "incremental",
+          }),
+        },
+      ],
+      footer: order.lastSyncedAt
+        ? `Last synced ${order.lastSyncedAt.slice(0, 16).replace("T", " ")} UTC`
+        : undefined,
+    },
+    {
+      kind: "records",
+      key: "operator:parcels",
+      title: "Fulfillment parcels",
+      empty: "The payload lists no per-parcel lines.",
+      rows: parcelRows,
+    },
+    {
+      kind: "records",
+      key: "operator:identity",
+      title: "Order identity",
+      empty: "No aliases recorded.",
+      rows: [
+        ...(order.purchase
+          ? [
+              {
+                entity: "purchase",
+                id: order.purchase,
+                title: order.purchaseOrderId
+                  ? `Order ${order.purchaseOrderId}`
+                  : "Linked Purchase",
+                trailing: null,
+                badges: [{ label: "Linked", tone: "positive" as const }],
+              } satisfies ReportRecordRow,
+            ]
+          : [
+              {
+                entity: null,
+                id: null,
+                key: "purchase:none",
+                title: "No linked Purchase",
+                trailing: null,
+                state: { kind: "warning" as const, label: "Unlinked" },
+              } satisfies ReportRecordRow,
+            ]),
+        ...[
+          order.displayName
+            ? { kind: "Printed order", value: order.displayName }
+            : null,
+          order.shopifyOrderId
+            ? { kind: "Shopify order id", value: order.shopifyOrderId }
+            : null,
+          order.orderStatusToken
+            ? { kind: "Order status token", value: "Recorded" }
+            : null,
+        ]
+          .filter((row): row is { kind: string; value: string } => row !== null)
+          .map((row): ReportRecordRow => ({
+            entity: null,
+            id: null,
+            key: `alias:${row.kind}`,
+            title: row.kind,
+            trailing: row.value,
+          })),
+        ...aliases.map((alias): ReportRecordRow => ({
+          entity: null,
+          id: null,
+          key: `external:${alias.source}:${alias.kind}:${alias.externalId}`,
+          title: `${alias.source} · ${alias.kind}`,
+          trailing: alias.externalId,
+          badges: [{ label: "Purchase alias", tone: "muted" }],
+        })),
+      ],
+    },
+  ];
+  return {
+    blocks,
+    operator: {
+      health,
+      summary,
+      sentryUrl: fromRuns?.health === "error" ? fromRuns.sentryUrl : null,
+      cloudflareUrl:
+        fromRuns?.health === "error" ? fromRuns.cloudflareUrl : null,
+      durationMs: fromRuns?.durationMs ?? null,
+      runId: fromRuns?.runId ?? null,
+    },
+  };
+}

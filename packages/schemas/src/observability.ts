@@ -342,9 +342,34 @@ export const householdPulseData = pulseSummary.extend({
       status: z.string(),
       statusDay: z.iso.date().nullable().optional(),
       outForDelivery: z.boolean(),
+      /** The carrier reported a delay; the package is still moving. */
+      delayed: z.boolean(),
+      /** The latest delivery estimate's day. */
       etaDate: z.iso.date().nullable(),
+      /** The earliest current estimate when sources disagree; equal to `etaDate` or null otherwise. */
+      etaFrom: z.iso.date().nullable(),
       itemSummary: textOrNull,
       itemCount: count,
+      /** What this box holds (its ShipmentItems), first few; empty when only the order is known. */
+      items: z.array(
+        z.object({
+          productShortcode: z.string(),
+          name: z.string(),
+          quantity: count.nullable(),
+        }),
+      ),
+      /**
+       * Stock-tracked lines in this box not yet received into Inventory. A client offers
+       * "Receive into Inventory" for them once the box is delivered; nothing moves on its own.
+       */
+      receivable: z.array(
+        z.object({
+          expenseShortcode: z.string(),
+          expenseName: z.string(),
+          productShortcode: z.string(),
+          productName: z.string(),
+        }),
+      ),
       imageUrl: textOrNull,
       convergence: z.object({
         hasEmail: z.boolean(),

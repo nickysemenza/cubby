@@ -138,7 +138,7 @@ const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
 
 /** Delivery state of live Shipments, by Shipment id. */
-async function loadShipmentDeliveryStates(
+export async function loadShipmentDeliveryStates(
   db: Database | DrizzleTransaction,
   shipmentIds: readonly string[],
 ): Promise<Map<string, ShipmentDeliveryState>> {

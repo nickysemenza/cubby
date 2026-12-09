@@ -27,7 +27,11 @@ import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  runAfterCommit,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
 import { acquireMoneyLock } from "~/server/db/money-lock";
@@ -91,12 +95,17 @@ import {
   constraintViolation,
 } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { admitShipmentMilestoneAlerts } from "~/server/generic/push/repo/admission";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   canonicalJson,
   jsonSnapshot,
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import { deduplicateShipmentTrackingReferences } from "./carrier-references";
 import { CARRIER_FIELD, SOURCE_BINDING_AMBIGUITY_INPUT } from "./packet-gaps";
@@ -2073,12 +2082,24 @@ export async function processShipmentPacket(
   const written = await admitAndWriteShipment(tdb, context, prepared, state);
   if (!written) return;
   state.shipmentIds.push(parseShortcodeFor("shipment", written.row.shortcode));
+  const inserted = state.insertedObservations;
   await writePacketObservations(
     tdb,
     context,
     { identified: prepared.identified, ...written },
     state,
   );
+  // A new carrier milestone (out for delivery, delivered, delayed) pushes once per device.
+  if (
+    state.insertedObservations > inserted &&
+    (await admitShipmentMilestoneAlerts(tdb, [written.row.id]))
+  )
+    await runAfterCommit(tdb, async () => {
+      await enqueueBackgroundJob(
+        { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
+        { delaySeconds: 5 },
+      );
+    });
   await convergeShipmentAfterObservations(tdb, written.row, context);
   await recordChange(tdb, { kind: "source", categories: ["shipment"] });
 }

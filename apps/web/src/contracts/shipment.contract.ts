@@ -57,6 +57,12 @@ export const shipmentContract = defineContract(
     fetch_tracking_links: mutation({
       description:
         "Unwrap a retained Email's tracking links (click wrappers followed without cookies, action links refused) and register the allowlisted public tracking pages they open, or name a Shipment to use its registered pages. With poll (default) each active page is fetched now and its dated status or delivery estimate is recorded as a tracking_page capture. Carrier sites (UPS, FedEx, USPS) are never fetched. URLs in the output are redacted.",
+      command: {
+        label: "Fetch tracking links",
+        confirmation: null,
+        success: "Tracking pages checked",
+        affectedEntities: ["shipment", "purchase"],
+      },
       input: fetchShipmentTrackingLinksInput,
       output: fetchShipmentTrackingLinksOut,
       invalidates: ["shipment", "purchase"],

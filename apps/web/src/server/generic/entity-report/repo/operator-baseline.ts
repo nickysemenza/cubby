@@ -1,0 +1,646 @@
+import { auditLogActionSchema } from "@cubby/schemas/audit";
+import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
+import type {
+  EntityReportOut,
+  OperatorHealth,
+  OperatorSummary,
+  ReportBlock,
+  ReportRecordRow,
+} from "@cubby/schemas/entity-report";
+import { worseOperatorHealth } from "@cubby/schemas/entity-report";
+import { decisionActorKind } from "@cubby/schemas/field-provenance";
+import type { EntityId } from "@cubby/schemas/identifiers";
+import {
+  RUN_PURPOSE_LABEL,
+  runPurpose,
+  runStatus,
+} from "@cubby/schemas/run-fields";
+import { countLabel } from "@cubby/shared/pluralize";
+import { sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
+
+import {
+  CLOUDFLARE_OBSERVABILITY_URL,
+  savedSentryEventId,
+  sentryEventUrl,
+} from "~/lib/error-diagnostics";
+import { roundTo } from "~/lib/round-to";
+import type { Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+
+/**
+ * The Operator Inspector every record gets (docs/guide/operator-inspector.md): who and what
+ * wrote it, the Runs behind those writes with real timings and failure links, its external
+ * identities and absorbed codes, what holds it for a member, and its data-quality gaps. A
+ * domain's deep inspector (`<entity>.operator` in its report bindings) leads; this follows.
+ */
+
+const STALLED_AFTER_MS = 30 * 60_000;
+const RECENT_FAILURE_MS = 14 * 24 * 60 * 60_000;
+const RUN_LIMIT = 8;
+const AUDIT_LIMIT = 12;
+
+export const isoText = (expression: SQL): SQL =>
+  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+export async function operatorRows<T>(
+  db: Database,
+  schema: z.ZodType<T>,
+  query: SQL,
+): Promise<T[]> {
+  return schema
+    .array()
+    .parse(await repositoryQueries(db).execute(query, "objects"));
+}
+
+/** A row's external link, kept only for an http(s) address. */
+export const httpLink = (
+  label: string,
+  url: string | null | undefined,
+): { label: string; url: string } | undefined =>
+  url && /^https?:\/\//u.test(url) ? { label, url } : undefined;
+
+/** A real wall time, worded for a summary line ("142ms", "4.2s", "3m 12s"). */
+export const formatDuration = (
+  ms: number | null | undefined,
+): string | null => {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0)
+    return null;
+  if (ms < 1_000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${roundTo(ms / 1_000, 1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m ${Math.round((ms % 60_000) / 1_000)}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+};
+
+const identityRow = z.object({
+  id: z.uuid(),
+  kind: z.string(),
+  deletedAt: z.string().nullable(),
+  survivor: z.string().nullable(),
+});
+
+const runRow = z.object({
+  shortcode: z.string(),
+  purpose: z.string(),
+  status: z.string(),
+  failureCode: z.string().nullable(),
+  diagnostic: z.string().nullable(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable(),
+  touchedAt: z.string().nullable(),
+  durationMs: z.number().nullable(),
+  writes: z.number(),
+});
+export type OperatorRun = z.infer<typeof runRow>;
+
+const auditRow = z.object({
+  id: z.string(),
+  action: z.string(),
+  fields: z.array(z.string()).nullable(),
+  channel: z.string(),
+  automatic: z.boolean(),
+  run: z.string().nullable(),
+  at: z.string(),
+});
+
+const externalRow = z.object({
+  id: z.string(),
+  source: z.string(),
+  kind: z.string(),
+  externalId: z.string(),
+  url: z.string().nullable(),
+  isPrimary: z.boolean().nullable(),
+});
+
+const absorbedRow = z.object({ shortcode: z.string(), kind: z.string() });
+
+const needRow = z.object({
+  id: z.string(),
+  kind: z.string(),
+  prompt: z.string(),
+  otherEntity: z.string().nullable(),
+  otherCode: z.string().nullable(),
+  at: z.string(),
+});
+
+const provenanceRow = z.object({
+  decisions: z.number(),
+  decidedFields: z.number(),
+  memberDecisions: z.number(),
+  changes: z.number(),
+  automaticChanges: z.number(),
+});
+
+/** Where a Run stands, for the operator: stalled is a running Run whose heartbeat went quiet. */
+function runState(
+  run: OperatorRun,
+  now = Date.now(),
+): {
+  health: OperatorHealth;
+  state: NonNullable<ReportRecordRow["state"]>;
+} {
+  const failed =
+    run.status === runStatus.enum.failed ||
+    run.status === runStatus.enum.dispatch_failed;
+  if (failed)
+    return { health: "error", state: { kind: "failed", label: "Failed" } };
+  if (run.status === runStatus.enum.running) {
+    const quiet = run.touchedAt ? now - Date.parse(run.touchedAt) : 0;
+    return quiet > STALLED_AFTER_MS
+      ? { health: "stalled", state: { kind: "warning", label: "Stalled" } }
+      : { health: "ok", state: { kind: "running", label: "Running" } };
+  }
+  if (run.status === runStatus.enum.completed)
+    return { health: "ok", state: { kind: "done", label: "Completed" } };
+  return {
+    health: "warning",
+    state: {
+      kind: "warning",
+      label:
+        run.status === runStatus.enum.needs_review ? "Needs review" : "Paused",
+    },
+  };
+}
+
+const purposeLabel = (purpose: string) => {
+  const parsed = runPurpose.safeParse(purpose);
+  return parsed.success ? RUN_PURPOSE_LABEL[parsed.data] : purpose;
+};
+
+/** The Sentry event saved with a Run's failure, else a search for its code. */
+const runSentryUrl = (run: {
+  shortcode: string;
+  diagnostic: string | null;
+}): string => {
+  const event = run.diagnostic ? savedSentryEventId(run.diagnostic) : null;
+  return sentryEventUrl(event ?? run.shortcode);
+};
+
+/** One row per Run, shared by deep inspectors that read their own Runs. */
+export function operatorRunRow(run: OperatorRun): ReportRecordRow {
+  const { state } = runState(run);
+  const duration = formatDuration(run.durationMs);
+  const failed = state.kind === "failed";
+  return {
+    entity: "run",
+    id: run.shortcode,
+    title: purposeLabel(run.purpose),
+    trailing: duration,
+    at: run.startedAt,
+    state,
+    badges: run.failureCode
+      ? [{ label: run.failureCode, tone: failed ? "destructive" : "warning" }]
+      : undefined,
+    lines: [
+      ...(run.writes > 0
+        ? [
+            {
+              text: `${countLabel(run.writes, "change")} to this record`,
+              tone: "muted" as const,
+            },
+          ]
+        : []),
+      ...(failed && run.diagnostic
+        ? [{ text: run.diagnostic.slice(0, 600), tone: "destructive" as const }]
+        : []),
+    ],
+    externalLink: failed
+      ? { label: "Open in Sentry", url: runSentryUrl(run) }
+      : undefined,
+  };
+}
+
+const runColumns = (
+  writes: SQL,
+) => sql`r.shortcode, r.purpose, r.status, r."failureCode",
+  nullif(concat_ws(E'\\n', r."dispatchError", CASE WHEN r.status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}) THEN r.notes END), '') AS diagnostic,
+  ${isoText(sql`r."startedAt"`)} AS "startedAt", ${isoText(sql`r."endedAt"`)} AS "endedAt",
+  ${isoText(sql`coalesce(r."heartbeatAt", r."updatedAt")`)} AS "touchedAt",
+  CASE WHEN r."endedAt" IS NOT NULL THEN (1000 * extract(epoch FROM r."endedAt" - r."startedAt"))::float8 END AS "durationMs",
+  ${writes}::int AS writes`;
+
+/** Runs whose writes touched one record, newest first, with their real timings. */
+function readRecordRuns(
+  db: Database,
+  entityId: string,
+  limit = RUN_LIMIT,
+): Promise<OperatorRun[]> {
+  return operatorRows(
+    db,
+    runRow,
+    sql`SELECT ${runColumns(sql`w.writes`)}
+    FROM (SELECT "runId", count(*) AS writes FROM "AuditLog" WHERE "entityId" = ${entityId}::uuid AND "runId" IS NOT NULL GROUP BY "runId") w
+    JOIN "Run" r ON r.id = w."runId" AND ${notDeleted("r")}
+    ORDER BY r."startedAt" DESC, r.shortcode LIMIT ${limit}`,
+  );
+}
+
+/** Runs matched by an arbitrary predicate on `r` (a Vendor's Runs, a mailbox's syncs). */
+export function readRuns(
+  db: Database,
+  where: SQL,
+  limit = RUN_LIMIT,
+): Promise<OperatorRun[]> {
+  return operatorRows(
+    db,
+    runRow,
+    sql`SELECT ${runColumns(sql`0`)} FROM "Run" r WHERE ${notDeleted("r")} AND ${where}
+    ORDER BY r."startedAt" DESC, r.shortcode LIMIT ${limit}`,
+  );
+}
+
+/** Health and its line from the newest Runs: a failure counts until a later Run completes. */
+export function runsHealth(
+  runs: readonly OperatorRun[],
+  now = Date.now(),
+): Pick<
+  OperatorSummary,
+  "health" | "summary" | "sentryUrl" | "cloudflareUrl" | "durationMs" | "runId"
+> | null {
+  const latest = runs[0];
+  if (!latest) return null;
+  const { health } = runState(latest, now);
+  const duration = formatDuration(latest.durationMs);
+  const recent = now - Date.parse(latest.startedAt) < RECENT_FAILURE_MS;
+  const failing = health === "error" && recent;
+  const word =
+    health === "error"
+      ? `failed${latest.failureCode ? ` (${latest.failureCode})` : ""}`
+      : health === "stalled"
+        ? "stalled"
+        : runState(latest, now).state.label.toLowerCase();
+  return {
+    health: failing ? "error" : health === "error" ? "ok" : health,
+    summary: [
+      `${purposeLabel(latest.purpose)} ${latest.shortcode} ${word}`,
+      duration,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    sentryUrl: failing ? runSentryUrl(latest) : null,
+    cloudflareUrl: failing ? CLOUDFLARE_OBSERVABILITY_URL : null,
+    durationMs:
+      latest.durationMs === null ? null : Math.round(latest.durationMs),
+    runId: latest.shortcode,
+  };
+}
+
+const isScored = (entity: Entity): entity is ScoredEntity =>
+  scoredEntities.some((scored) => scored === entity);
+
+async function qualityBlock(
+  db: Database,
+  entity: Entity,
+  id: string,
+): Promise<{
+  block: ReportBlock | null;
+  health: OperatorHealth;
+  line: string | null;
+}> {
+  if (!isScored(entity)) return { block: null, health: "ok", line: null };
+  try {
+    // SAFETY: the Entity identity row resolved this uuid for this entity kind.
+    const quality = (
+      await loadDataQualities(
+        db,
+        entity,
+        [id as EntityId<typeof entity>],
+        "live",
+      )
+    ).get(id as EntityId<typeof entity>);
+    if (!quality) return { block: null, health: "ok", line: null };
+    const defects = quality.gaps.filter((gap) => gap.kind === "defect");
+    const rowsOut: ReportRecordRow[] = [
+      ...quality.gaps.map((gap): ReportRecordRow => ({
+        entity: null,
+        id: null,
+        key: `gap:${gap.check}:${gap.targetId}`,
+        title: gap.message,
+        trailing: null,
+        badges: [
+          {
+            label: gap.kind === "defect" ? "Defect" : "Missing data",
+            tone: gap.kind === "defect" ? "destructive" : "warning",
+          },
+        ],
+        lines: [{ text: `${gap.facet} · ${gap.check}`, tone: "muted" }],
+      })),
+      ...quality.exceptions.map((exception): ReportRecordRow => ({
+        entity: null,
+        id: null,
+        key: `exception:${exception.check}:${exception.targetId}`,
+        title: exception.note,
+        trailing: null,
+        badges: [
+          {
+            label:
+              exception.state === "stale" ? "Stale exception" : "Exception",
+            tone: exception.state === "stale" ? "warning" : "muted",
+          },
+        ],
+        lines: [
+          { text: `${exception.check} · ${exception.reason}`, tone: "muted" },
+        ],
+      })),
+    ];
+    const stale = quality.exceptions.filter((e) => e.state === "stale").length;
+    return {
+      block: {
+        kind: "records",
+        key: "operator:quality",
+        title: "Data quality",
+        empty: "Every applicable check passes.",
+        rows: rowsOut,
+      },
+      health: defects.length || stale ? "warning" : "ok",
+      line: defects.length
+        ? `${countLabel(defects.length, "data defect")}`
+        : stale
+          ? `${countLabel(stale, "stale exception")}`
+          : null,
+    };
+  } catch (cause) {
+    return {
+      block: {
+        kind: "note",
+        text: `Data quality could not be evaluated: ${cause instanceof Error ? cause.message : String(cause)}`,
+        tone: "warning",
+      },
+      health: "warning",
+      line: "Data quality evaluation failed",
+    };
+  }
+}
+
+export type OperatorBaseline = {
+  blocks: ReportBlock[];
+  operator: OperatorSummary;
+};
+
+/** The baseline for one record; `code` is its public code (or a USDA FDC id). */
+export async function buildOperatorBaseline(
+  db: Database,
+  entity: Entity,
+  code: string,
+  now = Date.now(),
+): Promise<OperatorBaseline> {
+  const [identity] = await operatorRows(
+    db,
+    identityRow,
+    sql`SELECT e.id::text AS id, e.kind, ${isoText(sql`e."deletedAt"`)} AS "deletedAt", s.shortcode AS survivor
+    FROM "Entity" e LEFT JOIN "Entity" s ON s.id = e."mergedIntoId" WHERE e.shortcode = ${code} LIMIT 1`,
+  );
+  if (!identity)
+    return {
+      blocks: [
+        {
+          kind: "note",
+          text: "Cubby keeps no identity, Runs or change history for this record; it is read from its published source.",
+        },
+      ],
+      operator: {
+        health: "ok",
+        summary: "Read-only reference record",
+        sentryUrl: null,
+        cloudflareUrl: null,
+        durationMs: null,
+        runId: null,
+      },
+    };
+  const id = identity.id;
+  const [runs, audit, externals, absorbed, needs, [provenance], quality] =
+    await Promise.all([
+      readRecordRuns(db, id),
+      operatorRows(
+        db,
+        auditRow,
+        sql`SELECT a.id::text AS id, a.action, (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(coalesce(a.changes, '{}'::jsonb)) k) AS fields,
+        a.channel, a.provenance IS NOT NULL AS automatic, r.shortcode AS run, ${isoText(sql`a."createdAt"`)} AS at
+        FROM "AuditLog" a LEFT JOIN "Run" r ON r.id = a."runId"
+        WHERE a."entityId" = ${id}::uuid ORDER BY a."createdAt" DESC, a.id DESC LIMIT ${AUDIT_LIMIT}`,
+      ),
+      operatorRows(
+        db,
+        externalRow,
+        sql`SELECT x.id::text AS id, x.source, x.kind, x."externalId", x.url, x."isPrimary"
+        FROM "EntityExternalId" x WHERE x."entityId" = ${id}::uuid AND ${notDeleted("x")}
+        ORDER BY x."isPrimary" DESC NULLS LAST, x.source, x.kind, x."externalId" LIMIT 40`,
+      ),
+      operatorRows(
+        db,
+        absorbedRow,
+        sql`SELECT e.shortcode, e.kind FROM "Entity" e WHERE e."mergedIntoId" = ${id}::uuid AND e.shortcode IS NOT NULL ORDER BY e."createdAt" LIMIT 20`,
+      ),
+      operatorRows(
+        db,
+        needRow,
+        sql`SELECT q.id::text AS id, q.kind, q.prompt,
+          CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryEntity" ELSE q."primaryEntity" END AS "otherEntity",
+          CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryShortcode" ELSE q."primaryShortcode" END AS "otherCode",
+          ${isoText(sql`q."createdAt"`)} AS at
+        FROM "NeedsYouQuestion" q
+        WHERE q.status = ${needsYouQuestionStatus.enum.open} AND (q."primaryEntityId" = ${id}::uuid OR q."secondaryEntityId" = ${id}::uuid)
+        ORDER BY q."createdAt" DESC LIMIT 10`,
+      ),
+      operatorRows(
+        db,
+        provenanceRow,
+        sql`SELECT (SELECT count(*) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`})::int AS decisions,
+          (SELECT count(DISTINCT d.field) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`} AND d.field IS NOT NULL)::int AS "decidedFields",
+          (SELECT count(*) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`} AND d."actorKind" = ${decisionActorKind.enum.member})::int AS "memberDecisions",
+          (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid)::int AS changes,
+          (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid AND (a.provenance IS NOT NULL OR a."runId" IS NOT NULL))::int AS "automaticChanges"`,
+      ),
+      qualityBlock(db, entity, id),
+    ]);
+
+  const fromRuns = runsHealth(runs, now);
+  let health: OperatorHealth = fromRuns?.health ?? "ok";
+  const lines: string[] = [];
+  if (identity.deletedAt) lines.push("Deleted");
+  if (identity.survivor) lines.push(`Merged into ${identity.survivor}`);
+  if (fromRuns && fromRuns.health !== "ok") lines.push(fromRuns.summary);
+  if (needs.length) {
+    health = worseOperatorHealth(health, "warning");
+    lines.push(`${countLabel(needs.length, "question")} waiting on you`);
+  }
+  health = worseOperatorHealth(health, quality.health);
+  if (quality.line) lines.push(quality.line);
+  if (!lines.length)
+    lines.push(
+      fromRuns
+        ? fromRuns.summary
+        : countLabel(provenance?.changes ?? 0, "recorded change"),
+    );
+
+  const blocks: ReportBlock[] = [];
+  if (needs.length)
+    blocks.push({
+      kind: "records",
+      key: "operator:needs",
+      title: "Waiting on you",
+      empty: "Nothing is held for a member.",
+      rows: needs.map((need): ReportRecordRow => ({
+        entity:
+          need.otherEntity && entitySchema.safeParse(need.otherEntity).success
+            ? need.otherEntity
+            : null,
+        id:
+          need.otherEntity && entitySchema.safeParse(need.otherEntity).success
+            ? need.otherCode
+            : null,
+        key: `need:${need.id}`,
+        title: need.prompt,
+        trailing: null,
+        at: need.at,
+        state: { kind: "warning", label: "Open" },
+        badges: [{ label: need.kind.replaceAll("_", " "), tone: "warning" }],
+      })),
+    });
+  if (quality.block) blocks.push(quality.block);
+  blocks.push({
+    kind: "records",
+    key: "operator:runs",
+    title: "Runs",
+    empty: "No Run has written this record.",
+    rows: runs.map(operatorRunRow),
+  });
+  blocks.push({
+    kind: "stats",
+    title: "Provenance",
+    figures: [
+      { label: "Changes", value: provenance?.changes ?? 0, format: "count" },
+      {
+        label: "By Cubby",
+        value: provenance?.automaticChanges ?? 0,
+        format: "count",
+      },
+      {
+        label: "Field decisions",
+        value: provenance?.decisions ?? 0,
+        format: "count",
+      },
+      {
+        label: "Decided fields",
+        value: provenance?.decidedFields ?? 0,
+        format: "count",
+      },
+      {
+        label: "By members",
+        value: provenance?.memberDecisions ?? 0,
+        format: "count",
+      },
+    ],
+  });
+  if (externals.length || absorbed.length || identity.survivor)
+    blocks.push({
+      kind: "records",
+      key: "operator:identity",
+      title: "Identity and convergence",
+      empty: "No external identifiers.",
+      rows: [
+        ...(identity.survivor
+          ? [
+              {
+                entity,
+                id: identity.survivor,
+                title: "Merged into",
+                trailing: null,
+                badges: [{ label: "Survivor", tone: "warning" as const }],
+              } satisfies ReportRecordRow,
+            ]
+          : []),
+        ...absorbed.map((row): ReportRecordRow => ({
+          entity: entitySchema.safeParse(row.kind).success ? row.kind : null,
+          id: entitySchema.safeParse(row.kind).success ? row.shortcode : null,
+          key: `absorbed:${row.shortcode}`,
+          title: `Absorbed ${row.shortcode}`,
+          trailing: null,
+          badges: [{ label: "Merged in", tone: "muted" }],
+        })),
+        ...externals.map((row): ReportRecordRow => ({
+          entity: null,
+          id: null,
+          key: `external:${row.id}`,
+          title: `${row.source} · ${row.kind}`,
+          trailing:
+            row.externalId.length > 28
+              ? `${row.externalId.slice(0, 27)}…`
+              : row.externalId,
+          badges: row.isPrimary
+            ? [{ label: "Primary", tone: "positive" }]
+            : undefined,
+          lines: [{ text: row.externalId, tone: "muted" }],
+          externalLink:
+            row.url && /^https?:\/\//u.test(row.url)
+              ? { label: "Open source", url: row.url }
+              : undefined,
+        })),
+      ],
+    });
+  blocks.push({
+    kind: "records",
+    key: "operator:audit",
+    disclosureLabel: `Change history (${provenance?.changes ?? audit.length})`,
+    empty: "No recorded changes.",
+    rows: audit.map((row): ReportRecordRow => ({
+      entity: row.run ? "run" : null,
+      id: row.run,
+      key: `audit:${row.id}`,
+      title: `${auditLogActionSchema.safeParse(row.action).success ? row.action[0]!.toUpperCase() + row.action.slice(1) : row.action}${row.fields?.length ? ` · ${row.fields.slice(0, 6).join(", ")}${row.fields.length > 6 ? ` +${row.fields.length - 6}` : ""}` : ""}`,
+      trailing: null,
+      at: row.at,
+      badges: [{ label: row.automatic ? "Cubby" : row.channel, tone: "muted" }],
+    })),
+  });
+
+  return {
+    blocks,
+    operator: {
+      health,
+      summary: lines.join(" · "),
+      sentryUrl: fromRuns?.sentryUrl ?? null,
+      cloudflareUrl: fromRuns?.cloudflareUrl ?? null,
+      durationMs: fromRuns?.durationMs ?? null,
+      runId: fromRuns?.runId ?? null,
+    },
+  };
+}
+
+/** A deep inspector's verdict leads; the baseline's can only make it worse. */
+export function composeOperatorReport(
+  baseline: OperatorBaseline,
+  deep: EntityReportOut | null,
+): EntityReportOut {
+  if (!deep) return { blocks: baseline.blocks, operator: baseline.operator };
+  const lead = deep.operator;
+  if (!lead)
+    return {
+      ...deep,
+      blocks: [...deep.blocks, ...baseline.blocks],
+      operator: baseline.operator,
+    };
+  const health = worseOperatorHealth(lead.health, baseline.operator.health);
+  const summary =
+    baseline.operator.health !== "ok" &&
+    baseline.operator.summary !== lead.summary
+      ? `${lead.summary} · ${baseline.operator.summary}`
+      : lead.summary;
+  return {
+    ...deep,
+    blocks: [...deep.blocks, ...baseline.blocks],
+    operator: {
+      health,
+      summary,
+      sentryUrl: lead.sentryUrl ?? baseline.operator.sentryUrl,
+      cloudflareUrl: lead.cloudflareUrl ?? baseline.operator.cloudflareUrl,
+      durationMs: lead.durationMs ?? baseline.operator.durationMs,
+      runId: lead.runId ?? baseline.operator.runId,
+    },
+  };
+}
