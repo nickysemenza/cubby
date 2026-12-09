@@ -7,9 +7,9 @@ import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
 const SLICES = ["device", "sim", "mac"];
 
 /**
- * `all`, or a comma-separated subset of the build-rust.sh slices: PR CI needs
- * only `sim,mac` (simulator build + macOS host tests); TestFlight archives
- * build `device` or `mac` alone.
+ * `all`, or a comma-separated subset of the build-rust.sh slices: PR CI's
+ * simulator build needs only `sim` and its macOS host tests only `mac`;
+ * TestFlight archives build `device` or `mac` alone.
  */
 function checkAppleFfiTargets(targets: string) {
   const slices = targets === "all" ? SLICES : targets.split(",");

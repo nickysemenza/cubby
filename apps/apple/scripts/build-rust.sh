@@ -21,11 +21,12 @@
 #                         use it before a device install, not every rebuild.
 #   --targets all|<list>   Default `all` (device,sim,mac). Otherwise a
 #                         comma-separated subset of sim, device and mac, e.g.
-#                         `sim,mac` for PR CI's simulator build and macOS host
-#                         tests. The resulting xcframework only contains the
-#                         slice(s) built, which is fine for simulator/Mac
-#                         checks but not for a real device or App Store
-#                         archive — run `--targets all` (or `device`) for those.
+#                         `sim,mac` to cover both the simulator build and the
+#                         macOS host tests locally. The resulting xcframework
+#                         only contains the slice(s) built, which is fine for
+#                         simulator/Mac checks but not for a real device or App
+#                         Store archive — run `--targets all` (or `device`)
+#                         for those.
 #
 # CUBBY_UNIFFI_BINDGEN, when set, is where the uniffi-bindgen executable lives:
 # an existing file there is run as is (CI restores it from a cache keyed on
