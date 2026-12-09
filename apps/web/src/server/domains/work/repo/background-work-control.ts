@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { runStatus } from "@cubby/schemas/run-fields";
+import { runStatus, type RunPurpose } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -7,8 +7,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub } from "~/server/machinery/client";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+  hostedRunStepPurposeSchema,
+} from "~/server/worker/background-jobs";
 
 /**
  * Promote just the observed Run held for quiet hours. Provider gates clear on
@@ -32,8 +35,11 @@ export async function runBackgroundWorkNow(
     return refused;
   }
 
-  const { rows } = await repositoryQueries(db).execute<{ id: string }>(sql`
-    SELECT r.id::text AS id
+  const { rows } = await repositoryQueries(db).execute<{
+    id: string;
+    purpose: RunPurpose;
+  }>(sql`
+    SELECT r.id::text AS id, r.purpose::text AS purpose
     FROM "Run" r
     LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
     WHERE r.shortcode = ${item.run.id}
@@ -44,8 +50,15 @@ export async function runBackgroundWorkNow(
       AND ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, actor.userId)}
     LIMIT 1`);
   const target = rows[0];
-  const stub = target ? getRunStub(target.id) : null;
-  if (!stub) return refused;
-  await retryDoCall(() => stub.promote(), { maxAttempts: 2 });
-  return { started: true };
+  if (!target) return refused;
+  const purpose = hostedRunStepPurposeSchema.safeParse(target.purpose);
+  if (!purpose.success) return refused;
+  const started = await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "run_step",
+    runId: target.id,
+    purpose: purpose.data,
+    reason: "member_run_now",
+  });
+  return { started };
 }

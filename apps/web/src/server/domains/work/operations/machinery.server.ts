@@ -1,4 +1,3 @@
-import { drainProgress } from "@cubby/schemas/kernel/background-work";
 import { healthDigest } from "@cubby/schemas/observability";
 
 import { machineryContract } from "~/contracts/machinery.contract";
@@ -16,27 +15,10 @@ import {
   workRead,
   workReadFailure,
 } from "~/server/generic/work-queue/repo/work-read";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 /** A summary read defaults to Today's handful of clusters. */
 const SUMMARY_LIMIT = 5;
-
-async function readMachineryDrainProgress() {
-  const stub = getHouseholdMachineryStub();
-  if (!stub) return null;
-  try {
-    const state = await retryDoCall(() => stub.drainProgress(), {
-      maxAttempts: 2,
-    });
-    if (!state) return null;
-    const parsed = drainProgress.safeParse(state);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
 
 function memberRequired(message: string) {
   return createAppError("HOUSEHOLD_MEMBER_REQUIRED", message);
@@ -48,23 +30,17 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     workRead(context.db, (db) => readScheduledJobs(db)),
   backgroundWork: (context, input) =>
     workRead(context.db, async (db) => {
-      const drain =
-        !input.groupKey && !context.actorContext.agentId?.startsWith("pi:")
-          ? await readMachineryDrainProgress()
-          : undefined;
       try {
-        const snapshot = await readBackgroundWork(db, context.actorContext, {
+        return await readBackgroundWork(db, context.actorContext, {
           ...input,
           summary: !input.groupKey && !input.itemId,
         });
-        return drain === undefined ? snapshot : { ...snapshot, drain };
       } catch (error) {
         const partialReason =
           error instanceof Error ? workReadFailure(error) : null;
         if (!partialReason) throw error;
         return {
           observedAt: new Date().toISOString(),
-          ...(drain === undefined ? {} : { drain }),
           items: [],
           groups: [],
           nextRelevantAt: null,

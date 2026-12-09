@@ -1,7 +1,7 @@
 import type { DurableObjectStorage } from "@cloudflare/workers-types";
 
 import type { ShopStatus } from "~/contracts/shop.contract";
-import { settleOutcome } from "~/server/machinery/provider-gate/policy";
+import { settleOutcome } from "~/server/machinery/cron-gate/policy";
 
 import type {
   ShopOrders,
