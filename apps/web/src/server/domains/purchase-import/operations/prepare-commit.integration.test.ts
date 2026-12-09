@@ -2120,7 +2120,11 @@ describe("caller-driven purchase import writes", () => {
         },
         ctx.actor,
       ),
-    ).rejects.toThrow(/fenced in completed/i);
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "RUN_CONTROL_REFUSED",
+      message: "Purchase import run is fenced in completed",
+    });
   });
 
   it("refuses member approval after a Pi commit with findings before review finalizes", async () => {

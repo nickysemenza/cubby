@@ -53,6 +53,7 @@ import {
 import { preparedImportWaitingSql } from "~/server/domains/run/repo/run-execution";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
+import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { enterHouseholdGate, changed } from "~/server/kernel/api";
 import { isHouseholdWriteBusy } from "~/server/kernel/gate";
@@ -574,7 +575,10 @@ async function stopRunForReviewOnce(
     scope.public.status !== "needs_review" &&
     !ACTIVE_RUN_STATUSES.some((status) => status === scope.public.status)
   ) {
-    throw new Error(`Import run is fenced in status ${scope.public.status}`);
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      `Import run is fenced in status ${scope.public.status}`,
+    );
   }
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {

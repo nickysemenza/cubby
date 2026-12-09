@@ -256,10 +256,12 @@ export const AppErrors = {
   // A replay id belongs to its exact stored request; a changed request needs a new id.
   RUN_OPERATION_REPLAY_CONFLICT: "CONFLICT",
   RUN_OPERATION_OUTCOME_UNCERTAIN: "CONFLICT",
-  // A Run control action its current status refuses (cancel an ended Run,
-  // resume one that is not paused); the message names the status.
+  // A Run control action or Run write its current status or coordinator
+  // generation refuses (cancel an ended Run, import into a fenced Run, an
+  // attempt from a superseded generation); the message names the status.
   RUN_CONTROL_REFUSED: "CONFLICT",
-  // A Run control action its purpose does not offer.
+  // A Run control action its purpose does not offer, or a Run with no import
+  // scope (no agent, actor or ledger party).
   RUN_CONTROL_UNSUPPORTED: "BAD_REQUEST",
   // A source-order or finding review whose bindings, roster or cent targets do
   // not describe the proposal; the message names the fix.

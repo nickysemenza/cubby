@@ -38,6 +38,7 @@ import { noDomainBarrelRule } from "./rules/no-domain-barrel.ts";
 import { noDeepRelativeImportsRule } from "./rules/no-deep-relative-imports.ts";
 import { noErrorToastInHandlerRule } from "./rules/no-error-toast-in-handler.ts";
 import { noHandRolledPluralRule } from "./rules/no-hand-rolled-plural.ts";
+import { noPlainErrorRefusalRule } from "./rules/no-plain-error-refusal.ts";
 import { noRawDeletedAtPredicateRule } from "./rules/no-raw-deleted-at-predicate.ts";
 import { noUncheckedReconcileNowRule } from "./rules/no-unchecked-reconcile-now.ts";
 import { noEntityRosterRule } from "./rules/no-entity-roster.ts";
@@ -108,6 +109,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-raw-value-control": noRawValueControlRule,
     "no-raw-console": noRawConsoleRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,
+    "no-plain-error-refusal": noPlainErrorRefusalRule,
     "no-unchecked-reconcile-now": noUncheckedReconcileNowRule,
     "no-entity-roster": noEntityRosterRule,
     "no-raw-enum-literal-in-sql": noRawEnumLiteralInSqlRule,

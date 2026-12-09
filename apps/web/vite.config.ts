@@ -530,16 +530,10 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
           minify: true,
           rolldownOptions: {
             onLog: failOnUndefinedImport,
-            // ASCII source avoids widening whole Worker script strings to
-            // two-byte storage for a few Unicode literals. Values stay Unicode.
             // Worker chunk splitting must initialize Drizzle's Column before
             // PgColumn, even when schema and pool imports form a chunk cycle.
-            output: {
-              keepNames: true,
-              charset: "ascii",
-              strictExecutionOrder: true,
-            },
-          } satisfies NonNullable<BuildEnvironmentOptions["rolldownOptions"]>,
+            output: { keepNames: true, strictExecutionOrder: true },
+          },
         },
       },
     },

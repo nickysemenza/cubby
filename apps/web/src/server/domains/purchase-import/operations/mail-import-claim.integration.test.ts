@@ -1130,4 +1130,60 @@ describe("Mail import claim", () => {
         ),
     ).toHaveLength(0);
   });
+
+  // #4826: a superseded generation or fenced Run refuses the host attempt RPC
+  // as a typed AppError. That refusal never passes through the rule
+  // settlement's AppError handoff, so the claimed Email stays with the
+  // coordinator and a fenced Run stops claiming instead of settling it.
+  it("refuses a superseded or fenced attempt as a typed refusal without settling the claimed Email", async () => {
+    const { party, order, retain } = await world();
+    await order("SYN-FENCE-1");
+    const source = await retain(
+      "attempt-fence",
+      "Synthetic order evidence",
+      "Order SYN-FENCE-1 placed 2026-01-02. Synthetic mug USD 12.00. Total USD 12.00.",
+    );
+    const { owner } = await admit(party, [source]);
+    const generation = `synthetic-generation:${owner.id}`;
+    const setRun = (values: Partial<typeof run.$inferInsert>) =>
+      getDb(ctx.db).update(run).set(values).where(eq(run.id, owner.id));
+    await setRun({ dispatchEventId: generation });
+    const claimed = z
+      .object({ kind: z.literal("email"), evidenceVersion: z.string() })
+      .parse(await claimMailImportWork(ctx.db, owner.id));
+    const attempt = (
+      overrides: Partial<Parameters<typeof recordMailAttempt>[2]>,
+    ) =>
+      recordMailAttempt(ctx.db, owner.id, {
+        source: {
+          mailboxId,
+          messageId: source.messageId,
+          checksum: source.rawChecksum,
+          evidenceVersion: claimed.evidenceVersion,
+        },
+        generation,
+        stage: "primary",
+        action: "admit",
+        identity: "synthetic-fence",
+        invocation: "synthetic-fence-call",
+        publicationPossible: false,
+        ...overrides,
+      });
+    const refused = {
+      code: "CONFLICT",
+      reason: "RUN_CONTROL_REFUSED",
+      message: "Mail attempt generation is no longer active",
+    };
+    await expect(
+      attempt({ generation: "synthetic-superseded" }),
+    ).rejects.toMatchObject(refused);
+    expect((await emailOf(source)).status).toBe("researching");
+
+    await setRun({ status: "needs_review" });
+    await expect(attempt({})).rejects.toMatchObject(refused);
+    expect(await claimMailImportWork(ctx.db, owner.id)).toEqual({
+      kind: "none",
+    });
+    expect((await emailOf(source)).status).toBe("researching");
+  });
 });
