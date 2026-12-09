@@ -345,7 +345,7 @@ struct TodayView: View {
             await TodayNeedsYouModel.onReconnect { await needsYou?.refresh() }
         }
         // The iPhone Work badge and the Mac sidebar read the same live count.
-        .onChange(of: needsYou?.digest?.count, initial: true) { _, count in
+        .onChange(of: needsYou?.digest?.totalCount, initial: true) { _, count in
             if let count { model.needsYouCount = count }
         }
     }
@@ -485,7 +485,7 @@ struct TodayContent: View {
         private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 TodayGroupHeader(title: TodaySection.needsYou.rawValue) {
-                    if let count = needsYou.digest?.count, count > 0 {
+                    if let count = needsYou.digest?.totalCount, count > 0 {
                         LiveCountBadge(count: count, attention: true)
                     }
                 }
