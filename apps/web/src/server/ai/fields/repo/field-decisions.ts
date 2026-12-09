@@ -12,7 +12,7 @@ import { getTableColumns, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { FieldValue } from "~/server/ai/policy/field-rules";
-import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
+import { afterResponse } from "~/server/cf-env";
 import type { DrizzleTransaction } from "~/server/db";
 import { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -21,6 +21,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
+import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 import {
   fieldsPlanOf,
@@ -60,8 +61,6 @@ function enqueueFieldFillBestEffort(
   targets: readonly { entity: ShortcodeEntity; recordId: string }[],
 ): void {
   if (!targets.length) return;
-  const queue = getBackgroundQueue();
-  if (!queue) return;
   const deduped = new Map<
     string,
     { entity: ShortcodeEntity; recordId: string }
@@ -71,7 +70,7 @@ function enqueueFieldFillBestEffort(
   }
   const send = async () => {
     for (const target of deduped.values()) {
-      await queue.send({
+      await enqueueBackgroundJob({
         version: 4,
         kind: "field_fill",
         entity: target.entity,
