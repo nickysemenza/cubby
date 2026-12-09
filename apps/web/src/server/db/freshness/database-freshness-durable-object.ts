@@ -1,4 +1,5 @@
 import type { WebSocket as CfWebSocket } from "@cloudflare/workers-types";
+import { dashboardLocalCounts } from "@cubby/schemas/dashboard";
 
 import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
 import { SqlDurableObject } from "~/server/durable-sql-object";
@@ -19,6 +20,7 @@ import type {
   DoorbellSessionEntry,
   ObservabilitySnapshot,
 } from "./rpc";
+import { DASHBOARD_COUNTS_SNAPSHOT_KEY } from "./snapshot-keys";
 
 const QUALITY_CATEGORIES = new Set([
   "cookbook",
@@ -93,6 +95,12 @@ const PULSE_CATEGORIES = new Set([
 ]);
 
 const BACKGROUND_CHURN_CATEGORIES = new Set(["machinery", "run", "auditLog"]);
+/** Entities `dashboard.counts` totals; background churn never dirties it. */
+const DASHBOARD_COUNT_CATEGORIES = new Set<string>(
+  dashboardLocalCounts.keyof().options,
+);
+/** Cooldown between write-driven `dashboard-counts` invalidations. */
+const DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS = 60_000;
 /** Cooldown between write-driven `quality` snapshot invalidations; explicit invalidation bypasses this. */
 const QUALITY_INVALIDATION_COOLDOWN_MS = 60_000;
 /** Cooldown for snapshots dirtied only by background run/machinery heartbeats. */
@@ -182,6 +190,24 @@ export class DatabaseFreshnessDurableObject
         "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='quality' AND (computed_at='' OR computed_at<=?)",
         at,
         qualityCutoff,
+      );
+    }
+
+    if (
+      categories.some(
+        (category) =>
+          DASHBOARD_COUNT_CATEGORIES.has(category) &&
+          !BACKGROUND_CHURN_CATEGORIES.has(category),
+      )
+    ) {
+      const countsCutoff = new Date(
+        at - DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS,
+      ).toISOString();
+      this.snapshots.exec(
+        "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key=? AND (computed_at='' OR computed_at<=?)",
+        at,
+        DASHBOARD_COUNTS_SNAPSHOT_KEY,
+        countsCutoff,
       );
     }
 

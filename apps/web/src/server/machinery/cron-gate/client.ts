@@ -8,6 +8,7 @@ import type {
   CronGateProviderOutcome,
   CronGateProviderState,
   CronGateRpc,
+  CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
 } from "./rpc";
@@ -75,7 +76,7 @@ export async function acquireCronGateSlot(
   stub: CronGateRpc | null,
   pool: string,
   holderId: string,
-  options?: { maxSlots?: number; leaseMs?: number; nowMs?: number },
+  options?: CronGateSlotOptions,
 ): Promise<CronGateSlotResult> {
   if (!stub) {
     return {

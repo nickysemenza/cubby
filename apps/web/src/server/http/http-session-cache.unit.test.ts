@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   authenticateHttpSession,
+  presentsSessionCredential,
   recordSessionLookupCause,
   SessionLookupError,
 } from "./http-session-cache";
@@ -264,5 +265,33 @@ describe("HTTP Better Auth session cache", () => {
     });
 
     expect(session.response).toBeNull();
+  });
+});
+
+describe("presentsSessionCredential", () => {
+  it.each([
+    ["better-auth.session_token=abc.def"],
+    ["__Secure-better-auth.session_token=abc.def"],
+    ["theme=dark; better-auth.session_data.0=chunk"],
+    ["__Secure-better-auth.session_data=payload"],
+  ])("accepts the session cookie %s", (cookie) => {
+    expect(presentsSessionCredential(new Headers({ cookie }))).toBe(true);
+  });
+
+  it("accepts a bearer authorization header", () => {
+    expect(
+      presentsSessionCredential(
+        new Headers({ authorization: "Bearer token.signature" }),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    [{}],
+    [{ cookie: "theme=dark; better-auth.state=xyz" }],
+    [{ cookie: "better-auth.session_tokenx=abc" }],
+    [{ authorization: "Basic dXNlcjpwYXNz" }],
+  ])("rejects a request without a session credential %#", (init) => {
+    expect(presentsSessionCredential(new Headers(init))).toBe(false);
   });
 });

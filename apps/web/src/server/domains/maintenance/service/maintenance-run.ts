@@ -311,17 +311,26 @@ const expireRunsCursor = z.object({
 /** Labels each retention phase; its keys are every phase the repo drains. */
 const RETENTION_ACTIONS = {
   answers: "Pruning retired Answers",
+  answerRaw: "Clearing unread Answer payloads",
   aiUsage: "Rolling up old AI usage",
   runInputs: "Stripping old Run inputs",
   runProgress: "Compacting finished mail discovery progress",
+  runOperations: "Compacting ended Run operations",
+  mailHandlingReceipts: "Pruning old mail handling receipts",
+  emailClassificationObservations:
+    "Pruning superseded classification observations",
 } as const satisfies Record<MachineryRetentionPhase, string>;
 
 const retentionCursor = z.object({
   phase: z.enum([
     "answers",
+    "answerRaw",
     "aiUsage",
     "runInputs",
     "runProgress",
+    "runOperations",
+    "mailHandlingReceipts",
+    "emailClassificationObservations",
   ] satisfies MachineryRetentionPhase[]),
 }) satisfies z.ZodType<MachineryRetentionCursor>;
 
@@ -337,11 +346,26 @@ const runsStepCursor = z
     aiUsageRolledUp: z.number().int().nonnegative().default(0),
     runInputsStripped: z.number().int().nonnegative().default(0),
     runProgressCompacted: z.number().int().nonnegative().default(0),
+    answerRawCleared: z.number().int().nonnegative().default(0),
+    runOperationsCompacted: z.number().int().nonnegative().default(0),
+    mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
+    classificationObservationsPruned: z.number().int().nonnegative().default(0),
     gateRetries: z.number().int().nonnegative().default(0),
   })
   .nullable();
 
 type RunsStepState = NonNullable<z.infer<typeof runsStepCursor>>;
+
+const RETENTION_COUNT_KEYS = [
+  "answersPruned",
+  "answerRawCleared",
+  "aiUsageRolledUp",
+  "runInputsStripped",
+  "runProgressCompacted",
+  "runOperationsCompacted",
+  "mailHandlingReceiptsPruned",
+  "classificationObservationsPruned",
+] as const satisfies readonly (keyof RunsStepState)[];
 
 function runsStepMeta(state: RunsStepState) {
   return detail({
@@ -352,6 +376,10 @@ function runsStepMeta(state: RunsStepState) {
     aiUsageRolledUp: state.aiUsageRolledUp,
     runInputsStripped: state.runInputsStripped,
     runProgressCompacted: state.runProgressCompacted,
+    answerRawCleared: state.answerRawCleared,
+    runOperationsCompacted: state.runOperationsCompacted,
+    mailHandlingReceiptsPruned: state.mailHandlingReceiptsPruned,
+    classificationObservationsPruned: state.classificationObservationsPruned,
   });
 }
 
@@ -497,6 +525,10 @@ function runsStep(): StepDriver {
         aiUsageRolledUp: 0,
         runInputsStripped: 0,
         runProgressCompacted: 0,
+        answerRawCleared: 0,
+        runOperationsCompacted: 0,
+        mailHandlingReceiptsPruned: 0,
+        classificationObservationsPruned: 0,
         gateRetries: 0,
       };
       if (state.phase === "expire" || state.phase === "reconcile") {
@@ -525,22 +557,15 @@ function runsStep(): StepDriver {
           ...state,
           phase: "retention",
           retention: retention.cursor,
-          answersPruned: state.answersPruned + retention.answersPruned,
-          aiUsageRolledUp: state.aiUsageRolledUp + retention.aiUsageRolledUp,
-          runInputsStripped:
-            state.runInputsStripped + retention.runInputsStripped,
-          runProgressCompacted:
-            state.runProgressCompacted + retention.runProgressCompacted,
         };
+        let done = 0;
+        for (const key of RETENTION_COUNT_KEYS) {
+          nextState[key] = state[key] + retention[key];
+          done += retention[key];
+        }
         return {
           kind: "progress",
-          delta: {
-            done:
-              retention.answersPruned +
-              retention.aiUsageRolledUp +
-              retention.runInputsStripped +
-              retention.runProgressCompacted,
-          },
+          delta: { done },
           cursor: retention.more ? nextState : null,
           meta: runsStepMeta(nextState),
           ...(retention.cursor && {

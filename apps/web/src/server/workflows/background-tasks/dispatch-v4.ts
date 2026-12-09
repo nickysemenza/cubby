@@ -5,7 +5,7 @@ import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import * as vision from "~/server/ai/enrichment/location-vision";
 import {
   runFieldFillJob,
@@ -39,6 +39,10 @@ import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
 import { withWorkContext } from "~/server/errors/work-errors";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
+import {
+  refreshDerivedForWrite,
+  sweepDerivedTargetPage,
+} from "~/server/generic/derived/service/refresh";
 import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-sync";
 import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-embedding-sync";
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
@@ -50,6 +54,7 @@ import {
   releaseCronGateSlot,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
+import { recordPassPageMetric } from "~/server/observability/analytics-engine";
 import {
   enqueueBackgroundJob,
   type BackgroundJobMessage,
@@ -76,40 +81,117 @@ type SingletonSweepPool =
   | "embedding_sync"
   | "photo_embedding_sync";
 
+/** `PassTimings` names, matching the retired kernel Pass names. */
+const SWEEP_PASS_NAMES: Record<SingletonSweepPool, string> = {
+  derived_snapshot: "derived.snapshot",
+  derived_catch_up: "derived.catch-up",
+  embedding_sync: "embedding.sync",
+  photo_embedding_sync: "photo-embedding.sync",
+};
+
+/** A sweep chain's position for `/system/pipelines`, read off its cursor. */
+function cursorProgress(cursor: PageJson | null): {
+  phase: string | null;
+  processed: number | null;
+} {
+  if (!cursor || typeof cursor !== "object" || Array.isArray(cursor))
+    return { phase: null, processed: null };
+  const phase =
+    typeof cursor.phase === "string"
+      ? cursor.phase
+      : typeof cursor.target === "string"
+        ? cursor.target
+        : null;
+  const processed =
+    typeof cursor.processedRecords === "number"
+      ? cursor.processedRecords
+      : typeof cursor.processed === "number"
+        ? cursor.processed
+        : null;
+  return { phase, processed };
+}
+
+/** Time one page and record it under `name` for `PassTimings`. */
+async function timedPage<T>(
+  name: string,
+  run: () => Promise<T>,
+  outcome: (result: T) => "ok" | "waiting" = () => "ok",
+): Promise<T> {
+  const started = performance.now();
+  const quietHours = quietHoursEnd() !== null;
+  try {
+    const result = await run();
+    recordPassPageMetric({
+      name,
+      outcome: outcome(result),
+      durationMs: performance.now() - started,
+      quietHours,
+    });
+    return result;
+  } catch (error) {
+    recordPassPageMetric({
+      name,
+      outcome: "error",
+      durationMs: performance.now() - started,
+      quietHours,
+    });
+    throw error;
+  }
+}
+
 /**
  * Coalesces concurrent fresh sweep kickoffs onto one active chain per pool via
  * `CronGateDO` so rapid entity writes cannot fan out parallel full-table sweeps
- * and starve live `run_step` messages on `BACKGROUND_QUEUE`.
+ * and starve live `run_step` messages on `BACKGROUND_QUEUE`. Each page records
+ * its timing and the chain's progress.
  */
 async function runSingletonSweepPage(
   db: Database,
-  pool: SingletonSweepPool,
+  pool: SingletonSweepPool | `derived_target:${string}`,
   cursor: PageJson | null,
   runPage: (claim: DirectPageClaim) => Promise<DirectPageResult>,
-  options?: { allowWhenActive?: boolean },
+  options: {
+    allowWhenActive?: boolean;
+    passName: string;
+    next: (cursor: PageJson | null) => BackgroundJobMessage;
+  },
 ): Promise<void> {
   const stub = getCronGateStub();
-  if (cursor === null && !options?.allowWhenActive && stub) {
+  if (cursor === null && !options.allowWhenActive && stub) {
     const active = await stub.activeSlotCount(pool).catch(() => 0);
     if (active > 0) return;
   }
   await acquireCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID, {
     maxSlots: 1,
     leaseMs: SWEEP_SLOT_LEASE_MS,
+    progress: { fresh: cursor === null, ...cursorProgress(cursor) },
   });
   const claim = makeDirectClaim(db);
-  const res = await runPage(claim);
+  const res = await timedPage(
+    options.passName,
+    () => runPage(claim),
+    (page) => (page.availableAt ? "waiting" : "ok"),
+  );
   if (res.publish) await claim.fenced(res.publish);
   if (!res.done) {
-    await enqueueBackgroundJob({
-      version: 4,
-      kind: pool,
-      cursor: res.cursor ?? null,
-    });
+    await enqueueBackgroundJob(options.next(res.cursor ?? null));
   } else {
     await releaseCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID);
   }
 }
+
+const sweepContinuation =
+  (kind: SingletonSweepPool) =>
+  (cursor: PageJson | null): BackgroundJobMessage => ({
+    version: 4,
+    kind,
+    cursor,
+  });
+
+const singletonSweep = (pool: SingletonSweepPool) => ({
+  passName: SWEEP_PASS_NAMES[pool],
+  next: sweepContinuation(pool),
+});
 
 function makeDirectClaim(db: Database): DirectPageClaim {
   const controller = new AbortController();
@@ -240,18 +322,30 @@ async function runScheduledJob(
         break;
       }
       case "embedding-sync":
-        await runSingletonSweepPage(db, "embedding_sync", null, (claim) =>
-          syncEmbeddings(db, null, claim),
+        await runSingletonSweepPage(
+          db,
+          "embedding_sync",
+          null,
+          (claim) => syncEmbeddings(db, null, claim),
+          singletonSweep("embedding_sync"),
         );
         break;
       case "photo-embedding-sync":
-        await runSingletonSweepPage(db, "photo_embedding_sync", null, (claim) =>
-          syncPhotoEmbeddings(db, null, claim),
+        await runSingletonSweepPage(
+          db,
+          "photo_embedding_sync",
+          null,
+          (claim) => syncPhotoEmbeddings(db, null, claim),
+          singletonSweep("photo_embedding_sync"),
         );
         break;
       case "derived-rebuild":
-        await runSingletonSweepPage(db, "derived_snapshot", null, (claim) =>
-          rebuildSnapshotPage(db, derivedComputes, null, claim),
+        await runSingletonSweepPage(
+          db,
+          "derived_snapshot",
+          null,
+          (claim) => rebuildSnapshotPage(db, derivedComputes, null, claim),
+          singletonSweep("derived_snapshot"),
         );
         break;
       default: {
@@ -327,8 +421,52 @@ async function runBackgroundJobV4(
             message.cursor ?? null,
             claim,
           ),
+        singletonSweep("derived_snapshot"),
       );
       return;
+    case "derived_refresh": {
+      const outcome = await timedPage("derived.refresh", () =>
+        refreshDerivedForWrite(db, derivedComputes, {
+          table: message.table,
+          ids: message.ids,
+          columns: message.columns,
+          created: message.created,
+          previous: message.previous,
+        }),
+      );
+      for (const target of outcome.broad)
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_target_sweep",
+          target,
+        });
+      return;
+    }
+    case "derived_target_sweep": {
+      const { target } = message;
+      await runSingletonSweepPage(
+        db,
+        `derived_target:${target}`,
+        message.cursor ?? null,
+        () =>
+          sweepDerivedTargetPage(
+            db,
+            derivedComputes,
+            target,
+            message.cursor ?? null,
+          ),
+        {
+          passName: "derived.target-sweep",
+          next: (cursor) => ({
+            version: 4,
+            kind: "derived_target_sweep",
+            target,
+            cursor,
+          }),
+        },
+      );
+      return;
+    }
     case "derived_catch_up": {
       const initialCursor =
         message.cursor ??
@@ -350,7 +488,10 @@ async function runBackgroundJobV4(
         initialCursor,
         (claim) =>
           catchUpDerivedPage(db, derivedComputes, initialCursor, claim),
-        { allowWhenActive: initialCursor !== null },
+        {
+          allowWhenActive: initialCursor !== null,
+          ...singletonSweep("derived_catch_up"),
+        },
       );
       return;
     }
@@ -360,6 +501,7 @@ async function runBackgroundJobV4(
         "embedding_sync",
         message.cursor ?? null,
         (claim) => syncEmbeddings(db, message.cursor ?? null, claim),
+        singletonSweep("embedding_sync"),
       );
       return;
     case "photo_embedding_sync":
@@ -368,6 +510,7 @@ async function runBackgroundJobV4(
         "photo_embedding_sync",
         message.cursor ?? null,
         (claim) => syncPhotoEmbeddings(db, message.cursor ?? null, claim),
+        singletonSweep("photo_embedding_sync"),
       );
       return;
     case "image_metadata":
@@ -407,7 +550,9 @@ async function runBackgroundJobV4(
       return;
     }
     case "scheduled_job":
-      await runScheduledJob(db, message.jobKey, message.cursor ?? null);
+      await timedPage(`scheduled.${message.jobKey}`, () =>
+        runScheduledJob(db, message.jobKey, message.cursor ?? null),
+      );
       return;
     case "device_ring":
       await ringDueDeviceWork(db);

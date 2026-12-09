@@ -5,6 +5,7 @@ import { withCfEnv } from "~/server/cf-env";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { CronGateTickResult } from "~/server/machinery/cron-gate/rpc";
+import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descriptors";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
@@ -64,12 +65,17 @@ async function runScheduledInvocation(
           { maxAttempts: 2 },
         );
         if (tickResult.skipped === "quiet_hours") return;
+        // Daily admissions land at the first daytime tick; each job's
+        // stagger spreads the 07:00 PT burst across the following 45 minutes.
         for (const jobKey of tickResult.dueJobs) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "scheduled_job",
-            jobKey,
-          });
+          const staggerMinutes =
+            liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
+          await enqueueBackgroundJob(
+            { version: 4, kind: "scheduled_job", jobKey },
+            staggerMinutes > 0
+              ? { delaySeconds: staggerMinutes * 60 }
+              : undefined,
+          );
         }
       },
       {

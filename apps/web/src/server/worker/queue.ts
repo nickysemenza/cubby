@@ -191,6 +191,7 @@ function partitionBackgroundMessages(
 const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "scheduled_job",
   "derived_snapshot",
+  "derived_target_sweep",
   "derived_catch_up",
   "embedding_sync",
   "photo_embedding_sync",
@@ -198,6 +199,12 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "field_fill",
   "record_analysis",
 ]);
+
+/** Routine work quiet hours hold back; a member's Run now still runs. */
+function quietHoursRoutine(job: BackgroundJobMessage): boolean {
+  if (job.kind === "scheduled_job" && job.manual) return false;
+  return QUIET_HOURS_ROUTINE_V4_KINDS.has(job.kind);
+}
 
 function v4JobPriority(job: BackgroundJobMessage): number {
   switch (job.kind) {
@@ -232,6 +239,8 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   ) {
     return job.kind;
   }
+  if (job.kind === "derived_target_sweep" && job.cursor == null)
+    return `${job.kind}:${job.target}`;
   return null;
 }
 
@@ -242,9 +251,7 @@ async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (r2Events.length > 0) return false;
   if (v4Jobs.length === 0) return true;
   if (!quietHoursEnd()) return false;
-  return v4Jobs.every((entry) =>
-    QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind),
-  );
+  return v4Jobs.every((entry) => quietHoursRoutine(entry.job));
 }
 
 // A background batch wakes the bounded kernel runner; the kernel rows own
@@ -295,7 +302,7 @@ async function runQueueInvocation(
           const quietEnd = quietHoursEnd();
           const seenFreshSweeps = new Set<string>();
           for (const entry of partitioned.v4Jobs) {
-            if (quietEnd && QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind)) {
+            if (quietEnd && quietHoursRoutine(entry.job)) {
               entry.message.ack();
               continue;
             }
@@ -349,9 +356,7 @@ async function runQueueInvocation(
             routine:
               dbV4Jobs.length > 0 &&
               !partitioned.r2Events.length &&
-              dbV4Jobs.every((entry) =>
-                QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind),
-              ),
+              dbV4Jobs.every((entry) => quietHoursRoutine(entry.job)),
           },
           async () => {
             const { db, withInvocationDb } = await import("~/server/db");

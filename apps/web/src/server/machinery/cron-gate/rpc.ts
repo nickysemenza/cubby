@@ -36,6 +36,14 @@ export type CronGateSlotResult =
       earliestExpiryMs: number | null;
     };
 
+export type CronGateSlotOptions = {
+  maxSlots?: number;
+  leaseMs?: number;
+  nowMs?: number;
+  /** Track the holder's chain progress alongside the lease. */
+  progress?: CronGateSweepProgressInput;
+};
+
 export type CronGateJobKey =
   | "mailbox-discovery"
   | "shop-sync"
@@ -71,12 +79,31 @@ export type CronGateTickResult =
       dueJobs: CronGateJobKey[];
     };
 
+/** Where a singleton sweep chain stands, recorded as each page acquires its slot. */
+export type CronGateSweepProgressInput = {
+  /** True for a chain's first page: the page count restarts. */
+  fresh: boolean;
+  phase: string | null;
+  processed: number | null;
+};
+
+export type CronGateSweepProgress = {
+  pool: string;
+  startedAtMs: number;
+  pages: number;
+  phase: string | null;
+  processed: number | null;
+  updatedAtMs: number;
+};
+
 export type CronGateStatus = {
   nowMs: number;
   quietHoursUntilMs: number | null;
   gates: CronGateProviderState[];
   jobs: CronGateJobRecord[];
   activeSlots: Record<string, number>;
+  /** Progress of each pool whose singleton sweep holds a live slot. */
+  sweeps: CronGateSweepProgress[];
 };
 
 export interface CronGateRpc {
@@ -97,7 +124,7 @@ export interface CronGateRpc {
   acquireSlot(
     pool: string,
     holderId: string,
-    options?: { maxSlots?: number; leaseMs?: number; nowMs?: number },
+    options?: CronGateSlotOptions,
   ): Promise<CronGateSlotResult>;
   releaseSlot(pool: string, holderId: string): Promise<void>;
   activeSlotCount(pool: string, nowMs?: number): Promise<number>;

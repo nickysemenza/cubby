@@ -105,3 +105,16 @@ export const isDerivedSink = (
   typeof adapter === "object" && adapter.kind === "sink";
 
 export type DerivedComputes = Readonly<Record<string, DerivedAdapter>>;
+
+const MAX_PREPARATION_BATCH = 250;
+const DEFAULT_PREPARATION_BATCH = 50;
+
+/** One page of a compute: its declared batch size, clamped to 1–250. */
+export function preparationBatchSize(
+  compute: Pick<DerivedAdapter, "preparationBatchSize"> | undefined,
+): number {
+  return Math.min(
+    MAX_PREPARATION_BATCH,
+    Math.max(1, compute?.preparationBatchSize ?? DEFAULT_PREPARATION_BATCH),
+  );
+}

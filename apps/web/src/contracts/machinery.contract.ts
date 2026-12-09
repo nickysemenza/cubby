@@ -67,6 +67,18 @@ export const machineryContract = defineContract(
       output: z.object({ started: z.boolean() }),
       invalidates: ["runOnly"],
     }),
+    runScheduledJobNow: mutation({
+      description:
+        "Start one live scheduled job now, skipping its daily stagger and quiet hours. Refuses an unknown job or one already running.",
+      input: z.strictObject({ jobKey: z.string().min(1) }),
+      output: z.object({
+        started: z.boolean(),
+        reason: z
+          .enum(["enqueued", "already_running", "unknown_job"])
+          .optional(),
+      }),
+      invalidates: ["runOnly"],
+    }),
     needsYou: query({
       exposure: "capability",
       description:

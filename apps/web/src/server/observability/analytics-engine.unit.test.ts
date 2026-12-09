@@ -71,6 +71,34 @@ describe("Analytics Engine telemetry", () => {
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (_url, init) => {
         const sql = String(init?.body);
+        if (sql.includes("AS routineFlag"))
+          return Response.json({
+            data: [
+              {
+                route: "queue:cubby-background",
+                workload: "queue",
+                operations: "derived_snapshot",
+                routineFlag: "routine",
+                invocations: "2",
+                queries: "40",
+                acquires: "2",
+                maxAcquireMs: "310",
+              },
+            ],
+          });
+        if (sql.includes("AS totalQueryMs"))
+          return Response.json({
+            data: [
+              {
+                workload: "scheduled",
+                route: "cron:0 * * * *",
+                invocations: "1",
+                queries: "12",
+                acquires: "1",
+                totalQueryMs: "95",
+              },
+            ],
+          });
         return Response.json({
           data: sql.includes("AS wakeCount")
             ? [
@@ -111,7 +139,32 @@ describe("Analytics Engine telemetry", () => {
         }),
         () => readExecutionMetrics(new Date("2026-11-01T20:00:00Z")),
       );
-      expect(requests).toHaveBeenCalledTimes(6);
+      expect(requests).toHaveBeenCalledTimes(8);
+      expect(rows.quietWakes).toEqual([
+        {
+          route: "queue:cubby-background",
+          workload: "queue",
+          operations: "derived_snapshot",
+          routine: true,
+          invocations: 2,
+          queries: 40,
+          acquires: 2,
+          maxAcquireMs: 310,
+        },
+      ]);
+      expect(rows.queueWorkloads).toMatchObject([
+        { workload: "scheduled", queries: 12, totalQueryMs: 95 },
+      ]);
+      const quietSql = requests.mock.calls
+        .map(([, init]) => String(init?.body))
+        .find((sql) => sql.includes("AS routineFlag"));
+      // 2026-11-01 is the DST fall-back day: 23:00–07:00 PT spans 06:00–15:00 UTC.
+      expect(quietSql).toContain(
+        `timestamp>=${sqlDateTimeLiteral(new Date("2026-11-01T06:00:00Z"))}`,
+      );
+      expect(quietSql).toContain(
+        `timestamp<${sqlDateTimeLiteral(new Date("2026-11-01T15:00:00Z"))}`,
+      );
       expect(rows.neonTimeline).toHaveLength(24);
       expect(
         rows.neonTimeline.filter((row) => row.pacificHour === 1),

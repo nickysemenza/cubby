@@ -30,11 +30,19 @@ import {
   type DirtySearchRef,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
+import {
+  matchColumns,
+  type DerivedWrite,
+  type StoredInput,
+} from "~/server/generic/derived/repo/write-targets";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
+  DERIVED_REFRESH_MAX_IDS,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
+
+const DERIVED_REFRESH_KEY = "derived.refresh";
 
 const BACKGROUND_STATEMENT_TIMEOUT_MS = 60_000;
 
@@ -375,35 +383,122 @@ export async function requestDerivedCatchUp(
   return scheduled;
 }
 
-let rebuildInputs: Map<string, Set<string> | null> | undefined;
+type RebuildInputIndex = {
+  /** Declared trigger columns per written table; null reads every column. */
+  columns: Map<string, Set<string> | null>;
+  /** Non-`id` match columns per table, whose pre-write values matter. */
+  matchColumns: Map<string, Set<string>>;
+};
+let rebuildInputs: RebuildInputIndex | undefined;
 
-/** Only declared inputs of a bulk computation can owe a new snapshot. */
-async function requestSnapshotForWrite(
-  db: Database,
-  table: string,
-  columns: readonly string[],
-  created: boolean,
-) {
-  if (!rebuildInputs) {
-    rebuildInputs = new Map();
-    for (const entry of rebuildDeclarations()) {
-      for (const input of entry.inputs) {
-        const known = rebuildInputs.get(input.table);
-        if (known === null) continue;
-        rebuildInputs.set(
+function rebuildInputIndex(): RebuildInputIndex {
+  if (rebuildInputs) return rebuildInputs;
+  const index: RebuildInputIndex = {
+    columns: new Map(),
+    matchColumns: new Map(),
+  };
+  for (const entry of rebuildDeclarations()) {
+    // SAFETY: StoredInput only widens the manifest's declared input shape.
+    for (const input of entry.inputs as readonly StoredInput[]) {
+      const known = index.columns.get(input.table);
+      if (known !== null)
+        index.columns.set(
           input.table,
           input.columns ? new Set([...(known ?? []), ...input.columns]) : null,
         );
+      const match = matchColumns(input);
+      if (match && match[0] !== "id" && !input.json) {
+        const columns = index.matchColumns.get(input.table) ?? new Set();
+        columns.add(match[0]);
+        index.matchColumns.set(input.table, columns);
       }
     }
   }
-  const fields = rebuildInputs.get(table);
+  rebuildInputs = index;
+  return index;
+}
+
+type RefreshRequestItem = DerivedWrite;
+
+/**
+ * A write to a declared rebuild input owes a targeted refresh of the records
+ * it reaches, resolved and recomputed off the request after commit. Full
+ * snapshot sweeps stay with the daily rebuild and explicit requests.
+ */
+async function requestRefreshForWrite(
+  db: Database,
+  write: {
+    table: string;
+    ids: readonly string[];
+    columns: readonly string[];
+    created: boolean;
+    before: readonly WrittenRow[];
+  },
+) {
+  const index = rebuildInputIndex();
+  const fields = index.columns.get(write.table);
   if (
     fields === undefined ||
-    (!created && fields && !columns.some((column) => fields.has(column)))
+    (!write.created &&
+      fields &&
+      !write.columns.some((column) => fields.has(column)))
   )
     return;
-  await enqueueRebuild(db, { force: false }, true);
+  const previous: Record<string, string[]> = {};
+  for (const column of index.matchColumns.get(write.table) ?? []) {
+    const values = write.before.flatMap((row) => {
+      const value = row[column];
+      return typeof value === "string" || typeof value === "number"
+        ? [String(value)]
+        : [];
+    });
+    if (values.length) previous[column] = [...new Set(values)];
+  }
+  await runAfterCommit<RefreshRequestItem>(db, {
+    key: DERIVED_REFRESH_KEY,
+    items: [
+      {
+        table: write.table,
+        ids: write.ids,
+        columns: write.columns,
+        created: write.created,
+        previous,
+      },
+    ],
+    flush: async (_committedDb, items) => {
+      const byTable = new Map<string, RefreshRequestItem[]>();
+      for (const item of items)
+        byTable.set(item.table, [...(byTable.get(item.table) ?? []), item]);
+      for (const [table, writes] of byTable) {
+        const ids = [...new Set(writes.flatMap((item) => item.ids))];
+        const columns = [...new Set(writes.flatMap((item) => item.columns))];
+        const created = writes.some((item) => item.created);
+        const previousValues: Record<string, string[]> = {};
+        for (const item of writes)
+          for (const [column, values] of Object.entries(item.previous ?? {}))
+            previousValues[column] = [
+              ...new Set([...(previousValues[column] ?? []), ...values]),
+            ].slice(0, DERIVED_REFRESH_MAX_IDS);
+        for (
+          let offset = 0;
+          offset < ids.length;
+          offset += DERIVED_REFRESH_MAX_IDS
+        ) {
+          await enqueueBackgroundJob({
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "derived_refresh",
+            table,
+            ids: ids.slice(offset, offset + DERIVED_REFRESH_MAX_IDS),
+            columns,
+            ...(created ? { created } : {}),
+            ...(Object.keys(previousValues).length
+              ? { previous: previousValues }
+              : {}),
+          });
+        }
+      }
+    },
+  });
 }
 
 const RECIPE_TOTAL_TABLES = new Set([
@@ -416,8 +511,9 @@ type WrittenRow = Readonly<Record<string, unknown>> & { id: unknown };
 
 /**
  * What an ordinary entity writer just wrote, inside its transaction: a write
- * to a declared rebuild input owes a derived snapshot, and a searchable or
- * recipe-total write owes a catch-up. Both are scheduled after commit.
+ * to a declared rebuild input owes a targeted refresh of the records it
+ * reaches, and a searchable or recipe-total write owes a catch-up. Both are
+ * scheduled after commit and add no statement to the write.
  */
 export async function requestDerivedForWrite(
   db: Database,
@@ -451,7 +547,13 @@ export async function requestDerivedForWrite(
         )
       : write.columns;
   if (!write.created && !columns.length) return;
-  await requestSnapshotForWrite(db, write.table, columns, !!write.created);
+  await requestRefreshForWrite(db, {
+    table: write.table,
+    ids: write.ids,
+    columns,
+    created: !!write.created,
+    before: write.before ?? [],
+  });
   const searchable = searchableEntitySchema.safeParse(write.entity);
   if (!searchable.success && !RECIPE_TOTAL_TABLES.has(write.table)) return;
   await requestDerivedCatchUp(db, {
@@ -468,7 +570,6 @@ export async function requestDerivedForWrite(
 async function enqueueRebuild(
   db: Database,
   options: { force?: boolean; runId?: string },
-  _coalesce = false,
 ): Promise<boolean> {
   const force = options.force ?? true;
   let scheduled = false;

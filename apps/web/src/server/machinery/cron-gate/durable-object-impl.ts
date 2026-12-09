@@ -17,8 +17,10 @@ import type {
   CronGateProviderOutcome,
   CronGateProviderState,
   CronGateRpc,
+  CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
+  CronGateSweepProgress,
   CronGateTickResult,
 } from "./rpc";
 
@@ -95,7 +97,24 @@ const SCHEMA_SQL = [
     expires_at_ms INTEGER,
     updated_at_ms INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS sweep_progress (
+    pool TEXT PRIMARY KEY,
+    started_at_ms INTEGER NOT NULL,
+    pages INTEGER NOT NULL,
+    phase TEXT,
+    processed INTEGER,
+    updated_at_ms INTEGER NOT NULL
+  )`,
 ];
+
+type SweepProgressRow = {
+  pool: string;
+  started_at_ms: number;
+  pages: number;
+  phase: string | null;
+  processed: number | null;
+  updated_at_ms: number;
+};
 
 function asGateStatus(value: string): "open" | "rate_limited" | "funding" {
   if (value === "rate_limited" || value === "funding") return value;
@@ -327,7 +346,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   async acquireSlot(
     pool: string,
     holderId: string,
-    options?: { maxSlots?: number; leaseMs?: number; nowMs?: number },
+    options?: CronGateSlotOptions,
   ): Promise<CronGateSlotResult> {
     this.ensureSchema();
     const now = options?.nowMs ?? Date.now();
@@ -367,6 +386,26 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       expiresAtMs,
       now,
     );
+    if (options?.progress) {
+      const { fresh, phase, processed } = options.progress;
+      this.sql.exec(
+        `INSERT INTO sweep_progress (pool, started_at_ms, pages, phase, processed, updated_at_ms)
+         VALUES (?, ?, 1, ?, ?, ?)
+         ON CONFLICT(pool) DO UPDATE SET
+           started_at_ms = CASE WHEN ? THEN excluded.started_at_ms ELSE sweep_progress.started_at_ms END,
+           pages = CASE WHEN ? THEN 1 ELSE sweep_progress.pages + 1 END,
+           phase = excluded.phase,
+           processed = excluded.processed,
+           updated_at_ms = excluded.updated_at_ms`,
+        pool,
+        now,
+        phase,
+        processed,
+        now,
+        fresh ? 1 : 0,
+        fresh ? 1 : 0,
+      );
+    }
     return {
       acquired: true,
       activeCount: alreadyHeld ? active.length : active.length + 1,
@@ -380,6 +419,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       `DELETE FROM cron_state WHERE key = ?`,
       `slot:${pool}:${holderId}`,
     );
+    this.sql.exec(`DELETE FROM sweep_progress WHERE pool = ?`, pool);
   }
 
   async activeSlotCount(pool: string, nowMs?: number): Promise<number> {
@@ -471,12 +511,30 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       activeSlots[pool] = (activeSlots[pool] ?? 0) + 1;
     }
 
+    // A chain whose lease lapsed without a release keeps no live progress.
+    const sweeps = [
+      ...this.sql.exec<SweepProgressRow>(
+        `SELECT pool, started_at_ms, pages, phase, processed, updated_at_ms
+         FROM sweep_progress ORDER BY pool`,
+      ),
+    ]
+      .filter((row) => (activeSlots[row.pool] ?? 0) > 0)
+      .map((row): CronGateSweepProgress => ({
+        pool: row.pool,
+        startedAtMs: row.started_at_ms,
+        pages: row.pages,
+        phase: row.phase,
+        processed: row.processed,
+        updatedAtMs: row.updated_at_ms,
+      }));
+
     return {
       nowMs: now,
       quietHoursUntilMs: quietHoursEndAt(now),
       gates,
       jobs,
       activeSlots,
+      sweeps,
     };
   }
 }
