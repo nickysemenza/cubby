@@ -177,6 +177,7 @@ import {
   normalizeOrderKey,
   vendorOrderOwners,
 } from "~/server/domains/purchase-money/repo/order-identity";
+import { retireMatchingBankLumpBeforeFold } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
   fxFoldSettledSide,
@@ -2685,8 +2686,15 @@ export const mergePurchases = async (
     }
     const folded = new Set(folds.map((fold) => fold.absorbed.id));
     for (const loser of losers) {
-      if (!folded.has(loser))
+      if (!folded.has(loser)) {
+        await retireMatchingBankLumpBeforeFold(
+          databaseForTransaction(tx),
+          keepId,
+          loser,
+          actor,
+        );
         await foldChargeInto(tx, loser, keepId, actor, { notes });
+      }
     }
     // Carried metadata (a category) can reclassify the keeper's own lines.
     await validateProductPolicy(tx, { purchaseId: keepId });

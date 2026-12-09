@@ -115,6 +115,12 @@ export const decision = pgTable(
     index("Decision_importReview_party_idx")
       .on(sql`(${table.value} #>> '{review,ledgerPartyId}')`)
       .where(sql`${table.field} = 'importReview'`),
+    // Deleted-Purchase reimport lookups scan only the tiny reimport-purchase slice.
+    index("Decision_reimport_purchase_obs_idx")
+      .on(sql`(${table.value} ->> 'observationId')`)
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.field} = 'reimport-purchase' AND ${table.kind} = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}`,
+      ),
     check(
       "Decision_retired_link_shape_check",
       sql`${table.subject} NOT LIKE 'connection/%'

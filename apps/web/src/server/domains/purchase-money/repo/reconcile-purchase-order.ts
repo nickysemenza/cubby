@@ -6896,6 +6896,101 @@ export async function reconcilePurchaseOrder(
 }
 
 /**
+ * Soft-deletes a matching un-edited bank-lump `allocation` Expense on `loserId`
+ * before folding `loserId` into an itemized `keeperId` so merging a bank lump
+ * into an itemized Purchase preserves money conservation without double-counting.
+ */
+export async function retireMatchingBankLumpBeforeFold(
+  tx: Database,
+  keeperId: PurchaseId,
+  loserId: PurchaseId,
+  actor: ActorContext,
+): Promise<void> {
+  const q = repositoryQueries(tx);
+  const liveExpenses = await q
+    .select()
+    .from(expense)
+    .where(
+      and(
+        inArray(expense.purchaseId, [keeperId, loserId]),
+        notDeleted(expense),
+      ),
+    );
+  const keeperExpenses = liveExpenses.filter((e) => e.purchaseId === keeperId);
+  const loserExpenses = liveExpenses.filter((e) => e.purchaseId === loserId);
+  await retireMatchingBankLumpFromLoaded(
+    tx,
+    keeperExpenses,
+    loserExpenses,
+    actor,
+  );
+}
+
+async function retireMatchingBankLumpFromLoaded(
+  tx: Database,
+  keeperExpenses: readonly (typeof expense.$inferSelect)[],
+  loserExpenses: readonly (typeof expense.$inferSelect)[],
+  actor: ActorContext,
+): Promise<void> {
+  const keeperIsItemized = keeperExpenses.some(
+    (e) => e.lineBasis === "item_line",
+  );
+  if (!keeperIsItemized || loserExpenses.length === 0) return;
+
+  const memberEditedIds = await loadMemberEditedExpenseIds(
+    tx,
+    loserExpenses.map((e) => e.id),
+  );
+  const loserIsLump = isReplaceableBankLumpPurchase(
+    loserExpenses.map((e) => ({
+      id: e.id,
+      lineBasis: e.lineBasis,
+      lineKind: e.lineKind,
+      economicRole: e.economicRole,
+      cost: e.cost,
+      bookingTransactionCode: e.bookingTransactionCode,
+      productId: e.productId,
+      projectId: e.projectId,
+    })),
+    memberEditedIds,
+  );
+  if (!loserIsLump) return;
+
+  const keeperTotal = sumMinor(
+    keeperExpenses
+      .filter(
+        (e) => !e.future && e.economicRole === "vendor" && e.cost !== null,
+      )
+      .map((e) => e.cost!),
+  );
+  const loserTotal = sumMinor(
+    loserExpenses.filter((e) => e.cost !== null).map((e) => e.cost!),
+  );
+  if (keeperTotal !== loserTotal) return;
+
+  const q = repositoryQueries(tx);
+  const now = new Date();
+  const lumpIds = loserExpenses.map((e) => e.id);
+  await q
+    .update(expense)
+    .set({ deletedAt: now, updatedAt: now })
+    .where(inArray(expense.id, lumpIds));
+  await softDeleteEntityRows(tx, "expense", lumpIds, now);
+  await Promise.all(
+    lumpIds.map((lumpId) =>
+      logAuditEntry(tx, actor, {
+        entityKind: "expense",
+        entityId: lumpId,
+        action: "update",
+        changes: {
+          deletedAt: { from: null, to: now.toISOString() },
+        },
+      }),
+    ),
+  );
+}
+
+/**
  * Selects the surviving keeper for a member-confirmed Purchase pair merge
  * (preferring itemized `item_line` Purchases, then `orderId`, then `primary`)
  * and soft-deletes a matching un-edited bank-lump `allocation` Expense on the
@@ -6955,61 +7050,12 @@ export async function preparePurchasePairMerge(
   const loserExpenses =
     loser.id === input.primary.id ? primaryExpenses : secondaryExpenses;
 
-  const keeperIsItemized = keeperExpenses.some(
-    (e) => e.lineBasis === "item_line",
+  await retireMatchingBankLumpFromLoaded(
+    tx,
+    keeperExpenses,
+    loserExpenses,
+    input.actor,
   );
-  if (keeperIsItemized && loserExpenses.length > 0) {
-    const memberEditedIds = await loadMemberEditedExpenseIds(
-      tx,
-      loserExpenses.map((e) => e.id),
-    );
-    const loserIsLump = isReplaceableBankLumpPurchase(
-      loserExpenses.map((e) => ({
-        id: e.id,
-        lineBasis: e.lineBasis,
-        lineKind: e.lineKind,
-        economicRole: e.economicRole,
-        cost: e.cost,
-        bookingTransactionCode: e.bookingTransactionCode,
-        productId: e.productId,
-        projectId: e.projectId,
-      })),
-      memberEditedIds,
-    );
-    if (loserIsLump) {
-      const keeperTotal = sumMinor(
-        keeperExpenses
-          .filter(
-            (e) => !e.future && e.economicRole === "vendor" && e.cost !== null,
-          )
-          .map((e) => e.cost!),
-      );
-      const loserTotal = sumMinor(
-        loserExpenses.filter((e) => e.cost !== null).map((e) => e.cost!),
-      );
-      if (keeperTotal === loserTotal) {
-        const now = new Date();
-        const lumpIds = loserExpenses.map((e) => e.id);
-        await q
-          .update(expense)
-          .set({ deletedAt: now, updatedAt: now })
-          .where(inArray(expense.id, lumpIds));
-        await softDeleteEntityRows(tx, "expense", lumpIds, now);
-        await Promise.all(
-          lumpIds.map((lumpId) =>
-            logAuditEntry(tx, input.actor, {
-              entityKind: "expense",
-              entityId: lumpId,
-              action: "update",
-              changes: {
-                deletedAt: { from: null, to: now.toISOString() },
-              },
-            }),
-          ),
-        );
-      }
-    }
-  }
 
   return { keeper, loser };
 }
