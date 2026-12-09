@@ -122,12 +122,16 @@ export function readVitals(db: Database, now: Date) {
 const event = shipmentEventKind.enum;
 const lineKind = expenseLineKindSchema.enum;
 const arrivalRow = shape.arriving.element
-  .omit({ itemSummary: true, imageUrl: true })
+  .omit({ itemSummary: true, imageUrl: true, items: true })
   .extend({
     shipmentId: z.string(),
     topItem: z.string().nullable(),
     purchaseLabel: z.string().nullable(),
+    boxItems: shape.arriving.element.shape.items.nullable(),
+    boxItemCount: z.int(),
   });
+/** How many of a box's items the Pulse names. */
+const BOX_ITEMS_SHOWN = 4;
 
 function summarizeItems(
   topItem: string | null,
@@ -166,6 +170,7 @@ export async function readArrivals(
       SELECT (array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
         (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
         (array_agg(day ORDER BY e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast AND kind=${event.delivered} AND day IS NOT NULL))[1] AS eta,
+        min(day) FILTER (WHERE forecast AND kind=${event.delivered} AND day>=${today}-3) AS "etaFrom",
         bool_or(forecast IS NOT TRUE AND kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal,
         bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
         bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
@@ -177,17 +182,24 @@ export async function readArrivals(
         FROM "ShipmentObservation" o WHERE o."shipmentId"=s.id AND o."supersededById" IS NULL) e
       LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
       LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")}) t
-    WHERE ${notDeleted("s")} AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing},${shipmentPurpose.enum.return}) AND NOT t.terminal
-      AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt},${event.delayed}) AND t."statusDay">=${today}-30)
-        OR (t.eta IS NOT NULL AND t.eta>=${today}-3))
-    ORDER BY "outForDelivery" DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
+    WHERE ${notDeleted("s")} AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing},${shipmentPurpose.enum.return})
+      AND ((NOT t.terminal
+        AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt},${event.delayed}) AND t."statusDay">=${today}-30)
+          OR (t.eta IS NOT NULL AND t.eta>=${today}-3)))
+        -- Delivered since yesterday stays on the Pulse so the box can be received.
+        OR (t.status=${event.delivered} AND t."statusDay">=${today}-1))
+    ORDER BY "outForDelivery" DESC,(t.status=${event.delivered}) DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
     LIMIT 50)
     SELECT a.id::text AS "shipmentId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,a.name,${"Unknown seller"}) AS "vendorName",
-      carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",a.eta::text AS "etaDate",
+      carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
+      coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
+      CASE WHEN a."etaFrom"<a.eta THEN a."etaFrom"::text END AS "etaFrom",
       coalesce(it."itemCount",0)::int AS "itemCount",it."topItem",p."displayLabel" AS "purchaseLabel",
+      coalesce(box."itemCount",0)::int AS "boxItemCount",box.items AS "boxItems",coalesce(box.receivable,'[]'::jsonb) AS receivable,
       jsonb_build_object('hasEmail',coalesce(a.mail,false) OR EXISTS(SELECT FROM (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid),
         'hasShop',coalesce(a.shop,false) OR EXISTS(SELECT FROM "ShopOrder" so WHERE so."linkedPurchaseId"=p.id AND so."ledgerPartyId"=${member}::uuid AND so.source<>${shopOrderSource.enum.shipment} AND ${notDeleted("so")}),
-        'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id=fa."transactionId" AND ${notDeleted("f")} WHERE fa."purchaseId"=p.id AND ${notDeleted("fa")}), 'delivered',false) AS convergence
+        'hasCharge',EXISTS(SELECT FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id=fa."transactionId" AND ${notDeleted("f")} WHERE fa."purchaseId"=p.id AND ${notDeleted("fa")}),
+        'delivered',coalesce(a.status=${event.delivered},false)) AS convergence
     FROM arriving a LEFT JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN LATERAL (
       SELECT count(*)::int AS "itemCount",
@@ -195,6 +207,18 @@ export async function readArrivals(
       FROM "Expense" e LEFT JOIN "Product" pr ON pr.id=e."productId" AND ${notDeleted("pr")}
       WHERE e."purchaseId"=p.id AND ${notDeleted("e")} AND e."lineKind" IN (${lineKind.principal},${lineKind.unclassified})
     ) it ON true
+    -- A box's own items (ShipmentItem) beat the whole Purchase: a split order shows each box's share.
+    LEFT JOIN LATERAL (
+      SELECT count(*)::int AS "itemCount",
+        (jsonb_agg(jsonb_build_object('productShortcode',pr.shortcode,'name',pr.name,'quantity',si.quantity) ORDER BY si."createdAt",si.id)
+          FILTER (WHERE pr.id IS NOT NULL)) AS items,
+        jsonb_agg(jsonb_build_object('expenseShortcode',x.shortcode,'expenseName',x.name,'productShortcode',pr.shortcode,'productName',pr.name) ORDER BY si."createdAt",si.id)
+          FILTER (WHERE x.id IS NOT NULL AND pr."stockTracked" AND NOT EXISTS (
+            SELECT FROM "InventoryEntry" ie WHERE ie."sourceExpenseId"=x.id AND ${notDeleted("ie")})) AS receivable
+      FROM "ShipmentItem" si JOIN "Product" pr ON pr.id=si."productId" AND ${notDeleted("pr")}
+      LEFT JOIN "Expense" x ON x.id=si."expenseId" AND ${notDeleted("x")}
+      WHERE si."shipmentId"=a.id
+    ) box ON true
     LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} LEFT JOIN "Vendor" carrier ON carrier.id=a."carrierId" AND ${notDeleted("carrier")}
     ORDER BY a."outForDelivery" DESC,a.eta NULLS LAST,a."statusDay" DESC NULLS LAST,a.shortcode`,
   );
@@ -207,21 +231,35 @@ export async function readArrivals(
         })),
       )
     : null;
-  return rows.map(({ shipmentId, topItem, purchaseLabel, ...rest }) => {
-    const cover = covers?.displayCovers.get(
-      entityRefKey("shipment", shipmentId),
-    )?.image;
-    return {
-      ...rest,
-      itemSummary: summarizeItems(
-        topItem,
-        rest.itemCount,
-        purchaseLabel,
-        rest.vendorName,
-      ),
-      imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
-    };
-  });
+  return rows.map(
+    ({
+      shipmentId,
+      topItem,
+      purchaseLabel,
+      boxItems,
+      boxItemCount,
+      ...rest
+    }) => {
+      const cover = covers?.displayCovers.get(
+        entityRefKey("shipment", shipmentId),
+      )?.image;
+      const items = boxItems ?? [];
+      // A box with known contents names its own items; otherwise the order's lead line.
+      const itemCount = boxItemCount > 0 ? boxItemCount : rest.itemCount;
+      return {
+        ...rest,
+        itemCount,
+        items: items.slice(0, BOX_ITEMS_SHOWN),
+        itemSummary: summarizeItems(
+          items[0]?.name ?? topItem,
+          itemCount,
+          purchaseLabel,
+          rest.vendorName,
+        ),
+        imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
+      };
+    },
+  );
 }
 const photoPhase = {
   waiting_for_upload: ["Waiting for photos", "Uploader"],

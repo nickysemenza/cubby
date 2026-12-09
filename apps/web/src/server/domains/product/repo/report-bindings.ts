@@ -1,6 +1,10 @@
+import { productOperatorReport } from "~/server/domains/product/repo/report-product-operator";
 import { listProductRuns } from "~/server/domains/run/repo/run-target";
-import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
-import { identityBuilder } from "~/server/generic/entity-report/repo/dependency";
+import {
+  identityBuilder,
+  reportBuilder,
+  reportDependency,
+} from "~/server/generic/entity-report/repo/dependency";
 import {
   productId,
   reportMember,
@@ -86,4 +90,5 @@ export const reportBindings = {
       ),
     };
   }),
+  "product.operator": reportBuilder(productOperatorReport),
 };

@@ -117,6 +117,12 @@ export const shopContract = defineContract(
       openWorld: true,
       description:
         "Start or join a shop_sync Run for incremental sync or dated historical backfill (mode backfill with from) for the connected member's Shop account. Returns the Run shortcode.",
+      command: {
+        label: "Sync Shop now",
+        confirmation: null,
+        success: "Shop sync started",
+        runIdsPath: "run",
+      },
       input: z.object({
         mode: z.enum(["incremental", "backfill"]).default("incremental"),
         from: z.iso.date().optional(),

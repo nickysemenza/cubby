@@ -16,7 +16,9 @@ extension HouseholdPulseSnapshot {
             statusTone: tone,
             needsYouCount: data.needsYouCount,
             arrivingCount: data.arriving.count,
-            outForDeliveryItems: data.arriving.filter(\.outForDelivery).map(Delivery.init),
+            outForDeliveryItems: data.arriving
+                .filter { $0.outForDelivery || $0.delayed || $0.convergence.delivered }
+                .map(Delivery.init),
             quietHoursActive: pulse.meta.quietHoursActive,
             quietHoursUntil: pulse.meta.quietHoursUntil,
             updatedAt: pulse.meta.computedAt ?? now)
@@ -30,7 +32,16 @@ extension HouseholdPulseSnapshot.Delivery {
             vendorName: item.vendorName, carrier: item.carrier, etaDate: item.etaDate,
             itemSummary: item.itemSummary, itemCount: item.itemCount, imageURL: item.imageUrl,
             hasEmail: item.convergence.hasEmail, hasShop: item.convergence.hasShop,
-            hasCharge: item.convergence.hasCharge, delivered: item.convergence.delivered)
+            hasCharge: item.convergence.hasCharge, delivered: item.convergence.delivered,
+            outForDelivery: item.outForDelivery, delayed: item.delayed, etaFrom: item.etaFrom,
+            itemNames: item.items.map { line in
+                if let quantity = line.quantity, quantity > 1 {
+                    "\(line.name) ×\(quantity)"
+                } else {
+                    line.name
+                }
+            },
+            receivableCount: item.receivable.count)
     }
 }
 
@@ -115,7 +126,11 @@ public enum DeliveryActivityPlan: Equatable, Sendable {
         let unique = snapshot.outForDeliveryItems.filter {
             seen.insert($0.shipmentShortcode).inserted
         }
-        let active = unique.filter { !$0.delivered }
+        // A running card keeps a package the carrier then delayed, badged; a delay alone never
+        // starts one.
+        let active = unique.filter {
+            !$0.delivered && ($0.outForDelivery || ($0.delayed && hasRunningActivity))
+        }
         if !active.isEmpty {
             let summary = Summary(
                 items: Array(active.prefix(cap)), totalCount: active.count, allDelivered: false)

@@ -284,6 +284,15 @@ async function checkMailScope(
             )
             .optional(),
           orderIds: z.array(z.string()).optional(),
+          shipments: z
+            .array(
+              z.object({
+                id: z.string(),
+                trackingNumber: z.string().nullable().optional(),
+                purchaseId: z.string().nullable().optional(),
+              }),
+            )
+            .optional(),
         })
         .nullable()
         .optional(),
@@ -302,7 +311,18 @@ async function checkMailScope(
         typeof p.orderId === "string" &&
         known.orderIds?.includes(p.orderId),
     );
-    return matches?.length === 1 && matches[0]?.id === code;
+    if (matches?.length === 1 && matches[0]?.id === code) return true;
+    // Exact tracking-number match on a known Shipment uniquely naming one Purchase.
+    const trackedPurchases = [
+      ...new Set(
+        (known?.shipments ?? [])
+          .map((shipment) => shipment.purchaseId)
+          .filter(
+            (id): id is string => typeof id === "string" && id.length > 0,
+          ),
+      ),
+    ];
+    return trackedPurchases.length === 1 && trackedPurchases[0] === code;
   };
   const printed =
     claim?.read?.checksum === claimed.checksum ? claim.read.content : null;

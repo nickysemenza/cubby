@@ -1,0 +1,46 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// `shipment.tracking`'s Receive call to action: once the Household Pulse says this box was
+/// delivered and still holds stock-tracked Products with no Inventory entry, each line gets the
+/// same per-line receive sheet as `purchase.receiving`. Delivery never counts stock on its own.
+struct ShipmentReceiveSlot: View {
+    let shipmentID: String
+    @Environment(AppModel.self) private var appModel
+    @State private var lines: [HouseholdPulseDataArrivingItemReceivableItem] = []
+
+    var body: some View {
+        Group {
+            if !lines.isEmpty {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    Text("Delivered. Receive the units that actually arrived.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(lines, id: \.expenseShortcode) { line in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(line.productName).font(.subheadline)
+                                Text(line.expenseName).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            ReceiveExpenseButton(
+                                expenseID: line.expenseShortcode, productID: line.productShortcode
+                            )
+                            .labelStyle(.titleOnly)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: shipmentID) { await load() }
+    }
+
+    private func load() async {
+        // The Pulse is best-effort here: without it the tracking report still renders.
+        guard let pulse = try? await appModel.client.householdPulse(.init()) else { return }
+        let arrival = pulse.data?.arriving.first { $0.shipmentShortcode == shipmentID }
+        lines = arrival?.convergence.delivered == true ? arrival?.receivable ?? [] : []
+    }
+}

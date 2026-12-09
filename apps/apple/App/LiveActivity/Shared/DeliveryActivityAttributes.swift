@@ -16,6 +16,11 @@
             /// Secondary context: vendor (when distinct from title), carrier, ETA, convergence.
             let subtitle: String?
             let delivered: Bool
+            /// The carrier reported a delay. Optional so an Activity started by an earlier build
+            /// still decodes.
+            var delayed: Bool? = nil
+            /// The box's own items when its Shipment names several ("In this box: …").
+            var contents: String? = nil
             /// Key in `HouseholdPulseThumbnailStore` combining shipment shortcode and cover URL
             /// revision; changes on cover add/replace/remove so ActivityKit always redraws.
             let thumbnailKey: String?

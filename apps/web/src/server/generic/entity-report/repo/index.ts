@@ -1,4 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
+import { isOperatorSlot } from "@cubby/schemas/entity-report";
 import type {
   EntityReportInput,
   EntityReportManyInput,
@@ -10,11 +12,16 @@ import type { Database } from "~/server/db";
 import { ENTITY_REPORT_BINDINGS } from "~/server/generated/entity-kernel-bindings.gen";
 import {
   ReportExecution,
+  reportDependency,
   type ReportDependency,
   type ReportServices,
 } from "~/server/generic/entity-report/repo/dependency";
 import { withDigest } from "~/server/generic/entity-report/repo/digest";
 import { foldRepeatedRows } from "~/server/generic/entity-report/repo/fold-repeats";
+import {
+  buildOperatorBaseline,
+  composeOperatorReport,
+} from "~/server/generic/entity-report/repo/operator-baseline";
 import { type ReportViewer } from "~/server/generic/entity-report/repo/records";
 
 import { buildCollectionReport } from "./collection";
@@ -81,16 +88,46 @@ export async function buildEntityReports(
   return { reports };
 }
 
-async function reportFor(
-  slot: Exclude<EntityReportInput["slot"], "task.briefing">,
-): Promise<ReportDependency<EntityReportOut>> {
+async function declaredBuilder(
+  slot: string,
+): Promise<ReportDependency<EntityReportOut> | null> {
   const entity = slot.split(".")[0];
   const load = Object.entries(ENTITY_REPORT_BINDINGS).find(
     ([key]) => key === entity,
   )?.[1];
   const builder =
     load && Object.entries(await load()).find(([key]) => key === slot)?.[1];
-  if (!builder || !("load" in builder))
-    throw new Error(`No report builder for ${slot}`);
+  return builder && "load" in builder ? builder : null;
+}
+
+/**
+ * Every entity's `<entity>.operator` slot: the domain's deep inspector, when its report
+ * bindings declare one, leads the generic baseline (docs/guide/operator-inspector.md).
+ */
+const operatorReports = new Map<string, ReportDependency<EntityReportOut>>();
+async function operatorReportFor(
+  slot: string,
+): Promise<ReportDependency<EntityReportOut>> {
+  const cached = operatorReports.get(slot);
+  if (cached) return cached;
+  const entity = entitySchema.parse(slot.split(".")[0]);
+  const deep = await declaredBuilder(slot);
+  const dependency = reportDependency(async (execution) => {
+    const [baseline, report] = await Promise.all([
+      buildOperatorBaseline(execution.request.db, entity, execution.request.id),
+      deep ? execution.read(deep) : Promise.resolve(null),
+    ]);
+    return composeOperatorReport(baseline, report);
+  });
+  operatorReports.set(slot, dependency);
+  return dependency;
+}
+
+export async function reportFor(
+  slot: Exclude<EntityReportInput["slot"], "task.briefing">,
+): Promise<ReportDependency<EntityReportOut>> {
+  if (isOperatorSlot(slot)) return operatorReportFor(slot);
+  const builder = await declaredBuilder(slot);
+  if (!builder) throw new Error(`No report builder for ${slot}`);
   return builder;
 }

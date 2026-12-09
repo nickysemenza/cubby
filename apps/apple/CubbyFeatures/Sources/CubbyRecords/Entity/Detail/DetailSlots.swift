@@ -61,7 +61,11 @@ enum DetailSlotRegistry {
         case .imageJobAttempts:
             return reportSlot(.imageJobAttempts, row)
         case .shipmentTracking:
-            return reportSlot(.shipmentTracking, row)
+            return AnyView(
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    ShipmentReceiveSlot(shipmentID: row.id)
+                    reportSlot(.shipmentTracking, row)
+                })
         case .purchaseRuns:
             return reportSlot(.purchaseRuns, row)
         case .locationAiDescription:

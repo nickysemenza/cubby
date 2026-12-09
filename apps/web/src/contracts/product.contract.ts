@@ -221,6 +221,12 @@ export const productContract = defineContract(
       exposure: "capability",
       description:
         'For up to 20 products (`items: [{id:"PRD-2ABC"}]`, not {ids}) in request order, fetch every attached Product file from R2, backfill legacy integrity metadata, and record available, missing, or metadata-mismatch state plus render state (renderStatus verified = every pixel row decoded with a visible pixel; unverified = headers only, for WebP/AVIF/HEIC or files past the decode budget; failed = truncated, corrupt, or fully transparent); each result is the refreshed detailed Product. Ordinary entity_read.get(product) makes no R2 requests.',
+      command: {
+        label: "Verify images",
+        confirmation: null,
+        success: "Images verified",
+        affectedEntities: ["product", "image"],
+      },
       input: z.object({ id: productShortcode }),
       output: productWithFoodOut,
       invalidates: ["product"],

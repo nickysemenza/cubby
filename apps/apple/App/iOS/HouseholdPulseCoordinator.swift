@@ -371,15 +371,18 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
 }
 
 nonisolated extension DeliveryActivityAttributes.Item {
-    /// Out for delivery means today, so only a different expected day is worth a label.
+    /// Out for delivery means today, so only a different expected day is worth a label; sources
+    /// that disagree show the window they span.
     init(_ item: HouseholdPulseSnapshot.Delivery, thumbnailKey: String?, now: Date) {
-        let eta = item.etaDate.flatMap { day -> String? in
-            guard day != HouseholdDay.string(for: now), let date = HouseholdDay.date(from: day) else {
+        var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+        style.timeZone = HouseholdDay.timeZone
+        let day = { (value: String) in HouseholdDay.date(from: value)?.formatted(style) }
+        let eta = item.etaDate.flatMap { until -> String? in
+            guard !item.delivered, until != HouseholdDay.string(for: now), let last = day(until) else {
                 return nil
             }
-            var style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
-            style.timeZone = HouseholdDay.timeZone
-            return "Due \(date.formatted(style))"
+            if let from = item.etaFrom, let first = day(from) { return "Due \(first) – \(last)" }
+            return "Due \(last)"
         }
         let parts = [
             item.displayVendorContext,
@@ -392,6 +395,8 @@ nonisolated extension DeliveryActivityAttributes.Item {
             title: item.displayTitle,
             subtitle: parts.isEmpty ? nil : parts.joined(separator: " · "),
             delivered: item.delivered,
+            delayed: item.delayed,
+            contents: item.boxContentsLine,
             thumbnailKey: thumbnailKey,
             destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
     }

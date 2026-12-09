@@ -4,8 +4,12 @@ import {
   recipeAvailabilityReport,
   recipeCostingCoverageReport,
 } from "~/server/domains/recipe/repo/report-recipe";
+import { recipeOperatorReport } from "~/server/domains/recipe/repo/report-recipe-operator";
 import { recipeWalkthroughReport } from "~/server/domains/recipe/repo/report-recipe-walkthrough";
-import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
+import {
+  reportBuilder,
+  reportDependency,
+} from "~/server/generic/entity-report/repo/dependency";
 import { recipeId } from "~/server/generic/entity-report/repo/record-dependencies";
 
 const recipeReports = {
@@ -36,4 +40,5 @@ export const reportBindings = {
       await execution.read(recipeId),
     ),
   })),
+  "recipe.operator": reportBuilder(recipeOperatorReport),
 };

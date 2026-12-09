@@ -9,13 +9,14 @@ struct HouseholdPulseSnapshotTests {
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private static func arriving(
-        _ code: String, out: Bool, delivered: Bool = false, eta: String? = nil,
+        _ code: String, out: Bool, delivered: Bool = false, delayed: Bool = false, eta: String? = nil,
         itemSummary: String? = nil, itemCount: Int = 0, imageURL: String? = nil
     ) -> String {
         """
         {"shipmentShortcode":"\(code)","purchaseShortcode":"PUR-0001","vendorName":"Vendor \(code)",
          "carrier":"Carrier","status":"\(out ? "out_for_delivery" : "in_transit")",
-         "outForDelivery":\(out),"etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),
+         "outForDelivery":\(out),"delayed":\(delayed),"etaFrom":null,
+         "etaDate":\(eta.map { "\"\($0)\"" } ?? "null"),"items":[],"receivable":[],
          "itemSummary":\(itemSummary.map { "\"\($0)\"" } ?? "null"),"itemCount":\(itemCount),
          "imageUrl":\(imageURL.map { "\"\($0)\"" } ?? "null"),
          "convergence":{"hasEmail":true,"hasShop":false,"hasCharge":true,"delivered":\(delivered)}}
@@ -52,7 +53,7 @@ struct HouseholdPulseSnapshotTests {
         arrivingCount: 1, outForDeliveryItems: [], quietHoursActive: false, quietHoursUntil: nil,
         updatedAt: now.addingTimeInterval(-3600))
 
-    @Test func mapsCountsToneAndOnlyOutForDeliveryShipments() throws {
+    @Test func mapsCountsToneAndOnlyActiveShipments() throws {
         let pulse = try Self.pulse(
             needsYou: 3,
             arriving: [
@@ -61,12 +62,15 @@ struct HouseholdPulseSnapshotTests {
                     imageURL: "https://media.example.invalid/filter.jpg"),
                 Self.arriving("SHIP-0002", out: false),
                 Self.arriving("SHIP-0003", out: true, eta: "2027-01-15"),
+                Self.arriving("SHIP-0004", out: false, delayed: true),
             ])
         let snapshot = try #require(HouseholdPulseSnapshot(pulse, readAt: Self.now))
         #expect(snapshot.needsYouCount == 3)
-        #expect(snapshot.arrivingCount == 3)
+        #expect(snapshot.arrivingCount == 4)
         #expect(snapshot.statusTone == .warn)
-        #expect(snapshot.outForDeliveryItems.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0003"])
+        #expect(
+            snapshot.outForDeliveryItems.map(\.shipmentShortcode) == ["SHIP-0001", "SHIP-0003", "SHIP-0004"])
+        #expect(snapshot.outForDeliveryItems[2].delayed)
         #expect(snapshot.outForDeliveryItems[0].displayTitle == "Air Filter Pack + 1 more")
         #expect(snapshot.outForDeliveryItems[0].displayVendorContext == "Vendor SHIP-0001")
         #expect(snapshot.outForDeliveryItems[0].imageURL == "https://media.example.invalid/filter.jpg")

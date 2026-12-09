@@ -10,7 +10,9 @@ import {
   userId,
   type DeviceInstallId,
 } from "@cubby/schemas/identifiers";
+import { shipmentTimeBasis } from "@cubby/schemas/shipment-evidence";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+import { countLabel } from "@cubby/shared/pluralize";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -33,6 +35,10 @@ import {
 } from "~/server/db/schema";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import {
+  SHIPMENT_MILESTONE_KEY_PREFIX,
+  shipmentMilestoneKind,
+} from "~/server/generic/push/repo/admission";
 
 import {
   apnsJwt,
@@ -65,6 +71,7 @@ const claimRow = z.object({
   auditId: z.uuid(),
   registration: z.uuid(),
   batchId: z.uuid(),
+  creationKey: z.string(),
 });
 
 /** Session and current owner must still match the login which registered the credential. */
@@ -279,6 +286,100 @@ async function resultContent(
   };
 }
 
+const milestoneRow = z.object({
+  shortcode: z.string(),
+  seller: z.string().nullable(),
+  carrier: z.string().nullable(),
+  topItem: z.string().nullable(),
+  itemCount: z.number(),
+  purchaseLabel: z.string().nullable(),
+  eta: z.string().nullable(),
+  receivable: z.number(),
+});
+
+/** The notification category whose action opens a delivered Shipment to receive it. */
+const SHIPMENT_RECEIVE_CATEGORY = "SHIPMENT_DELIVERED_RECEIVE";
+
+const MILESTONE_TITLE = {
+  out_for_delivery: "Out for delivery",
+  delivered: "Delivered",
+  delayed: "Delayed",
+} as const;
+
+/**
+ * One Shipment milestone's alert: what the box holds, an ETA for a delay, and, once delivered
+ * with stock-tracked lines not yet on a shelf, the Receive into Inventory category whose action
+ * opens the Shipment. Every milestone of one Shipment collapses onto the same notification.
+ * Undefined content means the Shipment is gone; the delivery is then settled without a push.
+ */
+async function shipmentMilestoneContent(db: Database, creationKey: string) {
+  const [shipmentId, rawKind] = creationKey
+    .slice(SHIPMENT_MILESTONE_KEY_PREFIX.length)
+    .split(":");
+  const kind = shipmentMilestoneKind.safeParse(rawKind);
+  const id = z.uuid().safeParse(shipmentId);
+  if (!kind.success || !id.success) return null;
+  const result = await getDb(db).execute<z.input<typeof milestoneRow>>(sql`
+    SELECT s.shortcode, coalesce(v.name, s.name) AS seller, carrier.name AS carrier,
+      coalesce(box.top, buy.top) AS "topItem", greatest(box.count, coalesce(buy.count, 0))::int AS "itemCount",
+      p."displayLabel" AS "purchaseLabel", box.receivable::int AS receivable,
+      (SELECT (array_agg(o.event->'time'->>'value' ORDER BY o."lastSeenAt" DESC))[1] FROM "ShipmentObservation" o
+        WHERE o."shipmentId" = s.id AND o."supersededById" IS NULL AND o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate}
+          AND o.event->>'kind' = ${shipmentMilestoneKind.enum.delivered}) AS eta
+    FROM "Shipment" s
+    LEFT JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "Vendor" v ON v.id = p."vendorId" LEFT JOIN "Vendor" carrier ON carrier.id = s."carrierId"
+    CROSS JOIN LATERAL (
+      SELECT count(*) AS count, (array_agg(pr.name ORDER BY si."createdAt", si.id))[1] AS top,
+        count(*) FILTER (WHERE x.id IS NOT NULL AND pr."stockTracked" AND NOT EXISTS (
+          SELECT FROM "InventoryEntry" ie WHERE ie."sourceExpenseId" = x.id AND ${notDeleted("ie")})) AS receivable
+      FROM "ShipmentItem" si JOIN "Product" pr ON pr.id = si."productId" AND ${notDeleted("pr")}
+      LEFT JOIN "Expense" x ON x.id = si."expenseId" AND ${notDeleted("x")}
+      WHERE si."shipmentId" = s.id
+    ) box
+    LEFT JOIN LATERAL (
+      SELECT count(*) AS count, (array_agg(e.name ORDER BY e."costMinor" DESC NULLS LAST, e.id))[1] AS top
+      FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")}
+    ) buy ON true
+    WHERE s.id = ${id.data}::uuid AND ${notDeleted("s")}`);
+  const [row] = z.array(milestoneRow).parse(result.rows);
+  if (!row) return null;
+  const what =
+    row.topItem && row.itemCount > 1
+      ? `${row.topItem} + ${row.itemCount - 1} more`
+      : (row.topItem ?? row.purchaseLabel ?? "Your package");
+  const receive = kind.data === "delivered" && row.receivable > 0;
+  const detail =
+    kind.data === "delayed" && row.eta
+      ? `Now expected ${row.eta.slice(0, 10)}`
+      : receive
+        ? `${countLabel(row.receivable, "item")} to receive into Inventory`
+        : row.carrier;
+  return {
+    collapseId: `shipment-${row.shortcode}`,
+    content: {
+      aps: {
+        alert: {
+          title:
+            `${MILESTONE_TITLE[kind.data]}${row.seller ? ` · ${row.seller}` : ""}`.slice(
+              0,
+              100,
+            ),
+          body: [what, detail].filter(Boolean).join(" — ").slice(0, 600),
+        },
+        sound: "default",
+        "thread-id": `shipment-${row.shortcode}`,
+        ...(receive ? { category: SHIPMENT_RECEIVE_CATEGORY } : {}),
+      },
+      entity: "shipment",
+      entityId: row.shortcode,
+      backgroundResults: true,
+      milestone: kind.data,
+      ...(receive ? { receive: true } : {}),
+    },
+  };
+}
+
 /**
  * Frozen batch membership and a fenced lease survive a crash before or after
  * APNs acceptance. Returns when the next claim or retry falls due, which the
@@ -309,13 +410,19 @@ export async function dispatchBackgroundAlerts(
         FROM candidate c WHERE a."deviceId" = c.id AND a."acceptedAt" IS NULL
           AND ((a."batchId" = (SELECT "batchId" FROM first_batch)) OR ((SELECT "batchId" FROM first_batch) IS NULL AND a."batchId" IS NULL AND a."createdAt" <= (SELECT cutoff FROM first_batch)))
           AND NOT EXISTS (SELECT 1 FROM "DeviceAlertDelivery" busy WHERE busy."deviceId" = c.id AND busy."claimToken" IS NOT NULL AND busy."availableAt" > now() AND busy."acceptedAt" IS NULL)
-        RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration,
+        RETURNING a.id, a."deviceId", a."auditId", a."batchId", a.registration, a."creationKey",
           (1000 * extract(epoch from now() - a."createdAt"))::float8 AS "ageMs"`);
       return z.array(claimRow).parse(result.rows);
     });
     const first = claimed[0];
     if (!first) break;
     const current = await livePushInstall(db, first.deviceId);
+    // A milestone is admitted in a batch of its own; it never rides with result receipts.
+    const milestone = first.creationKey.startsWith(
+      SHIPMENT_MILESTONE_KEY_PREFIX,
+    )
+      ? await shipmentMilestoneContent(db, first.creationKey)
+      : undefined;
     const receipts = await getDb(db)
       .select({ entityKind: auditLog.entityKind, entityId: auditLog.entityId })
       .from(auditLog)
@@ -325,21 +432,29 @@ export async function dispatchBackgroundAlerts(
           claimed.map((row) => row.auditId),
         ),
       );
-    const content = current
-      ? await resultContent(
-          db,
-          receipts.map((r) => ({
-            ...r,
-            entityKind: entitySchema.parse(r.entityKind),
-          })),
-        )
-      : null;
+    const content = !current
+      ? null
+      : milestone !== undefined
+        ? (milestone?.content ?? null)
+        : await resultContent(
+            db,
+            receipts.map((r) => ({
+              ...r,
+              entityKind: entitySchema.parse(r.entityKind),
+            })),
+          );
     const outcome = content
-      ? await sendDeviceAlert(db, first.deviceId, content, first.batchId, {
-          ...ports,
-          requireEnabled: true,
-          expectedRegistration: first.registration,
-        })
+      ? await sendDeviceAlert(
+          db,
+          first.deviceId,
+          content,
+          milestone?.collapseId ?? first.batchId,
+          {
+            ...ports,
+            requireEnabled: true,
+            expectedRegistration: first.registration,
+          },
+        )
       : { accepted: true, error: null };
     await getDb(db)
       .update(deviceAlertDelivery)

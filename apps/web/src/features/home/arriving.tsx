@@ -1,21 +1,26 @@
+import { expenseShortcode, productShortcode } from "@cubby/schemas/identifiers";
 import { CreditCardIcon } from "@phosphor-icons/react/dist/csr/CreditCard";
 import { EnvelopeIcon } from "@phosphor-icons/react/dist/csr/Envelope";
 import { ShoppingBagIcon } from "@phosphor-icons/react/dist/csr/ShoppingBag";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { ReceiveExpenseDialog } from "~/features/expense/receive-expense-dialog";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Button } from "~/ui/primitives/button";
 import { Section } from "~/ui/surfaces/section";
 
 import { HomeCard } from "./home-list";
 import { type PulseData, useHouseholdPulse } from "./household-pulse";
 
 type Arrival = PulseData["arriving"][number];
+type Receivable = Arrival["receivable"][number];
 
 const EVIDENCE_CHIPS = [
   { key: "hasEmail", label: "Email", Icon: EnvelopeIcon },
@@ -31,6 +36,7 @@ const STATUS_LABELS: Record<string, string> = {
   label_created: "Label created",
   delivery_attempt: "Delivery attempt",
   delayed: "Delayed",
+  delivered: "Delivered",
 };
 
 const STALE_AFTER_DAYS = 7;
@@ -84,7 +90,10 @@ function arrivalIdentity(arrival: Arrival): {
 function arrivalStatusBadge(
   arrival: Arrival,
   referenceDay: string,
-): { label: string; tone: "live" | "warn" | "neutral" } {
+): { label: string; tone: "live" | "warn" | "neutral" | "done" } {
+  if (arrival.convergence.delivered)
+    return { label: "Delivered", tone: "done" };
+  if (arrival.delayed) return { label: "Delayed", tone: "warn" };
   if (arrival.outForDelivery) {
     return { label: "Out for delivery", tone: "live" };
   }
@@ -151,9 +160,23 @@ function ArrivalDetails({
   repeatsCarrier: boolean;
 }) {
   const status = arrivalStatusBadge(arrival, referenceDay);
-  const eta = arrival.etaDate
-    ? `ETA ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`
-    : null;
+  // Sources that disagree on the day show the window they span.
+  const eta =
+    arrival.convergence.delivered || !arrival.etaDate
+      ? null
+      : arrival.etaFrom
+        ? `ETA ${formatCalendarDay(arrival.etaFrom, "weekdayMonthDay")} – ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`
+        : `ETA ${formatCalendarDay(arrival.etaDate, "weekdayMonthDay")}`;
+  const boxContents =
+    arrival.items.length > 1
+      ? arrival.items
+          .map((item) =>
+            item.quantity && item.quantity > 1
+              ? `${item.name} ×${formatCount(item.quantity)}`
+              : item.name,
+          )
+          .join(", ")
+      : null;
   const carrier = repeatsCarrier ? null : arrival.carrier;
   const tail = arrival.purchaseShortcode
     ? trackingTail(arrival.trackingNumber)
@@ -182,6 +205,8 @@ function ArrivalDetails({
             status.tone === "warn" &&
               "border-warning/40 bg-warning/12 text-warning",
             status.tone === "neutral" && "border-border text-muted-foreground",
+            status.tone === "done" &&
+              "border-positive/35 bg-positive/12 text-foreground",
           )}
         >
           <span
@@ -209,14 +234,64 @@ function ArrivalDetails({
           </>
         ) : null}
       </span>
+      {boxContents ? (
+        <span
+          className="truncate text-[11px] leading-tight text-muted-foreground"
+          title={boxContents}
+        >
+          In this box: {boxContents}
+        </span>
+      ) : null}
     </div>
   );
 }
 
 /**
- * Packages on the way: shipment identity pill, item summary with status badge,
- * and icon+text evidence chips for email, Shop, and card charge convergence.
- * Hidden when nothing is in transit.
+ * One tap from a delivered box to the receive dialog, a line at a time: each stock-tracked line
+ * not yet on a shelf opens in turn. Receiving stays an explicit act; nothing moves on delivery.
+ */
+export function ReceiveArrival({
+  receivable,
+}: {
+  receivable: readonly Receivable[];
+}) {
+  const [queue, setQueue] = useState<readonly Receivable[]>([]);
+  const current = queue[0];
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => setQueue(receivable)}
+      >
+        {receivable.length > 1
+          ? `Receive ${formatCount(receivable.length)} items`
+          : "Receive into Inventory"}
+      </Button>
+      {current ? (
+        <ReceiveExpenseDialog
+          key={current.expenseShortcode}
+          open
+          onOpenChange={(open) => {
+            if (!open) setQueue((rest) => rest.slice(1));
+          }}
+          productId={productShortcode.parse(current.productShortcode)}
+          productName={current.productName}
+          expenseName={current.expenseName}
+          expenseId={expenseShortcode.parse(current.expenseShortcode)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Packages on the way and boxes delivered since yesterday: shipment identity
+ * pill, the box's items with status badge and ETA window, icon+text evidence
+ * chips for email, Shop, and card charge convergence, and Receive into
+ * Inventory once a delivered box holds stock-tracked lines. Hidden when
+ * nothing is in transit.
  */
 export function Arriving() {
   const pulse = useHouseholdPulse();
@@ -260,7 +335,15 @@ export function Arriving() {
                       repeatsCarrier={identity.repeatsCarrier}
                     />
                   }
-                  trailing={<Convergence convergence={arrival.convergence} />}
+                  trailing={
+                    <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                      {arrival.convergence.delivered &&
+                      arrival.receivable.length > 0 ? (
+                        <ReceiveArrival receivable={arrival.receivable} />
+                      ) : null}
+                      <Convergence convergence={arrival.convergence} />
+                    </span>
+                  }
                 />
               );
             })}

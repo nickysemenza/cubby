@@ -320,6 +320,9 @@ public struct ReportPresentation: Hashable, Sendable {
     public let nextCursor: String?
     /// The server's one-figure reading of the report for a glance cell, with its context line.
     public let glance: Glance?
+    /// An `<entity>.operator` report's health line: whether the record's pipeline is ok, warning,
+    /// failing or stalled, worded by the server with its Run, timings and failure links.
+    public let operatorSummary: OperatorSummary?
 
     /// A glance cell's figure and the line under it, both worded by the server.
     public struct Glance: Hashable, Sendable {
@@ -334,14 +337,19 @@ public struct ReportPresentation: Hashable, Sendable {
         nextCursor = report.nextCursor
         // A report without a figure reads as its whole digest line.
         glance = (report.figure ?? report.digest).map { Glance(figure: $0, context: report.context) }
+        operatorSummary = report.operator
     }
 
-    private init(blocks: [Block], live: Bool, status: String?, nextCursor: String?, glance: Glance?) {
+    private init(
+        blocks: [Block], live: Bool, status: String?, nextCursor: String?, glance: Glance?,
+        operatorSummary: OperatorSummary?
+    ) {
         self.blocks = blocks
         self.live = live
         self.status = status
         self.nextCursor = nextCursor
         self.glance = glance
+        self.operatorSummary = operatorSummary
     }
 
     /// The report with `page` (the next cursor's read) stacked under it: records blocks with the
@@ -359,7 +367,7 @@ public struct ReportPresentation: Hashable, Sendable {
         }
         return ReportPresentation(
             blocks: merged, live: page.live, status: page.status, nextCursor: page.nextCursor,
-            glance: glance)
+            glance: glance, operatorSummary: operatorSummary)
     }
 
     private static func block(_ block: ReportBlock) -> Block {

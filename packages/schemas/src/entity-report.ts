@@ -22,7 +22,11 @@ import {
  * repeating across slots: `stats` (labelled figures), `chart` (labelled
  * values, bar/stack/line), `table`, `schedule` (dated spans) and `note`.
  */
-export { reportSlot } from "./entity-report-slots";
+export {
+  reportSlot,
+  operatorSlotOf,
+  isOperatorSlot,
+} from "./entity-report-slots";
 import { reportSlot } from "./entity-report-slots";
 
 /**
@@ -508,8 +512,44 @@ export const reportBlock = z.discriminatedUnion("kind", [
 ]);
 export type ReportBlock = z.infer<typeof reportBlock>;
 
+/** How an automated record's machinery stands, worst first: anything but `ok` opens the Operator section. */
+const operatorHealth = z.enum(["error", "stalled", "warning", "ok"]);
+export type OperatorHealth = z.infer<typeof operatorHealth>;
+
+/** Order worst-first so several readings fold to the most severe. */
+export const worseOperatorHealth = (
+  a: OperatorHealth,
+  b: OperatorHealth,
+): OperatorHealth =>
+  operatorHealth.options.indexOf(a) <= operatorHealth.options.indexOf(b)
+    ? a
+    : b;
+
+/**
+ * The header of an `<entity>.operator` report: one health verdict, the line that says why, and
+ * the diagnostics behind it. Clients open the Operator section by default whenever `health` is
+ * not `ok`.
+ * @public Names a generated native model.
+ */
+export const operatorSummary = z.object({
+  health: operatorHealth,
+  /** One line, worded by the server ("Stalled at quote proof · 2 attempts · 142ms"). */
+  summary: z.string(),
+  /** The Sentry event or search behind the latest failure. */
+  sentryUrl: z.httpUrl().nullable(),
+  /** Cloudflare Workers observability for the failing request. */
+  cloudflareUrl: z.httpUrl().nullable(),
+  /** Real wall time of the latest pipeline step, in milliseconds. */
+  durationMs: z.number().int().nonnegative().nullable(),
+  /** The Run the summary speaks for (RUN- code). */
+  runId: z.string().nullable(),
+});
+export type OperatorSummary = z.infer<typeof operatorSummary>;
+
 export const entityReportOut = z.object({
   blocks: z.array(reportBlock),
+  /** Only an `<entity>.operator` report carries this. */
+  operator: operatorSummary.optional(),
   /** The record is still moving; clients poll while true. */
   live: z.boolean().optional(),
   /** The record's status as of this read; a client showing another refreshes its record. */

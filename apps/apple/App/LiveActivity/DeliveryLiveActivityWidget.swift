@@ -75,12 +75,9 @@ private struct DeliveryLockScreenView: View {
         if state.items.count == 1, state.overflowCount == 0, let item = state.items.first {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label(
-                        item.delivered ? "Delivered" : "Out for delivery",
-                        systemImage: item.delivered ? "checkmark.circle.fill" : "shippingbox.fill"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(item.delivered ? Color.green : Color("Interaction"))
+                    Label(item.statusLabel, systemImage: item.statusSymbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(item.statusColor)
                     Spacer(minLength: 8)
                     Text("Cubby")
                         .font(.caption2.weight(.medium))
@@ -99,6 +96,12 @@ private struct DeliveryLockScreenView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
+                        }
+                        if let contents = item.contents {
+                            Text(contents)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,8 +182,28 @@ private struct DeliveryRowLink: View {
                     .font(.caption)
                     .foregroundStyle(.green)
                     .accessibilityLabel("Delivered")
+            } else if item.delayed == true {
+                Text("Delayed")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.orange)
             }
         }
+    }
+}
+
+extension DeliveryActivityAttributes.Item {
+    /// The single-package header: delivered, delayed, or out for delivery.
+    var statusLabel: String {
+        delivered ? "Delivered" : delayed == true ? "Delayed" : "Out for delivery"
+    }
+
+    var statusSymbol: String {
+        delivered
+            ? "checkmark.circle.fill" : delayed == true ? "clock.badge.exclamationmark" : "shippingbox.fill"
+    }
+
+    var statusColor: Color {
+        delivered ? .green : delayed == true ? .orange : Color("Interaction")
     }
 }
 

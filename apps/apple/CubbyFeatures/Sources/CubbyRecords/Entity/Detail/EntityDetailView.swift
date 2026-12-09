@@ -470,7 +470,7 @@ package struct EntityDetailView: View {
 /// Plain-data detail rendering, shared by the real screen and `#Preview`s so neither needs a
 /// network round trip to render. One continuous list on every platform: hero, action bar,
 /// glance, Needs you, the lead section, Properties, open standalone sections, Relations,
-/// Evidence, then Activity. At 700 points or wider on Mac and iPad, Properties moves into the
+/// Evidence, Activity, then the Operator inspector. At 700 points or wider on Mac and iPad, Properties moves into the
 /// system inspector column beside the record.
 struct EntityDetailContent: View {
     let descriptor: EntityDescriptor
@@ -683,8 +683,8 @@ struct EntityDetailContent: View {
         .modifier(DetailContentsNavigation(entries: contentsEntries(bands)))
     }
 
-    /// The lead, Properties, open standalone sections, Relations, Evidence, Provenance, Activity
-    /// and the developer's raw record, in reading order.
+    /// The lead, Properties, open standalone sections, Relations, Evidence, Provenance, Activity,
+    /// the Operator inspector and the developer's raw record, in reading order.
     @ViewBuilder private var bandSections: some View {
         let bands = bands
         Group {
@@ -739,6 +739,8 @@ struct EntityDetailContent: View {
                 }
                 .detailContentsAnchor(DetailBandID.activity)
             }
+            OperatorSectionView(entity: descriptor.key, row: row, onChanged: onChanged)
+                .detailContentsAnchor("operator")
             if developerOverlays {
                 DisclosureGroup("Raw record", isExpanded: $rawExpanded) {
                     RawRecordDisclosure(raw: row.raw)

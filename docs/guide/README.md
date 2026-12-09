@@ -19,6 +19,8 @@ Documentation.
 - [Import a wardrobe from photos](wardrobe-import.md) walks through
   photographing clothes, agent grouping, and approving Products and Inventory.
 - [Connect Calendar](caldav.md) subscribes a calendar app to Cubby over CalDAV.
+- [Operator Inspector](operator-inspector.md) explains the Operator section
+  every record shows: pipeline health, Runs, provenance and recovery commands.
 - [Cloudflare platform architecture](cloudflare-platform.md) maps Worker
   entrypoints, R2 media and Images, Vectorize and AI Search,
   Browser Run, Dynamic Workers and Analytics Engine.
