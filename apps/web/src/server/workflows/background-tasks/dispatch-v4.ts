@@ -91,6 +91,7 @@ export async function handleZeroDbBackgroundJob(
 async function runScheduledJob(
   db: Database,
   jobKey: CronGateJobKey,
+  cursor: unknown = null,
 ): Promise<void> {
   const startedAtMs = Date.now();
   const stub = getCronGateStub();
@@ -151,19 +152,33 @@ async function runScheduledJob(
         break;
       }
       case "retention": {
+        const parsedCursor =
+          cursor &&
+          typeof cursor === "object" &&
+          "id" in cursor &&
+          "occurredAt" in cursor &&
+          typeof cursor.id === "string" &&
+          typeof cursor.occurredAt === "string"
+            ? { id: cursor.id, occurredAt: cursor.occurredAt }
+            : null;
         const page = await readImageEventPrunePage(
           db,
-          null,
+          parsedCursor,
           IMAGE_EVENT_PRUNE_PAGE_SIZE,
         );
         if (page.ids.length > 0) {
           await pruneImageProcessingEvents(db, page.ids);
         }
-        if (page.next) {
+        if (
+          page.next &&
+          (page.next.id !== parsedCursor?.id ||
+            page.next.occurredAt !== parsedCursor?.occurredAt)
+        ) {
           await enqueueBackgroundJob({
             version: 4,
             kind: "scheduled_job",
             jobKey: "retention",
+            cursor: page.next,
           });
         }
         break;
@@ -374,7 +389,7 @@ async function runBackgroundJobV4(
       return;
     }
     case "scheduled_job":
-      await runScheduledJob(db, message.jobKey);
+      await runScheduledJob(db, message.jobKey, message.cursor ?? null);
       return;
     case "device_ring":
       await ringDueDeviceWork(db);

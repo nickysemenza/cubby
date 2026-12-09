@@ -99,6 +99,7 @@ export const scheduledJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("scheduled_job"),
   jobKey: scheduledJobKeySchema,
+  cursor: z.json().nullable().optional(),
 });
 
 export const fieldFillJobSchema = z.strictObject({

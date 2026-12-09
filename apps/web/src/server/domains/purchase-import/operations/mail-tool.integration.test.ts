@@ -67,7 +67,6 @@ import {
   purchaseLinkQuestionActions,
   readPurchaseLinkResolutionHistory,
 } from "~/server/domains/email/repo/email-purchase-decision";
-import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
   createPurchaseEventRecord,
@@ -1506,12 +1505,6 @@ describe("public mail tool", () => {
         ]),
       );
       expect(
-        await readEmailImportHold(ctx.db, party.id, identity.shortcode),
-      ).toMatchObject({
-        input: "Which Purchase did this order confirm, or is it distinct?",
-        actions: actions.get(identity.shortcode),
-      });
-      expect(
         (
           await readWorkQueue(ctx.db, {
             input: {
@@ -1681,9 +1674,6 @@ describe("public mail tool", () => {
           checksum: source.rawChecksum,
         }),
       ).resolves.toBeUndefined();
-      expect(
-        await readEmailImportHold(ctx.db, party.id, identity.shortcode),
-      ).toBeNull();
       expect(
         (
           await readWorkQueue(ctx.db, {

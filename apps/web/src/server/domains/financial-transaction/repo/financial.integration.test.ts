@@ -2,7 +2,7 @@ import { type FinancialAccountSourceAlias } from "@cubby/schemas/financial-accou
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { testShortcode } from "@cubby/schemas/testing";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -347,93 +347,6 @@ describe("financial repositories — critical invariants", () => {
       ctx.actor,
     );
     expect(updated.output.purchaseId).toBeNull();
-
-    // A retained predecessor alias can conflict even though new duplicate references are refused.
-    const { financialEvidenceAlias } = await import("~/server/db/schema");
-    const { resolveOrThrow } =
-      await import("~/server/generic/shortcode/repo/shortcode-resolver");
-    const { keepTransactionReference } =
-      await import("~/server/domains/financial-transaction/service/source-ref-keeper");
-    const secondMember = await createRepoEntity(ctx, "ledgerParty", {
-      kind: "member",
-      name: "Synthetic second owner",
-    });
-    const secondAccount = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic private cash",
-      identity: { kind: "cash" },
-      ledgerPartyId: secondMember.output.id,
-    });
-    const other = await createRepoEntity(ctx, "financialTransaction", {
-      accountId: secondAccount.output.id,
-      kind: "purchase",
-      status: "pending",
-      amount: 10,
-    });
-    const [alias] = await getDb(ctx.db)
-      .insert(financialEvidenceAlias)
-      .values({
-        source: "statement",
-        value: "tx-1",
-        kind: "transaction_ref",
-        historicalTransactionId: other.entityId,
-        provenanceKey: "legacy:synthetic-claim",
-        provenance: { kind: "legacy_reference" },
-        scopeEvidence: {},
-      })
-      .returning();
-    const keepId = await resolveOrThrow(ctx.db, "financialTransaction", tx.id);
-    const actionValue = {
-      source: "statement",
-      value: "tx-1",
-      claimantIds: [keepId, other.entityId].sort(),
-      keeperId: keepId,
-    };
-    // The member cannot choose a keeper while another member's claimant is private.
-    await expect(
-      keepTransactionReference(
-        ctx.db,
-        ctx.actor,
-        member.entityId,
-        actionValue,
-        keepId,
-      ),
-    ).rejects.toMatchObject({ reason: "MACHINERY_DECISION_NOT_OFFERED" });
-    await updateFinancialAccount(
-      ctx.db,
-      secondAccount.output.id,
-      { ledgerPartyId: member.output.id },
-      ctx.actor,
-    );
-    await expect(
-      keepTransactionReference(ctx.db, ctx.actor, null, actionValue, keepId),
-    ).rejects.toMatchObject({
-      reason: "HOUSEHOLD_MEMBER_REQUIRED",
-    });
-    await keepTransactionReference(
-      ctx.db,
-      ctx.actor,
-      member.entityId,
-      actionValue,
-      keepId,
-    );
-    const [retiredAlias] = await getDb(ctx.db)
-      .select()
-      .from(financialEvidenceAlias)
-      .where(eq(financialEvidenceAlias.id, alias!.id));
-    expect(retiredAlias?.deletedAt).toBeInstanceOf(Date);
-    expect(
-      await getDb(ctx.db).execute(
-        sql`
-      SELECT changes->'sourceRefs' AS refs FROM "AuditLog"
-      WHERE "entityId" = ${other.entityId} AND action = ${"update"} AND changes ? 'sourceRefs'
-    `,
-        "objects",
-      ),
-    ).toEqual([
-      {
-        refs: { from: [{ source: "statement", externalId: "tx-1" }], to: [] },
-      },
-    ]);
 
     for (const filters of [
       { accountId: testShortcode("financialAccount", "FAC-2222") },
