@@ -1,4 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
+
+const workContextStore = new AsyncLocalStorage<boolean>();
+
+/** True while executing inside a background job page (defer contended cache lookups instead of polling). */
+export const inWorkContext = (): boolean =>
+  workContextStore.getStore() === true;
+
+/** Run `work` marked as a background job page. */
+export const withWorkContext = <T>(work: () => Promise<T>): Promise<T> =>
+  workContextStore.run(true, work);
 
 /** Fresh evidence or eligibility is required; retire the stale target without spending attempts. */
 export class WorkEvidenceObsoleteError extends Error {}

@@ -827,8 +827,8 @@ it("budgets oversized embedding inputs before provider submission", async () => 
 // A queued Ask runs from its stored parameters, including an overridden tier.
 describe("queued model request", () => {
   it("validates replayed Answers and limits semantic repair to one distinct Ask", async () => {
-    const api = await import("~/server/kernel/api");
-    const answer = vi.spyOn(api, "withAsk");
+    const direct = await import("~/server/ai/direct-answer");
+    const answer = vi.spyOn(direct, "withDirectAnswer");
     const bad = { value: { score: 0 }, model: FAST_MODEL };
     const good = { value: { score: 1 }, model: FAST_MODEL };
     const feature = {
@@ -899,9 +899,9 @@ describe("queued model request", () => {
     );
     expect(unchanged.questions).toEqual([first]);
     const { WorkEvidenceObsoleteError } =
-      await import("~/server/kernel/work-errors");
+      await import("~/server/errors/work-errors");
     const { runProduce, markTransmitted } =
-      await import("~/server/kernel/produce-ledger");
+      await import("~/server/ai/produce-ledger");
     const refuseChanged = () =>
       withAiInputs(
         false,

@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { UnparsedError } from "~/lib/error-utils";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { getAiResponseCacheNamespace } from "~/server/cf-env";
-import { WorkDeferredError } from "~/server/errors/work-errors";
+import { inWorkContext, WorkDeferredError } from "~/server/errors/work-errors";
 import {
   call,
   leased,
@@ -433,6 +433,12 @@ export async function withAiResponseCache<T>(args: {
         // wave. A sibling's completion is finite and needs no lease polling.
         const owned = args.batch?.batch.waitForOwned(key);
         if (owned) yield* Effect.promise(() => owned);
+        else if (inWorkContext())
+          return yield* Effect.fail(
+            new Deferral(
+              "Another request is computing this AI answer; deferring job page.",
+            ),
+          );
         else yield* Effect.sleep(250);
         continue;
       }

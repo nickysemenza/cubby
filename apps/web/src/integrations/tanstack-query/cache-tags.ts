@@ -207,13 +207,7 @@ export const ripple = {
   recommendations: exactRippleTags([["recommendations"]]),
   connections: exactRippleTags(
     entityKeys.map((entity): OperationCacheTag => [entity]),
-    [
-      ["connections"],
-      ["recommendations"],
-      ["workQueue"],
-      ["maintenance"],
-      FIELD_SUGGESTIONS,
-    ],
+    [["recommendations"], ["workQueue"], ["maintenance"], FIELD_SUGGESTIONS],
   ),
   /** The cross-family Suggestion list and its counts. */
   suggestions: exactRippleTags([["suggestions"]]),

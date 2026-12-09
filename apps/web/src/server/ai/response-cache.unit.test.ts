@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import * as cfEnv from "~/server/cf-env";
-import { withWorkContext } from "~/server/kernel/context";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  withWorkContext,
+  WorkDeferredError,
+} from "~/server/errors/work-errors";
 
 import {
   AiResponseCacheBatch,
