@@ -7,15 +7,14 @@ import {
   retireTransactionRefClaims,
   transactionRefKeeper,
 } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
+import {
+  reconcileAcceptedRecordsForTransactions,
+  withBankMoneyLock,
+} from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { transactionRefKeeperField } from "~/server/domains/financial-transaction/repo/work-facts";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
-import {
-  changed,
-  decide,
-  householdWrite,
-  reconcileNow,
-} from "~/server/kernel/api";
+import { changed, decide } from "~/server/kernel/api";
 
 /** A keeper answer removes only other claims in the reviewed group. */
 export async function keepTransactionReference(
@@ -31,7 +30,7 @@ export async function keepTransactionReference(
       "A household member must answer this claimant group.",
     );
   const answer = transactionRefKeeper.parse(rawAnswer);
-  await householdWrite(db, async (tx) => {
+  await withBankMoneyLock(db, async (tx) => {
     const current = await loadTransactionRefKeeper(tx, answer, memberPartyId);
     const key = current[0]?.key;
     if (
@@ -50,7 +49,6 @@ export async function keepTransactionReference(
     const touched = [
       ...new Set(retired.map(({ transactionId }) => transactionId)),
     ];
-    // Retired aliases feed `bankEvent` discovery.
     await changed(tx, {
       table: "FinancialEvidenceAlias",
       ids: retired.map(({ id }) => id),
@@ -72,7 +70,6 @@ export async function keepTransactionReference(
         },
       })),
     );
-    const scope = { kind: "bankEvent", key };
     await decide(tx, actor, [
       {
         channel: "assignment",
@@ -80,9 +77,8 @@ export async function keepTransactionReference(
         subject: `bank:${key}`,
         field: transactionRefKeeperField,
         value: answer,
-        scopes: [scope],
       },
     ]);
-    await reconcileNow(tx, [scope], { revive: actor });
+    await reconcileAcceptedRecordsForTransactions(tx, touched, actor);
   });
 }

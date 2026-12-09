@@ -54,8 +54,8 @@ import {
   emptySpendingCategorySummary,
   loadTransactionSpendingCategorySummaries,
 } from "~/server/domains/expense/repo/expense-category-summary";
-import { bankTransactionWrites } from "~/server/domains/financial-transaction/repo/bank-event";
 import {
+  BANK_TRANSACTION_COLUMNS,
   createBankTransactions,
   updateBankTransactions,
 } from "~/server/domains/financial-transaction/repo/bank-mutations";
@@ -1193,7 +1193,7 @@ export async function updateFinancialTransactions(
     for (const [index, values] of columnValues.entries()) {
       const ordinary = Object.fromEntries(
         Object.entries(values).filter(
-          ([field]) => !bankTransactionWrites.columns.includes(field),
+          ([field]) => !BANK_TRANSACTION_COLUMNS.some((col) => col === field),
         ),
       );
       if (Object.keys(ordinary).length)

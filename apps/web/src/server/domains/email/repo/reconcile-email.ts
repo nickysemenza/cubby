@@ -64,8 +64,25 @@ const classificationDecisionValue = z.object({
 const linkDecisionValue = z.object({
   decision: z.enum(["linked", "suggested", "distinct"]),
   evidenceChecksum: z.string().nullable().optional(),
-  proposedBy: z.enum(["agent", "heuristic", "import", "member"]).optional(),
+  proposedBy: z
+    .enum(["agent", "heuristic", "import", "member", "system"])
+    .nullable()
+    .optional(),
 });
+
+function normalizeLinkProposer(
+  raw:
+    | "agent"
+    | "heuristic"
+    | "import"
+    | "member"
+    | "system"
+    | null
+    | undefined,
+): EmailPurchaseFact["proposedBy"] {
+  if (!raw || raw === "system") return "import";
+  return raw;
+}
 
 export type ReconcileEmailResult =
   | { kind: "missing" }
@@ -367,7 +384,8 @@ export async function reconcileEmail(
 
   for (const [k, d] of latestBySlot) {
     if (!k.startsWith("assignment:link:") || d.kind !== "set") continue;
-    const purchaseId = k.slice("assignment:link:".length);
+    const rawTarget = k.slice("assignment:link:".length);
+    const purchaseId = rawTarget.split(":")[0]!;
     const parsed = linkDecisionValue.safeParse(d.value);
     if (!parsed.success) continue;
     linkedPurchaseIds.add(purchaseId);
@@ -378,11 +396,7 @@ export async function reconcileEmail(
         parsed.data.evidenceChecksum != null &&
         row.checksum != null &&
         parsed.data.evidenceChecksum !== row.checksum,
-      proposedBy:
-        parsed.data.proposedBy ??
-        (d.actorKind === "member" || d.actorKind === "agent"
-          ? d.actorKind
-          : "import"),
+      proposedBy: normalizeLinkProposer(parsed.data.proposedBy ?? d.actorKind),
     });
   }
 

@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import {
   commitPurchaseImportOut,
@@ -11,8 +12,7 @@ import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { activeRecordKeySql } from "~/server/db/helpers/record-key";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
+import { evidenceBinding } from "~/server/db/kernel-schema";
 import {
   auditLog,
   expense,
@@ -125,25 +125,27 @@ export async function commitOrderEvidence(
     acceptedReplayObservations.add(row.id);
   await decide(database, actor, decisions);
   const { result: outcomes, auditIds } = await withAuditReceipts(() =>
-    settleOrderEvidence(database, observations),
+    settleOrderEvidence(database, observations, { actor }),
   );
   await verifyDeletedPurchaseReimport(database, reimportProofs);
-  if (applyDefaultTrade) {
+  const settledPurchaseIds = [
+    ...new Set(
+      outcomes.flatMap((row) =>
+        row.purchaseId ? [parseEntityId("purchase", row.purchaseId)] : [],
+      ),
+    ),
+  ];
+  if (applyDefaultTrade && settledPurchaseIds.length > 0) {
     const createdExpenses = await getDb(database)
       .select({ id: expense.id })
       .from(expense)
-      .innerJoin(
-        recordKey,
+      .where(
         and(
-          eq(recordKey.entityId, expense.id),
-          eq(recordKey.entity, "expense"),
-          activeRecordKeySql(),
-          inArray(recordKey.scopeKey, [
-            ...new Set(outcomes.map((row) => row.scope.key)),
-          ]),
+          inArray(expense.purchaseId, settledPurchaseIds),
+          notDeleted(expense),
+          sql`${expense.createdAt} >= transaction_timestamp()`,
         ),
-      )
-      .where(sql`${expense.createdAt} >= transaction_timestamp()`);
+      );
     if (createdExpenses.length)
       await updatePurchaseEventWhere(
         database,
@@ -153,25 +155,15 @@ export async function commitOrderEvidence(
       );
   }
   // A foreign order's USD figures follow its money from the moment it books.
-  const settledScopes = [...new Set(outcomes.map((row) => row.scope.key))];
-  if (settledScopes.length) {
+  if (settledPurchaseIds.length > 0) {
     const foreignOrders = await getDb(database)
       .selectDistinct({ id: purchase.id })
-      .from(recordKey)
-      .innerJoin(
-        purchase,
-        and(
-          eq(purchase.id, recordKey.entityId),
-          isNotNull(purchase.sourceCurrency),
-          notDeleted(purchase),
-        ),
-      )
+      .from(purchase)
       .where(
         and(
-          eq(recordKey.scopeKind, "purchaseEvent"),
-          eq(recordKey.entity, "purchase"),
-          activeRecordKeySql(),
-          inArray(recordKey.scopeKey, settledScopes),
+          inArray(purchase.id, settledPurchaseIds),
+          isNotNull(purchase.sourceCurrency),
+          notDeleted(purchase),
         ),
       );
     await snapForeignPurchasesFxAfterCommit(
@@ -220,28 +212,58 @@ export async function readOrderSettlement(
       ),
     );
   const routes = orderSettlementRoutes(observations, bindings);
-  const purchases = await getDb(database)
-    .select({
-      scopeKey: recordKey.scopeKey,
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      createdThisCommit: sql<boolean>`${purchase.createdAt} >= transaction_timestamp()`,
-    })
-    .from(recordKey)
-    .innerJoin(
-      purchase,
-      and(eq(purchase.id, recordKey.entityId), notDeleted(purchase)),
-    )
-    .where(
-      and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.entity, "purchase"),
-        activeRecordKeySql(),
-        inArray(recordKey.scopeKey, [
-          ...new Set([...routes.values(), ...observations.map(orderEventKey)]),
-        ]),
+  const observationPurchaseId = new Map<string, string>();
+  for (const outcome of outcomes) {
+    if (outcome.purchaseId) {
+      observationPurchaseId.set(outcome.observationId, outcome.purchaseId);
+    }
+  }
+  if (observations.length > 0) {
+    const freshObs = await getDb(database)
+      .select({
+        id: sourceOrderObservation.id,
+        purchaseId: sourceOrderObservation.purchaseId,
+      })
+      .from(sourceOrderObservation)
+      .where(
+        inArray(
+          sourceOrderObservation.id,
+          observations.map((row) => row.id),
+        ),
+      );
+    for (const row of freshObs) {
+      if (row.purchaseId) observationPurchaseId.set(row.id, row.purchaseId);
+    }
+  }
+  const purchaseIdsToLoad = [
+    ...new Set(
+      [...observationPurchaseId.values()].map((pid) =>
+        parseEntityId("purchase", pid),
       ),
-    );
+    ),
+  ];
+  const purchaseRows =
+    purchaseIdsToLoad.length > 0
+      ? await getDb(database)
+          .select({
+            id: purchase.id,
+            shortcode: purchase.shortcode,
+            createdThisCommit: sql<boolean>`${purchase.createdAt} >= transaction_timestamp()`,
+          })
+          .from(purchase)
+          .where(
+            and(inArray(purchase.id, purchaseIdsToLoad), notDeleted(purchase)),
+          )
+      : [];
+  const purchaseRowById = new Map(purchaseRows.map((p) => [p.id, p]));
+  const purchases = observations.flatMap((obs) => {
+    const pid = observationPurchaseId.get(obs.id);
+    if (!pid) return [];
+    const row = purchaseRowById.get(parseEntityId("purchase", pid));
+    if (!row) return [];
+    const scopeKey = routes.get(obs.id) ?? orderEventKey(obs);
+    return [{ scopeKey, ...row }];
+  });
   const bookedPurchases = new Set(
     auditIds.length &&
       outcomes.some((row) =>

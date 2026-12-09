@@ -1,35 +1,58 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { moneyToMinor } from "@cubby/shared";
-import { and, inArray, isNull } from "drizzle-orm";
+import { generateShortcode, moneyToMinor } from "@cubby/shared";
+import { eq, inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { recordKey } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
+import {
+  repositoryQueries,
+  repositoryTransaction,
+} from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
   sourceTransactionRecord,
 } from "~/server/db/schema";
-import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
+import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
-  append,
-  householdWrite,
-  decide,
-  reconcileMemberMutation,
-  reconcileNow,
-} from "~/server/kernel/api";
-import {
-  evidenceRow,
-  recordSubject,
-  type DecisionInput,
-} from "~/server/kernel/declare";
+  computeChanges,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { bankTransactionWrites } from "./bank-event";
-import { manualTransactionEvidence } from "./manual-evidence";
+export const BANK_TRANSACTION_COLUMNS = [
+  "accountId",
+  "kind",
+  "status",
+  "amount",
+  "transactionDate",
+  "postedDate",
+  "merchant",
+  "rawDescription",
+  "sourceCategory",
+  "notes",
+  "spendingCategoryId",
+  "itemizationExpectation",
+] as const;
+
+type BankTransactionColumn = (typeof BANK_TRANSACTION_COLUMNS)[number];
+
+const isBankTransactionColumn = (
+  field: string,
+): field is BankTransactionColumn =>
+  BANK_TRANSACTION_COLUMNS.some((column) => column === field);
+
+const serializeAuditValue = (value: unknown) =>
+  typeof value === "bigint"
+    ? value.toString()
+    : value instanceof Date
+      ? value.toISOString()
+      : value;
 
 type Create = {
   data: Omit<FinancialTransactionCreateInput, "accountId">;
@@ -40,15 +63,88 @@ type Change = {
   values: Partial<typeof financialTransaction.$inferInsert>;
 };
 
-/** All callers, including order intake, supply observations or decisions to bankEvent. */
+async function insertDirectBankTransaction(
+  tx: Database,
+  accountId: typeof financialAccount.$inferSelect.id,
+  data: Create["data"],
+  actor: ActorContext,
+) {
+  const amount = moneyToMinor(data.amount);
+  const created = await repositoryTransaction(tx, async (innerTx) =>
+    insertPayloadWithIdentity(
+      innerTx,
+      financialTransaction,
+      "financialTransaction",
+      {
+        shortcode: generateShortcode("financialTransaction"),
+        accountId,
+        kind: data.kind,
+        status: data.status,
+        amount,
+        transactionDate: data.transactionDate ?? null,
+        postedDate: data.postedDate ?? null,
+        merchant: data.merchant ?? null,
+        rawDescription: data.rawDescription ?? null,
+        sourceCategory: data.sourceCategory ?? null,
+        notes: data.notes ?? null,
+        itemizationExpectation: data.itemizationExpectation ?? null,
+      },
+    ),
+  );
+
+  await logAuditEntry(tx, actor, {
+    entityKind: "financialTransaction",
+    entityId: created.id,
+    action: "create",
+    changes: computeChanges(
+      {},
+      {
+        accountId: created.accountId,
+        kind: created.kind,
+        status: created.status,
+        amount: created.amount.toString(),
+        transactionDate: created.transactionDate,
+        postedDate: created.postedDate,
+        merchant: created.merchant,
+        rawDescription: created.rawDescription,
+        sourceCategory: created.sourceCategory,
+        notes: created.notes,
+      },
+      [
+        "accountId",
+        "kind",
+        "status",
+        "amount",
+        "transactionDate",
+        "postedDate",
+        "merchant",
+        "rawDescription",
+        "sourceCategory",
+        "notes",
+      ],
+    ),
+  });
+
+  return created;
+}
+
+/**
+ * Directly creates `FinancialTransaction` rows under `withMoneyLock` (ADR 0036).
+ * When source refs name an existing `SourceTransactionRecord`, records member
+ * decisions and invokes `reconcileBankTransaction` (falling back to direct
+ * creation + linking if the occurrence is not yet ready for auto-booking).
+ */
 export async function createBankTransactions(
   db: Database,
   inputs: readonly Create[],
   actor: ActorContext,
 ) {
   if (!inputs.length) return [];
-  return householdWrite(db, async (db) => {
-    const q = repositoryQueries(db);
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const sourceShortcodes = inputs.flatMap((item) =>
+      item.data.sourceRefs.map((ref) => ref.externalId),
+    );
     const [accounts, occurrences] = await Promise.all([
       q
         .select()
@@ -59,183 +155,197 @@ export async function createBankTransactions(
             inputs.map((item) => item.accountId),
           ),
         ),
-      q
-        .select()
-        .from(sourceTransactionRecord)
-        .where(
-          inArray(
-            sourceTransactionRecord.shortcode,
-            inputs.flatMap((item) =>
-              item.data.sourceRefs.map((ref) => ref.externalId),
-            ),
-          ),
-        ),
+      sourceShortcodes.length > 0
+        ? q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(inArray(sourceTransactionRecord.shortcode, sourceShortcodes))
+        : Promise.resolve([]),
     ]);
-    const entries = inputs.map(({ data, accountId }) => {
+
+    const results: (typeof financialTransaction.$inferSelect)[] = [];
+    for (const { data, accountId } of inputs) {
       const account = accounts.find((row) => row.id === accountId);
-      if (!account || account.deletedAt)
+      if (!account || account.deletedAt) {
         throw createAppError(
           "REFERENCED_RECORD_MISSING",
           "The financial account is no longer live.",
         );
+      }
       const occurrence = occurrences.find((row) =>
         data.sourceRefs.some(
           (ref) =>
             ref.source === row.source && ref.externalId === row.shortcode,
         ),
       );
-      const manualId = crypto.randomUUID();
-      return {
-        key: occurrence?.id ?? `manual:${manualId}`,
-        manualId,
-        account,
-        occurrence,
-        data,
-      };
-    });
-    await append(
-      db,
-      entries.flatMap((entry) =>
-        entry.occurrence
-          ? []
-          : [
-              evidenceRow(manualTransactionEvidence, {
-                id: entry.manualId,
-                entity: "financialTransaction",
-                userId: actor.userId,
-                payload: jsonSnapshot.parse({
-                  ...entry.data,
-                  accountId: entry.account.shortcode,
-                }),
-              }),
-            ],
-      ),
-    );
-    const decisions: DecisionInput[] = entries.flatMap((entry) =>
-      entry.occurrence
-        ? financialFieldAssignments(`bank:${entry.key}`, {
-            accountId: entry.account.id,
-            kind: entry.data.kind,
-            status: entry.data.status,
-            amount: moneyToMinor(entry.data.amount),
-            transactionDate: entry.data.transactionDate,
-            postedDate: entry.data.postedDate,
-            merchant: entry.data.merchant,
-            rawDescription: entry.data.rawDescription,
-            sourceCategory: entry.data.sourceCategory,
-            notes: entry.data.notes,
-          }).map((assignment) => ({
-            ...assignment,
-            scopes: [{ kind: "bankEvent", key: entry.key }],
-          }))
-        : [],
-    );
-    await decide(db, actor, decisions);
-    const scopes = entries.map(({ key }) => ({ kind: "bankEvent", key }));
-    const outcomes = await reconcileNow(db, scopes, { revive: actor });
-    const owned = await q
-      .select()
-      .from(recordKey)
-      .where(
-        and(
-          isNull(recordKey.mergedAt),
-          inArray(
-            recordKey.scopeKey,
-            entries.map((entry) => entry.key),
-          ),
-        ),
+
+      if (occurrence) {
+        const assignmentValues: Record<string, unknown> = {
+          accountId: account.id,
+          kind: data.kind,
+          status: data.status,
+          amount: moneyToMinor(data.amount).toString(),
+          transactionDate: data.transactionDate ?? null,
+          postedDate: data.postedDate ?? null,
+          merchant: data.merchant ?? null,
+          rawDescription: data.rawDescription ?? null,
+          sourceCategory: data.sourceCategory ?? null,
+          notes: data.notes ?? null,
+        };
+        for (const [field, value] of Object.entries(assignmentValues)) {
+          await q.insert(decision).values({
+            channel: "assignment",
+            subject: `bank:${occurrence.eventId}`,
+            slot: field,
+            field,
+            kind: value === null ? "none" : "set",
+            value: jsonSnapshot.parse(value),
+            actorKind:
+              actor.channel === "system" || actor.runId ? "system" : "member",
+            actorId: actor.userId,
+          });
+        }
+
+        const outcome = await reconcileBankTransaction(
+          tx,
+          occurrence.currentObservationId ?? occurrence.id,
+          { actor, kindHint: data.kind, skipDownstream: true },
+        );
+
+        let txRow: typeof financialTransaction.$inferSelect | undefined;
+        if (
+          outcome.kind === "created" ||
+          outcome.kind === "updated" ||
+          outcome.kind === "attached"
+        ) {
+          const [found] = await q
+            .select()
+            .from(financialTransaction)
+            .where(
+              eq(
+                financialTransaction.id,
+                parseEntityId("financialTransaction", outcome.transactionId),
+              ),
+            )
+            .limit(1);
+          txRow = found;
+        }
+
+        if (!txRow) {
+          txRow = await insertDirectBankTransaction(
+            tx,
+            account.id,
+            data,
+            actor,
+          );
+          await q
+            .update(sourceTransactionRecord)
+            .set({
+              acceptedTransactionId: txRow.id,
+              accountId: account.id,
+            })
+            .where(eq(sourceTransactionRecord.id, occurrence.eventId));
+        }
+        results.push(txRow);
+        continue;
+      }
+
+      results.push(
+        await insertDirectBankTransaction(tx, account.id, data, actor),
       );
-    const ids = entries.map(
-      (entry) =>
-        owned.find(
-          (row) =>
-            row.scopeKind === "bankEvent" &&
-            row.scopeKey === entry.key &&
-            row.entity === "financialTransaction",
-        )?.entityId,
-    );
-    if (ids.some((id) => !id))
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        outcomes
-          .map(
-            (outcome) =>
-              outcome.error ?? outcome.gaps.map((gap) => gap.input).join("; "),
-          )
-          .join("; ") || "The bank event is waiting to reconcile.",
-      );
-    const saved = await q
-      .select()
-      .from(financialTransaction)
-      .where(
-        inArray(
-          financialTransaction.id,
-          ids.flatMap((id) =>
-            id ? [parseEntityId("financialTransaction", id)] : [],
-          ),
-        ),
-      );
-    return ids.map((id) => saved.find((row) => row.id === id)!);
+    }
+
+    return results;
   });
 }
 
-/** Values are physical columns; exact minor units enter Decisions as strings. */
+/**
+ * Directly updates `FinancialTransaction` columns under `withMoneyLock`,
+ * recording `Decision` overrides and `AuditLog` entries without kernel machinery.
+ */
 export async function updateBankTransactions(
   db: Database,
   changes: readonly Change[],
   actor: ActorContext,
 ): Promise<void> {
   if (!changes.length) return;
-  return householdWrite(db, async (db) => {
-    const q = repositoryQueries(db);
-    const owners = await q
-      .select()
-      .from(recordKey)
-      .where(
-        and(
-          isNull(recordKey.mergedAt),
-          inArray(
-            recordKey.entityId,
-            changes.map((change) => change.id),
-          ),
-        ),
-      );
-    const scopes = owners
-      .filter(
-        (owner) =>
-          owner.scopeKind === "bankEvent" &&
-          owner.entity === "financialTransaction",
-      )
-      .map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey }));
-    if (
-      changes.some(
-        (change) =>
-          !owners.some(
-            (owner) =>
-              owner.entity === "financialTransaction" &&
-              owner.scopeKind === "bankEvent" &&
-              owner.entityId === change.id,
-          ),
-      )
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "The financial transaction has no bank-event ownership.",
-      );
-    await decide(
-      db,
-      actor,
-      changes.flatMap(({ id, values }) =>
-        financialFieldAssignments(
-          recordSubject("financialTransaction", id),
-          values,
-          (field) => bankTransactionWrites.columns.includes(field),
-        ),
-      ),
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const ids = changes.map((change) =>
+      parseEntityId("financialTransaction", change.id),
     );
-    await reconcileMemberMutation(db, scopes, actor, {
-      recordLabel: "financial transaction",
-      scopeLabel: "bank event",
-    });
+    const existingRows = await q
+      .select()
+      .from(financialTransaction)
+      .where(inArray(financialTransaction.id, ids));
+    const rowById = new Map(existingRows.map((row) => [row.id, row]));
+
+    for (const id of ids) {
+      if (!rowById.has(id)) {
+        throw createAppError(
+          "REFERENCED_RECORD_MISSING",
+          "The financial transaction is no longer live.",
+        );
+      }
+    }
+
+    const actorKind =
+      actor.channel === "system" || actor.runId ? "system" : "member";
+    const now = new Date();
+
+    for (const change of changes) {
+      const id = parseEntityId("financialTransaction", change.id);
+      const before = rowById.get(id)!;
+      const definedEntries = Object.entries(change.values).filter(
+        ([, value]) => value !== undefined,
+      );
+      if (definedEntries.length === 0) continue;
+
+      // SAFETY: `definedEntries` comes from `Object.entries(change.values)` (`Partial<typeof financialTransaction.$inferInsert>`).
+      const patch = Object.fromEntries(definedEntries) as Partial<
+        typeof financialTransaction.$inferInsert
+      >;
+
+      for (const [field, value] of definedEntries) {
+        if (!isBankTransactionColumn(field)) continue;
+        await q.insert(decision).values({
+          channel: "assignment",
+          subject: `financialTransaction:${id}`,
+          slot: field,
+          field,
+          kind: value === null ? "none" : "set",
+          value: jsonSnapshot.parse(serializeAuditValue(value)),
+          actorKind,
+          actorId: actor.userId,
+        });
+      }
+
+      const beforeEntries = new Map<string, unknown>(Object.entries(before));
+      const beforeAudit: Record<string, unknown> = {};
+      const afterAudit: Record<string, unknown> = {};
+      const auditFields: string[] = [];
+      for (const [field, value] of definedEntries) {
+        auditFields.push(field);
+        beforeAudit[field] = serializeAuditValue(beforeEntries.get(field));
+        afterAudit[field] = serializeAuditValue(value);
+      }
+      const diff = computeChanges(beforeAudit, afterAudit, auditFields);
+      if (!diff) continue;
+
+      await q
+        .update(financialTransaction)
+        .set({ ...patch, updatedAt: now })
+        .where(eq(financialTransaction.id, id));
+
+      await logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: id,
+        action: "update",
+        changes: diff,
+      });
+
+      // Keep local snapshot fresh in case the same transaction appears twice in `changes`.
+      rowById.set(id, { ...before, ...patch, updatedAt: now });
+    }
   });
 }

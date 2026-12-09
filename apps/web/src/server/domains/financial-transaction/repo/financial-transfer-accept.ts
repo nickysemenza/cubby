@@ -6,11 +6,12 @@ import {
 } from "@cubby/schemas/household-contribution";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { minorToMoney } from "@cubby/shared";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { recordKey } from "~/server/db/kernel-schema";
+import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
@@ -23,25 +24,25 @@ import {
   transferEvidenceLegFields,
   transferEvidenceLegProblem,
 } from "~/server/domains/ledger-transfer/repo/ledger-transfer";
-import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
+import { linkConfirmedTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 
 const refuse = (reason: string): AcceptFinancialTransferPairOut => ({
   canProceed: false,
   reason,
 });
 
-/** A reviewed pair is a decision; transferPair alone publishes the movement and its legs. */
+/** Directly links two member-confirmed transfer legs under `withMoneyLock` (ADR 0036). */
 export async function acceptFinancialTransferPair(
   db: Database,
   input: AcceptFinancialTransferPairInput,
   actor: ActorContext,
 ): Promise<AcceptFinancialTransferPairOut> {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
     const codes = [input.outflowTransactionId, input.inflowTransactionId];
     if (codes[0] === codes[1])
       return refuse("A transfer pair needs two distinct transactions.");
-    const rows = await repositoryQueries(database)
+    const rows = await q
       .select({
         id: financialTransaction.id,
         shortcode: financialTransaction.shortcode,
@@ -101,60 +102,53 @@ export async function acceptFinancialTransferPair(
       if (!leg.date)
         return refuse(`${leg.shortcode} has no posted or transaction date.`);
     }
-    const scope = { kind: "transferPair", key: outflow.id };
-    await decide(database, actor, [
+
+    await q.insert(decision).values({
+      channel: "identity",
+      subject: `transferPair:${outflow.id}`,
+      slot: `financialTransaction:${inflow.id}`,
+      field: `financialTransaction:${inflow.id}`,
+      kind: "same",
+      value: null,
+      other: `financialTransaction:${inflow.id}`,
+      actorKind: "member",
+      actorId: actor.userId,
+    });
+
+    const nonTransferLegs = [outflow, inflow].filter(
+      (row) => !["account_transfer", "credit_card_payment"].includes(row.kind),
+    );
+    if (nonTransferLegs.length > 0) {
+      await updateBankTransactions(
+        tx,
+        nonTransferLegs.map((row) => ({
+          id: row.id,
+          values: { kind: "account_transfer" },
+        })),
+        actor,
+      );
+    }
+
+    const linked = await linkConfirmedTransferPair(
+      tx,
       {
-        channel: "identity",
-        kind: "same",
-        subject: `transferPair:${outflow.id}`,
-        field: recordSubject("financialTransaction", inflow.id),
-        scopes: [scope],
+        firstTransactionId: outflow.id,
+        secondTransactionId: inflow.id,
       },
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `transferPair:${outflow.id}`,
-        field: "transactions",
-        value: [outflow.id, inflow.id],
-        scopes: [scope],
-      },
-    ]);
-    await updateBankTransactions(
-      database,
-      [outflow, inflow]
-        .filter(
-          (row) =>
-            !["account_transfer", "credit_card_payment"].includes(row.kind),
-        )
-        .map((row) => ({ id: row.id, values: { kind: "account_transfer" } })),
       actor,
     );
-    const [outcome] = await reconcileNow(database, [scope], { revive: actor });
-    const [owner] = await repositoryQueries(database)
-      .select()
-      .from(recordKey)
-      .where(
-        and(
-          eq(recordKey.entity, "ledgerTransfer"),
-          eq(recordKey.scopeKind, scope.kind),
-          eq(recordKey.scopeKey, scope.key),
-          isNull(recordKey.mergedAt),
-        ),
-      );
-    if (!owner)
-      return refuse(
-        outcome?.gaps[0]?.input ??
-          outcome?.error ??
-          "Transfer evidence is unresolved.",
-      );
-    const [stored] = await repositoryQueries(database)
+
+    const [stored] = await q
       .select()
       .from(ledgerTransfer)
       .where(
-        eq(ledgerTransfer.id, parseEntityId("ledgerTransfer", owner.entityId)),
+        eq(
+          ledgerTransfer.id,
+          parseEntityId("ledgerTransfer", linked.transferId),
+        ),
       );
-    if (!stored)
-      throw new Error("Transfer reconciler did not publish its record");
+    if (!stored) throw new Error("Transfer linker did not publish its record");
+
     return acceptFinancialTransferPairOut.parse({
       canProceed: true,
       transferId: stored.shortcode,

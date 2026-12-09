@@ -94,6 +94,7 @@ import {
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
 import { reopenMissingOriginalResearch } from "~/server/domains/email/repo/missing-original-disposition";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { paymentNoticePrefix } from "~/server/domains/financial-transaction/policy/bank-payment-notice";
 import { linkStagedPurchaseAttachment } from "~/server/domains/image/repo/image-storage";
 import {
@@ -132,6 +133,7 @@ import { lockOrderLinkTargets } from "~/server/domains/purchase-money/repo/order
 import {
   admitBankPaymentNotice,
   previewBankPaymentNotice,
+  publishBankPaymentNotice,
 } from "~/server/domains/purchase-money/repo/payment-notice";
 import { readSenderAttributions } from "~/server/domains/purchase-money/repo/sender-attribution-read";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -143,7 +145,7 @@ import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-r
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide, changed, reconcileNow } from "~/server/kernel/api";
+import { decide, changed } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
 import {
   householdWrite,
@@ -1339,13 +1341,16 @@ export async function settleMail(
       kind: "emailState",
       key: id,
     }));
-    await changed(databaseForTransaction(tx), {
+    const txDb = databaseForTransaction(tx);
+    await changed(txDb, {
       table: runOperation,
       ids: outcomes,
       columns: ["result", "completedAt"],
       discovers: scopes,
     });
-    await reconcileNow(databaseForTransaction(tx), scopes);
+    for (const { id } of settledEmails) {
+      await reconcileEmail(txDb, id);
+    }
   });
 }
 
@@ -1841,9 +1846,8 @@ async function resolveFinancialMail(
         ? null
         : { reason: proof.reason, workKey: mail.id },
     );
-    await reconcileNow(tdb, [
-      { kind: "bankEvent", key: paymentNoticePrefix + emailId },
-    ]);
+    await publishBankPaymentNotice(tdb, paymentNoticePrefix + emailId);
+    await reconcileEmail(tdb, emailId);
     const current = await mailboxRow(tdb, mail);
     return {
       mail,

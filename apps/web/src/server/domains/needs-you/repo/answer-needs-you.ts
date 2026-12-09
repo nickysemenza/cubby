@@ -1,6 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -8,18 +8,31 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { email, financialAccount, purchase } from "~/server/db/schema";
+import {
+  email,
+  financialAccount,
+  financialTransaction,
+  purchase,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,
   type NeedsYouQuestionAction,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
+import {
+  mergeTwinFinancialTransactions,
+  reconcileBankTransaction,
+} from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { linkConfirmedTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import {
   dismissNeedsYouByDedupeKey,
   markNeedsYouAnswered,
 } from "~/server/domains/needs-you/repo/needs-you";
+import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
@@ -115,6 +128,8 @@ async function applyMapAccountAction(
     value: account.shortcode,
   });
 
+  const siblingSourceRecordIds = new Set<string>();
+
   // If standing mapping requested and source/alias present, append sourceAlias on FinancialAccount.
   if (parsed.standing && parsed.source && parsed.accountDescriptor) {
     const existingAliases = account.sourceAliases ?? [];
@@ -146,6 +161,28 @@ async function applyMapAccountAction(
         },
       });
     }
+
+    const siblingQuestions = await q
+      .select({
+        primaryEntity: needsYouQuestion.primaryEntity,
+        primaryEntityId: needsYouQuestion.primaryEntityId,
+      })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.clusterKey, row.clusterKey),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+    for (const sibling of siblingQuestions) {
+      if (
+        sibling.primaryEntity === "sourceTransactionRecord" &&
+        sibling.primaryEntityId !== row.primaryEntityId
+      ) {
+        siblingSourceRecordIds.add(sibling.primaryEntityId);
+      }
+    }
+
     // Dismiss sibling open questions in the exact same account cluster.
     await q
       .update(needsYouQuestion)
@@ -162,6 +199,14 @@ async function applyMapAccountAction(
           eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         ),
       );
+  }
+
+  // Follow-up bank reconciliation for the mapped record and any standing cluster siblings.
+  if (row.primaryEntity === "sourceTransactionRecord") {
+    await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
+  }
+  for (const siblingId of siblingSourceRecordIds) {
+    await reconcileBankTransaction(tx, siblingId, { actor });
   }
 
   return `Mapped to ${account.name}.`;
@@ -202,6 +247,7 @@ async function applySetPurchaserAction(
         checksum: parsed.checksum ?? mail.checksum,
       },
     });
+    await reconcileEmail(tx, mail.id);
     return `Recorded purchaser choice on ${row.primaryShortcode}.`;
   }
 
@@ -246,6 +292,7 @@ async function applyPairAction(
   action: NeedsYouQuestionAction,
 ): Promise<string | undefined> {
   const parsed = pairPayloadSchema.parse(action.payload);
+  const q = repositoryQueries(tx);
   const primarySubject = `${row.primaryEntity}:${row.primaryEntityId}`;
   const secondarySubject =
     row.secondaryEntity && row.secondaryEntityId
@@ -269,6 +316,32 @@ async function applyPairAction(
       kind: "distinct",
       other: other!,
     });
+    if (row.primaryEntity === "email" && row.secondaryEntity === "purchase") {
+      await reconcileEmail(tx, row.primaryEntityId);
+    } else if (
+      row.primaryEntity === "sourceTransactionRecord" &&
+      row.secondaryEntity === "financialTransaction"
+    ) {
+      await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
+    } else if (
+      row.primaryEntity === "financialTransaction" &&
+      row.secondaryEntity === "purchase"
+    ) {
+      await reconcilePurchaseOrder(
+        tx,
+        { kind: "transaction", transactionId: row.primaryEntityId },
+        { actor },
+      );
+    } else if (
+      row.primaryEntity === "sourceOrderObservation" &&
+      row.secondaryEntity === "purchase"
+    ) {
+      await reconcilePurchaseOrder(
+        tx,
+        { kind: "order", observationId: row.primaryEntityId },
+        { actor },
+      );
+    }
     return `Kept ${row.primaryShortcode} and ${row.secondaryShortcode} separate.`;
   }
 
@@ -282,14 +355,14 @@ async function applyPairAction(
     other: other!,
   });
 
-  // For email <-> purchase links, record an explicit link assignment too.
+  // For email <-> purchase links, record an explicit link assignment and reconcile email.
   if (
     row.primaryEntity === "email" &&
     row.secondaryEntity === "purchase" &&
     (parsed.purchaseId || row.secondaryEntityId)
   ) {
     const pid = parsed.purchaseId ?? row.secondaryEntityId!;
-    const [mail] = await repositoryQueries(tx)
+    const [mail] = await q
       .select({ checksum: email.checksum })
       .from(email)
       .where(eq(email.id, parseEntityId("email", row.primaryEntityId)))
@@ -306,23 +379,147 @@ async function applyPairAction(
         proposedBy: "member",
       },
     });
+    await reconcileEmail(tx, row.primaryEntityId);
+    return `Linked ${row.primaryShortcode} to ${row.secondaryShortcode}.`;
   }
 
-  // For two bank transactions representing a transfer pair, create the LedgerTransfer directly.
+  // For two bank transactions: same sign -> twin merge; opposite sign -> transfer pair link.
   if (
     row.primaryEntity === "financialTransaction" &&
     row.secondaryEntity === "financialTransaction" &&
     row.secondaryEntityId
   ) {
+    const firstId = parseEntityId("financialTransaction", row.primaryEntityId);
+    const secondId = parseEntityId(
+      "financialTransaction",
+      row.secondaryEntityId,
+    );
+    const txRows = await q
+      .select({
+        id: financialTransaction.id,
+        shortcode: financialTransaction.shortcode,
+        amount: financialTransaction.amount,
+      })
+      .from(financialTransaction)
+      .where(
+        and(
+          inArray(financialTransaction.id, [firstId, secondId]),
+          notDeleted(financialTransaction),
+        ),
+      );
+    const first = txRows.find((r) => r.id === firstId);
+    const second = txRows.find((r) => r.id === secondId);
+    if (!first || !second) {
+      throw createAppError(
+        "REFERENCED_RECORD_MISSING",
+        "Both financial transactions must be live.",
+      );
+    }
+
+    const sameSign =
+      (first.amount > 0n && second.amount > 0n) ||
+      (first.amount < 0n && second.amount < 0n);
+    if (sameSign) {
+      const merged = await mergeTwinFinancialTransactions(
+        tx,
+        first.id,
+        second.id,
+        actor,
+      );
+      return `Merged duplicate transaction ${merged.loserShortcode} into ${merged.keepShortcode}.`;
+    }
+
     const linked = await linkConfirmedTransferPair(
       tx,
       {
-        firstTransactionId: row.primaryEntityId,
-        secondTransactionId: row.secondaryEntityId,
+        firstTransactionId: first.id,
+        secondTransactionId: second.id,
       },
       actor,
     );
     return `Linked ${row.primaryShortcode} and ${row.secondaryShortcode} as ${linked.transferShortcode}.`;
+  }
+
+  // For two purchases: merge duplicate purchase into keeper and settle any order observations.
+  if (
+    row.primaryEntity === "purchase" &&
+    row.secondaryEntity === "purchase" &&
+    row.secondaryEntityId
+  ) {
+    const primaryId = parseEntityId("purchase", row.primaryEntityId);
+    const secondaryId = parseEntityId("purchase", row.secondaryEntityId);
+    const purchaseRows = await q
+      .select({
+        id: purchase.id,
+        shortcode: purchase.shortcode,
+        orderId: purchase.orderId,
+      })
+      .from(purchase)
+      .where(
+        and(
+          inArray(purchase.id, [primaryId, secondaryId]),
+          notDeleted(purchase),
+        ),
+      );
+    const primary = purchaseRows.find((r) => r.id === primaryId);
+    const secondary = purchaseRows.find((r) => r.id === secondaryId);
+    if (!primary || !secondary) {
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        "Both purchase records must be live to merge.",
+      );
+    }
+    const keeper = !primary.orderId && secondary.orderId ? secondary : primary;
+    const loser = keeper.id === primary.id ? secondary : primary;
+
+    await mergePurchases(
+      tx,
+      {
+        keepId: parseShortcodeFor("purchase", keeper.shortcode),
+        mergeIds: [parseShortcodeFor("purchase", loser.shortcode)],
+      },
+      actor,
+    );
+
+    const observations = await q
+      .select({ id: sourceOrderObservation.id })
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.purchaseId, keeper.id));
+    for (const obs of observations) {
+      await reconcilePurchaseOrder(
+        tx,
+        { kind: "order", observationId: obs.id },
+        { actor },
+      );
+    }
+
+    return `Merged ${loser.shortcode} into ${keeper.shortcode}.`;
+  }
+
+  // Follow-up reconciliation for bank/order attachment questions.
+  if (
+    row.primaryEntity === "sourceTransactionRecord" &&
+    row.secondaryEntity === "financialTransaction"
+  ) {
+    await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
+  } else if (
+    row.primaryEntity === "financialTransaction" &&
+    row.secondaryEntity === "purchase"
+  ) {
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: row.primaryEntityId },
+      { actor },
+    );
+  } else if (
+    row.primaryEntity === "sourceOrderObservation" &&
+    row.secondaryEntity === "purchase"
+  ) {
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "order", observationId: row.primaryEntityId },
+      { actor },
+    );
   }
 
   return `Confirmed ${row.primaryShortcode} and ${row.secondaryShortcode} are the same.`;
@@ -330,7 +527,8 @@ async function applyPairAction(
 
 /**
  * Answers one open `NeedsYouQuestion` directly inside a serialized transaction,
- * recording `Decision` + `AuditLog` entries and closing the question (ADR 0036).
+ * recording `Decision` + `AuditLog` entries, invoking follow-up reconciliation,
+ * and closing the question (ADR 0036).
  */
 export async function answerNeedsYouQuestion(
   db: Database,

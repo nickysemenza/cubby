@@ -1,30 +1,31 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { generateShortcode } from "@cubby/shared";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { recordKey } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
-  ledgerTransfer,
+  repositoryQueries,
+  repositoryTransaction,
+} from "~/server/db/repository-access.boundary";
+import {
+  expense,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
-  expense,
+  ledgerTransfer,
 } from "~/server/db/schema";
 import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
-import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
+import { dismissNeedsYouByDedupeKey } from "~/server/domains/needs-you/repo/needs-you";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
-  append,
-  householdWrite,
-  reconcileMemberMutation,
-  reconcileNow,
-  decide,
-} from "~/server/kernel/api";
-import { evidenceRow, recordSubject } from "~/server/kernel/declare";
-import { jsonSnapshot } from "~/server/lib/canonical-json";
+  computeChanges,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 
 async function admitTransferLegs(
   db: Database,
@@ -34,22 +35,30 @@ async function admitTransferLegs(
     typeof ledgerTransfer.$inferSelect,
     "fromPartyId" | "toPartyId" | "amount"
   >,
+  existingTransferId?: string,
 ) {
-  if (!ids.length) return;
+  if (!ids.length) return [];
   const q = repositoryQueries(db);
+  const parsedIds = ids.map((id) => parseEntityId("financialTransaction", id));
   const rows = await q
     .select()
     .from(financialTransaction)
-    .where(
-      inArray(
-        financialTransaction.id,
-        ids.map((id) => parseEntityId("financialTransaction", id)),
-      ),
-    );
+    .where(inArray(financialTransaction.id, parsedIds));
   if (rows.length !== new Set(ids).size || rows.some((row) => row.deletedAt))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Transfer evidence must name live bank events.",
+    );
+  if (
+    rows.some(
+      (row) =>
+        row.ledgerTransferId !== null &&
+        row.ledgerTransferId !== existingTransferId,
+    )
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Transfer evidence is already linked to another ledger transfer.",
     );
   const accounts = await q
     .select()
@@ -138,6 +147,7 @@ async function admitTransferLegs(
       actor,
     );
   }
+  return rows;
 }
 
 export async function createTransferEvent(
@@ -149,50 +159,64 @@ export async function createTransferEvent(
   transactionIds: readonly string[],
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (database) => {
-    await admitTransferLegs(database, transactionIds, actor, values);
-    const id = crypto.randomUUID();
-    const key = `manual:${id}`;
-    await append(database, [
-      evidenceRow(manualTransactionEvidence, {
-        id,
-        entity: "ledgerTransfer",
-        userId: actor.userId,
-        payload: jsonSnapshot.parse({
-          transferPair: key,
-          values: {
-            ...values,
-            amount: values.amount.toString(),
-            notes: values.notes ?? null,
-          },
-          transactionIds,
-        }),
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const legs = await admitTransferLegs(tx, transactionIds, actor, values);
+
+    const created = await repositoryTransaction(tx, async (innerTx) =>
+      insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
+        shortcode: generateShortcode("ledgerTransfer"),
+        fromPartyId: values.fromPartyId,
+        toPartyId: values.toPartyId,
+        amount: values.amount,
+        date: values.date,
+        notes: values.notes ?? null,
       }),
-    ]);
-    const outcomes = await reconcileNow(
-      database,
-      [{ kind: "transferPair", key }],
-      { revive: actor },
     );
-    const [owner] = await repositoryQueries(database)
-      .select()
-      .from(recordKey)
-      .where(
-        and(
-          eq(recordKey.entity, "ledgerTransfer"),
-          eq(recordKey.scopeKind, "transferPair"),
-          eq(recordKey.scopeKey, key),
-          isNull(recordKey.mergedAt),
-        ),
-      );
-    if (!owner)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        outcomes[0]?.gaps[0]?.input ??
-          outcomes[0]?.error ??
-          "Transfer evidence cannot be booked.",
-      );
-    return owner.entityId;
+
+    const now = new Date();
+    if (legs.length > 0) {
+      const legIds = legs.map((leg) => leg.id);
+      await q
+        .update(financialTransaction)
+        .set({ ledgerTransferId: created.id, updatedAt: now })
+        .where(inArray(financialTransaction.id, legIds));
+
+      for (const leg of legs) {
+        await logAuditEntry(tx, actor, {
+          entityKind: "financialTransaction",
+          entityId: leg.id,
+          action: "update",
+          changes: {
+            ledgerTransferId: { from: leg.ledgerTransferId, to: created.id },
+          },
+        });
+        await dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${leg.id}`);
+      }
+      if (legs.length === 2) {
+        const pairKey = [legs[0]!.id, legs[1]!.id].sort().join("|");
+        await dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`);
+      }
+    }
+
+    await logAuditEntry(tx, actor, {
+      entityKind: "ledgerTransfer",
+      entityId: created.id,
+      action: "create",
+      changes: computeChanges(
+        {},
+        {
+          fromPartyId: created.fromPartyId,
+          toPartyId: created.toPartyId,
+          amount: created.amount.toString(),
+          date: created.date,
+          notes: created.notes,
+        },
+        ["fromPartyId", "toPartyId", "amount", "date", "notes"],
+      ),
+    });
+
+    return created.id;
   });
 }
 
@@ -203,70 +227,135 @@ export async function updateTransferEvent(
   transactions: readonly string[] | undefined,
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (database) => {
-    const [owner] = await repositoryQueries(database)
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const transferId = parseEntityId("ledgerTransfer", id);
+    const [current] = await q
       .select()
-      .from(recordKey)
-      .where(
-        and(
-          eq(recordKey.entity, "ledgerTransfer"),
-          eq(recordKey.entityId, id),
-          isNull(recordKey.mergedAt),
-        ),
-      );
-    if (!owner)
+      .from(ledgerTransfer)
+      .where(and(eq(ledgerTransfer.id, transferId), notDeleted(ledgerTransfer)))
+      .limit(1);
+    if (!current) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        "Transfer has no reconciliation scope.",
+        "Transfer is no longer live.",
       );
-    if (transactions) {
-      const [current] = await repositoryQueries(database)
-        .select()
-        .from(ledgerTransfer)
-        .where(eq(ledgerTransfer.id, parseEntityId("ledgerTransfer", id)));
-      if (!current)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Transfer is no longer live.",
-        );
-      await admitTransferLegs(database, transactions, actor, {
-        ...current,
-        ...values,
-      });
     }
-    const scopes = [{ kind: owner.scopeKind, key: owner.scopeKey }];
-    const decisions = [
-      ...Object.entries(values)
-        .filter(([, value]) => value !== undefined)
-        .map(([field, value]) => ({
-          channel: "assignment" as const,
-          kind: value === null ? ("none" as const) : ("set" as const),
-          subject: recordSubject("ledgerTransfer", id),
-          field,
-          value: jsonSnapshot.parse(
-            typeof value === "bigint" ? value.toString() : value,
+
+    const admittedLegs =
+      transactions !== undefined
+        ? await admitTransferLegs(
+            tx,
+            transactions,
+            actor,
+            { ...current, ...values },
+            current.id,
+          )
+        : undefined;
+
+    const patchEntries = Object.entries(values).filter(
+      ([, value]) => value !== undefined,
+    );
+    const now = new Date();
+    if (patchEntries.length > 0) {
+      // SAFETY: `patchEntries` comes directly from `Object.entries(values)` where `values` is `Partial<typeof ledgerTransfer.$inferInsert>`.
+      const patch = Object.fromEntries(patchEntries) as Partial<
+        typeof ledgerTransfer.$inferInsert
+      >;
+      const serializeForAudit = (val: unknown) =>
+        typeof val === "bigint"
+          ? val.toString()
+          : val instanceof Date
+            ? val.toISOString()
+            : val;
+      const currentEntries = new Map<string, unknown>(Object.entries(current));
+      const beforeAudit: Record<string, unknown> = {};
+      const afterAudit: Record<string, unknown> = {};
+      const fields: string[] = [];
+      for (const [field, value] of patchEntries) {
+        fields.push(field);
+        beforeAudit[field] = serializeForAudit(currentEntries.get(field));
+        afterAudit[field] = serializeForAudit(value);
+      }
+      const changes = computeChanges(beforeAudit, afterAudit, fields);
+      if (changes) {
+        await q
+          .update(ledgerTransfer)
+          .set({ ...patch, updatedAt: now })
+          .where(eq(ledgerTransfer.id, current.id));
+        await logAuditEntry(tx, actor, {
+          entityKind: "ledgerTransfer",
+          entityId: current.id,
+          action: "update",
+          changes,
+        });
+      }
+    }
+
+    if (admittedLegs !== undefined) {
+      const existingLegs = await q
+        .select({
+          id: financialTransaction.id,
+          ledgerTransferId: financialTransaction.ledgerTransferId,
+        })
+        .from(financialTransaction)
+        .where(
+          and(
+            eq(financialTransaction.ledgerTransferId, current.id),
+            notDeleted(financialTransaction),
           ),
-          scopes,
-        })),
-      ...(transactions === undefined
-        ? []
-        : [
-            {
-              channel: "assignment" as const,
-              kind: "set" as const,
-              subject: `transferPair:${owner.scopeKey}`,
-              field: "transactions",
-              value: [...transactions],
-              scopes,
+        );
+
+      const nextSet = new Set(admittedLegs.map((leg) => leg.id));
+      const existingSet = new Set(existingLegs.map((leg) => leg.id));
+
+      const toUnlink = existingLegs.filter((leg) => !nextSet.has(leg.id));
+      const toLink = admittedLegs.filter((leg) => !existingSet.has(leg.id));
+
+      if (toUnlink.length > 0) {
+        await q
+          .update(financialTransaction)
+          .set({ ledgerTransferId: null, updatedAt: now })
+          .where(
+            inArray(
+              financialTransaction.id,
+              toUnlink.map((leg) => leg.id),
+            ),
+          );
+        for (const leg of toUnlink) {
+          await logAuditEntry(tx, actor, {
+            entityKind: "financialTransaction",
+            entityId: leg.id,
+            action: "update",
+            changes: {
+              ledgerTransferId: { from: current.id, to: null },
             },
-          ]),
-    ];
-    if (!decisions.length) return;
-    await decide(database, actor, decisions);
-    await reconcileMemberMutation(database, scopes, actor, {
-      recordLabel: "transfer",
-      scopeLabel: "transfer",
-      refuseGaps: true,
-    });
+          });
+        }
+      }
+
+      if (toLink.length > 0) {
+        await q
+          .update(financialTransaction)
+          .set({ ledgerTransferId: current.id, updatedAt: now })
+          .where(
+            inArray(
+              financialTransaction.id,
+              toLink.map((leg) => leg.id),
+            ),
+          );
+        for (const leg of toLink) {
+          await logAuditEntry(tx, actor, {
+            entityKind: "financialTransaction",
+            entityId: leg.id,
+            action: "update",
+            changes: {
+              ledgerTransferId: { from: leg.ledgerTransferId, to: current.id },
+            },
+          });
+          await dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${leg.id}`);
+        }
+      }
+    }
   });
 }

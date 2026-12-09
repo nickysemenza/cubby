@@ -1,5 +1,5 @@
 import { auditChannelSchema, type ActorContext } from "@cubby/schemas/context";
-import { userId } from "@cubby/schemas/identifiers";
+import { parseEntityId, userId } from "@cubby/schemas/identifiers";
 import { STATEMENT_HISTORY_FAILURE_SCOPE } from "@cubby/schemas/kernel/background-work";
 import { askState } from "@cubby/schemas/kernel/machinery";
 import {
@@ -22,7 +22,11 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { financialAccount, vendor } from "~/server/db/schema";
+import {
+  financialAccount,
+  sourceTransactionRecord,
+  vendor,
+} from "~/server/db/schema";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import { FUNDED_STATEMENT_SPENDING } from "~/server/domains/purchase-money/repo/purchase-event";
@@ -628,6 +632,28 @@ export async function historyBooking(db: Database, occurrenceId: string) {
     LEFT JOIN "ScopeState" s ON s."scopeKind"='purchaseEvent' AND s."scopeKey"=k."entityId"::text
     WHERE o.id=${occurrenceId}::uuid AND (o."acceptedTransactionId" IS NOT NULL OR k."entityId" IS NOT NULL)`);
   return result.rows[0];
+}
+
+/** Reads the current observation and accepted transaction pointers for a statement history occurrence. */
+export async function readHistoryOccurrenceState(
+  db: Database,
+  occurrenceId: string,
+) {
+  const [owner] = await repositoryQueries(db)
+    .select({
+      id: sourceTransactionRecord.id,
+      currentObservationId: sourceTransactionRecord.currentObservationId,
+      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      eq(
+        sourceTransactionRecord.id,
+        parseEntityId("sourceTransactionRecord", occurrenceId),
+      ),
+    )
+    .limit(1);
+  return owner ?? null;
 }
 
 /** Restore the open failures from the selection cursor without revisiting a bank record. */

@@ -6,30 +6,24 @@ import {
   databaseForTransaction,
   isTransaction,
 } from "~/server/db/helpers/core";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { email, emailClassificationObservation } from "~/server/db/schema";
 import {
-  emailPredictionEvidence,
-  emailStateColumns,
-} from "~/server/domains/email/repo/email-evidence";
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
+import { email, emailClassificationObservation } from "~/server/db/schema";
+import { emailStateColumns } from "~/server/domains/email/repo/email-evidence";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { recordEmailClassificationApplication } from "~/server/domains/purchase-import/repo/gmail/observations";
 import {
-  gmailPublicationTransaction,
   deferEmailStateReconcile,
+  gmailPublicationTransaction,
 } from "~/server/domains/purchase-import/repo/gmail/publication-context";
-import {
-  householdWrite,
-  append,
-  reconcileNow,
-  changed,
-} from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
 
 type Changes = Partial<{
   [K in keyof typeof email.$inferInsert]: (typeof email.$inferInsert)[K] | SQL;
 }>;
 
-/** Source publications append predictions; emailState alone publishes relevance. */
+/** Directly updates Email state, records predictions, and reconciles via `reconcileEmail` (ADR 0036). */
 export async function updateEmailStateWhere(
   db: Database | DrizzleTransaction,
   values: Changes,
@@ -75,7 +69,7 @@ async function writeEmailState(
   ) =>
     gmailPublicationTransaction(source)
       ? work(source)
-      : householdWrite(source, work, { lane: "mail" });
+      : repositoryTransactionDatabase(source, work);
   return write(async (database) => {
     const q = repositoryQueries(database);
     const authored = Object.fromEntries(
@@ -135,31 +129,17 @@ async function writeEmailState(
             reconcile: false,
           });
         } else {
-          await append(database, [
-            evidenceRow(emailPredictionEvidence, {
-              ...input,
-              application: "applied",
-              createdAt: new Date(
-                Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1),
-              ),
-            }),
-          ]);
+          await q.insert(emailClassificationObservation).values({
+            ...input,
+            application: "applied",
+            createdAt: new Date(
+              Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1),
+            ),
+          });
         }
       }
     }
-    if (rows.length)
-      await changed(database, {
-        table: email,
-        ids: rows.map((row) => row.id),
-        columns: Object.keys(authored),
-        discovers: rows.map((row) => ({ kind: "emailState", key: row.id })),
-        // Predictions publish relevance through a reconcile, which rewrites
-        // the rows; without one they are exactly as written.
-        ...(requested.length ? {} : { after: rows }),
-      });
     if (settle === "caller") return rows;
-    // A read-back needs the reconciled rows now; inside a Gmail publication
-    // emailState reconciles asynchronously in batches of 32.
     if (
       settle === "readBack" ||
       !deferEmailStateReconcile(
@@ -167,10 +147,9 @@ async function writeEmailState(
         rows.map((row) => row.id),
       )
     ) {
-      await reconcileNow(
-        database,
-        rows.map((row) => ({ kind: "emailState", key: row.id })),
-      );
+      for (const row of rows) {
+        await reconcileEmail(database, row.id);
+      }
     }
     return settle === "readBack" && rows.length
       ? q

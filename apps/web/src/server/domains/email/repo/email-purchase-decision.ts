@@ -22,6 +22,7 @@ import { z } from "zod";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database } from "~/server/db";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   decision,
@@ -52,6 +53,7 @@ import {
 } from "~/server/domains/email/repo/email-purchase-links";
 import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reopenMissingOriginalResearchForOrders } from "~/server/domains/email/repo/missing-original-disposition";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import {
   mailOutcomeOfEmailSql,
@@ -60,7 +62,7 @@ import {
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
 
 type OrderedMailOutcome = {
@@ -584,7 +586,7 @@ export async function decideEmailPurchase(
 ) {
   const input = emailPurchaseDecisionInput.parse(raw);
   requireMemberControl(actor);
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const q = repositoryQueries(database);
     const purchaseId = await resolveOrThrow(
       database,
@@ -1099,11 +1101,9 @@ export async function purchaseLinkQuestionActions(
 async function republishEmailRelationship(
   db: Database,
   emailId: string,
-  actor: ActorContext,
+  _actor: ActorContext,
 ) {
-  await reconcileNow(db, [{ kind: "emailState", key: emailId }], {
-    revive: actor,
-  });
+  await reconcileEmail(db, emailId);
 }
 
 /** Exact links are derived from evidence; this entry point only dirties and settles their scopes. */
@@ -1150,9 +1150,8 @@ export async function reconcileEmailOrderInputs(
     "emailIds" in scope
       ? scope.emailIds
       : [...new Set(candidates.map((row) => row.emailId))];
-  await reconcileNow(
-    db,
-    ids.map((key) => ({ kind: "emailState", key })),
-  );
+  for (const id of ids) {
+    await reconcileEmail(db, id);
+  }
   return candidates.length;
 }

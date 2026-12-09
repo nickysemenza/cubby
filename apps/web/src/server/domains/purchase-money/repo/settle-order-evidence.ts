@@ -1,94 +1,108 @@
-import { inArray, eq, and } from "drizzle-orm";
+import type { ActorContext } from "@cubby/schemas/context";
+import type { KernelGap } from "@cubby/schemas/kernel/stage";
 
 import type { Database } from "~/server/db";
-import { activeRecordKeySql } from "~/server/db/helpers/record-key";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sourceOrderObservation } from "~/server/db/schema";
+import type { sourceOrderObservation } from "~/server/db/schema";
+import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
-  orderEventKey,
-  orderPaymentKeys,
-} from "~/server/domains/purchase-money/policy/payment-keys";
-import { orderObservationsNaming } from "~/server/domains/purchase-money/repo/order-observation-keys";
-import { reconcileNow } from "~/server/kernel/api";
+  reconcilePurchaseOrder,
+  type ReconcilePurchaseOrderResult,
+} from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 
-import { orderSettlementRoutes } from "./order-identity";
+export type SettleOrderOutcome = {
+  scope: { kind: "purchaseEvent"; key: string };
+  observationId: string;
+  purchaseId: string | null;
+  status: "settled" | "waiting" | "failed" | "conflict";
+  gaps: KernelGap[];
+  error?: string;
+  disagreements?: string[];
+  result: ReconcilePurchaseOrderResult;
+};
 
-/** Settle a page without draining model work. Every phase receives the whole page. */
+function outcomeFromResult(
+  order: typeof sourceOrderObservation.$inferSelect,
+  result: ReconcilePurchaseOrderResult,
+): SettleOrderOutcome {
+  const scope = { kind: "purchaseEvent" as const, key: orderEventKey(order) };
+  switch (result.kind) {
+    case "conservation_mismatch":
+      return {
+        scope,
+        observationId: order.id,
+        purchaseId: result.purchaseId ?? order.purchaseId ?? null,
+        status: "failed",
+        gaps: [],
+        error: result.reason,
+        result,
+      };
+    case "ambiguous":
+      return {
+        scope,
+        observationId: order.id,
+        purchaseId: order.purchaseId ?? null,
+        status: "waiting",
+        gaps: [
+          {
+            kind: "decision",
+            input:
+              "Multiple existing purchases match this order; review the duplicate question.",
+            actor: "member",
+            workClass: "member_hold",
+            holdKind: "identity_ambiguity",
+            cause: "purchaseOrder.ambiguous_match",
+            roster: "candidates",
+            since: new Date().toISOString(),
+            until: null,
+            actions: [],
+            inputHash: null,
+          },
+        ],
+        result,
+      };
+    case "created_from_order":
+    case "enriched_bank_purchase":
+    case "merged_duplicate":
+    case "allocated_existing":
+    case "created_from_transaction":
+      return {
+        scope,
+        observationId: order.id,
+        purchaseId: result.purchaseId,
+        status: "settled",
+        gaps: [],
+        result,
+      };
+    case "noop":
+      return {
+        scope,
+        observationId: order.id,
+        purchaseId: result.purchaseId ?? order.purchaseId ?? null,
+        status: "settled",
+        gaps: [],
+        result,
+      };
+  }
+}
+
+/**
+ * Directly reconciles each `SourceOrderObservation` via `reconcilePurchaseOrder`
+ * under `withMoneyLock` (ADR 0036).
+ */
 export async function settleOrderEvidence(
   db: Database,
   orders: readonly (typeof sourceOrderObservation.$inferSelect)[],
-) {
+  options?: { actor?: ActorContext },
+): Promise<SettleOrderOutcome[]> {
   if (!orders.length) return [];
-  const peers = new Map(
-    (await orderObservationsNaming(db, orders.map(orderEventKey))).map(
-      ({ observation }) => [observation.id, observation],
-    ),
-  );
-  const paymentKeys = [
-    ...new Set([...orders, ...peers.values()].flatMap(orderPaymentKeys)),
-  ];
-  const matching = await reconcileNow(
-    db,
-    paymentKeys.map((key) => ({ kind: "purchaseEvent", key })),
-  );
-  const bindings = await repositoryQueries(db)
-    .select()
-    .from(evidenceBinding)
-    .where(
-      and(
-        eq(evidenceBinding.factKind, "orderObservation"),
-        inArray(
-          evidenceBinding.factId,
-          orders.map((row) => row.id),
-        ),
-      ),
+  const outcomes: SettleOrderOutcome[] = [];
+  for (const order of orders) {
+    const result = await reconcilePurchaseOrder(
+      db,
+      { kind: "order", observationId: order.id },
+      { actor: options?.actor },
     );
-  const orderKeys = orders.map(orderEventKey);
-  const keys = [
-    ...new Set([
-      ...orderKeys,
-      ...orderSettlementRoutes(orders, bindings).values(),
-    ]),
-  ];
-  const settled = await reconcileNow(
-    db,
-    keys.map((key) => ({ kind: "purchaseEvent", key })),
-  );
-  const pendingFolds = bindings.flatMap((binding) => {
-    const order = orders.find((row) => row.id === binding.factId);
-    const orderKey = order && orderEventKey(order);
-    return orderKey && orderKey !== binding.eventKey
-      ? [{ orderKey, destination: binding.eventKey }]
-      : [];
-  });
-  if (!pendingFolds.length) return [...matching, ...settled];
-
-  // The order visit may have booked a Purchase after the bank's first visit.
-  const liveOrders = await repositoryQueries(db)
-    .select({ key: recordKey.scopeKey })
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.entity, "purchase"),
-        activeRecordKeySql(),
-        inArray(recordKey.scopeKey, [
-          ...new Set(pendingFolds.map((fold) => fold.orderKey)),
-        ]),
-      ),
-    );
-  const liveKeys = new Set(liveOrders.map(({ key }) => key));
-  const destinations = new Set(
-    pendingFolds
-      .filter(({ orderKey }) => liveKeys.has(orderKey))
-      .map(({ destination }) => destination),
-  );
-  const folded = destinations.size
-    ? await reconcileNow(
-        db,
-        [...destinations].map((key) => ({ kind: "purchaseEvent", key })),
-      )
-    : [];
-  return [...matching, ...settled, ...folded];
+    outcomes.push(outcomeFromResult(order, result));
+  }
+  return outcomes;
 }

@@ -16,7 +16,7 @@ const MONEY_LOCK_KEY = "cubby:money";
  * `seq`-fenced batch retry loops (ADR 0036).
  */
 export async function acquireMoneyLock(
-  tx: RepositoryQueryTransaction,
+  tx: Pick<RepositoryQueryTransaction, "execute">,
 ): Promise<void> {
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,

@@ -1,14 +1,15 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { parseShortcodeFor } from "@cubby/shared";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { generateShortcode, parseShortcodeFor } from "@cubby/shared";
 import {
   and,
-  eq,
+  getTableColumns,
   inArray,
+  isNull,
+  sql,
   type InferInsertModel,
   type InferSelectModel,
   type SQL,
-  getTableColumns,
-  sql,
 } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -18,25 +19,32 @@ import {
   isTransaction,
   unwrapDb,
 } from "~/server/db/helpers/core";
-import { activeRecordKeySql } from "~/server/db/helpers/record-key";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { financialFieldAssignments } from "~/server/domains/financial-transaction/repo/event-assignments";
-import { manualTransactionEvidence } from "~/server/domains/financial-transaction/repo/manual-evidence";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
+import {
+  repositoryQueries,
+  repositoryTransaction,
+} from "~/server/db/repository-access.boundary";
+import {
+  expense,
+  expenseAttribution,
+  financialTransaction,
+  financialTransactionAllocation,
+  purchase,
+} from "~/server/db/schema";
+import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import type {
   purchaseEventTables,
   PurchaseEventTable,
 } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { purchaseEventTables as purchaseEventTablesImported } from "~/server/domains/financial-transaction/repo/purchase-event-records";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
-  householdWrite,
-  append,
-  decide,
-  reconcileMemberMutation,
-  reconcileNow,
-} from "~/server/kernel/api";
-import { evidenceRow, recordSubject } from "~/server/kernel/declare";
+  computeChanges,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 type Table<K extends PurchaseEventTable> =
@@ -54,31 +62,91 @@ type SavedMap = {
   >;
 };
 type Saved<K extends PurchaseEventTable> = SavedMap[K];
-const jsonValues = (
-  values: Parameters<import("~/server/kernel/declare").Pure["record"]>[2],
-) =>
-  jsonSnapshot.parse(
-    Object.fromEntries(
-      Object.entries(values)
-        .filter(
-          ([field, value]) =>
-            value !== undefined &&
-            ![
-              "id",
-              "shortcode",
-              "createdAt",
-              "updatedAt",
-              "deletedAt",
-            ].includes(field),
-        )
-        .map(([field, value]) => [
-          field,
-          typeof value === "bigint" ? value.toString() : value,
-        ]),
-    ),
-  );
 
-/** Immutable typed entries; an import's subsequent corrections are Decisions. */
+const serializeAuditValue = (value: unknown) =>
+  typeof value === "bigint"
+    ? value.toString()
+    : value instanceof Date
+      ? value.toISOString()
+      : value;
+
+function buildAuditDiff(
+  before: Record<string, unknown>,
+  patchEntries: readonly (readonly [string, unknown])[],
+) {
+  const beforeAudit: Record<string, unknown> = {};
+  const afterAudit: Record<string, unknown> = {};
+  const fields: string[] = [];
+  for (const [field, value] of patchEntries) {
+    fields.push(field);
+    beforeAudit[field] = serializeAuditValue(before[field]);
+    afterAudit[field] = serializeAuditValue(value);
+  }
+  return computeChanges(beforeAudit, afterAudit, fields);
+}
+
+/** Verifies `allocationSetViolation` for all affected transactions before mutating allocations. */
+async function assertAllocationConservation(
+  tx: Database,
+  transactionIds: readonly string[],
+  computeNextForTransaction: (
+    transactionId: string,
+    currentLive: (typeof financialTransactionAllocation.$inferSelect)[],
+  ) => Array<{ purchaseId: string; amountMinor: bigint }>,
+): Promise<void> {
+  const uniqueIds = [...new Set(transactionIds)].map((id) =>
+    parseEntityId("financialTransaction", id),
+  );
+  if (uniqueIds.length === 0) return;
+  const q = repositoryQueries(tx);
+  const [txRows, liveAllocs] = await Promise.all([
+    q
+      .select({
+        id: financialTransaction.id,
+        amount: financialTransaction.amount,
+        kind: financialTransaction.kind,
+      })
+      .from(financialTransaction)
+      .where(
+        and(
+          inArray(financialTransaction.id, uniqueIds),
+          notDeleted(financialTransaction),
+        ),
+      ),
+    q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, uniqueIds),
+          isNull(financialTransactionAllocation.deletedAt),
+        ),
+      ),
+  ]);
+
+  const txById = new Map(txRows.map((row) => [row.id, row]));
+  for (const txId of uniqueIds) {
+    const parentTx = txById.get(txId);
+    if (!parentTx) continue;
+    const current = liveAllocs.filter((row) => row.transactionId === txId);
+    const next = computeNextForTransaction(txId, current);
+    if (next.length === 0) continue;
+    const violation = allocationSetViolation({
+      transactionAmountMinor: parentTx.amount,
+      kind: parentTx.kind,
+      next,
+    });
+    if (violation) {
+      throw createAppError("CONSTRAINT_VIOLATION", violation);
+    }
+  }
+}
+
+/**
+ * Directly inserts `Purchase`, `Expense`, `FinancialTransactionAllocation`, or
+ * `ExpenseAttribution` rows under `withMoneyLock` (ADR 0036), preserving
+ * `allocationSetViolation` and `AuditLog` without kernel ceremony.
+ */
 export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   db: Database | DrizzleTransaction,
   entity: K,
@@ -89,185 +157,120 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   if (!inputs.length) return [];
   if (options.supplemental && entity !== "expense")
     throw new Error("Only Expenses can supplement source itemization");
-  return householdWrite(
-    isTransaction(db) ? databaseForTransaction(db) : db,
-    async (database) => {
-      const purchaseEventTables = purchaseEventTablesImported;
-      const { target, table } = purchaseEventTables[entity];
-      const parentIds = inputs.flatMap((values) =>
-        "purchaseId" in values && typeof values.purchaseId === "string"
-          ? [values.purchaseId]
-          : "expenseId" in values && typeof values.expenseId === "string"
-            ? [values.expenseId]
-            : [],
-      );
-      const parents = parentIds.length
-        ? await repositoryQueries(database)
-            .select()
-            .from(recordKey)
-            .where(
-              and(
-                eq(recordKey.scopeKind, "purchaseEvent"),
-                activeRecordKeySql(),
-                inArray(recordKey.entity, ["purchase", "expense"]),
-                inArray(recordKey.entityId, parentIds),
-              ),
-            )
-        : [];
-      const entries = inputs.map((values) => {
-        const id = crypto.randomUUID();
-        return {
-          id,
-          key:
-            ("purchaseId" in values && typeof values.purchaseId === "string"
-              ? parents.find((parent) => parent.entityId === values.purchaseId)
-                  ?.scopeKey
-              : "expenseId" in values && typeof values.expenseId === "string"
-                ? parents.find((parent) => parent.entityId === values.expenseId)
-                    ?.scopeKey
-                : null) ?? id,
-          naturalKey: `${options.supplemental ? "supplemental" : "manual"}:${id}`,
-          values: jsonValues(values),
-        };
-      });
-      const decidedCreation =
-        options.basis === "decision" ||
-        entity === "FinancialTransactionAllocation" ||
-        entity === "ExpenseAttribution" ||
-        actor.channel === "system";
-      if (!decidedCreation)
-        await append(
-          database,
-          entries.map((entry) =>
-            evidenceRow(manualTransactionEvidence, {
-              id: entry.id,
-              entity,
-              userId: actor.userId,
-              payload: {
-                purchaseEvent: entry.key,
-                table: target.name,
-                naturalKey: entry.naturalKey,
-                values: entry.values,
-              },
-            }),
-          ),
+
+  const source = isTransaction(db) ? databaseForTransaction(db) : db;
+  return withMoneyLock(source, async (tx) => {
+    const q = repositoryQueries(tx);
+
+    if (entity === "purchase") {
+      const saved: Saved<"purchase">[] = [];
+      // SAFETY: narrowed by `entity === "purchase"`.
+      const purchaseInputs = inputs as readonly Omit<
+        typeof purchase.$inferInsert,
+        "id" | "shortcode"
+      >[];
+      for (const raw of purchaseInputs) {
+        const created = await repositoryTransaction(tx, async (innerTx) =>
+          insertPayloadWithIdentity(innerTx, purchase, "purchase", {
+            shortcode: generateShortcode("purchase"),
+            ...raw,
+          }),
         );
-      const accepted = parents.some((parent) => !parent.minted)
-        ? await repositoryQueries(database)
-            .select({ key: evidenceBinding.scopeKey })
-            .from(evidenceBinding)
-            .where(
-              and(
-                eq(evidenceBinding.scopeKind, "purchaseEvent"),
-                eq(evidenceBinding.basis, "baseline"),
-                inArray(
-                  evidenceBinding.scopeKey,
-                  entries.map((entry) => entry.key),
-                ),
-              ),
-            )
-        : [];
-      await decide(
-        database,
-        actor,
-        entries
-          .filter(
-            (entry) =>
-              decidedCreation ||
-              accepted.some((scope) => scope.key === entry.key),
-          )
-          .map((entry) => ({
-            channel: "assignment",
-            kind: "set",
-            subject: `purchaseEvent:${entry.key}`,
-            field: `record:${target.name}:${entry.naturalKey}`,
-            value: {
-              table: target.name,
-              naturalKey: entry.naturalKey,
-              values: entry.values,
-            },
-            scopes: [{ kind: "purchaseEvent", key: entry.key }],
-          })),
-      );
-      const outcomes = await reconcileNow(
-        database,
-        entries.map((entry) => ({ kind: "purchaseEvent", key: entry.key })),
-        { revive: actor },
-      );
-      const q = repositoryQueries(database);
-      const owned = await q
-        .select()
-        .from(recordKey)
-        .where(
-          and(
-            eq(recordKey.scopeKind, "purchaseEvent"),
-            activeRecordKeySql(),
-            inArray(
-              recordKey.scopeKey,
-              entries.map((entry) => entry.key),
-            ),
-          ),
+        const entries = Object.entries(raw).filter(([, v]) => v !== undefined);
+        await logAuditEntry(tx, actor, {
+          entityKind: "purchase",
+          entityId: created.id,
+          action: "create",
+          changes: buildAuditDiff({}, entries),
+        });
+        saved.push({
+          ...created,
+          shortcode: parseShortcodeFor("purchase", created.shortcode),
+        });
+      }
+      // SAFETY: narrowed by `entity === "purchase"`.
+      return saved as Saved<K>[];
+    }
+
+    if (entity === "expense") {
+      const saved: Saved<"expense">[] = [];
+      // SAFETY: narrowed by `entity === "expense"`.
+      const expenseInputs = inputs as readonly Omit<
+        typeof expense.$inferInsert,
+        "id" | "shortcode"
+      >[];
+      for (const raw of expenseInputs) {
+        const created = await repositoryTransaction(tx, async (innerTx) =>
+          insertPayloadWithIdentity(innerTx, expense, "expense", {
+            shortcode: generateShortcode("expense"),
+            ...raw,
+          }),
         );
-      const ids = entries.map(
-        (entry) =>
-          owned.find(
-            (row) =>
-              row.scopeKey === entry.key &&
-              row.naturalKey === entry.naturalKey &&
-              row.entity === (target.entity ?? target.name),
-          )?.entityId,
+        const entries = Object.entries(raw).filter(([, v]) => v !== undefined);
+        await logAuditEntry(tx, actor, {
+          entityKind: "expense",
+          entityId: created.id,
+          action: "create",
+          changes: buildAuditDiff({}, entries),
+        });
+        saved.push({
+          ...created,
+          shortcode: parseShortcodeFor("expense", created.shortcode),
+        });
+      }
+      // SAFETY: narrowed by `entity === "expense"`.
+      return saved as Saved<K>[];
+    }
+
+    if (entity === "FinancialTransactionAllocation") {
+      // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
+      const rows = inputs as readonly Omit<
+        typeof financialTransactionAllocation.$inferInsert,
+        "id"
+      >[];
+      await assertAllocationConservation(
+        tx,
+        rows.map((r) => r.transactionId),
+        (txId, currentLive) => [
+          ...currentLive.map((a) => ({
+            purchaseId: a.purchaseId,
+            amountMinor: a.amountMinor,
+          })),
+          ...rows
+            .filter((r) => r.transactionId === txId && !r.deletedAt)
+            .map((r) => ({
+              purchaseId: r.purchaseId,
+              amountMinor: r.amountMinor,
+            })),
+        ],
       );
-      if (ids.some((id) => !id))
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          outcomes
-            .flatMap(
-              (outcome) =>
-                outcome.error ?? outcome.gaps.map((gap) => gap.input),
-            )
-            .join("; ") || "The purchase event is waiting to reconcile.",
-        );
-      const where = sql`${table.id} = ANY(${textArrayParam(ids.flatMap((id) => (id ? [id] : [])))}::uuid[])`;
-      const readers = {
-        purchase: async () =>
-          (
-            await q
-              .select()
-              .from(purchaseEventTables.purchase.table)
-              .where(where)
-          ).map((row) => ({
-            ...row,
-            shortcode: parseShortcodeFor("purchase", row.shortcode),
-          })),
-        expense: async () =>
-          (
-            await q
-              .select()
-              .from(purchaseEventTables.expense.table)
-              .where(where)
-          ).map((row) => ({
-            ...row,
-            shortcode: parseShortcodeFor("expense", row.shortcode),
-          })),
-        ExpenseAttribution: () =>
-          q
-            .select()
-            .from(purchaseEventTables.ExpenseAttribution.table)
-            .where(where),
-        FinancialTransactionAllocation: () =>
-          q
-            .select()
-            .from(purchaseEventTables.FinancialTransactionAllocation.table)
-            .where(where),
-      };
-      const saved = await readers[entity]();
-      // SAFETY: the reader is selected by the same entity key as the return type.
-      return ids.map((id) => saved.find((row) => row.id === id)!) as Saved<K>[];
-    },
-  );
+      const inserted = await q
+        .insert(financialTransactionAllocation)
+        .values([...rows])
+        .returning();
+      // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
+      return inserted as Saved<K>[];
+    }
+
+    // SAFETY: narrowed by exhaustive table union (`ExpenseAttribution`).
+    const rows = inputs as readonly Omit<
+      typeof expenseAttribution.$inferInsert,
+      "id"
+    >[];
+    const inserted = await q
+      .insert(expenseAttribution)
+      .values([...rows])
+      .returning();
+    // SAFETY: narrowed by exhaustive table union (`ExpenseAttribution`).
+    return inserted as Saved<K>[];
+  });
 }
 
-/** All authorship, including order-import updates, passes through the owning scope. */
+/**
+ * Directly updates `Purchase`, `Expense`, `FinancialTransactionAllocation`, or
+ * `ExpenseAttribution` rows under `withMoneyLock`, recording `Decision`
+ * overrides and `AuditLog` entries and checking allocation conservation.
+ */
 export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
   db: Database,
   entity: K,
@@ -278,52 +281,153 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
   actor: ActorContext,
 ): Promise<void> {
   if (!changes.length) return;
-  return householdWrite(db, async (db) => {
-    const purchaseEventTables = purchaseEventTablesImported;
-    const { target } = purchaseEventTables[entity];
-    const owners = await repositoryQueries(db)
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const { table, target } = purchaseEventTablesImported[entity];
+    const columns = getTableColumns(table);
+    const ids = changes.map((c) => c.id);
+    // SAFETY: `table` is selected by `entity: K`, so selected rows decode as `InferSelectModel<Table<K>>`.
+    const existingRows = (await q
       .select()
-      .from(recordKey)
+      .from(table)
       .where(
-        and(
-          activeRecordKeySql(),
-          eq(recordKey.entity, target.entity ?? target.name),
-          inArray(
-            recordKey.entityId,
-            changes.map((change) => change.id),
-          ),
-        ),
+        sql`${table.id} = ANY(${textArrayParam(ids)}::uuid[])`,
+      )) as InferSelectModel<Table<K>>[];
+    const rowById = new Map(existingRows.map((row) => [row.id, row]));
+
+    for (const id of ids) {
+      if (!rowById.has(id)) {
+        throw createAppError(
+          "REFERENCED_RECORD_MISSING",
+          `The ${target.name} is no longer live.`,
+        );
+      }
+    }
+
+    if (entity === "FinancialTransactionAllocation") {
+      // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
+      const allocChanges = changes as readonly {
+        id: string;
+        values: Partial<typeof financialTransactionAllocation.$inferInsert>;
+      }[];
+      // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
+      const existingAllocs =
+        existingRows as (typeof financialTransactionAllocation.$inferSelect)[];
+      const existingAllocById = new Map(
+        existingAllocs.map((row) => [row.id, row]),
       );
-    if (
-      changes.some(
-        (change) => !owners.some((owner) => owner.entityId === change.id),
-      )
-    )
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `The ${target.name} has no purchase-event ownership.`,
-      );
-    await decide(
-      db,
-      actor,
-      changes.flatMap(({ id, values }) =>
-        financialFieldAssignments(
-          recordSubject(target.entity ?? target.name, id),
-          values,
-          (field) => target.columns.includes(field),
+      const txIds = [
+        ...existingAllocs.map((a) => a.transactionId),
+        ...allocChanges.flatMap((c) =>
+          c.values.transactionId ? [c.values.transactionId] : [],
         ),
-      ),
-    );
-    await reconcileMemberMutation(
-      db,
-      owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
-      actor,
-      { recordLabel: target.name, scopeLabel: "purchase event" },
-    );
+      ];
+      await assertAllocationConservation(tx, txIds, (txId, currentLive) => {
+        const nextMap = new Map<
+          string,
+          { purchaseId: string; amountMinor: bigint; deleted: boolean }
+        >(
+          currentLive.map((a) => [
+            a.id,
+            {
+              purchaseId: a.purchaseId,
+              amountMinor: a.amountMinor,
+              deleted: false,
+            },
+          ]),
+        );
+        for (const c of allocChanges) {
+          const prev = existingAllocById.get(c.id);
+          if (!prev) continue;
+          const nextTxId = c.values.transactionId ?? prev.transactionId;
+          if (nextTxId !== txId) {
+            nextMap.delete(c.id);
+            continue;
+          }
+          nextMap.set(c.id, {
+            purchaseId: c.values.purchaseId ?? prev.purchaseId,
+            amountMinor: c.values.amountMinor ?? prev.amountMinor,
+            deleted:
+              c.values.deletedAt !== undefined
+                ? c.values.deletedAt !== null
+                : prev.deletedAt !== null,
+          });
+        }
+        return [...nextMap.values()]
+          .filter((a) => !a.deleted)
+          .map((a) => ({
+            purchaseId: a.purchaseId,
+            amountMinor: a.amountMinor,
+          }));
+      });
+    }
+
+    const actorKind =
+      actor.channel === "system" || actor.runId ? "system" : "member";
+    const now = new Date();
+    const subjectEntity = target.entity ?? target.name;
+    const hasUpdatedAt = "updatedAt" in columns;
+
+    const columnMap = new Map(Object.entries(columns));
+    for (const change of changes) {
+      const beforeRow = rowById.get(change.id)!;
+      const before = Object.fromEntries(Object.entries(beforeRow));
+      const definedEntries = Object.entries(change.values).filter(
+        ([, value]) => value !== undefined,
+      );
+      if (definedEntries.length === 0) continue;
+
+      for (const [field, value] of definedEntries) {
+        if (!target.columns.includes(field)) continue;
+        await q.insert(decision).values({
+          channel: "assignment",
+          subject: `${subjectEntity}:${change.id}`,
+          slot: field,
+          field,
+          kind: value === null ? "none" : "set",
+          value: jsonSnapshot.parse(serializeAuditValue(value)),
+          actorKind,
+          actorId: actor.userId,
+        });
+      }
+
+      const diff = buildAuditDiff(before, definedEntries);
+      if (!diff) continue;
+
+      const setFragments = definedEntries.map(([field, value]) => {
+        const col = columnMap.get(field);
+        if (!col) throw new Error(`Unknown ${target.name} column ${field}`);
+        return sql`${sql.identifier(col.name)} = ${value}`;
+      });
+      if (
+        hasUpdatedAt &&
+        !definedEntries.some(([field]) => field === "updatedAt")
+      ) {
+        setFragments.push(sql`"updatedAt" = ${now}`);
+      }
+      await unwrapDb(tx).execute(
+        sql`UPDATE ${table} SET ${sql.join(setFragments, sql`, `)} WHERE ${table.id} = ${change.id}::uuid`,
+      );
+
+      if (entity === "purchase" || entity === "expense") {
+        await logAuditEntry(tx, actor, {
+          entityKind: entity,
+          entityId: change.id,
+          action: "update",
+          changes: diff,
+        });
+      }
+
+      // SAFETY: `beforeRow` is `InferSelectModel<Table<K>>` and `definedEntries` are partial column updates on the same table.
+      rowById.set(change.id, {
+        ...beforeRow,
+        ...Object.fromEntries(definedEntries),
+      } as InferSelectModel<Table<K>>);
+    }
   });
 }
 
-/** Builder callers retain their predicate; its next values become decisions. */
+/** Directly evaluates predicate updates on money tables under `withMoneyLock`. */
 export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   db: Database | DrizzleTransaction,
   entity: K,
@@ -336,9 +440,8 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   actor: ActorContext = systemActor(),
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
-  return householdWrite(source, async (database) => {
-    const purchaseEventTables = purchaseEventTablesImported;
-    const { table, target } = purchaseEventTables[entity];
+  return withMoneyLock(source, async (tx) => {
+    const { table, target } = purchaseEventTablesImported[entity];
     const columns = getTableColumns(table);
     const columnFor = (field: string) => {
       const column = Object.entries(columns).find(
@@ -366,12 +469,14 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
           }),
       ),
     };
-    const rows = await repositoryQueries(database)
+    const rows = await repositoryQueries(tx)
       .select(selected)
       .from(table)
       .where(where);
+    if (!rows.length) return [];
+
     await updatePurchaseEventRecords(
-      database,
+      tx,
       entity,
       rows.map((row) => ({
         id: row.id,
@@ -382,11 +487,12 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
       })),
       actor,
     );
+
     const authored = entries.filter(
       ([field]) => !target.columns.includes(field),
     );
-    if (rows.length && authored.length)
-      await unwrapDb(database).execute(
+    if (authored.length) {
+      await unwrapDb(tx).execute(
         sql`UPDATE ${table} SET ${sql.join(
           authored.map(
             ([field, value]) =>
@@ -395,9 +501,10 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
           sql`, `,
         )} WHERE ${table.id} = ANY(${textArrayParam(rows.map((row) => row.id))}::uuid[])`,
       );
-    if (!rows.length) return [];
+    }
+
     // SAFETY: these are the table's typed rows, with its column decoding intact.
-    return (await repositoryQueries(database)
+    return (await repositoryQueries(tx)
       .select()
       .from(table)
       .where(
@@ -439,7 +546,7 @@ export async function insertPurchaseEventRows<K extends PurchaseEventTable>(
   return createPurchaseEventRecords(db, entity, rows, actor);
 }
 
-/** Removing an authored split is a rejection, so replay cannot resurrect it. */
+/** Records a rejection `Decision` so future automation will not resurrect removed splits. */
 export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   db: Database | DrizzleTransaction,
   entity: K,
@@ -447,19 +554,24 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   actor: ActorContext = systemActor(),
 ): Promise<void> {
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  const purchaseEventTables = purchaseEventTablesImported;
-  const { table, target } = purchaseEventTables[entity];
-  const rows = await repositoryQueries(database)
-    .select({ id: table.id })
-    .from(table)
-    .where(where);
-  await decide(
-    database,
-    actor,
+  const { table, target } = purchaseEventTablesImported[entity];
+  const q = repositoryQueries(database);
+  const rows = await q.select({ id: table.id }).from(table).where(where);
+  if (rows.length === 0) return;
+
+  const subjectEntity = target.entity ?? target.name;
+  const actorKind: "system" | "member" =
+    actor.channel === "system" || actor.runId ? "system" : "member";
+  await q.insert(decision).values(
     rows.map((row) => ({
-      channel: "rejection",
-      kind: "reject",
-      subject: recordSubject(target.entity ?? target.name, row.id),
+      channel: "rejection" as const,
+      subject: `${subjectEntity}:${row.id}`,
+      slot: "",
+      field: null,
+      kind: "reject" as const,
+      value: null,
+      actorKind,
+      actorId: actor.userId,
     })),
   );
 }

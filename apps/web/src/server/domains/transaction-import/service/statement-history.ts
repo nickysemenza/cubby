@@ -8,9 +8,8 @@ import {
   householdDateTime,
   shiftPlainDate,
 } from "~/lib/household-date";
-import { admitModel } from "~/server/ai/model-asks";
-import { historyFeatures } from "~/server/ai/policy/features";
-import type { Database } from "~/server/db";
+import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import {
   CLASSIFY_HISTORY,
   historyCursor,
@@ -19,6 +18,7 @@ import {
   nextHistoryOccurrence,
   publishHistoryFailures,
   historyBooking,
+  readHistoryOccurrenceState,
   recoverHistoryPublications,
   remainingHistoryWork,
   resumeInterruptedHistory,
@@ -27,64 +27,59 @@ import {
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
   runClaimedPages,
-  inspectScopes,
-  reconcileNow,
   rethrowPassPageControl,
-  withAsk,
   AskUnknownError,
   registerUnknownAskWait,
 } from "~/server/kernel/api";
-import { definePass, type Claim, type ScopeRef } from "~/server/kernel/declare";
+import { definePass, type Claim } from "~/server/kernel/declare";
 import { checkPassPageTime } from "~/server/kernel/pass";
 import { workAdmissionQuietHoursEnd } from "~/server/kernel/quiet-hours";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 
 type HistoryCursor = ReturnType<typeof historyCursor.parse>;
-const historyFeature = (feature: string) =>
-  historyFeatures.some((item) => item.feature === feature);
 
-/** A committed answer can expose a new input, such as support for the
- * merchant identity just returned. Every call shares the row's slot. */
-async function settleScope(
-  db: Database,
-  scope: ScopeRef,
+/** Directly reconciles one statement history occurrence via `reconcileBankTransaction` + `reconcilePurchaseOrder`. */
+async function settleHistoryOccurrence(
   claim: Claim,
   cursor: HistoryCursor,
   occurrenceId: string,
-) {
-  for (;;) {
-    checkPassPageTime(claim);
-    const [result] = await inspectScopes(db, scope.kind, [scope.key]);
-    const call = result!.hosted.find(({ kind }) =>
-      historyFeature(kind.feature),
-    );
-    if (!call) {
-      // The active cursor is the continuation of this row's accepted selection.
-      return claim.fenced(async (tx) => {
-        // Another owner may book the charge while its hosted call is in flight.
-        if (
-          scope.kind === "bankEvent" &&
-          (await historyBooking(tx, occurrenceId))
-        )
-          return true;
-        const [outcome] = await reconcileNow(tx, [scope], { followUp: true });
-        if (outcome?.status === "failed")
-          throw new Error(outcome.error ?? "Statement reconciliation failed", {
-            cause: outcome.cause,
-          });
-        return (
-          !!outcome && (outcome.status !== "waiting" || outcome.gaps.length > 0)
-        );
-      });
+): Promise<boolean> {
+  checkPassPageTime(claim);
+  const actor = buildActorContext(cursor.member, cursor.channel, {
+    oauthClientId: cursor.client,
+  });
+  return claim.fenced(async (tx) => {
+    const owner = await readHistoryOccurrenceState(tx, occurrenceId);
+
+    const existingBooking = await historyBooking(tx, occurrenceId);
+    let chargeId =
+      existingBooking?.charge ?? owner?.acceptedTransactionId ?? null;
+
+    if (!chargeId && owner) {
+      const bankOutcome = await reconcileBankTransaction(
+        tx,
+        owner.currentObservationId ?? owner.id,
+        { actor, skipDownstream: true },
+      );
+      if (
+        bankOutcome.kind === "created" ||
+        bankOutcome.kind === "updated" ||
+        bankOutcome.kind === "attached"
+      ) {
+        chargeId = bankOutcome.transactionId;
+      }
     }
-    if (!(await claim.renew())) return false;
-    await admitModel(db, "fast", true);
-    await withAsk(db, call.kind, call.input, {
-      waitForUnknown: true,
-      pass: { name: CLASSIFY_HISTORY, key: cursor.selection },
-      record: { entity: "sourceTransactionRecord", id: occurrenceId },
-    });
-  }
+
+    if (chargeId) {
+      await reconcilePurchaseOrder(
+        tx,
+        { kind: "transaction", transactionId: chargeId },
+        { actor },
+      );
+    }
+
+    return true;
+  });
 }
 
 export const historyPasses = [
@@ -195,26 +190,7 @@ export const historyPasses = [
         }
         let settled = false;
         try {
-          let booking = await historyBooking(db, id);
-          settled =
-            !!booking ||
-            (await settleScope(
-              db,
-              { kind: "bankEvent", key: id },
-              claim,
-              cursor,
-              id,
-            ));
-          if (settled && !booking) booking = await historyBooking(db, id);
-          const charge = booking?.charge;
-          if (charge)
-            settled = await settleScope(
-              db,
-              { kind: "purchaseEvent", key: charge },
-              claim,
-              cursor,
-              id,
-            );
+          settled = await settleHistoryOccurrence(claim, cursor, id);
           if (settled) cursor.consecutiveFailures = 0;
         } catch (error) {
           if (error instanceof AskUnknownError) {

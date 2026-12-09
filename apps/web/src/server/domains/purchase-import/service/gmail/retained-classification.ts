@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 
 import type { Database } from "~/server/db";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
 import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
@@ -12,7 +13,6 @@ import {
   AskAbandonedError,
   AskExhaustedError,
   withAsk,
-  reconcileNow,
 } from "~/server/kernel/api";
 import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
 import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
@@ -137,7 +137,7 @@ export async function classifyRetainedEmail(
     },
   );
   if (outcome && outcome.outcome !== "frozen") {
-    await reconcileNow(db, [{ kind: "emailState", key: email.id }]);
+    await reconcileEmail(db, email.id);
   }
   return outcome ?? result("frozen");
 }

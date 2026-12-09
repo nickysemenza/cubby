@@ -45,6 +45,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email,
   ledgerParty,
@@ -107,9 +108,6 @@ import {
 } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { enterHouseholdGate } from "~/server/kernel/gate";
 import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
 import { publishWorkGap } from "~/server/kernel/work-publication";
 import {
@@ -127,7 +125,6 @@ import {
   SHIPMENT_PACKET_SCOPE,
   SOURCE_BINDING_AMBIGUITY_INPUT,
 } from "./packet-gaps";
-import { shipmentCaptureEvidence } from "./source-evidence";
 import { canonicalShipment } from "./timeline";
 
 // Pending preparations retain their literal provenance. This private Email ingress
@@ -212,10 +209,10 @@ const withinIdentityPeriod = (days: readonly (string | null)[]) => {
 const sourcePackageSpelling = (key: string) =>
   key.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "") || key;
 
-// Intake and explicit corrections share this transaction lock: replay cannot race a package merge.
-// The household gate comes first: these writers append evidence under it.
+// Intake and explicit corrections share the money and shipment advisory locks:
+// replay cannot race a package merge.
 export async function lockShipmentWrites(db: Database) {
-  await enterHouseholdGate(db);
+  await acquireMoneyLock(getDb(db));
   await getDb(db).execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0))`,
   );
@@ -540,8 +537,9 @@ export async function retainSourceCapture(
         );
     }
   }
-  await append(db, [
-    evidenceRow(shipmentCaptureEvidence, {
+  await getDb(db)
+    .insert(shipmentSourceCapture)
+    .values({
       sourceKey,
       checksum,
       source,
@@ -549,8 +547,10 @@ export async function retainSourceCapture(
       emailId,
       shopOrderId,
       actorUserId: actor.userId,
-    }),
-  ]);
+    })
+    .onConflictDoNothing({
+      target: [shipmentSourceCapture.sourceKey, shipmentSourceCapture.checksum],
+    });
   const [capture] = await getDb(db)
     .select()
     .from(shipmentSourceCapture)

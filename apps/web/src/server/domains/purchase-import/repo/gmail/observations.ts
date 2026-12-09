@@ -29,11 +29,12 @@ import {
 } from "~/server/db/schema";
 import { emailPredictionEvidence } from "~/server/domains/email/repo/email-evidence";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { prepareEmailEvidenceCandidates } from "~/server/domains/purchase-import/repo/gmail/evidence-candidates";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { append, decide, changed, reconcileNow } from "~/server/kernel/api";
+import { append, decide, changed } from "~/server/kernel/api";
 import {
   evidenceRow,
   recordIdentity,
@@ -389,11 +390,11 @@ export async function recordEmailClassificationApplication(
         });
       const shouldReconcile =
         options.reconcile !== false && !deferEmailStateReconcile(db, emailIds);
-      if (shouldReconcile)
-        await reconcileNow(
-          database,
-          emailIds.map((key) => ({ kind: "emailState", key })),
-        );
+      if (shouldReconcile) {
+        for (const id of emailIds) {
+          await reconcileEmail(database, id);
+        }
+      }
     },
     withMailWrite,
   );

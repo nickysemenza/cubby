@@ -23,6 +23,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable } from "~/server/db/schema";
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import {
   lockMailAttachmentUpload,
   discardMailAttachmentUpload,
@@ -45,7 +46,6 @@ import {
 import { hasExcludedGmailLabel } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
-import { reconcileNow } from "~/server/kernel/api";
 
 import {
   deferClassificationRefresh,
@@ -518,9 +518,7 @@ export async function publishPreparedEmailRelevanceCorrection(
     },
     eq(emailTable.id, current.id),
   );
-  await reconcileNow(db, [{ kind: "emailState", key: current.id }], {
-    revive: actor,
-  });
+  await reconcileEmail(db, current.id);
   return correctEmailRelevanceOut.parse({
     id: input.id,
     checksum: current.checksum,

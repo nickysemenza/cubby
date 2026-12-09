@@ -9,6 +9,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { decision as storedDecision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -22,7 +23,8 @@ import {
 } from "~/server/domains/email/repo/email-decision-sql";
 import type { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
 import { emailLinkGroup } from "~/server/domains/email/repo/email-purchase-links";
-import { decide, householdWrite, reconcileNow } from "~/server/kernel/api";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
+import { decide } from "~/server/kernel/api";
 import { recordSubject } from "~/server/kernel/declare";
 
 type Decision = typeof emailLinkProjection.$inferSelect;
@@ -42,7 +44,7 @@ export async function publishEmailLinkDecision(
   authority: "member" | "automatic" = "member",
   expected?: { decisionId: string; emailId: string },
 ): Promise<Decision> {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const q = getDb(database);
     const subjects = await q
       .select({
@@ -216,6 +218,7 @@ export async function publishEmailLinkDecision(
           scopes,
         })),
     ]);
+    await reconcileEmail(database, subject.emailId);
     const [row] = await q.select().from(links).where(eq(links.id, ref!.id));
     if (!row) throw new Error("Email link decision returned no row");
     return row;
@@ -231,7 +234,7 @@ export async function retractAutomaticEmailLinks(
     decidedByUserId: string;
   },
 ): Promise<EmailId[]> {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const q = getDb(database);
     const [owner] = await q
       .select({
@@ -293,7 +296,7 @@ export async function retractAutomaticEmailLinks(
       buildActorContext(userId.parse(input.decidedByUserId), "system"),
       clears,
     );
-    await reconcileNow(database, scopes);
+    await reconcileEmail(database, input.emailId);
     return [input.emailId];
   });
 }

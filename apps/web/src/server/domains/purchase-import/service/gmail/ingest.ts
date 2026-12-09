@@ -32,6 +32,7 @@ import {
   isEmailLinked,
 } from "~/server/domains/email/repo/email";
 import { isHistoryDeferredEmail } from "~/server/domains/email/repo/email-sql";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import {
   discardMailAttachmentUpload,
   discardMailContentUpload,
@@ -58,11 +59,7 @@ import { readMailImportSettings } from "~/server/domains/purchase-import/repo/ma
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  AskAbandonedError,
-  AskRejectedError,
-  reconcileNow,
-} from "~/server/kernel/api";
+import { AskAbandonedError, AskRejectedError } from "~/server/kernel/api";
 import {
   WorkDeferredError,
   WorkSupersededError,
@@ -1890,14 +1887,11 @@ export async function ingestGmailMessages(
     try {
       for (const id of ids) await processMessage(id);
     } finally {
-      // Reconcile published emailState scopes in one post-publication batch
-      // (batches of 32 on the mail lane, outside publishGmailEvidence);
-      // historyAcquisition stays fully asynchronous via the kernel runner.
+      // Reconcile published emails directly outside publishGmailEvidence.
       if (!input.historyAcquisition && publishedEmailIds.size > 0) {
-        await reconcileNow(
-          db,
-          [...publishedEmailIds].map((key) => ({ kind: "emailState", key })),
-        );
+        for (const id of publishedEmailIds) {
+          await reconcileEmail(db, id);
+        }
       }
     }
     return outcome;
@@ -1924,10 +1918,9 @@ export async function ingestGmailMessages(
     }
   } finally {
     if (publishedEmailIds.size > 0) {
-      await reconcileNow(
-        db,
-        [...publishedEmailIds].map((key) => ({ kind: "emailState", key })),
-      );
+      for (const id of publishedEmailIds) {
+        await reconcileEmail(db, id);
+      }
     }
   }
   return outcome;

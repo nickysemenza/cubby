@@ -13,23 +13,20 @@ import { isEqual } from "es-toolkit";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   sourceTransactionRecord,
   financialTransaction,
   financialAccount,
 } from "~/server/db/schema";
+import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import {
   sourceObservationColumns,
   sourceObservationFacts,
   sourceObservationsForPage,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  decide,
-  householdWrite,
-  reconcileNow,
-  changed,
-} from "~/server/kernel/api";
+import { decide, changed } from "~/server/kernel/api";
 import type { DecisionInput } from "~/server/kernel/declare";
 
 export type SourceJudgmentPatch = {
@@ -74,7 +71,7 @@ export async function updateSourceObservationJudgments(
 ): Promise<{ affected: number }> {
   if (!ids.length || Object.values(patch).every((value) => value === undefined))
     return { affected: 0 };
-  return householdWrite(databaseForTransaction(tx), async (database) => {
+  return withMoneyLock(databaseForTransaction(tx), async (database) => {
     const q = unwrapDb(database);
     const selected = await q
       .select()
@@ -260,11 +257,13 @@ export async function updateSourceObservationJudgments(
         ],
       });
     }
-    await reconcileNow(
-      database,
-      owners.map((owner) => ({ kind: "bankEvent", key: owner.id })),
-      { revive: actor },
-    );
+    for (const owner of owners) {
+      const targetObsId =
+        patch.supersededByRowId !== undefined && successor?.eventId === owner.id
+          ? successor.id
+          : (owner.currentObservationId ?? owner.id);
+      await reconcileBankTransaction(database, targetObsId, { actor });
+    }
     const after = await q
       .select(sourceObservationColumns)
       .from(

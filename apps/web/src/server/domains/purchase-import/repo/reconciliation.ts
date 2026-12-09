@@ -52,6 +52,7 @@ import {
   evidenceBinding,
   recordKey,
 } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -72,7 +73,11 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  updatePurchaseEventRecords,
+  updatePurchaseEventWhere,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
   loadExpenseAllocations,
   type ExpenseAllocationRow,
@@ -112,6 +117,7 @@ import {
   findVendorOrderOwner,
   vendorOrderOwners,
 } from "~/server/domains/purchase-money/repo/order-identity";
+import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import {
   isLiveSourceOrder,
@@ -145,12 +151,7 @@ import {
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import {
-  decide,
-  changed,
-  householdWrite,
-  reconcileNow,
-} from "~/server/kernel/api";
+import { decide, changed } from "~/server/kernel/api";
 import {
   effectiveBindings,
   recordIdentity,
@@ -1521,6 +1522,40 @@ async function applySourceOrderReconciliation(
         : 1;
     return aPreferred - bPreferred || a.binding.lineIndex - b.binding.lineIndex;
   });
+  const directExpenseUpdates: Array<{
+    id: string;
+    values: Partial<typeof expense.$inferInsert>;
+  }> = [];
+  const directExpenseCreates: Array<{
+    lineIndex: number;
+    values: Omit<typeof expense.$inferInsert, "id" | "shortcode">;
+    allocations: Array<{
+      role: (typeof expenseAttribution.$inferInsert)["role"];
+      ledgerPartyId: (typeof expenseAttribution.$inferInsert)["ledgerPartyId"];
+      weight: (typeof expenseAttribution.$inferInsert)["weight"];
+    }>;
+  }> = [];
+  const directAttributionReplaces: Array<{
+    expenseId: string;
+    allocations: Array<{
+      role: (typeof expenseAttribution.$inferInsert)["role"];
+      ledgerPartyId: (typeof expenseAttribution.$inferInsert)["ledgerPartyId"];
+      weight: (typeof expenseAttribution.$inferInsert)["weight"];
+    }>;
+  }> = [];
+  const toExpenseColumns = (
+    fields: NonNullable<ReturnType<typeof planReconciliationLine>["fields"]>,
+  ): Partial<typeof expense.$inferInsert> => {
+    const out: Record<string, unknown> = { ...fields };
+    if ("cost" in fields) {
+      const cost = fields.cost;
+      if (cost !== null && typeof cost !== "number")
+        throw new Error("The reviewed Expense cost is invalid");
+      out.cost = nullableWholeCentToMinor(cost);
+    }
+    // SAFETY: `fields` comes from `planReconciliationLine` with Expense column names and `cost` converted to `bigint | null`.
+    return out as Partial<typeof expense.$inferInsert>;
+  };
   for (const entry of orderedLines) {
     const action = planReconciliationLine(
       state,
@@ -1554,21 +1589,39 @@ async function applySourceOrderReconciliation(
     );
     if (action.fields) {
       const fields = valuesFor(action.fields);
-      if (existing)
+      const typedFields = toExpenseColumns(action.fields);
+      if (existing) {
         for (const [field, value] of Object.entries(fields))
           assign(recordSubject("expense", existing.id), field, value);
-      else
+        directExpenseUpdates.push({ id: existing.id, values: typedFields });
+      } else {
         assign(`purchaseEvent:${scope.key}`, `record:Expense:${naturalKey}`, {
           table: "Expense",
           naturalKey,
           values: fields,
         });
+        // SAFETY: `planReconciliationLine` guarantees all required Expense insert columns for newly created lines.
+        directExpenseCreates.push({
+          lineIndex: entry.binding.lineIndex,
+          values: {
+            purchaseId: target.id,
+            ...typedFields,
+          } as Omit<typeof expense.$inferInsert, "id" | "shortcode">,
+          allocations: action.kind === "replace" ? action.allocations : [],
+        });
+      }
     }
     if (action.kind === "replace") {
       for (const priorShare of state.attributions.filter(
         (row) => row.expenseId === existing?.id,
       ))
         reject("ExpenseAttribution", priorShare.id);
+      if (existing) {
+        directAttributionReplaces.push({
+          expenseId: existing.id,
+          allocations: action.allocations,
+        });
+      }
       for (const allocation of action.allocations) {
         const shareKey = `${reviewedAttributionPrefix(head.id)}${entry.binding.lineIndex}:${allocation.role}:${allocation.ledgerPartyId ?? "unattributed"}`;
         assign(
@@ -1583,52 +1636,92 @@ async function applySourceOrderReconciliation(
       }
     }
   }
-  for (const id of planReconciliationRemovals(plan, reused))
-    reject("expense", id);
-  if (plan.header.statedTotal)
+  const removedExpenseIds = planReconciliationRemovals(plan, reused);
+  for (const id of removedExpenseIds) reject("expense", id);
+  const headerPatch: Partial<typeof purchase.$inferInsert> = {};
+  if (plan.header.statedTotal) {
     assign(
       recordSubject("purchase", target.id),
       "statedTotal",
       plan.header.statedTotal.value?.toString() ?? null,
     );
-  if (plan.header.orderId !== null)
+    headerPatch.statedTotal = plan.header.statedTotal.value;
+  }
+  if (plan.header.orderId !== null) {
     assign(
       recordSubject("purchase", target.id),
       "orderId",
       plan.header.orderId,
     );
-  await decide(database, actor, decisions);
-  const independentOwners = reused.size
-    ? await tx
-        .select({ kind: recordKey.scopeKind, key: recordKey.scopeKey })
-        .from(recordKey)
-        .where(
-          and(
-            eq(recordKey.entity, "expense"),
-            inArray(recordKey.entityId, [...reused]),
-            activeRecordKeySql(),
-          ),
-        )
-    : [];
-  const originalScopes = [
-    ...new Map(
-      independentOwners
-        .filter((owner) => owner.kind !== scope.kind || owner.key !== scope.key)
-        .map((owner) => [`${owner.kind}:${owner.key}`, owner] as const),
-    ).values(),
-  ];
-  if (originalScopes.length) {
-    const originalOutcomes = await reconcileNow(database, originalScopes);
-    const originalFailure = originalOutcomes.find(
-      (outcome) => outcome.status === "failed" || outcome.status === "conflict",
-    );
-    if (originalFailure)
-      throw new Error(
-        originalFailure.error ??
-          "The reviewed item's owning event did not reconcile",
-      );
+    headerPatch.orderId = plan.header.orderId;
   }
-  const outcomes = await settleOrderEvidence(database, [head]);
+  await decide(database, actor, decisions);
+  if (directExpenseUpdates.length > 0) {
+    await updatePurchaseEventRecords(
+      database,
+      "expense",
+      directExpenseUpdates,
+      actor,
+    );
+  }
+  for (const createItem of directExpenseCreates) {
+    const createdExpense = await createPurchaseEventRecord(
+      database,
+      "expense",
+      createItem.values,
+      actor,
+    );
+    lineExpenses.set(createItem.lineIndex, createdExpense.id);
+    if (createItem.allocations.length > 0) {
+      await tx.insert(expenseAttribution).values(
+        createItem.allocations.map((allocation) => ({
+          expenseId: createdExpense.id,
+          ...allocation,
+        })),
+      );
+    }
+  }
+  for (const replaceItem of directAttributionReplaces) {
+    const targetExpenseId = parseEntityId("expense", replaceItem.expenseId);
+    await tx
+      .delete(expenseAttribution)
+      .where(eq(expenseAttribution.expenseId, targetExpenseId));
+    if (replaceItem.allocations.length > 0) {
+      await tx.insert(expenseAttribution).values(
+        replaceItem.allocations.map((allocation) => ({
+          expenseId: targetExpenseId,
+          ...allocation,
+        })),
+      );
+    }
+  }
+  if (removedExpenseIds.length > 0) {
+    const removalNow = new Date();
+    const parsedRemoved = removedExpenseIds.map((id) =>
+      parseEntityId("expense", id),
+    );
+    await tx
+      .update(expense)
+      .set({ deletedAt: removalNow, updatedAt: removalNow })
+      .where(inArray(expense.id, parsedRemoved));
+    for (const removedId of parsedRemoved) {
+      await logAuditEntry(tx, actor, {
+        entityKind: "expense",
+        entityId: removedId,
+        action: "update",
+        changes: { deletedAt: { from: null, to: removalNow.toISOString() } },
+      });
+    }
+  }
+  if (Object.keys(headerPatch).length > 0) {
+    await updatePurchaseEventRecords(
+      database,
+      "purchase",
+      [{ id: target.id, values: headerPatch }],
+      actor,
+    );
+  }
+  const outcomes = await settleOrderEvidence(database, [head], { actor });
   const failed = outcomes.find(
     (row) => row.status === "failed" || row.status === "conflict",
   );
@@ -2892,7 +2985,7 @@ async function prepareAcceptedSourceOrderReconciliation(
   >,
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const state = await acceptedState(
       database,
       input.sourceOrderId,
@@ -3002,7 +3095,7 @@ export async function commitAcceptedSourceOrderReconciliation(
   actor: ActorContext,
 ) {
   const input = commitAcceptedSourceOrderReconciliationInput.parse(raw);
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const authority = input.reviewedPreparation
       ? await withTransaction(database, (tx) =>
           lockHistoricalSettlement(tx, input.sourceOrderId, actor),
@@ -3130,10 +3223,10 @@ export async function commitAcceptedSourceOrderReconciliation(
     }
     if (changed) {
       await retain();
-      await reconcileNow(
+      await reconcilePurchaseOrder(
         database,
-        [{ kind: "purchaseEvent", key: state.scope }],
-        { revive: actor },
+        { kind: "order", observationId: state.fact.id },
+        { actor },
       );
       await recordAcceptedProductReview(database, state, actor, resolution);
     }

@@ -383,7 +383,8 @@ export async function retainAcceptedSourceFixture(
       scopeKey: owner.scopeKey,
     })
     .onConflictDoNothing();
-  const { reconcileNow } = await import("~/server/kernel/api");
-  await reconcileNow(db, [{ kind: "emailState", key: message.id }]);
+  const { reconcileEmail } =
+    await import("~/server/domains/email/repo/reconcile-email");
+  await reconcileEmail(db, message.id);
   return fact;
 }

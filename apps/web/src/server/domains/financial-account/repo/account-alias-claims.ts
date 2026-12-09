@@ -3,7 +3,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { financialAccountSourceAliases } from "@cubby/schemas/financial-account";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
-import { eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -11,20 +11,20 @@ import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { financialAccount } from "~/server/db/retained-tables";
+import { withMoneyLock } from "~/server/db/money-lock";
+import {
+  financialAccount,
+  sourceTransactionRecord,
+} from "~/server/db/retained-tables";
 import { externalAlias } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
   accountAliases,
   idsFor,
 } from "~/server/domains/financial-transaction/repo/money-read-indexes";
+import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
-import {
-  decide,
-  changed,
-  householdWrite,
-  reconcileNow,
-} from "~/server/kernel/api";
+import { decide, changed } from "~/server/kernel/api";
 import {
   indexKey,
   recordSubject,
@@ -184,7 +184,7 @@ export async function keepAccountAlias(
       "A household member must answer this claimant group.",
     );
   const answer = keeper.parse(rawAnswer);
-  await householdWrite(db, async (tx) => {
+  await withMoneyLock(db, async (tx) => {
     const q = getDb(tx);
     const scope = {
       kind: "bankEvent",
@@ -277,9 +277,31 @@ export async function keepAccountAlias(
         subject: `bank:${scope.key}`,
         field: accountAliasKeeperField,
         value: answer,
-        scopes: [scope],
       },
     ]);
-    await reconcileNow(tx, [scope], { revive: actor });
+    const waitingRecords = await q
+      .select({
+        id: sourceTransactionRecord.id,
+        currentObservationId: sourceTransactionRecord.currentObservationId,
+      })
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          eq(sourceTransactionRecord.source, answer.source),
+          eq(sourceTransactionRecord.providerAccountId, answer.value),
+          eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+          isNull(sourceTransactionRecord.acceptedTransactionId),
+          isNull(sourceTransactionRecord.retiredAt),
+          isNull(sourceTransactionRecord.withdrawnAt),
+          notDeleted(sourceTransactionRecord),
+        ),
+      );
+    for (const waiting of waitingRecords) {
+      await reconcileBankTransaction(
+        tx,
+        waiting.currentObservationId ?? waiting.id,
+        { actor },
+      );
+    }
   });
 }

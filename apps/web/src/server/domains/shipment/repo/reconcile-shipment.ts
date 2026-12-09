@@ -121,21 +121,21 @@ function buildParsedShipmentHeader(
   mergedRaw: Record<string, unknown>,
   existing: typeof shipment.$inferSelect | undefined,
 ) {
+  const pick = <K extends keyof typeof shipment.$inferSelect>(
+    field: K,
+    fallback: unknown,
+  ) =>
+    field in mergedRaw ? mergedRaw[field] : (existing?.[field] ?? fallback);
   return shipmentHeaderSchema.safeParse({
-    name: mergedRaw.name ?? existing?.name,
-    purchaseId: mergedRaw.purchaseId ?? existing?.purchaseId ?? null,
-    carrierId: mergedRaw.carrierId ?? existing?.carrierId ?? null,
-    trackingNumber:
-      mergedRaw.trackingNumber ?? existing?.trackingNumber ?? null,
-    extraTrackingNumbers:
-      mergedRaw.extraTrackingNumbers ?? existing?.extraTrackingNumbers ?? [],
-    purpose: mergedRaw.purpose ?? existing?.purpose ?? "inbound_order",
-    orderId: mergedRaw.orderId ?? existing?.orderId ?? null,
-    purchaseAssociationReviewed:
-      mergedRaw.purchaseAssociationReviewed ??
-      existing?.purchaseAssociationReviewed ??
-      false,
-    notes: mergedRaw.notes ?? existing?.notes ?? null,
+    name: pick("name", undefined),
+    purchaseId: pick("purchaseId", null),
+    carrierId: pick("carrierId", null),
+    trackingNumber: pick("trackingNumber", null),
+    extraTrackingNumbers: pick("extraTrackingNumbers", []),
+    purpose: pick("purpose", "incoming"),
+    orderId: pick("orderId", null),
+    purchaseAssociationReviewed: pick("purchaseAssociationReviewed", false),
+    notes: pick("notes", null),
   });
 }
 

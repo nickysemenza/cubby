@@ -135,10 +135,10 @@ export async function updateBankTransactionsWhere(
     rows.map((row) => ({ id: row.id, values })),
     TEST_ACTOR,
   );
-  const { bankTransactionWrites } = await import("./bank-event");
+  const { BANK_TRANSACTION_COLUMNS } = await import("./bank-mutations");
   const metadata = Object.fromEntries(
     Object.entries(values).filter(
-      ([field]) => !bankTransactionWrites.columns.includes(field),
+      ([field]) => !BANK_TRANSACTION_COLUMNS.some((col) => col === field),
     ),
   );
   if (Object.keys(metadata).length)

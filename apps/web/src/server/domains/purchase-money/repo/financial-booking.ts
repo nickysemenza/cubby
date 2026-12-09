@@ -27,6 +27,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
@@ -53,13 +54,22 @@ import {
   financialAccountPurchaser,
 } from "~/server/domains/financial-account/policy/purchaser";
 import { loadAccountPurchaserProofs } from "~/server/domains/financial-account/repo/purchaser";
+import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { bookingAction as decideBookingAction } from "~/server/domains/financial-transaction/policy/booking-action";
 import { digestValue } from "~/server/domains/financial-transaction/policy/booking-fingerprint";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { readSettlementBooking } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
+import {
+  createPurchaseEventRecord,
+  updatePurchaseEventRecords,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
+import {
+  canInsertAllocationExpense,
+  reconcilePurchaseOrder,
+} from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
@@ -69,7 +79,7 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
+import { decide } from "~/server/kernel/api";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const reimbursementRole = sqlEnumConstant(
@@ -1102,7 +1112,7 @@ export async function commitFinancialBooking(
   review: FinancialBookingPreview,
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const id = await resolveOrThrow(
       database,
       "financialTransaction",
@@ -1161,19 +1171,99 @@ export async function commitFinancialBooking(
           .select()
           .from(acceptedOrdersBoundTo((id) => eq(id, targetId)))
       : [];
-    if (orders.length) await settleOrderEvidence(database, orders);
-    const outcomes = await reconcileNow(database, [scope], { revive: actor });
-    const saved = await readSettlementBooking(
+    if (orders.length) await settleOrderEvidence(database, orders, { actor });
+    const outcome = await reconcilePurchaseOrder(
       database,
-      id,
-      review.transactionId,
+      { kind: "transaction", transactionId: id },
+      { actor },
     );
-    if (!saved)
-      return constraintViolation(
-        outcomes
-          .flatMap((row) => row.error ?? row.gaps.map((gap) => gap.input))
-          .join("; ") || "Booking is waiting for evidence",
+    let saved = await readSettlementBooking(database, id, review.transactionId);
+    if (!saved && targetId) {
+      const [ft] = await getDb(database)
+        .select()
+        .from(financialTransaction)
+        .where(
+          and(
+            eq(financialTransaction.id, id),
+            notDeleted(financialTransaction),
+          ),
+        )
+        .limit(1);
+      if (ft) {
+        const violation = allocationSetViolation({
+          transactionAmountMinor: ft.amount,
+          kind: ft.kind,
+          next: [{ purchaseId: targetId, amountMinor: ft.amount }],
+        });
+        if (violation) return constraintViolation(violation);
+        await createPurchaseEventRecord(
+          database,
+          "FinancialTransactionAllocation",
+          {
+            transactionId: ft.id,
+            purchaseId: targetId,
+            amountMinor: ft.amount,
+            confirmsMerchant: true,
+          },
+          actor,
+        );
+        const liveExpenses = await getDb(database)
+          .select({ id: expense.id, lineBasis: expense.lineBasis })
+          .from(expense)
+          .where(and(eq(expense.purchaseId, targetId), notDeleted(expense)));
+        if (
+          liveExpenses.length === 0 &&
+          canInsertAllocationExpense(liveExpenses)
+        ) {
+          await createPurchaseEventRecord(
+            database,
+            "expense",
+            {
+              purchaseId: targetId,
+              name: ft.merchant ?? ft.rawDescription ?? "Purchase",
+              cost: ft.amount,
+              date: ft.transactionDate ?? ft.postedDate ?? null,
+              lineKind: ft.kind === "fee" ? "fee" : "principal",
+              lineBasis: "allocation",
+              costType: "materials",
+              economicRole: "vendor",
+              bookingTransactionCode: ft.shortcode,
+              spendingCategoryId: review.categoryOverride
+                ? await resolveOrThrow(
+                    database,
+                    "spendingCategory",
+                    review.categoryOverride,
+                  )
+                : null,
+            },
+            actor,
+          );
+        }
+        saved = await readSettlementBooking(database, id, review.transactionId);
+      }
+    }
+    if (!saved) {
+      const reason =
+        outcome.kind === "conservation_mismatch"
+          ? outcome.reason
+          : outcome.kind === "ambiguous"
+            ? "Multiple existing purchases match this bank charge; review the duplicate question."
+            : "Booking is waiting for evidence";
+      return constraintViolation(reason);
+    }
+    if (review.categoryOverride && saved.expenseId) {
+      const catId = await resolveOrThrow(
+        database,
+        "spendingCategory",
+        review.categoryOverride,
       );
+      await updatePurchaseEventRecords(
+        database,
+        "expense",
+        [{ id: saved.expenseId, values: { spendingCategoryId: catId } }],
+        actor,
+      );
+    }
     await getDb(database)
       .update(financialTransaction)
       .set({
