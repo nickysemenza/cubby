@@ -1,0 +1,149 @@
+import { DatabaseSync } from "node:sqlite";
+
+import type { SqlStorage } from "@cloudflare/workers-types";
+import { describe, expect, it } from "vitest";
+
+import { householdDateTime } from "~/lib/household-date";
+
+import { CronGateDurableObjectImpl } from "./durable-object-impl";
+
+function createTestSqlStorage(): SqlStorage {
+  const db = new DatabaseSync(":memory:");
+  return {
+    exec<T extends Record<string, unknown>>(
+      query: string,
+      ...bindings: unknown[]
+    ) {
+      const stmt = db.prepare(query);
+      const trimmed = query.trim().toUpperCase();
+      if (trimmed.startsWith("SELECT")) {
+        const rows = stmt.all(...(bindings as never[])) as T[];
+        return rows[Symbol.iterator]();
+      }
+      stmt.run(...(bindings as never[]));
+      return [][Symbol.iterator]();
+    },
+  } as unknown as SqlStorage;
+}
+
+describe("CronGateDurableObjectImpl", () => {
+  it("skips all jobs during quiet hours (23:00-07:00 PT) without waking Neon", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const night = householdDateTime("2026-12-08", 23 * 60 + 15).getTime();
+
+    const result = await gate.tick(night);
+    expect(result.skipped).toBe("quiet_hours");
+    expect(result.dueJobs).toEqual([]);
+  });
+
+  it("dispatches hourly, twice-daily, and daily jobs idempotently across daytime ticks", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const sevenAm = householdDateTime("2026-12-08", 7 * 60).getTime();
+    const sevenTen = householdDateTime("2026-12-08", 7 * 60 + 10).getTime();
+    const eightAm = householdDateTime("2026-12-08", 8 * 60).getTime();
+    const sevenPm = householdDateTime("2026-12-08", 19 * 60).getTime();
+
+    const first = await gate.tick(sevenAm);
+    expect(first.skipped).toBeNull();
+    expect(first.dueJobs).toContain("mailbox-discovery");
+    expect(first.dueJobs).toContain("shop-sync");
+    expect(first.dueJobs).toContain("daily-maintenance");
+
+    const duplicate = await gate.tick(sevenTen);
+    expect(duplicate.dueJobs).toEqual([]);
+
+    const nextHour = await gate.tick(eightAm);
+    expect(nextHour.dueJobs).toEqual(["mailbox-discovery"]);
+
+    const evening = await gate.tick(sevenPm);
+    expect(evening.dueJobs).toEqual([
+      "mailbox-discovery",
+      "shop-sync",
+      "oauth-client-prune",
+      "product-cover-lookup",
+    ]);
+  });
+
+  it("enforces provider rate-limit backoff and resets on ok outcome", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const now = householdDateTime("2026-12-08", 10 * 60).getTime();
+
+    expect(await gate.checkProviderGate("gmail", { nowMs: now })).toEqual({
+      admitted: true,
+    });
+
+    const limited = await gate.recordProviderOutcome(
+      "gmail",
+      { kind: "rate_limited", retryAfterMs: 120_000 },
+      now,
+    );
+    expect(limited.status).toBe("rate_limited");
+    expect(limited.streak).toBe(1);
+    expect(limited.blockedUntilMs).toBe(now + 120_000);
+
+    const blocked = await gate.checkProviderGate("gmail", {
+      nowMs: now + 30_000,
+    });
+    expect(blocked).toEqual({
+      admitted: false,
+      cause: "rate_limited",
+      retryAtMs: now + 120_000,
+    });
+
+    const recovered = await gate.recordProviderOutcome(
+      "gmail",
+      { kind: "ok" },
+      now + 125_000,
+    );
+    expect(recovered.status).toBe("open");
+    expect(recovered.streak).toBe(0);
+    expect(recovered.blockedUntilMs).toBeNull();
+  });
+
+  it("caps concurrent slot leases and reclaims expired leases", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const now = 1_700_000_000_000;
+
+    expect(
+      await gate.acquireSlot("mail_import", "run-1", {
+        maxSlots: 2,
+        leaseMs: 60_000,
+        nowMs: now,
+      }),
+    ).toEqual({ acquired: true, activeCount: 1, expiresAtMs: now + 60_000 });
+
+    expect(
+      await gate.acquireSlot("mail_import", "run-2", {
+        maxSlots: 2,
+        leaseMs: 60_000,
+        nowMs: now,
+      }),
+    ).toEqual({ acquired: true, activeCount: 2, expiresAtMs: now + 60_000 });
+
+    expect(
+      await gate.acquireSlot("mail_import", "run-3", {
+        maxSlots: 2,
+        leaseMs: 60_000,
+        nowMs: now + 10_000,
+      }),
+    ).toEqual({
+      acquired: false,
+      activeCount: 2,
+      earliestExpiryMs: now + 60_000,
+    });
+
+    await gate.releaseSlot("mail_import", "run-1");
+    expect(await gate.activeSlotCount("mail_import", now + 10_000)).toBe(1);
+
+    const afterExpiry = await gate.acquireSlot("mail_import", "run-3", {
+      maxSlots: 2,
+      leaseMs: 60_000,
+      nowMs: now + 65_000,
+    });
+    expect(afterExpiry).toEqual({
+      acquired: true,
+      activeCount: 1,
+      expiresAtMs: now + 125_000,
+    });
+  });
+});
