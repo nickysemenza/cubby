@@ -1,4 +1,4 @@
-import { wasm } from "~/server/wasm";
+import { mediaWasm } from "~/server/wasm-media";
 
 /**
  * Blank-page detection for browser captures: a retained PDF or PNG that holds
@@ -16,7 +16,7 @@ export async function captureContent(
   contentType: string,
 ): Promise<CaptureContent> {
   if (bytes.byteLength > BLANK_CAPTURE_MAX_BYTES) return "content";
-  const inspected = wasm.inspect_image_bytes(bytes, {
+  const inspected = mediaWasm.inspect_image_bytes(bytes, {
     declared_content_type: contentType,
     read_dimensions: false,
     probe_render: false,

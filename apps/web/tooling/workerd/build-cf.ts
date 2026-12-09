@@ -232,6 +232,8 @@ async function watchWebBuild(signal: AbortSignal) {
     "apps/web",
     "packages",
     "crates/recipebridge",
+    "crates/cubby-media",
+    "crates/cubby-html",
     "crates/cookbook-wasm",
     "scripts",
     "docs",

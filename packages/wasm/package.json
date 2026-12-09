@@ -5,24 +5,34 @@
   "type": "module",
   "sideEffects": [
     "./workerd.js",
-    "./worker/recipebridge.js",
-    "./browser/recipebridge.js",
+    "./media-workerd.js",
+    "./media-node.js",
+    "./html-workerd.js",
+    "./html-node.js",
+    "./recipebridge/recipebridge.js",
+    "./media/cubby_media.js",
+    "./html/cubby_html.js",
     "./cookbook/recipebridge_cookbook.js",
     "./*/snippets/*"
   ],
-  "main": "worker/recipebridge.js",
-  "types": "browser/recipebridge.d.ts",
+  "main": "recipebridge/recipebridge.js",
+  "types": "recipebridge/recipebridge.d.ts",
   "exports": {
     ".": {
-      "types": "./browser/recipebridge.d.ts",
+      "types": "./recipebridge/recipebridge.d.ts",
       "workerd": "./workerd.js",
-      "browser": "./browser/recipebridge.js",
-      "default": "./worker/recipebridge.js"
+      "browser": "./recipebridge/recipebridge.js",
+      "default": "./recipebridge/recipebridge.js"
     },
-    "./worker": {
-      "types": "./worker/recipebridge.d.ts",
-      "workerd": "./workerd.js",
-      "default": "./worker/recipebridge.js"
+    "./media": {
+      "types": "./media/cubby_media.d.ts",
+      "workerd": "./media-workerd.js",
+      "default": "./media-node.js"
+    },
+    "./html": {
+      "types": "./html/cubby_html.d.ts",
+      "workerd": "./html-workerd.js",
+      "default": "./html-node.js"
     },
     "./cookbook": {
       "types": "./cookbook/recipebridge_cookbook.d.ts",

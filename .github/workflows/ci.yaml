@@ -81,6 +81,8 @@ jobs:
           filters: |
             rust: &rust
               - 'crates/recipebridge/**'
+              - 'crates/cubby-media/**'
+              - 'crates/cubby-html/**'
               - 'crates/cookbook-wasm/**'
               - 'crates/cubby-ffi/**'
               - 'Cargo.{toml,lock}'

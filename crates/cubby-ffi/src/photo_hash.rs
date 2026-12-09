@@ -1,5 +1,5 @@
 //! UniFFI bindings for perceptual photo hashing and multi-index Hamming lookup
-//! (`recipebridge::photo_hash`).
+//! (`cubby_media::photo_hash`).
 
 use std::sync::Arc;
 
@@ -9,11 +9,11 @@ pub enum PhotoMatchBasis {
     Source,
 }
 
-impl From<recipebridge::PhotoMatchBasis> for PhotoMatchBasis {
-    fn from(basis: recipebridge::PhotoMatchBasis) -> Self {
+impl From<cubby_media::PhotoMatchBasis> for PhotoMatchBasis {
+    fn from(basis: cubby_media::PhotoMatchBasis) -> Self {
         match basis {
-            recipebridge::PhotoMatchBasis::Content => Self::Content,
-            recipebridge::PhotoMatchBasis::Source => Self::Source,
+            cubby_media::PhotoMatchBasis::Content => Self::Content,
+            cubby_media::PhotoMatchBasis::Source => Self::Source,
         }
     }
 }
@@ -25,12 +25,12 @@ pub enum PhotoMatchConfidence {
     Rejected,
 }
 
-impl From<recipebridge::PhotoMatchConfidence> for PhotoMatchConfidence {
-    fn from(conf: recipebridge::PhotoMatchConfidence) -> Self {
+impl From<cubby_media::PhotoMatchConfidence> for PhotoMatchConfidence {
+    fn from(conf: cubby_media::PhotoMatchConfidence) -> Self {
         match conf {
-            recipebridge::PhotoMatchConfidence::Strong => Self::Strong,
-            recipebridge::PhotoMatchConfidence::Possible => Self::Possible,
-            recipebridge::PhotoMatchConfidence::Rejected => Self::Rejected,
+            cubby_media::PhotoMatchConfidence::Strong => Self::Strong,
+            cubby_media::PhotoMatchConfidence::Possible => Self::Possible,
+            cubby_media::PhotoMatchConfidence::Rejected => Self::Rejected,
         }
     }
 }
@@ -44,14 +44,14 @@ pub enum PhotoMatchReason {
     DistanceTooLarge,
 }
 
-impl From<recipebridge::PhotoMatchReason> for PhotoMatchReason {
-    fn from(reason: recipebridge::PhotoMatchReason) -> Self {
+impl From<cubby_media::PhotoMatchReason> for PhotoMatchReason {
+    fn from(reason: cubby_media::PhotoMatchReason) -> Self {
         match reason {
-            recipebridge::PhotoMatchReason::ExactDistance => Self::ExactDistance,
-            recipebridge::PhotoMatchReason::AspectRatiosAgree => Self::AspectRatiosAgree,
-            recipebridge::PhotoMatchReason::MissingAspectRatio => Self::MissingAspectRatio,
-            recipebridge::PhotoMatchReason::AspectRatiosDiffer => Self::AspectRatiosDiffer,
-            recipebridge::PhotoMatchReason::DistanceTooLarge => Self::DistanceTooLarge,
+            cubby_media::PhotoMatchReason::ExactDistance => Self::ExactDistance,
+            cubby_media::PhotoMatchReason::AspectRatiosAgree => Self::AspectRatiosAgree,
+            cubby_media::PhotoMatchReason::MissingAspectRatio => Self::MissingAspectRatio,
+            cubby_media::PhotoMatchReason::AspectRatiosDiffer => Self::AspectRatiosDiffer,
+            cubby_media::PhotoMatchReason::DistanceTooLarge => Self::DistanceTooLarge,
         }
     }
 }
@@ -62,8 +62,8 @@ pub struct PhotoMatchVerdict {
     pub reason: PhotoMatchReason,
 }
 
-impl From<recipebridge::PhotoMatchVerdict> for PhotoMatchVerdict {
-    fn from(verdict: recipebridge::PhotoMatchVerdict) -> Self {
+impl From<cubby_media::PhotoMatchVerdict> for PhotoMatchVerdict {
+    fn from(verdict: cubby_media::PhotoMatchVerdict) -> Self {
         Self {
             confidence: verdict.confidence.into(),
             reason: verdict.reason.into(),
@@ -81,7 +81,7 @@ pub struct PhotoHashIndexEntry {
     pub height: Option<i64>,
 }
 
-impl From<PhotoHashIndexEntry> for recipebridge::PhotoHashIndexEntry {
+impl From<PhotoHashIndexEntry> for cubby_media::PhotoHashIndexEntry {
     fn from(entry: PhotoHashIndexEntry) -> Self {
         Self {
             id: entry.id,
@@ -102,7 +102,7 @@ pub struct PhotoHashQuery {
     pub source_aspect_ratio: Option<f64>,
 }
 
-impl From<PhotoHashQuery> for recipebridge::PhotoHashQuery {
+impl From<PhotoHashQuery> for cubby_media::PhotoHashQuery {
     fn from(query: PhotoHashQuery) -> Self {
         Self {
             perceptual_hash: query.perceptual_hash,
@@ -121,8 +121,8 @@ pub struct PhotoDedupCandidate {
     pub distance: u32,
 }
 
-impl From<recipebridge::PhotoDedupCandidate> for PhotoDedupCandidate {
-    fn from(candidate: recipebridge::PhotoDedupCandidate) -> Self {
+impl From<cubby_media::PhotoDedupCandidate> for PhotoDedupCandidate {
+    fn from(candidate: cubby_media::PhotoDedupCandidate) -> Self {
         Self {
             id: candidate.id,
             basis: candidate.basis.into(),
@@ -135,7 +135,7 @@ impl From<recipebridge::PhotoDedupCandidate> for PhotoDedupCandidate {
 /// Compute the 64-bit perceptual DCT hash from a 32×32 RGBA8 pixel buffer (4096 bytes).
 #[uniffi::export]
 pub fn perceptual_hash_rgba32(rgba: Vec<u8>) -> Option<u64> {
-    recipebridge::perceptual_hash_rgba32(&rgba)
+    cubby_media::perceptual_hash_rgba32(&rgba)
 }
 
 /// Evaluate a Hamming distance + optional aspect ratios under the shared photo-dedup contract.
@@ -145,13 +145,13 @@ pub fn evaluate_photo_match(
     left_aspect_ratio: Option<f64>,
     right_aspect_ratio: Option<f64>,
 ) -> PhotoMatchVerdict {
-    recipebridge::evaluate_photo_match(distance, left_aspect_ratio, right_aspect_ratio).into()
+    cubby_media::evaluate_photo_match(distance, left_aspect_ratio, right_aspect_ratio).into()
 }
 
 /// Exact Hamming-radius-6 Multi-Index Hash lookup table held in native memory across queries.
 #[derive(uniffi::Object)]
 pub struct PhotoHashIndex {
-    inner: recipebridge::PhotoHashIndex,
+    inner: cubby_media::PhotoHashIndex,
 }
 
 #[uniffi::export]
@@ -160,15 +160,15 @@ impl PhotoHashIndex {
     pub fn new(entries: Vec<PhotoHashIndexEntry>) -> Arc<Self> {
         let converted = entries
             .into_iter()
-            .map(recipebridge::PhotoHashIndexEntry::from)
+            .map(cubby_media::PhotoHashIndexEntry::from)
             .collect();
         Arc::new(Self {
-            inner: recipebridge::PhotoHashIndex::new(converted),
+            inner: cubby_media::PhotoHashIndex::new(converted),
         })
     }
 
     pub fn candidates(&self, query: PhotoHashQuery) -> Vec<PhotoDedupCandidate> {
-        let q: recipebridge::PhotoHashQuery = query.into();
+        let q: cubby_media::PhotoHashQuery = query.into();
         self.inner
             .candidates(&q)
             .into_iter()

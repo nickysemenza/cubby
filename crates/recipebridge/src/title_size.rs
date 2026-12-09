@@ -196,7 +196,7 @@ static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
 
 /// Regex alternation source for Postgres `~*` prefiltering; a strict superset
 /// of the sizes matched by [`propose_size_from_title`].
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn size_unit_alternation() -> String {
     VOCABULARY.alternation.clone()
 }
@@ -372,7 +372,7 @@ fn has_non_package_context(
 /// Propose `1 each = <size>` when a catalog product title states a single
 /// unambiguous weight or volume size; returns `None` on ambiguity or
 /// non-package context (pack counts, load ratings, vessel capacities).
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn propose_size_from_title(name: &str) -> Option<WTitleSizeProposal> {
     let bytes = name.as_bytes();
     if PACK_MARKER_RE.is_match(bytes) || COMPATIBILITY_MARKER_RE.is_match(bytes) {
@@ -390,7 +390,7 @@ pub fn propose_size_from_title(name: &str) -> Option<WTitleSizeProposal> {
 }
 
 /// Batch [`propose_size_from_title`] across N product titles in one WASM call.
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn propose_sizes_from_titles(names: Vec<String>) -> WTitleSizeProposals {
     WTitleSizeProposals(
         names

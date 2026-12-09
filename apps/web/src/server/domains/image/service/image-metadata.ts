@@ -2,7 +2,7 @@ import type { ImageCaptureLocation } from "@cubby/schemas/image-capture-fields";
 import type { ImageSightingCamera } from "@cubby/schemas/image-sighting-fields";
 
 import { CLIENT_CLOCK_SKEW_MS } from "~/server/errors/app-error";
-import { wasm } from "~/server/wasm";
+import { mediaWasm } from "~/server/wasm-media";
 
 /**
  * Embedded EXIF/GPS metadata read directly from an image's leading bytes —
@@ -37,7 +37,7 @@ export function extractImageMetadata(
       bytes.length > MAX_METADATA_PREFIX_BYTES
         ? bytes.subarray(0, MAX_METADATA_PREFIX_BYTES)
         : bytes;
-    const inspected = wasm.inspect_image_bytes(prefix, {
+    const inspected = mediaWasm.inspect_image_bytes(prefix, {
       declared_content_type: contentType,
       read_dimensions: false,
       probe_render: false,

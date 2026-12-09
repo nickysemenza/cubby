@@ -8,17 +8,22 @@
 //!
 //! This file holds the wasm init and the shared boundary primitives (`WAmount`,
 //! `WUnitMapping`); the exports live in focused modules:
-//! - [`parse`] — ingredient lines, rich instruction text, scraped recipes (`html`), yields
+//! - [`parse`] — ingredient lines, rich instruction text, yields
 //! - [`conversion`] — unit-kind conversion, explained paths, graph debugging
 //! - [`food_mappings`] — USDA food/product → unit-mapping synthesis
 //! - [`food_calculation`] — live product, ingredient, recipe, and manual food totals
 //! - [`costing`] — the recipe costing engine (consumption model, two-pass totals)
 //! - [`scaling`] — scale-factor anchors and scaled-count rounding shared with native
 //! - [`needs`] — sub-recipe expansion into flat, scaled ingredient needs
-//! - [`email`] — email HTML compaction (`html`); private `html` helpers own traversal
-//! - [`ai_usage`] — gateway-call token usage parsing (`ai-usage`)
+//! - [`availability`] — ingredient pantry availability evaluation
 //! - [`display_format`] — currency, bare-number, and compact nutrition cell text shared with native
 //! - [`isbn`] — ISBN-10/ISBN-13 validation and GTIN-14 normalization
+//! - [`scrub`] — credential/PII diagnostic and error scrubbing
+//! - [`title_size`] — product title unit-size extraction
+//!
+//! Heavy Worker-only codecs and HTML parsers live in sibling crates
+//! (`cubby-media` and `cubby-html`) so one unified `recipebridge` WASM serves
+//! both the browser and the Worker.
 //!
 //! Boundary types: `#[derive(Tsify)]` (under `wasm`) generates the `.d.ts` from
 //! the Rust structs (no hand-written `typescript_custom_section` except
@@ -38,63 +43,35 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "worker")]
 mod availability;
 mod conversion;
 mod costing;
 mod decisions;
 mod display_format;
-#[cfg(feature = "html")]
-mod email;
 mod estimates;
 mod food_calculation;
 mod food_mappings;
-#[cfg(feature = "html")]
-mod html;
-#[cfg(feature = "model-images")]
-mod image_inspect;
 mod isbn;
-#[cfg(feature = "model-images")]
-mod model_image;
 mod needs;
 mod parse;
-#[cfg(not(feature = "wasm"))]
-mod photo_hash;
 mod reconcile;
-#[cfg(feature = "model-images")]
-mod render_probe;
 mod scaling;
-#[cfg(any(not(feature = "wasm"), feature = "worker"))]
 mod scrub;
-#[cfg(feature = "worker")]
 mod title_size;
 
-#[cfg(feature = "worker")]
 pub use availability::*;
 pub use conversion::*;
 pub use costing::*;
 pub use decisions::*;
 pub use display_format::*;
-#[cfg(feature = "html")]
-pub use email::*;
 pub use estimates::*;
 pub use food_calculation::*;
 pub use food_mappings::*;
-#[cfg(feature = "model-images")]
-pub use image_inspect::*;
 pub use isbn::*;
-#[cfg(feature = "model-images")]
-pub use model_image::*;
 pub use needs::*;
 pub use parse::*;
-#[cfg(not(feature = "wasm"))]
-pub use photo_hash::*;
-#[cfg(feature = "model-images")]
-pub use render_probe::*;
 pub use scaling::*;
-#[cfg(any(not(feature = "wasm"), feature = "worker"))]
 pub use scrub::*;
-#[cfg(feature = "worker")]
 pub use title_size::*;
 
 // WASM initialization - called automatically when module loads

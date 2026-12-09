@@ -1,7 +1,7 @@
 // Both production and worker tests receive a compiled module from workerd's
 // bundler. Keep wasm-bindgen's binding handshake in this single adapter.
-import * as bindings from "./worker/recipebridge_bg.js";
-import module from "./worker/recipebridge_bg.wasm";
+import * as bindings from "./recipebridge/recipebridge_bg.js";
+import module from "./recipebridge/recipebridge_bg.wasm";
 
 let instance;
 const exportsOnDemand = () => {
@@ -20,7 +20,7 @@ const exportsOnDemand = () => {
 };
 
 // wasm-bindgen's functions access exports only when called. Importing the
-// capability surface no longer initializes WASM on unrelated Worker paths.
+// capability surface never initializes WASM on unrelated Worker paths.
 bindings.__wbg_set_wasm(
   new Proxy(
     {},
@@ -34,4 +34,4 @@ export function isWasmInstantiated() {
   return instance !== undefined;
 }
 
-export * from "./worker/recipebridge_bg.js";
+export * from "./recipebridge/recipebridge_bg.js";

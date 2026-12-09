@@ -15,7 +15,7 @@
     "./tooling/simulator-server": "./apps/apple/tooling/lib/simulator-server.ts",
     "./agent-skills/*": "./.agents/skills/*",
     "./guide/*": "./docs/guide/*",
-    "./recipe-fixtures/*": "./crates/recipebridge/fixtures/*"
+    "./recipe-fixtures/*": "./crates/cubby-html/fixtures/*"
   },
   "scripts": {
     "agent:setup": "pnpm install --frozen-lockfile",

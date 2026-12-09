@@ -50,6 +50,7 @@ export async function assertNoServerCodeInClient(
 const WASM_EXCLUSIONS = [
   { directory: "Worker", forbidden: "open_book" },
   { directory: "client", forbidden: "compact_email_html" },
+  { directory: "client", forbidden: "prepare_model_image" },
 ] as const;
 
 export async function assertWasmSplit(

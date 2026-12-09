@@ -1,4 +1,4 @@
-//! Unified Worker image & capture inspection (`model-images` feature).
+//! Unified Worker image & capture inspection (`cubby-media`, `codecs` feature).
 //!
 //! Consolidates:
 //! - Magic-byte format sniffing and zero-pixel header dimension parsing

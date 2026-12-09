@@ -58,6 +58,8 @@ export const repositoryOwners = [
   "src/server/generic/problems/repo/problem-filter-semantics.ts",
   "src/server/generic/problems/repo/problem-registry-validation.ts",
   "src/server/wasm.ts",
+  "src/server/wasm-media.ts",
+  "src/server/wasm-html.ts",
   "src/server/lib/product-display.ts",
   "src/server/domains/vendor/repo/vendor-name-match.ts",
   "src/server/domains/vendor/policy/vendor-identity.ts",

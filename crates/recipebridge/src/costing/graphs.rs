@@ -224,7 +224,6 @@ impl ProductGraphs {
         true
     }
 
-    #[cfg(any(feature = "worker", test))]
     fn can_bridge_product_container(&self, index: usize, unit: &str) -> bool {
         if !is_retail_container(unit) {
             return false;
@@ -334,7 +333,6 @@ impl ProductGraphs {
 
     /// Distinguish absent mappings from conflicting package interpretations so
     /// availability can retain authored-unit fallback only for absent routes.
-    #[cfg(any(feature = "worker", test))]
     pub fn weight(
         &self,
         amount: &Measure,
@@ -346,7 +344,6 @@ impl ProductGraphs {
 
     /// Inventory has a known product identity, while shared density and food
     /// mappings can still complete its own package route.
-    #[cfg(any(feature = "worker", test))]
     pub fn product_weight(&self, index: usize, amount: &Measure) -> Option<Measure> {
         let graph = self.product_graph(index)?;
         if let Some(resolved) = convert(amount, None, graph, MeasureKind::Weight) {

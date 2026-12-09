@@ -1,0 +1,69 @@
+[package]
+name = "cubby-media"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# Worker-only image inspection, render probing, and model-image transcoding
+# (`@cubby/recipebridge/media`), plus native perceptual photo hashing linked by
+# `cubby-ffi`. Splitting image codecs into their own WASM module keeps them out
+# of ordinary Worker isolates and allows `workerd` to drop and reclaim linear
+# memory after heavy decodes or codec traps.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flate2 = { version = "1.1.10", default-features = false, features = [
+  "rust_backend",
+], optional = true }
+gif = { version = "0.14.2", default-features = false, features = [
+  "std",
+], optional = true }
+image = { version = "0.25.9", default-features = false, features = [
+  "jpeg",
+  "png",
+  "gif",
+  "webp",
+], optional = true }
+# Scaled-IDCT JPEG decoding for frames past the full-resolution render-probe
+# budget (`render_probe.rs`); `image`'s zune-jpeg has no DCT scaling.
+jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
+jpeg-encoder = { version = "0.7.1", default-features = false, features = [
+  "std",
+], optional = true }
+# Row streaming for analysis PNGs; the same decoder `image` already links.
+png = { version = "0.18.1", optional = true }
+serde = { workspace = true, optional = true }
+
+# The JavaScript boundary, all behind `wasm`.
+wasm-bindgen = { workspace = true, optional = true }
+tsify-next = { version = "0.5", features = ["js"], optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+console_error_panic_hook = { workspace = true, optional = true }
+
+[features]
+# `cubby-ffi` disables default features so Apple targets compile only `photo_hash`
+# without linking image codecs. Native tests and Worker WASM enable `codecs`.
+default = ["codecs"]
+codecs = [
+  "dep:flate2",
+  "dep:gif",
+  "dep:image",
+  "dep:jpeg-decoder",
+  "dep:jpeg-encoder",
+  "dep:png",
+  "dep:serde",
+]
+wasm = [
+  "codecs",
+  "dep:wasm-bindgen",
+  "dep:tsify-next",
+  "dep:serde-wasm-bindgen",
+  "dep:console_error_panic_hook",
+]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+
+[lints]
+workspace = true

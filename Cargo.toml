@@ -5,6 +5,8 @@
 resolver = "3"
 members = [
   "crates/recipebridge",
+  "crates/cubby-media",
+  "crates/cubby-html",
   "crates/cookbook-wasm",
   "crates/cubby-ffi",
   "crates/cubby-ffi/bindgen",

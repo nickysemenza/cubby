@@ -20,7 +20,7 @@ import type { AiRunContext } from "~/server/ai/usage";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { isOwnMail } from "~/server/domains/purchase-import/policy/mail-owner";
 import type { MailOwnerContext } from "~/server/domains/purchase-import/repo/mail-owner-types";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 export type MailAttribution = (typeof MAIL_ATTRIBUTION_FEATURE.choices)[number];
 
@@ -31,7 +31,7 @@ type JudgedMail = Pick<
 
 export function mailJudgmentEvidence(mail: JudgedMail) {
   const html = mail.content.bodyHtml
-    ? wasm.compact_email_html(mail.content.bodyHtml)
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml)
     : null;
   const headers = mailAttributionHeaders(mail.content.headers);
   return {

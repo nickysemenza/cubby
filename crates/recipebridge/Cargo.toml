@@ -8,36 +8,11 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gif = { version = "0.14.2", default-features = false, features = [
-  "std",
-], optional = true }
-flate2 = { version = "1.1.10", default-features = false, features = [
-  "rust_backend",
-], optional = true }
-jpeg-encoder = { version = "0.7.1", default-features = false, features = [
-  "std",
-], optional = true }
-# Row streaming for analysis PNGs; the same decoder `image` already links.
-png = { version = "0.18.1", optional = true }
-image = { version = "0.25.9", default-features = false, features = [
-  "jpeg",
-  "png",
-  "gif",
-  "webp",
-], optional = true }
-# Scaled-IDCT JPEG decoding for frames past the full-resolution render-probe
-# budget (`render_probe.rs`); `image`'s zune-jpeg has no DCT scaling.
-jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
 ingredient.workspace = true
 recipe-types.workspace = true
-recipe-scraper = { workspace = true, optional = true }
 serde.workspace = true
 serde_json = "1.0"
 regex = { version = "1.13.1", default-features = false, features = ["std"] }
-# The same HTML parser recipe-scraper already compiles in; `email.rs` walks
-# email HTML with it. Behind `html` (see [features]).
-scraper = { version = "0.29.0", optional = true }
-url = { version = "2", optional = true }
 tracing = { version = "0.1.44", features = ["release_max_level_warn"] }
 
 # The JavaScript boundary, all behind `wasm`.
@@ -52,26 +27,13 @@ wasm-tracing = { version = "2.1.0", optional = true }
 console_error_panic_hook = { workspace = true, optional = true }
 
 [features]
-# Worker-only capabilities. HTML parsing (`compact_email_html`,
-# `parse_scraped_recipe`) and `worker`-only engines stay out of the browser.
-# The Worker wasm build is `--features wasm`; the browser build is
-# `--no-default-features --features wasm`; cubby-ffi takes
-# `default-features = false` and never `wasm`. Native Rust tests retain the
-# defaults, including the model-image codecs.
-default = ["worker", "html", "model-images"]
-worker = []
+# Unified WASM build shared by browser and Worker (`--features wasm`).
+# Native Rust tests and `cubby-ffi` build without `wasm`. Heavy Worker-only
+# codecs and HTML parsing live in `cubby-media` and `cubby-html`.
+default = []
 # Fast regex DFA/one-pass engines (adds ~250 kB to wasm, so off for wasm builds
 # and enabled by `cubby-ffi` for native Apple targets).
 regex-perf = ["regex/perf", "ingredient/regex-perf"]
-model-images = [
-  "dep:flate2",
-  "dep:image",
-  "dep:jpeg-encoder",
-  "dep:gif",
-  "dep:png",
-  "dep:jpeg-decoder",
-]
-html = ["dep:recipe-scraper", "dep:scraper", "dep:url"]
 # The wasm-bindgen exports, Tsify `.d.ts` derives, and wasm init. Upstream
 # `wasm` only derives Tsify on boundary types (`Confidence`, `IngredientUsage`,
 # `RecipeTimes`) so they cross as-is; it adds no exports.

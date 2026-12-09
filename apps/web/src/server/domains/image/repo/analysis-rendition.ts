@@ -6,7 +6,7 @@ import { createLogger } from "@cubby/worker-tracing";
 
 import { getImages } from "~/server/cf-env";
 import { getMediaObject, getS3Object } from "~/server/clients/s3";
-import { wasm } from "~/server/wasm";
+import { mediaWasm } from "~/server/wasm-media";
 
 const log = createLogger("image-analysis-rendition");
 
@@ -31,7 +31,7 @@ function prepareAnalysisPng(
   maxBytes: number,
 ): Uint8Array {
   try {
-    return wasm.prepare_analysis_png(bytes, maxEdge, maxBytes);
+    return mediaWasm.prepare_analysis_png(bytes, maxEdge, maxBytes);
   } catch (error) {
     // Rust Result::Err(String) is a JS string. Traps and host failures propagate.
     if (typeof error === "string") throw new Error(error, { cause: error });
