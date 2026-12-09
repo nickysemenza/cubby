@@ -8,6 +8,7 @@ import {
   answerRequestIdentityOf,
   buildAnswerEnvelope,
   type DirectAnswerOwner,
+  type DirectAnswerProduceSpec,
   type DirectAnswerSpec,
 } from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db/database";
@@ -27,9 +28,7 @@ const declaredRevisionSchema = z.object({ revision: z.json() });
  */
 export async function withDirectAnswer<I, O>(
   db: Database,
-  spec: DirectAnswerSpec<I, O> & {
-    produce: NonNullable<DirectAnswerSpec<I, O>["produce"]>;
-  },
+  spec: DirectAnswerProduceSpec<I, O>,
   input: I,
   options?: {
     runId?: RunId | null;

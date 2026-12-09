@@ -9,6 +9,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { answer } from "~/server/db/tables/field-provenance";
 import {
   canonicalJson,
+  jsonSnapshot,
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
 
@@ -17,9 +18,11 @@ export type DirectAnswerOwner = {
   attributedRunId?: RunId | null;
 };
 
+export type DirectAnswerProducer = typeof answer.$inferInsert.producer;
+
 export type DirectAnswerSpec<I = unknown, O = unknown> = {
   feature: string;
-  producer: "model" | "device" | "tool";
+  producer: DirectAnswerProducer;
   promptVersion: string;
   policy: {
     tier?: string | null;
@@ -29,7 +32,13 @@ export type DirectAnswerSpec<I = unknown, O = unknown> = {
   };
   input: z.ZodType<I>;
   output: z.ZodType<O>;
-  produce?: (
+};
+
+export type DirectAnswerProduceSpec<
+  I = unknown,
+  O = unknown,
+> = DirectAnswerSpec<I, O> & {
+  produce: (
     input: I,
     owner: DirectAnswerOwner,
   ) => Promise<{
@@ -46,18 +55,20 @@ export type DirectAnswerEnvelope = {
   tier: string | null;
   model: string | null;
   outputRevision: string;
-  parameters: unknown;
+  parameters: z.output<typeof jsonSnapshot>;
   promptVersion: string;
-  input: unknown;
+  input: z.output<typeof jsonSnapshot>;
 };
 
-const outputRevisions = new WeakMap<DirectAnswerSpec, string>();
+const outputRevisions = new WeakMap<object, string>();
 
-function outputRevisionFor(spec: DirectAnswerSpec): string {
+function outputRevisionFor<I, O>(spec: DirectAnswerSpec<I, O>): string {
   if (spec.policy.outputRevision) return spec.policy.outputRevision;
   const cached = outputRevisions.get(spec);
   if (cached) return cached;
-  const revision = canonicalJson(z.toJSONSchema(spec.output));
+  const revision = canonicalJson(
+    jsonSnapshot.parse(z.toJSONSchema(spec.output)),
+  );
   outputRevisions.set(spec, revision);
   return revision;
 }
@@ -73,9 +84,9 @@ export function buildAnswerEnvelope<I, O>(
     tier: spec.policy.tier ?? null,
     model: spec.policy.model ?? null,
     outputRevision: outputRevisionFor(spec),
-    parameters: spec.policy.parameters ?? null,
+    parameters: jsonSnapshot.parse(spec.policy.parameters ?? null),
     promptVersion: spec.promptVersion,
-    input: spec.input.parse(input),
+    input: jsonSnapshot.parse(spec.input.parse(input)),
   };
 }
 

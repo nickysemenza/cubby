@@ -23,6 +23,7 @@ import {
   pruneImageProcessingEvents,
   readImageEventPrunePage,
 } from "~/server/domains/image-processing/repo/image-processing-history";
+import { dispatchDueCloudImageJobs } from "~/server/domains/image-processing/service/dispatch";
 import { extractAndStoreImageMetadata } from "~/server/domains/image/service/image-metadata-extraction.service";
 import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
 import { runDirectProductCoverLookup } from "~/server/domains/product/service/cover-lookup";
@@ -113,6 +114,7 @@ async function runScheduledJob(
             skipZeroWorkNewMail: true,
           });
         }
+        await dispatchDueCloudImageJobs(db, 8);
         break;
       }
       case "shop-sync":
@@ -306,6 +308,7 @@ export async function executeBackgroundJobV4(
         db,
         parseEntityId("image", message.imageId),
       );
+      await dispatchDueCloudImageJobs(db, 4);
       return;
     case "product_cover_lookup": {
       const page = await runDirectProductCoverLookup(db);
