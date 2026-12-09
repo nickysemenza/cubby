@@ -5,6 +5,10 @@ import type { z } from "zod";
 import type { standingRule } from "~/contracts/work-queue.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
+import {
+  OpenClustersPreview,
+  TriageRulesSection,
+} from "~/features/work-queue/triage-rules";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
@@ -14,6 +18,7 @@ import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 
 const titles = {
@@ -49,16 +54,31 @@ export function StandingRulesPage() {
       layout="full"
       bodyGutter="standard"
     >
-      <p className="max-w-prose text-sm text-muted-foreground">
-        Removing a rule leaves settled records alone and applies to future
-        questions.
-      </p>
-      <QuerySection
-        title="standing rules"
-        fallback={<RecordList state={{ status: "pending" }} />}
-      >
-        <StandingRules />
-      </QuerySection>
+      <TriageRulesSection />
+      <Disclosure summary="Preview open clusters" className="text-sm">
+        <div className="grid gap-2 pt-1">
+          <p className="max-w-prose text-muted-foreground">
+            Held statement rows grouped by account, descriptor and direction,
+            largest first, with the rule that would claim each group.
+          </p>
+          <OpenClustersPreview />
+        </div>
+      </Disclosure>
+      <section aria-labelledby="alias-rules" className="grid gap-1 pt-4">
+        <h2 id="alias-rules" className="text-sm font-semibold">
+          Entity &amp; account aliases
+        </h2>
+        <p className="max-w-prose text-sm text-muted-foreground">
+          Removing a rule leaves settled records alone and applies to future
+          questions.
+        </p>
+        <QuerySection
+          title="standing rules"
+          fallback={<RecordList state={{ status: "pending" }} />}
+        >
+          <StandingRules />
+        </QuerySection>
+      </section>
     </Page>
   );
 }
@@ -174,12 +194,12 @@ function StandingRuleSection({
   const page = items.slice(start, start + PAGE_SIZE);
   return (
     <section className="grid gap-2 py-3">
-      <h2 className="text-sm font-semibold">
+      <h3 className="text-sm font-semibold">
         {title}{" "}
         <span className="font-normal text-muted-foreground tabular-nums">
           {formatCount(items.length)}
         </span>
-      </h2>
+      </h3>
       <RecordList aria-label={title}>
         {page.map((rule) => (
           <RecordRow

@@ -11,6 +11,11 @@ import { useRef, useState } from "react";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel } from "~/entity/entity-identity";
 import {
+  AiSuggestionNote,
+  ComparedRefs,
+  comparedRefs,
+} from "~/entity/machinery/needs-you-parts";
+import {
   inlineActions,
   needsYouSummaryQueryOptions,
   needsYouTriageQueryOptions,
@@ -430,9 +435,10 @@ function QueueRow({
 }
 
 /**
- * The chosen question as one decision. A duplicate or conflict shows both
- * compared records side by side; the first offered answer is the page's one
- * filled action.
+ * The chosen question as one decision. A duplicate or conflict shows the
+ * compared record (or its candidates) beside it; an AI recommendation shows
+ * its confidence and rationale and leads the answers. The first offered
+ * answer is the page's one filled action.
  */
 function DecisionSheet({
   item,
@@ -481,24 +487,20 @@ function DecisionSheet({
             name={item.primaryRef.label ?? undefined}
           />
         </span>
-        {item.kind === "duplicate_or_conflict" ? (
-          <>
-            <span aria-hidden="true">vs</span>
-            <span className="min-w-0">
-              <EntityRefLink
-                entity={item.secondaryRef.entity}
-                id={item.secondaryRef.id}
-                name={item.secondaryRef.label ?? undefined}
-              />
-            </span>
-          </>
-        ) : null}
+        <ComparedRefs refs={comparedRefs(item)} />
         {others > 0 ? (
           <span>
             and {countLabel(others, "similar record", { formatted: true })}
           </span>
         ) : null}
       </div>
+      {item.aiSuggestion ? (
+        <AiSuggestionNote
+          className="text-sm"
+          suggestion={item.aiSuggestion}
+          actions={item.actions}
+        />
+      ) : null}
       {answered ? (
         <output className="text-sm text-positive">Answered.</output>
       ) : (
@@ -510,6 +512,9 @@ function DecisionSheet({
               variant={index === 0 ? "default" : "outline"}
               disabled={pending}
               aria-keyshortcuts={index === 0 ? "A" : undefined}
+              data-suggested={
+                action.id === item.aiSuggestion?.actionId ? "true" : undefined
+              }
               onClick={() => decision.apply(item, action)}
             >
               {index === 0 ? (

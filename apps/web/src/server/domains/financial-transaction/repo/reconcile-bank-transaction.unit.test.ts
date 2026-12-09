@@ -951,3 +951,127 @@ describe("bankPurchaseReconcileNeeded", () => {
     ).toBe(true);
   });
 });
+
+describe("evaluateBankDedup deterministic upgrades", () => {
+  const tap = (suffix: string): BankDedupCandidate => ({
+    id: `00000000-0000-4000-8000-0000000006${suffix}`,
+    shortcode: `TXN-TAP${suffix}`,
+    accountId: ACCOUNT_A.id,
+    amount: 290n,
+    status: "posted",
+    postedDate: "2026-03-04",
+    transactionDate: "2026-03-04",
+    rawDescription: "METRO TRANSIT TAP",
+    merchant: "Metro Transit",
+    owners: [{ source: "monarch", batchId: null, physicalImportId: null }],
+  });
+  const peer = (
+    suffix: string,
+    source: string,
+    transactionId: string | null,
+  ): BankDedupPeer => ({
+    occurrenceId: `00000000-0000-4000-8000-0000000007${suffix}`,
+    source,
+    identityKind: "provider",
+    reviewState: "ready",
+    disposition: "open",
+    statementDate: "2026-03-04",
+    providerAmount: -290n,
+    rawDescription: "METRO TRANSIT TAP",
+    merchant: "Metro Transit",
+    accountDescriptor: "Pine Bank Sapphire 4421",
+    batchId: "00000000-0000-4000-8000-000000000502",
+    transactionId,
+    onSameAccount: true,
+    deferredToProviderId: null,
+  });
+  const tapInput = (
+    candidates: BankDedupCandidate[],
+    peers: BankDedupPeer[],
+  ): BankDedupInput => ({
+    owner: {
+      id: "00000000-0000-4000-8000-000000000701",
+      source: "copilot",
+      identityKind: "provider",
+      reviewState: "ready",
+      disposition: "open",
+    },
+    observation: {
+      statementDate: "2026-03-04",
+      providerAmount: -290n,
+      rawDescription: "METRO TRANSIT TAP",
+      merchant: "Metro Transit",
+      accountDescriptor: "Pine Bank Sapphire 4421",
+      batchId: "00000000-0000-4000-8000-000000000501",
+      physicalImportId: null,
+    },
+    candidates,
+    peers,
+    sameSourceTargetIds: new Set(),
+    independentTargetIds: new Set(),
+    acceptedCandidateIds: new Set(candidates.map((c) => c.id)),
+    historicalTargetIds: new Set(),
+    legacyProviderPartner: null,
+    sameDecisionTxIds: new Set(),
+    distinctDecisionTxIds: new Set(),
+  });
+
+  it("pairs two same-day taps 1:1 with another export's two booked taps", () => {
+    const [first, second] = [tap("01"), tap("02")];
+    expect(
+      evaluateBankDedup(
+        tapInput(
+          [first, second],
+          [
+            peer("02", "copilot", null),
+            peer("11", "monarch", first.id),
+            peer("12", "monarch", second.id),
+          ],
+        ),
+      ),
+    ).toEqual({ kind: "attach", candidate: first, rule: "bipartite_copy" });
+  });
+
+  it("still asks when the exports list different tap counts", () => {
+    const taps = [tap("01"), tap("02"), tap("03")];
+    expect(
+      evaluateBankDedup(
+        tapInput(taps, [
+          peer("02", "copilot", null),
+          peer("11", "monarch", taps[0]!.id),
+          peer("12", "monarch", taps[1]!.id),
+          peer("13", "monarch", taps[2]!.id),
+        ]),
+      ),
+    ).toMatchObject({ kind: "ambiguous" });
+  });
+
+  it("matches a raw wallet descriptor to a cleaned merchant as an exact twin", () => {
+    const twin: BankDedupCandidate = {
+      id: "00000000-0000-4000-8000-000000000611",
+      shortcode: "TXN-TWN11",
+      accountId: ACCOUNT_A.id,
+      amount: 2450n,
+      status: "posted",
+      postedDate: "2026-03-10",
+      transactionDate: "2026-03-10",
+      rawDescription: null,
+      merchant: "Pinecone Coffee",
+      owners: [],
+    };
+    const input = tapInput([twin], []);
+    input.acceptedCandidateIds = new Set();
+    input.observation = {
+      ...input.observation,
+      statementDate: "2026-03-10",
+      providerAmount: -2450n,
+      rawDescription: "APLPAY PINECONE COFFEE 0012 SAN FRANCISCO CA",
+      merchant: null,
+    };
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: twin,
+      rule: "exact_twin",
+    });
+  });
+});

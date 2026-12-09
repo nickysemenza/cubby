@@ -1,4 +1,5 @@
 import {
+  needsYouAiSuggestionSchema,
   needsYouListResponseSchema,
   needsYouQuestionWireSchema,
   shortcodeEntitySchema,
@@ -11,6 +12,7 @@ import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  needsYouCandidates,
   needsYouQuestion,
   needsYouQuestionStatus,
   type NeedsYouQuestionRow,
@@ -39,37 +41,49 @@ function toWireQuestion(
     standing: Boolean(action.payload.standing),
   }));
 
-  if (row.kind === "duplicate_or_conflict") {
-    if (!row.secondaryEntity || !row.secondaryShortcode) return null;
-    const secondaryRef = parseEntityRef(
-      row.secondaryEntity,
-      row.secondaryShortcode,
-    );
-    if (!secondaryRef) return null;
-    const parsed = needsYouQuestionWireSchema.safeParse({
-      id: row.id,
-      kind: "duplicate_or_conflict",
-      clusterKey: row.clusterKey,
-      clusterCount,
-      prompt: row.prompt,
-      createdAt: row.createdAt.toISOString(),
-      primaryRef,
-      secondaryRef,
-      actions,
-    });
-    return parsed.success ? parsed.data : null;
-  }
-
-  const parsed = needsYouQuestionWireSchema.safeParse({
+  const suggestion = needsYouAiSuggestionSchema.safeParse(
+    row.metadata?.aiSuggestion,
+  );
+  const base = {
     id: row.id,
-    kind: row.kind,
     clusterKey: row.clusterKey,
     clusterCount,
     prompt: row.prompt,
     createdAt: row.createdAt.toISOString(),
     primaryRef,
-    secondaryRef: null,
     actions,
+    ...(suggestion.success &&
+    actions.some((action) => action.id === suggestion.data.actionId)
+      ? { aiSuggestion: suggestion.data }
+      : {}),
+  };
+
+  if (row.kind === "duplicate_or_conflict") {
+    const secondaryRef =
+      row.secondaryEntity && row.secondaryShortcode
+        ? parseEntityRef(row.secondaryEntity, row.secondaryShortcode)
+        : null;
+    const candidateRefs = needsYouCandidates(row.metadata).flatMap(
+      (candidate) => {
+        const ref = parseEntityRef(candidate.entity, candidate.shortcode);
+        return ref ? [{ ...ref, label: candidate.label ?? null }] : [];
+      },
+    );
+    // A card must name at least one compared record.
+    if (!secondaryRef && candidateRefs.length === 0) return null;
+    const parsed = needsYouQuestionWireSchema.safeParse({
+      ...base,
+      kind: "duplicate_or_conflict",
+      secondaryRef,
+      ...(candidateRefs.length > 0 ? { candidateRefs } : {}),
+    });
+    return parsed.success ? parsed.data : null;
+  }
+
+  const parsed = needsYouQuestionWireSchema.safeParse({
+    ...base,
+    kind: row.kind,
+    secondaryRef: null,
   });
   return parsed.success ? parsed.data : null;
 }
@@ -212,6 +226,10 @@ export async function readNeedsYouForRecord(
       eq(needsYouQuestion.secondaryEntity, input.entity),
       eq(needsYouQuestion.secondaryEntityId, input.entityId),
     ),
+    // Multi-candidate duplicate cards list compared records in metadata.
+    sql`${needsYouQuestion.metadata}->'candidates' @> ${JSON.stringify([
+      { entity: input.entity, id: input.entityId },
+    ])}::jsonb`,
   );
   const where = vis
     ? and(

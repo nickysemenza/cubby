@@ -2,11 +2,14 @@ import type {
   NeedsYouActionWire,
   NeedsYouQuestionWire,
 } from "@cubby/schemas/needs-you";
+import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { orderBySuggestion } from "~/entity/machinery/needs-you-parts";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { formatCount } from "~/lib/number-format";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 /** One row per cluster, oldest first: the queue Today and the triage deck work. */
@@ -18,14 +21,23 @@ export const needsYouSummaryQueryOptions = () =>
   machinery.needsYou.queryOptions({ summary: true });
 
 /**
- * The answers a row offers inline: a cluster of several questions offers only
- * its standing answers here and opens its review group for the rest.
+ * The answers a row offers inline, the AI-recommended one first: a cluster of
+ * several questions offers only its standing answers (and the recommendation)
+ * here and opens its review group for the rest.
  */
 export function inlineActions(item: NeedsYouQuestionWire) {
+  const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
   return item.clusterCount > 1
-    ? item.actions.filter((action) => action.standing)
-    : item.actions;
+    ? ordered.filter(
+        (action) =>
+          action.standing || action.id === item.aiSuggestion?.actionId,
+      )
+    : ordered;
 }
+
+/** Answers a whole group can share: merges always stay per card. */
+export const clusterBulkable = (action: NeedsYouActionWire) =>
+  action.kind !== "merge_same";
 
 /** `machinery.decide` for one Needs-you question by its question and action ids. */
 export function useNeedsYouDecision() {
@@ -52,5 +64,75 @@ export function useNeedsYouDecision() {
     pendingKey,
     /** Answered this session; the next read drops them for good. */
     answered,
+  };
+}
+
+type ClusterDecisionResult = {
+  applied: number;
+  skipped: number;
+  remaining: number;
+  ruleShortcode: string | null;
+};
+
+/** `Answered 12 · 3 skipped · 40 left · saved rule RUL-AB12`. */
+function clusterDecisionNotice(result: ClusterDecisionResult): string {
+  return [
+    `Answered ${countLabel(result.applied, "question", { formatted: true })}`,
+    result.skipped > 0 ? `${formatCount(result.skipped)} skipped` : null,
+    result.remaining > 0 ? `${formatCount(result.remaining)} left` : null,
+    result.ruleShortcode ? `saved rule ${result.ruleShortcode}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export type ClusterDecisionInput = {
+  clusterKey: string;
+  actionId: string;
+  /** Omit to answer the cluster's oldest 100 open questions. */
+  questionIds?: string[];
+  saveAsStandingRule?: boolean;
+  ruleLabel?: string;
+};
+
+/**
+ * `machinery.decideCluster`: one answer across a Needs you cluster (selected
+ * questions, or up to 100 when none are named), optionally saving the
+ * matching standing rule. Toasts the counts and any saved `RUL-…` code.
+ */
+export function useNeedsYouClusterDecision() {
+  const mutation = useMutation(machinery.decideCluster.mutationOptions());
+  const apply = (
+    input: ClusterDecisionInput,
+    options: { onSettled?: () => void } = {},
+  ) => {
+    const ruleLabel = input.ruleLabel?.trim();
+    mutation.mutate(
+      {
+        clusterKey: input.clusterKey,
+        actionId: input.actionId,
+        ...(input.questionIds?.length
+          ? { questionIds: input.questionIds }
+          : {}),
+        ...(input.saveAsStandingRule
+          ? {
+              saveAsStandingRule: true,
+              ...(ruleLabel ? { ruleLabel } : {}),
+            }
+          : {}),
+      },
+      {
+        onSuccess: (result) => toast.success(clusterDecisionNotice(result)),
+        onError: (error) => showErrorToast(error, "Couldn't answer this group"),
+        onSettled: options.onSettled,
+      },
+    );
+  };
+  return {
+    apply,
+    pending: mutation.isPending,
+    error: mutation.error,
+    reset: mutation.reset,
+    result: mutation.data,
   };
 }

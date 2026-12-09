@@ -1,19 +1,30 @@
 import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-fields";
 
+import { normalizeRawVsCleanDescriptor } from "~/server/domains/financial-transaction/policy/bipartite-dedup";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { canonicalDescriptor } from "~/server/domains/financial-transaction/policy/statement-account";
 
 type Descriptor = { rawDescription: string | null; merchant: string | null };
 
-/** Whether a raw description or merchant of each names the same descriptor. */
+/**
+ * Whether a raw description or merchant of each names the same descriptor:
+ * spelled alike, or one card's raw descriptor (`APLPAY BLUE CAFE 0042 CITY
+ * ST`) and another export's cleaned name (`Blue Cafe`) for one merchant.
+ */
 function sharesDescriptor(left: Descriptor, right: Descriptor): boolean {
+  const rightLabels = [right.rawDescription, right.merchant];
+  const rightMerchants = rightLabels.map((candidate) =>
+    normalizeRawVsCleanDescriptor(candidate ?? ""),
+  );
   return [left.rawDescription, left.merchant].some((label) => {
     const normalized = canonicalDescriptor(label ?? "");
+    const merchant = normalizeRawVsCleanDescriptor(label ?? "");
     return (
-      normalized.length > 0 &&
-      [right.rawDescription, right.merchant].some(
-        (candidate) => canonicalDescriptor(candidate ?? "") === normalized,
-      )
+      (normalized.length > 0 &&
+        rightLabels.some(
+          (candidate) => canonicalDescriptor(candidate ?? "") === normalized,
+        )) ||
+      (merchant.length > 0 && rightMerchants.includes(merchant))
     );
   });
 }

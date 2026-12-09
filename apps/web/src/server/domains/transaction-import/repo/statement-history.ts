@@ -52,6 +52,28 @@ type HistoryRow = {
 type Selector = z.infer<typeof statementHistorySelector>;
 type HistoryOut = z.infer<typeof statementHistoryOut>;
 
+/**
+ * Reconcile options a caller adds on top of what history acceptance sets
+ * itself, such as active standing rules and the AI triage judge.
+ */
+export type HistoryReconcileOptions = Omit<
+  NonNullable<Parameters<typeof reconcileBankTransaction>[2]>,
+  "actor" | "skipDownstream" | "preloadedAccounts" | "requireHistoricalAttach"
+>;
+
+/**
+ * The page predicate for one selected account: heads stored on it, heads
+ * intake could not resolve yet, and heads whose account a member assigned
+ * (the assignment wins over the stored column, so the row check decides).
+ */
+export function selectedAccountSql(accountId: string | null): SQL {
+  if (!accountId) return sql``;
+  return sql`AND (o."accountId" = ${accountId}::uuid OR o."accountId" IS NULL
+    OR EXISTS (SELECT 1 FROM "Decision" d
+      WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
+        AND d.channel = ${"assignment"} AND d.slot = 'accountId'))`;
+}
+
 /** A retained occurrence on a resolved account, as the preview neighbor check sees it. */
 export type HistoryNeighbor = {
   occurrenceId: string;
@@ -184,9 +206,16 @@ export async function acceptStatementHistory(
   db: Database,
   actor: ActorContext,
   history: Selector,
+  reconcileOptions: HistoryReconcileOptions = {},
 ): Promise<HistoryOut> {
   const runPage = async (tx: Database): Promise<HistoryOut> => {
     const q = repositoryQueries(tx);
+    // One roster serves account resolution here and every head's reconcile.
+    const roster = await loadLiveEnrichedAccounts(tx);
+    const selectedAccount =
+      "accountId" in history
+        ? (roster.find((a) => a.shortcode === history.accountId)?.id ?? null)
+        : null;
     const selectedDates = sql`true
       ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
       ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
@@ -240,13 +269,10 @@ export async function acceptStatementHistory(
     const readBatch = async (after: string | null, limit: number) =>
       (
         await readRows(
-          sql`AND (${selectedDates}) ${actionable} ${after ? sql`AND o.shortcode > ${after}` : sql``}
+          sql`AND (${selectedDates}) ${actionable} ${selectedAccountSql(selectedAccount)} ${after ? sql`AND o.shortcode > ${after}` : sql``}
           ORDER BY o.shortcode LIMIT ${limit}`,
         )
       ).rows;
-
-    // One roster serves account resolution here and every head's reconcile.
-    const roster = await loadLiveEnrichedAccounts(tx);
 
     const resolveAccount = (row: HistoryRow) => {
       let account = roster.find(
@@ -384,16 +410,19 @@ export async function acceptStatementHistory(
           : ("member" as const);
     const actorId = actor.agentId ?? actor.userId;
 
+    let attached = 0;
     const applied = await applyHistoryHeads(
       heads,
       (head) =>
         reconcileBankTransaction(tx, head.observationId, {
+          ...reconcileOptions,
           actor,
           skipDownstream: true,
           preloadedAccounts: roster,
           requireHistoricalAttach: head.ownershipConflict,
         }),
       async (_head, outcome) => {
+        if (outcome.kind === "attached") attached++;
         if (!outcome.needsPurchaseReconcile) return;
         await reconcilePurchaseOrder(
           tx,
@@ -425,6 +454,7 @@ export async function acceptStatementHistory(
 
     return {
       accepted: applied.acceptedHeads.length,
+      attached,
       alreadyBooked,
       skipped,
       nextAfter,

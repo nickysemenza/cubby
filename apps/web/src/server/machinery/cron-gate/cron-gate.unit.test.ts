@@ -146,4 +146,52 @@ describe("CronGateDurableObjectImpl", () => {
       expiresAtMs: now + 125_000,
     });
   });
+
+  it("isolates sibling pools whose names contain LIKE wildcards", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const now = 1_700_000_000_000;
+    const lease = { maxSlots: 1, leaseMs: 60_000, nowMs: now };
+
+    for (const pool of ["mail_import", "mailXimport", "mail%", "mail"]) {
+      expect(await gate.acquireSlot(pool, "run-1", lease)).toMatchObject({
+        acquired: true,
+        activeCount: 1,
+      });
+    }
+    expect(await gate.activeSlotCount("mail_import", now)).toBe(1);
+    expect(await gate.activeSlotCount("mail%", now)).toBe(1);
+    expect(await gate.activeSlotCount("mail", now)).toBe(1);
+    expect(await gate.activeSlotCount("mai", now)).toBe(0);
+
+    await gate.releaseSlot("mail%", "run-1");
+    expect(await gate.activeSlotCount("mail%", now)).toBe(0);
+    expect(await gate.activeSlotCount("mail", now)).toBe(1);
+    expect((await gate.status(now)).activeSlots).toMatchObject({
+      mail_import: 1,
+      mailXimport: 1,
+      mail: 1,
+    });
+  });
+
+  it("scans long pool names without a LIKE pattern-length failure", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const now = 1_700_000_000_000;
+    const pool = "p".repeat(60_000);
+
+    expect(
+      await gate.acquireSlot(pool, "run-1", {
+        maxSlots: 1,
+        leaseMs: 60_000,
+        nowMs: now,
+      }),
+    ).toMatchObject({ acquired: true, activeCount: 1 });
+    expect(
+      await gate.acquireSlot(pool, "run-2", {
+        maxSlots: 1,
+        leaseMs: 60_000,
+        nowMs: now + 61_000,
+      }),
+    ).toMatchObject({ acquired: true, activeCount: 1 });
+    expect((await gate.status(now + 200_000)).activeSlots).toEqual({});
+  });
 });

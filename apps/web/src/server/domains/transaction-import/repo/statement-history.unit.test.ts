@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 
 import type { ReconcileBankTransactionResult } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
@@ -5,6 +6,7 @@ import {
   applyHistoryHeads,
   previewNeighborFlags,
   scanHistoryPage,
+  selectedAccountSql,
   type HistoryNeighbor,
 } from "~/server/domains/transaction-import/repo/statement-history";
 
@@ -200,5 +202,22 @@ describe("previewNeighborFlags", () => {
       otherSourceWithin3Days: false,
       otherSourceBeyond3Days: false,
     });
+  });
+});
+
+describe("selectedAccountSql", () => {
+  const dialect = new PgDialect();
+  const account = "00000000-0000-4000-8000-00000000d001";
+
+  it("adds no predicate without a selected account", () => {
+    expect(dialect.sqlToQuery(selectedAccountSql(null)).sql).toBe("");
+  });
+
+  it("pushes the stored account into SQL while keeping unresolved and member-assigned heads", () => {
+    const query = dialect.sqlToQuery(selectedAccountSql(account));
+    expect(query.sql).toContain('o."accountId" = $1::uuid');
+    expect(query.sql).toContain('o."accountId" IS NULL');
+    expect(query.sql).toContain("d.slot = 'accountId'");
+    expect(query.params).toEqual([account, "assignment"]);
   });
 });

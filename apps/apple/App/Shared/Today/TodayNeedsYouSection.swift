@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecords
@@ -11,16 +12,16 @@ struct TodayNeedsYouRows: View {
     let model: TodayNeedsYouModel
     var style: Style = .rows
     @State private var destination: ReviewDestination?
+    @Environment(AppModel.self) private var appModel
 
     var body: some View {
         if let digest = model.digest {
             ForEach(digest.groups, id: \.clusterKey) { group in
-                // One grouped action card per cluster. A duplicate or conflict names both compared
-                // records; Review opens the cluster in Work (`/work?cluster=`).
+                // One grouped action card per cluster. A duplicate or conflict names the compared
+                // records; Review opens the native cluster triage sheet.
                 let primary = group.sample.primaryRef
-                let secondary = group.sample.secondaryRef
                 Button {
-                    destination = ReviewDestination(cluster: group.clusterKey)
+                    destination = .cluster(group.clusterKey)
                 } label: {
                     HStack(spacing: CubbyTokens.Space.sm) {
                         if let entity = primary.flatMap({ EntityKey(rawValue: $0.entity.rawValue) }) {
@@ -33,8 +34,8 @@ struct TodayNeedsYouRows: View {
                                 .foregroundStyle(CubbyTokens.foreground)
                             if let primary {
                                 Text(
-                                    [primary.id, secondary?.id].compactMap { $0 }
-                                        .joined(separator: " vs ")
+                                    Self.refsLine(
+                                        primary: primary, candidates: group.sample.candidateRefs)
                                 )
                                 .font(.caption.monospaced())
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -42,6 +43,9 @@ struct TodayNeedsYouRows: View {
                             }
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
+                        if let suggestion = group.sample.aiSuggestion {
+                            NeedsYouAIBadge(confidence: suggestion.confidence)
+                        }
                         // Cards sit under a heading that already carries the citron total, so each
                         // cluster states its own count plainly rather than repeating the badge.
                         if style == .cards {
@@ -65,7 +69,7 @@ struct TodayNeedsYouRows: View {
                     .modifier(ClusterFrame(style: style, isProposal: false))
             }
             Button(digest.totalCount == 0 ? "Open Work" : "Open Work · \(digest.totalCount.formatted())") {
-                destination = ReviewDestination(cluster: nil)
+                destination = .work
             }
             .buttonStyle(.plain)
             .foregroundStyle(CubbyTokens.interaction)
@@ -76,8 +80,13 @@ struct TodayNeedsYouRows: View {
             // digest is never cleared once loaded, so this row is a stable presenter. A separate
             // zero-height presenter drew a phantom 44pt List cell.
             .sheet(item: $destination, onDismiss: { Task { await model.refresh() } }) { target in
-                NavigationStack {
-                    HostedWorkspaceView(surface: .work(cluster: target.cluster), title: "Work")
+                switch target {
+                case .cluster(let clusterKey):
+                    NeedsYouClusterTriageSheet(clusterKey: clusterKey, client: appModel.client)
+                case .work:
+                    NavigationStack {
+                        HostedWorkspaceView(surface: .work(cluster: nil), title: "Work")
+                    }
                 }
             }
         } else if model.error == nil {
@@ -118,8 +127,24 @@ struct TodayNeedsYouRows: View {
         }
     }
 
-    private struct ReviewDestination: Identifiable {
-        let cluster: String?
-        var id: String { cluster ?? "work" }
+    /// "primary vs secondary", or "primary vs N candidates" for a multi-candidate duplicate.
+    private static func refsLine(primary: NeedsYouEntityRef, candidates: [NeedsYouEntityRef]) -> String {
+        switch candidates.count {
+        case 0: primary.id
+        case 1: "\(primary.id) vs \(candidates[0].id)"
+        default: "\(primary.id) vs \(candidates.count.formatted()) candidates"
+        }
+    }
+
+    private enum ReviewDestination: Identifiable {
+        case cluster(String)
+        case work
+
+        var id: String {
+            switch self {
+            case .cluster(let key): "cluster/\(key)"
+            case .work: "work"
+            }
+        }
     }
 }

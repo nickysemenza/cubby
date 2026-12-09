@@ -20,6 +20,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { groupBy, uniq, isEqual } from "es-toolkit";
 
+import { LOAN_ESCROW_DISBURSEMENT_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
@@ -37,10 +38,11 @@ import {
   ledgerParty,
   financialTransaction,
   purchase,
+  sourceTransactionRecord,
   spendingCategory,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { decision } from "~/server/db/tables/field-provenance";
+import { answer, decision } from "~/server/db/tables/field-provenance";
 import { readExpenseAttributionParties } from "~/server/domains/expense/repo/expense-attribution";
 import {
   expenseSpendingCategoryResolutionSql,
@@ -63,11 +65,19 @@ import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { loadLiveEnrichedAccounts } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
+import { resolveRawDescription } from "~/server/domains/transaction-import/policy/source-intake-plan";
+import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
+import {
+  statementEffectiveMovement,
+  statementLoanInput,
+  type StatementLoanAccount,
+} from "~/server/domains/transaction-import/policy/statement-effective-movement";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { constraintViolation } from "~/server/errors/app-error";
@@ -464,6 +474,164 @@ function loanBookingSupported(
   });
 }
 
+type EscrowEvidenceRecord = Pick<
+  typeof sourceTransactionRecord.$inferSelect,
+  | "source"
+  | "accountDescriptor"
+  | "providerAccountId"
+  | "providerData"
+  | "providerAmount"
+  | "rawDescription"
+  | "merchant"
+  | "sourceCategory"
+>;
+
+/**
+ * One bank event's own statement rows prove an escrow movement when, on a
+ * verified household-loan binding, any row reads as an escrow disbursement or
+ * escrow refund. Loan payments and unverified (`loan_unknown`) rows never do.
+ */
+export function statementProvesLoanEscrow(
+  records: readonly EscrowEvidenceRecord[],
+  account: StatementLoanAccount,
+  accounts: readonly StatementLoanAccount[],
+): boolean {
+  const observations = records.map((record) => ({
+    providerAccountId: statementProviderAccountId(
+      record.source,
+      record.providerAccountId,
+      record.providerData,
+    ),
+  }));
+  return records.some((record, index) => {
+    const { movementClass } = statementEffectiveMovement({
+      providerAmountMinor: record.providerAmount,
+      description: resolveRawDescription(record),
+      merchant: record.merchant,
+      sourceCategory: record.sourceCategory,
+      loan: statementLoanInput(
+        {
+          source: record.source,
+          account: record.accountDescriptor,
+          providerAccountId: observations[index]!.providerAccountId,
+        },
+        account,
+        accounts,
+        observations,
+      ),
+    });
+    return (
+      movementClass === "escrow_disbursement" ||
+      movementClass === "escrow_refund"
+    );
+  });
+}
+
+const ESCROW_ANSWER_FEATURES = [
+  LOAN_ESCROW_DISBURSEMENT_FEATURE.feature,
+  `statement-history-${LOAN_ESCROW_DISBURSEMENT_FEATURE.feature}`,
+];
+
+/**
+ * Add the household-loan bookings whose escrow movement is proven in
+ * Postgres: the accepted statement rows classify as escrow, or a confident
+ * cached escrow `Answer` names the transaction or its statement event.
+ * `supportedLoanEscrow` still enforces the kind and sign afterwards.
+ */
+async function withProvenLoanEscrow(
+  db: Database,
+  inputs: readonly FinancialBookingInput[],
+  rows: readonly { id: string }[],
+  bookingAccounts: readonly Parameters<typeof liveHouseholdLoan>[0][],
+  authorized: ReadonlySet<string>,
+): Promise<ReadonlySet<string>> {
+  const candidates = inputs.flatMap((input, index) =>
+    !authorized.has(input.transactionId) &&
+    liveHouseholdLoan(bookingAccounts[index])
+      ? [
+          {
+            code: input.transactionId,
+            id: rows[index]!.id,
+            accountId: bookingAccounts[index]!.id,
+          },
+        ]
+      : [],
+  );
+  if (!candidates.length) return authorized;
+  const q = getDb(db);
+  const transactionIds = uniq(candidates.map((candidate) => candidate.id));
+  const heads = await q
+    .select({
+      id: sourceTransactionRecord.id,
+      transactionId: sourceTransactionRecord.acceptedTransactionId,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        // SAFETY: ids come from the live transaction rows read above.
+        inArray(
+          sourceTransactionRecord.acceptedTransactionId,
+          transactionIds as never[],
+        ),
+        sql`${sourceTransactionRecord.id} = ${sourceTransactionRecord.eventId}`,
+        notDeleted(sourceTransactionRecord),
+      ),
+    );
+  const [records, answers, accounts] = await Promise.all([
+    heads.length
+      ? q
+          .select()
+          .from(sourceTransactionRecord)
+          .where(
+            and(
+              inArray(
+                sourceTransactionRecord.eventId,
+                heads.map((head) => head.id),
+              ),
+              notDeleted(sourceTransactionRecord),
+            ),
+          )
+      : Promise.resolve([]),
+    q
+      .select({ recordKey: answer.recordKey })
+      .from(answer)
+      .where(
+        and(
+          inArray(answer.feature, ESCROW_ANSWER_FEATURES),
+          inArray(answer.recordKey, [
+            ...transactionIds.map((id) => `financialTransaction:${id}`),
+            ...heads.map((head) => `sourceTransactionRecord:${head.id}`),
+          ]),
+          sql`(
+            (coalesce(${answer.output}->'value'->>'selectedIndex', ${answer.output}->>'selectedIndex') = '0'
+              AND coalesce(${answer.output}->'value'->>'confidence', ${answer.output}->>'confidence', '') <> ${"low"})
+            OR coalesce(${answer.output}->>'value', ${answer.output} #>> '{}') = ${"escrow_disbursement"})`,
+        ),
+      ),
+    loadLiveEnrichedAccounts(db),
+  ]);
+  const answered = new Set(answers.map((row) => row.recordKey));
+  const proven = new Set(authorized);
+  for (const candidate of candidates) {
+    const events = heads.filter((head) => head.transactionId === candidate.id);
+    const account = accounts.find((row) => row.id === candidate.accountId);
+    const byAnswer =
+      answered.has(`financialTransaction:${candidate.id}`) ||
+      events.some((head) => answered.has(`sourceTransactionRecord:${head.id}`));
+    const byStatement =
+      !!account &&
+      events.some((head) =>
+        statementProvesLoanEscrow(
+          records.filter((record) => record.eventId === head.id),
+          account,
+          accounts,
+        ),
+      );
+    if (byAnswer || byStatement) proven.add(candidate.code);
+  }
+  return proven;
+}
+
 async function previewFinancialBookings(
   db: Database,
   raws: readonly FinancialBookingInput[],
@@ -815,6 +983,13 @@ async function prepareBookingPreviews(
       ? proofs.get(accountPurchaserKey(account.id, date))
       : undefined,
   );
+  const escrowIds = await withProvenLoanEscrow(
+    db,
+    inputs,
+    rows,
+    dated.map(({ account }) => account),
+    loanEscrowIds,
+  );
   for (const [index, input] of inputs.entries()) {
     const refusal = assignBookingPurchaser(
       input,
@@ -822,7 +997,7 @@ async function prepareBookingPreviews(
       rows[index]!,
       Boolean(purchaseIds[index]),
       purchaserProofs[index],
-      loanEscrowIds,
+      escrowIds,
     );
     if (refusal) return constraintViolation(refusal);
   }

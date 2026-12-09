@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema } from "./identifiers";
+import { standingRuleDraftSchema } from "./standing-rule";
 
 export const shortcodeEntitySchema = z.enum(shortcodeEntities);
 
@@ -9,6 +10,7 @@ const needsYouKindSchema = z.enum([
   "unmapped_account",
   "duplicate_or_conflict",
   "ambiguous_purchaser",
+  "triage_decision",
 ]);
 
 const needsYouActionKindSchema = z.enum([
@@ -16,6 +18,8 @@ const needsYouActionKindSchema = z.enum([
   "merge_same",
   "keep_distinct",
   "set_purchaser",
+  "classify_kind",
+  "approve_rule",
   "dismiss",
 ]);
 
@@ -43,40 +47,58 @@ const needsYouActionWireSchema = z.strictObject({
 export type NeedsYouActionWire = z.infer<typeof needsYouActionWireSchema>;
 
 /**
- * Wire representation of one open NeedsYouQuestion (ADR 0036 strict 3-item contract).
- * `duplicate_or_conflict` questions ALWAYS carry both `primaryRef` and `secondaryRef`.
+ * An AI recommendation stored in `NeedsYouQuestion.metadata.aiSuggestion`.
+ * `actionId` names one of the card's offered actions; `proposedRule` is the
+ * StandingRule a "Save as rule" answer would create.
+ */
+export const needsYouAiSuggestionSchema = z.strictObject({
+  actionId: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+  rationale: z.string().min(1),
+  proposedRule: standingRuleDraftSchema.nullable().optional(),
+});
+export type NeedsYouAiSuggestion = z.infer<typeof needsYouAiSuggestionSchema>;
+
+const questionBase = {
+  id: z.uuid(),
+  clusterKey: z.string().min(1),
+  clusterCount: z.number().int().positive(),
+  prompt: z.string().min(1),
+  createdAt: z.iso.datetime(),
+  primaryRef: needsYouEntityRefSchema,
+  aiSuggestion: needsYouAiSuggestionSchema.optional(),
+};
+
+/**
+ * Wire representation of one open NeedsYouQuestion (ADR 0036).
+ * A `duplicate_or_conflict` card is one per primary record: a single compared
+ * record arrives as `secondaryRef`; several arrive as `candidateRefs` with a
+ * null `secondaryRef`. A `triage_decision` card asks how to classify one
+ * record and usually carries an `aiSuggestion`.
  */
 export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
   z.strictObject({
-    id: z.uuid(),
+    ...questionBase,
     kind: z.literal("unmapped_account"),
-    clusterKey: z.string().min(1),
-    clusterCount: z.number().int().positive(),
-    prompt: z.string().min(1),
-    createdAt: z.iso.datetime(),
-    primaryRef: needsYouEntityRefSchema,
     secondaryRef: z.null(),
     actions: z.array(needsYouActionWireSchema).min(1),
   }),
   z.strictObject({
-    id: z.uuid(),
+    ...questionBase,
     kind: z.literal("duplicate_or_conflict"),
-    clusterKey: z.string().min(1),
-    clusterCount: z.number().int().positive(),
-    prompt: z.string().min(1),
-    createdAt: z.iso.datetime(),
-    primaryRef: needsYouEntityRefSchema,
-    secondaryRef: needsYouEntityRefSchema,
+    secondaryRef: needsYouEntityRefSchema.nullable(),
+    candidateRefs: z.array(needsYouEntityRefSchema).optional(),
     actions: z.array(needsYouActionWireSchema).min(2),
   }),
   z.strictObject({
-    id: z.uuid(),
+    ...questionBase,
     kind: z.literal("ambiguous_purchaser"),
-    clusterKey: z.string().min(1),
-    clusterCount: z.number().int().positive(),
-    prompt: z.string().min(1),
-    createdAt: z.iso.datetime(),
-    primaryRef: needsYouEntityRefSchema,
+    secondaryRef: z.null(),
+    actions: z.array(needsYouActionWireSchema).min(1),
+  }),
+  z.strictObject({
+    ...questionBase,
+    kind: z.literal("triage_decision"),
     secondaryRef: z.null(),
     actions: z.array(needsYouActionWireSchema).min(1),
   }),

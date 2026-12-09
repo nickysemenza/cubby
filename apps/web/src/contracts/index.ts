@@ -66,6 +66,7 @@ export { runDetailContract } from "./run-detail.contract";
 export { searchContract, searchStreamsContract } from "./search.contract";
 export { sourceTransactionRecordContract } from "./source-transaction-record.contract";
 export { spendingClassificationContract } from "./spending-classification.contract";
+export { standingRulesContract } from "./standing-rules.contract";
 export { taskContract } from "./task.contract";
 export { upcContract } from "./upc.contract";
 export { usdaFoodContract } from "./usda.contract";

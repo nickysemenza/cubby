@@ -1,0 +1,279 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  TRIAGE_DUPLICATE_JUDGE_FEATURE,
+  TRIAGE_P2P_COUNTERPARTY_FEATURE,
+  TRIAGE_STATEMENT_KIND_FEATURE,
+  statementKindSubject,
+  type TriageStatementKind,
+} from "~/server/ai/policy/triage-features";
+import type { Database } from "~/server/db/database";
+
+import {
+  createBankTriageJudge,
+  DEFAULT_TRIAGE_MAX_COST_MICROS,
+  HIGH_CONFIDENCE_THRESHOLD,
+  isAutoApplyEligible,
+  NON_SPENDING_AUTO_APPLY_CAP_MINOR,
+  runAiTriageFunnel,
+  SPENDING_AUTO_APPLY_CAP_MINOR,
+  type TriageFunnelPorts,
+} from "./triage-funnel";
+
+// The funnel touches the database only through its ports.
+const db = {} as Database;
+
+const answer = (kind: TriageStatementKind["kind"]): TriageStatementKind => ({
+  kind,
+  confidence: 0.9,
+  rationale: "Synthetic rationale.",
+  suggestedRulePattern: null,
+});
+
+/** In-memory Answer store and a model that answers `purchase` at a fixed cost. */
+function fakePorts(costMicros = 1_000) {
+  const stored = new Map<string, unknown>();
+  const calls: string[] = [];
+  const ports: TriageFunnelPorts = {
+    async readAnswers(hashes) {
+      return new Map(
+        hashes.flatMap((hash) =>
+          stored.has(hash) ? [[hash, stored.get(hash)] as const] : [],
+        ),
+      );
+    },
+    async writeAnswer(row) {
+      stored.set(row.inputHash, row.output);
+    },
+    async call(feature, subject) {
+      calls.push(subject);
+      return {
+        value: feature.schema.parse(
+          feature.feature === TRIAGE_STATEMENT_KIND_FEATURE.feature
+            ? answer("purchase")
+            : feature.feature === TRIAGE_P2P_COUNTERPARTY_FEATURE.feature
+              ? {
+                  counterparty: "person",
+                  personName: "Robin Example",
+                  memo: null,
+                  confidence: 0.9,
+                  rationale: "Synthetic.",
+                }
+              : {
+                  verdict: "uncertain",
+                  targetTransactionId: null,
+                  confidence: 0.5,
+                  rationale: "Synthetic.",
+                },
+        ),
+        model: "synthetic-model",
+        costMicros,
+      };
+    },
+  };
+  return { ports, stored, calls };
+}
+
+const rows = [
+  { id: 1, descriptor: "SQ *MAPLE LANE CAFE 0042 SAN FRANCISCO CA" },
+  { id: 2, descriptor: "SQ *MAPLE LANE CAFE 0077 SAN FRANCISCO CA" },
+  { id: 3, descriptor: "CEDAR HARDWARE #12" },
+];
+const keyFor = (row: (typeof rows)[number]) =>
+  statementKindSubject({
+    rawDescription: row.descriptor,
+    merchant: null,
+    sourceCategory: "Shopping",
+    accountKind: "credit_card",
+    amountMinor: 1_250n,
+  });
+
+describe("auto-apply gates", () => {
+  it("exposes the drain's ceilings", () => {
+    expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(2_000_000);
+    expect(SPENDING_AUTO_APPLY_CAP_MINOR).toBe(100_000n);
+    expect(NON_SPENDING_AUTO_APPLY_CAP_MINOR).toBe(500_000n);
+    expect(HIGH_CONFIDENCE_THRESHOLD).toBe(0.85);
+  });
+
+  it("applies strictly under the spending cap and the non-spending cap", () => {
+    const at = (
+      kind: Parameters<typeof isAutoApplyEligible>[0]["kind"],
+      amount: bigint,
+    ) => isAutoApplyEligible({ confidence: 0.9, absAmountMinor: amount, kind });
+    expect(at("purchase", 99_999n)).toBe(true);
+    expect(at("purchase", 100_000n)).toBe(false);
+    expect(at("p2p_outflow", -99_999n)).toBe(true);
+    expect(at("duplicate_attach", 100_000n)).toBe(false);
+    expect(at("account_transfer", 499_999n)).toBe(true);
+    expect(at("income", 500_000n)).toBe(false);
+  });
+
+  it("holds low confidence at any amount", () => {
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.84,
+        absAmountMinor: 100n,
+        kind: "fee",
+      }),
+    ).toBe(false);
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.7,
+        absAmountMinor: 100n,
+        kind: "fee",
+        threshold: 0.6,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("runAiTriageFunnel", () => {
+  it("collapses items onto canonical keys and prices a dry run without calling", async () => {
+    const { ports, calls } = fakePorts();
+    const result = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        dryRun: true,
+      },
+      ports,
+    );
+    expect(calls).toEqual([]);
+    expect(result).toMatchObject({
+      uniqueKeys: 2,
+      cachedCount: 0,
+      uncachedCount: 2,
+      paidCalls: 0,
+      estimatedCostMicros: 2_000,
+      spentCostMicros: 0,
+      maxCostMicros: DEFAULT_TRIAGE_MAX_COST_MICROS,
+      exceedsBudget: false,
+    });
+    expect(result.items.map((item) => item.source)).toEqual([
+      "dry_run",
+      "dry_run",
+      "dry_run",
+    ]);
+  });
+
+  it("asks once per key, stores the answer, and replays it from the cache", async () => {
+    const { ports, calls } = fakePorts();
+    const spent = { value: 0 };
+    const first = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        spentCostMicros: spent,
+      },
+      ports,
+    );
+    expect(calls).toHaveLength(2);
+    expect(first.paidCalls).toBe(2);
+    expect(spent.value).toBe(2_000);
+    expect(first.items.map((item) => item.result?.kind)).toEqual([
+      "purchase",
+      "purchase",
+      "purchase",
+    ]);
+
+    const replay = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        dryRun: true,
+      },
+      ports,
+    );
+    expect(replay).toMatchObject({
+      cachedCount: 2,
+      uncachedCount: 0,
+      estimatedCostMicros: 0,
+    });
+    expect(replay.items.every((item) => item.source === "cache")).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("stops before the call that would cross the ceiling", async () => {
+    const { ports, calls } = fakePorts();
+    const result = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        maxCostMicros: 1_500,
+      },
+      ports,
+    );
+    expect(calls).toHaveLength(1);
+    expect(result.items.map((item) => item.source)).toEqual([
+      "model",
+      "model",
+      "over_budget",
+    ]);
+    expect(result.spentCostMicros).toBe(1_000);
+  });
+
+  it("flags a dry run whose estimate exceeds the ceiling", async () => {
+    const { ports } = fakePorts();
+    const result = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        dryRun: true,
+        maxCostMicros: 1_500,
+      },
+      ports,
+    );
+    expect(result.exceedsBudget).toBe(true);
+  });
+
+  it("holds only the key whose answer failed", async () => {
+    const { ports } = fakePorts();
+    const failing: TriageFunnelPorts = {
+      ...ports,
+      async call(feature, subject) {
+        if (subject === keyFor(rows[2]!)) throw new Error("Synthetic refusal");
+        return ports.call(feature, subject);
+      },
+    };
+    const result = await runAiTriageFunnel(
+      db,
+      { feature: TRIAGE_STATEMENT_KIND_FEATURE, items: rows, keyFor },
+      failing,
+    );
+    expect(result.items[0]?.source).toBe("model");
+    expect(result.items[2]).toMatchObject({
+      source: "failed",
+      result: null,
+      error: "Synthetic refusal",
+    });
+  });
+});
+
+describe("createBankTriageJudge", () => {
+  it("answers each question through the shared budget until it is spent", async () => {
+    const { ports } = fakePorts(700);
+    const judge = createBankTriageJudge(db, { ports });
+    // Each call reserves the 1,000-micro estimate: the third would pass 2,000.
+    const budget = { maxCostMicros: 2_000, spentCostMicros: { value: 0 } };
+    expect((await judge.statementKind("kind-subject", budget))?.kind).toBe(
+      "purchase",
+    );
+    expect(
+      (await judge.p2pCounterparty("p2p-subject", budget))?.counterparty,
+    ).toBe("person");
+    expect(budget.spentCostMicros.value).toBe(1_400);
+    expect(await judge.duplicate("duplicate-subject", budget)).toBeNull();
+    expect(TRIAGE_DUPLICATE_JUDGE_FEATURE.tier).toBe("fast");
+  });
+});

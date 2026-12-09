@@ -5,7 +5,12 @@ import type {
 import { workQueueRecordInput } from "@cubby/schemas/work-queue";
 import { useQuery } from "@tanstack/react-query";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  AiSuggestionNote,
+  ComparedRefs,
+  comparedRefs,
+  orderBySuggestion,
+} from "~/entity/machinery/needs-you-parts";
 import { useNeedsYouDecision } from "~/entity/machinery/needs-you-triage";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -27,18 +32,23 @@ export function useRecordNeedsYou(id: string, enabled = true) {
   };
 }
 
-/** The other record a question compares this one with, if any. */
-function counterpart(
+/**
+ * The other records a question compares this one with: the card's compared
+ * records when this record is its primary, otherwise its primary record.
+ */
+function counterparts(
   item: NeedsYouQuestionWire,
   recordId: string,
-): NeedsYouEntityRef | null {
-  if (item.kind !== "duplicate_or_conflict") return null;
-  return item.primaryRef.id === recordId ? item.secondaryRef : item.primaryRef;
+): NeedsYouEntityRef[] {
+  if (item.kind !== "duplicate_or_conflict") return [];
+  if (item.primaryRef.id !== recordId) return [item.primaryRef];
+  return comparedRefs(item).filter((ref) => ref.id !== recordId);
 }
 
 /**
- * One open question on a record's detail strip: its prompt, the record it is
- * compared with, and its answers keyed by action id.
+ * One open question on a record's detail strip: its prompt, the records it is
+ * compared with, any AI recommendation, and its answers keyed by action id
+ * (the recommended one first and filled).
  */
 export function RecordNeedsYouQuestion({
   item,
@@ -48,30 +58,33 @@ export function RecordNeedsYouQuestion({
   recordId: string;
 }) {
   const decision = useNeedsYouDecision();
-  const other = counterpart(item, recordId);
+  const others = counterparts(item, recordId);
   if (decision.answered.has(item.id))
     return <output className="text-xs text-muted-foreground">Answered.</output>;
+  const suggestedId = item.aiSuggestion?.actionId;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="min-w-0 text-foreground">{item.prompt}</span>
-      {other ? (
-        <EntityRefLink
-          entity={other.entity}
-          id={other.id}
-          name={other.label ?? undefined}
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 text-foreground">{item.prompt}</span>
+        <ComparedRefs refs={others} />
+        {orderBySuggestion(item.actions, item.aiSuggestion).map((action) => (
+          <Button
+            key={action.id}
+            size="xs"
+            variant={action.id === suggestedId ? "default" : "outline"}
+            disabled={decision.pendingKey === item.id}
+            onClick={() => decision.apply(item, action)}
+          >
+            {action.label}
+          </Button>
+        ))}
+      </div>
+      {item.aiSuggestion ? (
+        <AiSuggestionNote
+          suggestion={item.aiSuggestion}
+          actions={item.actions}
         />
       ) : null}
-      {item.actions.map((action) => (
-        <Button
-          key={action.id}
-          size="xs"
-          variant="outline"
-          disabled={decision.pendingKey === item.id}
-          onClick={() => decision.apply(item, action)}
-        >
-          {action.label}
-        </Button>
-      ))}
     </div>
   );
 }

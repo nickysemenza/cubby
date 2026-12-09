@@ -37,6 +37,7 @@ import { readMailImportSettings } from "~/server/domains/purchase-import/repo/ma
 import { admitRetainedMailClassification } from "~/server/domains/purchase-import/service/gmail/retained-classification-admission";
 import { pollDueTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
 import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
+import { executeDrainStatementHistoryPage } from "~/server/domains/transaction-import/service/drain-statement-history";
 import { withWorkContext } from "~/server/errors/work-errors";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
@@ -562,6 +563,9 @@ async function runBackgroundJobV4(
       return;
     case "push_deliver":
       await dispatchBackgroundAlerts(db);
+      return;
+    case "drain_statement_history":
+      await executeDrainStatementHistoryPage(db, message);
       return;
     default: {
       const unreachable: never = message;
