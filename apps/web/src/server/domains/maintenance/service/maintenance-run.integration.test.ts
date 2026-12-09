@@ -408,8 +408,6 @@ describe("maintenance Run", () => {
       expireAfter: null,
       expired: 0,
       reconciled: 0,
-      answerIdentitiesBackfilled: 0,
-      asksPruned: 0,
       answersPruned: 0,
       aiUsageRolledUp: 0,
       runInputsStripped: 0,

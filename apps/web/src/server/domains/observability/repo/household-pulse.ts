@@ -9,6 +9,7 @@ import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
+import { countOpenNeedsYouQuestions } from "~/server/domains/needs-you/repo/needs-you";
 import {
   activityMember,
   outcomeItems,
@@ -21,7 +22,6 @@ import {
   readArrivals,
   readLatestPhoto,
 } from "~/server/domains/observability/repo/pulse-evidence";
-import { countNeedsYou } from "~/server/kernel/api";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 
 const day = 86_400_000;
@@ -148,7 +148,7 @@ export async function readHouseholdPulse(
       ]);
       const [items, needsYouCount] = await Promise.all([
         outcomeItems(db, start, member.since ?? start),
-        countNeedsYou(db, member.id),
+        countOpenNeedsYouQuestions(db, member.id).then((open) => open.count),
       ]);
       const calendar = await calendarRead;
       const calendarConnected = Boolean(

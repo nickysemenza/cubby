@@ -85,6 +85,10 @@ export const householdDaySqlText = (timestamp: string): string =>
 export const householdDaySql = (column: AnyColumn | SQL): SQL =>
   sql`((${column} AT TIME ZONE 'UTC') AT TIME ZONE ${sql.raw(`'${HOUSEHOLD_TIMEZONE}'`)})::date`;
 
+/** Formats a UTC `timestamp` expression as an ISO-8601 instant string. */
+export const isoTimestampSql = (expression: SQL): SQL =>
+  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
 const LAST_PLAIN_DATE = "9999-12-31";
 
 /**

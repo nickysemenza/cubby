@@ -1,7 +1,5 @@
 /** Persistence seam for the catalog-wide conversion projection. */
-import { productCoverageProblemQueries } from "@cubby/schemas/entity-definitions/problems/queries/product-coverage";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { sourceActor, type KernelGap } from "@cubby/schemas/kernel/stage";
 import type { ProductConversionCoverageFreshness } from "@cubby/schemas/problems";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -19,7 +17,6 @@ import {
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { publishDerivedWorkGaps } from "~/server/generic/data-quality/repo/work-gaps";
 
 export const PRODUCT_CONVERSION_EVIDENCE_WAIT =
   "Waiting for a source-backed conversion that connects this Product’s measurement units.";
@@ -149,55 +146,6 @@ export const loadProductConversionCoverageProjection = async (
   );
 };
 
-async function publishConversionWork(
-  db: Database,
-  rows: readonly ProductConversionCoverageProjection[],
-  publishedAt: Date,
-) {
-  const [partialCoverage, islandedMappings] = productCoverageProblemQueries;
-  const productIds = rows.map((row) => row.productId);
-  const until = new Date(
-    publishedAt.getTime() + PRODUCT_CONVERSION_COVERAGE_MAX_AGE_MS,
-  ).toISOString();
-  await publishDerivedWorkGaps(
-    getDb(db),
-    "productConversion",
-    productIds,
-    rows.map((row) => {
-      const gaps: KernelGap[] =
-        row.status === "ready"
-          ? [
-              {
-                definition: partialCoverage,
-                open: row.coverageTier === "partial",
-              },
-              { definition: islandedMappings, open: row.islandCount >= 2 },
-            ].flatMap(({ definition, open }) =>
-              open
-                ? [
-                    {
-                      kind: "evidence",
-                      actor: sourceActor("the Product or its packaging"),
-                      holdKind: null,
-                      cause: `productConversion.${definition.key}`,
-                      roster: "stable" as const,
-                      workClass: "evidence_wait",
-                      cohort: definition.key,
-                      input: PRODUCT_CONVERSION_EVIDENCE_WAIT,
-                      since: publishedAt.toISOString(),
-                      until,
-                      inputHash: null,
-                      actions: [],
-                    },
-                  ]
-                : [],
-            )
-          : [];
-      return { key: row.productId, gaps };
-    }),
-  );
-}
-
 export const writeProductConversionCoverageProjection = async (
   db: Database,
   rows: readonly ProductConversionCoverageProjection[],
@@ -235,12 +183,6 @@ async function writeCoverage(
     })
     .returning({ id: productConversionCoverage.productId });
   if (changed.length) {
-    const changedIds = new Set(changed.map(({ id }) => id));
-    await publishConversionWork(
-      db,
-      rows.filter(({ productId }) => changedIds.has(productId)),
-      now,
-    );
     await recordChange(db, {
       kind: "projection",
       categories: ["product", "problems"],

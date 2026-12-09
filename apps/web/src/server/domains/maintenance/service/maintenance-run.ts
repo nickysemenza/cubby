@@ -37,9 +37,9 @@ import {
   type StepContext,
   type StepDriver,
 } from "~/server/domains/run/service/step-driver";
+import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { retireStillOrphanedSearchArtifacts } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
 import { getSearchDocumentOrphanPage } from "~/server/generic/search/repo/search-document";
-import { isHouseholdWriteBusy } from "~/server/kernel/gate";
 import {
   expireStaleRunsPageForMaintenance,
   reconcileOrphanedHostedRuns,
@@ -255,7 +255,7 @@ function exifStep(
 }
 
 /**
- * Extracts each image through its Ask, whose producer bounds storage retries. A 404 is terminal at once
+ * Extracts each image directly; storage retries are bounded. A 404 is terminal at once
  * (`original_missing`); any other failure becomes `extraction_failed` after
  * the last attempt. Either way the row leaves the backlog with its raw error.
  */
@@ -289,7 +289,7 @@ async function extractImages(
         errors.push(failure(outcome.missing, imageRef(id)));
       }
     } catch (error) {
-      if (isHouseholdWriteBusy(error)) {
+      if (isHouseholdGateRefusal(error)) {
         gateBusy = true;
         break;
       }
@@ -310,8 +310,6 @@ const expireRunsCursor = z.object({
 
 /** Labels each retention phase; its keys are every phase the repo drains. */
 const RETENTION_ACTIONS = {
-  backfill: "Copying request metadata onto Answers",
-  asks: "Pruning settled Asks",
   answers: "Pruning retired Answers",
   aiUsage: "Rolling up old AI usage",
   runInputs: "Stripping old Run inputs",
@@ -320,26 +318,21 @@ const RETENTION_ACTIONS = {
 
 const retentionCursor = z.object({
   phase: z.enum([
-    "backfill",
-    "asks",
     "answers",
     "aiUsage",
     "runInputs",
     "runProgress",
   ] satisfies MachineryRetentionPhase[]),
-  after: z.string().nullable().default(null),
 }) satisfies z.ZodType<MachineryRetentionCursor>;
 
 const runsStepCursor = z
   .object({
     phase: z.enum(["expire", "reconcile", "retention"]),
     expireAfter: expireRunsCursor.nullable().default(null),
-    /** Where retention resumes: its phase and keyset position. */
-    retention: retentionCursor.nullable().default(null),
+    /** Where retention resumes; a retired Ask phase restarts at the first. */
+    retention: retentionCursor.nullable().catch(null).default(null),
     expired: z.number().int().nonnegative().default(0),
     reconciled: z.number().int().nonnegative().default(0),
-    answerIdentitiesBackfilled: z.number().int().nonnegative().default(0),
-    asksPruned: z.number().int().nonnegative().default(0),
     answersPruned: z.number().int().nonnegative().default(0),
     aiUsageRolledUp: z.number().int().nonnegative().default(0),
     runInputsStripped: z.number().int().nonnegative().default(0),
@@ -355,8 +348,6 @@ function runsStepMeta(state: RunsStepState) {
     ...(state.retention && { retentionPhase: state.retention.phase }),
     expired: state.expired,
     reconciled: state.reconciled,
-    answerIdentitiesBackfilled: state.answerIdentitiesBackfilled,
-    asksPruned: state.asksPruned,
     answersPruned: state.answersPruned,
     aiUsageRolledUp: state.aiUsageRolledUp,
     runInputsStripped: state.runInputsStripped,
@@ -433,7 +424,7 @@ async function maintainRunHistory(
         },
       };
     } catch (error) {
-      if (isHouseholdWriteBusy(error)) {
+      if (isHouseholdGateRefusal(error)) {
         if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
           return {
             done: 0,
@@ -502,8 +493,6 @@ function runsStep(): StepDriver {
         retention: null,
         expired: 0,
         reconciled: 0,
-        answerIdentitiesBackfilled: 0,
-        asksPruned: 0,
         answersPruned: 0,
         aiUsageRolledUp: 0,
         runInputsStripped: 0,
@@ -536,10 +525,6 @@ function runsStep(): StepDriver {
           ...state,
           phase: "retention",
           retention: retention.cursor,
-          answerIdentitiesBackfilled:
-            state.answerIdentitiesBackfilled +
-            retention.answerIdentitiesBackfilled,
-          asksPruned: state.asksPruned + retention.asksPruned,
           answersPruned: state.answersPruned + retention.answersPruned,
           aiUsageRolledUp: state.aiUsageRolledUp + retention.aiUsageRolledUp,
           runInputsStripped:
@@ -551,8 +536,6 @@ function runsStep(): StepDriver {
           kind: "progress",
           delta: {
             done:
-              retention.answerIdentitiesBackfilled +
-              retention.asksPruned +
               retention.answersPruned +
               retention.aiUsageRolledUp +
               retention.runInputsStripped +
@@ -634,7 +617,7 @@ function originalDisposalStep(): StepDriver {
         (unrelatedResult.status === "fulfilled" &&
           unrelatedResult.value.gateBusy === true) ||
         (unrelatedResult.status === "rejected" &&
-          isHouseholdWriteBusy(unrelatedResult.reason));
+          isHouseholdGateRefusal(unrelatedResult.reason));
       const expiredResult =
         state.expiredDone || unrelatedBusy
           ? ({
@@ -659,11 +642,11 @@ function originalDisposalStep(): StepDriver {
         (expiredResult.status === "fulfilled" &&
           expiredResult.value.gateBusy === true) ||
         (expiredResult.status === "rejected" &&
-          isHouseholdWriteBusy(expiredResult.reason));
+          isHouseholdGateRefusal(expiredResult.reason));
       const gateBusy = unrelatedBusy || expiredBusy;
       const results = [unrelatedResult, expiredResult];
       const errors = results.flatMap((result) =>
-        result.status === "rejected" && !isHouseholdWriteBusy(result.reason)
+        result.status === "rejected" && !isHouseholdGateRefusal(result.reason)
           ? failuresOf(result.reason)
           : [],
       );

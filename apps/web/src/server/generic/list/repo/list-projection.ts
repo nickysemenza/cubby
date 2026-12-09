@@ -17,14 +17,12 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { machineryListFields } from "@cubby/schemas/kernel/machinery";
 import { z } from "zod";
 
 import type { ListReadRow } from "~/entity/model/list-read-fields";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { inheritedFieldOfColumn } from "~/server/db/computed/effective-field";
-import { databaseForTransaction } from "~/server/db/helpers/core";
 import { hydrateImageReadProjection } from "~/server/domains/image/repo/image-read-projection";
 import {
   resolveEntityDisplayMedia,
@@ -48,7 +46,6 @@ import {
   type RepositoryReadSchema,
 } from "~/server/generic/list/repo/list-read-schema";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { machineryCapability, loadMachineryRows } from "~/server/kernel/api";
 
 import { ListContext, derivedFieldsOf } from "./field-compiler";
 import { loadRelationProjection } from "./relation-projection";
@@ -323,34 +320,14 @@ export function listReadPlan<Row>(
   );
   const modelFields: EntityFieldModel["fields"] =
     entityFieldModels[entity].fields;
-  const machinery = bind.ids(async (page) => {
-    const capability = await machineryCapability(entity);
-    return capability
-      ? loadMachineryRows(
-          "rollback" in page.db ? databaseForTransaction(page.db) : page.db,
-          capability,
-          page.ids,
-        )
-      : null;
-  });
+  // Kernel scope state is retired (ADR 0036): no record carries machinery.
+  const machinery = bind.ids(async () => null);
   const declaredBindings = [
     ...(Object.hasOwn(schema.shape, "machinery")
       ? [
-          machinery.fields(
-            z.object({ machinery: machineryListFields.nullable() }),
-            (row, rows) => ({
-              machinery: rows
-                ? (rows.get(sourceIdentity.parse(row).id) ?? {
-                    stage: "done" as const,
-                    nextActor: null,
-                    firstGap: null,
-                    eta: null,
-                    attempts: 0,
-                    costMicros: 0,
-                  })
-                : null,
-            }),
-          ),
+          machinery.fields(z.object({ machinery: z.null() }), () => ({
+            machinery: null,
+          })),
         ]
       : []),
     ...(options.bindings?.(bind) ?? []),

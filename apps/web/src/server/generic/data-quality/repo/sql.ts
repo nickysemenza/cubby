@@ -30,10 +30,6 @@ import {
   researchWaitReasons,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
-import {
-  livePublishedPair,
-  RESEARCH_DUPLICATE_SCOPE,
-} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
 import {
@@ -53,6 +49,23 @@ import {
  * Research checks are read from their current evidence.
  */
 const group = (inner: SQL): SQL => sql`(${inner})`;
+
+/** The `NeedsYouQuestion.clusterKey` of an open Product or Vendor duplicate pair. */
+export const RESEARCH_DUPLICATE_CLUSTER = "researchDuplicate";
+
+/** Both records of an open research duplicate pair are still live and unmerged. */
+const liveQuestionRecord = (entity: SQL, id: SQL) => sql`EXISTS (
+  SELECT FROM "Entity" e WHERE e.id = ${id} AND e.kind = ${entity}
+    AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL)`;
+
+/** An open, live research duplicate `NeedsYouQuestion` names this record. */
+export const openResearchDuplicateSql = (entity: SQL, id: SQL) => sql`EXISTS (
+  SELECT FROM "NeedsYouQuestion" held
+  WHERE held.status = ${"open"} AND held."clusterKey" = ${RESEARCH_DUPLICATE_CLUSTER}
+    AND held."primaryEntity" = ${entity}
+    AND ${id} IN (held."primaryEntityId", held."secondaryEntityId")
+    AND ${liveQuestionRecord(sql`held."primaryEntity"`, sql`held."primaryEntityId"`)}
+    AND ${liveQuestionRecord(sql`held."secondaryEntity"`, sql`held."secondaryEntityId"`)})`;
 
 const changedAuditFields = (fields: SQL) => sql`EXISTS (
   SELECT FROM jsonb_each(change.changes) AS field(key, value)
@@ -120,13 +133,7 @@ export const currentQualityException = () => {
           WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > ${updatedAt}
             AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
     ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
-        THEN EXISTS (SELECT FROM "ScopeState" held
-          WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
-            AND (held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
-              jsonb_build_object('subject', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text))))
-              OR held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
-                jsonb_build_object('field', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text)))))
-            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})
+        THEN ${openResearchDuplicateSql(outer(dataExceptionRecord.entityKind), outer(dataExceptionRecord.entityId))}
         WHEN ${dataExceptionRecord.reason} IN
         (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
           EXISTS (SELECT FROM "AuditLog" change

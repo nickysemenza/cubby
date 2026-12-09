@@ -1,12 +1,12 @@
 import { and, desc, eq, like, sql } from "drizzle-orm";
 
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
-import { decision } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/db/retained-tables";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   nameMatchesAnySql,
   textArraySomeSql,

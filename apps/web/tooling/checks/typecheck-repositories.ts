@@ -253,7 +253,6 @@ export const repositoryOwners = [
   "src/server/domains/product-category/repo/category-connections.ts",
   "src/server/domains/product/repo/book-title-match.ts",
   "src/server/domains/product/repo/conversion-coverage.ts",
-  "src/server/generic/data-quality/repo/work-gaps.ts",
   "src/server/domains/product/repo/discard-preview.ts",
   "src/server/domains/product/repo/helpers.ts",
   "src/server/domains/product/repo/kit-projection.ts",

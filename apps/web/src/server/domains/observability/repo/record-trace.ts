@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isoTimestampSql } from "~/server/db/helpers/query";
 import {
   purchaseAssociatedEmailsSql,
   emailPurchaseAssociationsSql,
@@ -15,7 +16,6 @@ import {
 import { reportRows } from "~/server/domains/observability/repo/query";
 import { createAppError } from "~/server/errors/app-error";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { isoText } from "~/server/kernel/sql-time";
 
 const traceStages = recordTrace.shape.steps.element.shape.stage.enum;
 const kind = entitySchema.enum;
@@ -166,7 +166,7 @@ export async function readRecordTrace(
       UNION SELECT id FROM "ShopOrder" WHERE "linkedPurchaseId" IN (SELECT id FROM orders) UNION SELECT id FROM shipments UNION SELECT "shopOrderId" FROM captures
       UNION SELECT a."runId" FROM "AuditLog" a JOIN lines l ON l.id=a."entityId" WHERE a."entityKind"=${kind.expense}),
     words(kind,stage,relation,position) AS (VALUES ${values})
-    SELECT e.id,e.kind AS entity,e.shortcode,e.shortcode AS label,coalesce(w.stage,${traceStages.catalog}) AS stage,${isoText(sql`e."createdAt"`)} AS at,
+    SELECT e.id,e.kind AS entity,e.shortcode,e.shortcode AS label,coalesce(w.stage,${traceStages.catalog}) AS stage,${isoTimestampSql(sql`e."createdAt"`)} AS at,
       CASE WHEN e.id IN (SELECT id FROM root) THEN ${"Selected record"} ELSE w.relation END AS relation,e.id IN (SELECT id FROM root) AS "isRoot"
     FROM linked l JOIN visible e ON e.id=l.id LEFT JOIN words w ON w.kind=e.kind ORDER BY w.position,e."createdAt",e.shortcode`,
   );

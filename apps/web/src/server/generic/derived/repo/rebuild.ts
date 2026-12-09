@@ -1,5 +1,4 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import type { SearchableEntity } from "@cubby/schemas/search";
 import { sql, type SQL } from "drizzle-orm";
 
@@ -29,14 +28,39 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
-import { withBackgroundStatementTimeout } from "~/server/kernel/claim";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
+import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
+
+const BACKGROUND_STATEMENT_TIMEOUT_MS = 60_000;
+
+/**
+ * Run a background read inside a transaction whose `statement_timeout` is
+ * capped locally without loosening a tighter outer limit, so an owner role
+ * with no timeout cannot pin an origin slot for minutes.
+ */
+function withBackgroundStatementTimeout<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return repositoryTransactionDatabase(db, async (tx) => {
+    await getDb(tx).execute(sql`
+      SELECT set_config(
+        'statement_timeout',
+        least(
+          (SELECT nullif(setting::int, 0) FROM pg_settings WHERE name = 'statement_timeout'),
+          ${BACKGROUND_STATEMENT_TIMEOUT_MS}
+        )::text,
+        true
+      )`);
+    return work(tx);
+  });
+}
 
 /** Preserve finished-cycle history fields when starting or restarting a snapshot cycle. */
-export function nextCycleCursor(cursor: SnapshotCursor): KernelJson {
+export function nextCycleCursor(cursor: SnapshotCursor): PageJson {
   return {
     history: cursor.history,
     durationsMs: cursor.durationsMs,

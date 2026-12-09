@@ -38,7 +38,11 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
-import type { Claim, Json, PassResult } from "~/server/kernel/define";
+import type {
+  DirectPageClaim,
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 
 const log = createLogger("photo-embedding-sync");
 
@@ -88,10 +92,10 @@ const productionPhotoEmbeddingSyncPort: PhotoEmbeddingSyncPort = {
  */
 export async function syncPhotoEmbeddings(
   db: Database,
-  cursor: Json | null,
-  claim?: Claim,
+  cursor: PageJson | null,
+  claim?: DirectPageClaim,
   port: PhotoEmbeddingSyncPort = productionPhotoEmbeddingSyncPort,
-): Promise<PassResult> {
+): Promise<DirectPageResult> {
   if (!port.configured()) return { cursor, done: true };
 
   const config = port.config();

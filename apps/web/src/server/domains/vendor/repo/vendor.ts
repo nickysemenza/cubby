@@ -52,7 +52,6 @@ import { z } from "zod";
 import { vendorRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.vendor.gen";
 import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
-import { fieldLabelIndexName } from "~/server/ai/fields/repo/plan";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { externalSource } from "~/server/db/external-identifier-tables";
@@ -71,6 +70,7 @@ import {
   shortcodeSetCondition,
 } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   entityAttachment,
   expense,
@@ -81,6 +81,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import { reapUnreferencedImages } from "~/server/domains/image/repo/image";
 import { displayableImageSql } from "~/server/domains/image/repo/image-displayability";
@@ -129,10 +130,7 @@ import {
   readDistinctVendorPairs,
   vendorPair,
 } from "~/server/domains/vendor/repo/vendor-name-match";
-import {
-  enterVendorNameWrite,
-  reportVendorNameWrite,
-} from "~/server/domains/vendor/repo/vendor-name-write";
+import { enterVendorNameWrite } from "~/server/domains/vendor/repo/vendor-name-write";
 import { agentHintsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
 import { resolveEntityAttachments } from "~/server/entity-kernel/repo/entity-display-image";
 import { patchEntityRows } from "~/server/entity-kernel/repo/entity-patch";
@@ -170,15 +168,74 @@ import {
   applyMergePolicy,
   policyDelete,
 } from "~/server/generic/removal/repo/dispositions";
-import { reportChangedRows } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { decide, changed } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
+
+const recordSubject = (entity: string, id: string) => `${entity}:${id}`;
+
+/** Serializes a Vendor write that may touch Purchases under the money lock. */
+const withMoneyLockTransaction = <T>(
+  db: Database,
+  fn: (tx: DrizzleTransaction) => Promise<T>,
+): Promise<T> =>
+  withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
+    return fn(tx);
+  });
+
+type DecisionRecord = {
+  channel: "identity" | "assignment" | "veto" | "rejection";
+  kind: typeof decision.$inferInsert.kind;
+  subject: string;
+  field?: string | null;
+  value?: unknown;
+};
+
+/**
+ * Appends identity and assignment `Decision`s directly (ADR 0036). An identity
+ * decision stores its unordered pair with `subject` sorting first.
+ */
+async function recordDecisions(
+  db: Database,
+  actor: ActorContext,
+  decisions: readonly DecisionRecord[],
+): Promise<void> {
+  if (!decisions.length) return;
+  await getDb(db)
+    .insert(decision)
+    .values(
+      decisions.map((entry) => {
+        if (entry.channel !== "identity" && entry.channel !== "assignment")
+          throw new Error(`Vendor merge records no ${entry.channel} decision`);
+        if (!entry.field)
+          throw new Error(`A ${entry.channel} decision names its field`);
+        const [subject, other] =
+          entry.channel === "identity"
+            ? [entry.subject, entry.field].sort()
+            : [entry.subject, null];
+        return {
+          channel: entry.channel,
+          subject: subject!,
+          slot: entry.channel === "identity" ? other! : entry.field,
+          field: entry.channel === "identity" ? null : entry.field,
+          kind: entry.kind,
+          // SAFETY: callers pass JSON-serializable decision values (ids, strings, plain objects).
+          value: (entry.value ?? null) as typeof decision.$inferInsert.value,
+          other: other ?? null,
+          actorKind:
+            actor.channel === "system"
+              ? ("system" as const)
+              : actor.agentId
+                ? ("agent" as const)
+                : ("member" as const),
+          actorId: actor.agentId ?? actor.userId,
+        };
+      }),
+    );
+}
 
 const logoRole = sqlEnumConstant(
   imageAssociationRole,
@@ -772,7 +829,6 @@ export const findOrCreateVendor = async (
       if (winner) return winner.id;
       throw error;
     }
-    await reportVendorNameWrite(tx, row.id, ["name"]);
     if (identity?.actor && cleared.size) {
       const candidates = new Set(
         [...byName, ...bySite]
@@ -780,7 +836,7 @@ export const findOrCreateVendor = async (
           .map((other) => other.id),
       );
       if (candidates.size) {
-        await decide(
+        await recordDecisions(
           databaseForTransaction(tx),
           identity.actor,
           [...candidates].map((other) => {
@@ -845,11 +901,11 @@ export async function decideVendorIdentity(
       "CONSTRAINT_VIOLATION",
       "A member must confirm Same Vendor.",
     );
-  await withHouseholdWrite(db, async (tx) => {
+  await withMoneyLockTransaction(db, async (tx) => {
     const ids = await Promise.all(
       codes.map((code) => resolveOrThrow(tx, "vendor", code)),
     );
-    await decide(
+    await recordDecisions(
       databaseForTransaction(tx),
       actor,
       ids.slice(0, fromFirstOnly ? 1 : ids.length).flatMap((left, index) =>
@@ -976,7 +1032,7 @@ export const updateVendor = defineMutationWriter({
         }
       }
     }
-    await withHouseholdWrite(db, async (tx) => {
+    await withMoneyLockTransaction(db, async (tx) => {
       const senderBefore =
         data.orderEmailSenders === undefined
           ? undefined
@@ -1508,7 +1564,7 @@ export const mergeVendors = async (
   });
   let planSummary: Omit<VendorMergeSummaryOut, "keepId"> | undefined;
 
-  await withHouseholdWrite(db, async (tx) => {
+  await withMoneyLockTransaction(db, async (tx) => {
     const distinct = await readDistinctVendorPairs(tx);
     const targets = [keepId, ...losers];
     if (
@@ -1559,7 +1615,7 @@ export const mergeVendors = async (
       );
     assertBookingFolds(plan.folded.map((fold) => fold.booking));
     if (plan.orderChoices.length) {
-      await decide(
+      await recordDecisions(
         databaseForTransaction(tx),
         actor,
         await Promise.all(
@@ -1689,7 +1745,6 @@ export const mergeVendors = async (
         await tx.update(vendor).set({ aliases }).where(eq(vendor.id, keepId));
         aliasChange = { from: keeperNamed.aliases, to: aliases };
       }
-      await reportChangedRows(tx, vendor, [keeperNamed]);
     }
 
     let accountFold = { moved: 0, folded: 0 };
@@ -1750,16 +1805,7 @@ export const mergeVendors = async (
       actor,
       survivorChanges,
     });
-    if (removed) {
-      // The survivor's identity now includes the absorbed Vendors, even
-      // when its projected label itself did not change.
-      await changed(databaseForTransaction(tx), {
-        index: { name: fieldLabelIndexName(vendor) },
-        values: [keepId],
-        reason: "write:Vendor",
-      });
-    }
-    await decide(
+    await recordDecisions(
       databaseForTransaction(tx),
       actor,
       losers.map((loser) => {
@@ -1843,7 +1889,7 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
       for (const { booking, notes, sourceConvergence } of plan.folded) {
         if (booking.rule === "c") continue;
         if (sourceConvergence) {
-          await decide(
+          await recordDecisions(
             databaseForTransaction(tx),
             actor,
             sourceConvergence.decisions,

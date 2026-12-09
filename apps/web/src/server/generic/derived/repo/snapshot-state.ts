@@ -2,12 +2,12 @@ import {
   snapshotProgress,
   type SnapshotProgress,
 } from "@cubby/schemas/derived-snapshot";
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
 
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { getScheduledMachineryPassRpc } from "~/server/machinery/client";
+import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
 
 export const DERIVED_SNAPSHOT_PASS = "derived.snapshot";
 export const DERIVED_SNAPSHOT_KEY = "default";
@@ -57,7 +57,7 @@ const cursorSchema = snapshotProgress.omit({ running: true }).extend({
 export type SnapshotCursor = z.infer<typeof cursorSchema>;
 
 export function snapshotCursor(
-  raw: KernelJson | null | undefined,
+  raw: PageJson | null | undefined,
 ): SnapshotCursor {
   return cursorSchema.parse({
     ...empty,
@@ -82,7 +82,7 @@ const catchUpCursorSchema = z.object({
 export type DerivedCatchUpCursor = z.infer<typeof catchUpCursorSchema>;
 
 export function catchUpCursor(
-  raw: KernelJson | null | undefined,
+  raw: PageJson | null | undefined,
 ): DerivedCatchUpCursor {
   return catchUpCursorSchema.parse(
     z.record(z.string(), z.json()).parse(raw ?? {}),

@@ -16,14 +16,12 @@ import {
 } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { email, run } from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 import { emailLinkedPurchaseEvidenceSql } from "~/server/domains/email/repo/email-purchase-links";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { lockWrites, changed } from "~/server/kernel/api";
-import { householdWrite } from "~/server/kernel/gate";
 import { stopHostedRunWork } from "~/server/workflows/runs/control";
 
 /** The statuses `Run_one_active_maintenance` allows only one pass to hold. */
@@ -89,19 +87,11 @@ async function reapStaleRunsAndOrphanedEmails(
       ledgerPartyId: run.ledgerPartyId,
     });
 
-  if (reapedRuns.length) {
-    await changed(db, {
-      table: run,
-      entity: "run",
-      ids: reapedRuns.map((row) => row.id),
-      columns: ["status", "failureCode", "endedAt", "updatedAt"],
+  for (const reaped of reapedRuns)
+    await stopHostedRunWork(db, reaped, {
+      kind: "cancel",
+      reason: "stale_run_reaped",
     });
-    for (const reaped of reapedRuns)
-      await stopHostedRunWork(db, reaped, {
-        kind: "cancel",
-        reason: "stale_run_reaped",
-      });
-  }
 
   const endedStatusesSql = sql.join(
     ENDED_RUN_STATUSES.map((status) => sql`${status}`),
@@ -209,14 +199,6 @@ async function reapStaleRunsAndOrphanedEmails(
       ...orphanedSourceHeld.map((row) => row.id),
     ]),
   ];
-  if (changedEmailIds.length) {
-    await changed(db, {
-      table: email,
-      entity: "email",
-      ids: changedEmailIds,
-      columns: ["runId", "status", "updatedAt"],
-    });
-  }
   if (reapedRuns.length || changedEmailIds.length) {
     await recordChange(db, {
       kind: "source",
@@ -272,14 +254,6 @@ export async function readRunShortcode(db: Database, runId: RunId) {
  * image work for as long as that backlog lasts.
  */
 async function endBudgetPausedPass(db: Database, runId: RunId) {
-  const write = {
-    table: run,
-    entity: "run",
-    ids: [runId],
-    columns: ["status", "endedAt", "failureCode"],
-  };
-  // Revisions before the Run row, the order a kernel apply takes.
-  await lockWrites(db, write);
   const [ended] = await getDb(db)
     .update(run)
     .set({
@@ -297,7 +271,6 @@ async function endBudgetPausedPass(db: Database, runId: RunId) {
       ),
     )
     .returning({ id: run.id });
-  if (ended) await changed(db, write);
   return Boolean(ended);
 }
 
@@ -315,8 +288,7 @@ export async function admitMaintenancePass(
   const clientKey = manual
     ? undefined
     : `maintenance:nightly:${admission.householdDate}`;
-  // The gate before the admission lock: ensuring the Run takes it.
-  return householdWrite(db, async (tx) => {
+  return withTransactionDatabase(db, async (tx) => {
     if (clientKey) {
       await getDb(tx).execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${clientKey}, 0))`,

@@ -3,7 +3,6 @@ import {
   emailImportOutcome,
   emailPurchaseLinkState,
 } from "@cubby/schemas/email-fields";
-import { bindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   emailStatus,
   mailboxClassification,
@@ -15,7 +14,6 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailLinkDecisionsSql } from "~/server/domains/email/repo/email-decision-sql";
 import { acceptedOrderPurchasesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 
@@ -72,7 +70,7 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
     FROM "EvidenceBinding" binding
     WHERE binding."scopeKind" = 'emailState'
       AND binding."factKind" = 'email.order-event'
-      AND binding.basis = ${sqlEnumConstant(bindingBasis, bindingBasis.enum.proven)}
+      AND binding.basis = ${"proven"}
   ), accepted_evidence AS MATERIALIZED (
     SELECT e.id AS "emailId", p."vendorId"
     FROM ${acceptedOrderPurchasesSql} accepted

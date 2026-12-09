@@ -1,10 +1,12 @@
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
-
 import {
   describeErrorCauses,
   scrubErrorMessage,
 } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db/database";
+import {
+  databaseBudgetExpired,
+  isTransientWorkFailure,
+} from "~/server/errors/work-failure";
 import {
   isDerivedSink,
   type DerivedComputes,
@@ -25,23 +27,22 @@ import {
   workInputPublishers,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
-import { passPageLimit } from "~/server/kernel/context";
-import type { Claim, PassResult } from "~/server/kernel/declare";
-import {
-  classifyWorkFailure,
-  databaseBudgetExpired,
-} from "~/server/kernel/failure";
+import type {
+  DirectPageClaim,
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 
 const diagnostic = (error: unknown) =>
   scrubErrorMessage(JSON.stringify(describeErrorCauses(error)));
 
-/** One bounded page. Prepared values and the next position commit under the kernel claim together. */
+/** One bounded page. Prepared values and the next position commit under the claim together. */
 export async function rebuildSnapshotPage(
   db: Database,
   computes: DerivedComputes,
-  raw: KernelJson | null,
-  claim: Claim,
-): Promise<PassResult> {
+  raw: PageJson | null,
+  claim: DirectPageClaim,
+): Promise<DirectPageResult> {
   const declarations = rebuildDeclarations();
   const cursor = snapshotCursor(raw);
   const knownIndex = declarations.findIndex(
@@ -95,7 +96,7 @@ export async function rebuildSnapshotPage(
     await recordSnapshotCursor(db, claim, attempted);
   }
   const limit = Math.min(
-    passPageLimit(configured),
+    configured,
     Math.max(
       1,
       Math.floor(
@@ -213,7 +214,7 @@ export async function rebuildSnapshotPage(
       publish = (tx) => publishRebuiltValues(tx, declaration, ids, values);
     }
   } catch (error) {
-    if (classifyWorkFailure(error).kind === "transient") {
+    if (isTransientWorkFailure(error)) {
       if (databaseBudgetExpired(error)) await recordPageRetry(error);
       else
         await recordSnapshotCursor(db, claim, {
@@ -236,7 +237,7 @@ export async function rebuildSnapshotPage(
           const started = await publishSnapshotPage(tx, publish);
           output.followUps += started ?? 0;
         } catch (error) {
-          if (classifyWorkFailure(error).kind === "transient") throw error;
+          if (isTransientWorkFailure(error)) throw error;
           Object.assign(output, advanced(diagnostic(error)));
         }
       }

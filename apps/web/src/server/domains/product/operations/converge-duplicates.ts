@@ -4,7 +4,7 @@ import { and, eq, like } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import {
   findPhotoPurchaseDuplicatePairs,

@@ -12,8 +12,9 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
-import { workItemWork } from "~/server/kernel/work-state";
 
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
@@ -62,20 +63,17 @@ export async function readCohorts(db: Database) {
  CROSS JOIN LATERAL jsonb_each_text(q.checks) AS c(key, val)
  WHERE c.key = ANY(s.keys)
  GROUP BY q.kind),
- work AS (SELECT w.entity,
-   count(*) FILTER (WHERE ${workItemWork.agentWork.sql(sql`w`)})::int AS automated,
-   count(*) FILTER (WHERE ${workItemWork.held.sql(sql`w`)})::int AS member,
-   count(*) FILTER (WHERE ${workItemWork.evidenceWait.sql(sql`w`)})::int AS waiting
- FROM "WorkItem" w GROUP BY w.entity)
+ work AS (SELECT n."primaryEntity" AS entity, count(*)::int AS member
+ FROM "NeedsYouQuestion" n WHERE n.status = ${sqlEnumConstant(needsYouQuestionStatus, needsYouQuestionStatus.enum.open)} GROUP BY n."primaryEntity")
  SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
    coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
    coalesce(a.excepted, 0)::int AS excepted,
    greatest(0, coalesce(records.n, 0) * s."checkCount" - coalesce(a.assessed_checks, 0))::int AS unassessed,
    round(100.0 * coalesce(a.satisfied, 0) / nullif(coalesce(a.open, 0) + coalesce(a.satisfied, 0), 0), 1)::float8 AS "completenessPct",
    jsonb_build_object(
-     'autoEnrichable', coalesce(work.automated, 0) + coalesce(a.research_gaps, 0),
+     'autoEnrichable', coalesce(a.research_gaps, 0),
      'needsYou', coalesce(work.member, 0),
-     'waitingEvidence', coalesce(work.waiting, 0),
+     'waitingEvidence', 0,
      'terminalExempt', coalesce(a.excepted, 0)
    ) AS blockers
  FROM specs s

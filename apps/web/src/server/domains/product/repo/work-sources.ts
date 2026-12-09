@@ -1,10 +1,9 @@
 import { productFiltersSchema } from "@cubby/schemas/product";
 import { MEMBER_RESEARCH_WAIT } from "@cubby/schemas/work-queue-policy";
-import { and, sql } from "drizzle-orm";
+import { and, eq, gte, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import {
   product as table,
   productConversionCoverage,
@@ -79,21 +78,19 @@ const conversionWork = async (
       reason: PRODUCT_CONVERSION_EVIDENCE_WAIT,
       reasonKeys: [source.id],
     });
+  const current = currentProductConversionCoverageCondition();
+  const gap =
+    source.id === "ingredientsWithPartialCoverage"
+      ? eq(productConversionCoverage.coverageTier, "partial")
+      : gte(productConversionCoverage.islandCount, 2);
   return {
     query: candidates()
-      .from(sql`"ScopeState" state`)
+      .from(table)
       .innerJoin(
-        sql`LATERAL (
-        SELECT * FROM ${table} WHERE ${table.id} = CASE WHEN pg_input_is_valid(state."scopeKey", ${"uuid"})
-          THEN state."scopeKey"::uuid END AND ${row ?? sql`true`} OFFSET 0
-      ) "Product"`,
-        sql`true`,
-      ).where(sql`state."scopeKind" = 'productConversion'
-        AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}
-        AND EXISTS (
-          SELECT 1 FROM jsonb_array_elements(state.gaps) gap
-          WHERE gap->>'cohort' = ${source.id} AND (gap->>'until')::timestamptz >= now()
-        )`),
+        productConversionCoverage,
+        eq(productConversionCoverage.productId, table.id),
+      )
+      .where(and(row, current, gap)),
     missingInputs: candidates()
       .from(table)
       .where(

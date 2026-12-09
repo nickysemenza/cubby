@@ -27,7 +27,6 @@ import { alias, type PgTable } from "drizzle-orm/pg-core";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openScopeWorkWhere } from "~/server/db/kernel-schema";
 import { qualitySnapshot } from "~/server/db/retained-tables";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
@@ -276,7 +275,10 @@ export const selectWorkGapCandidates = (
   };
 };
 
-/** Work admission starts from the quality publisher's indexed open scopes. */
+/**
+ * Work admission drives from published `QualitySnapshot` gap rows through the
+ * partial GIN index, so a quiet entity never scans every record.
+ */
 export const selectPublishedQualityWork = (
   db: Database,
   entity: "email",
@@ -287,6 +289,16 @@ export const selectPublishedQualityWork = (
 ): WorkCandidates => {
   const name = sql.identifier(getTableName(table));
   const checks = workQueueGapChecks(gapView(entity));
+  const messages = JSON.stringify(
+    Object.fromEntries(checks.map((check) => [check, dataCheckMessage[check]])),
+  );
+  const anyGap = sql.join(
+    checks.map(
+      (check) =>
+        sql`q.checks @> ${JSON.stringify({ [check]: entityQualityCheckState.enum.gap })}::jsonb`,
+    ),
+    sql` OR `,
+  );
   const projection = selectWorkCandidates(db, source, {
     ...columns,
     reason: options.reason ?? sql`published.reason`,
@@ -295,26 +307,23 @@ export const selectPublishedQualityWork = (
       columns.executor ??
       (source.executor === "dynamic" ? "external" : source.executor),
   })
-    .from(sql`"ScopeState" state`)
+    .from(sql`"QualitySnapshot" q`)
     .innerJoin(
       sql`LATERAL (
-      SELECT * FROM ${table} WHERE ${name}.id = CASE
-        WHEN pg_input_is_valid(split_part(state."scopeKey", ':', 2), ${"uuid"})
-        THEN split_part(state."scopeKey", ':', 2)::uuid END
+      SELECT * FROM ${table} WHERE ${name}.id = q."entityId"
         AND ${notDeleted(getTableName(table))} OFFSET 0
     ) ${name}`,
       sql`true`,
     ).crossJoinLateral(sql`(
-      SELECT string_agg(item->>'input', ' ' ORDER BY pos) AS reason,
-        array_agg(item->>'cohort' ORDER BY pos) AS keys
-      FROM jsonb_array_elements(state.gaps) WITH ORDINALITY g(item,pos)
-      WHERE item->>'cohort' = ANY(${textArrayParam(checks)})
-    ) published`)
-    .where(sql`state."scopeKind" = 'quality' AND state.rules = 'derived-work'
-      AND starts_with(state."scopeKey", ${entity + ":"})
+      SELECT string_agg(${messages}::jsonb ->> c.key, ' ' ORDER BY c.ord) AS reason,
+        array_agg(c.key ORDER BY c.ord) AS keys
+      FROM unnest(${textArrayParam(checks)}) WITH ORDINALITY c(key, ord)
+      WHERE q.checks ->> c.key = ${entityQualityCheckState.enum.gap}
+    ) published`).where(sql`q.kind = ${entity}
+      AND jsonb_path_exists(q.checks, '$.* ? (@ == "gap")')
+      AND (${anyGap})
       AND (${options.eligible ?? sql`true`})
-      AND published.keys IS NOT NULL
-      AND ${openScopeWorkWhere(sql`state.gaps`, sql`state."mergedIntoKey"`)}`);
+      AND published.keys IS NOT NULL`);
   const missingInputs = selectWorkCandidates(db, source, {
     ...columns,
     reason: checks.map((check) => dataCheckMessage[check]).join(" "),

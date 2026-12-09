@@ -12,6 +12,7 @@ import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { LRUCache } from "lru-cache";
 import { z } from "zod";
 
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import {
   markPreparationIncomplete,
   preparingWithoutProviders,
@@ -28,6 +29,10 @@ import {
   SEMANTIC_QUERY_FEATURE,
 } from "~/server/ai/policy/features";
 import {
+  readModelAnswer,
+  type DirectAnswerSpec,
+} from "~/server/ai/repo/model-answer";
+import {
   type EmbeddingObservers,
   runEmbeddingFeature,
 } from "~/server/ai/run-feature";
@@ -36,9 +41,6 @@ import { afterResponse } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { findPgError } from "~/server/errors/db-errors";
 import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
-import { readAskAnswer, withAsk } from "~/server/kernel/api";
-import { defineAsk } from "~/server/kernel/declare";
-import { WorkPausedError } from "~/server/kernel/work-errors";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { getSemanticEmbeddingConfig } from "./config";
@@ -263,55 +265,57 @@ type QueryEmbeddingOptions = {
 
 const queryEmbeddingConfig = getSemanticEmbeddingConfig();
 
-export const queryEmbeddingAsk = defineAsk({
+const queryEmbeddingInput = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((text) => text.replace(/\s+/g, " ").toLowerCase()),
+  interactive: z.boolean().default(false),
+});
+export type QueryEmbeddingInput = z.output<typeof queryEmbeddingInput>;
+
+/** The cached `Answer` for one normalized query text (ADR 0036). */
+export const queryEmbeddingSpec = {
   feature: SEMANTIC_QUERY_FEATURE.feature,
   producer: "embedding",
-  gateLane: "catalog",
-  schedulingWeight: 2,
   promptVersion: SEMANTIC_QUERY_FEATURE.promptVersion,
-  input: z.object({
-    text: z
-      .string()
-      .trim()
-      .min(1)
-      .transform((text) => text.replace(/\s+/g, " ").toLowerCase()),
-    interactive: z.boolean().default(false),
-  }),
+  input: queryEmbeddingInput,
   output: z.array(z.number().finite()).length(queryEmbeddingConfig.dimensions),
   policy: {
     model: queryEmbeddingConfig.model,
     parameters: { dimensions: queryEmbeddingConfig.dimensions },
     outputRevision: "2",
   },
-  label: "search candidates",
-  async admit() {
-    if (!semanticEmbeddingsConfigured())
-      throw new WorkPausedError("Semantic search is not configured");
-  },
-  async produce(input, { db, runId }) {
-    const [output] = await embedTexts([formatQueryEmbeddingText(input.text)], {
-      db,
-      config: queryEmbeddingConfig,
-      feature: SEMANTIC_QUERY_FEATURE.feature,
-      operation: "queryEmbedding",
-      interactive: input.interactive,
-      ...(runId
-        ? {
-            runId: runEntityId.parse(runId),
-          }
-        : {}),
-    });
-    if (!output) throw new Error("Embedding provider returned no query vector");
-    return { output, model: queryEmbeddingConfig.model };
-  },
-});
+} satisfies DirectAnswerSpec<QueryEmbeddingInput, number[]>;
+
+/** @deprecated `ai/fields` reads {@link queryEmbeddingSpec} once its kernel slice lands. */
+export const queryEmbeddingAsk = queryEmbeddingSpec;
+
+/** Embeds one normalized query text with the provider. */
+export async function produceQueryEmbedding(
+  db: Database,
+  input: QueryEmbeddingInput,
+  runId: string | null | undefined,
+): Promise<{ output: number[]; model: string }> {
+  const [output] = await embedTexts([formatQueryEmbeddingText(input.text)], {
+    db,
+    config: queryEmbeddingConfig,
+    feature: SEMANTIC_QUERY_FEATURE.feature,
+    operation: "queryEmbedding",
+    interactive: input.interactive,
+    ...(runId ? { runId: runEntityId.parse(runId) } : {}),
+  });
+  if (!output) throw new Error("Embedding provider returned no query vector");
+  return { output, model: queryEmbeddingConfig.model };
+}
 
 export async function embedQueryWithMeta(
   query: string,
   opts?: QueryEmbeddingOptions,
 ): Promise<QueryEmbeddingResult | null> {
   if (!query.trim()) return null;
-  const input = queryEmbeddingAsk.input.parse({
+  const input = queryEmbeddingSpec.input.parse({
     text: query,
     interactive: opts?.interactive ?? false,
   });
@@ -321,7 +325,10 @@ export async function embedQueryWithMeta(
   if (preparingWithoutProviders()) {
     const vector = await readPreparationQueryEmbedding(normalized, async () => {
       if (!opts?.db) return null;
-      return (await readAskAnswer(opts.db, queryEmbeddingAsk, input)) ?? null;
+      return (
+        (await readModelAnswer(opts.db, queryEmbeddingSpec, input))?.output ??
+        null
+      );
     });
     if (!vector) markPreparationIncomplete();
     return vector ? { vector, cacheStatus: "ask" } : null;
@@ -347,7 +354,7 @@ export async function embedQueryWithMeta(
       try {
         const response = await edge.match(url);
         if (response) {
-          const vector = queryEmbeddingAsk.output.parse(await response.json());
+          const vector = queryEmbeddingSpec.output.parse(await response.json());
           queryEmbeddingCache.set(key, vector);
           return { vector, cacheStatus: "edge" };
         }
@@ -357,14 +364,24 @@ export async function embedQueryWithMeta(
         });
       }
     }
-    if (!opts?.db) return null;
-    let cacheStatus: QueryEmbeddingResult["cacheStatus"] = "provider";
-    const vector = await withAsk(opts.db, queryEmbeddingAsk, input, {
-      runId: opts.runId,
-      onStoredAnswer: () => {
-        cacheStatus = "ask";
-      },
-    });
+    const db = opts?.db;
+    if (!db) return null;
+    const stored = await readModelAnswer(db, queryEmbeddingSpec, input);
+    const cacheStatus: QueryEmbeddingResult["cacheStatus"] = stored
+      ? "ask"
+      : "provider";
+    const vector =
+      stored?.output ??
+      (await withDirectAnswer(
+        db,
+        {
+          ...queryEmbeddingSpec,
+          produce: (request, owner) =>
+            produceQueryEmbedding(db, request, owner.runId),
+        },
+        input,
+        { runId: opts?.runId ?? null },
+      ));
     queryEmbeddingCache.set(key, vector);
     if (edge && url) {
       await afterResponse(async () => {
