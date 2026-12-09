@@ -48,6 +48,13 @@ export class CronGateDurableObject
     return this.impl.recordProviderOutcome(provider, outcome, nowMs);
   }
 
+  async clearProviderGate(
+    provider: CronGateProviderKey,
+    nowMs?: number,
+  ): Promise<CronGateProviderState> {
+    return this.impl.clearProviderGate(provider, nowMs);
+  }
+
   async acquireSlot(
     pool: string,
     holderId: string,

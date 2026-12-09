@@ -90,6 +90,10 @@ export interface CronGateRpc {
     outcome: CronGateProviderOutcome,
     nowMs?: number,
   ): Promise<CronGateProviderState>;
+  clearProviderGate(
+    provider: CronGateProviderKey,
+    nowMs?: number,
+  ): Promise<CronGateProviderState>;
   acquireSlot(
     pool: string,
     holderId: string,

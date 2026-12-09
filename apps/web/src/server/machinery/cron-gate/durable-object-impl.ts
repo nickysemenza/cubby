@@ -2,13 +2,13 @@ import type { SqlStorage } from "@cloudflare/workers-types";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 
 import { householdLocalDate } from "~/lib/household-date";
+
 import {
   admission,
   GATE_BASE_BACKOFF_MS,
   quietHoursEndAt,
   settleOutcome,
-} from "~/server/machinery/provider-gate/policy";
-
+} from "./policy";
 import type {
   CronGateAdmission,
   CronGateJobKey,
@@ -297,6 +297,13 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       upstream429Count: next.upstream429Count,
       updatedAtMs: now,
     };
+  }
+
+  async clearProviderGate(
+    provider: CronGateProviderKey,
+    nowMs?: number,
+  ): Promise<CronGateProviderState> {
+    return this.recordProviderOutcome(provider, { kind: "ok" }, nowMs);
   }
 
   private pruneExpiredSlots(pool: string, nowMs: number): void {
