@@ -276,6 +276,88 @@ describe("findReferentialLivenessViolations", () => {
     );
   });
 
+  it("caps each edge's sample while reporting its exact total", async () => {
+    const project = await mkProject(ctx.db);
+    const tasks = [];
+    for (let i = 0; i < 53; i++)
+      tasks.push(
+        await insertWithShortcode(ctx.db, "task", {
+          name: uniq("Task"),
+          trade: "other",
+          projectId: parseEntityId("project", project.id),
+        }),
+      );
+    await softDelete(ctx.db, "Project", project.id);
+
+    const violations = await findReferentialLivenessViolations(ctx.db);
+    expect(violations).toHaveLength(50);
+    expect(new Set(violations.map((v) => v.edgeKey))).toEqual(
+      new Set(["Task.projectId"]),
+    );
+    const ids = new Set<string>(tasks.map((task) => task.id));
+    for (const violation of violations) {
+      expect(ids.has(violation.sourceId)).toBe(true);
+      expect(violation.description).toContain(
+        "Showing 50 of 53 total violations",
+      );
+    }
+    expect(new Set(violations.map((v) => v.sourceId)).size).toBe(50);
+    expect(await countReferentialLivenessViolations(ctx.db)).toBe(53);
+  });
+
+  it("separates live and deleted sources and link kinds that share one deleted target", async () => {
+    const project = await mkProject(ctx.db);
+    const projectId = parseEntityId("project", project.id);
+    const liveTask = await insertWithShortcode(ctx.db, "task", {
+      name: uniq("Task"),
+      trade: "other",
+      projectId,
+    });
+    const deletedTask = await insertWithShortcode(ctx.db, "task", {
+      name: uniq("Task"),
+      trade: "other",
+      projectId,
+    });
+    const liveLink = await insertAndReturn(
+      ctx.db,
+      entityLink,
+      linkValues("projectDependency", projectId, (await mkProject(ctx.db)).id),
+    );
+    const deletedLink = await insertAndReturn(
+      ctx.db,
+      entityLink,
+      linkValues("projectDependency", projectId, (await mkProject(ctx.db)).id),
+    );
+    await softDelete(ctx.db, "Task", deletedTask.id);
+    await softDelete(ctx.db, "EntityLink", deletedLink.id);
+    await softDelete(ctx.db, "Project", project.id);
+
+    const violations = await findReferentialLivenessViolations(ctx.db);
+    expect(
+      violations
+        .map((v) => [v.edgeKey, v.sourceId, v.targetId])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["EntityLink[projectDependency].from", liveLink.id, project.id],
+      ["Task.projectId", liveTask.id, project.id],
+    ]);
+    expect(await countReferentialLivenessViolations(ctx.db)).toBe(2);
+  });
+
+  it("exempts sub-recipe pointers to a deleted recipe", async () => {
+    const recipe = await insertWithShortcode(ctx.db, "recipe", {
+      name: uniq("Recipe"),
+    });
+    await insertWithShortcode(ctx.db, "ingredient", {
+      name: uniq("Ingredient"),
+      recipeId: parseEntityId("recipe", recipe.id),
+    });
+    await softDelete(ctx.db, "Recipe", recipe.id);
+
+    expect(await findReferentialLivenessViolations(ctx.db)).toEqual([]);
+    expect(await countReferentialLivenessViolations(ctx.db)).toBe(0);
+  });
+
   it("ignores soft-deleted sources even when their target is soft-deleted", async () => {
     const expected = await seedViolations(ctx.db, true);
     // A source table without `deletedAt` cannot be soft-deleted; it stays live.

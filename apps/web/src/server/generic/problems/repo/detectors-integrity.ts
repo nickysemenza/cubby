@@ -94,9 +94,9 @@ import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
-import { getColumnTable, getTableName } from "drizzle-orm";
+import { Column, getColumnTable, getTableName } from "drizzle-orm";
 import { and, inArray, is, type SQL, sql } from "drizzle-orm";
-import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
+import { getTableConfig, IndexedColumn, PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
@@ -132,6 +132,8 @@ interface EdgeAuditSpec {
   targetTableName: string;
   /** Whether the source table itself has a `deletedAt` column to guard on. */
   sourceSoftDeletable: boolean;
+  /** Whether a declared index on the source table leads with the edge column. */
+  sourceColumnIndexed: boolean;
   /** `EntityLink` edges read only their own link kind's rows. */
   scope: { column: string; value: string } | null;
 }
@@ -214,6 +216,23 @@ function buildEdgeAuditSpecs(): EdgeAuditSpec[] {
       const sourceSoftDeletable = sourceTableConfig.columns.some(
         (c) => c.name === "deletedAt",
       );
+      const leadsWith = (columns: readonly unknown[]) => {
+        const first = columns[0];
+        return (
+          (is(first, IndexedColumn) || is(first, Column)) &&
+          first.name === sourceColumnName
+        );
+      };
+      const sourceColumnIndexed =
+        column.primary ||
+        column.isUnique ||
+        sourceTableConfig.indexes.some((index) =>
+          leadsWith(index.config.columns),
+        ) ||
+        [
+          ...sourceTableConfig.uniqueConstraints,
+          ...sourceTableConfig.primaryKeys,
+        ].some((constraint) => leadsWith(constraint.columns));
 
       specs.push({
         edgeKey,
@@ -225,6 +244,7 @@ function buildEdgeAuditSpecs(): EdgeAuditSpec[] {
         sourceIdColumnName,
         targetTableName,
         sourceSoftDeletable,
+        sourceColumnIndexed,
         scope: edge.scope
           ? { column: edge.scope.column.name, value: edge.scope.value }
           : null,
@@ -236,59 +256,108 @@ function buildEdgeAuditSpecs(): EdgeAuditSpec[] {
 }
 
 /**
- * One `SELECT edgeKey, sourceId, targetId ... LIMIT` branch for a
- * violation-detail row.
+ * The audit's query shape, shared by the count and detail reads.
  *
- * The surrounding parentheses are load-bearing: Postgres parses a bare `LIMIT`
- * on a `UNION ALL` arm as the limit of the whole union, and rejects it outright
- * when more arms follow (`syntax error at or near "UNION"`). Without them this
- * query throws on every call in every environment, regardless of data — which
- * is exactly what it did until the integration test ran it for real.
+ * Each target table's soft-deleted rows are read once, into one materialized
+ * CTE that every edge into that table reuses: a target named by many edges
+ * (`Run`, `Product`, `LedgerParty`) is scanned once rather than once per edge.
+ *
+ * Tombstones are rare, so an edge whose column leads a declared index looks
+ * its sources up by membership in that deleted set, an index condition that
+ * probes only the deleted IDs. A plain join there lets the planner walk the
+ * whole index instead (a merge join over every `Email.runId`), because it
+ * cannot know deleted targets have few sources. An unindexed column keeps
+ * the hash join: membership in a runtime array is a linear scan per row.
  */
-function detailBranch(spec: EdgeAuditSpec): SQL {
-  const owner = edgeOwnerIdSql(spec.targetEntity, spec.edgeKey);
-  const identifier = spec.sourceTableName === getTableName(entityExternalId);
-  return sql`(
-    -- includes-deleted: the owner's handle names the row even when it is deleted.
-    SELECT ${spec.edgeKey}::text AS "edgeKey",
-           ${spec.targetEntity}::text AS "targetEntity",
-           s.${sql.identifier(spec.sourceIdColumnName)}::text AS "sourceId",
-           t.id::text AS "targetId",
-           t.shortcode AS "targetHandle",
-           ${owner ? sql`source_entity.shortcode` : sql`NULL::text`} AS "sourceHandle",
-           ${identifier ? sql`s.source` : sql`NULL::text`} AS "identifierSource",
-           ${identifier ? sql`s.kind` : sql`NULL::text`} AS "identifierKind",
-           ${identifier ? sql`s."externalId"` : sql`NULL::text`} AS "identifierValue"
-    FROM ${sql.identifier(spec.sourceTableName)} s
-    JOIN ${sql.identifier(spec.targetTableName)} t
-      ON t.id = s.${sql.identifier(spec.sourceColumnName)}
-    ${owner?.join ?? sql``}
-    ${owner ? sql`LEFT JOIN "Entity" source_entity ON source_entity.id = ${owner.ownerId}` : sql``}
-    WHERE t."deletedAt" IS NOT NULL
-    ${spec.sourceSoftDeletable ? sql`AND ${notDeleted("s")}` : sql``}
-    ${scopeFilter(spec)}
-    LIMIT ${ROW_CAP}
-  )`;
+const deletedTargetCte = (targetTableName: string) =>
+  sql.identifier(`deleted ${targetTableName}`);
+
+function deletedTargetCtes(specs: readonly EdgeAuditSpec[], columns: SQL): SQL {
+  const targetTables = [...new Set(specs.map((s) => s.targetTableName))];
+  return sql.join(
+    targetTables.map(
+      (table) => sql`${deletedTargetCte(table)} AS MATERIALIZED (
+        SELECT ${columns} FROM ${sql.identifier(table)}
+        WHERE "deletedAt" IS NOT NULL
+      )`,
+    ),
+    sql`, `,
+  );
 }
 
-function countBranch(spec: EdgeAuditSpec): SQL {
+/** One edge's live sources joined to its target table's tombstones. */
+function edgeArm(spec: EdgeAuditSpec, columns: SQL, joins = sql``): SQL {
+  const deleted = deletedTargetCte(spec.targetTableName);
+  const column = sql`s.${sql.identifier(spec.sourceColumnName)}`;
   return sql`
-    SELECT ${spec.edgeKey}::text AS "edgeKey",
-           ${spec.targetEntity}::text AS "targetEntity",
-           count(*)::int AS "count"
+    SELECT ${columns}
     FROM ${sql.identifier(spec.sourceTableName)} s
-    JOIN ${sql.identifier(spec.targetTableName)} t
-      ON t.id = s.${sql.identifier(spec.sourceColumnName)}
-    WHERE t."deletedAt" IS NOT NULL
+    JOIN ${deleted} t ON t.id = ${column}
+    ${joins}
+    WHERE ${spec.sourceColumnIndexed ? sql`${column} = ANY(ARRAY(SELECT id FROM ${deleted}))` : sql`true`}
     ${spec.sourceSoftDeletable ? sql`AND ${notDeleted("s")}` : sql``}
-    ${scopeFilter(spec)}
+    ${spec.scope ? sql`AND s.${sql.identifier(spec.scope.column)} = ${spec.scope.value}` : sql``}
   `;
 }
 
-function scopeFilter(spec: EdgeAuditSpec): SQL {
-  return spec.scope
-    ? sql`AND s.${sql.identifier(spec.scope.column)} = ${spec.scope.value}`
-    : sql``;
+/** One violation, narrow enough to rank before any handle is hydrated. */
+function detailArm(spec: EdgeAuditSpec, arm: number): SQL {
+  const owner = edgeOwnerIdSql(spec.targetEntity, spec.edgeKey);
+  const identifier = spec.sourceTableName === getTableName(entityExternalId);
+  return edgeArm(
+    spec,
+    sql`${arm}::int AS arm,
+        s.${sql.identifier(spec.sourceIdColumnName)}::text AS "sourceId",
+        t.id::text AS "targetId",
+        t.shortcode AS "targetHandle",
+        ${owner ? sql`(${owner.ownerId})::uuid` : sql`NULL::uuid`} AS "ownerId",
+        ${identifier ? sql`s.source` : sql`NULL::text`} AS "identifierSource",
+        ${identifier ? sql`s.kind` : sql`NULL::text`} AS "identifierKind",
+        ${identifier ? sql`s."externalId"` : sql`NULL::text`} AS "identifierValue"`,
+    owner?.join,
+  );
+}
+
+/**
+ * Every edge's violations ranked once: the first {@link ROW_CAP} per edge
+ * with that edge's exact total, then the owner handle for only those rows.
+ */
+function detailQuery(specs: readonly EdgeAuditSpec[]): SQL {
+  return sql`
+    WITH ${deletedTargetCtes(specs, sql`id, shortcode`)},
+    violation AS (
+      ${sql.join(
+        specs.map((spec, arm) => detailArm(spec, arm)),
+        sql` UNION ALL `,
+      )}
+    ),
+    ranked AS (
+      SELECT violation.*,
+             row_number() OVER (PARTITION BY arm ORDER BY "sourceId", "targetId") AS rank,
+             count(*) OVER (PARTITION BY arm)::int AS "count"
+      FROM violation
+    )
+    -- includes-deleted: the owner's handle names the row even when it is deleted.
+    SELECT ranked.arm, ranked."sourceId", ranked."targetId", ranked."targetHandle",
+           source_entity.shortcode AS "sourceHandle",
+           ranked."identifierSource", ranked."identifierKind", ranked."identifierValue",
+           ranked."count"
+    FROM ranked
+    LEFT JOIN "Entity" source_entity ON source_entity.id = ranked."ownerId"
+    WHERE ranked.rank <= ${ROW_CAP}
+    ORDER BY ranked.arm, ranked.rank
+  `;
+}
+
+function countQuery(specs: readonly EdgeAuditSpec[]): SQL {
+  return sql`
+    WITH ${deletedTargetCtes(specs, sql`id`)}
+    SELECT count(*)::int AS "count"
+    FROM (${sql.join(
+      specs.map((spec) => edgeArm(spec, sql`1`)),
+      sql` UNION ALL `,
+    )}) violation
+  `;
 }
 
 function describeViolation(
@@ -305,9 +374,8 @@ function describeViolation(
   return base;
 }
 
-type DetailRow = Record<string, string | null> & {
-  edgeKey: string;
-  targetEntity: string;
+type DetailRow = Record<string, string | number | null> & {
+  arm: number;
   sourceId: string;
   targetId: string;
   targetHandle: string;
@@ -315,78 +383,51 @@ type DetailRow = Record<string, string | null> & {
   identifierSource: string | null;
   identifierKind: string | null;
   identifierValue: string | null;
-};
-
-type CountRow = Record<string, string | number> & {
-  edgeKey: string;
-  targetEntity: string;
   count: number;
 };
 
 export const countReferentialLivenessViolations = async (
   db: Database,
 ): Promise<number> => {
-  const countQuery = sql.join(
-    buildEdgeAuditSpecs().map((spec) => countBranch(spec)),
-    sql` UNION ALL `,
+  const result = await getDb(db).execute<{ count: number }>(
+    countQuery(buildEdgeAuditSpecs()),
   );
-  const result = await getDb(db).execute<CountRow>(countQuery);
-  return result.rows.reduce((total, row) => total + Number(row.count), 0);
+  return Number(result.rows[0]?.count ?? 0);
 };
 
 /**
- * Every live row whose FK points at a soft-deleted target, across all 57
- * `must-target-live` incoming edges. See the file-level doc comment for the
- * invariant, why it's a regression guard, and the two audit exemptions
+ * Every live row whose FK points at a soft-deleted target, across every
+ * `must-target-live` incoming edge. See the file-level doc comment for the
+ * invariant, why it's a regression guard, and the audit exemption
  * (`Ingredient.recipeId` skipped entirely).
  *
- * Two round trips total, not one per edge: one `UNION ALL` for the (capped)
- * violation rows, one `UNION ALL` for the true per-edge count, run
- * concurrently. When an edge's true count exceeds what was returned, that
+ * One round trip: each edge's first {@link ROW_CAP} violations, each carrying
+ * that edge's exact total. When the total exceeds what was returned, that
  * edge's violations say so in their `description`.
  */
 export const findReferentialLivenessViolations = async (
   db: Database,
 ): Promise<ReferentialLivenessViolation[]> => {
   const specs = buildEdgeAuditSpecs();
-  // `EntityAttachment.entityId` is one column audited against every
-  // attachable entity, so an edge key alone does not name a spec.
-  const specKey = (row: { edgeKey: string; targetEntity: string }) =>
-    `${row.targetEntity}:${row.edgeKey}`;
-  const specByKey = new Map(specs.map((s) => [specKey(s), s]));
-
-  const dbClient = getDb(db);
-  const detailQuery = sql.join(
-    specs.map((s) => detailBranch(s)),
-    sql` UNION ALL `,
-  );
-  const countQuery = sql.join(
-    specs.map((s) => countBranch(s)),
-    sql` UNION ALL `,
+  const detailResult = await getDb(db).execute<DetailRow>(
+    detailQuery(specs),
+    "objects",
   );
 
-  const [detailResult, countResult] = await Promise.all([
-    dbClient.execute<DetailRow>(detailQuery, "objects"),
-    dbClient.execute<CountRow>(countQuery, "objects"),
-  ]);
-
-  const countByKey = new Map(
-    countResult.map((r) => [specKey(r), Number(r.count)]),
-  );
-  const shownByKey = new Map<string, number>();
+  const shownByArm = new Map<number, number>();
   for (const row of detailResult) {
-    shownByKey.set(specKey(row), (shownByKey.get(specKey(row)) ?? 0) + 1);
+    shownByArm.set(row.arm, (shownByArm.get(row.arm) ?? 0) + 1);
   }
 
   return detailResult.map((row): ReferentialLivenessViolation => {
-    const spec = specByKey.get(specKey(row));
+    const spec = specs[row.arm];
     if (!spec) {
       throw new Error(
-        `Detail row references unknown edge "${row.edgeKey}" — the detail and spec queries have drifted.`,
+        `Detail row references unknown edge arm ${row.arm} — the detail query and specs have drifted.`,
       );
     }
-    const shown = shownByKey.get(specKey(row)) ?? 0;
-    const trueCount = countByKey.get(specKey(row)) ?? shown;
+    const shown = shownByArm.get(row.arm) ?? 0;
+    const trueCount = Number(row.count);
 
     return referentialLivenessViolationSchema.parse({
       edgeKey: spec.edgeKey,

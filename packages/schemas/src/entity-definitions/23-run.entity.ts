@@ -1636,6 +1636,20 @@ export const { definition, readSchemas } = defineEntityModel({
         where: "{deletedAt} IS NULL",
       },
       {
+        // The referential-liveness audit reads Run tombstones (about 1% of
+        // rows) without scanning retained Run payloads.
+        name: "Run_deleted_id_idx",
+        on: ["id"],
+        where: "{deletedAt} IS NOT NULL",
+      },
+      {
+        // Rarely set: runs are listed by vendor account, but the liveness
+        // audit probes this reference by soft-deleted Vendor.
+        name: "Run_vendorId_idx",
+        on: ["vendorId"],
+        where: "{vendorId} IS NOT NULL",
+      },
+      {
         // Support default Run list ordering by startedAt DESC NULLS LAST without full-population sorts.
         name: "Run_live_routine_startedAt_idx",
         on: ["routine", { column: "startedAt", desc: true }, "shortcode", "id"],
@@ -1757,7 +1771,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     ],
     unindexedReferences: {
-      vendorId: "runs are listed by vendor account, never by vendor alone",
       actorUserId: "runs are listed by ledger party; the user is a snapshot",
     },
   },
