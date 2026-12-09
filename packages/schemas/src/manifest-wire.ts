@@ -461,6 +461,7 @@ export const manifestWire = {
       filter: "GroupChoiceFilter~",
       levels: "integer",
       levelReason: "string~",
+      buckets: "[string]",
     },
     { conformances: identifiable },
   ),

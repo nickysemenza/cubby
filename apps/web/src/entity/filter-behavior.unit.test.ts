@@ -5,7 +5,13 @@ import { describe, expect, it, vi } from "vitest";
 import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { resolveDateRange } from "~/lib/date-range-presets";
 
-import { groupPathFilters } from "./entity-list/group-drill-down";
+import {
+  drilledGroupBy,
+  groupDrillStep,
+  groupPathFilters,
+  withGroupFilters,
+  withoutGroupDrill,
+} from "./entity-list/group-drill-down";
 import { getEntityFilters } from "./filter-manifest";
 import {
   buildFiltersFromManifest,
@@ -169,6 +175,22 @@ describe("resolveDateRange", () => {
         filterGetterFromColumnFilters(noSubject ?? []),
       ),
     ).toEqual({ subjectProductIdPresenceFilter: "none" });
+    // A task's effective trade has an exact No value, so its section drills.
+    const noTrade = groupPathFilters(
+      {
+        groupBy: [{ key: "trade" }],
+        grouping: entityMetadata(queryClient, "task").listFields.grouping,
+        fields: taskFields,
+        groups: [],
+      },
+      [FILTER_NONE],
+    );
+    expect(
+      buildFiltersFromManifest(
+        taskFields,
+        filterGetterFromColumnFilters(noTrade ?? []),
+      ),
+    ).toEqual({ tradePresenceFilter: "none" });
     const unknownFlag = groupPathFilters(
       {
         groupBy: [{ key: "usdaUnavailable" }],
@@ -237,6 +259,77 @@ describe("resolveDateRange", () => {
         ...(subtree ? { projectIdIncludeDescendants: true } : {}),
       });
     }
+  });
+  it("drills a hierarchy section one level deeper and back with other filters kept", () => {
+    const locationId = testShortcode("location", "LOC-4K7M");
+    const fields = getEntityFilters(queryClient, "inventory");
+    const grouping = entityMetadata(queryClient, "inventory").listFields
+      .grouping;
+    const groupBy = [
+      { key: "location", level: 1 },
+      { key: "placement" },
+    ] as const;
+    const section = (subtree: boolean) => ({
+      key: JSON.stringify([locationId]),
+      path: [locationId],
+      label: "Garage",
+      count: 3,
+      parentCount: 3,
+      fraction: 1,
+      overlapping: false,
+      subtree,
+    });
+    const context = (subtree: boolean) => ({
+      groupBy: [...groupBy],
+      grouping,
+      fields,
+      groups: [section(subtree)],
+    });
+    // A node counting its subtree opens onto its children; the node alone,
+    // "no value" and a flat dimension stay where they are.
+    expect(drilledGroupBy(context(true), [locationId])).toEqual([
+      { key: "location", level: 2 },
+      { key: "placement" },
+    ]);
+    expect(drilledGroupBy(context(false), [locationId])).toBeUndefined();
+    expect(drilledGroupBy(context(true), [FILTER_NONE])).toBeUndefined();
+    expect(
+      drilledGroupBy(
+        { ...context(true), groupBy: [{ key: "location", level: 3 }] },
+        [locationId],
+      ),
+    ).toBeUndefined();
+
+    const before = [
+      { id: "placement", value: ["stock"] },
+      { id: "locationId", value: [testShortcode("location", "LOC-2M9P")] },
+    ];
+    const drilled = groupPathFilters(context(true), [locationId]) ?? [];
+    const step = groupDrillStep(
+      "Garage",
+      groupBy,
+      drilledGroupBy(context(true), [locationId]) ?? [],
+      before,
+      drilled,
+    );
+    const after = [
+      ...withGroupFilters(before, drilled),
+      { id: "ownershipMode", value: ["owned"] },
+    ];
+    expect(
+      buildFiltersFromManifest(fields, filterGetterFromColumnFilters(after)),
+    ).toEqual({
+      locationIdFilter: [locationId],
+      ownershipMode: ["owned"],
+      placementFilter: ["stock"],
+    });
+    // Back restores the drilled column and keeps filters set since.
+    expect(withoutGroupDrill(after, step)).toEqual([
+      { id: "placement", value: ["stock"] },
+      { id: "ownershipMode", value: ["owned"] },
+      { id: "locationId", value: [testShortcode("location", "LOC-2M9P")] },
+    ]);
+    expect(step.previousGroupBy).toEqual(groupBy);
   });
   it("anchors today to the household day across UTC midnight", () => {
     vi.useFakeTimers();

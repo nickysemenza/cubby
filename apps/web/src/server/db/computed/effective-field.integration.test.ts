@@ -1,4 +1,5 @@
 import { type ProductCategoryFilters } from "@cubby/schemas/entities/productCategory";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ProjectFilters, TaskFilters } from "@cubby/schemas/project";
 import { rawTaskOut } from "@cubby/schemas/work-raw-read";
 import { eq, sql } from "drizzle-orm";
@@ -542,7 +543,9 @@ describe("inherited values", () => {
       .set({ deletedAt: new Date() })
       .where(eq(taskTable.id, gone.id));
     const t9 = await insertTask("Trade T9", { parent: gone, project: pa });
-    const tasks = [t1, t2, t3, t4, t5, t6, t7, t8, t9];
+    // Nothing decides a trade: no own value, parent or project default.
+    const t10 = await insertTask("Trade T10", {});
+    const tasks = [t1, t2, t3, t4, t5, t6, t7, t8, t9, t10];
     const ids = new Set<string>(tasks.map((row) => row.shortcode));
     const listed = async (filters: TaskFilters) =>
       (
@@ -566,6 +569,7 @@ describe("inherited values", () => {
       [t7.shortcode]: "landscaping",
       [t8.shortcode]: "building",
       [t9.shortcode]: "building",
+      [t10.shortcode]: null,
     });
     const resolutions = new Map(
       rows.map((row) => [row.id, row.fieldResolutions?.trade]),
@@ -619,7 +623,13 @@ describe("inherited values", () => {
     const cases: Array<[TaskFilters, string[]]> = [
       [{ trade: ["electrical"] }, codes(t1, t2, t3)],
       [{ trade: ["building"] }, codes(t6, t8, t9)],
-      [{ tradeExclude: ["building", "electrical"] }, codes(t4, t5, t7)],
+      [{ tradeExclude: ["building", "electrical"] }, codes(t4, t5, t7, t10)],
+      // The No trade section filters and excludes exactly its own rows.
+      [{ tradePresenceFilter: "none" }, codes(t10)],
+      [
+        { tradeExclude: [FILTER_NONE] },
+        codes(t1, t2, t3, t4, t5, t6, t7, t8, t9),
+      ],
     ];
     for (const [filters, expected] of cases)
       expect({

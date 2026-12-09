@@ -274,6 +274,51 @@ struct GenericEntityListModelTests {
         #expect(levels.withLock { $0 } == [2, 1, nil])
     }
 
+    /// Group by stacks up to three distinct choices the way web's Display → Group does: "Then by"
+    /// appends, each dimension keeps its own level or date bucket, and moving or removing one
+    /// reorders the request's grouping hierarchy.
+    @Test func groupingStacksReordersAndBuckets() async throws {
+        defer { ListStub.handler.withLock { $0 = nil } }
+        let page = try productPage(id: "PRD-2345", name: "Base", page: 1, total: 1)
+        let groupings = Mutex<[[JSONValue]]>([])
+        ListStub.handler.withLock { handler in
+            handler = { request in
+                groupings.withLock { $0.append(Self.body(of: request)["groupBy"]?.arrayValue ?? []) }
+                return (200, page)
+            }
+        }
+        let model = GenericEntityListModel(
+            descriptor: EntityCatalog[.product], client: try makeClient(), groupBy: "categoryId",
+            searchDebounceNanoseconds: 0)
+        await model.loadInitial()
+        await model.addGroupDimension("brandId")
+        await model.addGroupDimension("brandId")
+        await model.addGroupDimension("createdAt")
+        #expect(model.groupDimensions.map(\.key) == ["categoryId", "brandId", "createdAt"])
+        #expect(model.groupDimensions.last?.bucket == "month")
+        await model.addGroupDimension("updatedAt")
+        #expect(model.groupDimensions.count == GenericEntityListModel.maxGroupDimensions)
+
+        await model.apply(groupBucket: "quarter", at: 2)
+        await model.apply(groupBucket: "fortnight", at: 2)
+        await model.apply(groupLevel: 2, at: 0)
+        await model.apply(groupLevel: 1, at: 1)
+        #expect(
+            model.groupDimensions == [
+                .init(key: "categoryId", level: 2), .init(key: "brandId"),
+                .init(key: "createdAt", bucket: "quarter"),
+            ])
+
+        await model.moveGroupDimension(at: 2, to: 0)
+        #expect(model.groupDimensions.map(\.key) == ["createdAt", "categoryId", "brandId"])
+        await model.removeGroupDimension(at: 1)
+        #expect(model.groupDimensions.map(\.key) == ["createdAt", "brandId"])
+        #expect(model.groupChoice?.id == "createdAt")
+        let last = try #require(groupings.withLock { $0.last })
+        #expect(last.map { $0["key"] } == ["createdAt", "brandId"])
+        #expect(last.first?["bucket"] == "quarter")
+    }
+
     @Test func loadsProductsIntoRows() async throws {
         defer { ListStub.handler.withLock { $0 = nil } }
         let payload = try Fixtures.data(named: "products-list.json")

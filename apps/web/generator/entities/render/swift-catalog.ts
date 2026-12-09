@@ -912,6 +912,8 @@ const entityJSON = (
       filter: choice.filter === null ? null : { ...choice.filter },
       levels: choice.levels,
       levelReason: choice.levelReason,
+      // A date choice's calendar buckets (day … year); empty otherwise.
+      buckets: [...choice.buckets],
     })),
     domain: entity.inspector.domain,
     sfSymbol: entity.inspector.icons.sfSymbol,

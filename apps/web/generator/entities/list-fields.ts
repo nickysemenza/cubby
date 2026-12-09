@@ -1033,7 +1033,12 @@ const withExcludeKey = (
   };
 };
 
-/** A required foreign key can still point to a soft-deleted record. */
+/**
+ * A stored reference is missing when its column is null or its target is
+ * gone: soft-deleted, or hard-deleted behind an unconstrained column. Every
+ * single-column reference filter gets the exact No value key, whatever its
+ * target's lifecycle; a nullable column already has it from `compile.ts`.
+ */
 const withReferencePresence = (
   descriptor: FilterDescriptor,
   entity: CompiledEntity,
@@ -1049,8 +1054,7 @@ const withReferencePresence = (
   const field = entity.fieldModel.storage.find(
     ({ key }) => key === descriptor.stored?.columns[0],
   );
-  const target = field?.reference ? byKey.get(field.reference) : undefined;
-  return target?.lifecycle.softDelete
+  return field?.reference && byKey.has(field.reference)
     ? {
         ...descriptor,
         nullable: {

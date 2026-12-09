@@ -121,62 +121,160 @@ extension EntityDescriptor {
         return grouping.first { $0.id == key && $0.reason == nil }
     }
 
-    /// "Filter to this" on `section`: the section's value as the choice's include filter, so the
-    /// filtered list keeps one section: an "Include sub-…" toggle stays on only for a level
-    /// section that holds its key's descendants. Nil when the choice declares no filter, or for
-    /// the no-value section of a filter without No value.
+    /// "Filter to this" on `section`: each grouped dimension's value in its path as that choice's
+    /// filter, so the filtered list keeps exactly the section's records (web's
+    /// `groupPathFilters`). A value sets the include filter, with "Include sub-…" on only where its
+    /// section holds the key's descendants (`subtrees`, by path; the leaf reads `section.subtree`);
+    /// a date bucket sets its calendar range; a boolean or presence grouping sets its flag; the
+    /// no-value section sets the No value key. Nil when any dimension's choice declares no filter,
+    /// cannot express that value, or groups at a level whose descendants its filter cannot
+    /// include.
     public func filtering(
-        _ state: EntityFilterState, to section: EntityListSection, of choice: GroupChoice
+        _ state: EntityFilterState, to section: EntityListSection,
+        dimensions: [ListGroupDimension], subtrees: [[String]: Bool] = [:]
     ) -> EntityFilterState? {
-        guard let binding = choice.filter,
-            let filter = filters.first(where: { $0.columnId == binding.columnId }),
-            case .param(let name) = filter.wire
-        else { return nil }
+        guard !section.path.isEmpty, section.path.count <= dimensions.count else { return nil }
         var next = state
-        if section.path.last == EntityListSection.noValueKey {
-            guard binding.noValue, let presence = filter.presenceParam else { return nil }
-            next.remove(name)
-            if let subtree = filter.subtreeParam { next.remove(subtree) }
-            next.set([PresenceFilterValue.none.rawValue], for: presence)
-        } else {
-            next.set([section.path.last ?? section.id], for: name)
-            if let presence = filter.presenceParam { next.remove(presence) }
-            if let subtree = filter.subtreeParam {
-                next.set([section.subtree ? "true" : "false"], for: subtree)
-            }
+        for (depth, key) in section.path.enumerated() {
+            let prefix = Array(section.path.prefix(depth + 1))
+            let subtree =
+                depth == section.path.count - 1 ? section.subtree : (subtrees[prefix] ?? false)
+            guard
+                let filtered = filtering(
+                    next, value: key, subtree: subtree, dimension: dimensions[depth])
+            else { return nil }
+            next = filtered
         }
         return next
     }
 
-    /// "Hide" on `section`: the list keeps its grouping and drops the section. A value section
-    /// joins the filter's excluded values (`excludeParam`), leaving its include values alone; a
-    /// level section also turns "Include sub-…" on so its key's descendants go with it. The
-    /// no-value section narrows presence instead: picked values alone drop their "or no value",
-    /// otherwise the list keeps only rows with a value. Nil when the filter declares no
-    /// `excludeParam` or, for the no-value section, no No value.
-    public func hiding(
-        _ state: EntityFilterState, section: EntityListSection, of choice: GroupChoice
+    /// One dimension's value as its choice's include filter; see `filtering(_:to:dimensions:subtrees:)`.
+    private func filtering(
+        _ state: EntityFilterState, value key: String, subtree: Bool, dimension: ListGroupDimension
     ) -> EntityFilterState? {
-        guard let binding = choice.filter,
-            let filter = filters.first(where: { $0.columnId == binding.columnId }),
-            case .param(let name) = filter.wire
+        guard let choice = groupChoice(dimension.key), let binding = choice.filter,
+            let filter = filters.first(where: { $0.columnId == binding.columnId })
         else { return nil }
+        let none = key == EntityListSection.noValueKey
+        if none && !binding.noValue { return nil }
+        // A level section that holds descendants needs "Include sub-…" to keep them.
+        if dimension.level != nil && filter.subtreeParam == nil && subtree { return nil }
         var next = state
-        if section.path.last == EntityListSection.noValueKey {
-            guard binding.noValue, let presence = filter.presenceParam else { return nil }
-            if state[name]?.isEmpty == false {
-                next.remove(presence)
-            } else {
-                next.set([PresenceFilterValue.has.rawValue], for: presence)
+        if !choice.buckets.isEmpty {
+            guard case .range(let from, let to, let presence) = filter.wire else { return nil }
+            next.remove(from)
+            next.remove(to)
+            if none {
+                guard let presence else { return nil }
+                next.set([PresenceFilterValue.none.rawValue], for: presence)
+                return next
+            }
+            guard let end = Self.bucketEnd(key, bucket: dimension.bucket ?? "day") else { return nil }
+            if let presence { next.remove(presence) }
+            next.set([key], for: from)
+            next.set([end], for: to)
+            return next
+        }
+        guard case .param(let name) = filter.wire else { return nil }
+        switch filter.kind {
+        case .presence:
+            guard key == "true" || key == "false" else { return nil }
+            next.set(
+                [key == "true" ? PresenceFilterValue.has.rawValue : PresenceFilterValue.none.rawValue],
+                for: name)
+            return next
+        case .boolean:
+            if none {
+                guard let presence = filter.presenceParam else { return nil }
+                next.remove(name)
+                next.set([PresenceFilterValue.none.rawValue], for: presence)
+                return next
+            }
+            guard key == "true" || key == "false" else { return nil }
+            next.set([key], for: name)
+            if let presence = filter.presenceParam { next.remove(presence) }
+            return next
+        default:
+            if none {
+                guard let presence = filter.presenceParam else { return nil }
+                next.remove(name)
+                if let subtreeParam = filter.subtreeParam { next.remove(subtreeParam) }
+                next.set([PresenceFilterValue.none.rawValue], for: presence)
+                return next
+            }
+            next.set([key], for: name)
+            if let presence = filter.presenceParam { next.remove(presence) }
+            if let subtreeParam = filter.subtreeParam {
+                next.set([subtree ? "true" : "false"], for: subtreeParam)
             }
             return next
         }
-        guard let exclude = filter.excludeParam else { return nil }
-        let excluded = state[exclude] ?? []
-        if !excluded.contains(section.path.last ?? section.id) {
-            next.set(excluded + [section.path.last ?? section.id], for: exclude)
+    }
+
+    /// The last calendar day of the bucket starting `start` (`YYYY-MM-DD`), as range filters read
+    /// household-local days: day, week (7 days), month, quarter or year.
+    static func bucketEnd(_ start: String, bucket: String) -> String? {
+        var calendar = Calendar(identifier: .gregorian)
+        guard let utc = TimeZone(identifier: "UTC") else { return nil }
+        calendar.timeZone = utc
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = utc
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let date = formatter.date(from: start) else { return nil }
+        let next: Date?
+        switch bucket {
+        case "day": next = calendar.date(byAdding: .day, value: 1, to: date)
+        case "week": next = calendar.date(byAdding: .day, value: 7, to: date)
+        case "month": next = calendar.date(byAdding: .month, value: 1, to: date)
+        case "quarter": next = calendar.date(byAdding: .month, value: 3, to: date)
+        case "year": next = calendar.date(byAdding: .year, value: 1, to: date)
+        default: return nil
         }
-        if section.subtree, let subtree = filter.subtreeParam { next.remove(subtree) }
+        return next.flatMap { calendar.date(byAdding: .day, value: -1, to: $0) }.map(formatter.string)
+    }
+
+    /// "Hide" on a top-level `section` grouped by `dimension`: the list keeps its grouping and
+    /// drops exactly the section's records (web's `sectionExclusion`). Its value joins the
+    /// filter's excluded values (`excludeParam`), leaving include values alone; the no-value
+    /// section adds `noValueKey`, which excludes the No value predicate's rows. Include and
+    /// exclude share one "Include sub-…" mode, set to the section's own scope; a section whose
+    /// scope differs from existing include values cannot hide without changing them. Nil for a
+    /// nested section, a bucketed dimension, a filter without `excludeParam` (or, for the
+    /// no-value section, without No value), and a level section its filter cannot scope.
+    public func hiding(
+        _ state: EntityFilterState, section: EntityListSection, dimension: ListGroupDimension
+    ) -> EntityFilterState? {
+        guard section.path.count == 1, let key = section.path.first, dimension.bucket == nil,
+            let choice = groupChoice(dimension.key), let binding = choice.filter,
+            let filter = filters.first(where: { $0.columnId == binding.columnId }),
+            case .param(let name) = filter.wire, let exclude = filter.excludeParam
+        else { return nil }
+        if dimension.level != nil && filter.subtreeParam == nil && section.subtree { return nil }
+        var next = state
+        let excluded = state[exclude] ?? []
+        if key == EntityListSection.noValueKey {
+            guard binding.noValue, let presence = filter.presenceParam else { return nil }
+            // Picking No value includes exactly the rows this hides; drop that pick.
+            if state[presence] == [PresenceFilterValue.none.rawValue] { next.remove(presence) }
+            if !excluded.contains(key) { next.set(excluded + [key], for: exclude) }
+            return next
+        }
+        if let subtreeParam = filter.subtreeParam {
+            let included = (state[name] ?? []).filter { !Self.filterSentinels.contains($0) }
+            let includesSubtree = state[subtreeParam] != ["false"]
+            if !included.isEmpty && includesSubtree != section.subtree { return nil }
+            if section.subtree {
+                next.remove(subtreeParam)
+            } else {
+                next.set(["false"], for: subtreeParam)
+            }
+        }
+        if !excluded.contains(key) { next.set(excluded + [key], for: exclude) }
         return next
     }
+
+    /// Values a filter list carries that name no record (`FILTER_ANY`, `FILTER_NONE`).
+    private static let filterSentinels: Set<String> = ["__any__", EntityListSection.noValueKey]
 }

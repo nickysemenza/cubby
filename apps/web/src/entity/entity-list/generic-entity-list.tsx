@@ -2,6 +2,8 @@ import { isSlotListView } from "@cubby/schemas/entity-definitions/definition";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import type { GeneratedEntitySortField } from "@cubby/schemas/entity-sort";
+import type { ListGroupBy } from "@cubby/schemas/pagination";
+import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
@@ -84,6 +86,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { EntityShelf } from "./entity-shelf";
 import { useGroupAddRows } from "./group-add-row";
+import type { GroupDrillBack } from "./group-drill-down";
 import { GroupLabelsProvider } from "./group-value-label";
 import {
   groupBySearchValue,
@@ -590,6 +593,12 @@ function ServerListBody({
       }),
     [entity, navigate, queryClient],
   );
+  // A hierarchy drill pushes history, so the browser's Back also returns.
+  const onGroupByDrill = useCallback(
+    (next: readonly ListGroupBy[]) =>
+      navigate({ groupBy: groupBySearchValue(queryClient, entity, next) }),
+    [entity, navigate, queryClient],
+  );
   const filterOptions = useFilterOptions({ ...parts.list?.filterOptions });
   // Cards and Compact keep the same query, filtering, ordering, and page as
   // List. A search changes the roster, never the chosen presentation.
@@ -639,6 +648,8 @@ function ServerListBody({
     // Timeline is already arranged by date, so it reads the list flat.
     groupBy: view === "timeline" ? undefined : groupBy,
     onGroupByChange: view === "timeline" ? undefined : onGroupByChange,
+    // Timeline reads ungrouped, so it never drills.
+    onGroupByDrill,
     summaryOnly: view === PIVOT_VIEW_ID,
   });
   usePageCount(list.totalCount);
@@ -745,6 +756,7 @@ function ServerListBody({
           data-workbench-filters=""
           className="flex min-w-0 border-b border-border px-2 py-1 empty:hidden md:px-4"
         />
+        <GroupDrillBackBar back={list.drillBack} />
         {/* A phone has no pane footer: the same line sits above its cards. */}
         {(isMobile || !hydrated) && renderedView === "table"
           ? footerRow(true)
@@ -972,6 +984,24 @@ function ServerListBody({
  * counted page reports a number only under a result filter, so an absent count
  * means no record here is unresolved and nothing is said.
  */
+/** Back out of the latest hierarchy drill, restoring its grouping and filter. */
+function GroupDrillBackBar({ back }: { back: GroupDrillBack | undefined }) {
+  if (!back) return null;
+  return (
+    <div className="flex min-w-0 items-center border-b border-border px-2 py-1 md:px-4">
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={back.onBack}
+        aria-label={`Back from ${back.label}`}
+      >
+        <ArrowLeftIcon aria-hidden className="size-3.5" />
+        <span className="truncate">Back from {back.label}</span>
+      </Button>
+    </div>
+  );
+}
+
 function ListFooterContent({
   list,
   totals,

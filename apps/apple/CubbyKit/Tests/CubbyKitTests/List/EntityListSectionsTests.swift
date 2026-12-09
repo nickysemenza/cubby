@@ -43,11 +43,11 @@ struct EntityListSectionsTests {
     }
 
     @Test func filteringToASectionIncludesOnlyItsOwnValue() throws {
-        let category = try #require(inventory.groupChoice("category"))
+        let category = [ListGroupDimension(key: "category")]
         var state = EntityFilterState()
         state.set(["has"], for: "categoryPresenceFilter")
         let section = EntityListSection(id: "PCT-TOPS", label: "Tops", count: 2, rows: [])
-        let filtered = try #require(inventory.filtering(state, to: section, of: category))
+        let filtered = try #require(inventory.filtering(state, to: section, dimensions: category))
         #expect(
             filtered
                 == EntityFilterState([
@@ -57,46 +57,114 @@ struct EntityListSectionsTests {
         let none = EntityListSection(
             id: EntityListSection.noValueKey, label: "No category", count: 1, rows: [])
         #expect(
-            inventory.filtering(filtered, to: none, of: category)
+            inventory.filtering(filtered, to: none, dimensions: category)
                 == EntityFilterState(["categoryPresenceFilter": ["none"]]))
 
         // A level section holding its key's descendants keeps them in the filtered list.
         let tops = EntityListSection(id: "PCT-TOPS", label: "Tops", count: 3, subtree: true, rows: [])
         #expect(
-            inventory.filtering(state, to: tops, of: category)
+            inventory.filtering(state, to: tops, dimensions: [.init(key: "category", level: 1)])
                 == EntityFilterState([
                     "categoryFilter": ["PCT-TOPS"], "includeSubProductCategories": ["true"],
                 ]))
 
         // Placement declares no No value filter, so its no-value section has no header action.
-        let placement = try #require(inventory.groupChoice("placement"))
-        #expect(inventory.filtering(state, to: none, of: placement) == nil)
+        #expect(inventory.filtering(state, to: none, dimensions: [.init(key: "placement")]) == nil)
     }
 
-    // Hide keeps the grouping: the section's value joins the excluded values beside any include
-    // values, a level section takes its descendants with it, and the no-value section narrows
-    // presence rather than excluding.
+    // A nested section filters by every dimension in its path; an ancestor's own section decides
+    // whether its value keeps descendants. Dates select their bucket's calendar days, flags their
+    // value, and a level section whose filter cannot include descendants offers no filter.
+    @Test func filteringToANestedSectionFiltersEveryDimension() throws {
+        let dimensions: [ListGroupDimension] = [
+            .init(key: "location", level: 1), .init(key: "placement"),
+        ]
+        let nested = EntityListSection(
+            id: "[\"LOC-GARAGE\",\"stock\"]", label: "Stock", count: 2,
+            path: ["LOC-GARAGE", "stock"], rows: [])
+        #expect(
+            inventory.filtering(
+                EntityFilterState(), to: nested, dimensions: dimensions,
+                subtrees: [["LOC-GARAGE"]: true])
+                == EntityFilterState([
+                    "locationIdFilter": ["LOC-GARAGE"], "includeSubLocations": ["true"],
+                    "placementFilter": ["stock"],
+                ]))
+
+        let verified = [ListGroupDimension(key: "verifiedAt", bucket: "month")]
+        let february = EntityListSection(id: "2024-02-01", label: "Feb 2024", count: 1, rows: [])
+        #expect(
+            inventory.filtering(EntityFilterState(), to: february, dimensions: verified)
+                == EntityFilterState(["verifiedFrom": ["2024-02-01"], "verifiedTo": ["2024-02-29"]]))
+        for (bucket, start, end) in [
+            ("day", "2026-03-08", "2026-03-08"), ("week", "2026-03-02", "2026-03-08"),
+            ("quarter", "2026-01-01", "2026-03-31"), ("year", "2024-01-01", "2024-12-31"),
+        ] {
+            let section = EntityListSection(id: start, label: start, count: 1, rows: [])
+            #expect(
+                inventory.filtering(
+                    EntityFilterState(), to: section, dimensions: [.init(key: "verifiedAt", bucket: bucket)])
+                    == EntityFilterState(["verifiedFrom": [start], "verifiedTo": [end]]))
+        }
+        let unverified = EntityListSection(
+            id: EntityListSection.noValueKey, label: "Not verified", count: 1, rows: [])
+        #expect(
+            inventory.filtering(EntityFilterState(), to: unverified, dimensions: verified)
+                == EntityFilterState(["verifiedPresenceFilter": ["none"]]))
+
+        let ingredient = EntityCatalog[.ingredient]
+        let onHand = EntityListSection(id: "true", label: "Yes", count: 1, rows: [])
+        #expect(
+            ingredient.filtering(EntityFilterState(), to: onHand, dimensions: [.init(key: "usuallyOnHand")])
+                == EntityFilterState(["usuallyOnHand": ["true"]]))
+        let noProduct = EntityListSection(id: "false", label: "No", count: 1, rows: [])
+        #expect(
+            ingredient.filtering(EntityFilterState(), to: noProduct, dimensions: [.init(key: "hasProduct")])
+                == EntityFilterState(["productPresenceFilter": ["none"]]))
+
+        // The parent task filter offers no native "Include sub-…" toggle, so a level section
+        // holding descendants cannot filter.
+        let task = EntityCatalog[.task]
+        let parent = EntityListSection(id: "TSK-2345", label: "Parent", count: 2, subtree: true, rows: [])
+        #expect(
+            task.filtering(
+                EntityFilterState(), to: parent, dimensions: [.init(key: "parentTaskId", level: 1)])
+                == nil)
+    }
+
+    // Hide keeps the grouping and drops exactly the section's records: its value joins the
+    // excluded values beside any include values in the section's own sub-… scope, and the
+    // no-value section excludes the No value rows, as web's section exclusion does.
     @Test func hidingASectionExcludesItsValue() throws {
-        let category = try #require(inventory.groupChoice("category"))
+        let category = ListGroupDimension(key: "category")
         let state = EntityFilterState([
             "categoryFilter": ["PCT-CLOTHING"], "categoryExclude": ["PCT-SOCKS"],
             "includeSubProductCategories": ["false"],
         ])
         let outerwear = EntityListSection(id: "PCT-OUTER", label: "Outerwear", count: 2, rows: [])
-        let hidden = try #require(inventory.hiding(state, section: outerwear, of: category))
+        let hidden = try #require(inventory.hiding(state, section: outerwear, dimension: category))
         #expect(
             hidden
                 == EntityFilterState([
                     "categoryFilter": ["PCT-CLOTHING"], "categoryExclude": ["PCT-SOCKS", "PCT-OUTER"],
                     "includeSubProductCategories": ["false"],
                 ]))
-        #expect(inventory.hiding(hidden, section: outerwear, of: category) == hidden)
+        #expect(inventory.hiding(hidden, section: outerwear, dimension: category) == hidden)
 
+        // A level section takes its descendants with it, unless that would widen the existing
+        // exact include filter: mixed scopes cannot share one sub-… toggle.
+        let leveled = ListGroupDimension(key: "category", level: 1)
         let level = EntityListSection(id: "PCT-OUTER", label: "Outerwear", count: 3, subtree: true, rows: [])
+        #expect(inventory.hiding(state, section: level, dimension: leveled) == nil)
         #expect(
-            inventory.hiding(state, section: level, of: category)
+            inventory.hiding(
+                EntityFilterState(["includeSubProductCategories": ["false"]]), section: level,
+                dimension: leveled)
+                == EntityFilterState(["categoryExclude": ["PCT-OUTER"]]))
+        #expect(
+            inventory.hiding(EntityFilterState(), section: outerwear, dimension: category)
                 == EntityFilterState([
-                    "categoryFilter": ["PCT-CLOTHING"], "categoryExclude": ["PCT-SOCKS", "PCT-OUTER"],
+                    "categoryExclude": ["PCT-OUTER"], "includeSubProductCategories": ["false"],
                 ]))
 
         let none = EntityListSection(
@@ -105,15 +173,26 @@ struct EntityListSectionsTests {
             "categoryFilter": ["PCT-CLOTHING"], "categoryPresenceFilter": ["none"],
         ])
         #expect(
-            inventory.hiding(picked, section: none, of: category)
-                == EntityFilterState(["categoryFilter": ["PCT-CLOTHING"]]))
+            inventory.hiding(picked, section: none, dimension: category)
+                == EntityFilterState([
+                    "categoryFilter": ["PCT-CLOTHING"], "categoryExclude": [EntityListSection.noValueKey],
+                ]))
         #expect(
-            inventory.hiding(EntityFilterState(), section: none, of: category)
-                == EntityFilterState(["categoryPresenceFilter": ["has"]]))
+            inventory.hiding(EntityFilterState(), section: none, dimension: category)
+                == EntityFilterState(["categoryExclude": [EntityListSection.noValueKey]]))
 
-        // Placement declares no No value, so its no-value section cannot hide.
-        let placement = try #require(inventory.groupChoice("placement"))
-        #expect(inventory.hiding(state, section: none, of: placement) == nil)
+        // Placement declares no No value, so its no-value section cannot hide; a nested section
+        // or a date bucket cannot hide exactly either.
+        #expect(inventory.hiding(state, section: none, dimension: .init(key: "placement")) == nil)
+        let nested = EntityListSection(
+            id: "[\"PCT-OUTER\",\"stock\"]", label: "Stock", count: 1,
+            path: ["PCT-OUTER", "stock"], rows: [])
+        #expect(inventory.hiding(state, section: nested, dimension: category) == nil)
+        let february = EntityListSection(id: "2024-02-01", label: "Feb 2024", count: 1, rows: [])
+        #expect(
+            inventory.hiding(
+                EntityFilterState(), section: february, dimension: .init(key: "verifiedAt", bucket: "month"))
+                == nil)
     }
 
     @Test func listInputCarriesTheGroupByChoice() throws {
