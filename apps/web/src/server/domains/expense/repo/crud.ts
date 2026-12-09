@@ -36,6 +36,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import { expense, product, purchase } from "~/server/db/schema";
 import { replaceExpenseAttributionRole } from "~/server/domains/expense/repo/expense-attribution";
@@ -91,7 +92,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
   expenseInheritanceReadExtras,
@@ -734,7 +734,7 @@ export const updateExpense = defineMutationWriter({
     };
 
     return withTransaction(db, async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       const state = await loadUpdateState(tx);
       const {
         explicitPurchaseId,
@@ -1022,7 +1022,7 @@ export async function createExpenses(
         : await requireLineRoleClassifier(classifyLineRole)(db, actor, data),
     );
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     // Same transaction as the insert: a vendor or charge created here must not
     // outlive a failed expense write.
     // A caller-supplied `purchaseId` skips `resolveCharge` entirely, so this is
@@ -1154,7 +1154,7 @@ export const deleteExpensesWithPurchaseEffects = async (
   }
 
   return await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const ids = await resolveAllOrThrow(tx, "expense", shortcodes);
     const result = await removeExpensesWithPurchaseEffects(tx, ids, actor);
     await rejectPurchaseEventWhere(

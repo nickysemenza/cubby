@@ -4,12 +4,12 @@ import {
   backgroundResultAlertPolicies,
   entityRoster,
 } from "@cubby/schemas/entity-roster";
+import type { ProvenanceJson as KernelJson } from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   userId,
   type DeviceInstallId,
 } from "@cubby/schemas/identifiers";
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";

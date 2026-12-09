@@ -21,9 +21,11 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email as emailTable,
   ledgerParty,
+  orderMail,
   orderMailAttachment,
 } from "~/server/db/schema";
 import {
@@ -54,14 +56,8 @@ import {
   type OrderMailAttachmentStorage,
 } from "~/server/domains/purchase-import/repo/gmail/attachment-storage";
 import { wakeRetainedMailClassification } from "~/server/domains/purchase-import/repo/gmail/execution-policy";
-import {
-  appendEmailIdentity,
-  mailOriginalEvidence,
-} from "~/server/domains/purchase-money/repo/order-evidence";
+import { appendEmailIdentity } from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { append, changed } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 const log = createLogger("inbound-email-repo");
 
@@ -322,7 +318,7 @@ export async function persistInboundEmail(
     input.tagRoute === "tagged_other" ? "classification_only" : "import";
 
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const txDb = databaseForTransaction(tx);
     const { row, created } = await appendEmailIdentity(txDb, {
       where: and(
@@ -366,8 +362,9 @@ export async function persistInboundEmail(
 
     const { orderMailId } = input.stagedContent;
     await lockMailContentUpload(tx, input.stagedContent.key);
-    const facts = await append(txDb, [
-      evidenceRow(mailOriginalEvidence, {
+    const inserted = await tx
+      .insert(orderMail)
+      .values({
         id: orderMailId,
         ledgerPartyId: input.ledgerPartyId,
         rawChecksum: input.checksum,
@@ -375,9 +372,10 @@ export async function persistInboundEmail(
         hasRetainedText: input.stagedContent.hasRetainedText,
         hasRetainedBody: input.stagedContent.hasRetainedBody,
         headers: input.stagedContent.headers,
-      }),
-    ]);
-    if (!facts.some((fact) => fact.id === orderMailId)) {
+      })
+      .onConflictDoNothing()
+      .returning({ id: orderMail.id });
+    if (!inserted.some((fact) => fact.id === orderMailId)) {
       throw new Error("Inbound OrderMail append returned no id");
     }
     await finalizeMailContentUpload(tx, input.stagedContent.key);
@@ -423,11 +421,6 @@ export async function persistInboundEmail(
       }
     }
 
-    await changed(txDb, {
-      table: emailTable,
-      ids: [row.id],
-      columns: ["orderMailId"],
-    });
     await wakeRetainedMailClassification(txDb, {
       ledgerPartyId: input.ledgerPartyId,
       mailboxId: input.mailboxId,

@@ -18,6 +18,7 @@ import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { product, productCategory, entityExternalId } from "~/server/db/schema";
 import {
   spendingClassificationRevision,
@@ -52,7 +53,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite } from "~/server/kernel/api";
 
 import { lockLiveSpendingCategories } from "./spending-category";
 
@@ -601,7 +601,7 @@ export async function applySpendingClassificationReview(
           ...input.request.mergeIds,
         ])
       : [];
-  return householdWrite(ctx.db, async (db) => {
+  return withMoneyLock(ctx.db, async (db) => {
     if (mergedCategories.length)
       await lockLiveSpendingCategories(db, mergedCategories);
     const impact = await buildPreview(db, input.request);

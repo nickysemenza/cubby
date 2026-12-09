@@ -67,7 +67,6 @@ import {
   resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import { projectDependencyIds } from "./analytics";
 import { projectScaffold } from "./lookup";
@@ -275,7 +274,7 @@ export const updateProject = defineMutationWriter({
     data: ProjectUpdateData,
     actor: ActorContext,
   ) => {
-    const receipt = await withHouseholdWrite(db, async (tx) => {
+    const receipt = await withTransaction(db, async (tx) => {
       const before = await resolveRowOrThrow(tx, "project", shortcode);
       const id = before.id;
       const beforeBlockedBy =

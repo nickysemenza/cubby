@@ -16,7 +16,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import type { IncomingEdge } from "~/server/db/entity-incoming-edges";
 import type { IncomingEdgeKey } from "~/server/db/entity-incoming-edges";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
-import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
@@ -25,15 +24,9 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { parseLinkEdgeKey } from "~/server/generic/entity-links/repo/entity-links";
 import type { RemovableEntity } from "~/server/generic/removal/repo/core";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
-import {
-  enterRemovalGate,
-  reportIdentityWrites,
-  reportRowWrites,
-} from "~/server/generic/removal/repo/kernel-writes";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { assertNoOrdinaryReferences } from "~/server/generic/removal/repo/ordinary-reference-guard";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { columnOwner, repointOwnedReference } from "~/server/kernel/api";
-import type { ColumnValues } from "~/server/kernel/define";
 
 /** Preserve original text in keeper/donor order, deduplicating only exact note values. */
 export { mergeNotes } from "~/server/lib/merge-notes";
@@ -155,32 +148,11 @@ export const repointEdge = async <E extends Entity>(
   const conditions = [inArray(column, [...args.from])];
   if (args.liveOnly) conditions.push(notDeleted(table));
 
-  if (await columnOwner(table, property)) {
-    const rows = await tx
-      .select({ id: table.id })
-      .from(table)
-      .where(and(...conditions));
-    await repointOwnedReference(databaseForTransaction(tx), {
-      table,
-      column: property,
-      fromIds: args.from,
-      toId: args.to,
-      liveOnly: args.liveOnly,
-    });
-    return rows.map((row) => String(row.id));
-  }
-  // Callers hold the household gate; the moved rows report their before images.
-  // SAFETY: select() without a selection yields whole rows of this table.
-  const before = (await tx
-    .select()
-    .from(table)
-    .where(and(...conditions))) as ColumnValues[];
   const rows = await tx
     .update(table)
     .set({ [property]: args.to })
     .where(and(...conditions))
     .returning({ id: table.id });
-  await reportRowWrites(tx, table, before, [property]);
   return rows.map((row) => String(row.id));
 };
 
@@ -228,17 +200,14 @@ export const finalizeMerge = async <E extends RemovableEntity>(
           .set({ deletedAt: new Date() })
           .where(and(inArray(table.id, ids), notDeleted(table)))
           .returning()
-  ) as ColumnValues[];
+  ) as Record<string, unknown>[];
 
   // Old loser codes keep resolving (to the survivor) for reads; mutations
   // through them are refused. See ADR 0006.
-  await reportIdentityWrites(
+  await recordMergeRedirects(
     tx,
-    await recordMergeRedirects(
-      tx,
-      keepId,
-      removedRows.map((row) => String(row.id)),
-    ),
+    keepId,
+    removedRows.map((row) => String(row.id)),
   );
 
   // A merge with no actor context (`mergeIngredients`) still has to cascade, so

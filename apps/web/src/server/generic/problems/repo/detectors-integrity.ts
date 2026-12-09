@@ -70,6 +70,7 @@ import {
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
   financialTransactionKind,
   financialTransactionStatus,
@@ -80,7 +81,6 @@ import {
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import {
   problemDetectors,
   type ProblemItem,

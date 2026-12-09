@@ -5,18 +5,16 @@
  * keys, so they hold no foreign keys into entity tables.
  */
 import {
-  askProducer,
-  type AskProducer,
-  type KernelJson,
-} from "@cubby/schemas/kernel/machinery";
-import {
+  answerProducer as askProducer,
   decisionActorKind,
   decisionChannel,
   decisionKind,
+  type AnswerProducer as AskProducer,
   type DecisionActorKind,
   type DecisionChannel,
   type DecisionKind,
-} from "@cubby/schemas/kernel/stage";
+  type ProvenanceJson as KernelJson,
+} from "@cubby/schemas/field-provenance";
 import { sql } from "drizzle-orm";
 import {
   bigint,
