@@ -156,11 +156,13 @@ it("fetches pending Shop orders inside the DO alarm and caches the result before
   });
   const prefetched = await account.consumePrefetchedOrders(runId, request, 1);
   expect(prefetched).toEqual({
-    ok: true,
-    data: { orders: [], shipments: [] },
+    state: "ready",
+    response: { ok: true, data: { orders: [], shipments: [] } },
   });
   // Consumed once and removed.
-  expect(await account.consumePrefetchedOrders(runId, request, 1)).toBeNull();
+  expect(await account.consumePrefetchedOrders(runId, request, 1)).toEqual({
+    state: "none",
+  });
 });
 
 it("fences prefetch scheduling, consumption, and cancellation by attempt generation", async () => {
@@ -218,10 +220,12 @@ it("fences prefetch scheduling, consumption, and cancellation by attempt generat
   });
 
   // Generation 1 cannot consume or delete generation 2's prefetched result.
-  expect(await account.consumePrefetchedOrders(runId, request, 1)).toBeNull();
+  expect(await account.consumePrefetchedOrders(runId, request, 1)).toEqual({
+    state: "none",
+  });
   // Generation 2 still consumes its cached response cleanly.
   expect(await account.consumePrefetchedOrders(runId, request, 2)).toEqual({
-    ok: true,
-    data: { orders: [], shipments: [] },
+    state: "ready",
+    response: { ok: true, data: { orders: [], shipments: [] } },
   });
 });

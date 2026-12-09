@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { entityExternalIdKind } from "@cubby/schemas/external-id";
 import {
   parseShortcodeFor,
   parseEntityId,
@@ -42,7 +43,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email as emailTable,
@@ -990,6 +991,14 @@ export async function readKeyedOrderTargets(
       date: purchase.date,
       accountPartyId: vendorAccount.ledgerPartyId,
       accountVendorId: vendorAccount.vendorId,
+      aliasKey: sql<string | null>`coalesce(
+        (SELECT upper(x."externalId") FROM "EntityExternalId" x
+          WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
+            AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
+            AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
+        (SELECT upper(so."shopifyOrderId") FROM "ShopOrder" so
+          WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
+            AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1))`,
     })
     .from(purchase)
     .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
@@ -1003,7 +1012,19 @@ export async function readKeyedOrderTargets(
     .where(
       and(
         eq(purchase.vendorId, input.vendorId),
-        vendorOrderIdsSql(purchase.orderId, orderKeys),
+        // The printed order id, or a Shop identity (Shopify order id, order
+        // status token) retained on the Purchase or its linked ShopOrder, so
+        // mail citing either converges on the same Purchase.
+        or(
+          vendorOrderIdsSql(purchase.orderId, orderKeys),
+          sql`EXISTS (SELECT 1 FROM "EntityExternalId" x
+            WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
+              AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
+              AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}))`,
+          sql`EXISTS (SELECT 1 FROM "ShopOrder" so
+            WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
+              AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}))`,
+        ),
         notDeleted(purchase),
       ),
     );
@@ -1025,8 +1046,21 @@ export async function readKeyedOrderTargets(
     : [];
   const imported = new Set(accepted.map((row) => row.purchaseId));
   return rows.flatMap(
-    ({ id, shortcode, vendorId, vendorShortcode, orderId, date, ...account }) =>
-      vendorId && orderId
+    ({
+      id,
+      shortcode,
+      vendorId,
+      vendorShortcode,
+      orderId: printedOrderId,
+      aliasKey,
+      date,
+      ...account
+    }) => {
+      const orderId =
+        printedOrderId && orderKeys.includes(normalizeOrderKey(printedOrderId))
+          ? printedOrderId
+          : (aliasKey ?? printedOrderId);
+      return vendorId && orderId
         ? [
             {
               purchaseId: parseShortcodeFor("purchase", shortcode),
@@ -1048,6 +1082,7 @@ export async function readKeyedOrderTargets(
               ),
             },
           ]
-        : [],
+        : [];
+    },
   );
 }

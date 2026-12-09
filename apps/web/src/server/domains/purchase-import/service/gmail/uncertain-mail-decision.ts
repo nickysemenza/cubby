@@ -1,4 +1,7 @@
-import { RETAINED_MAIL_CLASSIFICATION_FEATURE } from "@cubby/schemas/mailbox-research";
+import {
+  RETAINED_MAIL_CLASSIFICATION_FEATURE,
+  UNCERTAIN_MAIL_PROMPT_VERSION,
+} from "@cubby/schemas/mailbox-research";
 import { z } from "zod";
 
 import {
@@ -61,7 +64,7 @@ export const retainedMailDecision = z.discriminatedUnion("disposition", [
 
 export const uncertainMailFeature = defineFeature({
   feature: RETAINED_MAIL_CLASSIFICATION_FEATURE,
-  promptVersion: "3",
+  promptVersion: UNCERTAIN_MAIL_PROMPT_VERSION,
   // The Ask caches verified offsets. Provider prefix caching is independent.
   cache: false,
   collectPayload: false,
@@ -90,7 +93,7 @@ const extractionRules = [
   "Examples: 'Your annual membership renewed. We charged $18 on May 8' is related subscription evidence. Quote 'Your annual membership renewed' as confirmation, '$18' as total, and 'May 8' as date. 'Renew for $18 before May 8' is an invitation with no renewal. 'We received your returned lamp' is a return. 'We issued a $40 refund to the original payment method' is a refund. Receipt and shipment identifiers can help identify evidence, but neither proves that two messages refer to the same purchase.",
   "A digest may report multiple purchases or shipments. If an order number, total or item could belong to a different event from the confirmation, omit that field. 'Order A shipped. Order B cost $12' does not establish a $12 total for Order A. A sender can mention a completed event in a newsletter, an example, or an article about their own activity. Those statements do not establish a transaction that involves the recipient. If the relevant clause is missing because a referenced attachment was unavailable, return uncertain.",
   "An advertisement may name amounts and generic links such as Shipping & Returns or Manage subscription. Judge the event described in the substantive body. The presence of a named attachment is supporting context only. If the visible body confirms the event, classify it from those words even if the attachment was not read.",
-  "A quote must be a contiguous, exact substring of this message, preserving capitalization, spaces, punctuation and currency notation. Do not translate or join snippets. If a short phrase occurs more than once, use enough nearby text to locate the one occurrence. Do not infer a purchaser, attach an Email to a Purchase, link a payment, select a Product, or make a booking decision. Schema fields are the entire answer.",
+  "A quote must be a contiguous, exact substring of this message, preserving capitalization, spaces, punctuation and currency notation. Do not translate or join snippets. A phrase that occurs more than once is fine; the first occurrence is used. Do not infer a purchaser, attach an Email to a Purchase, link a payment, select a Product, or make a booking decision. Schema fields are the entire answer.",
 ].join("\n");
 
 /** Each invocation has exactly one untrusted user message and a fixed prefix. */
@@ -99,6 +102,64 @@ function uncertainMailRequest(body: string): AiChatRequest {
     systemPrompts: [mailRelevanceRules, extractionRules],
     messages: [{ role: "user", content: body }],
   };
+}
+
+type NormalizedText = { text: string; offsets: number[] };
+
+const quoteEquivalents: Record<string, string> = {
+  "\u2018": "'",
+  "\u2019": "'",
+  "\u201A": "'",
+  "\u201B": "'",
+  "\u2032": "'",
+  "\u201C": '"',
+  "\u201D": '"',
+  "\u201E": '"',
+  "\u201F": '"',
+  "\u2033": '"',
+};
+
+/**
+ * Folds whitespace runs to one space and curly quotes to straight quotes,
+ * keeping each folded character's original offset so a match maps back to the
+ * exact span of the retained body.
+ */
+function normalizeQuoteText(input: string): NormalizedText {
+  let text = "";
+  const offsets: number[] = [];
+  let pendingSpace = -1;
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index] ?? "";
+    if (/\s/u.test(char)) {
+      if (pendingSpace < 0) pendingSpace = index;
+      continue;
+    }
+    if (pendingSpace >= 0) {
+      if (text) {
+        text += " ";
+        offsets.push(pendingSpace);
+      }
+      pendingSpace = -1;
+    }
+    text += quoteEquivalents[char] ?? char;
+    offsets.push(index);
+  }
+  return { text, offsets };
+}
+
+/** The first normalized occurrence, as offsets into the original body. */
+function locateNormalizedQuote(
+  body: NormalizedText,
+  quote: string,
+): { start: number; end: number } | null {
+  const needle = normalizeQuoteText(quote).text;
+  if (!needle) return null;
+  const at = body.text.indexOf(needle);
+  if (at < 0) return null;
+  const start = body.offsets[at];
+  const last = body.offsets[at + needle.length - 1];
+  if (start === undefined || last === undefined) return null;
+  return { start, end: last + 1 };
 }
 
 /** Store coordinates in the hashed body, never literal excerpts. */
@@ -117,16 +178,19 @@ function retainUncertainMailDecision(
   }
 
   const evidence = [];
+  let normalizedBody: NormalizedText | undefined;
   for (const { kind, quote } of result.evidence) {
-    const start = body.indexOf(quote);
-    if (
-      !quote.trim() ||
-      quote.length > 512 ||
-      start < 0 ||
-      body.indexOf(quote, start + 1) >= 0
-    )
+    if (!quote.trim() || quote.length > 512)
       return { disposition: "exception", reason: "invalid_evidence" };
-    evidence.push({ kind, start, end: start + quote.length });
+    const exact = body.indexOf(quote);
+    if (exact >= 0) {
+      evidence.push({ kind, start: exact, end: exact + quote.length });
+      continue;
+    }
+    normalizedBody ??= normalizeQuoteText(body);
+    const span = locateNormalizedQuote(normalizedBody, quote);
+    if (!span) return { disposition: "exception", reason: "invalid_evidence" };
+    evidence.push({ kind, ...span });
   }
   if (
     result.relevance === "related" &&

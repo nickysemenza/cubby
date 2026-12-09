@@ -177,8 +177,8 @@ export async function readArrivals(
         FROM "ShipmentObservation" o WHERE o."shipmentId"=s.id AND o."supersededById" IS NULL) e
       LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
       LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")}) t
-    WHERE ${notDeleted("s")} AND s.purpose<>${shipmentPurpose.enum.outgoing} AND NOT t.terminal
-      AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt}) AND t."statusDay">=${today}-30)
+    WHERE ${notDeleted("s")} AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing},${shipmentPurpose.enum.return}) AND NOT t.terminal
+      AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt},${event.delayed}) AND t."statusDay">=${today}-30)
         OR (t.eta IS NOT NULL AND t.eta>=${today}-3))
     ORDER BY "outForDelivery" DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
     LIMIT 50)

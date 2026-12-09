@@ -223,3 +223,41 @@ export const searchIndexRepairEventSchema = z.discriminatedUnion("type", [
 export type SearchIndexRepairEvent = z.infer<
   typeof searchIndexRepairEventSchema
 >;
+
+/**
+ * Operator recovery for mail-derived tracking: settles `unrelated` Emails left
+ * `pending`, fills missing Shipment carriers from recognized tracking numbers,
+ * and returns recent `unsettled` Emails to discovery with a fresh admission
+ * budget. A dry run (the default) only counts.
+ */
+export const recoverMailTrackingInputSchema = z.object({
+  dryRun: z.boolean().default(true),
+  drainUnrelated: z.boolean().default(true),
+  recognizeCarriers: z.boolean().default(true),
+  /** Requeue `unsettled` Emails received this many days back; 0 skips. */
+  requeueDays: z.number().int().min(0).max(90).default(30),
+  /** Rows each step handles per call; rerun while `remaining` is non-zero. */
+  batchSize: z.number().int().positive().max(500).default(200),
+});
+const recoveryStepSchema = z.object({
+  matched: z.number().int().nonnegative(),
+  applied: z.number().int().nonnegative(),
+  remaining: z.number().int().nonnegative(),
+});
+export const recoverMailTrackingOutSchema = z.object({
+  dryRun: z.boolean(),
+  drainedUnrelated: recoveryStepSchema,
+  carriers: recoveryStepSchema.extend({
+    /** Recognized carrier families with no Vendor by that name or alias. */
+    missingVendors: z.array(z.string()),
+  }),
+  requeuedUnsettled: recoveryStepSchema,
+  /** Proof-failed classifications the daily retained roster re-asks under the current prompt. */
+  proofRetryEligible: z.number().int().nonnegative(),
+});
+export type RecoverMailTrackingInput = z.infer<
+  typeof recoverMailTrackingInputSchema
+>;
+export type RecoverMailTrackingOut = z.infer<
+  typeof recoverMailTrackingOutSchema
+>;

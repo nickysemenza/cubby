@@ -196,6 +196,7 @@ export const { definition, readSchemas } = defineEntityModel({
             "lineSum",
             "unitemizedDelta",
             "deliveryStatus",
+            "effectiveDeliveryStatus",
             "paymentStatus",
             "firstSeenAt",
             "lastSyncedAt",
@@ -318,6 +319,22 @@ export const { definition, readSchemas } = defineEntityModel({
         optionRole: "status",
         optionColor: "neutral-status",
         valueOptions: deliveryStatusOptions,
+      }),
+      // Cubby's cross-source projection from linked Shipments; `deliveryStatus`
+      // above stays Shop's raw upstream snapshot.
+      readField("effectiveDeliveryStatus", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Linked Shipments" }],
+        },
+        display: {
+          listOrder: 6,
+          columnLabel: "Tracked",
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: deliveryStatusOptions,
+        },
       }),
       nullableText("paymentStatus", { listHidden: true }),
       nullableText("currency", { listHidden: true }),

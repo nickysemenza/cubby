@@ -139,6 +139,26 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "ShipmentTrackingLink.purchaseId",
+      from: "row:ShipmentTrackingLink",
+      to: "purchase",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "tracking pages",
+        description: "Public tracking pages found for this order.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A registered tracking page outlives the record it was found on.",
+        },
+      },
+    }),
+    fkEdge({
       column: "Shipment.purchaseId",
       from: "shipment",
       to: "purchase",
@@ -1321,6 +1341,32 @@ export const { definition, readSchemas } = defineEntityModel({
           },
         },
       ),
+      // Cross-source delivery progress from linked Shipments (directly or via
+      // a linked ShopOrder); stale parcels never decide it.
+      readField("effectiveDeliveryStatus", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Linked Shipments" }],
+        },
+        display: {
+          detail: false,
+          columnGroup: "Order",
+          columnLabel: "Delivery",
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [
+            { value: "delivered", label: "Delivered" },
+            { value: "delivered_partially", label: "Partially delivered" },
+            { value: "out_for_delivery", label: "Out for delivery" },
+            { value: "in_transit", label: "In transit" },
+            { value: "delayed", label: "Delayed" },
+            { value: "exception", label: "Exception" },
+            { value: "pending", label: "Pending" },
+          ],
+        },
+      }),
       readField(
         "emails",
         "identifier",

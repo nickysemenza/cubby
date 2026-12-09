@@ -5,6 +5,8 @@ import {
   mergeShipmentInput,
   reassignShipmentEvidenceInput,
   editShipmentObservationInput,
+  fetchShipmentTrackingLinksInput,
+  fetchShipmentTrackingLinksOut,
   shipmentReferenceOut,
   shipmentTimelineInput,
   shipmentTimelineOut,
@@ -50,6 +52,13 @@ export const shipmentContract = defineContract(
         "Explicitly merge two proven duplicate packages, retaining observations and the old SHIP reference. Conflicting Purchase associations require correction first.",
       input: mergeShipmentInput,
       output: shipmentReferenceOut,
+      invalidates: ["shipment", "purchase"],
+    }),
+    fetch_tracking_links: mutation({
+      description:
+        "Unwrap a retained Email's tracking links (click wrappers followed without cookies, action links refused) and register the allowlisted public tracking pages they open, or name a Shipment to use its registered pages. With poll (default) each active page is fetched now and its dated status or delivery estimate is recorded as a tracking_page capture. Carrier sites (UPS, FedEx, USPS) are never fetched. URLs in the output are redacted.",
+      input: fetchShipmentTrackingLinksInput,
+      output: fetchShipmentTrackingLinksOut,
       invalidates: ["shipment", "purchase"],
     }),
     timeline: query({

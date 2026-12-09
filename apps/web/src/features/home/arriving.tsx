@@ -30,6 +30,7 @@ const STATUS_LABELS: Record<string, string> = {
   vendor_shipped: "Shipped",
   label_created: "Label created",
   delivery_attempt: "Delivery attempt",
+  delayed: "Delayed",
 };
 
 const STALE_AFTER_DAYS = 7;
@@ -95,7 +96,7 @@ function arrivalStatusBadge(
   }
   const label = STATUS_LABELS[arrival.status] ?? "In transit";
   const tone =
-    arrival.status === "delivery_attempt"
+    arrival.status === "delivery_attempt" || arrival.status === "delayed"
       ? "warn"
       : arrival.status === "in_transit" ||
           arrival.status === "carrier_possession"

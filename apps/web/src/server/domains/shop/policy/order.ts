@@ -68,6 +68,27 @@ const tokenFromPath = (url?: string | null) =>
       )?.[1] ?? null)
     : null;
 
+/**
+ * The order number the merchant prints ("#1759198"), when Shop's payload
+ * carries one. It is the identity order mail cites, unlike the Shopify id.
+ */
+export function shopPrintedOrderNumber(raw: ShopRecord): string | null {
+  for (const key of ["order_number", "order_name", "name", "label"]) {
+    const value = raw[key];
+    const literal =
+      typeof value === "number"
+        ? String(value)
+        : typeof value === "string"
+          ? value
+          : null;
+    const match = literal
+      ?.trim()
+      .match(/^(?:order\s*)?#?\s*([A-Z0-9][A-Z0-9-]{2,39})$/iu);
+    if (match?.[1] && /\d{3,}/u.test(match[1])) return match[1];
+  }
+  return null;
+}
+
 export async function mapShopOrder(
   input: ShopRecord,
   standaloneShipment = false,

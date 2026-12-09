@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { carrierFamilyName } from "./carrier-recognition";
+import {
+  carrierFamilyName,
+  carrierFromHost,
+  carrierFromNumber,
+  carrierFromNumberInContext,
+  prefixedTrackingInText,
+} from "./carrier-recognition";
 
 describe("carrierFamilyName", () => {
   it.each([
@@ -17,6 +23,12 @@ describe("carrierFamilyName", () => {
     ["U.S. Postal Service", "USPS"],
     ["USPS Priority Mail", "USPS"],
     ["OnTrac", "OnTrac"],
+    ["LaserShip", "OnTrac"],
+    ["Amazon Shipping", "Amazon Shipping"],
+    ["Carrier: GOFO Express", "GOFO"],
+    ["Shipped via UniUni", "UniUni"],
+    ["DHL eCommerce", "DHL"],
+    ["Veho", "Veho"],
   ])("resolves %s to %s", (name, family) => {
     expect(carrierFamilyName(name)).toBe(family);
   });
@@ -31,5 +43,51 @@ describe("carrierFamilyName", () => {
     "",
   ])("leaves %s unresolved", (name) => {
     expect(carrierFamilyName(name)).toBeNull();
+  });
+});
+
+describe("tracking number formats", () => {
+  // Synthetic numbers shaped like each carrier's format.
+  it.each([
+    ["TBA123456789012", "Amazon Shipping"],
+    ["1LS123456789012", "OnTrac"],
+    ["GFUS01234567890", "GOFO"],
+    ["UUS0123456789012345", "UniUni"],
+    ["GM1234567890123456", "DHL"],
+  ])("recognizes %s as %s", (number, carrier) => {
+    expect(carrierFromNumber(number)).toBe(carrier);
+  });
+
+  it("gates all-digit FedEx numbers on the carrier being named", () => {
+    expect(carrierFromNumber("123456789012")).toBeNull();
+    expect(
+      carrierFromNumberInContext("123456789012", "Shipped with FedEx"),
+    ).toBe("FedEx");
+    expect(
+      carrierFromNumberInContext("123456789012", "Your order number"),
+    ).toBeNull();
+  });
+
+  it("gates contextual prefixes on the carrier being named", () => {
+    expect(carrierFromNumber("CR0123456789012")).toBeNull();
+    expect(
+      carrierFromNumberInContext("CR0123456789012", "Cirro tracking"),
+    ).toBe("GOFO");
+    expect(prefixedTrackingInText("Order CR0123456789012 shipped")).toEqual([]);
+  });
+
+  it("finds prefixed numbers in printed text", () => {
+    expect(
+      prefixedTrackingInText("Tracking: tba123456789012 (Amazon Shipping)"),
+    ).toEqual([{ number: "TBA123456789012", carrier: "Amazon Shipping" }]);
+  });
+
+  it.each([
+    ["https://track.amazon.com/tracking/TBA123456789012", "Amazon Shipping"],
+    ["https://www.lasership.com/track/1LS123456789012", "OnTrac"],
+    ["https://www.uniuni.com/tracking/#tracking-detail", "UniUni"],
+    ["https://example.com/track", null],
+  ])("reads the carrier of %s", (href, carrier) => {
+    expect(carrierFromHost(href)).toBe(carrier);
   });
 });

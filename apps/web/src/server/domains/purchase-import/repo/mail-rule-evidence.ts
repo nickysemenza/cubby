@@ -1,6 +1,8 @@
-import type {
-  EmailOrderKeys,
-  EmailTrackingKeys,
+import {
+  emailStructuredSignals,
+  type EmailOrderKeys,
+  type EmailStructuredSignals,
+  type EmailTrackingKeys,
 } from "@cubby/schemas/email-fields";
 import {
   parseShortcodeFor,
@@ -15,6 +17,7 @@ import {
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb } from "~/server/db/helpers/core";
@@ -40,7 +43,9 @@ import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/wri
 import {
   carrierFromHost,
   carrierFromNumber,
+  carrierFromNumberInContext,
   normalizeTrackingNumber,
+  prefixedTrackingInText,
   TRACKING_TOKEN,
   TRACKING_PARAMS,
   trackingIdentityNumber,
@@ -49,6 +54,10 @@ import {
 import { htmlWasm } from "~/server/wasm-html";
 
 import { mailReadContent } from "./gmail/read-content";
+import {
+  extractStructuredSignals,
+  selectTrackingLinks,
+} from "./gmail/structured-signals";
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_/-]{2,39}$/u;
 
@@ -87,6 +96,11 @@ function trackingKeys(text: string, links: readonly string[]) {
   for (const match of text.matchAll(USPS_INTERNATIONAL_IN_TEXT))
     add(match[0], "USPS");
   for (const match of text.matchAll(ONTRAC_IN_TEXT)) add(match[0], "OnTrac");
+  const linkCarriers = links.flatMap((href) => carrierFromHost(href) ?? []);
+  for (const { number, carrier } of prefixedTrackingInText(
+    `${text}\n${linkCarriers.join(" ")}`,
+  ))
+    add(number, carrier);
   const fedexEmail =
     /fedex/iu.test(text) ||
     links.some((href) => carrierFromHost(href) === "FedEx");
@@ -101,20 +115,42 @@ function trackingKeys(text: string, links: readonly string[]) {
       add(number, "FedEx");
   }
   for (const href of links) {
-    let params: URLSearchParams;
+    let url: URL;
     try {
-      params = new URL(href).searchParams;
+      url = new URL(href);
     } catch {
       // SILENT: an unparseable link carries no tracking parameter.
       continue;
     }
-    for (const [name, value] of params)
+    const host = carrierFromHost(href);
+    for (const [name, value] of url.searchParams)
       if (TRACKING_PARAMS.has(name.toLowerCase()))
         for (const part of value.split(/[,\s]+/u)) {
           const number = normalizeTrackingNumber(part);
           if (TRACKING_TOKEN.test(number) && /\d/u.test(number))
-            add(number, carrierFromHost(href) ?? carrierFromNumber(number));
+            add(number, host ?? carrierFromNumber(number));
         }
+    // A carrier's own tracker names its parcel in the path or an `id`-style
+    // parameter; only a number that family's format proves counts.
+    if (host)
+      for (const part of [
+        ...url.pathname.split("/"),
+        ...url.searchParams.values(),
+      ]) {
+        let decoded = part;
+        try {
+          decoded = decodeURIComponent(part);
+        } catch {
+          // SILENT: a malformed escape is read as printed.
+        }
+        const number = normalizeTrackingNumber(decoded);
+        if (
+          TRACKING_TOKEN.test(number) &&
+          /\d/u.test(number) &&
+          carrierFromNumberInContext(number, host) === host
+        )
+          add(number, host);
+      }
   }
   return [...found].map(([number, carrier]) => ({ carrier, number }));
 }
@@ -266,16 +302,53 @@ export function extractMailKeys(input: {
   return { orderKeys, trackingKeys: tracking };
 }
 
-/** The keys of one retained original, from the compact text its read shows. */
-function retainedMailKeys(
-  mail: Pick<RetainedMail, "subject" | "content">,
-): MailKeys {
+type KeyedMail = Pick<
+  RetainedMail,
+  "id" | "subject" | "content" | "rawChecksum"
+> &
+  Partial<Pick<RetainedMail, "sender" | "receivedAt">>;
+
+/**
+ * The keys and structured signals of one retained original, from the compact
+ * text its read shows. Structured markup is read from the full HTML, and
+ * tracking links from every compacted link, not only the read's bounded page.
+ */
+function retainedMailEvidence(
+  mail: Omit<KeyedMail, "id" | "rawChecksum">,
+): MailKeys & { structuredSignals: EmailStructuredSignals } {
   const content = mailReadContent(mail.content, {});
-  return extractMailKeys({
-    subject: mail.subject,
-    text: [content.preheader, content.bodyText].filter(Boolean).join("\n"),
-    links: content.links.map((link) => link.href),
-  });
+  const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
+  const links = mail.content.bodyHtml
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
+    : content.links;
+  return {
+    ...extractMailKeys({
+      subject: mail.subject,
+      text,
+      links: content.links.map((link) => link.href),
+    }),
+    structuredSignals: extractStructuredSignals({
+      sender: mail.sender ?? mail.content.headers?.from ?? null,
+      subject: mail.subject,
+      html: mail.content.bodyHtml,
+      text,
+      links,
+      receivedDay: mail.receivedAt ? householdLocalDate(mail.receivedAt) : null,
+    }),
+  };
+}
+
+/**
+ * The original's tracking links with their hrefs intact, for the resolver
+ * alone: the Email itself retains only redacted candidates.
+ */
+export function retainedTrackingLinks(
+  mail: Pick<RetainedMail, "content">,
+): { href: string; text: string; wrapped: boolean }[] {
+  const links = mail.content.bodyHtml
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
+    : mailReadContent(mail.content, {}).links;
+  return selectTrackingLinks(links);
 }
 
 /**
@@ -285,22 +358,49 @@ function retainedMailKeys(
  */
 export async function readEmailMailKeys(
   db: Database,
-  mail: Pick<RetainedMail, "id" | "subject" | "content" | "rawChecksum">,
+  mail: KeyedMail,
 ): Promise<MailKeys> {
   const keys = (await readEmailMailKeysForMails(db, [mail])).get(mail.id);
   if (!keys) throw new Error("Mail keys were not read");
   return keys;
 }
 
+/**
+ * The Email's stored structured signals for this retained checksum, computed
+ * and stored with its mail keys when missing or stale.
+ */
+export async function readEmailStructuredSignals(
+  db: Database,
+  mail: KeyedMail,
+): Promise<EmailStructuredSignals> {
+  const evidence = (await readMailEvidenceForMails(db, [mail])).get(mail.id);
+  if (!evidence) throw new Error("Mail structured signals were not read");
+  return evidence.structuredSignals;
+}
+
 /** `readEmailMailKeys` for a page of originals in one stored-key read. */
 export async function readEmailMailKeysForMails(
   db: Database,
-  mails: readonly Pick<
-    RetainedMail,
-    "id" | "subject" | "content" | "rawChecksum"
-  >[],
+  mails: readonly KeyedMail[],
 ): Promise<Map<string, MailKeys>> {
-  const keys = new Map<string, MailKeys>();
+  return new Map(
+    [...(await readMailEvidenceForMails(db, mails))].map(([id, evidence]) => [
+      id,
+      { orderKeys: evidence.orderKeys, trackingKeys: evidence.trackingKeys },
+    ]),
+  );
+}
+
+async function readMailEvidenceForMails(
+  db: Database,
+  mails: readonly KeyedMail[],
+): Promise<
+  Map<string, MailKeys & { structuredSignals: EmailStructuredSignals }>
+> {
+  const keys = new Map<
+    string,
+    MailKeys & { structuredSignals: EmailStructuredSignals }
+  >();
   if (!mails.length) return keys;
   const stored = new Map(
     (
@@ -309,6 +409,7 @@ export async function readEmailMailKeysForMails(
           orderMailId: emailTable.orderMailId,
           orderKeys: emailTable.orderKeys,
           trackingKeys: emailTable.trackingKeys,
+          structuredSignals: emailTable.structuredSignals,
           checksum: emailTable.mailKeysChecksum,
         })
         .from(emailTable)
@@ -322,18 +423,21 @@ export async function readEmailMailKeysForMails(
   );
   for (const mail of mails) {
     const row = stored.get(mail.id);
+    const signals = emailStructuredSignals.safeParse(row?.structuredSignals);
     if (
       row?.orderKeys &&
       row.trackingKeys &&
+      signals.success &&
       row.checksum === mail.rawChecksum
     ) {
       keys.set(mail.id, {
         orderKeys: row.orderKeys,
         trackingKeys: row.trackingKeys,
+        structuredSignals: signals.data,
       });
       continue;
     }
-    const computed = retainedMailKeys(mail);
+    const computed = retainedMailEvidence(mail);
     await getDb(db)
       .update(emailTable)
       .set({

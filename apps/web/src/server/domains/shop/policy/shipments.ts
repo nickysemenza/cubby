@@ -37,6 +37,130 @@ const aliases = new Map<string, ShipmentObservationInput["kind"]>([
   ["label_printed", "label_created"],
 ]);
 
+const expectationFields = z.object({
+  estimated_fulfillment_time: z.unknown().optional(),
+  estimated_delivery_time: z.unknown().optional(),
+  estimated_delivery_at: z.unknown().optional(),
+  estimated_delivery_date: z.unknown().optional(),
+  delivery_window: z
+    .object({
+      end: text.nullish(),
+      ends_at: text.nullish(),
+      max: text.nullish(),
+      start: text.nullish(),
+    })
+    .nullish(),
+  description: text.max(4000).nullish(),
+  delivery_window_description: text.max(4000).nullish(),
+});
+
+/** An instant, wall-clock time or calendar day as a shipment event time. */
+function shopEventTime(value: string | null | undefined) {
+  const instant = z.iso.datetime({ offset: true }).safeParse(value).data;
+  if (instant) return { kind: "instant" as const, value: instant };
+  const local = z.iso.datetime({ local: true }).safeParse(value).data;
+  if (local) return { kind: "local" as const, value: local, timezone: null };
+  const day = z.iso.date().safeParse(value).data;
+  return day ? { kind: "date" as const, value: day } : null;
+}
+
+/**
+ * Shop's promised delivery for the order's fulfillment, as an estimate
+ * observation: the window's end, else the single estimated time. An estimate
+ * never proves delivery; a later promise supersedes it under one event key.
+ */
+function shopFulfillmentEstimate(raw: ShopRecord) {
+  const fulfillment = z
+    .object({ expectations: z.unknown().optional() })
+    .passthrough()
+    .safeParse(raw.fulfillment).data;
+  const listed = fulfillment?.expectations ?? raw.expectations;
+  const entries = Array.isArray(listed) ? listed : listed ? [listed] : [];
+  for (const entry of entries) {
+    const fields = expectationFields.safeParse(entry).data;
+    if (!fields) continue;
+    const literal = (value: unknown) =>
+      typeof value === "string" ? value : null;
+    const candidates = [
+      fields.delivery_window?.end,
+      fields.delivery_window?.ends_at,
+      fields.delivery_window?.max,
+      literal(fields.estimated_delivery_at),
+      literal(fields.estimated_delivery_time),
+      literal(fields.estimated_delivery_date),
+      literal(fields.estimated_fulfillment_time),
+    ];
+    for (const candidate of candidates) {
+      const time = shopEventTime(candidate);
+      if (time)
+        return {
+          time,
+          description:
+            fields.delivery_window_description ??
+            fields.description ??
+            `Estimated delivery ${candidate}`,
+        };
+    }
+  }
+  return null;
+}
+
+const lineItemFields = z.object({
+  title: text.nullish(),
+  name: text.nullish(),
+  id: z.union([text, z.int().nonnegative().transform(String)]).nullish(),
+  variant_id: z
+    .union([text, z.int().nonnegative().transform(String)])
+    .nullish(),
+  item: z
+    .object({
+      id: z.union([text, z.int().nonnegative().transform(String)]).nullish(),
+      title: text.nullish(),
+    })
+    .nullish(),
+  quantity: z
+    .union([z.int().positive(), z.object({ total: z.int().positive() })])
+    .nullish(),
+});
+
+/** Parcel contents per tracking number from `fulfillment.events[].line_items`. */
+export function shopShipmentLineItems(raw: ShopRecord) {
+  const fulfillment = z
+    .object({ events: z.array(z.unknown()).nullish() })
+    .safeParse(raw.fulfillment).data;
+  const byTracking = new Map<
+    string,
+    {
+      variantId: string | null;
+      title: string | null;
+      quantity: number | null;
+    }[]
+  >();
+  for (const entry of fulfillment?.events ?? []) {
+    const event = eventFields
+      .extend({ line_items: z.array(z.unknown()).nullish() })
+      .safeParse(entry).data;
+    const trackingNumber = event?.tracking_number ?? event?.tracking?.number;
+    if (!event?.line_items?.length || !trackingNumber) continue;
+    const items = byTracking.get(trackingNumber) ?? [];
+    for (const line of event.line_items) {
+      const fields = lineItemFields.safeParse(line).data;
+      if (!fields) continue;
+      const id = fields.item?.id ?? fields.variant_id ?? fields.id ?? null;
+      items.push({
+        variantId: id?.startsWith("gid://shopify/ProductVariant/") ? id : null,
+        title: fields.item?.title ?? fields.title ?? fields.name ?? null,
+        quantity:
+          typeof fields.quantity === "number"
+            ? fields.quantity
+            : (fields.quantity?.total ?? null),
+      });
+    }
+    byTracking.set(trackingNumber, items);
+  }
+  return byTracking;
+}
+
 export function shopShipmentCaptures(
   raw: ShopRecord,
   capturedAt: Date,
@@ -46,6 +170,7 @@ export function shopShipmentCaptures(
     .object({ events: z.array(z.unknown()).nullish() })
     .safeParse(raw.fulfillment).data;
   const events = fulfillment?.events?.length ? fulfillment.events : [raw];
+  const estimate = shopFulfillmentEstimate(raw);
   return events.flatMap((entry) => {
     const event = eventFields.safeParse(entry).data;
     const parentNumber =
@@ -117,7 +242,24 @@ export function shopShipmentCaptures(
             trackingNumber,
             extraTrackingNumbers: [],
             purpose: "incoming" as const,
-            observations: [observation],
+            observations: [
+              observation,
+              ...(estimate && kind !== "delivered"
+                ? [
+                    {
+                      sourceEventKey: "shop_eta",
+                      kind: "delivered" as const,
+                      time: estimate.time,
+                      timeBasis: "estimate" as const,
+                      rawStatus: estimate.description,
+                      location: null,
+                      carrierName,
+                      carrierId: null,
+                      trackingNumber,
+                    },
+                  ]
+                : []),
+            ],
           },
         ],
       },

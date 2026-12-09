@@ -24,6 +24,7 @@ import {
   eq,
   exists,
   gt,
+  inArray,
   isNotNull,
   isNull,
   notExists,
@@ -31,6 +32,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -42,7 +44,10 @@ import {
   entityExternalId,
   expense,
   financialTransactionAllocation,
+  product,
   purchase,
+  shipment,
+  shipmentItem,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -62,7 +67,9 @@ import {
 import {
   purchaseForOrderAliases,
   retainOrderAliases,
+  retainUnclaimedOrderAliases,
 } from "~/server/domains/purchase-money/repo/order-aliases";
+import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -71,8 +78,11 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
-import type { MappedShopOrder } from "../policy/order";
-import { shopShipmentCaptures } from "../policy/shipments";
+import { type MappedShopOrder, shopPrintedOrderNumber } from "../policy/order";
+import {
+  shopShipmentCaptures,
+  shopShipmentLineItems,
+} from "../policy/shipments";
 import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
 
 async function orderVendor(
@@ -238,14 +248,59 @@ async function emailPurchase(
 
 async function legacyMailPurchase(
   db: Database,
-  row: Pick<MappedShopOrder["row"], "placedAt" | "total" | "currency">,
+  row: Pick<MappedShopOrder["row"], "placedAt" | "total" | "currency"> & {
+    rawPayload: unknown;
+  },
   vendorId: VendorId,
   member: LedgerPartyId,
   aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
 ) {
+  if (await purchaseForOrderAliases(db, aliases)) return null;
+  // The merchant's printed order number is the identity its mail cites; one
+  // unbridged Purchase of this Vendor printing it is the same order.
+  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
+  const printed = payload ? shopPrintedOrderNumber(payload) : null;
+  if (printed) {
+    const byNumber = await getDb(db)
+      .select({ id: purchase.id, orderId: purchase.orderId })
+      .from(purchase)
+      .leftJoin(
+        vendorAccount,
+        and(
+          eq(vendorAccount.id, purchase.vendorAccountId),
+          notDeleted(vendorAccount),
+        ),
+      )
+      .leftJoin(
+        entityExternalId,
+        and(
+          notDeleted(entityExternalId),
+          eq(entityExternalId.entityKind, "purchase"),
+          eq(entityExternalId.entityId, purchase.id),
+          eq(entityExternalId.source, "shopify"),
+          eq(entityExternalId.kind, "platform_order_id"),
+        ),
+      )
+      .where(
+        and(
+          notDeleted(purchase),
+          eq(purchase.vendorId, vendorId),
+          isNull(entityExternalId.id),
+          vendorOrderIdsSql(purchase.orderId, [printed]),
+          purchaseOwnerMatchesPartySql({
+            purchaserOverrideId: purchase.purchaserOverrideId,
+            accountPartyId: vendorAccount.ledgerPartyId,
+            partyId: sql`${member}::uuid`,
+            mode: "requireKnownOwner",
+          }),
+        ),
+      )
+      .limit(2);
+    if (byNumber.length === 1 && byNumber[0]!.orderId)
+      return { id: byNumber[0]!.id, orderId: byNumber[0]!.orderId };
+  }
   if (!row.placedAt || row.total === null || row.currency !== "USD")
     return null;
-  if (await purchaseForOrderAliases(db, aliases)) return null;
   const day = householdLocalDate(row.placedAt);
   const matches = await getDb(db)
     .select({ id: purchase.id, orderId: purchase.orderId })
@@ -705,6 +760,7 @@ export function intakeShopOrder(
       parseShortcodeFor("shopOrder", saved.shortcode),
     );
     if (captures.length) {
+      const parcelItems = shopShipmentLineItems(row.rawPayload);
       let currentPurchaseId = shipmentPurchaseId;
       for (const capture of captures) {
         const [linked] = currentPurchaseId
@@ -716,11 +772,19 @@ export function intakeShopOrder(
         const purchaseId = linked
           ? parseShortcodeFor("purchase", linked.code)
           : null;
-        await recordShipmentEvidence(
+        const recorded = await recordShipmentEvidence(
           tx,
           { ...capture, purchaseId },
           actorInRun(actor, runId),
         );
+        const items = parcelItems.get(capture.source.trackingNumber);
+        if (items?.length)
+          for (const code of recorded.shipmentIds)
+            await attachShopParcelItems(tx, {
+              shipmentCode: code,
+              purchaseId: currentPurchaseId,
+              items,
+            });
         if (!currentPurchaseId) {
           const [refreshed] = await q
             .select({ linkedPurchaseId: shopOrder.linkedPurchaseId })
@@ -750,6 +814,29 @@ export function intakeShopOrder(
           );
       }
     }
+    if (shipmentPurchaseId)
+      // Index Shop's identities on whichever Purchase this order converged
+      // onto, so mail citing the Shopify id or status token finds it too.
+      await retainUnclaimedOrderAliases(tx, shipmentPurchaseId, [
+        ...(row.shopifyOrderId
+          ? [
+              {
+                source: "shopify",
+                kind: "platform_order_id" as const,
+                value: row.shopifyOrderId,
+              },
+            ]
+          : []),
+        ...(row.orderStatusToken
+          ? [
+              {
+                source: "shopify",
+                kind: "order_status_token" as const,
+                value: row.orderStatusToken,
+              },
+            ]
+          : []),
+      ]);
     if (
       shipmentPurchaseId &&
       shipmentPurchaseId !== previous?.linkedPurchaseId
@@ -761,6 +848,103 @@ export function intakeShopOrder(
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { purchaseId: shipmentPurchaseId };
   });
+}
+
+/**
+ * Seed a Shop parcel's ShipmentItems from its fulfillment line items, matched
+ * by Shopify variant identity, else by the linked Purchase's line names. A
+ * Shipment whose items a member (or an earlier sync) already set is left alone.
+ */
+async function attachShopParcelItems(
+  db: Database,
+  input: {
+    shipmentCode: string;
+    purchaseId: PurchaseId | null;
+    items: readonly {
+      variantId: string | null;
+      title: string | null;
+      quantity: number | null;
+    }[];
+  },
+) {
+  const q = getDb(db);
+  const [target] = await q
+    .select({ id: shipment.id })
+    .from(shipment)
+    .where(
+      and(eq(shipment.shortcode, input.shipmentCode), notDeleted(shipment)),
+    )
+    .limit(1);
+  if (!target) return;
+  const [existing] = await q
+    .select({ id: shipmentItem.id })
+    .from(shipmentItem)
+    .where(eq(shipmentItem.shipmentId, target.id))
+    .limit(1);
+  if (existing) return;
+  const lines = input.purchaseId
+    ? await q
+        .select({
+          id: expense.id,
+          productId: expense.productId,
+          name: expense.name,
+          productName: product.name,
+        })
+        .from(expense)
+        .leftJoin(
+          product,
+          and(eq(product.id, expense.productId), notDeleted(product)),
+        )
+        .where(
+          and(eq(expense.purchaseId, input.purchaseId), notDeleted(expense)),
+        )
+    : [];
+  const variantIds = input.items.flatMap((item) =>
+    item.variantId ? [item.variantId] : [],
+  );
+  const variants = variantIds.length
+    ? await q
+        .select({
+          variantId: entityExternalId.externalId,
+          productId: entityExternalId.entityId,
+        })
+        .from(entityExternalId)
+        .where(
+          and(
+            eq(entityExternalId.entityKind, "product"),
+            inArray(entityExternalId.externalId, variantIds),
+            notDeleted(entityExternalId),
+          ),
+        )
+    : [];
+  const same = (a: string | null | undefined, b: string | null) =>
+    !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+  const rows = new Map<string, typeof shipmentItem.$inferInsert>();
+  for (const item of input.items) {
+    const variantProduct = variants.find(
+      (row) => row.variantId === item.variantId,
+    )?.productId;
+    const line =
+      lines.find((row) => variantProduct && row.productId === variantProduct) ??
+      lines.find(
+        (row) =>
+          row.productId &&
+          (same(row.name, item.title) || same(row.productName, item.title)),
+      );
+    const productId = variantProduct ?? line?.productId;
+    if (!productId || rows.has(productId)) continue;
+    rows.set(productId, {
+      shipmentId: target.id,
+      productId: parseEntityId("product", productId),
+      expenseId: line ? parseEntityId("expense", line.id) : null,
+      quantity: item.quantity,
+    });
+  }
+  if (rows.size)
+    await q
+      .insert(shipmentItem)
+      .values([...rows.values()])
+      .onConflictDoNothing();
 }
 
 async function resolveRelinkPurchaseForShopOrder(

@@ -30,6 +30,8 @@ import { controlledMailDateRange } from "./mail-coverage-control";
 
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 export const RETAINED_MAIL_CLASSIFICATION_FEATURE = "uncertain-mail";
+/** A new version re-asks Emails whose earlier classifier proof failed. */
+export const UNCERTAIN_MAIL_PROMPT_VERSION = "4";
 export const MAIL_CLASSIFIER_UNAVAILABLE_REASON =
   "Isolated classification exception: The model call could not complete.";
 export const retainedMailClassificationWait = {
@@ -726,6 +728,17 @@ export const authenticatedPurchaserEvidence = z
     "The order page of the vendor account signed in in your own browser: its url and a quote naming the order id. It proves you bought the order, so Cubby binds your Vendor Account. Omit unless you read that page yourself.",
   );
 
+/** Why a related-looking Email records nothing (`dismissed_non_actionable`). */
+const mailDismissalCategory = z.enum([
+  "review_request",
+  "thank_you",
+  "marketing",
+  "account_notice",
+  "statement_notice",
+  "duplicate_echo",
+  "other",
+]);
+
 const mailResolveDisposition = z.discriminatedUnion("kind", [
   z
     .object({
@@ -825,6 +838,15 @@ const mailResolveDisposition = z.discriminatedUnion("kind", [
     .describe(
       "Member confirmation that an Email is unrelated. Cubby deletes its retained copy unless a reviewed decision or import already uses it.",
     ),
+  z
+    .strictObject({
+      kind: z.literal("dismissed_non_actionable"),
+      category: mailDismissalCategory,
+      reason: z.string().trim().min(1).max(1_000),
+    })
+    .describe(
+      "A confirmed false positive that records nothing: a review request, a thank-you without order details, an account, security or statement notice, or a duplicate echo of evidence Cubby already holds. Completes the Email with its outcome history, keeps the retained copy and classification so a member can reprocess it, and writes no Purchase, Shipment or money. Never use it for an order, payment, shipment, cancellation, return or refund.",
+    ),
 ]);
 /**
  * An Email's state as a caller read it: status, derived import outcome (null
@@ -872,6 +894,7 @@ export const mailResolveOut = mailMessageRef.extend({
     "financial",
     "unresolved",
     "unrelated",
+    "dismissed_non_actionable",
   ]),
   shipmentId: shipmentShortcode.optional(),
   purchaseIds: z.array(purchaseShortcode),

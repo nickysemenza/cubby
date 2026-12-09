@@ -36,10 +36,6 @@ import {
   type MailResolveInput,
   type MailSearchInput,
 } from "@cubby/schemas/mailbox-research";
-import {
-  shipmentEventKind,
-  shipmentTimeBasis,
-} from "@cubby/schemas/shipment-evidence";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -143,6 +139,7 @@ import {
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import { resolveOrderShipmentMatch } from "~/server/domains/shipment/repo/delivery-state";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1633,6 +1630,7 @@ async function assertRetainedCarrierShipment(
       sender: mail.sender,
       subject: mail.subject,
       text,
+      links: content.links.map((link) => link.href),
       notificationDay: mail.receivedAt
         ? householdLocalDate(mail.receivedAt)
         : null,
@@ -2403,8 +2401,7 @@ export async function resolveMail(
         importRunId,
         ...receiptMetadata,
         status: "completed",
-        classification: "unrelated",
-        detail: `unrelated: ${disposition.reason}`,
+        ...closedMailFields(disposition),
         ruleRevision,
       },
       actor,
@@ -2515,6 +2512,30 @@ async function assertNoMemberMailDecisions(db: Database, emailId: EmailId) {
     );
 }
 
+/**
+ * What a completed unrelated or dismissed Email records. A dismissal keeps the
+ * classification and retained original: reprocessing the Email undoes it, and
+ * its outcome history keeps the reason.
+ */
+function closedMailFields(
+  disposition:
+    | { kind: "unrelated"; reason: string }
+    | { kind: "dismissed_non_actionable"; category: string; reason: string },
+) {
+  return disposition.kind === "dismissed_non_actionable"
+    ? {
+        detail: `dismissed_non_actionable: ${disposition.reason}`,
+        judgment: {
+          kind: "unrelated" as const,
+          reason: `Dismissed as non-actionable (${disposition.category}): ${disposition.reason}`,
+        },
+      }
+    : {
+        classification: "unrelated" as const,
+        detail: `unrelated: ${disposition.reason}`,
+      };
+}
+
 async function assertStandaloneResolvable(
   db: Database,
   input: {
@@ -2575,7 +2596,8 @@ async function assertStandaloneResolvable(
   }
   if (
     (input.disposition.kind === "unresolved" ||
-      input.disposition.kind === "unrelated") &&
+      input.disposition.kind === "unrelated" ||
+      input.disposition.kind === "dismissed_non_actionable") &&
     message.status === "completed" &&
     (current.outcome === "imported" ||
       (current.outcome === "linked" && !input.reopenedAgentLink))
@@ -2841,29 +2863,15 @@ async function recordDeliveredForSoleOpenShipment(
 ) {
   const message = await mailboxRow(tdb, input.mail);
   if (!message?.orderMailId) return;
-  const event = shipmentEventKind.enum;
-  const openShipments = await getDb(tdb)
-    .select({
-      id: shipment.id,
-      shortcode: shipment.shortcode,
-      trackingNumber: shipment.trackingNumber,
-    })
-    .from(shipment)
-    .where(
-      and(
-        eq(shipment.purchaseId, input.target.id),
-        notDeleted(shipment),
-        sql`NOT EXISTS (
-          SELECT 1 FROM "ShipmentObservation" o
-          WHERE o."shipmentId" = ${shipment.id}
-            AND o."supersededById" IS NULL
-            AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
-            AND o.event->>'kind' IN (${event.delivered}, ${event.cancelled}, ${event.returned})
-        )`,
-      ),
-    );
-  if (openShipments.length !== 1 || !openShipments[0]) return;
-  const [onlyShipment] = openShipments;
+  const content = mailReadContent(input.mail.content, {});
+  const match = await resolveOrderShipmentMatch(tdb, {
+    purchaseIds: [input.target.id],
+    text: [message.subject, content.bodyText].filter(Boolean).join("\n"),
+  });
+  // Several open boxes and no item that picks one: the Email stays linked to
+  // the Purchase and the choice is left to review rather than guessed.
+  if (match.kind !== "unique") return;
+  const onlyShipment = match.shipment;
   const day = householdLocalDate(message.receivedAt ?? new Date());
   await recordShipmentEvidence(
     tdb,

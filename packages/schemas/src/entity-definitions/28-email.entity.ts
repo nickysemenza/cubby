@@ -220,6 +220,26 @@ export const { definition, readSchemas } = defineEntityModel({
     }),
 
     fkEdge({
+      column: "ShipmentTrackingLink.emailId",
+      from: "row:ShipmentTrackingLink",
+      to: "email",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "tracking pages",
+        description: "Public tracking pages this Email links.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A registered tracking page outlives the record it was found on.",
+        },
+      },
+    }),
+    fkEdge({
       column: "ShipmentSourceCapture.emailId",
       from: "row:ShipmentSourceCapture",
       to: "email",
@@ -995,6 +1015,16 @@ export const { definition, readSchemas } = defineEntityModel({
         type: {
           module: "@cubby/schemas/email-fields",
           export: "EmailTrackingKeys",
+        },
+      },
+      // Schema.org markup, carrier-feed packages and tracking-cue links read
+      // with the keys above at `mailKeysChecksum`.
+      {
+        key: "structuredSignals",
+        kind: "json",
+        type: {
+          module: "@cubby/schemas/email-fields",
+          export: "EmailStructuredSignals",
         },
       },
       { key: "mailKeysChecksum", kind: "text" },

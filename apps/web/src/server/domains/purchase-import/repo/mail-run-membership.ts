@@ -39,8 +39,10 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 
 /**
  * Mail import Runs one Email may enter at one evidence revision. Every
- * admission counts (fresh, transient retry, transfer), so a coordinator
- * failing before it claims anything cannot readmit the same evidence forever.
+ * admission counts (fresh, transfer); a transient end refunds its admission and
+ * spends one of {@link MAIL_TRANSIENT_RETRIES_PER_REVISION} instead, so a
+ * coordinator failing before it claims anything cannot readmit the same
+ * evidence forever, yet an outage does not strand the Email `unsettled`.
  * The revision is what the readmission guard compares: the checksum, plus the
  * Run's `evidenceRevision` (sender mapping, accepted-order fingerprint or
  * retained-source revision) when a recheck admitted it. A new revision
@@ -56,28 +58,76 @@ const revisionKeySql = (evidenceRevision?: string) =>
     ? sql`${emailTable.checksum} || ${`:${evidenceRevision}`}::text`
     : sql`${emailTable.checksum}`;
 
+/**
+ * Retries one Email may take at one revision after transient coordinator
+ * ends (a lost connection, a busy write gate, a runner crash). They reach no
+ * verdict on the Email, so they do not spend `count`; this bound alone keeps
+ * a coordinator that keeps failing transiently from retrying forever.
+ */
+export const MAIL_TRANSIENT_RETRIES_PER_REVISION = 3;
+
+/** Backoff before the nth transient retry starts: 1, 4, then 16 minutes. */
+export const transientRetryDelaySeconds = (retry: number) =>
+  60 * 4 ** Math.min(Math.max(retry - 1, 0), 2);
+
 /** One more admission of the Email under the admitting Run's revision. */
 export const countImportAttempt = (evidenceRevision?: string) => {
   const key = revisionKeySql(evidenceRevision);
   return sql`CASE WHEN ${emailTable.importAttempts}->>${ATTEMPT.revision}::text = ${key}
-  THEN jsonb_build_object(${ATTEMPT.revision}::text, ${key}, ${ATTEMPT.count}::text, coalesce((${emailTable.importAttempts}->>${ATTEMPT.count}::text)::int, 0) + 1)
+  THEN ${emailTable.importAttempts} || jsonb_build_object(${ATTEMPT.revision}::text, ${key}, ${ATTEMPT.count}::text, coalesce((${emailTable.importAttempts}->>${ATTEMPT.count}::text)::int, 0) + 1)
   ELSE jsonb_build_object(${ATTEMPT.revision}::text, ${key}, ${ATTEMPT.count}::text, 1) END`;
 };
 
+const transientRetriesSql = sql`coalesce((${emailTable.importAttempts}->>${ATTEMPT.transient}::text)::int, 0)`;
+
+/** One more transient retry at the admitting Run's revision; `count` stays. */
+const transientImportRetry = (evidenceRevision?: string) => {
+  const key = revisionKeySql(evidenceRevision);
+  return sql`CASE WHEN ${emailTable.importAttempts}->>${ATTEMPT.revision}::text = ${key}
+  THEN ${emailTable.importAttempts} || jsonb_build_object(${ATTEMPT.transient}::text, ${transientRetriesSql} + 1)
+  ELSE jsonb_build_object(${ATTEMPT.revision}::text, ${key}, ${ATTEMPT.count}::text, 1, ${ATTEMPT.transient}::text, 1) END`;
+};
+
+/**
+ * A transient end refunds the admission it spent and counts one transient
+ * retry instead, so the Email's next admission (a successor or discovery)
+ * attempts the same revision without exhausting it.
+ */
+const refundTransientImportAttempt = sql`CASE WHEN ${emailTable.importAttempts} IS NULL THEN NULL
+  ELSE ${emailTable.importAttempts} || jsonb_build_object(
+    ${ATTEMPT.count}::text, greatest(coalesce((${emailTable.importAttempts}->>${ATTEMPT.count}::text)::int, 0) - 1, 0),
+    ${ATTEMPT.transient}::text, ${transientRetriesSql} + 1) END`;
+
 /** Unattended admission of the unchanged checksum used every attempt. */
 export const importAttemptsExhaustedSql = sql`coalesce(${emailTable.importAttempts}->>${ATTEMPT.revision}::text = ${emailTable.checksum}
-  AND (${emailTable.importAttempts}->>${ATTEMPT.count}::text)::int >= ${MAIL_IMPORT_ATTEMPTS_PER_REVISION}, false)`;
+  AND ((${emailTable.importAttempts}->>${ATTEMPT.count}::text)::int >= ${MAIL_IMPORT_ATTEMPTS_PER_REVISION}
+    OR ${transientRetriesSql} >= ${MAIL_TRANSIENT_RETRIES_PER_REVISION}), false)`;
+
+const atRevision = (
+  email: Pick<typeof emailTable.$inferSelect, "checksum" | "importAttempts">,
+  evidenceRevision?: string,
+) =>
+  email.importAttempts?.revision ===
+  (evidenceRevision ? `${email.checksum}:${evidenceRevision}` : email.checksum);
 
 /** The Email used every attempt at this revision (none: plain admission). */
 export const importAttemptsExhausted = (
   email: Pick<typeof emailTable.$inferSelect, "checksum" | "importAttempts">,
   evidenceRevision?: string,
 ) =>
-  email.importAttempts?.revision ===
-    (evidenceRevision
-      ? `${email.checksum}:${evidenceRevision}`
-      : email.checksum) &&
-  email.importAttempts.count >= MAIL_IMPORT_ATTEMPTS_PER_REVISION;
+  atRevision(email, evidenceRevision) &&
+  (email.importAttempts!.count >= MAIL_IMPORT_ATTEMPTS_PER_REVISION ||
+    (email.importAttempts!.transient ?? 0) >=
+      MAIL_TRANSIENT_RETRIES_PER_REVISION);
+
+/** Transient retries the Email already took at this revision. */
+export const transientImportRetries = (
+  email: Pick<typeof emailTable.$inferSelect, "checksum" | "importAttempts">,
+  evidenceRevision?: string,
+) =>
+  atRevision(email, evidenceRevision)
+    ? (email.importAttempts!.transient ?? 0)
+    : 0;
 
 /**
  * Failure text of a fault a later attempt can outlive, raised by Cubby's own
@@ -528,6 +578,8 @@ export async function transferMailRunSources(
   selected?: readonly string[],
   /** Evidence recovery alone may transfer an explicitly revalidated new checksum. */
   revisedSources?: ReadonlyMap<string, string>,
+  /** A transient retry spends a transient retry, not an admission. */
+  options?: { transient?: boolean },
 ) {
   const sources = (await readMailRunSources(tx, fromRunId)).filter(
     (source) =>
@@ -559,7 +611,9 @@ export async function transferMailRunSources(
       runId: toRunId,
       status: "researching",
       // The successor attempts the revision its own input names.
-      importAttempts: countImportAttempt(roster.evidenceRevision),
+      importAttempts: options?.transient
+        ? transientImportRetry(roster.evidenceRevision)
+        : countImportAttempt(roster.evidenceRevision),
       updatedAt: new Date(),
     })
     .where(
@@ -614,9 +668,9 @@ export async function releaseRetryableMailRunWaits(
     })
     .from(run)
     .where(eq(run.id, runId));
+  const endedTransiently = !!ended && mailRunEndedTransiently(ended);
   const unjudgedReleasable =
-    !!ended &&
-    mailRunEndedTransiently(ended) &&
+    endedTransiently &&
     mailResearchRunInput.safeParse(ended.input).data?.evidenceRevision ===
       undefined;
   const judgment = sql`(
@@ -628,15 +682,25 @@ export async function releaseRetryableMailRunWaits(
       AND receipt.result #>> '{mailOutcome,checksum}' = ${emailTable.checksum}
     ORDER BY receipt."completedAt" DESC NULLS LAST, receipt.id DESC LIMIT 1
   )`;
+  // A transient end (the Run's or the Email's own judgment) spends a
+  // transient retry instead of an admission; any other wait keeps the budget.
+  const transientRelease = sql`(${endedTransiently} OR (${judgment})->>'category' = ${"transient_failure"})`;
   const released = await tx
     .update(emailTable)
-    .set({ runId: null, status: "pending", updatedAt: new Date() })
+    .set({
+      runId: null,
+      status: "pending",
+      importAttempts: sql`CASE WHEN ${transientRelease} THEN ${refundTransientImportAttempt} ELSE ${emailTable.importAttempts} END`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(emailTable.runId, runId),
         eq(emailTable.status, "unsettled"),
         notDeleted(emailTable),
-        sql`NOT ${importAttemptsExhaustedSql}`,
+        sql`(CASE WHEN ${transientRelease}
+          THEN ${transientRetriesSql} < ${MAIL_TRANSIENT_RETRIES_PER_REVISION}
+          ELSE NOT ${importAttemptsExhaustedSql} END)`,
         sql`EXISTS (SELECT 1 FROM (SELECT ${judgment} AS value) latest
         WHERE latest.value->>'category' = ${"transient_failure"}
           OR (latest.value->>'category' = ${"source_held"}
@@ -850,12 +914,16 @@ export async function releaseUnsettledMailRunSources(
   // An Email whose revision used every attempt also stays: returning it would
   // let discovery admit identical evidence again. A recheck Run's Emails were
   // unsettled before it, so they all stay for its next new revision.
+  const transientEnd = mailRunEndedTransiently(current);
   const exhausted = new Set(
     held
       .filter(
         (source) =>
           evidenceRevision !== undefined ||
-          importAttemptsExhausted(source.email),
+          (transientEnd
+            ? transientImportRetries(source.email) >=
+              MAIL_TRANSIENT_RETRIES_PER_REVISION
+            : importAttemptsExhausted(source.email)),
       )
       .map((source) => source.orderMailId),
   );
@@ -888,7 +956,13 @@ export async function releaseUnsettledMailRunSources(
   await tx.update(run).set({ clientKey: null }).where(eq(run.id, runId));
   const unassigned = await tx
     .update(emailTable)
-    .set({ runId: null, status: "pending", updatedAt: new Date() })
+    .set({
+      runId: null,
+      status: "pending",
+      // A transient end reached no verdict: it spends a transient retry, not an admission.
+      ...(transientEnd && { importAttempts: refundTransientImportAttempt }),
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(emailTable.runId, runId),

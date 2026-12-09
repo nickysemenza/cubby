@@ -23,6 +23,13 @@ const SHIPMENT_PURPOSE_PRESENTATION = {
     color: "category-4",
     glyph: { phosphor: "TrayArrowUp", sfSymbol: "tray.and.arrow.up" },
   },
+  return: {
+    color: "category-6",
+    glyph: {
+      phosphor: "ArrowUUpLeft",
+      sfSymbol: "arrow.uturn.left",
+    },
+  },
   unknown: {
     color: "neutral-status",
     glyph: { phosphor: "Question", sfSymbol: "questionmark.circle" },
@@ -58,6 +65,26 @@ export const { definition, readSchemas } = defineEntityModel({
         effect: "preserve",
         description:
           "A retired package keeps its retained observations and capture memberships.",
+      },
+    }),
+    fkEdge({
+      column: "ShipmentTrackingLink.shipmentId",
+      from: "row:ShipmentTrackingLink",
+      to: "shipment",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "tracking pages",
+        description: "Public tracking pages polled for this package.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A registered tracking page outlives the record it was found on.",
+        },
       },
     }),
     fkEdge({

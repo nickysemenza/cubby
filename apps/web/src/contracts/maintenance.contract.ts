@@ -10,6 +10,8 @@ import {
   doSqlReadInputSchema,
   doSqlWriteInputSchema,
   doSqlOutSchema,
+  recoverMailTrackingInputSchema,
+  recoverMailTrackingOutSchema,
 } from "@cubby/schemas/maintenance";
 import { providerGateState } from "@cubby/schemas/provider-gate";
 import { z } from "zod";
@@ -71,6 +73,13 @@ export const maintenanceContract = defineContract(
       input: z.undefined(),
       output: backfillImageSearchOutSchema,
       invalidates: ["maintenance"],
+    }),
+    recoverMailTracking: mutation({
+      description:
+        "Recover mail-derived tracking: settle unrelated Emails stuck pending, fill missing Shipment carriers from recognized tracking numbers, and return recent unsettled Emails to discovery with a fresh admission budget. dryRun (default true) only counts; rerun while any step reports remaining.",
+      input: recoverMailTrackingInputSchema,
+      output: recoverMailTrackingOutSchema,
+      invalidates: ["maintenance", "email", "shipment"],
     }),
     doSqlRead: query({
       description:

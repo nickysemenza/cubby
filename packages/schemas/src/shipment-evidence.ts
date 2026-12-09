@@ -12,6 +12,9 @@ export const shipmentEventKind = z.enum([
   "in_transit",
   "out_for_delivery",
   "delivery_attempt",
+  // A seller or carrier notice that the parcel is late; pair it with an
+  // `estimate` observation carrying the revised ETA when one is printed.
+  "delayed",
   "delivered",
   "exception",
   "returned",
@@ -368,3 +371,164 @@ export const shipmentTimelineOut = z.object({
     conflicts: z.array(z.string()),
   }),
 });
+
+/**
+ * Public tracking portals Cubby may fetch without signing in. Carrier sites
+ * (UPS, FedEx, USPS) are bot-hostile and never fetched; Cubby uses no carrier
+ * APIs.
+ */
+export const shipmentTrackingPortalKind = z.enum([
+  "shopify_order_status",
+  "narvar",
+  "malomo",
+  "wonderment",
+  "aftership",
+  "route",
+  "cirro",
+  "swiship",
+  "ontrac",
+  "uniuni",
+]);
+export type ShipmentTrackingPortalKind = z.infer<
+  typeof shipmentTrackingPortalKind
+>;
+/** `active` links are re-polled on a decaying cadence until a terminal state. */
+export const shipmentTrackingLinkStatus = z.enum([
+  "active",
+  "delivered",
+  "failed",
+  "expired",
+]);
+export type ShipmentTrackingLinkStatus = z.infer<
+  typeof shipmentTrackingLinkStatus
+>;
+/** What the latest fetch of a tracking link found. */
+export const shipmentTrackingLinkOutcome = z.enum([
+  "observed",
+  "no_change",
+  "no_match",
+  "unavailable",
+  "not_found",
+  "auth_wall",
+  "error",
+]);
+export type ShipmentTrackingLinkOutcome = z.infer<
+  typeof shipmentTrackingLinkOutcome
+>;
+export const fetchShipmentTrackingLinksInput = z
+  .strictObject({
+    emailId: shortcodeSchema("email")
+      .optional()
+      .describe(
+        "Unwrap this retained Email's tracking links and register allowlisted public tracking pages.",
+      ),
+    shipmentId: shortcodeSchema("shipment")
+      .optional()
+      .describe("Fetch the registered tracking links of this Shipment."),
+    poll: z
+      .boolean()
+      .default(true)
+      .describe(
+        "Fetch each registered link now, ignoring its schedule (terminal links stay closed). False only unwraps and registers.",
+      ),
+  })
+  .refine((input) => Boolean(input.emailId) !== Boolean(input.shipmentId), {
+    message: "Name exactly one of emailId or shipmentId.",
+  });
+export type FetchShipmentTrackingLinksInput = z.input<
+  typeof fetchShipmentTrackingLinksInput
+>;
+const shipmentTrackingLinkOut = z.object({
+  /** The public URL with secret-looking query parameters redacted. */
+  url: z.string(),
+  portalKind: shipmentTrackingPortalKind,
+  status: shipmentTrackingLinkStatus,
+  emailId: shortcodeSchema("email").nullable(),
+  shipmentId: shortcodeSchema("shipment").nullable(),
+  purchaseId: shortcodeSchema("purchase").nullable(),
+  attemptCount: z.number().int().nonnegative(),
+  nextCheckAt: z.iso.datetime().nullable(),
+  expiresAt: z.iso.datetime(),
+  lastCheckedAt: z.iso.datetime().nullable(),
+  lastOutcome: shipmentTrackingLinkOutcome.nullable(),
+  lastError: z.string().nullable(),
+  lastDurationMs: z.number().int().nonnegative().nullable(),
+});
+export const fetchShipmentTrackingLinksOut = z.object({
+  /** Email links followed through a click wrapper during this call. */
+  unwrapped: z.array(
+    z.object({
+      /** The wrapped href, redacted. */
+      href: z.string(),
+      outcome: z.enum(["resolved", "refused", "failed"]),
+      finalUrl: z.string().nullable(),
+      portalKind: shipmentTrackingPortalKind.nullable(),
+      trackingNumbers: z.array(z.string()),
+      detail: z.string().nullable(),
+    }),
+  ),
+  links: z.array(shipmentTrackingLinkOut),
+  polled: z.array(
+    z.object({
+      /** The polled page's redacted URL, as `links[].url` prints it. */
+      url: z.string(),
+      outcome: shipmentTrackingLinkOutcome,
+      shipmentIds: z.array(shortcodeSchema("shipment")),
+      insertedObservations: z.number().int().nonnegative(),
+      durationMs: z.number().int().nonnegative(),
+      detail: z.string().nullable(),
+    }),
+  ),
+});
+export type FetchShipmentTrackingLinksOut = z.infer<
+  typeof fetchShipmentTrackingLinksOut
+>;
+
+/**
+ * One model reading of a public tracking page whose layout Cubby does not
+ * parse. Every value is copied from the page; the host verifies the copies.
+ */
+export const trackingPageExtraction = z.strictObject({
+  parcels: z
+    .array(
+      z.strictObject({
+        trackingNumber: z
+          .string()
+          .nullable()
+          .describe("The tracking number exactly as printed, or null."),
+        carrierName: z
+          .string()
+          .nullable()
+          .describe("The named carrier exactly as printed, or null."),
+        status: shipmentEventKind.describe(
+          "The parcel's current status. Forecast wording ('arriving', 'expected') is never delivered.",
+        ),
+        statusText: z
+          .string()
+          .describe("The printed status line, copied verbatim."),
+        eventDate: z
+          .string()
+          .nullable()
+          .describe(
+            "The printed date of the current status as YYYY-MM-DD, only when the page prints its day; otherwise null.",
+          ),
+        expectedFrom: z
+          .string()
+          .nullable()
+          .describe(
+            "The first day of a printed delivery estimate as YYYY-MM-DD, or null.",
+          ),
+        expectedUntil: z
+          .string()
+          .nullable()
+          .describe(
+            "The last day of a printed delivery estimate as YYYY-MM-DD, or null.",
+          ),
+      }),
+    )
+    .max(10)
+    .describe(
+      "Parcels the page tracks. Empty when the page shows no tracking status, asks the reader to sign in, or reports the order missing.",
+    ),
+});
+export type TrackingPageExtraction = z.infer<typeof trackingPageExtraction>;

@@ -1078,7 +1078,7 @@ export async function findShipmentFulfillmentAnomalies(
           FROM "Shipment" s
           WHERE ${notDeleted("s")}
             AND s."purchaseId" IS NOT NULL
-            AND s.purpose <> ${shipmentPurpose.enum.outgoing}
+            AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing}, ${shipmentPurpose.enum.return})
             AND NOT EXISTS (
               SELECT 1 FROM "ShipmentObservation" o
               WHERE o."shipmentId" = s.id

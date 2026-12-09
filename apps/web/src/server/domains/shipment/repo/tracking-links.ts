@@ -1,0 +1,326 @@
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  ShipmentTrackingLinkOutcome,
+  ShipmentTrackingLinkStatus,
+  ShipmentTrackingPortalKind,
+} from "@cubby/schemas/shipment-evidence";
+import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
+
+import { quietHoursEnd } from "~/lib/household-date";
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  email,
+  ledgerParty,
+  purchase,
+  shipment,
+  shipmentTrackingLink,
+} from "~/server/db/schema";
+
+import { redactTrackingUrl } from "./tracking-portals";
+
+/**
+ * Registered public tracking pages and their decaying re-poll schedule:
+ * 6h, then 12h, then daily, never inside quiet hours, closed on delivery, a
+ * permanent refusal, or 14 days after registration.
+ */
+
+const HOUR = 3_600_000;
+export const TRACKING_LINK_LIFETIME_MS = 14 * 24 * HOUR;
+const CADENCE_HOURS = [6, 12, 24] as const;
+/** Checks after which a link that keeps failing stops polling. */
+const MAX_FAILING_ATTEMPTS = 4;
+const FAILING = new Set<ShipmentTrackingLinkOutcome | null>([
+  "unavailable",
+  "error",
+]);
+
+/** The next check after `attempts` completed checks, outside quiet hours. */
+function nextTrackingCheck(attempts: number, now: Date): Date {
+  const hours =
+    CADENCE_HOURS[Math.min(attempts, CADENCE_HOURS.length - 1)] ?? 24;
+  const due = new Date(now.getTime() + hours * HOUR);
+  return quietHoursEnd(due) ?? due;
+}
+
+export type TrackingLinkRow = typeof shipmentTrackingLink.$inferSelect;
+
+/** One link's public projection; the URL is redacted. */
+export async function trackingLinkOut(db: Database, rows: TrackingLinkRow[]) {
+  if (!rows.length) return [];
+  const database = getDb(db);
+  const ids = <T>(values: (T | null)[]) => [
+    ...new Set(values.filter((value): value is T => value !== null)),
+  ];
+  const [emails, shipments, purchases] = await Promise.all([
+    ids(rows.map((row) => row.emailId)).length
+      ? database
+          .select({ id: email.id, shortcode: email.shortcode })
+          .from(email)
+          .where(inArray(email.id, ids(rows.map((row) => row.emailId))))
+      : [],
+    ids(rows.map((row) => row.shipmentId)).length
+      ? database
+          .select({ id: shipment.id, shortcode: shipment.shortcode })
+          .from(shipment)
+          .where(inArray(shipment.id, ids(rows.map((row) => row.shipmentId))))
+      : [],
+    ids(rows.map((row) => row.purchaseId)).length
+      ? database
+          .select({ id: purchase.id, shortcode: purchase.shortcode })
+          .from(purchase)
+          .where(inArray(purchase.id, ids(rows.map((row) => row.purchaseId))))
+      : [],
+  ]);
+  const code = (list: { id: string; shortcode: string }[], id: string | null) =>
+    id ? (list.find((row) => row.id === id)?.shortcode ?? null) : null;
+  return rows.map((row) => {
+    const emailCode = code(emails, row.emailId);
+    const shipmentCode = code(shipments, row.shipmentId);
+    const purchaseCode = code(purchases, row.purchaseId);
+    return {
+      url: redactTrackingUrl(row.url),
+      portalKind: row.portalKind,
+      status: row.status,
+      emailId: emailCode ? parseShortcodeFor("email", emailCode) : null,
+      shipmentId: shipmentCode
+        ? parseShortcodeFor("shipment", shipmentCode)
+        : null,
+      purchaseId: purchaseCode
+        ? parseShortcodeFor("purchase", purchaseCode)
+        : null,
+      attemptCount: row.attemptCount,
+      nextCheckAt: row.nextCheckAt?.toISOString() ?? null,
+      expiresAt: row.expiresAt.toISOString(),
+      lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
+      lastOutcome: row.lastOutcome,
+      lastError: row.lastError,
+      lastDurationMs: row.lastDurationMs,
+    };
+  });
+}
+
+/**
+ * Registers unwrapped tracking pages. A known URL keeps its schedule and only
+ * gains a missing Email, Shipment or Purchase link.
+ */
+export async function registerTrackingLinks(
+  db: Database,
+  links: readonly {
+    url: string;
+    portalKind: ShipmentTrackingPortalKind;
+    emailId: string | null;
+    shipmentId: string | null;
+    purchaseId: string | null;
+  }[],
+  now = new Date(),
+): Promise<TrackingLinkRow[]> {
+  if (!links.length) return [];
+  const unique = [...new Map(links.map((link) => [link.url, link])).values()];
+  return getDb(db)
+    .insert(shipmentTrackingLink)
+    .values(
+      unique.map((link) => ({
+        url: link.url,
+        portalKind: link.portalKind,
+        emailId: link.emailId ? parseEntityId("email", link.emailId) : null,
+        shipmentId: link.shipmentId
+          ? parseEntityId("shipment", link.shipmentId)
+          : null,
+        purchaseId: link.purchaseId
+          ? parseEntityId("purchase", link.purchaseId)
+          : null,
+        nextCheckAt: quietHoursEnd(now) ?? now,
+        expiresAt: new Date(now.getTime() + TRACKING_LINK_LIFETIME_MS),
+      })),
+    )
+    .onConflictDoUpdate({
+      target: shipmentTrackingLink.url,
+      set: {
+        emailId: sql`coalesce(${shipmentTrackingLink.emailId}, excluded."emailId")`,
+        shipmentId: sql`coalesce(${shipmentTrackingLink.shipmentId}, excluded."shipmentId")`,
+        purchaseId: sql`coalesce(${shipmentTrackingLink.purchaseId}, excluded."purchaseId")`,
+        updatedAt: now,
+      },
+    })
+    .returning();
+}
+
+/** Registered links of one Email or one Shipment, oldest first. */
+export async function listTrackingLinks(
+  db: Database,
+  where: { emailId: string } | { shipmentId: string },
+): Promise<TrackingLinkRow[]> {
+  return getDb(db)
+    .select()
+    .from(shipmentTrackingLink)
+    .where(
+      "emailId" in where
+        ? eq(
+            shipmentTrackingLink.emailId,
+            parseEntityId("email", where.emailId),
+          )
+        : eq(
+            shipmentTrackingLink.shipmentId,
+            parseEntityId("shipment", where.shipmentId),
+          ),
+    )
+    .orderBy(asc(shipmentTrackingLink.createdAt));
+}
+
+/** Closes active links past their lifetime and returns the active due ones. */
+export async function claimDueTrackingLinks(
+  db: Database,
+  now: Date,
+  limit: number,
+): Promise<TrackingLinkRow[]> {
+  const database = getDb(db);
+  await database
+    .update(shipmentTrackingLink)
+    .set({ status: "expired", nextCheckAt: null, updatedAt: now })
+    .where(
+      and(
+        eq(shipmentTrackingLink.status, "active"),
+        lte(shipmentTrackingLink.expiresAt, now),
+      ),
+    );
+  return database
+    .select()
+    .from(shipmentTrackingLink)
+    .where(
+      and(
+        eq(shipmentTrackingLink.status, "active"),
+        lte(shipmentTrackingLink.nextCheckAt, now),
+      ),
+    )
+    .orderBy(asc(shipmentTrackingLink.nextCheckAt))
+    .limit(limit);
+}
+
+/** The member user who owns a link's Email, or null when it has none. */
+export async function trackingLinkOwnerUser(
+  db: Database,
+  emailId: string | null,
+): Promise<{ userId: string; emailShortcode: string } | null> {
+  if (!emailId) return null;
+  const [row] = await getDb(db)
+    .select({ userId: ledgerParty.userId, shortcode: email.shortcode })
+    .from(email)
+    .innerJoin(ledgerParty, eq(ledgerParty.id, email.ledgerPartyId))
+    .where(
+      and(
+        eq(email.id, parseEntityId("email", emailId)),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(email),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .limit(1);
+  return row?.userId
+    ? { userId: row.userId, emailShortcode: row.shortcode }
+    : null;
+}
+
+/** Records one check and schedules the next, closing the link when terminal. */
+export async function recordTrackingLinkCheck(
+  db: Database,
+  link: Pick<
+    TrackingLinkRow,
+    "id" | "attemptCount" | "expiresAt" | "lastOutcome"
+  >,
+  check: {
+    outcome: ShipmentTrackingLinkOutcome;
+    delivered: boolean;
+    error: string | null;
+    durationMs: number;
+    shipmentId: string | null;
+  },
+  now = new Date(),
+): Promise<TrackingLinkRow | null> {
+  const attempts = link.attemptCount + 1;
+  const status: ShipmentTrackingLinkStatus = check.delivered
+    ? "delivered"
+    : check.outcome === "not_found" ||
+        check.outcome === "auth_wall" ||
+        (FAILING.has(check.outcome) &&
+          FAILING.has(link.lastOutcome) &&
+          attempts >= MAX_FAILING_ATTEMPTS)
+      ? "failed"
+      : link.expiresAt <= now
+        ? "expired"
+        : "active";
+  const [row] = await getDb(db)
+    .update(shipmentTrackingLink)
+    .set({
+      status,
+      attemptCount: attempts,
+      nextCheckAt:
+        status === "active" ? nextTrackingCheck(attempts - 1, now) : null,
+      lastCheckedAt: now,
+      lastOutcome: check.outcome,
+      lastError: check.error?.slice(0, 1000) ?? null,
+      lastDurationMs: Math.max(0, Math.round(check.durationMs)),
+      ...(check.shipmentId && {
+        shipmentId: sql`coalesce(${shipmentTrackingLink.shipmentId}, ${check.shipmentId}::uuid)`,
+      }),
+      updatedAt: now,
+    })
+    .where(eq(shipmentTrackingLink.id, link.id))
+    .returning();
+  return row ?? null;
+}
+
+/** Known tracking numbers for a link: its Shipment's, else its Purchase's. */
+export async function trackingLinkNumbers(
+  db: Database,
+  link: Pick<TrackingLinkRow, "shipmentId" | "purchaseId">,
+): Promise<{ id: string; shortcode: string; trackingNumber: string | null }[]> {
+  if (!link.shipmentId && !link.purchaseId) return [];
+  return getDb(db)
+    .select({
+      id: shipment.id,
+      shortcode: shipment.shortcode,
+      trackingNumber: shipment.trackingNumber,
+    })
+    .from(shipment)
+    .where(
+      and(
+        or(
+          link.shipmentId ? eq(shipment.id, link.shipmentId) : undefined,
+          link.purchaseId
+            ? eq(shipment.purchaseId, link.purchaseId)
+            : undefined,
+        ),
+        notDeleted(shipment),
+      ),
+    );
+}
+
+/**
+ * The Shipment and Purchase an Email's own shipment evidence names: its one
+ * captured Shipment, and the one Purchase all its captured Shipments share.
+ */
+export async function emailShipmentAnchor(
+  db: Database,
+  emailId: string,
+): Promise<{ shipmentId: string | null; purchaseId: string | null }> {
+  const rows = await getDb(db).execute<{
+    shipmentId: string;
+    purchaseId: string | null;
+  }>(
+    sql`SELECT DISTINCT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
+    FROM "ShipmentSourceCapture" c
+    JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
+    JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+    WHERE c."emailId" = ${emailId}::uuid
+    LIMIT 20`,
+    "objects",
+  );
+  const list = [...rows];
+  const purchases = new Set(list.map((row) => row.purchaseId));
+  return {
+    shipmentId: list.length === 1 ? list[0]!.shipmentId : null,
+    purchaseId: purchases.size === 1 ? ([...purchases][0] ?? null) : null,
+  };
+}

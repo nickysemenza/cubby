@@ -61,6 +61,7 @@ const movement = (event: { kind: string }) =>
     "in_transit",
     "out_for_delivery",
     "delivery_attempt",
+    "delayed",
   ].includes(event.kind);
 // A local clock with a calendar date counts as dated without inventing an instant.
 const dated = (event: { time: ShipmentObservationInput["time"] }) =>

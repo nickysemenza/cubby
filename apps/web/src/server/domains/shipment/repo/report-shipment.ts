@@ -19,6 +19,7 @@ const eventLabels = {
   in_transit: "In transit",
   out_for_delivery: "Out for delivery",
   delivery_attempt: "Delivery attempted",
+  delayed: "Delayed",
   delivered: "Delivered",
   exception: "Exception",
   returned: "Returned",

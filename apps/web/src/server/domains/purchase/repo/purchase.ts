@@ -204,6 +204,7 @@ import {
 import { resolveSplitPartClassification } from "~/server/domains/purchase/repo/purchase-split-draft";
 import { purchaseSearch } from "~/server/domains/purchase/repo/search-read-purchase";
 import { mergeDuplicateOrderSources } from "~/server/domains/purchase/repo/source-order-fold";
+import { loadPurchaseEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
 import { loadEmailsByPurchaseIds } from "~/server/domains/shop/repo/shop-order-emails";
 import { assertClassificationPolicies } from "~/server/domains/spending-category/repo/classification-field-policy";
 import {
@@ -572,6 +573,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       const emails = bind.ids(({ db, ids }) =>
         loadEmailsByPurchaseIds(db, purchaseIds(ids)),
       );
+      const delivery = bind.ids(({ db, ids }) =>
+        loadPurchaseEffectiveDeliveryStatuses(db, purchaseIds(ids)),
+      );
       const images = bind.ids(async ({ db, ids }) => {
         const byId = await Promise.all(
           purchaseIds(ids).map(
@@ -690,6 +694,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         emails.fields(rawPurchaseOut.pick({ emails: true }), (row, loaded) => ({
           emails: loaded.get(row.id) ?? [],
         })),
+        delivery.fields(
+          rawPurchaseOut.pick({ effectiveDeliveryStatus: true }),
+          (row, loaded) => ({
+            effectiveDeliveryStatus: loaded.get(row.id) ?? null,
+          }),
+        ),
         financials.fields(
           rawPurchaseOut.pick({
             reconciliation: true,

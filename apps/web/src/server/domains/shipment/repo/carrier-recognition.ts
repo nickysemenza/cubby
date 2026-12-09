@@ -1,6 +1,7 @@
 import type { EmailTrackingKeys } from "@cubby/schemas/email-fields";
 import {
   ONTRAC_TRACKING_NUMBER_PATTERN,
+  PREFIXED_CARRIER_TRACKING,
   SHIPMENT_TRACKING_GRAMMAR,
   USPS_INTERNATIONAL_TRACKING_PATTERN,
   USPS_TRACKING_NUMBER_PATTERN,
@@ -41,18 +42,41 @@ export const TRACKING_PARAMS = new Set([
   "tlabels",
 ]);
 
+// Public tracking hosts of each family. Amazon's own storefront is not a
+// carrier host; only its parcel tracker and Swiship are.
+const CARRIER_HOSTS: readonly [NonNullable<Carrier>, RegExp][] = [
+  ["UPS", /(?:^|\.)ups\.com$/u],
+  ["FedEx", /(?:^|\.)fedex\.com$/u],
+  ["USPS", /(?:^|\.)usps\.(?:com|gov)$/u],
+  ["OnTrac", /(?:^|\.)(?:ontrac|lasership)\.com$/u],
+  ["Amazon Shipping", /(?:^|\.)swiship\.com$|^track\.amazon\.com$/u],
+  ["GOFO", /(?:^|\.)(?:cirrotrack|gofoexpress|gofo)\.com$/u],
+  ["UniUni", /(?:^|\.)uniuni\.(?:com|ca)$/u],
+  [
+    "DHL",
+    /(?:^|\.)dhl\.(?:com|de)$|(?:^|\.)dhlglobalmail\.com$|(?:^|\.)dhlecommerce\.com$/u,
+  ],
+  ["SpeedX", /(?:^|\.)speedx\.io$/u],
+  ["Veho", /(?:^|\.)(?:shipveho|veho)\.com$/u],
+  ["Better Trucks", /(?:^|\.)bettertrucks\.com$/u],
+  ["Pitney Bowes", /(?:^|\.)(?:pitneybowes|pb)\.com$/u],
+  ["GLS", /(?:^|\.)gls-(?:us\.com|group\.eu|group\.com)$/u],
+];
+
 export function carrierFromHost(href: string): Carrier {
   try {
     const host = new URL(href).hostname.toLowerCase();
-    if (/(?:^|\.)ups\.com$/u.test(host)) return "UPS";
-    if (/(?:^|\.)fedex\.com$/u.test(host)) return "FedEx";
-    if (/(?:^|\.)usps\.(?:com|gov)$/u.test(host)) return "USPS";
-    if (/(?:^|\.)ontrac\.com$/u.test(host)) return "OnTrac";
+    return CARRIER_HOSTS.find(([, pattern]) => pattern.test(host))?.[0] ?? null;
   } catch {
     // SILENT: an unparseable link names no carrier.
   }
   return null;
 }
+
+const PREFIXED = PREFIXED_CARRIER_TRACKING.map((format) => ({
+  ...format,
+  exact: new RegExp(`^${format.pattern}$`, "u"),
+}));
 
 /** A carrier the number's own format proves, else null. */
 export function carrierFromNumber(number: string): Carrier {
@@ -60,7 +84,50 @@ export function carrierFromNumber(number: string): Carrier {
   if (USPS_NUMBER.test(number) || USPS_INTERNATIONAL.test(number))
     return "USPS";
   if (ONTRAC_NUMBER.test(number)) return "OnTrac";
-  return null;
+  return (
+    PREFIXED.find((format) => !format.contextual && format.exact.test(number))
+      ?.carrier ?? null
+  );
+}
+
+const FEDEX_LENGTHS = new Set<number>(SHIPMENT_TRACKING_GRAMMAR.fedex.lengths);
+const FEDEX_NAMED = /\bfed ?ex\b|\bfederal express\b/iu;
+
+/**
+ * A carrier the number proves once its surrounding text names that carrier:
+ * an all-digit 12/15/20/22-character FedEx number, or a short-prefix format
+ * whose carrier is named nearby.
+ */
+export function carrierFromNumberInContext(
+  number: string,
+  context: string,
+): Carrier {
+  const known = carrierFromNumber(number);
+  if (known) return known;
+  if (/^\d+$/u.test(number) && FEDEX_LENGTHS.has(number.length))
+    return FEDEX_NAMED.test(context) ? "FedEx" : null;
+  return (
+    PREFIXED.find(
+      (format) => format.contextual?.test(context) && format.exact.test(number),
+    )?.carrier ?? null
+  );
+}
+
+/** Prefixed tracking numbers printed in text, with the carrier each proves. */
+export function prefixedTrackingInText(
+  text: string,
+): { number: string; carrier: NonNullable<Carrier> }[] {
+  const found: { number: string; carrier: NonNullable<Carrier> }[] = [];
+  for (const format of PREFIXED) {
+    if (format.contextual && !format.contextual.test(text)) continue;
+    const pattern = new RegExp(
+      `(?<![A-Za-z0-9])${format.pattern}(?![A-Za-z0-9])`,
+      "gu",
+    );
+    for (const match of text.toUpperCase().matchAll(pattern))
+      found.push({ number: match[0], carrier: format.carrier });
+  }
+  return found;
 }
 
 const amazonLink = (href: string) => {
@@ -107,8 +174,23 @@ const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] = [
     "USPS",
     /^(?:usps|u ?s postal service|united states postal service)(?: |$)/u,
   ],
-  ["OnTrac", /^on ?trac(?: |$)/u],
+  ["OnTrac", /^(?:on ?trac|laser ?ship)(?: |$)/u],
+  [
+    "Amazon Shipping",
+    /^(?:amazon (?:shipping|logistics)|swiship|amzl[a-z]*)(?: |$)/u,
+  ],
+  ["GOFO", /^(?:gofo|cirro)(?: |$)/u],
+  ["UniUni", /^uni ?uni(?: |$)/u],
+  ["DHL", /^dhl(?: |$)/u],
+  ["SpeedX", /^speed ?x(?: |$)/u],
+  ["Veho", /^veho(?: |$)/u],
+  ["Better Trucks", /^better ?trucks(?: |$)/u],
+  ["Pitney Bowes", /^pitney(?: ?bowes)?(?: |$)/u],
+  ["GLS", /^gls(?: |$)/u],
 ];
+// Label wording a table or statement prints before the carrier name.
+const CARRIER_LABEL =
+  /^(?:(?:shipping |delivery )?carrier |(?:shipped|delivered|sent|dispatched) (?:via|with|by) |ships? (?:via|with) )/u;
 // Retail counters share a carrier's brand but never carry a parcel.
 const NOT_A_CARRIER = /\b(?:office|kinkos?|store|print)\b/u;
 
@@ -122,7 +204,8 @@ export function carrierFamilyName(name: string): Carrier {
     .toLowerCase()
     .replace(/[®™.,'()]/gu, "")
     .replace(/[^a-z0-9&]+/gu, " ")
-    .trim();
+    .trim()
+    .replace(CARRIER_LABEL, "");
   if (!words || NOT_A_CARRIER.test(words)) return null;
   return (
     CARRIER_FAMILIES.find(([, pattern]) => pattern.test(words))?.[0] ?? null

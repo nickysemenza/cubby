@@ -105,17 +105,22 @@ export async function scheduleCoordinatorExecution(
     memberRequested?: boolean;
     commitSeqBase?: number | null;
     isNewRun?: boolean;
+    /** Backoff before the coordinator starts, e.g. after a transient end. */
+    delaySeconds?: number;
   },
 ): Promise<void> {
   const parsedPurpose = agentImportRunPurpose.parse(input.purpose);
   await runAfterCommit(db, async () => {
-    await enqueueBackgroundJob({
-      version: BACKGROUND_JOB_MESSAGE_VERSION,
-      kind: "run_step",
-      runId: input.runId,
-      purpose: parsedPurpose,
-      reason: input.isNewRun ? "start" : "resume",
-    });
+    await enqueueBackgroundJob(
+      {
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "run_step",
+        runId: input.runId,
+        purpose: parsedPurpose,
+        reason: input.isNewRun ? "start" : "resume",
+      },
+      input.delaySeconds ? { delaySeconds: input.delaySeconds } : undefined,
+    );
   });
 }
 

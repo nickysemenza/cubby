@@ -46,7 +46,10 @@ import { email as emailTable, run as runTable } from "~/server/db/schema";
 import { recordDiscoveryEmailReceipt } from "~/server/domains/email/repo/discovery-email-audit";
 import { historyDeferredEmailSql } from "~/server/domains/email/repo/email-sql";
 import { launchQueuedControlledMailImport } from "~/server/domains/purchase-import/operations/gmail/controlled-import";
-import { settleClassifiedMailLink } from "~/server/domains/purchase-import/operations/mail-import-claim";
+import {
+  settleClassifiedMailLink,
+  settleDiscoveredMailFastPath,
+} from "~/server/domains/purchase-import/operations/mail-import-claim";
 import {
   findControlledMailImport,
   controlledDeferredMailIds,
@@ -86,6 +89,7 @@ import {
   runPassWorking,
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
+import { registerDiscoveredTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
 import { createAppError } from "~/server/errors/app-error";
 import {
   WorkDeferredError,
@@ -1203,6 +1207,11 @@ export async function saveMailDiscoveryBatch(
       triage: ports.triage,
       relevance: ports.relevance,
       settleClassifiedLink: settleClassifiedMailLink,
+      settleFastPath: settleDiscoveredMailFastPath,
+      // Backfilled history is past its tracking pages' useful life.
+      registerTrackingLinks: page.broad
+        ? undefined
+        : registerDiscoveredTrackingLinks,
       storage: ports.storage,
     });
     const scope = claimed.progress.discoveryScope;

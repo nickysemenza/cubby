@@ -961,9 +961,14 @@ export async function reconcileEmail(
 
   // 3. Determine Email status and dismiss/open NeedsYouQuestion.
   // Import operations own an Email's status; reconciliation only settles an
-  // `unsettled` import once its outcome is linked.
+  // `unsettled` import once its outcome is linked, and a `pending` Email that
+  // a correction or prediction reclassified `unrelated` (ingest completes
+  // unrelated mail on arrival, so pending would strand it outside every queue).
   const nextStatus =
-    row.status === emailStatus.enum.unsettled && linked
+    (row.status === emailStatus.enum.unsettled && linked) ||
+    (row.status === emailStatus.enum.pending &&
+      nextClassification === "unrelated" &&
+      !linked)
       ? emailStatus.enum.completed
       : row.status;
 

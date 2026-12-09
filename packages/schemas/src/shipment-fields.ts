@@ -21,6 +21,58 @@ export const SHIPMENT_TRACKING_GRAMMAR = {
   fedex: { lengths: [12, 15, 20, 22] },
 } as const;
 
+/**
+ * Carrier families Cubby recognizes from printed numbers, tracking hosts and
+ * literal carrier names. Identity still belongs to Vendors; these only name
+ * which canonical Vendor to look up. LaserShip merged into OnTrac and Cirro
+ * rebranded as GOFO, so their legacy spellings resolve to the current family.
+ */
+const SHIPMENT_CARRIER_FAMILIES = [
+  "UPS",
+  "FedEx",
+  "USPS",
+  "OnTrac",
+  "Amazon Shipping",
+  "GOFO",
+  "UniUni",
+  "DHL",
+  "SpeedX",
+  "Veho",
+  "Better Trucks",
+  "Pitney Bowes",
+  "GLS",
+] as const;
+export const shipmentCarrierFamily = z.enum(SHIPMENT_CARRIER_FAMILIES);
+export type ShipmentCarrierFamily = z.infer<typeof shipmentCarrierFamily>;
+
+/**
+ * Prefixed tracking formats that identify their carrier without context.
+ * `contextual` formats are only read when the message or link already names
+ * that carrier, since their prefix is short enough to collide with order or
+ * reference numbers.
+ */
+export const PREFIXED_CARRIER_TRACKING: readonly {
+  carrier: ShipmentCarrierFamily;
+  pattern: string;
+  contextual?: RegExp;
+}[] = [
+  { carrier: "Amazon Shipping", pattern: "TB[ACM][0-9]{9,12}" },
+  { carrier: "OnTrac", pattern: "1LS[0-9A-Z]{10,20}" },
+  { carrier: "GOFO", pattern: "GFUS[0-9A-Z]{8,20}" },
+  {
+    carrier: "GOFO",
+    pattern: "CR[0-9]{10,22}(?:[A-Z]{2})?",
+    contextual: /\b(?:gofo|cirro)/iu,
+  },
+  { carrier: "UniUni", pattern: "UUS[0-9A-Z]{10,20}" },
+  { carrier: "DHL", pattern: "GM[0-9]{16,22}" },
+  {
+    carrier: "SpeedX",
+    pattern: "SPX[A-Z0-9]{10,20}",
+    contextual: /\bspeed ?x\b/iu,
+  },
+];
+
 export const USPS_TRACKING_NUMBER_PATTERN = new RegExp(
   `^(?:${SHIPMENT_TRACKING_GRAMMAR.usps.routingPrefix})?(${SHIPMENT_TRACKING_GRAMMAR.usps.suffix})$`,
   "u",
@@ -63,7 +115,17 @@ export const shipmentEventSummarySchema = z.object({
   eventCount: z.number().int().nonnegative(),
 });
 
-export const shipmentPurpose = z.enum(["incoming", "outgoing", "unknown"]);
+/**
+ * Direction relative to the household. `return` is a parcel the household sends
+ * back to the seller of an existing Purchase (a return label); like `outgoing`
+ * it never counts as an arriving package.
+ */
+export const shipmentPurpose = z.enum([
+  "incoming",
+  "outgoing",
+  "return",
+  "unknown",
+]);
 export type ShipmentPurpose = z.infer<typeof shipmentPurpose>;
 
 const shipmentExtraTrackingNumber = z.object({

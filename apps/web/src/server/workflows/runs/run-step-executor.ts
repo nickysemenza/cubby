@@ -65,10 +65,13 @@ import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { intakeShopOrder } from "~/server/domains/shop/operations/order-intake";
 import { mapShopOrder } from "~/server/domains/shop/policy/order";
-import type {
-  ShopOrders,
-  ShopOrderSearch,
-  ShopRead,
+import {
+  SHOP_PACING_DETAIL,
+  type ShopOrders,
+  type ShopOrderSearch,
+  type ShopPrefetchState,
+  type ShopRead,
+  type ShopSyncMode,
 } from "~/server/domains/shop/policy/read";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { retryDoCall } from "~/server/lib/do-retry";
@@ -117,6 +120,8 @@ const SWEEP_TURN_DELAY_SECONDS = 60;
 const SHOP_BACKFILL_PACE_MS = 60_000;
 const SHOP_BACKFILL_RATE_LIMIT_YIELD_MS = 5_000;
 const SHOP_PREFETCH_BACKSTOP_MS = 15_000;
+/** A pending fetch this far past due means the account alarm stalled; fetch directly. */
+const SHOP_PREFETCH_STALL_MS = 5 * 60_000;
 const SHOP_REJECTED_INCREMENTAL_RETRY_MS = 10_000;
 const MS_PER_DAY = 86_400_000;
 
@@ -171,6 +176,8 @@ type ShopSyncCursor = z.infer<typeof shopSyncCursorSchema>;
 
 const shopSyncProgressSchema = z.object({
   shopCursor: shopSyncCursorSchema.optional(),
+  /** When the one queued backstop step for this Run is due. */
+  shopBackstopAt: z.iso.datetime({ offset: true }).optional(),
 });
 
 const shopPaginationSchema = z.object({
@@ -776,14 +783,8 @@ async function executeMailReclassifyStep(
   }
 }
 
-function windowEndDate(
-  mode: "incremental" | "backfill",
-  from: string,
-  to: string,
-): string {
-  return mode === "incremental"
-    ? to
-    : [shiftPlainDate(from, 13), to].sort()[0]!;
+function windowEndDate(mode: ShopSyncMode, from: string, to: string): string {
+  return mode === "backfill" ? [shiftPlainDate(from, 13), to].sort()[0]! : to;
 }
 
 function midpointPlainDate(from: string, to: string): string {
@@ -793,18 +794,60 @@ function midpointPlainDate(from: string, to: string): string {
   return shiftPlainDate(from, Math.floor(days / 2));
 }
 
+/**
+ * `tracking` polls only Shop's in-progress orders (no date window) so active
+ * packages refresh cheaply; `incremental` and `backfill` page date windows of
+ * every order. The two never share a pagination cursor.
+ */
 function buildShopSearchRequest(
-  mode: "incremental" | "backfill",
+  mode: ShopSyncMode,
   page: Pick<ShopSyncCursor, "from" | "to" | "recent" | "cursor">,
 ): ShopOrderSearch {
-  const bounded = mode === "backfill" || page.recent;
+  const bounded = shopWindowBounded(mode, page);
   return {
     filters: {
-      status: mode === "incremental" && !page.recent ? "in_progress" : "all",
+      status: bounded ? "all" : "in_progress",
       ...(bounded && { date: { from: page.from, to: page.to } }),
     },
     pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
   };
+}
+
+const shopWindowBounded = (
+  mode: ShopSyncMode,
+  page: Pick<ShopSyncCursor, "recent">,
+) => mode === "backfill" || (mode === "incremental" && page.recent !== false);
+
+/**
+ * Keep one backstop step per Run while the account DO owns its next fetch.
+ * Every DO wake and every backstop otherwise starts another step chain, and
+ * the extra chains re-hit Shop, record false local deferrals and keep pushing
+ * the pending fetch forward until the Run stalls.
+ */
+async function awaitShopPrefetch(
+  db: Database,
+  row: RunRow,
+  generation: number,
+  readyAt: number,
+  backstopAt: number | null,
+): Promise<ExecuteRunStepJobResult> {
+  const now = Date.now();
+  if (backstopAt !== null && backstopAt > now + 1_000)
+    return { status: "skipped", detail: "awaiting_shop_prefetch" };
+  const nextBackstop = Math.max(readyAt, now) + SHOP_PREFETCH_BACKSTOP_MS;
+  await getDb(db)
+    .update(runTable)
+    .set({
+      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int, 'shopBackstopAt', ${new Date(nextBackstop).toISOString()}::text, 'waitingUntil', ${new Date(readyAt).toISOString()}::text)`,
+      heartbeatAt: new Date(),
+    })
+    .where(and(eq(runTable.id, row.id), eq(runTable.status, "running")));
+  const delaySeconds = secondsUntil(nextBackstop, 5);
+  await requeueRunStep(row.id, "shop_sync", {
+    delaySeconds,
+    reason: "shop_prefetch_backstop",
+  });
+  return { status: "waiting", delaySeconds, detail: "awaiting_shop_prefetch" };
 }
 
 function nextShopCursorToken(rawPagination: unknown): string | undefined {
@@ -818,12 +861,17 @@ async function saveShopCursor(
   runId: RunId,
   generation: number,
   cursor: ShopSyncCursor,
-  wait?: { failureCode: string | null; waitingUntil: string | null },
+  wait?: {
+    failureCode: string | null;
+    waitingUntil: string | null;
+    backstopAt?: string | null;
+  },
 ): Promise<void> {
   const waitingUntil = wait?.waitingUntil ?? null;
+  const backstopAt = wait?.backstopAt ?? null;
   const progressSql = waitingUntil
-    ? sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb, 'waitingUntil', ${waitingUntil}::text)`
-    : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'waitingUntil') || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb)`;
+    ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopBackstopAt') || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb, 'waitingUntil', ${waitingUntil}::text)${backstopAt ? sql` || jsonb_build_object('shopBackstopAt', ${backstopAt}::text)` : sql``}`
+    : sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'waitingUntil' - 'shopBackstopAt') || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb)${backstopAt ? sql` || jsonb_build_object('shopBackstopAt', ${backstopAt}::text)` : sql``}`;
   await getDb(db)
     .update(runTable)
     .set({
@@ -853,6 +901,10 @@ async function executeShopSyncStep(
     parsedProgress?.shopCursor ?? {
       from: parsedInput.from,
       to: windowEndDate(parsedInput.mode, parsedInput.from, parsedInput.to),
+      // Incremental Runs page the recent date window; in-progress orders are
+      // the separate `tracking` poll.
+      ...(parsedInput.mode === "incremental" && { recent: true }),
+      ...(parsedInput.mode === "tracking" && { recent: false }),
     },
   );
   if (page.done) {
@@ -863,13 +915,29 @@ async function executeShopSyncStep(
   }
 
   const request = buildShopSearchRequest(parsedInput.mode, page);
-  const prefetched: ShopRead<ShopOrders> | null = await retryDoCall(
-    async (): Promise<ShopRead<ShopOrders> | null> =>
+  const prefetch: ShopPrefetchState = await retryDoCall(
+    async (): Promise<ShopPrefetchState> =>
       account.consumePrefetchedOrders(row.id, request, generation),
     { maxAttempts: 2 },
-  ).catch(() => null);
+  ).catch((): ShopPrefetchState => ({ state: "none" }));
+  if (prefetch.state === "pending") {
+    if (prefetch.readyAt > Date.now() - SHOP_PREFETCH_STALL_MS)
+      return awaitShopPrefetch(
+        db,
+        row,
+        generation,
+        prefetch.readyAt,
+        parsedProgress?.shopBackstopAt
+          ? Date.parse(parsedProgress.shopBackstopAt)
+          : null,
+      );
+    // The account alarm never ran this fetch; take it over directly.
+    await account.cancelPendingFetch(row.id, generation).catch(() => {
+      // SILENT: a stale pending entry is fenced by generation and request key.
+    });
+  }
   const response: ShopRead<ShopOrders> =
-    prefetched ??
+    (prefetch.state === "ready" ? prefetch.response : null) ??
     (await retryDoCall(
       async (): Promise<ShopRead<ShopOrders>> =>
         account.searchOrders(request, {
@@ -878,12 +946,19 @@ async function executeShopSyncStep(
       { maxAttempts: 2 },
     ));
 
-  const bounded = parsedInput.mode === "backfill" || page.recent === true;
+  const bounded = shopWindowBounded(parsedInput.mode, page);
   const priorCounts = shopWindowCountsSchema.parse(page.counts ?? {});
 
   if (!response.ok) {
     if (response.code === "upstream_response_rejected") {
       if (!bounded) {
+        if (parsedInput.mode === "tracking" && page.rejectedOnce) {
+          await completeShopSyncRun(db, row.id, generation, {
+            skippedDays: [],
+            provenCoveredThrough: null,
+          });
+          return { status: "terminal", runStatus: "completed" };
+        }
         if (!page.rejectedOnce) {
           const nextCursor: ShopSyncCursor = { ...page, rejectedOnce: true };
           await saveShopCursor(db, row.id, generation, nextCursor);
@@ -949,6 +1024,11 @@ async function executeShopSyncStep(
     }
 
     // Rate-limited: delegate prefetch to ShopAccountDO and schedule a backstop job.
+    // Admission pacing is only the short pace interval: it neither counts as
+    // a deferral nor marks the Run rate-limited.
+    const pacing =
+      response.source === "local_gate" &&
+      response.detail === SHOP_PACING_DETAIL;
     const yieldExtra =
       parsedInput.mode === "backfill" ? SHOP_BACKFILL_RATE_LIMIT_YIELD_MS : 0;
     const rawReadyAt = Date.now() + response.retryAfterMs + yieldExtra;
@@ -961,8 +1041,9 @@ async function executeShopSyncStep(
         (response.source === "local_gate" ? 0 : 1),
       localDeferralCount:
         priorCounts.localDeferralCount +
-        (response.source === "local_gate" ? 1 : 0),
+        (response.source === "local_gate" && !pacing ? 1 : 0),
     };
+    const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
     await saveShopCursor(
       db,
       row.id,
@@ -972,8 +1053,9 @@ async function executeShopSyncStep(
         counts: updatedCounts,
       },
       {
-        failureCode: "rate_limited",
+        failureCode: pacing ? null : "rate_limited",
         waitingUntil: new Date(readyAt).toISOString(),
+        backstopAt: new Date(backstopAt).toISOString(),
       },
     );
     await retryDoCall(
@@ -987,7 +1069,7 @@ async function executeShopSyncStep(
         }),
       { maxAttempts: 2 },
     );
-    const delaySeconds = secondsUntil(readyAt + SHOP_PREFETCH_BACKSTOP_MS, 5);
+    const delaySeconds = secondsUntil(backstopAt, 5);
     await requeueRunStep(row.id, "shop_sync", {
       delaySeconds,
       reason: "shop_rate_limited_backstop",
@@ -1037,6 +1119,9 @@ async function executeShopSyncStep(
 
   if (nextToken) {
     nextCursor = { ...page, cursor: nextToken, counts, windowOrderIds };
+  } else if (parsedInput.mode === "tracking") {
+    completeRun = true;
+    nextCursor = { ...page, done: true, cursor: undefined, counts };
   } else if (!bounded) {
     nextCursor = {
       from: parsedInput.from,
@@ -1161,12 +1246,12 @@ async function executeShopSyncStep(
     const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
     const quietEnd = quietHoursEndAt(rawReadyAt);
     const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
-    if (quietEnd !== null) {
-      await saveShopCursor(db, row.id, generation, nextCursor, {
-        failureCode: null,
-        waitingUntil: new Date(readyAt).toISOString(),
-      });
-    }
+    const backstopAt = readyAt + SHOP_PREFETCH_BACKSTOP_MS;
+    await saveShopCursor(db, row.id, generation, nextCursor, {
+      failureCode: null,
+      waitingUntil: new Date(readyAt).toISOString(),
+      backstopAt: new Date(backstopAt).toISOString(),
+    });
     await retryDoCall(
       () =>
         account.schedulePendingFetch({
@@ -1178,7 +1263,7 @@ async function executeShopSyncStep(
         }),
       { maxAttempts: 2 },
     );
-    const delaySeconds = secondsUntil(readyAt + SHOP_PREFETCH_BACKSTOP_MS, 5);
+    const delaySeconds = secondsUntil(backstopAt, 5);
     await requeueRunStep(row.id, "shop_sync", {
       delaySeconds,
       reason: "shop_backfill_pace",

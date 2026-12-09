@@ -20,12 +20,13 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
+import type { ShopSyncMode } from "../policy/read";
 import { relinkUnlinkedShopOrdersPage } from "./order-intake";
 
 async function findActiveShopSync(
   db: Database,
   party: LedgerPartyId,
-  mode: "incremental" | "backfill",
+  mode: ShopSyncMode,
 ) {
   const [active] = await getDb(db)
     .select({
@@ -52,7 +53,7 @@ export async function startShopSync(
   db: Database,
   actor: ActorContext,
   party: LedgerPartyId,
-  mode: "incremental" | "backfill",
+  mode: ShopSyncMode,
   scheduled = false,
   from?: string,
 ) {
@@ -94,18 +95,19 @@ export async function startShopSync(
         : latest.to);
   }
   const since =
-    mode === "backfill"
-      ? (from ?? shiftPlainDate(to, -364))
-      : incrementalAnchor && incrementalAnchor < recent
-        ? incrementalAnchor
-        : recent;
+    mode === "tracking"
+      ? to
+      : mode === "backfill"
+        ? (from ?? shiftPlainDate(to, -364))
+        : incrementalAnchor && incrementalAnchor < recent
+          ? incrementalAnchor
+          : recent;
   if (since > to) throw new Error("The start date is after today.");
   const ensureInput = {
     purpose: "shop_sync" as const,
     trigger: scheduled ? ("scheduled" as const) : ("manual" as const),
     ...(scheduled && {
-      clientKey:
-        "shop-sync:" + party + ":" + new Date().toISOString().slice(0, 13),
+      clientKey: `shop-sync:${mode === "incremental" ? "" : `${mode}:`}${party}:${new Date().toISOString().slice(0, 13)}`,
     }),
     input: { kind: "shop_sync" as const, mode, from: since, to },
   };
@@ -190,6 +192,9 @@ export async function runDirectShopDiscovery(db: Database): Promise<void> {
         (await namespace.getByName(member.party).status()).connected
       ) {
         const actor = buildActorContext(member.user, "system");
+        // The light in-progress poll refreshes active packages without
+        // spending the date-window pagination budget.
+        await startShopSync(db, actor, member.party, "tracking", true);
         await startShopSync(db, actor, member.party, "incremental", true);
       }
     }

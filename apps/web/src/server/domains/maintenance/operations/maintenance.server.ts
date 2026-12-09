@@ -14,6 +14,7 @@ import {
   launchMaintenanceRun,
   readMaintenanceStatus,
 } from "~/server/domains/maintenance/service/maintenance.service";
+import { recoverMailTracking } from "~/server/domains/purchase-import/repo/mail-tracking-recovery";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
 import { createAppError } from "~/server/errors/app-error";
@@ -38,6 +39,8 @@ export const maintenanceHandlers = implementOperationDomain(
     classifyImageProvenance: (context, input) =>
       classifyImageProvenance(context.db, input, context.actorContext),
     backfillImageSearch: (context) => backfillImageSearchDocuments(context.db),
+    recoverMailTracking: (context, input) =>
+      recoverMailTracking(context.db, context.actorContext, input),
     doSqlRead: async (context, input): Promise<DoSqlOut> => {
       requireMemberControl(context.actorContext);
       return executeDoSql(

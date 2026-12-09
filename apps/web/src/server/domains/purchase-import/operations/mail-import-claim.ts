@@ -13,7 +13,10 @@
  * settled and the next claim continues from the roster.
  */
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
-import type { mailImportWaitingOnOut } from "@cubby/schemas/email-fields";
+import type {
+  EmailStructuredSignals,
+  mailImportWaitingOnOut,
+} from "@cubby/schemas/email-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -55,6 +58,10 @@ import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readMailAttemptRecovery } from "~/server/domains/purchase-import/repo/mail-attempts";
 import {
+  readMailClaimContext,
+  type MailClaimContext,
+} from "~/server/domains/purchase-import/repo/mail-claim-context";
+import {
   readMailRunSources,
   researchingMailSource,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
@@ -69,6 +76,7 @@ import {
 import { type MailRuleCandidate } from "~/server/domains/purchase-money/repo/order-purchase-review";
 import { senderProofVendor } from "~/server/domains/purchase-money/repo/sender-vendors";
 import { runPassMemberRequested } from "~/server/domains/run/repo/run-execution";
+import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { AppError } from "~/server/errors/app-error";
 
@@ -77,6 +85,7 @@ import {
   countRetainedMailAttachments,
   hasUnrecognisedTracking,
   readEmailMailKeys,
+  readEmailStructuredSignals,
   readMailProductCandidates,
   type MailKeys,
   type MailProductEvidence,
@@ -84,6 +93,7 @@ import {
 import {
   carrierNotice,
   decideMailByRule,
+  mailHasReversal,
   mailLifecycleEvent,
   MAIL_IMPORT_RULE_REVISION,
   type CarrierNotice,
@@ -123,7 +133,7 @@ type KnownForEmail = {
     | OrderReviewCandidate
   >;
   waitingOn: z.infer<typeof mailImportWaitingOnOut> | null;
-};
+} & Partial<MailClaimContext>;
 
 /**
  * Records a carrier notice's package and settles the Email: linked only to the
@@ -132,10 +142,11 @@ type KnownForEmail = {
  */
 async function settleCarrierNotice(
   db: Database,
-  source: MailRunSource,
+  source: Pick<MailRunSource, "email">,
   ref: { mailboxId: string; messageId: string; checksum: string },
   notice: CarrierNotice,
   actor: ActorContext,
+  discovery?: true,
 ) {
   const packet = {
     shipmentId: null,
@@ -158,6 +169,22 @@ async function settleCarrierNotice(
         carrierName: notice.carrierName,
         trackingNumber: notice.trackingNumber,
       },
+      // A delay or transit notice's printed (revised) delivery day.
+      ...(notice.expectedDay
+        ? [
+            {
+              sourceEventKey: `estimate:${notice.expectedDay}`,
+              kind: "delivered" as const,
+              time: { kind: "date" as const, value: notice.expectedDay },
+              timeBasis: "estimate" as const,
+              rawStatus: notice.rawStatus,
+              location: null,
+              carrierId: null,
+              carrierName: notice.carrierName,
+              trackingNumber: notice.trackingNumber,
+            },
+          ]
+        : []),
     ],
   };
   const recorded = await recordShipmentEvidence(
@@ -172,6 +199,7 @@ async function settleCarrierNotice(
       shipments: [packet],
     },
     actor,
+    discovery ? "discovery" : undefined,
   );
   const [shipmentCode] = recorded.shipmentIds;
   if (
@@ -194,7 +222,10 @@ async function settleCarrierNotice(
         ? {
             kind: "linked",
             purchaseIds: [parseShortcodeFor("purchase", held.purchaseCode)],
-            event: "shipped",
+            event:
+              notice.kind === "delivered" && notice.timeBasis !== "estimate"
+                ? "delivered"
+                : "shipped",
           }
         : {
             kind: "shipment",
@@ -204,7 +235,7 @@ async function settleCarrierNotice(
     actor,
     undefined,
     undefined,
-    { revision: MAIL_IMPORT_RULE_REVISION },
+    { revision: MAIL_IMPORT_RULE_REVISION, discovery },
   );
   return true;
 }
@@ -295,13 +326,16 @@ async function linkByExactEvidence(
     receivedAt: Date | null;
     links: readonly string[];
     keys: MailKeys;
+    signals?: EmailStructuredSignals;
     senderVendorId: VendorId | null;
     candidates: readonly MailRuleCandidate[];
     actor: ActorContext;
     discovery?: true;
   },
 ) {
-  const event = mailLifecycleEvent(input.subject, input.text);
+  const event =
+    mailLifecycleEvent(input.subject, input.text) ??
+    structuredLifecycleEvent(input);
   if (!event) return false;
   // The link records package evidence only for references Cubby recognised.
   // An unknown carrier or an unrecognised tracking reference needs the
@@ -494,43 +528,129 @@ async function linkByExactEvidence(
   return true;
 }
 
-/** The notice's one recognised package, recorded through its linked disposition. */
+/**
+ * The lifecycle event a notice's schema.org markup states when its subject
+ * names none: every marked-up parcel delivered, or every one moving. A
+ * reversal anywhere, or an Order carrying line items, states none.
+ */
+function structuredLifecycleEvent(input: {
+  subject: string | null;
+  text: string;
+  signals?: EmailStructuredSignals;
+}): "shipped" | "delivered" | null {
+  const parcels =
+    input.signals?.parcels.filter(
+      (parcel) => parcel.source !== "carrier_email",
+    ) ?? [];
+  if (
+    !parcels.length ||
+    mailHasReversal(input.subject, input.text) ||
+    input.signals?.orders.some(
+      (order) => order.kind === "invoice" || (order.lineItemCount ?? 0) > 0,
+    )
+  )
+    return null;
+  if (parcels.every((parcel) => parcel.status === "delivered"))
+    return "delivered";
+  return parcels.every(
+    (parcel) =>
+      parcel.status &&
+      [
+        "label_created",
+        "carrier_possession",
+        "in_transit",
+        "out_for_delivery",
+      ].includes(parcel.status),
+  )
+    ? "shipped"
+    : null;
+}
+
+/** The notice's recognised packages, recorded through its linked disposition. */
 function noticeShipments(input: {
   purchaseId: ShortcodeFor<"purchase">;
   keys: MailKeys;
+  signals?: EmailStructuredSignals;
   event: keyof typeof OBSERVED_KIND;
   subject: string | null;
   day: string;
 }) {
+  const single = input.keys.trackingKeys.length === 1;
   return [
     {
       purchaseId: input.purchaseId,
-      shipments: input.keys.trackingKeys.map((key) => ({
-        shipmentId: null,
-        sourceShipmentKey: null,
-        distinctPackageEvidence: null,
-        carrierId: null,
-        carrierName: key.carrier,
-        trackingNumber: key.number,
-        extraTrackingNumbers: [],
-        purpose: "unknown" as const,
-        observations: [
-          {
-            sourceEventKey: null,
-            kind:
-              input.keys.trackingKeys.length > 1
-                ? ("unknown" as const)
-                : OBSERVED_KIND[input.event],
-            time: { kind: "date" as const, value: input.day },
-            timeBasis: "notification_received" as const,
-            rawStatus: input.subject ?? input.event,
-            location: null,
-            carrierId: null,
-            carrierName: key.carrier,
-            trackingNumber: key.number,
-          },
-        ],
-      })),
+      shipments: input.keys.trackingKeys.map((key) => {
+        // Markup for this exact number states its own status, day and ETA.
+        const parcel = input.signals?.parcels.find(
+          (candidate) =>
+            candidate.trackingNumber &&
+            trackingIdentityNumber(candidate.trackingNumber) ===
+              trackingIdentityNumber(key.number),
+        );
+        const stated =
+          parcel?.status &&
+          parcel.status !== "unknown" &&
+          parcel.eventDay &&
+          parcel.eventDay <= input.day
+            ? { kind: parcel.status, day: parcel.eventDay }
+            : null;
+        const expected =
+          parcel?.status !== "delivered"
+            ? (parcel?.expectedArrivalUntil ??
+              parcel?.expectedArrivalFrom ??
+              null)
+            : null;
+        const common = {
+          location: null,
+          carrierId: null,
+          carrierName: key.carrier,
+          trackingNumber: key.number,
+        };
+        return {
+          shipmentId: null,
+          sourceShipmentKey: null,
+          distinctPackageEvidence: null,
+          carrierId: null,
+          carrierName: key.carrier,
+          trackingNumber: key.number,
+          extraTrackingNumbers: [],
+          purpose: "unknown" as const,
+          observations: [
+            stated
+              ? {
+                  ...common,
+                  sourceEventKey: null,
+                  kind: stated.kind,
+                  time: { kind: "date" as const, value: stated.day },
+                  timeBasis: "stated_event" as const,
+                  rawStatus: parcel?.rawStatus ?? input.subject ?? input.event,
+                }
+              : {
+                  ...common,
+                  sourceEventKey: null,
+                  kind: single
+                    ? OBSERVED_KIND[input.event]
+                    : ("unknown" as const),
+                  time: { kind: "date" as const, value: input.day },
+                  timeBasis: "notification_received" as const,
+                  rawStatus: input.subject ?? input.event,
+                },
+            ...(expected && expected >= input.day
+              ? [
+                  {
+                    ...common,
+                    sourceEventKey: `estimate:${expected}`,
+                    kind: "delivered" as const,
+                    time: { kind: "date" as const, value: expected },
+                    timeBasis: "estimate" as const,
+                    rawStatus:
+                      parcel?.rawStatus ?? input.subject ?? input.event,
+                  },
+                ]
+              : []),
+          ],
+        };
+      }),
     },
   ];
 }
@@ -599,20 +719,19 @@ async function linkNoticePurchase(
   }
 }
 
-/** Settle a fresh discovery notice only through the existing exact link proof. */
-export async function settleClassifiedMailLink(
-  db: Database,
-  input: {
-    runId: RunId;
-    ledgerPartyId: LedgerPartyId;
-    orderMailId: string;
-    checksum: string;
-    literalOrderIds: readonly string[];
-  },
-): Promise<boolean> {
-  const requested = [...new Set(input.literalOrderIds.map(normalizeOrderKey))];
-  const [orderKey] = requested;
-  if (!orderKey || requested.length !== 1) return false;
+type DiscoveryMailInput = {
+  runId: RunId;
+  ledgerPartyId: LedgerPartyId;
+  orderMailId: string;
+  checksum: string;
+};
+
+/**
+ * A fresh, related, unclaimed discovery Email of a running import-policy
+ * mail_discovery Run, read whole with no attachment, and the Run's actor;
+ * null for anything a discovery-time rule must leave to the coordinator.
+ */
+async function discoveryMail(db: Database, input: DiscoveryMailInput) {
   const [owner] = await getDb(db)
     .select({ actorUserId: runTable.actorUserId, input: runTable.input })
     .from(runTable)
@@ -627,9 +746,9 @@ export async function settleClassifiedMailLink(
       ),
     )
     .limit(1);
-  if (!owner?.actorUserId) return false;
+  if (!owner?.actorUserId) return null;
   const mailbox = mailboxDiscoveryInput.parse(owner.input);
-  if (mailbox.executionPolicy !== "import") return false;
+  if (mailbox.executionPolicy !== "import") return null;
   const [email] = await getDb(db)
     .select()
     .from(emailTable)
@@ -646,19 +765,46 @@ export async function settleClassifiedMailLink(
       ),
     )
     .limit(1);
-  if (!email) return false;
+  if (!email) return null;
   const [mail] = await readRetainedMail(db, {
     ledgerPartyIds: [input.ledgerPartyId],
     orderMailIds: [input.orderMailId],
   });
-  if (!mail || mail.rawChecksum !== input.checksum) return false;
+  if (!mail || mail.rawChecksum !== input.checksum) return null;
   const content = mailReadContent(mail.content, {});
   if (
     content.truncated ||
     content.nextByteOffset !== null ||
     (await countRetainedMailAttachments(db, mail.id)) > 0
   )
-    return false;
+    return null;
+  return {
+    email,
+    mail,
+    content,
+    text: [content.preheader, content.bodyText].filter(Boolean).join("\n"),
+    ref: {
+      mailboxId: mail.mailboxId,
+      messageId: mail.messageId,
+      checksum: input.checksum,
+    },
+    actor: buildActorContext(owner.actorUserId, "system", {
+      runId: input.runId,
+    }),
+  };
+}
+
+/** Settle a fresh discovery notice only through the existing exact link proof. */
+export async function settleClassifiedMailLink(
+  db: Database,
+  input: DiscoveryMailInput & { literalOrderIds: readonly string[] },
+): Promise<boolean> {
+  const requested = [...new Set(input.literalOrderIds.map(normalizeOrderKey))];
+  const [orderKey] = requested;
+  if (!orderKey || requested.length !== 1) return false;
+  const found = await discoveryMail(db, input);
+  if (!found) return false;
+  const { email, mail, content } = found;
   const keys = await readEmailMailKeys(db, mail);
   if (keys.orderKeys.length !== 1 || keys.orderKeys[0] !== orderKey)
     return false;
@@ -672,23 +818,112 @@ export async function settleClassifiedMailLink(
   if (candidates.length !== 1 || !candidates[0]?.importedSource) return false;
   return linkByExactEvidence(db, {
     source: { email, orderMailId: input.orderMailId, checksum: input.checksum },
-    ref: {
-      mailboxId: mail.mailboxId,
-      messageId: mail.messageId,
-      checksum: input.checksum,
-    },
+    ref: found.ref,
     subject: mail.subject,
-    text: [content.preheader, content.bodyText].filter(Boolean).join("\n"),
+    text: found.text,
     receivedAt: mail.receivedAt,
     links: content.links.map((link) => link.href),
     keys,
+    signals: await readEmailStructuredSignals(db, mail),
     senderVendorId: proof.vendor.id,
     candidates,
-    actor: buildActorContext(owner.actorUserId, "system", {
-      runId: input.runId,
-    }),
+    actor: found.actor,
     discovery: true,
   });
+}
+
+/**
+ * The deterministic fast path for a fresh discovery Email no order id
+ * settles: a carrier-direct notice of one package, or a notice whose
+ * tracking (printed or in its ParcelDelivery markup) names a Shipment an own
+ * Purchase already holds. Either records the observation through evidence
+ * intake and completes the Email without a Mail import Run. False leaves it
+ * to the coordinator.
+ */
+export async function settleDiscoveredMailFastPath(
+  db: Database,
+  input: DiscoveryMailInput,
+): Promise<boolean> {
+  const found = await discoveryMail(db, input);
+  if (!found) return false;
+  const { email, mail, content, text, ref, actor } = found;
+  const keys = await readEmailMailKeys(db, mail);
+  if (new Set(keys.orderKeys).size > 1) return false;
+  const signals = await readEmailStructuredSignals(db, mail);
+  // New line items belong to an import, never to a rule.
+  if (
+    signals.orders.some(
+      (order) => order.kind === "invoice" || (order.lineItemCount ?? 0) > 0,
+    )
+  )
+    return false;
+  const links = content.links.map((link) => link.href);
+  const notificationDay = mail.receivedAt
+    ? householdLocalDate(mail.receivedAt)
+    : null;
+  const decision = decideMailByRule({
+    subject: mail.subject,
+    text,
+    classification: "related",
+    classificationStage:
+      mailboxClassificationStage.safeParse(email.classificationStage).data ??
+      null,
+    memberSelected: false,
+    senderVendorId: null,
+    retainedAttachments: 0,
+    candidates: [],
+    orderKeys: keys.orderKeys,
+    carrierNotice: carrierNotice({
+      sender: mail.sender,
+      subject: mail.subject,
+      text,
+      links,
+      notificationDay,
+    }),
+  });
+  try {
+    if (decision.kind === "package_notice")
+      return await settleCarrierNotice(
+        db,
+        { email },
+        ref,
+        decision.notice,
+        actor,
+        true,
+      );
+    if (decision.kind !== "coordinator" || !signals.parcels.length)
+      return false;
+    const proof = await senderProofVendor(db, mail.sender);
+    const candidates = proof
+      ? await readKeyedOrderTargets(db, {
+          ledgerPartyId: input.ledgerPartyId,
+          vendorId: proof.vendor.id,
+          orderKeys: keys.orderKeys,
+        })
+      : [];
+    return await linkByExactEvidence(db, {
+      source: {
+        email,
+        orderMailId: input.orderMailId,
+        checksum: input.checksum,
+      },
+      ref,
+      subject: mail.subject,
+      text,
+      receivedAt: mail.receivedAt,
+      links,
+      keys,
+      signals,
+      senderVendorId: proof?.vendor.id ?? null,
+      candidates,
+      actor,
+      discovery: true,
+    });
+  } catch (error) {
+    // SILENT: a refused rule write leaves the Email to the coordinator.
+    if (error instanceof AppError) return false;
+    throw error;
+  }
 }
 
 /**
@@ -778,6 +1013,16 @@ async function settleByRule(
   ]);
   const knownForCoordinator = async (): Promise<KnownForEmail> => ({
     ...known,
+    // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
+    ...(await readMailClaimContext(db, {
+      emailId: source.email.id,
+      ledgerPartyId: mail.ledgerPartyId,
+      threadId: mail.threadId,
+      sender: mail.sender,
+      receivedAt: mail.receivedAt,
+      orderKeys: keys.orderKeys,
+      trackingNumbers: keys.trackingKeys.map((key) => key.number),
+    })),
     products: await readMailProductCandidates(db, {
       ledgerPartyId: mail.ledgerPartyId,
       vendorId: proof?.vendor.id ?? null,
@@ -828,6 +1073,7 @@ async function settleByRule(
       sender: mail.sender,
       subject: mail.subject,
       text,
+      links: content.links.map((link) => link.href),
       notificationDay: mail.receivedAt
         ? householdLocalDate(mail.receivedAt)
         : null,
@@ -859,6 +1105,7 @@ async function settleByRule(
         receivedAt: mail.receivedAt,
         links: content.links.map((link) => link.href),
         keys,
+        signals: await readEmailStructuredSignals(db, mail),
         senderVendorId: proof?.vendor.id ?? null,
         candidates,
         actor,

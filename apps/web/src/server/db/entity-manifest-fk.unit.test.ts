@@ -139,6 +139,18 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "retains the original Email addressed by a mail handling receipt",
   },
+  "ShipmentTrackingLink.emailId": {
+    classification: "metadata",
+    reason: "the Email that printed a public tracking page the poller re-reads",
+  },
+  "ShipmentTrackingLink.shipmentId": {
+    classification: "metadata",
+    reason: "the Shipment a polled tracking page last recorded evidence on",
+  },
+  "ShipmentTrackingLink.purchaseId": {
+    classification: "metadata",
+    reason: "the Purchase that scopes a polled tracking page's evidence",
+  },
   "FinancialEvidenceAlias.observationId": {
     classification: "ownership",
     reason:

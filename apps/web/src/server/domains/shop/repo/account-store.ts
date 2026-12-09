@@ -58,6 +58,16 @@ export function shopSearchCacheKey(request: ShopOrderSearch): string {
   });
 }
 
+/** Light polls (tracking, incremental) go before backfill pages, oldest first. */
+export function comparePendingFetches(
+  a: Pick<PendingShopFetch, "mode" | "readyAt">,
+  b: Pick<PendingShopFetch, "mode" | "readyAt">,
+) {
+  const rank = (mode: PendingShopFetch["mode"]) =>
+    mode === "backfill" ? 1 : 0;
+  return rank(a.mode) - rank(b.mode) || a.readyAt - b.readyAt;
+}
+
 export class ShopAccountStore {
   constructor(private readonly storage: DurableObjectStorage) {}
   async read(): Promise<ShopAccount> {
@@ -187,10 +197,7 @@ export class ShopAccountStore {
       const pending = await tx.list<PendingShopFetch>({
         prefix: PENDING_FETCH_PREFIX,
       });
-      const entries = [...pending.values()].sort((a, b) => {
-        if (a.mode !== b.mode) return a.mode === "incremental" ? -1 : 1;
-        return a.readyAt - b.readyAt;
-      });
+      const entries = [...pending.values()].sort(comparePendingFetches);
       // Release the first queued fetch immediately and stagger any others so
       // clearing a stale backoff cannot burst concurrent runs against Shop.
       for (let i = 0; i < entries.length; i++) {
@@ -245,6 +252,20 @@ export class ShopAccountStore {
       await tx.delete(prefetchedKey);
       return true;
     });
+  }
+  async pendingFetch(
+    runId: string,
+    generation: number,
+    request: ShopOrderSearch,
+  ): Promise<PendingShopFetch | null> {
+    const entry = await this.storage.get<PendingShopFetch>(
+      PENDING_FETCH_PREFIX + runId,
+    );
+    return entry &&
+      entry.generation === generation &&
+      shopSearchCacheKey(entry.request) === shopSearchCacheKey(request)
+      ? entry
+      : null;
   }
   async listPendingFetches(): Promise<PendingShopFetch[]> {
     const entries = await this.storage.list<PendingShopFetch>({

@@ -64,6 +64,10 @@ import { provenEmailSettlement } from "~/server/domains/purchase-money/repo/sett
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import {
+  type OrderShipmentMatch,
+  resolveOrderShipmentMatch,
+} from "~/server/domains/shipment/repo/delivery-state";
 import { createAppError } from "~/server/errors/app-error";
 import {
   resolveOrThrow,
@@ -319,11 +323,39 @@ async function checkMailScope(
       );
   };
   const externalKey = `${source.provider}:${claimed.mailboxId}:${claimed.messageId}`;
-  const checkPackages = (packets: readonly RetainedShipmentEvidence[]) =>
+  const checkPackages = async (
+    packets: readonly RetainedShipmentEvidence[],
+    purchaseCode?: string | null,
+  ) => {
+    const trackingless = packets.some((packet) => !packet.trackingNumber);
+    const [target] =
+      trackingless && purchaseCode && permittedOrderTarget(purchaseCode)
+        ? await q
+            .select({ id: purchase.id })
+            .from(purchase)
+            .where(
+              and(
+                eq(purchase.shortcode, purchaseCode),
+                isNull(purchase.deletedAt),
+              ),
+            )
+            .limit(1)
+        : [];
     verifyClaimedPackages(
       packets,
       source.keysChecksum === claimed.checksum ? (source.tracking ?? []) : [],
+      {
+        printed,
+        purchaseCode: target ? purchaseCode : null,
+        orderMatch: target
+          ? await resolveOrderShipmentMatch(db, {
+              purchaseIds: [target.id],
+              text: printed?.bodyText ?? null,
+            })
+          : null,
+      },
     );
+  };
   const linkedPurchases = () =>
     purchaseCodes.size ? [...purchaseCodes].join(", ") : "none";
   if (action === "purchase_import.prepare")
@@ -369,7 +401,7 @@ async function checkMailScope(
         purchaseCodes.has(input.purchaseId),
         `purchaseId ${input.purchaseId} is not linked to the claimed Email (linked: ${linkedPurchases()}). Pass null; a package without a proved Purchase stays retained unmatched.`,
       );
-    checkPackages(input.shipments);
+    await checkPackages(input.shipments, input.purchaseId);
     return;
   }
   const lines = purchases.length
@@ -681,13 +713,16 @@ async function checkSettlement(
   return;
 }
 
-function checkPreparedSource(
+async function checkPreparedSource(
   args: AgentToolArguments,
   claimed: z.output<typeof mailClaim>["email"],
   externalKey: string,
   vendor: { id: string; name: string } | null | undefined,
   orderKeys: readonly string[],
-  checkPackages: (packets: readonly RetainedShipmentEvidence[]) => void,
+  checkPackages: (
+    packets: readonly RetainedShipmentEvidence[],
+    purchaseCode?: string | null,
+  ) => Promise<void>,
   verifyLine: (line: ExtractedPurchaseLine) => void,
   permittedOrderTarget: (code: string) => boolean,
 ) {
@@ -713,7 +748,10 @@ function checkPreparedSource(
     if (candidate?.orderId)
       requireProof(orderKeys.includes(normalizeOrderKey(candidate.orderId)));
     for (const line of candidate?.lines ?? []) verifyLine(line);
-    checkPackages(candidate?.shipments ?? []);
+    await checkPackages(
+      candidate?.shipments ?? [],
+      order.targetPurchaseId ?? null,
+    );
     requireAssigned(
       !order.distinctFromPurchases?.length &&
         !order.purchaser &&
@@ -828,13 +866,50 @@ async function checkCommit(
   return;
 }
 
-/** A package may reach an existing Shipment by its tracking key even without a supplied id. */
+/** A tracking number printed in the retained text or a link, ignoring spacing and hyphens. */
+function printedTrackingNumber(
+  number: string,
+  printed: Pick<RetainedMailRead, "bodyText" | "links"> | null | undefined,
+) {
+  const wanted = trackingIdentityNumber(number);
+  if (!printed || wanted.length < 8 || !/\d/u.test(wanted)) return false;
+  const pattern = new RegExp(
+    `(?<![A-Z0-9])${[...wanted].map(escapeRegExp).join("[\\s-]*")}(?![A-Z0-9])`,
+    "iu",
+  );
+  const decode = (href: string) => {
+    try {
+      return decodeURIComponent(href);
+    } catch {
+      // SILENT: a malformed escape is read as printed.
+      return href;
+    }
+  };
+  return (
+    pattern.test(printed.bodyText ?? "") ||
+    printed.links.some((link) => pattern.test(decode(link.href)))
+  );
+}
+
+type RetainedMailRead = NonNullable<z.output<typeof claimRead>["content"]>;
+
+/**
+ * A package reaches an existing Shipment by a tracking number the claimed
+ * Email prints, or, when an order-level notice omits it, by the one open
+ * Shipment the server proves on the claimed Purchase.
+ */
 export function verifyClaimedPackages(
   packets: readonly RetainedShipmentEvidence[],
   keys: readonly { number: string }[],
+  proof: {
+    printed?: Pick<RetainedMailRead, "bodyText" | "links"> | null;
+    purchaseCode?: string | null;
+    orderMatch?: OrderShipmentMatch | null;
+  } = {},
 ) {
   const hasNumber = (number: string) =>
-    keys.some((key) => key.number === trackingIdentityNumber(number));
+    keys.some((key) => key.number === trackingIdentityNumber(number)) ||
+    printedTrackingNumber(number, proof.printed);
   const retained = keys.length
     ? `the claimed Email's retained tracking numbers are ${keys
         .slice(0, 10)
@@ -846,11 +921,8 @@ export function verifyClaimedPackages(
       hasNumber(number),
       `tracking number ${number} is not printed in the claimed Email; ${retained}.`,
     );
+  const match = proof.orderMatch;
   for (const packet of packets) {
-    requireProof(
-      !packet.shipmentId,
-      "omit shipmentId; Cubby matches an existing Shipment by its tracking number.",
-    );
     const carrierRefs = [
       packet.carrierId,
       ...packet.extraTrackingNumbers.map((ref) => ref.carrierId),
@@ -860,11 +932,32 @@ export function verifyClaimedPackages(
       carrierRefs.every((carrierId) => !carrierId),
       "set every carrierId to null and name the carrier with carrierName or carrierClaims as the Email prints it.",
     );
-    requireProof(
-      !!packet.trackingNumber,
-      `each package needs the trackingNumber the claimed Email prints; ${retained}.`,
-    );
-    if (packet.trackingNumber) requireRetained(packet.trackingNumber);
+    if (packet.trackingNumber) {
+      requireProof(
+        !packet.shipmentId,
+        "omit shipmentId; Cubby matches an existing Shipment by its tracking number.",
+      );
+      requireRetained(packet.trackingNumber);
+    } else if (match?.kind === "unique") {
+      requireProof(
+        packet.shipmentId === match.shipment.shortcode,
+        `this order-level notice prints no tracking number; pass shipmentId ${match.shipment.shortcode}, the one open Shipment on ${proof.purchaseCode ?? "the claimed Purchase"}${match.basis === "items" ? " whose items the Email names" : ""}.`,
+      );
+    } else if (match?.kind === "ambiguous") {
+      requireProof(
+        false,
+        `${proof.purchaseCode ?? "The claimed Purchase"} has several open Shipments (${match.candidates.join(", ")}) and the Email names no tracking number or item that picks one; link the Email to the Purchase without package observations so a member chooses.`,
+      );
+    } else {
+      requireProof(
+        !packet.shipmentId,
+        "omit shipmentId; Cubby matches an existing Shipment by its tracking number.",
+      );
+      requireProof(
+        false,
+        `each package needs the trackingNumber the claimed Email prints${match?.kind === "none" ? ` (${proof.purchaseCode ?? "the claimed Purchase"} has no open Shipment to update)` : "; for an order-level notice name the claimed purchaseId so Cubby can prove its one open Shipment"}; ${retained}.`,
+      );
+    }
     for (const ref of packet.extraTrackingNumbers)
       requireRetained(ref.trackingNumber);
     for (const ref of packet.observations)
@@ -874,11 +967,14 @@ export function verifyClaimedPackages(
   }
 }
 
-function checkMailDisposition(
+async function checkMailDisposition(
   args: AgentToolArguments,
   claimed: z.output<typeof mailClaim>["email"],
   permittedOrderTarget: (code: string) => boolean,
-  checkPackages: (packets: readonly RetainedShipmentEvidence[]) => void,
+  checkPackages: (
+    packets: readonly RetainedShipmentEvidence[],
+    purchaseCode?: string | null,
+  ) => Promise<void>,
 ) {
   const input = mailResolveInput.parse(args);
   requireAssigned(
@@ -890,7 +986,7 @@ function checkMailDisposition(
   if (input.disposition.kind === "linked") {
     const { disposition } = input;
     for (const packet of disposition.shipments ?? [])
-      checkPackages(packet.shipments);
+      await checkPackages(packet.shipments, packet.purchaseId);
     const unproved = disposition.purchaseIds.filter(
       (code) => !permittedOrderTarget(code),
     );

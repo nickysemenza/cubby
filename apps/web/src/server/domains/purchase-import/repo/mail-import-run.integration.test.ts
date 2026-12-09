@@ -91,6 +91,7 @@ import {
 import {
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
   MAIL_SOURCE_TRANSFER_OPERATION,
+  MAIL_TRANSIENT_RETRIES_PER_REVISION,
 } from "./mail-run-membership";
 import { setSenderAttribution } from "./sender-attribution";
 
@@ -364,7 +365,8 @@ describe("mail research admission", () => {
       ).toMatchObject({ failed: true });
       const retried = await owner();
       expect(retried).not.toBe(successor);
-      expect((await attempts())?.count).toBe(2);
+      // A transient retry spends the transient budget, not an admission.
+      expect(await attempts()).toMatchObject({ count: 1, transient: 1 });
     },
   );
   // Unchanged evidence buys no second Run: a sender mapping the holder's
@@ -1885,7 +1887,8 @@ describe("mail research admission", () => {
   });
 
   // Each automatic retry re-spends a coordinator: only a transient failure
-  // retries, only unsettled Emails move, and the budget's last attempt ends it.
+  // retries, only unsettled Emails move, and the transient budget's last
+  // retry ends it.
   it("retries a transient failure as escalated successors until its last attempt, then leaves its final failure on the Run", async () => {
     const { party, mail } = await source();
     const settled = await retainedMailFixture(ctx.db, {
@@ -1926,11 +1929,7 @@ describe("mail research admission", () => {
         .where(eq(run.predecessorRunId, current));
       return successor;
     };
-    for (
-      let attempt = 1;
-      attempt < MAIL_IMPORT_ATTEMPTS_PER_REVISION;
-      attempt++
-    ) {
+    for (let retry = 1; retry <= MAIL_TRANSIENT_RETRIES_PER_REVISION; retry++) {
       const successor = await failTransiently(attempts.at(-1)!);
       expect(successor).toMatchObject({
         cause: "retry",

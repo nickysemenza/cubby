@@ -644,6 +644,7 @@ type GmailAcquisitionOutcome =
   | {
       kind: "saved";
       orderMailId: string;
+      checksum?: string;
       classification?: MailboxClassification;
       classified?: {
         checksum: string;
@@ -858,6 +859,50 @@ function isolateClassificationFor(
       throw new Error("The classification retry omitted its original");
     return result.decision;
   };
+}
+
+/**
+ * Settles a saved Email deterministically: a classified order-id link first,
+ * then the discovery fast path; related mail also registers tracking pages.
+ */
+async function settleSavedMail(
+  db: Database,
+  input: IngestInput,
+  result: Extract<GmailAcquisitionOutcome, { kind: "saved" }>,
+  executionPolicy: Awaited<ReturnType<typeof gmailExecutionPolicy>>,
+  serialize: ReturnType<typeof serializeGmailPublication>,
+): Promise<boolean> {
+  if (executionPolicy !== "import") return false;
+  const { classified, checksum, orderMailId } = result;
+  const {
+    runId,
+    settleClassifiedLink: settle,
+    settleFastPath: fastPath,
+  } = input;
+  const owner = ledgerPartyId.parse(input.ledgerPartyId);
+  const related = result.classification === "related";
+  const settled =
+    (classified && runId && settle
+      ? await serialize(() =>
+          settle(db, {
+            ...classified,
+            runId,
+            ledgerPartyId: owner,
+            orderMailId,
+          }),
+        )
+      : false) ||
+    (related && checksum && runId && fastPath
+      ? await serialize(() =>
+          fastPath(db, { runId, ledgerPartyId: owner, orderMailId, checksum }),
+        )
+      : false);
+  if (related && input.registerTrackingLinks)
+    await input.registerTrackingLinks(db, {
+      ledgerPartyId: owner,
+      orderMailId,
+    });
+  return settled;
 }
 
 function serializeGmailPublication() {
@@ -1347,6 +1392,7 @@ async function acquireEligible(
           return {
             kind: "saved",
             orderMailId,
+            checksum,
             classification: decision.classification,
             ...(classifyOriginal && {
               classified: {
@@ -1599,6 +1645,27 @@ export async function ingestGmailMessages(
         literalOrderIds: readonly string[];
       },
     ) => Promise<boolean>;
+    /**
+     * Discovery-time deterministic settlement of a related Email no order id
+     * settled: a carrier feed notice or tracking an own Purchase holds.
+     */
+    settleFastPath?: (
+      db: Database,
+      input: {
+        runId: RunId;
+        ledgerPartyId: z.output<typeof ledgerPartyId>;
+        orderMailId: string;
+        checksum: string;
+      },
+    ) => Promise<boolean>;
+    /** Best-effort registration of a related Email's public tracking pages. */
+    registerTrackingLinks?: (
+      db: Database,
+      input: {
+        ledgerPartyId: z.output<typeof ledgerPartyId>;
+        orderMailId: string;
+      },
+    ) => Promise<void>;
     onCandidatePreview?: (
       value: NonNullable<Awaited<ReturnType<typeof relatedEmailPreview>>>,
     ) => Promise<void>;
@@ -1813,20 +1880,13 @@ export async function ingestGmailMessages(
         outcome.saved.push(messageId);
         outcome.orderMailIds.push(result.orderMailId);
       } else if (result.kind === "saved") {
-        const { classified } = result;
-        const runId = input.runId;
-        const settle = input.settleClassifiedLink;
-        const settled =
-          classified && runId && settle && executionPolicy === "import"
-            ? await serialize(() =>
-                settle(db, {
-                  ...classified,
-                  runId,
-                  ledgerPartyId: ledgerPartyId.parse(input.ledgerPartyId),
-                  orderMailId: result.orderMailId,
-                }),
-              )
-            : false;
+        const settled = await settleSavedMail(
+          db,
+          input,
+          result,
+          executionPolicy,
+          serialize,
+        );
         const preview =
           input.sessionClassification || result.classified || settled
             ? null
