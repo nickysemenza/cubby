@@ -10,7 +10,7 @@ Cubby is built for our home and nobody else. There are no sign-ups, no tenants, 
 
 ### It just works automatically
 
-Gmail discovery, forwarded `inbox@` mail, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Reversible writes happen quietly in the background without waiting on a member.
+Gmail discovery, bank statements, and closet photos ingest, classify, itemize, reconcile, and fill fields automatically. Reversible writes happen quietly in the background without waiting on a member.
 
 ### Dynamic layering
 
@@ -32,7 +32,7 @@ There are no external API consumers to protect. Refactor, rearchitect, or break 
 
 - **Food, recipes, and nutrition.** Recipes join to stocked Products, staples, unit mappings, and USDA FoodData Central for per-person meal nutrition and recipe cost. Import recipes from URLs with Browser Run scraping or from EPUB cookbooks.
 - **Belongings, photos, and QR labels.** A nested Location tree holds Inventory with printable QR labels, barcode scanning, and deliberate recounts. Photograph a closet or shelf for photo inventory Runs and Visual identify against existing Products.
-- **Orders, mail, and documents.** Gmail discovery, forwarded `inbox@cubby.nickysemenza.com` mail, retailer batch capture, Shop MCP, receipts, and bank statements converge on the same Purchase. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
+- **Orders, mail, and documents.** Gmail discovery, retailer batch capture, Shop MCP, receipts, and bank statements converge on the same Purchase. PDF invoices and manuals are indexed with OCR and Cloudflare AI Search.
 - **Money and spending.** `Expense` is the single spend ledger. Contribution reports compare each member's outlay, transfers, and consumption, spending views split orders line by line, and cash-flow projections add planned expenses and project estimates.
 - **Projects, upkeep, and garden.** Track renovations, annual maintenance, task dependencies, and tool cost per use. Plan garden beds, track plantings from sowed to finished, and log dated notes and harvests with photos.
 - **Calendar, Reminders, and two-way CalDAV.** A 7-view calendar combines meals, tasks, expenses, and project spans. Two-way CalDAV, Apple Reminders (`VTODO` lists), and `webcal://` feeds run from a SQLite Durable Object so Calendar.app and Reminders.app never wake Neon.
@@ -127,7 +127,7 @@ Field-level vocabulary and inheritance rules live in [docs/guide/terminology.md]
 
 ### Example scenarios
 
-1. **Email order meets bank charge.** An order confirmation arrives through Gmail or `inbox@`, creating a Purchase with itemized principal, tax, and shipping Expenses. Category and Vendor context set Spending Category and Project, tax and shipping follow their principal items, and the bank statement's FinancialTransaction later allocates to the same Purchase with status `match`.
+1. **Email order meets bank charge.** An order confirmation arrives through Gmail, creating a Purchase with itemized principal, tax, and shipping Expenses. Category and Vendor context set Spending Category and Project, tax and shipping follow their principal items, and the bank statement's FinancialTransaction later allocates to the same Purchase with status `match`.
 2. **Cookbook night to meal log.** An EPUB import creates a Cookbook and Recipes whose lines resolve through Ingredients to stocked Products and USDA nutrition. Logging portions for two members computes per-person calories and cost without deducting pantry Inventory.
 3. **Closet photos converge with orders.** Uploading 20 photos to a `photo_inventory` Run runs visual similarity and label OCR, proposes Products, and receives member-owned Inventory into a shelf Location upon approval. When a matching store order imports later, both merge into one Product.
 4. **Shared groceries and a group trip.** One member buys a $1,200 cabin on their card. Two friends repay $300 each as negative Credit Expenses on the Purchase, and the other member records a LedgerTransfer, netting the trip Project to $600 for the household.
@@ -151,7 +151,7 @@ flowchart LR
   Web(["Web app"]) --> SSR["Pages +<br/>server functions"]
   Apple(["iOS / macOS app,<br/>cubby CLI"]) --> HTTP["/api/operations/{operationId}<br/>+ /api/uploads"]
   Cal(["Calendar &amp; Reminders"]) --> Feeds["CalDAV, VTODO +<br/>webcal feeds"]
-  Gmail(["Gmail + forwarded mail<br/>inbox@cubby.nickysemenza.com"]) -- "discovery /<br/>Email Routing" --> BG["Cron, queues +<br/>Email Worker"]
+  Gmail(["Gmail"]) -- "discovery" --> BG["Cron +<br/>queues"]
 
   MCP & SSR & HTTP & Feeds & BG --> Ops["Contracts +<br/>operations"]
   BG -- "Mail import Runs" --> Pi["Pi: Mail import +<br/>photo Runs"]

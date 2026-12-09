@@ -38,7 +38,6 @@ it("serves this member's retained daytime pulse through a forced night refresh a
   const day = await readHouseholdPulse(ctx.actor.userId, database, inspect);
   expect(day.data?.sourceHeartbeats.map((h) => h.key)).toEqual([
     "gmail",
-    "inbound",
     "shop",
     "bank",
     "caldav",

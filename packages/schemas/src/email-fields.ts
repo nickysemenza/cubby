@@ -342,4 +342,4 @@ export const emailPurchaseLinkLabel = (
   state: EmailPurchaseLinkState,
 ) => `${purchaseId} (${EMAIL_LINK_STATE_LABEL[state]})`;
 
-export const emailProvider = z.enum(["gmail", "inbound"]);
+export const emailProvider = z.enum(["gmail"]);

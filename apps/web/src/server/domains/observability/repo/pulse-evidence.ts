@@ -39,7 +39,6 @@ const shape = householdPulseData.shape;
 const stamp = z.iso.datetime().nullable();
 const facts = z.object({
   gmail: stamp,
-  inbound: stamp,
   shop: stamp,
   bank: stamp,
   paidAiWeekCents: z.int(),
@@ -85,7 +84,6 @@ export async function pulseFacts(
       WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running} AND ${memberRun}
       )
       SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
-      (SELECT ${isoText(sql`max("createdAt")`)} FROM "Email" e WHERE ${notDeleted("e")} AND provider=${emailProvider.enum.inbound} AND "ledgerPartyId"=${member}::uuid) AS inbound,
       (SELECT ${isoText(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
       (SELECT ${isoText(sql`max("completedAt")`)} FROM "TransactionImport" i WHERE ${notDeleted("i")}) AS bank,
       (SELECT round(100*coalesce(sum("chargedCost"::numeric),0))::float8 FROM "AiUsage"

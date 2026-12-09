@@ -20,5 +20,5 @@ Documentation.
   photographing clothes, agent grouping, and approving Products and Inventory.
 - [Connect Calendar](caldav.md) subscribes a calendar app to Cubby over CalDAV.
 - [Cloudflare platform architecture](cloudflare-platform.md) maps Worker
-  entrypoints, R2 media and Images, Vectorize and AI Search, Email Routing,
+  entrypoints, R2 media and Images, Vectorize and AI Search,
   Browser Run, Dynamic Workers and Analytics Engine.
