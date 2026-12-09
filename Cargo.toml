@@ -3,7 +3,12 @@
 # workspace; every profile lives here.
 [workspace]
 resolver = "3"
-members = ["crates/recipebridge", "crates/cookbook-wasm", "crates/cubby-ffi"]
+members = [
+  "crates/recipebridge",
+  "crates/cookbook-wasm",
+  "crates/cubby-ffi",
+  "crates/cubby-ffi/bindgen",
+]
 
 # Edition 2024 matches the ingredient-parser workspace. No `rust-version`
 # floor: rust-toolchain.toml tracks stable, and declaring an MSRV would make
@@ -36,6 +41,8 @@ cookbook = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "a
 console_error_panic_hook = "0.1.7"
 serde = { version = "1.0", features = ["derive"] }
 wasm-bindgen = "0.2"
+# cubby-ffi's scaffolding and its bindgen package must agree on one version.
+uniffi = "0.33"
 
 # Mirror upstream ingredient-parser's gate. A panic at the wasm boundary is a
 # hard browser crash (wasm builds abort on panic), and at the FFI boundary
@@ -66,6 +73,7 @@ opt-level = 1
 
 # The Rust gate runs sub-second tests; dependency optimization only adds compile
 # time. Keep clippy and tests on the same profile, separate from dev and shipped builds.
+# build-rust.sh also compiles the uniffi-bindgen tool here: its speed never matters.
 [profile.ci]
 inherits = "dev"
 debug = 0

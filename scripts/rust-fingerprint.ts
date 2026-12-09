@@ -105,12 +105,14 @@ export const command = (program: string, args: string[]) =>
 
 // `extra` carries the tool versions and flags specific to one artifact
 // (wasm-pack, xcodebuild, the cargo profile); everything Cargo itself reads is
-// hashed here.
+// hashed here. `ignoredEnv` names build environment that only relocates
+// output (a tool cached apart from its target directory).
 export const rustFingerprint = (
   manifestPath: string,
   packageNames: string[],
   extra: string[],
   features: string[] = [],
+  ignoredEnv: string[] = [],
 ): string => {
   const metadataArgs = [
     "metadata",
@@ -216,6 +218,7 @@ export const rustFingerprint = (
         .filter(
           ([name]) =>
             name !== "RUST_LOG" &&
+            !ignoredEnv.includes(name) &&
             /^(CARGO_|RUST|WASM_|CC$|CFLAGS$|AR$)/u.test(name),
         )
         .sort(([left], [right]) => left.localeCompare(right)),

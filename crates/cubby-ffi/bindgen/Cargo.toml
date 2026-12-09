@@ -1,0 +1,23 @@
+[package]
+name = "cubby-ffi-bindgen"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# The UniFFI binding generator for cubby-ffi, kept out of cubby-ffi's own
+# package. As a `cli`-feature bin inside cubby-ffi it linked the cubby-ffi lib,
+# so building it re-unified features across the whole graph (serde, the
+# ingredient-parser crates, recipebridge, uniffi, cubby-ffi) and recompiled all
+# of it a second time: 163s on the Apple CI runner. This package depends only
+# on uniffi's bindgen and reads cubby-ffi's metadata from the built cdylib.
+# Both packages resolve `uniffi` through the workspace dependency, so the
+# generator always matches the scaffolding version.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }
+
+[lints]
+workspace = true

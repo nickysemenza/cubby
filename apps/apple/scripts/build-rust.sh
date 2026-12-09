@@ -19,12 +19,18 @@
 #                         `dist` is the size-tuned profile (LTO, one codegen
 #                         unit) meant for a framework that actually ships —
 #                         use it before a device install, not every rebuild.
-#   --targets sim|device|mac|all   Default `all`. Restricting this to one
-#                         platform skips the other two cross-builds; the
-#                         resulting xcframework only contains the slice(s)
-#                         built, which is fine for local simulator/Mac
-#                         iteration but not for a real device or App Store
-#                         archive — run `--targets all` before either.
+#   --targets all|<list>   Default `all` (device,sim,mac). Otherwise a
+#                         comma-separated subset of sim, device and mac, e.g.
+#                         `sim,mac` for PR CI's simulator build and macOS host
+#                         tests. The resulting xcframework only contains the
+#                         slice(s) built, which is fine for simulator/Mac
+#                         checks but not for a real device or App Store
+#                         archive — run `--targets all` (or `device`) for those.
+#
+# CUBBY_UNIFFI_BINDGEN, when set, is where the uniffi-bindgen executable lives:
+# an existing file there is run as is (CI restores it from a cache keyed on
+# `scripts/ensure.ts apple-ffi --bindgen-fingerprint`); otherwise the freshly
+# built tool is copied there. Unset, the tool comes from the Cargo target dir.
 #
 # Bindgen always runs from a host (macOS, no --target) build regardless of
 # --targets: the generated Swift API surface is architecture-independent, so
@@ -92,16 +98,19 @@ triple_for() {
   esac
 }
 
-case "$TARGETS_ARG" in
-  all) SELECTED_KEYS=(device sim mac) ;;
-  sim) SELECTED_KEYS=(sim) ;;
-  device) SELECTED_KEYS=(device) ;;
-  mac) SELECTED_KEYS=(mac) ;;
-  *)
-    echo "error: --targets must be one of sim|device|mac|all, got '$TARGETS_ARG'" >&2
+if [[ "$TARGETS_ARG" == all ]]; then
+  SELECTED_KEYS=(device sim mac)
+else
+  IFS=, read -r -a SELECTED_KEYS <<<"$TARGETS_ARG"
+fi
+seen=","
+for key in "${SELECTED_KEYS[@]}"; do
+  if [[ -z "$(triple_for "$key")" || "$seen" == *",$key,"* ]]; then
+    echo "error: --targets must be all or a comma-separated subset of sim,device,mac, got '$TARGETS_ARG'" >&2
     exit 1
-    ;;
-esac
+  fi
+  seen="$seen$key,"
+done
 
 echo "==> cubby-ffi: profile=$PROFILE targets=$TARGETS_ARG"
 
@@ -111,9 +120,9 @@ echo "==> cubby-ffi: profile=$PROFILE targets=$TARGETS_ARG"
 # and oversubscribe the cores. Each slice still lands in its own
 # `$CARGO_TARGET_DIR/<triple>/$PROFILE/`.
 #
-# No `--features cli` here: that feature pulls in `uniffi_bindgen` + `clap`,
-# needed only by the uniffi-bindgen binary invoked below. Compiling that for
-# every cross-target roughly doubled each build. The lib target never needs it.
+# The uniffi-bindgen tool is a separate package (crates/cubby-ffi/bindgen) built
+# below in its own invocation, so its `uniffi/cli` features never unify into,
+# and recompile, this graph.
 target_args=()
 for key in "${SELECTED_KEYS[@]}"; do
   target_args+=(--target "$(triple_for "$key")")
@@ -130,10 +139,9 @@ echo "==> cubby-ffi: ${SELECTED_KEYS[*]} ($PROFILE) built in ${elapsed}s"
 # and a plain untargeted one even on the same hardware — so without an
 # explicit --target here, this would be a second, separate compile. Pinning
 # it to the same `--target aarch64-apple-darwin` triple as the mac slice
-# makes cargo treat both as the same build graph: every shared dependency
-# artifact is reused, and only cubby-ffi itself needs to recompile for the
-# `cli` feature this step enables. Intel has no such shared slice, so it
-# keeps the old implicit host build.
+# makes cargo treat both as the same build graph, and a run that already
+# built the mac slice finishes here in seconds. Intel has no such shared
+# slice, so it keeps the old implicit host build.
 HOST_TARGET_ARGS=()
 HOST_TARGET_DIR=""
 if [[ "$(uname -m)" == "arm64" ]]; then
@@ -152,19 +160,38 @@ if [[ ! -f "$HOST_DYLIB" ]]; then
   exit 1
 fi
 
+# The generator only reads the cdylib's metadata, so its own optimization level
+# never changes the output: build it unoptimized under the `ci` profile, which
+# compiled it locally in 44s against 72s for release (uniffi_bindgen alone is
+# one ~36s serial crate). Independent of --profile, so dist and release share
+# one tool.
+BINDGEN="${CUBBY_UNIFFI_BINDGEN:-}"
+if [[ -n "$BINDGEN" && -x "$BINDGEN" ]]; then
+  echo "==> cubby-ffi: using cached uniffi-bindgen at $BINDGEN"
+else
+  start=$(date +%s)
+  cargo build --manifest-path "$ROOT/crates/cubby-ffi/bindgen/Cargo.toml" --profile ci --bin uniffi-bindgen
+  elapsed=$(($(date +%s) - start))
+  echo "==> cubby-ffi: uniffi-bindgen (ci) built in ${elapsed}s"
+  if [[ -n "$BINDGEN" ]]; then
+    mkdir -p "$(dirname "$BINDGEN")"
+    cp "$CARGO_TARGET_DIR/ci/uniffi-bindgen" "$BINDGEN"
+  else
+    BINDGEN="$CARGO_TARGET_DIR/ci/uniffi-bindgen"
+  fi
+fi
+
 BINDINGS_DIR="$(mktemp -d)"
 trap 'rm -rf "$BINDINGS_DIR"' EXIT
 
 echo "==> cubby-ffi: generating Swift bindings from the host build"
 # uniffi-bindgen's `generate --library` mode shells out to `cargo metadata`
-# using the process's current directory (a `--manifest-path` on the outer
-# `cargo run` only controls which binary cargo builds/runs, not the cwd the
-# resulting process inherits) — so this step alone runs from crates/cubby-ffi/,
-# scoped to a subshell so it doesn't change this script's own directory.
+# using the process's current directory to find cubby-ffi's uniffi.toml — so
+# this step alone runs from crates/cubby-ffi/, scoped to a subshell so it
+# doesn't change this script's own directory.
 (
   cd "$ROOT/crates/cubby-ffi"
-  cargo run --profile "$PROFILE" "${HOST_TARGET_ARGS[@]}" --features cli --bin uniffi-bindgen -- \
-    generate --library "$HOST_DYLIB" --language swift --out-dir "$BINDINGS_DIR"
+  "$BINDGEN" generate --library "$HOST_DYLIB" --language swift --out-dir "$BINDINGS_DIR"
 )
 
 GENERATED_SWIFT="$(find "$BINDINGS_DIR" -maxdepth 1 -name '*.swift' | head -n1)"

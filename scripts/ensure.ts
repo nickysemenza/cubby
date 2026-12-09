@@ -8,13 +8,14 @@ import { fileURLToPath } from "node:url";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
-  "Usage: ensure.ts generate [--force|--postinstall] | wasm [--build|--fingerprint] | apple-ffi [--build|--fingerprint]";
+  "Usage: ensure.ts generate [--force|--postinstall] | wasm [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint]";
 const [target, mode, ...extra] = process.argv.slice(2);
 const validMode =
   target === "generate"
     ? [undefined, "--force", "--postinstall"].includes(mode)
-    : (target === "wasm" || target === "apple-ffi") &&
-      [undefined, "--build", "--fingerprint"].includes(mode);
+    : ((target === "wasm" || target === "apple-ffi") &&
+        [undefined, "--build", "--fingerprint"].includes(mode)) ||
+      (target === "apple-ffi" && mode === "--bindgen-fingerprint");
 if (!validMode || extra.length > 0) throw new Error(usage);
 
 function runNxTarget(target: string, args: string[] = []) {
