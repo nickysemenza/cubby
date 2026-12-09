@@ -6,12 +6,16 @@
 use std::collections::BTreeMap;
 
 use recipebridge::{
-    WAmount, WAvailabilityAlternate, WAvailabilityGroup, WAvailabilityInput, WAvailabilityNeed,
-    WAvailabilityProduct, WAvailabilityStatus, WCostingIngredient, WCostingInput, WCostingRecipe,
-    WCostingRow, WDecisionSource, WLineOption, WNeedsBlockReason, WNeedsInput, WNeedsLine,
-    WNeedsRecipe, WNeedsRow, WNutrientTarget, WProductInput, WRecipeDecisions, WRecipeLineDecision,
-    WRowKind, WSourceMetadata, WSubRecipeDecisionMode, WUnitMapping, cost_recipes_impl,
-    evaluate_availability, expand_recipe_needs_impl,
+    WAmount, WCostingIngredient, WCostingInput, WCostingRecipe, WCostingRow, WDecisionSource,
+    WLineOption, WNeedsBlockReason, WNeedsInput, WNeedsLine, WNeedsRecipe, WNeedsRow,
+    WNutrientTarget, WProductInput, WRecipeDecisions, WRecipeLineDecision, WRowKind,
+    WSourceMetadata, WSubRecipeDecisionMode, WUnitMapping, cost_recipes_impl,
+    expand_recipe_needs_impl,
+};
+#[cfg(feature = "worker")]
+use recipebridge::{
+    WAvailabilityAlternate, WAvailabilityGroup, WAvailabilityInput, WAvailabilityNeed,
+    WAvailabilityProduct, WAvailabilityStatus, evaluate_availability,
 };
 
 fn amt(value: f64, unit: &str) -> WAmount {
@@ -756,47 +760,50 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
     );
 
     // Availability: 0g garlic on hand, 500g ginger on hand vs 400g ginger alternate need -> Ok via option_index 1!
-    let avail = evaluate_availability(WAvailabilityInput {
-        groups: vec![WAvailabilityGroup {
-            key: "garlic".to_string(),
-            usually_on_hand: false,
-            needs: vec![WAvailabilityNeed {
-                amount: amt(200.0, "g"),
-                line_index: 0,
-                optional: false,
-                usage: None,
-                density_qualifier: None,
-            }],
-            products: vec![],
-            alternates: vec![WAvailabilityAlternate {
-                ingredient_id: "ginger".to_string(),
-                option_index: 1,
+    #[cfg(feature = "worker")]
+    {
+        let avail = evaluate_availability(WAvailabilityInput {
+            groups: vec![WAvailabilityGroup {
+                key: "garlic".to_string(),
                 usually_on_hand: false,
-                products: vec![WAvailabilityProduct {
-                    product: WProductInput {
-                        id: "p-ginger".to_string(),
-                        price: None,
-                        unit_mappings: vec![],
-                        food: None,
-                    },
-                    on_hand: vec![amt(500.0, "g")],
-                }],
-                needs: Some(vec![WAvailabilityNeed {
-                    amount: amt(400.0, "g"),
+                needs: vec![WAvailabilityNeed {
+                    amount: amt(200.0, "g"),
                     line_index: 0,
                     optional: false,
                     usage: None,
                     density_qualifier: None,
-                }]),
+                }],
+                products: vec![],
+                alternates: vec![WAvailabilityAlternate {
+                    ingredient_id: "ginger".to_string(),
+                    option_index: 1,
+                    usually_on_hand: false,
+                    products: vec![WAvailabilityProduct {
+                        product: WProductInput {
+                            id: "p-ginger".to_string(),
+                            price: None,
+                            unit_mappings: vec![],
+                            food: None,
+                        },
+                        on_hand: vec![amt(500.0, "g")],
+                    }],
+                    needs: Some(vec![WAvailabilityNeed {
+                        amount: amt(400.0, "g"),
+                        line_index: 0,
+                        optional: false,
+                        usage: None,
+                        density_qualifier: None,
+                    }]),
+                }],
             }],
-        }],
-    });
-    let g = &avail.groups[0];
-    assert_eq!(g.status, WAvailabilityStatus::Ok);
-    assert_eq!(g.satisfied_by_alternate_id.as_deref(), Some("ginger"));
-    assert_eq!(g.satisfied_by_option_index, Some(1));
-    assert_eq!(g.need_value, Some(400.0));
-    assert_eq!(g.have_value, Some(500.0));
+        });
+        let g = &avail.groups[0];
+        assert_eq!(g.status, WAvailabilityStatus::Ok);
+        assert_eq!(g.satisfied_by_alternate_id.as_deref(), Some("ginger"));
+        assert_eq!(g.satisfied_by_option_index, Some(1));
+        assert_eq!(g.need_value, Some(400.0));
+        assert_eq!(g.have_value, Some(500.0));
+    }
 }
 
 #[test]

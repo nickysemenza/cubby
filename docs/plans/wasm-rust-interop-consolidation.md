@@ -42,7 +42,7 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
 
 1. **Fix `CACHEABLE_METHODS` and `wasm-runtime.ts` / `wasm-execution.ts`:**
    - File: `apps/web/src/lib/wasm-runtime.ts`, `apps/web/src/lib/wasm-execution.ts`, `apps/web/src/lib/wasm-metrics.ts`.
-   - Separate `ImmutableWasm` readonly typing from runtime caching so the 9 object-arg methods no longer run `primitiveCacheKey` only to bail out; add lightweight tuple keys for small fixed-shape value calls (`format_amount`, `format_amount_labeled`).
+   - Separate `ImmutableWasm` readonly typing from runtime caching so the 9 object-arg methods stop running `primitiveCacheKey` only to bail out; add lightweight tuple keys for small fixed-shape value calls (`format_amount`, `format_amount_labeled`).
    - Materialize a plain module object instead of a `Proxy` get trap.
    - Fast-path browser production (`!FLAGS.perfOverlay && !FLAGS.wasmSlowWarn`) to call raw bound WASM exports directly (no `performance.now()`, no closure/rest-args allocation).
    - On server, check `store?.getStore()?.metrics` before calling `performance.now()` or allocating closures.

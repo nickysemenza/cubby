@@ -174,6 +174,7 @@ describe("worker scrubber TS-vs-Rust parity and fallback", () => {
       scrubCredentialValues: workerWasm.scrub_credential_values,
       scrubErrorMessage: workerWasm.scrub_error_message,
     };
+    const previousBackend = registerScrubBackend(null);
     try {
       for (const sample of credentialSamples) {
         registerScrubBackend(null);
@@ -200,7 +201,7 @@ describe("worker scrubber TS-vs-Rust parity and fallback", () => {
 
       registerScrubBackend(null);
       const tsQuery = redactQueryString(
-        "token=abc&page_token=p2&code=xyz",
+        "token=abc&page_token=p2&code=xyz&session_cookie=c1&user_passwd=p1",
         "/api/auth/callback",
       );
       const tsUrl = redactUrlQueryParts(
@@ -209,7 +210,7 @@ describe("worker scrubber TS-vs-Rust parity and fallback", () => {
       registerScrubBackend(rustBackend);
       expect(
         redactQueryString(
-          "token=abc&page_token=p2&code=xyz",
+          "token=abc&page_token=p2&code=xyz&session_cookie=c1&user_passwd=p1",
           "/api/auth/callback",
         ),
       ).toBe(tsQuery);
@@ -235,7 +236,7 @@ describe("worker scrubber TS-vs-Rust parity and fallback", () => {
       );
       expect(isCredentialProperty("client_secret")).toBe(true);
     } finally {
-      registerScrubBackend(rustBackend);
+      registerScrubBackend(previousBackend);
     }
   });
 });

@@ -180,6 +180,7 @@ export const formatFxRate = (
   const quote = quoteCurrency.trim().toUpperCase();
   if (rate >= 0.1) return `1 ${source} = ${rate.toFixed(4)} ${quote}`;
   const inverse = 1 / rate;
+  if (!Number.isFinite(inverse)) return "";
   // Four significant figures, never rounding away integer digits.
   const integerDigits = Math.floor(Math.log10(inverse)) + 1;
   const decimals = Math.max(0, 4 - integerDigits);

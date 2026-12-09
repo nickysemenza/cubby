@@ -1,6 +1,6 @@
 const VALUE = String.raw`[^\s,;}&"'<>]`;
 const PAGINATION_TOKEN = String.raw`[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token`;
-const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))`;
+const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|passwd|signature|credential|cookie))`;
 const API_KEY_LABEL = String.raw`(?:[\w-]*[_-])?api[_-]?key`;
 const CLIENT_SECRET_LABEL = String.raw`client[_-]?secret`;
 /** Header, property, and `label: value` names; camelCase matches case-insensitively. */
@@ -127,9 +127,13 @@ export interface ScrubBackend {
 
 let activeBackend: ScrubBackend | null = null;
 
-/** Register a Rust/WASM scrubber backend for Worker execution. */
-export function registerScrubBackend(backend: ScrubBackend | null): void {
+/** Register a Rust/WASM scrubber backend for Worker execution, returning the prior backend. */
+export function registerScrubBackend(
+  backend: ScrubBackend | null,
+): ScrubBackend | null {
+  const previous = activeBackend;
   activeBackend = backend;
+  return previous;
 }
 
 function readyBackend(): ScrubBackend | null {

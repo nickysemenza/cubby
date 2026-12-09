@@ -15,7 +15,7 @@ pub use types::*;
 use crate::WRecipeDecisions;
 use engine::Engine;
 pub(crate) use engine::resolve_mapped_food;
-#[cfg(any(feature = "worker", test))]
+#[cfg(feature = "worker")]
 pub(crate) use graphs::ProductGraphs;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
