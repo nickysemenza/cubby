@@ -25,4 +25,47 @@ export type DecisionActorKind = z.infer<typeof decisionActorKind>;
 export const answerProducer = z.enum(["model", "embedding", "image", "source"]);
 export type AnswerProducer = z.infer<typeof answerProducer>;
 
-export type ProvenanceJson = z.output<ReturnType<typeof z.json>>;
+export const provenanceJson = z.json();
+export type ProvenanceJson = z.infer<typeof provenanceJson>;
+
+export const auditProvenance = z.object({
+  scope: z.object({ kind: z.string(), key: z.string() }),
+  version: z.number().int().nonnegative(),
+  inputs: z.array(z.json()),
+  rule: z.string().optional(),
+});
+export type AuditProvenance = z.infer<typeof auditProvenance>;
+
+export const bindingBasis = z.enum(["decision", "baseline", "proven"]);
+export type BindingBasis = z.infer<typeof bindingBasis>;
+
+export const waitCause = z.enum([
+  "funding",
+  "provider_capacity",
+  "in_flight",
+  "configuration",
+  "rendition",
+  "sweep_turn",
+  "rate_limit",
+  "rate_limited",
+  "device",
+  "quiet_hours",
+  "gate_contention",
+  "coordinator_slots_full",
+]);
+export type WaitCause = z.infer<typeof waitCause>;
+
+export const recordStage = z.enum([
+  "working",
+  "waiting",
+  "needs_you",
+  "stuck",
+  "settled",
+]);
+export type RecordStage = z.infer<typeof recordStage>;
+
+export const FIELDS_SCOPE = "fields";
+export const QUALITY_SCOPE = "quality";
+
+/** Canonical `<entity>:<id>` key used by `Answer.recordKey`. */
+export const recordScopeKey = (entity: string, id: string) => `${entity}:${id}`;
