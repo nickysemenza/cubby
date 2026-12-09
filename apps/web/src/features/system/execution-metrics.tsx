@@ -10,6 +10,7 @@ import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -186,8 +187,10 @@ function LaneContention({
  */
 function NeonTimeline({
   timeline,
+  quietWakes,
 }: {
   timeline: ExecutionMetrics["neonTimeline"];
+  quietWakes: ExecutionMetrics["quietWakes"];
 }) {
   const max = Math.max(1, ...timeline.map((hour) => hour.wakeCount));
   const unexpectedRoutine = sum(timeline.map((hour) => hour.quietRoutineWakes));
@@ -203,16 +206,20 @@ function NeonTimeline({
       ? `${formatCount(quietNoProgress)} no-progress pass ${quietNoProgress === 1 ? "claim" : "claims"} during quiet hours`
       : null,
   ].filter(Boolean);
+  const quietClientWakes = sum(
+    quietWakes.filter((row) => !row.routine).map((row) => row.invocations),
+  );
+  const caption = captionParts.length
+    ? captionParts.join(" · ")
+    : quietClientWakes
+      ? `No routine wakes during quiet hours; ${formatCount(quietClientWakes)} interactive or client ${quietClientWakes === 1 ? "wake" : "wakes"}`
+      : "No unexpected wakes during quiet hours";
   return (
     <Section
       headingAs="h3"
       compact
       title="Database wakes, last 24 hours"
-      caption={
-        captionParts.length
-          ? captionParts.join(" · ")
-          : "No unexpected wakes during quiet hours"
-      }
+      caption={caption}
     >
       {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- A drawn bar chart is one image to assistive tech; its label carries the totals. */}
       <div
@@ -258,6 +265,156 @@ function NeonTimeline({
           </span>
         ))}
       </div>
+    </Section>
+  );
+}
+
+/** Every route that woke the database during quiet hours, routine work first. */
+function QuietWakes({ wakes }: { wakes: ExecutionMetrics["quietWakes"] }) {
+  const rows = wakes.toSorted(
+    (a, b) => Number(b.routine) - Number(a.routine) || b.queries - a.queries,
+  );
+  return (
+    <Section
+      headingAs="h3"
+      compact
+      title="Quiet-hours DB wakes"
+      count={rows.length}
+    >
+      <StaticTable
+        rows={rows}
+        rowKey={(row) => `${row.route}:${row.workload}:${row.operations}`}
+        emptyMessage="No database wakes recorded during quiet hours in this window."
+        columns={[
+          {
+            id: "route",
+            header: "Route",
+            rowHeader: true,
+            cellClassName: "font-mono",
+            cell: (row) => row.route,
+          },
+          {
+            id: "workload",
+            header: "Workload",
+            cellClassName: "font-mono",
+            cell: (row) => row.workload,
+          },
+          {
+            id: "operations",
+            header: "Operations",
+            cellClassName: "font-mono text-muted-foreground",
+            cell: (row) => row.operations || "—",
+          },
+          {
+            id: "routine",
+            header: "Kind",
+            cell: (row) =>
+              row.routine ? (
+                <Badge variant="warning" size="sm">
+                  Routine
+                </Badge>
+              ) : (
+                <span className="text-muted-foreground">
+                  Interactive/client
+                </span>
+              ),
+          },
+          {
+            id: "invocations",
+            header: "Invocations",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.invocations),
+          },
+          {
+            id: "queries",
+            header: "Queries",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.queries),
+          },
+          {
+            id: "acquires",
+            header: "Acquires",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.acquires),
+          },
+          {
+            id: "maxAcquire",
+            header: "Max acquire",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatDuration(row.maxAcquireMs),
+          },
+        ]}
+      />
+    </Section>
+  );
+}
+
+/** Queue and scheduled workloads by database cost, heaviest first. */
+function QueueWorkloads({
+  workloads,
+}: {
+  workloads: ExecutionMetrics["queueWorkloads"];
+}) {
+  const rows = workloads.toSorted((a, b) => b.totalQueryMs - a.totalQueryMs);
+  return (
+    <Section
+      headingAs="h3"
+      compact
+      title="Queue & scheduled DB workloads"
+      count={rows.length}
+    >
+      <StaticTable
+        rows={rows}
+        rowKey={(row) => `${row.workload}:${row.route}`}
+        emptyMessage="No queue or scheduled database work recorded in this window."
+        columns={[
+          {
+            id: "workload",
+            header: "Workload",
+            rowHeader: true,
+            cellClassName: "font-mono",
+            cell: (row) => row.workload,
+          },
+          {
+            id: "route",
+            header: "Route",
+            cellClassName: "font-mono text-muted-foreground",
+            cell: (row) => row.route,
+          },
+          {
+            id: "invocations",
+            header: "Invocations",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.invocations),
+          },
+          {
+            id: "queries",
+            header: "Queries",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.queries),
+          },
+          {
+            id: "acquires",
+            header: "Acquires",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatCount(row.acquires),
+          },
+          {
+            id: "totalQuery",
+            header: "Total query time",
+            headClassName: NUM_HEAD,
+            cellClassName: NUM,
+            cell: (row) => formatDuration(row.totalQueryMs),
+          },
+        ]}
+      />
     </Section>
   );
 }
@@ -328,7 +485,7 @@ function FundingPaused({ count }: { count: number }) {
   );
 }
 
-/** Execution telemetry: Pass timings, wakes, gate contention, Neon wakes, Asks and funding pauses. */
+/** Execution telemetry: Neon wakes and their quiet-hours sources, queue workloads, Pass timings, wakes, gate contention, Asks and funding pauses. */
 export function ExecutionMetricsSection() {
   const read = useQuery(executionMetricsQueryOptions());
   const data = read.data;
@@ -381,7 +538,12 @@ export function ExecutionMetricsSection() {
               },
             ]}
           />
-          <NeonTimeline timeline={data.neonTimeline} />
+          <NeonTimeline
+            timeline={data.neonTimeline}
+            quietWakes={data.quietWakes}
+          />
+          <QuietWakes wakes={data.quietWakes} />
+          <QueueWorkloads workloads={data.queueWorkloads} />
           <PassTimings passes={data.passes} />
           <div className="grid gap-6 lg:grid-cols-2">
             <WakeSources wakes={data.wakes} />

@@ -11,14 +11,18 @@ import { useQuery } from "@tanstack/react-query";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
@@ -26,6 +30,9 @@ import { Stack } from "~/ui/surfaces/stack";
 
 export const scheduledJobsQueryOptions = () =>
   machinery.scheduledJobs.queryOptions({});
+
+/** Re-read while a job runs so its progress moves; idle schedules never poll. */
+const RUNNING_REFRESH_MS = 15_000;
 
 const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
   "hourly",
@@ -116,13 +123,60 @@ function lastRun(job: ScheduledJob) {
   return job.lastDoneAt ?? job.lastStartedAt;
 }
 
+/** The schedule, plus its offset inside the staggered 07:00 PT wave. */
+function Cadence({ job }: { job: ScheduledJob }) {
+  if (job.staggerMinutes <= 0) return job.schedule;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {job.schedule}
+      <Badge
+        variant="secondary"
+        size="sm"
+        className="font-mono tabular-nums"
+        title={`Starts ${job.staggerMinutes} minutes into its wave so starts don't stack on one database wake`}
+      >
+        +{job.staggerMinutes} min
+      </Badge>
+    </span>
+  );
+}
+
+/** A running sweep's live position: phase, pages, processed, detail. */
+function JobProgress({
+  progress,
+}: {
+  progress: NonNullable<ScheduledJob["progress"]>;
+}) {
+  const parts = [
+    progress.phase,
+    progress.pages === null
+      ? null
+      : `${formatCount(progress.pages)} ${progress.pages === 1 ? "page" : "pages"}`,
+    progress.processed === null
+      ? null
+      : `${formatCount(progress.processed)} processed`,
+    progress.detail,
+  ].filter((part): part is string => Boolean(part));
+  if (!parts.length) return null;
+  return (
+    <span className="block font-mono text-xs text-muted-foreground tabular-nums">
+      {parts.join(" · ")}
+    </span>
+  );
+}
+
 function JobTable({
   jobs,
   now,
+  onRun,
+  pendingJobKey,
 }: {
   jobs: readonly ScheduledJob[];
   now: number | undefined;
+  onRun: (jobKey: string) => void;
+  pendingJobKey: string | null;
 }) {
+  const showActions = jobs.some((job) => job.canRunNow);
   return (
     <StaticTable
       rows={jobs}
@@ -143,7 +197,7 @@ function JobTable({
           id: "schedule",
           header: "Cadence",
           cellClassName: "whitespace-nowrap text-muted-foreground",
-          cell: (job) => job.schedule,
+          cell: (job) => <Cadence job={job} />,
         },
         {
           id: "gate",
@@ -196,6 +250,7 @@ function JobTable({
                         : null
                   }
                 />
+                {job.progress ? <JobProgress progress={job.progress} /> : null}
               </span>
             );
           },
@@ -206,6 +261,25 @@ function JobTable({
           headClassName: "text-right",
           cellClassName: `${MONO} text-right`,
           cell: (job) => at(job.nextRunAt, now),
+        },
+        {
+          id: "action",
+          header: <span className="sr-only">Action</span>,
+          hidden: !showActions,
+          headClassName: "w-24",
+          cellClassName: "text-right",
+          cell: (job) =>
+            job.canRunNow ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pendingJobKey !== null || job.outcome === "running"}
+                aria-label={`Run ${job.label} now`}
+                onClick={() => onRun(job.key)}
+              >
+                {pendingJobKey === job.key ? "Starting…" : "Run now"}
+              </Button>
+            ) : null,
         },
       ]}
     />
@@ -257,9 +331,13 @@ function ScheduleFacts({ data }: { data: ScheduledJobs }) {
 function ScheduledJobsTable({
   data,
   now,
+  onRun,
+  pendingJobKey,
 }: {
   data: ScheduledJobs;
   now: number | undefined;
+  onRun: (jobKey: string) => void;
+  pendingJobKey: string | null;
 }) {
   return (
     <Stack gap="md">
@@ -274,7 +352,12 @@ function ScheduledJobsTable({
             title={CADENCE_TITLE[cadence]}
             count={jobs.length}
           >
-            <JobTable jobs={jobs} now={now} />
+            <JobTable
+              jobs={jobs}
+              now={now}
+              pendingJobKey={pendingJobKey}
+              onRun={onRun}
+            />
           </Section>
         ) : null;
       })}
@@ -284,7 +367,28 @@ function ScheduledJobsTable({
 
 /** Every scheduled and recurring job, by cadence, with its last run and next start in Pacific time. */
 export function ScheduledJobsSection() {
-  const read = useQuery(scheduledJobsQueryOptions());
+  const read = useQuery({
+    ...scheduledJobsQueryOptions(),
+    refetchInterval: (query) =>
+      query.state.data?.jobs.some((job) => job.outcome === "running")
+        ? RUNNING_REFRESH_MS
+        : false,
+  });
+  // The Background pane refetches on mount, so the started work shows there too.
+  const run = useActionMutation({
+    mutationFn: () => machinery.runScheduledJobNow.mutationOptions(),
+    success: (result: { started: boolean; reason?: string }) =>
+      result.started
+        ? "Job started"
+        : result.reason === "already_running"
+          ? "Job is already running"
+          : "Job could not start",
+    onSuccess: async () => {
+      await read.refetch();
+    },
+    error: "Couldn't start the job",
+  });
+  const pendingJobKey = run.isPending ? (run.variables?.jobKey ?? null) : null;
   const now = useDisplayNow();
   const data = read.data;
   return (
@@ -306,7 +410,12 @@ export function ScheduledJobsSection() {
           <Skeleton className="h-5.5 w-2/3" />
         </Stack>
       ) : (
-        <ScheduledJobsTable data={data} now={now} />
+        <ScheduledJobsTable
+          data={data}
+          now={now}
+          pendingJobKey={pendingJobKey}
+          onRun={(jobKey) => run.mutate({ jobKey })}
+        />
       )}
     </Section>
   );
