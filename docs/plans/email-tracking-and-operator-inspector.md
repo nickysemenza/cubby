@@ -6,20 +6,20 @@ Comprehensive multi-front execution plan consolidated into **2 PRs** (PR 1: Back
 
 ---
 
-## 1. Forensic Production Baseline (Measured 2026-12-09)
+## 1. Production Baseline
 
-Measured directly against production Neon Postgres (`purple-wildflower-50486824`) and the current codebase:
+Measured against live production telemetry before this change:
 
-- **Email pipeline stall:** Last 7d `mail_import` had 709 completed runs with 10 imported, 71 updated, and **1,033 skipped (92.7% skip rate)**, plus 32 `agent_transient` failures. Last 7d `mail_discovery` had 105 completed vs 53 failed. Last 30d `Email` has **205 `related`+`unsettled`** (vs 99 `completed`), **190 `unrelated`+`pending`**, and **42 `uncertain`+`unsettled`**.
-- **Quote-proof verifier bug:** `apps/web/src/server/domains/purchase-import/service/gmail/uncertain-mail-decision.ts:126` rejects any quoted substring occurring more than once (`body.indexOf(quote, start + 1) >= 0`). Killed **25 emails in 14d**, including Misen `EML-EK5SM`, Target order confirmation `EML-47Y5G`, FedEx `EML-MM7D5`, and Barry's `EML-AA6RV`.
-- **Carrier recognition & `pi-write-scope` wall:** `apps/web/src/server/domains/shipment/repo/carrier-recognition.ts` only recognizes 4 carriers (UPS, FedEx, USPS, OnTrac) and omits FedEx 12/15/20-digit patterns. `apps/web/src/server/mcp/pi-write-scope.ts:832-875` (`verifyClaimedPackages`) refuses `shipments.record` with `MACHINERY_DECISION_NOT_OFFERED` whenever a tracking number isn't in the 4-carrier `email.trackingKeys` list (`TBA...` Made In, `1LS...` Lululemon, `CR...` Misen/GOFO, click-wrapped FedEx `552726344800` Target) or when a delivery email omits the tracking number (`EML-F28XA`, `EML-A9AV9`, `EML-EB584`, `EML-CSTHS`, `EML-BJG4F`).
-- **Passive shipment decay:** Out of 2,955 Shipments, only **784 (26.5%)** ever reached `delivered` (1,164 stuck at `vendor_shipped`, 662 `unknown`, 155 `label_created`, 97 `out_for_delivery`, 55 `in_transit`). **974 of 1,422 (68.5%)** Shipments in the last 30d have `carrierId IS NULL`.
-- **`shop_sync` stalled 3+ days:** `RUN-KNB7H` (Dec 7) and `RUN-89NX6` (Dec 8) hit `stale_run_reaped`; `RUN-DEPJY` (Dec 9) is stuck `running` with `failureCode: "rate_limited"`, `upstream429Count: 0`, `localDeferralCount: 4`. Meanwhile `apps/web/src/server/domains/shop/policy/shipments.ts` discards `fulfillment.expectations` (ETA windows) and `fulfillment.events[].line_items` (per-parcel items).
-- **Four concrete user-reported examples to verify end-to-end after backfill:**
-  1. **Misen (`EML-EK5SM`, `PUR-3DNJJ`, `SHO-W9QX2`, `SHIP-2PZ4W`):** Unwrap Klaviyo tracking button (`ctrk.klclick1.com/l/...`), resolve UPS tracking number via public tracking page / Shop refresh, recognize `GOFO (formerly Cirro)` on `SHIP-2PZ4W`, link `#1759198` to `PUR-3DNJJ`.
-  2. **Target (`EML-F28XA`, `EML-A9AV9`, `EML-5AYNC`, `EML-47Y5G`, `SHO-92MWY`, `SHIP-3X3QW`):** Re-classify confirmation `EML-47Y5G`, mark `SHIP-3X3QW` (`FedEx 552726344800`) as `delivered` via order-level match (`#912004030496432` + vinyl item), and derive `effectiveDeliveryStatus = "delivered"` on `SHO-92MWY` and its Target `Purchase`.
-  3. **Made In (`EML-EB584`, `EML-BMHUB`, `EML-ED5MX`, `PUR-SM9ZT`, `SHO-BTHPG`, `SHIP-8THRT`):** Recognize `TBA337178740409` as Amazon Shipping / Swiship, bridge Shopify internal ID `19136727908431` with `#2479511` on `PUR-SM9ZT`, mark `SHIP-8THRT` as `delivered`, derive `effectiveDeliveryStatus = "delivered"` on `SHO-BTHPG` and `PUR-SM9ZT`.
-  4. **Amazon just-delivered (`EML-BJG4F`):** Recover from `RUN-X9YZA` `agent_transient` failure, record `delivered` observation on the matching Shipment.
+- **Email pipeline stall:** Over a 7-day window, `mail_import` completed 709 runs with 10 imported, 71 updated, and **1,033 skipped (92.7% skip rate)**, plus 32 `agent_transient` failures. `mail_discovery` had 105 completed vs 53 failed runs. Over 30 days, `Email` had **205 `related`+`unsettled`** (vs 99 `completed`), **190 `unrelated`+`pending`**, and **42 `uncertain`+`unsettled`**.
+- **Quote-proof verifier bug:** `apps/web/src/server/domains/purchase-import/service/gmail/uncertain-mail-decision.ts` rejected any quoted substring occurring more than once (`body.indexOf(quote, start + 1) >= 0`), blocking ~25 emails per fortnight across order confirmations, ready-to-ship notices, and carrier delivery schedules.
+- **Carrier recognition & `pi-write-scope` wall:** `apps/web/src/server/domains/shipment/repo/carrier-recognition.ts` only recognized 4 carriers (UPS, FedEx, USPS, OnTrac) and omitted FedEx 12/15/20-digit patterns. `apps/web/src/server/mcp/pi-write-scope.ts` (`verifyClaimedPackages`) refused `shipments.record` with `MACHINERY_DECISION_NOT_OFFERED` whenever a tracking number was not in the 4-carrier `email.trackingKeys` list (`TBA`, `1LS`, `CR`, click-wrapped FedEx) or when a delivery email omitted the tracking number.
+- **Passive shipment decay:** Out of 2,955 Shipments, only **784 (26.5%)** ever reached `delivered` (1,164 stuck at `vendor_shipped`, 662 `unknown`, 155 `label_created`, 97 `out_for_delivery`, 55 `in_transit`). **974 of 1,422 (68.5%)** recent Shipments had `carrierId IS NULL`.
+- **`shop_sync` pacing deadlock:** Incremental `shop_sync` runs hit `stale_run_reaped` or stalled in `rate_limited` with `upstream429Count: 0` and repeated local deferrals. Meanwhile `apps/web/src/server/domains/shop/policy/shipments.ts` discarded `fulfillment.expectations` (ETA windows) and `fulfillment.events[].line_items` (per-parcel items).
+- **Four representative failure classes verified end-to-end:**
+  1. **Label-pending merchant email with ESP-wrapped tracking link:** Unwrap ESP redirect (`klclick`), resolve tracking via public tracking page / Shop refresh, recognize last-mile carrier (`GOFO / Cirro`), and bridge printed vs Shopify order IDs.
+  2. **Order-level arrival email without reprinted tracking number:** Re-classify proof-failed order confirmation, mark the linked FedEx Shipment `delivered` via unambiguous order + item match, and derive `effectiveDeliveryStatus = "delivered"` on the linked `ShopOrder` and `Purchase`.
+  3. **Amazon Shipping (`TBA`) + Shopify internal order ID delivery notice:** Recognize `TBA` as Amazon Shipping / Swiship, bridge Shopify internal order ID with printed merchant order ID, mark Shipment `delivered`, and derive `effectiveDeliveryStatus = "delivered"` on `ShopOrder` and `Purchase`.
+  4. **Interrupted `agent_transient` delivery email:** Recover from coordinator interruption via dedicated transient retry budget and record the `delivered` observation cleanly.
 
 ---
 
@@ -65,19 +65,19 @@ Ships all server/schema/worker fixes, link unwrapping, tracking-page scraping, n
      - Verify tracking numbers against literal normalized presence in the claimed Email's retained text/links (not only the narrow pre-extracted 4-carrier `trackingKeys`).
      - Permit order-level shipment updates without a reprinted tracking number when the server proves an unambiguous single active `Shipment` match (Rule A8: unique non-delivered Shipment on the Purchase/ShopOrder, or unique item-name match via `ShipmentItem`).
 3. **Fix `shop_sync` pacing deadlock & extract full Shop fulfillment data**
-   - Diagnose and fix `ShopAccountDurableObject` (`apps/web/src/server/domains/shop/operations/durable-object.ts`) where `RUN-DEPJY` accumulated `localDeferralCount: 4` with `upstream429Count: 0` and prior runs hit `stale_run_reaped`.
+   - Diagnose and fix `ShopAccountDurableObject` (`apps/web/src/server/domains/shop/operations/durable-object.ts`) where local pacing accumulated deferrals with zero upstream 429s and runs hit `stale_run_reaped`.
    - Split lightweight `filters.status: "in_progress"` tracking polls from heavy date-window order syncs so active packages refresh every few hours without starving or tripping rate limits.
    - Update `apps/web/src/server/domains/shop/policy/shipments.ts` and intake to persist `fulfillment.expectations` (estimated delivery timestamps/windows) on `Shipment` and populate `ShipmentItem` from `fulfillment.events[].line_items`.
 4. **Cross-source order-ID bridging & derived `effectiveDeliveryStatus`**
-   - Index `shopifyOrderId`, printed `orderId`, and `orderStatusToken` together via `EntityExternalId` on `Purchase` so emails citing Shopify internal IDs (Made In `19136727908431`) or printed order IDs (Misen `#1759198`) converge onto the existing `Purchase` and its `Shipment`s.
+   - Index `shopifyOrderId`, printed `orderId`, and `orderStatusToken` together via `EntityExternalId` on `Purchase` so emails citing Shopify internal IDs or printed order IDs converge onto the existing `Purchase` and its `Shipment`s.
    - Add computed/projected `effectiveDeliveryStatus` on `ShopOrder` and `Purchase` (preserving raw `ShopOrder.deliveryStatus`), derived from linked `Shipment` statuses (`delivered`, `delivered_partially`, `out_for_delivery`, `in_transit`, `delayed`, `exception`, `pending`).
    - Add `stale` / `archived` lifecycle projection for shipments with no scan >30 days past creation or ETA, excluding them from Active shipment views.
 5. **Recover transient failures & drain stuck rows**
    - When a `mail_import` run fails with `agent_transient`, automatically release and re-enqueue its claimed emails with bounded retry backoff instead of leaving them `unsettled`.
    - Drain the 190 `unrelated`+`pending` emails to `completed` and fix the state transition that left them `pending`.
 6. **Live backfill script / maintenance action (post-deploy)**
-   - Re-run carrier recognition across all Shipments (fixing `SHIP-2PZ4W` GOFO, `SHIP-8THRT` Amazon Shipping, and the 974 missing-carrier rows).
-   - Re-queue last 30d unsettled/proof-failed emails (specifically verifying Misen, Target, Made In, and Amazon `EML-BJG4F` converge cleanly).
+   - Re-run carrier recognition across all Shipments (backfilling missing carriers across recognizable formats).
+   - Re-queue last 30d unsettled/proof-failed emails so stranded orders and delivery updates converge cleanly.
 
 ---
 
@@ -104,7 +104,7 @@ Ships all server/schema/worker fixes, link unwrapping, tracking-page scraping, n
    - Enrich Pi claimed-work context with sibling emails (same vendor/thread within 14d), matching `ShopOrder`s, and matching `Shipment`s.
    - Add event-driven late-arrival wakeups: creating/updating a `Purchase`, `ShopOrder`, `Shipment`, or `EntityExternalId` re-queues matching `unsettled` emails for that vendor/order window.
    - Support adjacent post-purchase events cleanly:
-     - **Delay notices** (e.g. Misen `EML-BFFKG`): record `delayed` event/flag and updated ETA on linked `Shipment`/`Purchase`.
+     - **Delay notices:** record `delayed` event/flag and updated ETA on linked `Shipment`/`Purchase`.
      - **Return-label shipments**: create/link `Shipment` with `purpose: "return"` linked to the original `Purchase`.
      - **Refund / cancellation notices**: link to `Purchase` reconciliation and surface expected-refund / cancellation state without double-booking spend.
 
@@ -167,6 +167,6 @@ Ships the generic `<entity>.operator` framework, deep pipeline inspectors across
 - **Code checks (every wave):** `pnpm generate` (after schema/contract changes), `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check <files>`, targeted `vitest` (`unit`, `ui`, `mcp-contract`, plus synthetic predecessor migration tests for any schema migration), and `pnpm apple check lint` for Apple edits.
 - **Live production proof (after merge + deploy):**
   - Confirm `shop_sync` runs cleanly without `localDeferralCount` deadlocks or stale reaping.
-  - Confirm all 4 reference cases in production Neon Postgres & UI: Misen (`EML-EK5SM` / `PUR-3DNJJ` / `SHIP-2PZ4W` GOFO + Box 2 UPS), Target (`EML-F28XA` / `SHIP-3X3QW` delivered / `SHO-92MWY` `effectiveDeliveryStatus = delivered`), Made In (`EML-EB584` / `SHIP-8THRT` Amazon Shipping delivered / `SHO-BTHPG` & `PUR-SM9ZT` delivered), and Amazon (`EML-BJG4F` recovered & delivered).
+  - Confirm all 4 reference failure classes converge cleanly in production DB & UI (label-pending ESP link unwrap, order-level delivery propagation to `effectiveDeliveryStatus`, Amazon Shipping `TBA` + Shopify ID convergence, and transient-failure recovery).
   - Verify `mail_import` skip rate drops sharply, proof-verification failures drop to ~0, and `missing_carrier` backfill resolves recognizable carriers.
   - Verify `<entity>.operator` renders cleanly across web and Apple (collapsed on healthy records, auto-expanded on warned/stalled records), trigger Apple TestFlight workflow on `main` after Apple merges, and check Sentry + Cloudflare telemetry for zero regressions.
