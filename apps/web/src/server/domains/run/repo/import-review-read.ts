@@ -71,7 +71,7 @@ export function importReviewRows(name: string, withHistory = false) {
     ELSE ${fix} || jsonb_build_object('proposedExtraction', retained.extraction) END`
     : fix;
   const contents = withHistory
-    ? sql`${current} UNION ALL (${history})`
+    ? sql`(${current}) UNION ALL (${history})`
     : current;
   const query = new QueryBuilder()
     .select({

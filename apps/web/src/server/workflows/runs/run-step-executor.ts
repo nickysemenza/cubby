@@ -239,7 +239,7 @@ async function requeueRunStep(
 /**
  * Direct Postgres execution fence for a hosted run step (zero `RunDO` / `commitSeq`).
  */
-function withDirectRunExecution<T>(
+export function withDirectRunExecution<T>(
   db: Database,
   runId: RunId,
   generation: number,

@@ -34,6 +34,7 @@ import {
 } from "~/server/worker/background-jobs";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 import { derivedComputes } from "~/server/workflows/derived-computes";
+import { withDirectRunExecution } from "~/server/workflows/runs/run-step-executor";
 
 /** Database-only journeys have no Worker binding; configured USDA fixtures retain their exact port. */
 const fixtureUsda = () => {
@@ -295,7 +296,12 @@ export async function withTestRunExecution<T>(
       sql`UPDATE "Run" SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int) WHERE id = ${runId}::uuid`,
     );
   }
-  return work(generation);
+  return withDirectRunExecution(
+    db,
+    parseEntityId("run", runId),
+    generation,
+    () => work(generation),
+  );
 }
 
 /** Legacy kernel check retained as a no-op stub for tests migrating off kernel polling. */
