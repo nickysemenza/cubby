@@ -61,11 +61,17 @@ type ActiveRunRow = {
   status: string;
   purpose: string;
   failureCode: string | null;
+  waitingUntil: string | null;
   routine: boolean;
   controlledByViewer: boolean;
 };
 
-function runReason(row: ActiveRunRow, quietHold: boolean): string {
+function runReason(
+  row: ActiveRunRow,
+  quietHold: boolean,
+  rateLimited: boolean,
+): string {
+  if (rateLimited) return "Waiting for a provider rate limit";
   if (quietHold) return "Waiting for quiet hours to end";
   switch (row.status) {
     case runStatus.enum.running:
@@ -87,9 +93,18 @@ function runItem(
   row: ActiveRunRow,
   quietHoursUntil: string | null,
   viewerCanRunNow: boolean,
+  nowMs: number,
 ): Item {
+  const waitingUntilMs = row.waitingUntil ? Date.parse(row.waitingUntil) : NaN;
+  const scheduledWait =
+    Number.isFinite(waitingUntilMs) && waitingUntilMs > nowMs
+      ? row.waitingUntil
+      : null;
+  const rateLimited = row.failureCode === "rate_limited";
   // A routine Run admitted before quiet hours yields until daylight; a member may promote it.
-  const quietHold = row.routine && quietHoursUntil !== null;
+  const quietHold =
+    !rateLimited &&
+    ((row.routine && quietHoursUntil !== null) || scheduledWait !== null);
   const running = row.status === runStatus.enum.running;
   return {
     id: md5(`run:${row.purpose}:${row.id}`),
@@ -98,15 +113,17 @@ function runItem(
     producer: row.purpose,
     workClass: row.routine ? "routine" : "immediate",
     actor: null,
-    state: running && !quietHold ? "active" : "waiting",
-    reason: runReason(row, quietHold),
+    state: running && !quietHold && !rateLimited ? "active" : "waiting",
+    reason: runReason(row, quietHold, rateLimited),
     canRunNow:
       viewerCanRunNow &&
       row.controlledByViewer &&
       running &&
       quietHold &&
+      !rateLimited &&
+      scheduledWait === null &&
       row.failureCode === null,
-    eligibleAt: quietHold ? quietHoursUntil : null,
+    eligibleAt: scheduledWait ?? (quietHold ? quietHoursUntil : null),
     record: null,
     run: { entity: "run", id: row.shortcode },
   };
@@ -254,7 +271,8 @@ export async function readBackgroundWork(
     viewer.runId ? undefined : loadRunController(db, viewer),
     readCronGate(),
     q.execute<ActiveRunRow>(sql`
-      SELECT r.id::text AS id, r.shortcode, r.status, r.purpose, r."failureCode", r.routine,
+      SELECT r.id::text AS id, r.shortcode, r.status, r.purpose, r."failureCode",
+        r.progress->>'waitingUntil' AS "waitingUntil", r.routine,
         ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)} AS "controlledByViewer"
       FROM "Run" r
       LEFT JOIN "LedgerParty" party ON party.id = r."ledgerPartyId" AND ${notDeleted("party")}
@@ -275,7 +293,7 @@ export async function readBackgroundWork(
   const all = [
     ...runs.rows
       .slice(0, ACTIVE_RUN_LIMIT)
-      .map((row) => runItem(row, quietHoursUntil, Boolean(controller))),
+      .map((row) => runItem(row, quietHoursUntil, Boolean(controller), nowMs)),
     ...gateItems(gate, nowMs),
   ];
   const selected = all.filter(

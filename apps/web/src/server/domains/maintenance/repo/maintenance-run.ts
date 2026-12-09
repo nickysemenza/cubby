@@ -73,6 +73,8 @@ async function reapStaleRunsAndOrphanedEmails(
         isNull(run.deletedAt),
         lt(run.updatedAt, staleRunCutoff),
         or(isNull(run.heartbeatAt), lt(run.heartbeatAt, staleRunCutoff)),
+        // Respect scheduled provider rate-limit / quiet-hours waits recorded on the Run.
+        sql`(${run.progress}->>'waitingUntil' IS NULL OR (${run.progress}->>'waitingUntil')::timestamptz < ${staleRunCutoff.toISOString()}::timestamptz)`,
         options.excludeRunId ? ne(run.id, options.excludeRunId) : undefined,
         options.liveHostedRunIds?.length
           ? notInArray(run.id, [...options.liveHostedRunIds])
