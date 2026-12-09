@@ -16,7 +16,7 @@ import { readHouseholdPulse } from "~/server/domains/observability/repo/househol
 import { readQualityOverview } from "~/server/domains/observability/repo/quality";
 import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import { readSourcesOverview } from "~/server/domains/observability/repo/sources";
-import { readAllProviderGates } from "~/server/machinery/provider-gate/read-all";
+import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
