@@ -5,8 +5,10 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { validatePredicateBaseline } from "./predicate-baseline.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
+import { DERIVED_GALLERY_EDGE_NOTE } from "@cubby/schemas/entity-definitions/definition";
 import {
   declarationModules,
+  declaredGalleryEntities,
   objectValue,
   type CompiledEntity,
   type DeclarationObject,
@@ -55,6 +57,17 @@ export const loadEntityDeclarationBundle = async (): Promise<{
           key.startsWith("generated"),
         ),
       });
+      if (
+        Array.isArray(raw.edges) &&
+        raw.edges.some(
+          (edge: unknown) =>
+            typeof edge === "object" &&
+            edge !== null &&
+            "note" in edge &&
+            edge.note === DERIVED_GALLERY_EDGE_NOTE,
+        )
+      )
+        declaredGalleryEntities.add(String(raw.key));
       return raw;
     }),
   );

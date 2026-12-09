@@ -15,7 +15,17 @@ type StoredWriteFieldSpec = Readonly<{
 type StoredWriteOperationSpec = Readonly<{
   schema: z.ZodType;
   fields: readonly StoredWriteFieldSpec[];
+  /** The entity stores its own gallery: image edits ride along, unwritten. */
+  gallery?: true;
 }>;
+
+const GALLERY_WRITE = "gallery";
+
+/** A generated stored writer whose entity syncs its own gallery after the write. */
+export const isGalleryStoredWrite = (writer: unknown): boolean =>
+  typeof writer === "function" &&
+  GALLERY_WRITE in writer &&
+  writer[GALLERY_WRITE] === true;
 
 type EntityStoredWriteSpec = Readonly<{
   create?: StoredWriteOperationSpec;
@@ -146,29 +156,41 @@ export function buildEntityStoredWrites<const Specs extends StoredWriteSpecMap>(
   ][]) {
     if (!spec) continue;
     const entry: Record<string, unknown> = {};
+    const flagged = <F extends object>(writer: F, gallery: boolean): F =>
+      gallery ? Object.assign(writer, { [GALLERY_WRITE]: true }) : writer;
     if (spec.create) {
       const createSpec = spec.create;
-      entry.create = (db: Database | DrizzleTransaction, input: unknown) =>
-        prepareStoredWriteValues(db, createSpec, input);
+      entry.create = flagged(
+        (db: Database | DrizzleTransaction, input: unknown) =>
+          prepareStoredWriteValues(db, createSpec, input),
+        createSpec.gallery === true,
+      );
     }
     if (spec.update) {
       const updateSpec = spec.update;
-      entry.update = async (
-        db: Database | DrizzleTransaction,
-        code: string,
-        input: unknown,
-      ) => ({
-        id: await resolveOrThrow(db, entity, code),
-        data: await prepareStoredWriteValues(db, updateSpec, input),
-      });
-      entry.updateById = async (
-        db: Database | DrizzleTransaction,
-        id: EntityId<typeof entity>,
-        input: unknown,
-      ) => ({
-        id,
-        data: await prepareStoredWriteValues(db, updateSpec, input),
-      });
+      const gallery = updateSpec.gallery === true;
+      entry.update = flagged(
+        async (
+          db: Database | DrizzleTransaction,
+          code: string,
+          input: unknown,
+        ) => ({
+          id: await resolveOrThrow(db, entity, code),
+          data: await prepareStoredWriteValues(db, updateSpec, input),
+        }),
+        gallery,
+      );
+      entry.updateById = flagged(
+        async (
+          db: Database | DrizzleTransaction,
+          id: EntityId<typeof entity>,
+          input: unknown,
+        ) => ({
+          id,
+          data: await prepareStoredWriteValues(db, updateSpec, input),
+        }),
+        gallery,
+      );
     }
     result[entity] = entry;
   }

@@ -2,19 +2,25 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { plantRawOut as rawPlantOut } from "@cubby/schemas/entity-contracts/plant";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { PlantShortcode } from "@cubby/schemas/identifiers";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   type ResolvePlantsInput,
   type ResolvePlantsOutput,
 } from "@cubby/schemas/plant";
-import { eq, inArray, sql } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import { plantRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.plant.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
-import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { relationalSql } from "~/server/db/helpers/relational-sql";
+import {
+  buildPartialUpdateValues,
+  mapImages,
+} from "~/server/db/helpers/transform";
+import { getRelationalDb } from "~/server/db/relational";
 import { plant } from "~/server/db/schema";
 import { plantSearch } from "~/server/domains/plant/repo/search-read-plant";
 import {
@@ -41,6 +47,40 @@ type PlantRow = typeof plant.$inferSelect;
 
 const plantReadOptions = {
   bindings: (bind) => [
+    bind
+      .ids(
+        async ({ db, ids }) =>
+          new Map(
+            (
+              await getRelationalDb(db).query.plant.findMany({
+                where: {
+                  RAW: (table: PgTable) =>
+                    relationalSql(
+                      table,
+                      inArray(
+                        plant.id,
+                        ids.map((id) => parseEntityId("plant", id)),
+                      ),
+                    ),
+                },
+                columns: { id: true },
+                with: {
+                  images: {
+                    orderBy: (t) => [
+                      asc(t.sortOrder),
+                      asc(t.createdAt),
+                      asc(t.id),
+                    ],
+                    with: { image: true },
+                  },
+                },
+              })
+            ).map((row) => [row.id, row]),
+          ),
+      )
+      .fields(rawPlantOut.pick({ images: true }), (row, loaded) => ({
+        images: mapImages(loaded.get(row.id)?.images ?? []),
+      })),
     bind(
       rawPlantOut.pick({ gardenGuideKey: true, displayName: true }),
       (row) => ({

@@ -311,6 +311,34 @@ export type GeneratedInherit<E extends string = Entity> = {
   )[];
 };
 
+/** One compiled rung of a field's `resolution.chain`: the record it reads
+ * (reached through `hops` from the row, walking `hierarchy` when set), the
+ * stored column read there, and what an explanation shows when it decides. */
+export type GeneratedChainRung<E extends string = Entity> = {
+  readonly key: string;
+  readonly hops: readonly InheritHop<E>[];
+  readonly entity: E;
+  readonly hierarchy: {
+    readonly parentColumn: string;
+    readonly maxDepth: number;
+  } | null;
+  readonly field: string;
+  readonly column: string;
+  readonly reference: E | null;
+  readonly label: string;
+  readonly labelWhen: {
+    readonly column: string;
+    readonly value: string;
+    readonly label: string;
+  } | null;
+  readonly blocks: boolean;
+  readonly explains: E;
+};
+
+export type GeneratedChain<E extends string = Entity> = {
+  readonly rungs: readonly GeneratedChainRung<E>[];
+};
+
 type GroupOptions =
   | readonly { readonly value: string; readonly label: string }[]
   | null;

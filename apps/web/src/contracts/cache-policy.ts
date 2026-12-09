@@ -25,6 +25,7 @@ export type CacheProfile = "browse" | "live-status";
  */
 export type RippleKey =
   | "email"
+  | "plant"
   | "planting"
   | "gardenEntry"
   | "search"

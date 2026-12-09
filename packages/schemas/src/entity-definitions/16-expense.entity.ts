@@ -554,6 +554,57 @@ export const { definition, readSchemas } = defineEntityModel({
           resetSource: "expenseCategory",
           redundancy: "eligible",
           labels: { unresolved: "Uncategorized" },
+          // Eligibility (principal lines, Vendor spending profile, the
+          // Product's food feature, a blocked mapping) is the resolver's
+          // guard in repo/expense-category-resolution.ts.
+          chain: {
+            rungs: [
+              {
+                key: "override",
+                reads: "self",
+                field: "spendingCategoryId",
+                label: "expense override",
+              },
+              {
+                key: "context",
+                reads: "purchase.vendor",
+                field: "defaultSpendingCategoryId",
+                label: "vendor food context",
+              },
+              {
+                key: "mapping",
+                reads: "product.category",
+                hierarchy: true,
+                field: "spendingCategoryId",
+                label: "product category mapping",
+              },
+              {
+                key: "purchase",
+                reads: "purchase",
+                field: "spendingCategoryId",
+                label: "purchase default",
+                labelWhen: {
+                  field: "spendingCategoryOrigin",
+                  value: "legacy",
+                  label: "legacy purchase default; provenance needs review",
+                },
+              },
+              {
+                key: "merchant",
+                reads: "purchase.vendor",
+                field: "defaultSpendingCategoryId",
+                label: "vendor default",
+              },
+              {
+                key: "blocked",
+                reads: "product.category",
+                hierarchy: true,
+                field: "spendingCategoryMode",
+                label: "product category blocked",
+                blocks: true,
+              },
+            ],
+          },
         },
         explanation: {
           evidence: { kind: "category", allocated: true },
@@ -880,6 +931,33 @@ Rules:
           reset: { projectId: null },
           resetSource: "expenseInheritance",
           redundancy: "eligible",
+          // Principal lines only, and only live Projects decide; the
+          // household fallback is guarded by the Product's food feature
+          // (repo/expense-inheritance.ts).
+          chain: {
+            rungs: [
+              {
+                key: "override",
+                reads: "self",
+                field: "projectId",
+                label: "expense override",
+              },
+              {
+                key: "purchase",
+                reads: "purchase",
+                field: "defaultProjectId",
+                label: "purchase default",
+              },
+              {
+                key: "householdFood",
+                reads: "product.category",
+                hierarchy: true,
+                field: "feature",
+                label: "household food default",
+                explain: "reference",
+              },
+            ],
+          },
         },
         explanation: {
           evidence: { kind: "contextProject", allocated: true },

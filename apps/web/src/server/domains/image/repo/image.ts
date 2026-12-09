@@ -35,6 +35,7 @@ import {
   type StoredImageEmbeddedMetadata,
 } from "@cubby/schemas/image";
 import {
+  attachableImageEntity,
   attachableImageEntityId,
   attachmentRoleForEntity,
   IMAGE_METADATA_REVISION,
@@ -634,36 +635,48 @@ export const setImagePerceptualHashes = async (
 
 type NamedSubject = { name: string; shortcode: string; deletedAt: Date | null };
 
+/**
+ * Owners whose association label is domain-shaped (a Purchase's order, a
+ * garden entry's kind, date and place, a meal's name or date); every other
+ * owner a declaration gives image storage is named by its own `name`.
+ */
+const LABELED_IMAGE_OWNERS = ["purchase", "gardenEntry", "meal"] as const;
+type NamedImageOwner = Exclude<
+  AttachableImageEntity,
+  (typeof LABELED_IMAGE_OWNERS)[number]
+>;
+const isNamedImageOwner = (
+  entity: AttachableImageEntity,
+): entity is NamedImageOwner =>
+  !LABELED_IMAGE_OWNERS.some((owner) => owner === entity);
+const namedImageOwners =
+  attachableImageEntity.options.filter(isNamedImageOwner);
+
 type ImageWithRelations = typeof image.$inferSelect & {
-  attachments: Array<{
-    role: "attachment" | "cover" | "logo";
-    product: NamedSubject | null;
-    location: NamedSubject | null;
-    recipe: NamedSubject | null;
-    project: NamedSubject | null;
-    purchase: {
-      orderId: string | null;
-      displayLabel: string | null;
-      shortcode: string;
-      deletedAt: Date | null;
-    } | null;
-    gardenEntry: {
-      kind: string;
-      observedOn: string;
-      shortcode: string;
-      deletedAt: Date | null;
-      location: { name: string };
-    } | null;
-    meal: {
-      name: string | null;
-      date: string;
-      shortcode: string;
-      deletedAt: Date | null;
-    } | null;
-    task: NamedSubject | null;
-    cookbook: NamedSubject | null;
-    vendor: NamedSubject | null;
-  }>;
+  attachments: Array<
+    {
+      role: "attachment" | "cover" | "logo";
+      purchase: {
+        orderId: string | null;
+        displayLabel: string | null;
+        shortcode: string;
+        deletedAt: Date | null;
+      } | null;
+      gardenEntry: {
+        kind: string;
+        observedOn: string;
+        shortcode: string;
+        deletedAt: Date | null;
+        location: { name: string };
+      } | null;
+      meal: {
+        name: string | null;
+        date: string;
+        shortcode: string;
+        deletedAt: Date | null;
+      } | null;
+    } & Record<NamedImageOwner, NamedSubject | null>
+  >;
 };
 
 // Mirrors `GARDEN_ENTRY_KIND_LABELS` in `~/server/domains/garden/repo` (private
@@ -1092,15 +1105,11 @@ const attachmentAssociation = (
       entityName: meal.name?.trim() || meal.date,
       role,
     };
-  return (
-    named("product", attachment.product) ??
-    named("location", attachment.location) ??
-    named("recipe", attachment.recipe) ??
-    named("project", attachment.project) ??
-    named("task", attachment.task) ??
-    named("cookbook", attachment.cookbook) ??
-    named("vendor", attachment.vendor)
-  );
+  for (const owner of namedImageOwners) {
+    const association = named(owner, attachment[owner]);
+    if (association) return association;
+  }
+  return null;
 };
 
 /**
@@ -1125,16 +1134,20 @@ const imageAssociations = (
   );
 };
 
+const namedImageOwnerRead = {
+  columns: { name: true, shortcode: true, deletedAt: true },
+} as const;
+
 /** Shared relation config for loading entity associations with soft-delete filtering */
 const imageEntityRelations = {
   attachments: {
     columns: { role: true },
     // One of these is non-null per row: the attachment's subject.
     with: {
-      product: { columns: { name: true, shortcode: true, deletedAt: true } },
-      location: { columns: { name: true, shortcode: true, deletedAt: true } },
-      recipe: { columns: { name: true, shortcode: true, deletedAt: true } },
-      project: { columns: { name: true, shortcode: true, deletedAt: true } },
+      // SAFETY: built from every named owner, so each key holds the same read.
+      ...(Object.fromEntries(
+        namedImageOwners.map((owner) => [owner, namedImageOwnerRead]),
+      ) as Record<NamedImageOwner, typeof namedImageOwnerRead>),
       purchase: {
         columns: {
           orderId: true,
@@ -1157,9 +1170,6 @@ const imageEntityRelations = {
       meal: {
         columns: { name: true, date: true, shortcode: true, deletedAt: true },
       },
-      task: { columns: { name: true, shortcode: true, deletedAt: true } },
-      cookbook: { columns: { name: true, shortcode: true, deletedAt: true } },
-      vendor: { columns: { name: true, shortcode: true, deletedAt: true } },
     },
   },
 } as const;

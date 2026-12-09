@@ -24,9 +24,11 @@ import { fieldPolicyValue } from "../field-policy-fields";
 import { photoCategoryKeys } from "../photo-categories";
 import { listGroupMetricKeys } from "./list-group-metrics";
 import { createRelationships } from "./relationships";
+import { entitySchema } from "../entity-core";
 import {
   edgeDefinitionSchema,
   edgeRelationship,
+  fkEdge,
   type EdgeDefinition,
 } from "./edges";
 import { entityRelationMetadataSchema } from "./relationship-shape";
@@ -913,6 +915,47 @@ const buildMetadataSchemas = () => {
                         .optional(),
                     }),
                   ]),
+                )
+                .min(1),
+            })
+            .optional(),
+          /**
+           * A guarded policy chain: the ordered rungs a repository resolver
+           * reads when a plain fallback (`inherit`) cannot express its
+           * eligibility rules. The first rung that decides wins. Each rung
+           * names the record it reads (`reads`: `"self"`, or a dotted path of
+           * to-one references, optionally walking the last record's
+           * `hierarchy`), the stored `field` it reads there, and the
+           * `label` an explanation shows. A `blocks` rung reads a boolean that,
+           * when true, decides a deliberate empty value. `explain` picks the
+           * record an explanation names: the record read, or the record the
+           * field references.
+           * The generator compiles the paths; runtime helpers render the
+           * precedence, the "inherited from" label and record, and the set
+           * of rows a change to any record on a path can reach. Eligibility
+           * guards stay in the repository and may read only records on a
+           * declared path.
+           */
+          chain: z
+            .strictObject({
+              rungs: z
+                .array(
+                  z.strictObject({
+                    key: nonEmptyString(),
+                    reads: nonEmptyString(),
+                    hierarchy: z.literal(true).optional(),
+                    field: nonEmptyString(),
+                    label: nonEmptyString(),
+                    labelWhen: z
+                      .strictObject({
+                        field: nonEmptyString(),
+                        value: nonEmptyString(),
+                        label: nonEmptyString(),
+                      })
+                      .optional(),
+                    blocks: z.literal(true).optional(),
+                    explain: z.enum(["record", "reference"]).optional(),
+                  }),
                 )
                 .min(1),
             })
@@ -3417,6 +3460,64 @@ export function defineEntityModel<const T extends EntityInput>(
   };
 }
 
+const GALLERY_ATTACHMENT_COLUMN = "EntityAttachment.entityId";
+/** Marks the attachment edge a gallery declaration implies. */
+export const DERIVED_GALLERY_EDGE_NOTE =
+  "Derived from capabilities.images.storage.";
+
+/**
+ * A gallery is a declaration: an entity that stores its own gallery images
+ * and declares no attachment edge of its own gets the one every gallery
+ * shares, so its edge override, delete policy, and image association follow
+ * from `capabilities.images.storage` alone. An entity whose attachments need
+ * different wording or a different disposition still declares the edge.
+ */
+const galleryAttachmentEdge = (declaration: EntityInput): EdgeDefinition[] => {
+  if (declaration.capabilities?.images?.storage !== "gallery") return [];
+  const edges = declaration.edges ?? [];
+  if (
+    edges.some(
+      (edge) =>
+        "storage" in edge &&
+        edge.storage.kind === "foreign-key" &&
+        edge.storage.column === GALLERY_ATTACHMENT_COLUMN,
+    )
+  )
+    return [];
+  const order =
+    Math.max(
+      -1,
+      ...edges.flatMap((edge) =>
+        "policies" in edge && "to" in edge.policies
+          ? [edge.policies.to.delete, edge.policies.to.merge].map((policy) =>
+              policy.kind === "disposition" ? policy.order : -1,
+            )
+          : [],
+      ),
+    ) + 1;
+  const noun = declaration.names.singular.toLowerCase();
+  return [
+    fkEdge({
+      column: GALLERY_ATTACHMENT_COLUMN,
+      from: "row:EntityAttachment",
+      to: entitySchema.parse(declaration.key),
+      partitioned: true,
+      note: DERIVED_GALLERY_EDGE_NOTE,
+      toEnd: {
+        role: "media",
+        label: `${noun} photos`,
+        description: `A photo attached to this ${noun}.`,
+      },
+      order,
+      onDelete: {
+        code: "soft-delete-association",
+        effect: "soft-delete",
+        description: `Image associations are soft-deleted with the ${noun}, and each file is deleted too unless something else still references it.`,
+      },
+    }),
+  ];
+};
+
 /** Relationship compilation and read schemas meet only after their independent source types exist. */
 export function defineEntity<
   const T extends EntityInput,
@@ -3445,7 +3546,11 @@ export function defineEntity<const T extends EntityInput>(
   readSchemas?: RawReadSchemas,
 ) {
   const input = relationships(createRelationships(declaration));
-  const edges = [...(declaration.edges ?? []), ...input.edges];
+  const edges = [
+    ...(declaration.edges ?? []),
+    ...galleryAttachmentEdge(declaration),
+    ...input.edges,
+  ];
   return {
     ...declaration,
     edges,

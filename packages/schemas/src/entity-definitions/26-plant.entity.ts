@@ -10,6 +10,8 @@ import {
   attachedImageInputs,
   imageDescriptionInputs,
 } from "./image-description-inputs";
+import { galleryImagesField, galleryWriteFields } from "./image-fields";
+import { imageOut } from "./field-primitives.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { ingredientShortcode, plantShortcode } from "../identifier-fields.js";
 import { plantBreeding, plantVerdict } from "@cubby/schemas/garden-fields";
@@ -372,6 +374,8 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         validation: readOnly(z.string()),
       },
+      ...galleryWriteFields(),
+      galleryImagesField("plant", "Plant", z.array(imageOut)),
       ...recordBaseFields(plantShortcode, { detail: false, list: false }),
     ],
     storage: [
@@ -401,7 +405,7 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     intents: {
       fields: {
-        capture: ["name", "gardenGuideKey"],
+        capture: ["name", "gardenGuideKey", "pendingImageIds"],
         full: [
           "name",
           "gardenGuideKey",
@@ -414,6 +418,9 @@ export const { definition, readSchemas } = defineEntityModel({
           "daysFromTransplantMin",
           "daysFromTransplantMax",
           "notes",
+          "pendingImageIds",
+          "removeImageIds",
+          "imageOrder",
         ],
       },
       create: ["full", "capture"],
@@ -427,6 +434,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ingredient: "ingredientId",
       plantings: { many: "planting" },
       products: { many: "product" },
+      images: { many: "entityAttachment" },
     },
   },
   filters: {
@@ -490,7 +498,25 @@ export const { definition, readSchemas } = defineEntityModel({
   search: { mode: "semantic", inputs: [...imageDescriptionInputs("plant")] },
   capabilities: {
     images: {
-      storage: false,
+      storage: "gallery",
+      ingress: [
+        { kind: "self", routeId: "plant-self" },
+        {
+          kind: "createSelf",
+          routeId: "plant-new",
+          enabled: false,
+          disabledReason:
+            "Plants are named from a seed packet or catalog; add one in Garden first",
+        },
+      ],
+      routing: {
+        category: "plants",
+        candidateFields: ["name", "latinName"],
+        temporalFields: [],
+        lifecycleFilters: [],
+        signals: { ocrFields: ["name"], classifierLabels: [] },
+        abstention: { minimumScore: 0.78, minimumMargin: 0.15 },
+      },
       displaySources: [
         {
           relationPath: ["plantings", "entries"],
@@ -636,6 +662,7 @@ export default defineEntity(
           .named("products", "Seeds and plants"),
         "product.grows-plant",
       ),
+      r.declare(r.images(), "image.plant.images"),
     ],
   }),
   readSchemas,

@@ -4,6 +4,7 @@ import type {
   GeneratedRowSet,
   GeneratedGroupChoice,
   GeneratedInherit,
+  GeneratedChain,
   GeneratedListScope,
   GeneratedListFieldPresentation,
 } from "@cubby/schemas/entity-projection-types";
@@ -20,6 +21,8 @@ export type CompiledEntityListFields = Readonly<{
   terms: Readonly<Record<string, string>>;
   /** Field key → its compiled `resolution.inherit`. */
   inherit: Readonly<Record<string, GeneratedInherit<string>>>;
+  /** Field key → its compiled `resolution.chain`. */
+  chains: Readonly<Record<string, GeneratedChain<string>>>;
   hierarchy: Readonly<{
     parentField: string;
     column: string;

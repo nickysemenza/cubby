@@ -20,6 +20,11 @@ import { getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  chainRung,
+  chainSourceLabelSql,
+  chainValueSql,
+} from "~/server/db/computed/declared-chain";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -71,20 +76,26 @@ export const effectiveExpenseProjectSql = (
 
   return sql<ProjectId | null>`CASE
     WHEN ${lineKind} <> ${principalLine} THEN NULL
-    ELSE COALESCE(
-      CASE WHEN ${storedProjectId} IS NOT NULL THEN (
+    ELSE ${chainValueSql("expense", "projectId", {
+      override: {
+        value: sql`CASE WHEN ${storedProjectId} IS NOT NULL THEN (
         SELECT ${storedProjectId}
         WHERE ${storedProjectId} IN (SELECT id FROM "Project" WHERE ${notDeleted("Project")})
-      ) END,
-      (SELECT CASE WHEN inherited_purchase."defaultProjectId" IS NOT NULL THEN (
+      ) END`,
+      },
+      purchase: {
+        value: sql`(SELECT CASE WHEN inherited_purchase."defaultProjectId" IS NOT NULL THEN (
          SELECT inherited_purchase."defaultProjectId"
          WHERE inherited_purchase."defaultProjectId" IN (SELECT id FROM "Project" WHERE ${notDeleted("Project")})
        ) END
        FROM "Purchase" inherited_purchase
        WHERE inherited_purchase."id" = ${purchaseId}
-         AND ${notDeleted("inherited_purchase")}),
-      ${householdFoodProjectSql(productId, householdTarget)}
-    )
+         AND ${notDeleted("inherited_purchase")})`,
+      },
+      householdFood: {
+        value: householdFoodProjectSql(productId, householdTarget),
+      },
+    })}
   END`;
 };
 
@@ -125,8 +136,17 @@ export const principalExpenseInheritanceSql = (
   alias: string,
   purchaseAlias: string,
 ) => {
-  const projectId = sql<ProjectId | null>`COALESCE(inherited_explicit_project."id", inherited_purchase_project."id",
-      ${householdFoodProjectSql(column(alias, "productId"))})`;
+  const projectId = sql<ProjectId | null>`${chainValueSql(
+    "expense",
+    "projectId",
+    {
+      override: { value: sql`inherited_explicit_project."id"` },
+      purchase: { value: sql`inherited_purchase_project."id"` },
+      householdFood: {
+        value: householdFoodProjectSql(column(alias, "productId")),
+      },
+    },
+  )}`;
   return {
     joins: sql`LEFT JOIN "Project" inherited_explicit_project
       ON inherited_explicit_project."id" = ${column(alias, "projectId")}
@@ -173,17 +193,24 @@ const expenseInheritanceReadProjection = (alias: string) => {
   const lineKind = column(alias, "lineKind");
   const purchaseId = column(alias, "purchaseId");
   const productId = column(alias, "productId");
-  const fallbackProjectId = sql<ProjectId | null>`CASE
-    WHEN ${lineKind} <> ${principalLine} THEN NULL
-    ELSE COALESCE(
-      (SELECT purchase_project."id" FROM "Purchase" inherited_purchase
+  const purchaseProjectId = sql`(SELECT purchase_project."id" FROM "Purchase" inherited_purchase
        JOIN "Project" purchase_project
          ON purchase_project."id" = inherited_purchase."defaultProjectId"
         AND ${notDeleted("purchase_project")}
        WHERE inherited_purchase."id" = ${purchaseId}
-         AND ${notDeleted("inherited_purchase")}),
-      ${householdFoodProjectSql(productId)}
-    ) END`;
+         AND ${notDeleted("inherited_purchase")})`;
+  const fallbackProjectId = sql<ProjectId | null>`CASE
+    WHEN ${lineKind} <> ${principalLine} THEN NULL
+    ELSE ${chainValueSql(
+      "expense",
+      "projectId",
+      {
+        override: { value: column(alias, "projectId") },
+        purchase: { value: purchaseProjectId },
+        householdFood: { value: householdFoodProjectSql(productId) },
+      },
+      { skip: ["override"] },
+    )} END`;
   const fallbackTrade = sql<Trade | null>`CASE
     WHEN ${lineKind} <> ${principalLine} THEN NULL
     ELSE COALESCE(
@@ -195,17 +222,18 @@ const expenseInheritanceReadProjection = (alias: string) => {
   const projectSource = sql<string>`CASE
     WHEN ${lineKind} = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.unclassified)} THEN ${sqlEnumConstant(fieldResolutionSchema.shape.mode, fieldResolutionSchema.shape.mode.enum.none)}
     WHEN ${lineKind} <> ${principalLine} THEN 'purchase allocation'
-    WHEN ${column(alias, "projectId")} IS NOT NULL THEN 'expense override'
-    WHEN EXISTS (
-      SELECT 1 FROM "Purchase" inherited_purchase
-      JOIN "Project" purchase_project
-        ON purchase_project."id" = inherited_purchase."defaultProjectId"
-       AND ${notDeleted("purchase_project")}
-      WHERE inherited_purchase."id" = ${purchaseId}
-        AND ${notDeleted("inherited_purchase")}
-    ) THEN 'purchase default'
-    WHEN ${projectId} IS NOT NULL THEN 'household food default'
-    ELSE ${noSource}
+    ELSE ${chainSourceLabelSql(
+      "expense",
+      "projectId",
+      {
+        // The stored override names its source even when its Project is gone.
+        override: { value: column(alias, "projectId") },
+        purchase: { value: purchaseProjectId },
+        // Reached only after both rungs above declined.
+        householdFood: { value: projectId },
+      },
+      noSource,
+    )}
   END`;
   const tradeSource = sql<string>`CASE
     WHEN ${column(alias, "trade")} IS NOT NULL THEN 'expense override'
@@ -358,6 +386,7 @@ const draftProjectResolution = (
         name: row.effectiveProjectName,
       }
     : null;
+  const purchaseDefault = chainRung("expense", "projectId", "purchase");
   let mode: FieldResolution["mode"] = "inherit";
   let source = "none";
   if (lineKind === "unclassified") {
@@ -367,12 +396,12 @@ const draftProjectResolution = (
     source = "purchase allocation";
   } else if (hasExplicitProject) {
     mode = "explicit";
-    source = "expense override";
+    source = chainRung("expense", "projectId", "override").label;
   } else if (row.effectiveProjectShortcode) {
     source = row.purchaseDefaultProjectShortcode
-      ? "purchase default"
+      ? purchaseDefault.label
       : row.foodDefaulted
-        ? "household food default"
+        ? chainRung("expense", "projectId", "householdFood").label
         : "none";
   }
   return {
@@ -381,7 +410,7 @@ const draftProjectResolution = (
     value: row.effectiveProjectShortcode,
     fallbackValue: row.fallbackProjectShortcode,
     source,
-    sourceEntity: source === "purchase default" ? purchaseRef : projectRef,
+    sourceEntity: source === purchaseDefault.label ? purchaseRef : projectRef,
     matchesFallback:
       row.effectiveProjectShortcode === row.fallbackProjectShortcode,
     canReset: hasExplicitProject,

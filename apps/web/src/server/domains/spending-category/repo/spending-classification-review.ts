@@ -13,6 +13,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
+import { chainReachSql } from "~/server/db/computed/declared-chain";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -293,43 +294,36 @@ const unpriced = (row: ExpenseJointAllocationRow) => row.sourceCents === null;
 /**
  * Live Expenses whose resolution or allocation reads something the draft
  * replaces, widened to every live line of their Purchases because adjustment
- * lines take their principals' categories. A draft replaces only Expense
- * overrides, Product categories, ProductCategory mappings (read by every
- * descendant), Vendor policy (read through the Purchase), and references to
- * merged SpendingCategories. An Expense that reads none of them resolves and
- * allocates identically before and after the draft, so it cannot change, and
- * a later edit to it cannot change this review's outcome. A superset is safe.
+ * lines take their principals' categories. The declared category chain
+ * (`expense.spendingCategoryId.resolution.chain`) names every record a rung
+ * or its eligibility guard reads: the Expense, its Purchase and Vendor, its
+ * Product and that Product's category ancestors. A draft replaces only
+ * Expense overrides, Product categories, ProductCategory mappings (read by
+ * every descendant), Vendor policy, and references to merged
+ * SpendingCategories, so an Expense that reaches none of them resolves and
+ * allocates identically before and after the draft, and a later edit to it
+ * cannot change this review's outcome. A superset is safe.
  */
 async function affectedExpenseIds(
   db: Database,
   draft: ExpenseSpendingCategoryResolutionDraft,
 ): Promise<ExpenseId[]> {
   const ids = (rows: readonly { id: string }[] = []) =>
-    uuidArrayParam(rows.map((row) => row.id));
+    rows.map((row) => row.id);
+  const reach = chainReachSql(
+    "expense",
+    "spendingCategoryId",
+    {
+      expense: ids(draft.expenses),
+      product: ids(draft.products),
+      productCategory: ids(draft.productCategories),
+      vendor: ids(draft.vendors),
+    },
+    { entity: "spendingCategory", ids: ids(draft.categoryRedirects) },
+  );
   const result = await unwrapDb(db).execute<{ id: ExpenseId }>(sql`
-    WITH RECURSIVE d AS (
-      SELECT ${ids(draft.expenses)} AS expenses, ${ids(draft.products)} AS products,
-        ${ids(draft.productCategories)} AS categories, ${ids(draft.vendors)} AS vendors,
-        ${ids(draft.categoryRedirects)} AS merged
-    ), touched_category AS (
-      SELECT c.id FROM "ProductCategory" c, d
-      WHERE c.id = ANY(d.categories) OR c."spendingCategoryId" = ANY(d.merged)
-      UNION
-      SELECT child.id FROM "ProductCategory" child
-      JOIN touched_category t ON child."parentId" = t.id
-    ), seed AS (
-      SELECT e.id, e."purchaseId" FROM d, "Expense" e
-      LEFT JOIN "Product" g ON g.id = e."productId"
-      LEFT JOIN "Purchase" p ON p.id = e."purchaseId"
-      LEFT JOIN "Vendor" v ON v.id = p."vendorId"
-      WHERE ${notDeleted("e")} AND (
-        e.id = ANY(d.expenses)
-        OR e."productId" = ANY(d.products)
-        OR g."categoryId" IN (SELECT id FROM touched_category)
-        OR p."vendorId" = ANY(d.vendors)
-        OR e."spendingCategoryId" = ANY(d.merged)
-        OR p."spendingCategoryId" = ANY(d.merged)
-        OR v."defaultSpendingCategoryId" = ANY(d.merged))
+    WITH seed AS (
+      SELECT e.id, e."purchaseId" FROM "Expense" e WHERE e.id IN (${reach})
     )
     SELECT e.id FROM "Expense" e
     WHERE ${notDeleted("e")} AND (e.id IN (SELECT id FROM seed)

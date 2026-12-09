@@ -6,6 +6,7 @@ export {
 } from "./mutation-writer";
 
 import type { ActorContext } from "@cubby/schemas/context";
+import { entitySchema } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 /**
  * One repository shape for every kernel entity.
@@ -40,6 +41,7 @@ import {
   type AuditableEntity,
   entityManifest,
   isAuditableEntity,
+  isGalleryEntity,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
 import { generatedEntitySort } from "@cubby/schemas/entity-sort";
@@ -73,7 +75,7 @@ import {
   databaseForTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
-import { updateLiveAndReturn } from "~/server/db/helpers/crud";
+import { galleryBinding, updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {
@@ -121,6 +123,7 @@ import {
   savedAuthoredColumns,
   type MutationReceipt,
 } from "./mutation-writer";
+import { isGalleryStoredWrite } from "./stored-writes";
 
 /* -------------------------------------------------------------------------- */
 /* Reads                                                                       */
@@ -304,13 +307,25 @@ export function createEntityReader<
             after: row,
           });
           await fields.settle(tx, actor, { ...row, id: entityId });
+          const detachedImageKeys = await syncOrdinaryGallery(
+            tx,
+            config.entity,
+            values,
+            entityId,
+            data,
+          );
           return readOutput(
             {
               entityId,
               shortcode: identity.shortcode,
               savedColumns: savedAuthoredColumns(row, inserted),
+              ...(detachedImageKeys ? { detachedImageKeys } : {}),
             },
-            async () => publish(await readCreated(tx, entityId), entityId),
+            async () =>
+              withDetachedImages(
+                publish(await readCreated(tx, entityId), entityId),
+                detachedImageKeys,
+              ),
           );
         }),
     });
@@ -318,6 +333,57 @@ export function createEntityReader<
 
   return { getByID, getByIDOrNull, getByShortcode, createWriter };
 }
+
+const galleryEdits = z.object({
+  pendingImageIds: z.array(z.string()).nullish(),
+  removeImageIds: z.array(z.string()).nullish(),
+  imageOrder: z.array(z.string()).nullish(),
+});
+
+/**
+ * An ordinary writer of an entity that stores its own gallery hands the
+ * request's image edits to the shared gallery sync in its transaction, the
+ * same sequence every domain gallery writer runs. Returns the storage keys
+ * of images it detached, for deletion after commit.
+ */
+async function syncOrdinaryGallery(
+  tx: DrizzleTransaction,
+  entity: string,
+  writer: unknown,
+  id: string,
+  data: unknown,
+): Promise<string[] | undefined> {
+  if (!isGalleryStoredWrite(writer)) return undefined;
+  const parsedEntity = entitySchema.parse(entity);
+  if (!isGalleryEntity(parsedEntity)) return undefined;
+  const edits = galleryEdits.parse(data);
+  if (
+    !edits.pendingImageIds?.length &&
+    !edits.removeImageIds?.length &&
+    !edits.imageOrder?.length
+  )
+    return undefined;
+  // Loaded on use: image writers initialize during this module's import cycle.
+  const { syncEntityImages } =
+    await import("~/server/domains/image/repo/entity-image-sync");
+  const { detachedImageKeys } = await syncEntityImages(
+    tx,
+    parsedEntity,
+    galleryBinding(parsedEntity),
+    id,
+    edits,
+  );
+  return detachedImageKeys.length ? detachedImageKeys : undefined;
+}
+
+/** A writer's published result carries the images its gallery sync detached. */
+const withDetachedImages = <Full>(
+  full: Full,
+  detachedImageKeys: string[] | undefined,
+): Full =>
+  detachedImageKeys && typeof full === "object" && full !== null
+    ? { ...full, detachedImageKeys }
+    : full;
 
 /** Take the entity's lane write gate before locking rows, when the entity is gated. */
 async function enterKernelWrite(
@@ -588,17 +654,33 @@ export function createEntityCrud<
       ) =>
         withTransactionOn(db, async (tx) => {
           const prepared = await prepare(tx, selector, data);
+          // The gallery is synced before the row's own update reads it back.
+          const detachedImageKeys = await syncOrdinaryGallery(
+            tx,
+            config.entity,
+            prepare,
+            prepared.id,
+            data,
+          );
           return update(
             tx,
             prepared.id,
             prepared.data,
             actor,
             (readDb, receipt) =>
-              readOutput(receipt, async () =>
-                publish(
-                  await reader.getByID(readDb, receipt.entityId),
-                  receipt.entityId,
-                ),
+              readOutput(
+                {
+                  ...receipt,
+                  ...(detachedImageKeys ? { detachedImageKeys } : {}),
+                },
+                async () =>
+                  withDetachedImages(
+                    publish(
+                      await reader.getByID(readDb, receipt.entityId),
+                      receipt.entityId,
+                    ),
+                    detachedImageKeys,
+                  ),
               ),
           );
         }),

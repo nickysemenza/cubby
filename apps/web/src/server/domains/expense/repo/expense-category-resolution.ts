@@ -1,4 +1,3 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
 import type { FieldResolution } from "@cubby/schemas/field-resolution";
@@ -27,6 +26,12 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  type ChainInputs,
+  chainSourceEntitySql,
+  chainSourceLabelSql,
+  chainValueSql,
+} from "~/server/db/computed/declared-chain";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
@@ -61,10 +66,6 @@ const inheritMode = sqlEnumConstant(
   spendingCategoryMappingMode,
   spendingCategoryMappingMode.enum.inherit,
 );
-const legacyOrigin = sqlEnumConstant(
-  purchaseSpendingCategoryOrigin,
-  purchaseSpendingCategoryOrigin.enum.legacy,
-);
 const mappedMode = sqlEnumConstant(
   spendingCategoryMappingMode,
   spendingCategoryMappingMode.enum.mapped,
@@ -81,14 +82,6 @@ const principalLine = sqlEnumConstant(
   expenseLineKindSchema,
   expenseLineKindSchema.enum.principal,
 );
-const productCategoryEntity = sqlEnumConstant(
-  entitySchema,
-  entitySchema.enum.productCategory,
-);
-const purchaseEntity = sqlEnumConstant(
-  entitySchema,
-  entitySchema.enum.purchase,
-);
 const restaurantProfile = sqlEnumConstant(
   vendorSpendingProfile,
   vendorSpendingProfile.enum.restaurant,
@@ -97,11 +90,6 @@ const sourceOrigin = sqlEnumConstant(
   purchaseSpendingCategoryOrigin,
   purchaseSpendingCategoryOrigin.enum.source,
 );
-const spendingCategoryEntity = sqlEnumConstant(
-  entitySchema,
-  entitySchema.enum.spendingCategory,
-);
-const vendorEntity = sqlEnumConstant(entitySchema, entitySchema.enum.vendor);
 
 const column = (alias: string, key: string) =>
   sql`${sql.identifier(alias.replace(/^"|"$/gu, ""))}.${sql.identifier(key)}`;
@@ -314,42 +302,62 @@ function expenseSpendingCategoryChoiceSql(
       FROM eligibility f
     ), chosen AS (
       SELECT f.*,
-        CASE WHEN f.unclassified THEN NULL::uuid ELSE COALESCE(override_id,context_id,product_mapping_id,
-          CASE WHEN f.principal THEN purchase_category_id END,merchant_id) END AS category_id,
-        CASE WHEN f.unclassified THEN NULL::uuid ELSE COALESCE(context_id,product_mapping_id,
-          CASE WHEN f.principal THEN purchase_category_id END,merchant_id) END AS fallback_id
+        CASE WHEN f.unclassified THEN NULL::uuid ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs())} END AS category_id,
+        CASE WHEN f.unclassified THEN NULL::uuid ELSE ${chainValueSql("expense", "spendingCategoryId", categoryChainInputs(), { skip: ["override"] })} END AS fallback_id
       FROM candidates f
     )`;
 }
 
+/**
+ * Each declared rung's guarded candidate over the choice relation `f`
+ * (`candidates` or `chosen`), with the record its explanation names. The
+ * eligibility guards live in the `eligibility` relation above; the chain
+ * declaration (`expense.spendingCategoryId.resolution.chain`) owns the order,
+ * labels, and named records.
+ */
+const categoryChainInputs = (): ChainInputs<
+  "expense",
+  "spendingCategoryId"
+> => {
+  const vendor = { code: sql`f.vendor_code`, name: sql`f.vendor_name` };
+  const mapping = { code: sql`f.mapping_code`, name: sql`f.mapping_name` };
+  return {
+    override: {
+      value: sql`f.override_id`,
+      ref: { code: sql`c.shortcode`, name: sql`c.name` },
+    },
+    context: { value: sql`f.context_id`, ref: vendor },
+    mapping: { value: sql`f.product_mapping_id`, ref: mapping },
+    purchase: {
+      value: sql`CASE WHEN f.principal THEN f.purchase_category_id END`,
+      ref: { code: sql`f.purchase_code`, name: sql`f.purchase_name` },
+      labelField: sql`f.purchase_category_origin`,
+    },
+    merchant: { value: sql`f.merchant_id`, ref: vendor },
+    blocked: {
+      value: sql`COALESCE(f.mapping_mode=${blockedMode},FALSE)`,
+      ref: mapping,
+    },
+  };
+};
+
 /** Both the canonical resolution and its override-free evidence name the
  * source selected by the choice relation, including a block with no value. */
-const expenseCategorySourceSql =
-  (): SQL => sql`CASE WHEN f.override_id IS NOT NULL THEN jsonb_build_object('entityKind',${spendingCategoryEntity},'entityId',c.shortcode,'name',c.name)
-  WHEN f.context_id IS NOT NULL THEN jsonb_build_object('entityKind',${vendorEntity},'entityId',f.vendor_code,'name',f.vendor_name)
-  WHEN f.product_mapping_id IS NOT NULL THEN jsonb_build_object('entityKind',${productCategoryEntity},'entityId',f.mapping_code,'name',f.mapping_name)
-  WHEN f.purchase_category_id IS NOT NULL AND f.principal THEN jsonb_build_object('entityKind',${purchaseEntity},'entityId',f.purchase_code,'name',f.purchase_name)
-  WHEN f.merchant_id IS NOT NULL THEN jsonb_build_object('entityKind',${vendorEntity},'entityId',f.vendor_code,'name',f.vendor_name)
-  WHEN f.mapping_mode=${blockedMode} THEN jsonb_build_object('entityKind',${productCategoryEntity},'entityId',f.mapping_code,'name',f.mapping_name) ELSE NULL END`;
+const expenseCategorySourceSql = (): SQL =>
+  chainSourceEntitySql("expense", "spendingCategoryId", categoryChainInputs());
 
 export function expenseSpendingCategoryResolutionSql(
   alias: string,
   draft?: ExpenseSpendingCategoryResolutionDraft,
   ignoreOverride = false,
 ): SQL {
-  const principal = sql`${column(alias, "lineKind")} = ${principalLine}`;
   const categoryCatalog = spendingCategoryCatalogSql(draft);
   return sql`(${expenseSpendingCategoryChoiceSql(alias, draft, ignoreOverride)}
     SELECT jsonb_build_object(
       'categoryId',c.id,'fallbackCategoryId',fallback.id,
       'mode',CASE WHEN f.override_id IS NOT NULL THEN ${explicitResolution} WHEN c.id IS NOT NULL THEN ${inheritResolution} ELSE ${noResolution} END,
       'storedValue',f.override_code,'value',c.shortcode,'fallbackValue',fallback.shortcode,
-      'source',CASE WHEN f.override_id IS NOT NULL THEN 'expense override'
-        WHEN f.context_id IS NOT NULL THEN 'vendor food context'
-        WHEN f.product_mapping_id IS NOT NULL THEN 'product category mapping'
-        WHEN f.purchase_category_id IS NOT NULL AND ${principal} THEN CASE WHEN f.purchase_category_origin=${legacyOrigin} THEN 'legacy purchase default; provenance needs review' ELSE 'purchase default' END
-        WHEN f.merchant_id IS NOT NULL THEN 'vendor default'
-        WHEN f.mapping_mode=${blockedMode} THEN 'product category blocked' ELSE ${noResolution} END,
+      'source',${chainSourceLabelSql("expense", "spendingCategoryId", categoryChainInputs(), noResolution)},
       'emptyReason',CASE WHEN c.id IS NULL AND f.mapping_mode=${blockedMode} THEN ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.blocked)} ELSE ${sqlEnumConstant(fieldEmptyReason, fieldEmptyReason.enum.unset)} END,
       'sourceEntity',${expenseCategorySourceSql()},
       'matchesFallback',c.id IS NOT DISTINCT FROM fallback.id,'canReset',f.override_id IS NOT NULL)

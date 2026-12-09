@@ -486,6 +486,14 @@ export const booleanValue = (
   return value;
 };
 
+/**
+ * Entities whose gallery comes from `capabilities.images.storage` alone (the
+ * attachment edge is derived, not declared): their ordinary writers sync the
+ * gallery. An entity that declares its own attachment edge keeps a domain
+ * gallery writer.
+ */
+export const declaredGalleryEntities = new Set<string>();
+
 export const declarationModules = new Map<
   string,
   {

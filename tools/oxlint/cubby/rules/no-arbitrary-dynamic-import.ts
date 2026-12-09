@@ -75,6 +75,7 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
   ]),
   "apps/web/src/server/entity-kernel/repo/repository.ts": new Set([
     "~/server/generic/removal/repo/dispositions",
+    "~/server/domains/image/repo/entity-image-sync",
   ]),
   "apps/web/src/server/operation-runtime/operation.server.ts": new Set([
     "~/server/domains/run/repo/session-operation",

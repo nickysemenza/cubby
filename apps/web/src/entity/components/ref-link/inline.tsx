@@ -77,6 +77,7 @@ export type InlineRefLinkProps = {
   // ("<ingredient> · <variety>" / "<Kind> · <date> · <location>") as `name`.
   | { entity: "planting"; data: MinimalEntityData }
   | { entity: "gardenEntry"; data: MinimalEntityData }
+  | { entity: "plant"; data: MinimalEntityData }
   | {
       entity: "usda-food";
       data: {
@@ -145,6 +146,7 @@ const inlineSpec = (props: InlineRefLinkProps): InlineSpec =>
       { entity: "inventory" },
       { entity: "planting" },
       { entity: "gardenEntry" },
+      { entity: "plant" },
       { entity: "vendor" },
       { entity: "financialAccount" },
       ({ data }) => ({ id: data.id, name: data.name }),
