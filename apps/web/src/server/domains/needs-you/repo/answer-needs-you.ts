@@ -15,6 +15,7 @@ import {
   type NeedsYouQuestionAction,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
+import { linkConfirmedTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import {
   dismissNeedsYouByDedupeKey,
   markNeedsYouAnswered,
@@ -304,6 +305,23 @@ async function applyPairAction(
     });
   }
 
+  // For two bank transactions representing a transfer pair, create the LedgerTransfer directly.
+  if (
+    row.primaryEntity === "financialTransaction" &&
+    row.secondaryEntity === "financialTransaction" &&
+    row.secondaryEntityId
+  ) {
+    const linked = await linkConfirmedTransferPair(
+      tx,
+      {
+        firstTransactionId: row.primaryEntityId,
+        secondTransactionId: row.secondaryEntityId,
+      },
+      actor,
+    );
+    return `Linked ${row.primaryShortcode} and ${row.secondaryShortcode} as ${linked.transferShortcode}.`;
+  }
+
   return `Confirmed ${row.primaryShortcode} and ${row.secondaryShortcode} are the same.`;
 }
 
@@ -388,4 +406,70 @@ export async function answerNeedsYouQuestion(
       notice,
     };
   });
+}
+
+/**
+ * Answers multiple open `NeedsYouQuestion` rows in one cluster inside a single
+ * serialized transaction. Refuses bulk merges on `duplicate_or_conflict` rows.
+ */
+export async function answerNeedsYouCluster(
+  db: Database,
+  actor: ActorContext,
+  input: {
+    clusterKey: string;
+    actionId: string;
+    questionIds: readonly string[];
+  },
+): Promise<{
+  applied: number;
+  skipped: number;
+  remaining: number;
+}> {
+  let applied = 0;
+  let skipped = 0;
+
+  for (const questionId of input.questionIds) {
+    const [row] = await repositoryQueries(db)
+      .select({
+        id: needsYouQuestion.id,
+        kind: needsYouQuestion.kind,
+        clusterKey: needsYouQuestion.clusterKey,
+        status: needsYouQuestion.status,
+      })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, questionId))
+      .limit(1);
+
+    if (
+      !row ||
+      row.status !== needsYouQuestionStatus.enum.open ||
+      row.clusterKey !== input.clusterKey ||
+      row.kind === "duplicate_or_conflict"
+    ) {
+      skipped += 1;
+      continue;
+    }
+
+    await answerNeedsYouQuestion(db, actor, {
+      questionId,
+      actionId: input.actionId,
+    });
+    applied += 1;
+  }
+
+  const remainingRows = await repositoryQueries(db)
+    .select({ id: needsYouQuestion.id })
+    .from(needsYouQuestion)
+    .where(
+      and(
+        eq(needsYouQuestion.clusterKey, input.clusterKey),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    );
+
+  return {
+    applied,
+    skipped,
+    remaining: remainingRows.length,
+  };
 }
