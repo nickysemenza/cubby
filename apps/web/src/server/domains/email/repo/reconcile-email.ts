@@ -166,6 +166,8 @@ function buildEmailOutcomeDetail(input: {
       category: null,
       executor: null,
       reason: null,
+      waitingOn: null,
+      runId: null,
     });
   }
   if (
@@ -177,6 +179,8 @@ function buildEmailOutcomeDetail(input: {
       category: null,
       executor: null,
       reason: input.reason,
+      waitingOn: null,
+      runId: null,
     });
   }
   if (input.askPurchaser && !input.hasPurchaserDecision) {
@@ -185,6 +189,8 @@ function buildEmailOutcomeDetail(input: {
       category: "identity_ambiguity",
       executor: "human",
       reason: purchaserPromptSubject(input.sender, input.subject),
+      waitingOn: null,
+      runId: null,
     });
   }
   return emailImportOutcomeDetail.parse({
@@ -192,6 +198,8 @@ function buildEmailOutcomeDetail(input: {
     category: null,
     executor: null,
     reason: null,
+    waitingOn: null,
+    runId: null,
   });
 }
 
