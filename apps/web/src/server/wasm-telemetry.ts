@@ -3,6 +3,7 @@ import * as Sentry from "@sentry/tanstackstart-react";
 
 import { roundTo } from "~/lib/round-to";
 import { setWasmTrapReporter } from "~/lib/wasm-execution";
+import { setWasmMemorySnapshotProvider } from "~/server/observability/tracing";
 
 const log = createLogger("wasm-memory");
 
@@ -76,7 +77,7 @@ function collectMemorySnapshot(): {
  * invocation span, emitting a log + Sentry breadcrumb only when a module
  * crosses a new MiB high-water step in this isolate.
  */
-export function snapshotWasmMemoryAttributes(): Record<string, number> {
+function snapshotWasmMemoryAttributes(): Record<string, number> {
   const { byModuleKb, totalBytes } = collectMemorySnapshot();
   if (totalBytes === 0) return {};
 
@@ -107,6 +108,8 @@ export function snapshotWasmMemoryAttributes(): Record<string, number> {
     ...(trapCount > 0 ? { "wasm.trap.count": trapCount } : {}),
   };
 }
+
+setWasmMemorySnapshotProvider(snapshotWasmMemoryAttributes);
 
 setWasmTrapReporter((method, error) => {
   trapCount += 1;

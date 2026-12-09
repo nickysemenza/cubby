@@ -16,7 +16,16 @@ import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { withWasmMetrics } from "~/lib/wasm-metrics";
-import { snapshotWasmMemoryAttributes } from "~/server/wasm-telemetry";
+
+type WasmMemorySnapshotProvider = () => Record<string, number>;
+let wasmMemorySnapshotProvider: WasmMemorySnapshotProvider | undefined;
+
+/** Register the server WASM memory telemetry collector for invocation spans. */
+export function setWasmMemorySnapshotProvider(
+  provider: WasmMemorySnapshotProvider,
+): void {
+  wasmMemorySnapshotProvider = provider;
+}
 
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
@@ -136,7 +145,7 @@ export const withInvocationTrace = async <T>(
             "wasm.methods": [...metrics.methods]
               .map(([method, count]) => `${method}:${count}`)
               .join(" "),
-            ...snapshotWasmMemoryAttributes(),
+            ...wasmMemorySnapshotProvider?.(),
           });
           end();
         });
