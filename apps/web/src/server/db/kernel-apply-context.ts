@@ -5,7 +5,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { KernelAuditProvenance } from "@cubby/schemas/kernel/machinery";
+import type { AuditProvenance as KernelAuditProvenance } from "@cubby/schemas/field-provenance";
 
 type ApplyScope = { kind: string; key: string };
 
