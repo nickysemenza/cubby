@@ -40,7 +40,6 @@ import { noErrorToastInHandlerRule } from "./rules/no-error-toast-in-handler.ts"
 import { noHandRolledPluralRule } from "./rules/no-hand-rolled-plural.ts";
 import { noPlainErrorRefusalRule } from "./rules/no-plain-error-refusal.ts";
 import { noRawDeletedAtPredicateRule } from "./rules/no-raw-deleted-at-predicate.ts";
-import { noUncheckedReconcileNowRule } from "./rules/no-unchecked-reconcile-now.ts";
 import { noEntityRosterRule } from "./rules/no-entity-roster.ts";
 import { noRecordSetQueryExpansionRule } from "./rules/no-record-set-query-expansion.ts";
 import { noRawEnumLiteralInSqlRule } from "./rules/no-raw-enum-literal-in-sql.ts";
@@ -51,7 +50,6 @@ import {
   noUnstableHookDefaultRule,
   requireUseQueriesCombineRule,
 } from "./rules/react-query-patterns.ts";
-import { requireLiveRecordKeyFilterRule } from "./rules/require-live-record-key-filter.ts";
 import { requireSoftDeleteFilterRule } from "./rules/require-soft-delete-filter.ts";
 import {
   noRqbObjectWhereRule,
@@ -110,7 +108,6 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-raw-console": noRawConsoleRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,
     "no-plain-error-refusal": noPlainErrorRefusalRule,
-    "no-unchecked-reconcile-now": noUncheckedReconcileNowRule,
     "no-entity-roster": noEntityRosterRule,
     "no-raw-enum-literal-in-sql": noRawEnumLiteralInSqlRule,
     "no-record-set-query-expansion": noRecordSetQueryExpansionRule,
@@ -119,7 +116,6 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-swallowed-catch": noSwallowedCatchRule,
     "no-unsafe-identifiers": noUnsafeIdentifiersRule,
     "purchase-agent-boundary": purchaseAgentBoundaryRule,
-    "require-live-record-key-filter": requireLiveRecordKeyFilterRule,
     "require-soft-delete-filter": requireSoftDeleteFilterRule,
   },
 });
