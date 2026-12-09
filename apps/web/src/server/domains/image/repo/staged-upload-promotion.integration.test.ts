@@ -1,4 +1,5 @@
 import type { ImageId } from "@cubby/schemas/identifiers";
+import { productCreateWithInventoryInput } from "@cubby/schemas/product-capture";
 import { testShortcode } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, isNull } from "drizzle-orm";
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "~/server/db/helpers/core";
 import { entityAttachment, image, location } from "~/server/db/schema";
 import { createLocation } from "~/server/domains/location/repo/crud";
+import { createProductWithInventory } from "~/server/domains/product/repo/capture";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -304,5 +306,67 @@ describe("staged uploads on gallery writes", () => {
     );
     expect(locationId).toBeTruthy();
     expect(await liveOwners(staged.id)).toEqual(["location"]);
+  });
+
+  it("binds staged product photos before product.createWithInventory opens its transaction and preserves staging on failed placement", async () => {
+    const staged = await createStagedUpload(
+      ctx.db,
+      storage.objects,
+      "capture-product",
+    );
+    const shelf = await createLocation(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic capture shelf", type: "shelf" }),
+      TEST_ACTOR,
+    );
+
+    // Placement fails inside the transaction (unknown location): both the
+    // product and staged-upload adoption roll back, keeping the staged upload
+    // retryable.
+    await expect(
+      createProductWithInventory(
+        context(),
+        productCreateWithInventoryInput.parse({
+          product: {
+            name: "misc: Synthetic capture clamp",
+            brandId: null,
+            pendingImageIds: [staged.shortcode],
+          },
+          inventory: {
+            locationId: testShortcode("location", "ZZZZ"),
+            placement: "stock",
+            amount: { value: 1, unit: "each" },
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "LOCATION_NOT_FOUND" });
+
+    expect(await imageRow(staged.id)).toMatchObject({
+      status: "PENDING",
+      key: staged.key,
+    });
+    expect([...storage.objects.keys()]).toEqual([staged.key]);
+    expect(await liveOwners(staged.id)).toEqual([]);
+
+    const committed = await createProductWithInventory(
+      context(),
+      productCreateWithInventoryInput.parse({
+        product: {
+          name: "misc: Synthetic capture clamp",
+          brandId: null,
+          pendingImageIds: [staged.shortcode],
+        },
+        inventory: {
+          locationId: shelf.id,
+          placement: "stock",
+          amount: { value: 1, unit: "each" },
+        },
+      }),
+    );
+
+    expect(committed.product.id).toBeTruthy();
+    expect(committed.inventory.id).toBeTruthy();
+    await expectVerifiedCopy(staged);
+    expect(await liveOwners(staged.id)).toEqual(["product"]);
   });
 });

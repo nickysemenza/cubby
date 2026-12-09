@@ -108,7 +108,7 @@ runs:
       run: |
         set -euo pipefail
         fingerprint="$(node scripts/ensure.ts apple-ffi --fingerprint)"
-        echo "key=apple-ffi-output-v1-${RUNNER_OS}-${CUBBY_FFI_TARGETS}-${CUBBY_FFI_PROFILE}-${fingerprint}" >> "$GITHUB_OUTPUT"
+        echo "key=apple-ffi-output-v1-${RUNNER_OS}-${CUBBY_FFI_TARGETS//,/-}-${CUBBY_FFI_PROFILE}-${fingerprint}" >> "$GITHUB_OUTPUT"
         echo "CUBBY_FFI_SETUP_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
 
     - name: Restore target-specific Apple FFI output
