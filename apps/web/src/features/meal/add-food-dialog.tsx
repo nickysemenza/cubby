@@ -28,11 +28,10 @@ import {
   getIngredientMappings,
 } from "~/lib/unit-mapping-utils";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
-import { Button } from "~/ui/primitives/button";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
-import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FoodAmountEditor } from "./food-amount-editor";
@@ -46,6 +45,12 @@ const MACRO_FIELDS = [
 const NO_SUGGESTED_UNITS: string[] = [];
 type EditableFood = Exclude<MealNutritionFood, { sourceKind: "recipe" }>;
 type FoodKind = EditableFood["sourceKind"] | "recipe";
+const FOOD_SOURCES = [
+  { value: "product", label: "Product" },
+  { value: "ingredient", label: "Ingredient" },
+  { value: "recipe", label: "Recipe" },
+  { value: "manual", label: "Manual" },
+] as const satisfies readonly (PickerOption & { value: FoodKind })[];
 
 export function AddFoodDialog(props: {
   mealId: MealShortcode;
@@ -215,33 +220,24 @@ function FoodSourceTabs({
   setError: (error: string | null) => void;
 }) {
   return (
-    <Row gap="sm" aria-label="Food source">
-      {(["product", "ingredient", "recipe", "manual"] as const)
-        .filter((source) => source !== "recipe" || onRecipe)
-        .map((source) => (
-          <Button
-            key={source}
-            className="min-h-11 flex-1"
-            variant={kind === source ? "default" : "outline"}
-            aria-pressed={kind === source}
-            onClick={() => {
-              setKind(source);
-              draft.setAmountIsValid(
-                draft.amount != null || source === "manual",
-              );
-              setError(null);
-            }}
-          >
-            {source === "product"
-              ? "Product"
-              : source === "ingredient"
-                ? "Ingredient"
-                : source === "recipe"
-                  ? "Recipe"
-                  : "Manual"}
-          </Button>
-        ))}
-    </Row>
+    <Picker
+      mode="segmented"
+      label="Food source"
+      className="w-full *:flex-1"
+      options={FOOD_SOURCES.filter(
+        (source) => source.value !== "recipe" || onRecipe,
+      )}
+      value={kind}
+      onValueChange={(value) => {
+        const source = FOOD_SOURCES.find((option) => option.value === value);
+        if (!source) return;
+        setKind(source.value);
+        draft.setAmountIsValid(
+          draft.amount != null || source.value === "manual",
+        );
+        setError(null);
+      }}
+    />
   );
 }
 

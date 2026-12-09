@@ -18,6 +18,8 @@ import { type RefObject, useState } from "react";
 import { EntityIcon, entityLabel } from "~/entity/entities";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+import { Picker } from "~/ui/forms/picker";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
@@ -28,6 +30,15 @@ import { LazyTooltip } from "~/ui/primitives/tooltip";
 import type { GraphSubgraphRollup } from "./graph-flow-types";
 
 export type GraphViewMode = "map" | "list";
+
+const VIEW_MODE_OPTIONS = [
+  { value: "map", label: "Map", icon: <GraphIcon className="size-3.5" /> },
+  {
+    value: "list",
+    label: "Paths list",
+    icon: <ListBulletsIcon className="size-3.5" />,
+  },
+] as const satisfies readonly (PickerOption & { value: GraphViewMode })[];
 
 export interface GraphPinnedRootItem {
   key: string;
@@ -325,39 +336,19 @@ function DepthAndViewSection({
         </fieldset>
       </div>
 
-      <fieldset
-        aria-label="View mode"
-        className="m-0 grid grid-cols-2 gap-1 rounded-md border-0 bg-muted p-0.5"
-      >
-        <button
-          type="button"
-          aria-pressed={viewMode === "map"}
-          onClick={() => onViewModeChange("map")}
-          className={cn(
-            "inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-            viewMode === "map"
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <GraphIcon className="size-3.5" aria-hidden />
-          <span>Map</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={viewMode === "list"}
-          onClick={() => onViewModeChange("list")}
-          className={cn(
-            "inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-            viewMode === "list"
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <ListBulletsIcon className="size-3.5" aria-hidden />
-          <span>Paths list</span>
-        </button>
-      </fieldset>
+      <Picker
+        mode="segmented"
+        label="View mode"
+        className="w-full *:flex-1"
+        options={VIEW_MODE_OPTIONS}
+        value={viewMode}
+        onValueChange={(value) => {
+          const next = VIEW_MODE_OPTIONS.find(
+            (option) => option.value === value,
+          );
+          if (next) onViewModeChange(next.value);
+        }}
+      />
     </section>
   );
 }

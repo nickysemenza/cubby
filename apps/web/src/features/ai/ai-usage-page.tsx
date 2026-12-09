@@ -639,6 +639,12 @@ function DimensionSelect({
 
 /** The summary window the Usage tab opens with; the route loader starts it. */
 export const AI_USAGE_DEFAULT_DAYS = 7;
+const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [7, 30, 90].map(
+  (value) => ({ value: String(value), label: `${value}d` }),
+);
+const RECENT_LIMIT_OPTIONS: readonly PickerOption[] = [25, 50, 100, 200].map(
+  (value) => ({ value: String(value), label: String(value) }),
+);
 
 const USAGE_METRICS = [
   "Calls",
@@ -769,30 +775,28 @@ export function AiUsagePage() {
   return (
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
-        <Row gap="sm" wrap>
-          {[7, 30, 90].map((value) => (
-            <Button
-              key={value}
-              type="button"
-              variant={days === value ? "secondary" : "outline"}
-              onClick={() => setDays(value)}
-            >
-              {value}d
-            </Button>
-          ))}
-        </Row>
+        <Picker
+          mode="segmented"
+          label="Usage window"
+          options={USAGE_WINDOW_OPTIONS}
+          value={String(days)}
+          onValueChange={(value) => {
+            if (value) setDays(Number(value));
+          }}
+        />
         <Row gap="sm" align="center" wrap>
-          <span className="text-sm text-muted-foreground">Recent calls</span>
-          {[25, 50, 100, 200].map((value) => (
-            <Button
-              key={value}
-              type="button"
-              variant={recentLimit === value ? "secondary" : "outline"}
-              onClick={() => setRecentLimit(value)}
-            >
-              {value}
-            </Button>
-          ))}
+          <span aria-hidden className="text-sm text-muted-foreground">
+            Recent calls
+          </span>
+          <Picker
+            mode="segmented"
+            label="Recent calls"
+            options={RECENT_LIMIT_OPTIONS}
+            value={String(recentLimit)}
+            onValueChange={(value) => {
+              if (value) setRecentLimit(Number(value));
+            }}
+          />
         </Row>
       </Row>
 

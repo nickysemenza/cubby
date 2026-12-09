@@ -13,6 +13,7 @@ import { type Control, Controller } from "react-hook-form";
 import { roundTo } from "~/lib/round-to";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { FieldLabel } from "~/ui/primitives/field";
@@ -28,6 +29,15 @@ import {
   type useIngredientImport,
 } from "./ingredient-preview-table";
 import type { RecipeFormValues } from "./types";
+
+const TEXT_IMPORT_MODES = [
+  {
+    value: "prose",
+    label: "Extract prose / Markdown",
+    icon: <SparkleIcon />,
+  },
+  { value: "lines", label: "Line-by-line", icon: <ClipboardTextIcon /> },
+] as const;
 
 type RichInstruction = Parameters<typeof formatRichText>[0];
 
@@ -471,26 +481,18 @@ export function ImportToolsPanel({
         )}
       >
         <Row wrap align="center" justify="between" gap="sm">
-          <Row gap="xs">
-            <Button
-              type="button"
-              variant={textImportMode === "prose" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => onTextImportModeChange("prose")}
-            >
-              <SparkleIcon className="mr-1.5 size-3.5" />
-              Extract prose / Markdown
-            </Button>
-            <Button
-              type="button"
-              variant={textImportMode === "lines" ? "secondary" : "ghost"}
-              size="sm"
-              onClick={() => onTextImportModeChange("lines")}
-            >
-              <ClipboardTextIcon className="mr-1.5 size-3.5" />
-              Line-by-line
-            </Button>
-          </Row>
+          <Picker
+            mode="segmented"
+            label="Text import mode"
+            options={TEXT_IMPORT_MODES}
+            value={textImportMode}
+            onValueChange={(value) => {
+              const mode = TEXT_IMPORT_MODES.find(
+                (option) => option.value === value,
+              );
+              if (mode) onTextImportModeChange(mode.value);
+            }}
+          />
           <Description size="xs">
             {textImportMode === "prose"
               ? "Paste a full recipe, newsletter, or Markdown note — extracts title, yield, times, sections, and steps."

@@ -18,7 +18,7 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { parseUsdaFoodRef } from "~/ui/forms/parse-usda-food-ref";
 import { Picker } from "~/ui/forms/picker";
-import { Button } from "~/ui/primitives/button";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Row } from "~/ui/surfaces/row";
@@ -48,7 +48,11 @@ const SCOPE_DATA_TYPES = {
   generic: ["foundation_food", "sr_legacy_food", "survey_fndds_food"],
   branded: ["branded_food"],
 } satisfies Record<SearchScope, DataType[] | undefined>;
-const SCOPES: SearchScope[] = ["all", "generic", "branded"];
+const SCOPES = [
+  { value: "all", label: "All" },
+  { value: "generic", label: "Generic" },
+  { value: "branded", label: "Branded" },
+] as const satisfies readonly (PickerOption & { value: SearchScope })[];
 
 /**
  * Searches USDA foods by name and reports the picked food to the parent. Unlike
@@ -195,20 +199,16 @@ export function UsdaFoodSearchField({
 
   return (
     <FormFieldGroup label={label}>
-      <Row gap="xs">
-        {SCOPES.map((s) => (
-          <Button
-            key={s}
-            type="button"
-            size="sm"
-            variant={scope === s ? "secondary" : "outline"}
-            className="h-6 px-2 text-xs capitalize"
-            onClick={() => setScope(s)}
-          >
-            {s}
-          </Button>
-        ))}
-      </Row>
+      <Picker
+        mode="segmented"
+        label="USDA search scope"
+        options={SCOPES}
+        value={scope}
+        onValueChange={(value) => {
+          const next = SCOPES.find((option) => option.value === value);
+          if (next) setScope(next.value);
+        }}
+      />
       <Row align="center" gap="sm">
         <div className="flex-1">
           <Picker

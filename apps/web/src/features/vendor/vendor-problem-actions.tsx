@@ -10,11 +10,18 @@ import type { WorkActionProps } from "~/entity/work-queue/work-actions";
 import { ProblemItemsAction } from "~/features/work-queue/problem-items-action";
 import { vendor } from "~/integrations/tanstack-query/generated/domains/vendor.gen";
 import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
 /** `1 purchase` / `4 purchases` — a vendor's weight in the merge decision. */
 const purchases = (n: number) => countLabel(n, "purchase");
+
+const ORDER_CHOICES = [
+  { value: "same", label: "Same order" },
+  { value: "distinct", label: "Separate orders" },
+] as const;
+const BLOCKED_FOLD = "These Purchases cannot be folded safely.";
 
 export function DuplicateVendorMergeFix({
   variant,
@@ -148,29 +155,28 @@ export function VendorMergeReview({
                 <EntityRefLink entity="purchase" id={absorbed} />
               </RecordPillHost>
             </legend>
-            <div className="flex flex-wrap gap-1">
-              {(["same", "distinct"] as const).map((value) => (
-                <Button
-                  key={value}
-                  size="sm"
-                  variant={choice?.choice === value ? "default" : "outline"}
-                  aria-pressed={choice?.choice === value}
-                  disabled={value === "same" && blocked}
-                  onClick={() =>
-                    setOrderChoices((previous) => [
-                      ...previous.filter((item) => item.absorbed !== absorbed),
-                      { survivor, absorbed, choice: value },
-                    ])
-                  }
-                >
-                  {value === "same" ? "Same order" : "Separate orders"}
-                </Button>
-              ))}
-            </div>
+            <Picker
+              mode="segmented"
+              label={`Order ${orderId}`}
+              options={ORDER_CHOICES.map((option) =>
+                option.value === "same" && blocked
+                  ? { ...option, disabledReason: BLOCKED_FOLD }
+                  : option,
+              )}
+              value={choice?.choice ?? null}
+              onValueChange={(value) => {
+                const next = ORDER_CHOICES.find(
+                  (option) => option.value === value,
+                );
+                if (!next) return;
+                setOrderChoices((previous) => [
+                  ...previous.filter((item) => item.absorbed !== absorbed),
+                  { survivor, absorbed, choice: next.value },
+                ]);
+              }}
+            />
             {blocked && (
-              <p className="text-xs text-muted-foreground">
-                These Purchases cannot be folded safely.
-              </p>
+              <p className="text-xs text-muted-foreground">{BLOCKED_FOLD}</p>
             )}
           </fieldset>
         );

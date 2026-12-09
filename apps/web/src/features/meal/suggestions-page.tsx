@@ -6,8 +6,8 @@ import { cn } from "cn";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
 import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
+import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QuerySection } from "~/ui/primitives/query-section";
@@ -54,19 +54,16 @@ export function MealSuggestionsPage({
 
   return (
     <Stack>
-      <Row align="center" wrap gap="sm">
-        {mealSuggestionFilters.map((f) => (
-          <Button
-            key={f.label}
-            type="button"
-            size="sm"
-            variant={activeFilter.value === f.value ? "default" : "outline"}
-            onClick={() => onFilterChange(f.value)}
-          >
-            {f.label}
-          </Button>
-        ))}
-      </Row>
+      <Picker
+        mode="segmented"
+        label="Recipe readiness"
+        options={mealSuggestionFilters}
+        value={activeFilter.value}
+        onValueChange={(value) => {
+          const next = mealSuggestionFilters.find((f) => f.value === value);
+          if (next) onFilterChange(next.value);
+        }}
+      />
 
       {/* Keyed by the read: another filter shows its own placeholder, never
           the previous filter's recipes. */}
