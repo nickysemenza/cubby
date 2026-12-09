@@ -53,13 +53,13 @@ const emailTrackingKeys = z.array(
 export type EmailTrackingKeys = z.infer<typeof emailTrackingKeys>;
 
 /** Where a deterministic structured signal came from. */
-export const emailStructuredSignalSource = z.enum([
+const emailStructuredSignalSource = z.enum([
   "json_ld",
   "microdata",
   "carrier_email",
 ]);
 /** A carrier-direct notification feed Cubby parses without a model. */
-export const emailCarrierFeed = z.enum([
+const emailCarrierFeed = z.enum([
   "usps_informed_delivery",
   "usps_expected_delivery",
   "ups_my_choice",

@@ -27,7 +27,7 @@ export const SHIPMENT_TRACKING_GRAMMAR = {
  * which canonical Vendor to look up. LaserShip merged into OnTrac and Cirro
  * rebranded as GOFO, so their legacy spellings resolve to the current family.
  */
-export const SHIPMENT_CARRIER_FAMILIES = [
+const SHIPMENT_CARRIER_FAMILIES = [
   "UPS",
   "FedEx",
   "USPS",

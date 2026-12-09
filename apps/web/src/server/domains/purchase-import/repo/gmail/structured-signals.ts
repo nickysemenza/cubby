@@ -226,7 +226,7 @@ export function jsonLdSignals(html: string) {
  * `Invoice` scope. Nested scopes are flattened: microdata in mail is shallow,
  * and the caller treats every value as a hint a writer verifies.
  */
-export function microdataSignals(html: string) {
+function microdataSignals(html: string) {
   const parcels: EmailStructuredParcel[] = [];
   const orders: EmailStructuredOrder[] = [];
   const scope =
@@ -299,7 +299,7 @@ export function selectTrackingLinks(
 }
 
 /** `selectTrackingLinks` with secrets redacted, as the Email retains them. */
-export function trackingLinkCandidates(
+function trackingLinkCandidates(
   links: readonly { href: string; text: string }[],
 ): EmailStructuredSignals["trackingLinks"] {
   return selectTrackingLinks(links).map((link) => ({

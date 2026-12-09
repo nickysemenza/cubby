@@ -119,7 +119,7 @@ function statusLine(
 }
 
 /** Deterministic reading of a page's Markdown, or null for an unknown layout. */
-export function parseTrackingPageText(
+function parseTrackingPageText(
   markdown: string,
   expectedNumbers: readonly string[],
   today: string,
@@ -149,7 +149,7 @@ export function parseTrackingPageText(
 }
 
 /** Model parcels whose every reported value is copied from the page. */
-export function verifiedModelParcels(
+function verifiedModelParcels(
   output: TrackingPageExtraction,
   markdown: string,
   today: string,

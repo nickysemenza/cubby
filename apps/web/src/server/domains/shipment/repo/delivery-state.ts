@@ -17,7 +17,7 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
  * One Shipment's delivery progress derived from its current observations.
  * `null` means the parcel was cancelled or returned and no longer counts.
  */
-export const shipmentDeliveryStatus = z.enum([
+const shipmentDeliveryStatus = z.enum([
   "delivered",
   "out_for_delivery",
   "in_transit",
@@ -25,14 +25,14 @@ export const shipmentDeliveryStatus = z.enum([
   "exception",
   "pending",
 ]);
-export type ShipmentDeliveryStatus = z.infer<typeof shipmentDeliveryStatus>;
+type ShipmentDeliveryStatus = z.infer<typeof shipmentDeliveryStatus>;
 
 /**
  * An order's delivery progress across its Shipments. Shop's raw
  * `ShopOrder.deliveryStatus` stays the upstream snapshot; this is Cubby's
  * cross-source projection.
  */
-export const effectiveDeliveryStatus = z.enum([
+const effectiveDeliveryStatus = z.enum([
   "delivered",
   "delivered_partially",
   "out_for_delivery",
@@ -44,7 +44,7 @@ export const effectiveDeliveryStatus = z.enum([
 export type EffectiveDeliveryStatus = z.infer<typeof effectiveDeliveryStatus>;
 
 /** A parcel with no scan this long past its creation, last event and ETA is stale. */
-export const STALE_SHIPMENT_DAYS = 30;
+const STALE_SHIPMENT_DAYS = 30;
 
 export type ShipmentDeliveryState = {
   id: string;
@@ -138,7 +138,7 @@ const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
 
 /** Delivery state of live Shipments, by Shipment id. */
-export async function loadShipmentDeliveryStates(
+async function loadShipmentDeliveryStates(
   db: Database | DrizzleTransaction,
   shipmentIds: readonly string[],
 ): Promise<Map<string, ShipmentDeliveryState>> {

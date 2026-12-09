@@ -73,7 +73,7 @@ type Polled = FetchShipmentTrackingLinksOut["polled"][number];
  * pages they open. Carrier pages and anything outside the allowlist are
  * reported but never registered.
  */
-export async function registerEmailTrackingLinks(
+async function registerEmailTrackingLinks(
   db: Database,
   emailId: string,
   ports: TrackingLinkPorts = {},
@@ -216,7 +216,7 @@ function parcelEvidence(
 }
 
 /** Fetches one registered page now, records its parcels and reschedules it. */
-export async function pollTrackingLink(
+async function pollTrackingLink(
   db: Database,
   link: TrackingLinkRow,
   ports: TrackingLinkPorts & { actor?: ActorContext } = {},

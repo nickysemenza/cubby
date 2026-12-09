@@ -93,7 +93,7 @@ const transientImportRetry = (evidenceRevision?: string) => {
  * retry instead, so the Email's next admission (a successor or discovery)
  * attempts the same revision without exhausting it.
  */
-export const refundTransientImportAttempt = sql`CASE WHEN ${emailTable.importAttempts} IS NULL THEN NULL
+const refundTransientImportAttempt = sql`CASE WHEN ${emailTable.importAttempts} IS NULL THEN NULL
   ELSE ${emailTable.importAttempts} || jsonb_build_object(
     ${ATTEMPT.count}::text, greatest(coalesce((${emailTable.importAttempts}->>${ATTEMPT.count}::text)::int, 0) - 1, 0),
     ${ATTEMPT.transient}::text, ${transientRetriesSql} + 1) END`;

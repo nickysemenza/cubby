@@ -729,7 +729,7 @@ export const authenticatedPurchaserEvidence = z
   );
 
 /** Why a related-looking Email records nothing (`dismissed_non_actionable`). */
-export const mailDismissalCategory = z.enum([
+const mailDismissalCategory = z.enum([
   "review_request",
   "thank_you",
   "marketing",
@@ -738,7 +738,6 @@ export const mailDismissalCategory = z.enum([
   "duplicate_echo",
   "other",
 ]);
-export type MailDismissalCategory = z.infer<typeof mailDismissalCategory>;
 
 const mailResolveDisposition = z.discriminatedUnion("kind", [
   z

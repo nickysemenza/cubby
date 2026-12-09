@@ -57,7 +57,7 @@ export type TrackingLinkResolverPorts = {
 };
 
 /** Whether an anchor's wording is a tracking cue Cubby may follow. */
-export function hasTrackingCue(candidate: TrackingLinkCandidate): boolean {
+function hasTrackingCue(candidate: TrackingLinkCandidate): boolean {
   return (
     TRACKING_ANCHOR_CUE.test(candidate.text) &&
     !isUnsafeTrackingTarget(candidate.href) &&

@@ -438,7 +438,7 @@ export const fetchShipmentTrackingLinksInput = z
 export type FetchShipmentTrackingLinksInput = z.input<
   typeof fetchShipmentTrackingLinksInput
 >;
-export const shipmentTrackingLinkOut = z.object({
+const shipmentTrackingLinkOut = z.object({
   /** The public URL with secret-looking query parameters redacted. */
   url: z.string(),
   portalKind: shipmentTrackingPortalKind,

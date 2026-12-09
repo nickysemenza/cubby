@@ -22,7 +22,7 @@ type ShipmentEventKind = z.infer<typeof shipmentEventKind>;
  * packages.
  */
 
-export type CarrierFeedPackage = {
+type CarrierFeedPackage = {
   trackingNumber: string;
   status: ShipmentEventKind | null;
   rawStatus: string;

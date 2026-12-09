@@ -37,7 +37,7 @@ const FAILING = new Set<ShipmentTrackingLinkOutcome | null>([
 ]);
 
 /** The next check after `attempts` completed checks, outside quiet hours. */
-export function nextTrackingCheck(attempts: number, now: Date): Date {
+function nextTrackingCheck(attempts: number, now: Date): Date {
   const hours =
     CADENCE_HOURS[Math.min(attempts, CADENCE_HOURS.length - 1)] ?? 24;
   const due = new Date(now.getTime() + hours * HOUR);

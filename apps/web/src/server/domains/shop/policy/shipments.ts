@@ -69,7 +69,7 @@ function shopEventTime(value: string | null | undefined) {
  * observation: the window's end, else the single estimated time. An estimate
  * never proves delivery; a later promise supersedes it under one event key.
  */
-export function shopFulfillmentEstimate(raw: ShopRecord) {
+function shopFulfillmentEstimate(raw: ShopRecord) {
   const fulfillment = z
     .object({ expectations: z.unknown().optional() })
     .passthrough()
