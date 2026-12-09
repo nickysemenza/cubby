@@ -2,6 +2,8 @@ import {
   r2EventNotificationSchema,
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
+import { getErrorMessage } from "@cubby/shared";
+import { createLogger } from "@cubby/worker-tracing";
 import * as Sentry from "@sentry/cloudflare";
 
 import { quietHoursEnd } from "~/lib/household-date";
@@ -25,6 +27,8 @@ import {
   type PlacedQueueOutcome,
 } from "./placed";
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
+
+const queueLog = createLogger("queue");
 
 type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
   readonly queue: string;
@@ -350,6 +354,10 @@ async function runQueueInvocation(
                       entry.message.ack();
                       anySucceeded = true;
                     } catch (error) {
+                      queueLog.error("v4 background job failed", {
+                        kind: entry.job.kind,
+                        error: getErrorMessage(error),
+                      });
                       Sentry.captureException(error);
                       entry.message.retry({ delaySeconds: 60 });
                     }

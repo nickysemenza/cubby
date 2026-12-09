@@ -1256,9 +1256,11 @@ export async function executeRunStepJob(
         generation &&
       purpose !== "mail_reclassify"
     ) {
-      await writeRunningAttemptProgress(db, runId, generation, {
-        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`,
-      });
+      await withDirectRunExecution(db, runId, generation, () =>
+        writeRunningAttemptProgress(db, runId, generation, {
+          progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`,
+        }),
+      );
     }
 
     const outcome = await executePurposeStep(
