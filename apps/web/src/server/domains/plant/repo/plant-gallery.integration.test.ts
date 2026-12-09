@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { entityAttachment, image } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
@@ -40,14 +41,17 @@ describe("plant gallery adoption", () => {
     const first = await createImageFixture(ctx.db, "plant-gallery-first");
     const second = await createImageFixture(ctx.db, "plant-gallery-second");
 
-    const created = await executeEntity(context(), {
-      action: "create",
-      entity: "plant",
-      data: {
-        name: "Synthetic gallery basil",
-        pendingImageIds: [first.shortcode],
-      },
-    });
+    const created = await executeEntity(
+      context(),
+      entityCommandSchema.parse({
+        action: "create",
+        entity: "plant",
+        data: {
+          name: "Synthetic gallery basil",
+          pendingImageIds: [first.shortcode],
+        },
+      }),
+    );
     if (created.action !== "create") throw new Error("expected create");
     const plantId = await resolveLiveShortcode(
       ctx.db,
@@ -59,34 +63,43 @@ describe("plant gallery adoption", () => {
       { imageId: first.id, entityKind: "plant", deletedAt: null },
     ]);
 
-    await executeEntity(context(), {
-      action: "update",
-      entity: "plant",
-      id: created.item.id,
-      data: { pendingImageIds: [second.shortcode] },
-    });
+    await executeEntity(
+      context(),
+      entityCommandSchema.parse({
+        action: "update",
+        entity: "plant",
+        id: created.item.id,
+        data: { pendingImageIds: [second.shortcode] },
+      }),
+    );
     // Pending images append after the existing set.
     expect((await gallery(plantId)).map((row) => row.imageId)).toEqual([
       first.id,
       second.id,
     ]);
-    await executeEntity(context(), {
-      action: "update",
-      entity: "plant",
-      id: created.item.id,
-      data: { imageOrder: [second.shortcode, first.shortcode] },
-    });
+    await executeEntity(
+      context(),
+      entityCommandSchema.parse({
+        action: "update",
+        entity: "plant",
+        id: created.item.id,
+        data: { imageOrder: [second.shortcode, first.shortcode] },
+      }),
+    );
     expect((await gallery(plantId)).map((row) => row.imageId)).toEqual([
       second.id,
       first.id,
     ]);
 
-    await executeEntity(context(), {
-      action: "update",
-      entity: "plant",
-      id: created.item.id,
-      data: { removeImageIds: [first.shortcode] },
-    });
+    await executeEntity(
+      context(),
+      entityCommandSchema.parse({
+        action: "update",
+        entity: "plant",
+        id: created.item.id,
+        data: { removeImageIds: [first.shortcode] },
+      }),
+    );
     expect(
       (await gallery(plantId))
         .filter((row) => row.deletedAt === null)
@@ -97,11 +110,14 @@ describe("plant gallery adoption", () => {
       await unwrapDb(ctx.db).select().from(image).where(eq(image.id, first.id)),
     ).toEqual([]);
 
-    await executeEntity(context(), {
-      action: "delete",
-      entity: "plant",
-      ids: [created.item.id],
-    });
+    await executeEntity(
+      context(),
+      entityCommandSchema.parse({
+        action: "delete",
+        entity: "plant",
+        ids: [created.item.id],
+      }),
+    );
     // The derived delete policy drops the association and reaps the image.
     expect(await gallery(plantId)).toEqual([]);
     expect(

@@ -181,6 +181,7 @@ export const repositoryOwners = [
   "src/server/db/helpers/transform.ts",
   "src/server/generic/list/repo/list-contracts.ts",
   "src/server/db/computed/effective-field.ts",
+  "src/server/db/computed/declared-chain.ts",
   "src/server/domains/product-category/repo/category-feature.ts",
   "src/server/generic/entity-links/repo/entity-links.ts",
   "src/server/domains/image/repo/image-description-read.ts",

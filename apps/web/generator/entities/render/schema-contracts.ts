@@ -15,7 +15,7 @@ const GALLERY_WRITE_KEYS = new Set([
 ]);
 
 /** Whether an operation's ordinary writer syncs the entity's gallery. */
-export const ordinaryGalleryWrite = (
+const ordinaryGalleryWrite = (
   entity: CompiledEntity,
   operation: "create" | "update",
 ) =>

@@ -41,7 +41,7 @@ export type ChainRungKey<
  * explanation names; `labelField` is the value of the rung's `labelWhen`
  * field.
  */
-export type ChainRungInput = {
+type ChainRungInput = {
   readonly value: SQL;
   readonly ref?: { readonly code: SQL; readonly name: SQL };
   readonly labelField?: SQL;

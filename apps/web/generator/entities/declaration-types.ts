@@ -190,6 +190,7 @@ export type EntityField = Readonly<
       confirm: Readonly<Record<string, EntityFieldResolutionValue>> | null;
       labels: Readonly<{ none?: string; unresolved?: string }> | null;
       inherit?: EntityFieldInherit;
+      chain?: EntityFieldChain;
     }> | null;
     validation: Readonly<{
       read: z.ZodType | null;
@@ -214,6 +215,23 @@ type EntityFieldInherit = Readonly<{
         when?: Readonly<{ field: string; value: string }>;
       }>
   )[];
+}>;
+
+type EntityFieldChain = Readonly<{
+  rungs: readonly Readonly<{
+    key: string;
+    reads: string;
+    hierarchy?: true;
+    field: string;
+    label: string;
+    labelWhen?: Readonly<{
+      field: string;
+      value: string;
+      label: string;
+    }>;
+    blocks?: true;
+    explain?: "record" | "reference";
+  }>[];
 }>;
 
 export type EntityStorageField = Readonly<{

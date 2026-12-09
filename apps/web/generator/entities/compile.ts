@@ -2901,6 +2901,7 @@ export const compileEntity = (
       rows: {},
       terms: {},
       inherit: {},
+      chains: {},
       hierarchy: null,
       subtree: {},
       grouping: [],
