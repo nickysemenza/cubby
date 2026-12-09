@@ -199,6 +199,42 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "record_analysis",
 ]);
 
+function v4JobPriority(job: BackgroundJobMessage): number {
+  switch (job.kind) {
+    case "run_step":
+      return 0;
+    case "field_fill":
+    case "record_analysis":
+    case "image_metadata":
+    case "location_inventory":
+      return 1;
+    case "derived_catch_up":
+      return 2;
+    default:
+      return 3;
+  }
+}
+
+function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
+  if (
+    (job.kind === "derived_snapshot" ||
+      job.kind === "embedding_sync" ||
+      job.kind === "photo_embedding_sync") &&
+    job.cursor == null
+  ) {
+    return job.kind;
+  }
+  if (
+    job.kind === "derived_catch_up" &&
+    job.cursor == null &&
+    !job.entity &&
+    !job.recordId
+  ) {
+    return job.kind;
+  }
+  return null;
+}
+
 async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
     return false;
@@ -257,6 +293,7 @@ async function runQueueInvocation(
           const { handleZeroDbBackgroundJob } =
             await import("~/server/workflows/background-tasks/dispatch-v4");
           const quietEnd = quietHoursEnd();
+          const seenFreshSweeps = new Set<string>();
           for (const entry of partitioned.v4Jobs) {
             if (quietEnd && QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind)) {
               entry.message.ack();
@@ -277,12 +314,23 @@ async function runQueueInvocation(
               entry.message.retry({ delaySeconds });
               continue;
             }
+            const sweepKey = isFreshSweepKickoff(entry.job);
+            if (sweepKey) {
+              if (seenFreshSweeps.has(sweepKey)) {
+                entry.message.ack();
+                continue;
+              }
+              seenFreshSweeps.add(sweepKey);
+            }
             if (await handleZeroDbBackgroundJob(entry.job)) {
               entry.message.ack();
               continue;
             }
             dbV4Jobs.push(entry);
           }
+          dbV4Jobs.sort(
+            (left, right) => v4JobPriority(left.job) - v4JobPriority(right.job),
+          );
         }
         if (
           batch.queue === QUEUE_NAMES.background &&

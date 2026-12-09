@@ -44,15 +44,21 @@ import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-em
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import { pruneOrphanedOAuthClients } from "~/server/http/oauth/oauth-consent";
 import {
+  acquireCronGateSlot,
   getCronGateStub,
   recordCronJobOutcome,
+  releaseCronGateSlot,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
 import {
   enqueueBackgroundJob,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
-import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
+import type {
+  DirectPageClaim,
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 import { discoverPurchases } from "~/server/workflows/catch-up";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
@@ -61,6 +67,49 @@ const log = createLogger("background-v4");
 
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
+const SWEEP_SLOT_HOLDER_ID = "singleton";
+const SWEEP_SLOT_LEASE_MS = 60_000;
+
+type SingletonSweepPool =
+  | "derived_snapshot"
+  | "derived_catch_up"
+  | "embedding_sync"
+  | "photo_embedding_sync";
+
+/**
+ * Coalesces concurrent fresh sweep kickoffs onto one active chain per pool via
+ * `CronGateDO` so rapid entity writes cannot fan out parallel full-table sweeps
+ * and starve live `run_step` messages on `BACKGROUND_QUEUE`.
+ */
+async function runSingletonSweepPage(
+  db: Database,
+  pool: SingletonSweepPool,
+  cursor: PageJson | null,
+  runPage: (claim: DirectPageClaim) => Promise<DirectPageResult>,
+  options?: { allowWhenActive?: boolean },
+): Promise<void> {
+  const stub = getCronGateStub();
+  if (cursor === null && !options?.allowWhenActive && stub) {
+    const active = await stub.activeSlotCount(pool).catch(() => 0);
+    if (active > 0) return;
+  }
+  await acquireCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID, {
+    maxSlots: 1,
+    leaseMs: SWEEP_SLOT_LEASE_MS,
+  });
+  const claim = makeDirectClaim(db);
+  const res = await runPage(claim);
+  if (res.publish) await claim.fenced(res.publish);
+  if (!res.done) {
+    await enqueueBackgroundJob({
+      version: 4,
+      kind: pool,
+      cursor: res.cursor ?? null,
+    });
+  } else {
+    await releaseCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID);
+  }
+}
 
 function makeDirectClaim(db: Database): DirectPageClaim {
   const controller = new AbortController();
@@ -190,45 +239,21 @@ async function runScheduledJob(
         await discoverPurchases(db, null, claim);
         break;
       }
-      case "embedding-sync": {
-        const claim = makeDirectClaim(db);
-        const res = await syncEmbeddings(db, null, claim);
-        if (res.publish) await claim.fenced(res.publish);
-        if (!res.done) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "embedding_sync",
-            cursor: res.cursor ?? null,
-          });
-        }
+      case "embedding-sync":
+        await runSingletonSweepPage(db, "embedding_sync", null, (claim) =>
+          syncEmbeddings(db, null, claim),
+        );
         break;
-      }
-      case "photo-embedding-sync": {
-        const claim = makeDirectClaim(db);
-        const res = await syncPhotoEmbeddings(db, null, claim);
-        if (res.publish) await claim.fenced(res.publish);
-        if (!res.done) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "photo_embedding_sync",
-            cursor: res.cursor ?? null,
-          });
-        }
+      case "photo-embedding-sync":
+        await runSingletonSweepPage(db, "photo_embedding_sync", null, (claim) =>
+          syncPhotoEmbeddings(db, null, claim),
+        );
         break;
-      }
-      case "derived-rebuild": {
-        const claim = makeDirectClaim(db);
-        const res = await rebuildSnapshotPage(db, derivedComputes, null, claim);
-        if (res.publish) await claim.fenced(res.publish);
-        if (!res.done) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "derived_snapshot",
-            cursor: res.cursor ?? null,
-          });
-        }
+      case "derived-rebuild":
+        await runSingletonSweepPage(db, "derived_snapshot", null, (claim) =>
+          rebuildSnapshotPage(db, derivedComputes, null, claim),
+        );
         break;
-      }
       default: {
         const unreachable: never = jobKey;
         throw new Error(`Unhandled scheduled job: ${String(unreachable)}`);
@@ -290,26 +315,21 @@ async function runBackgroundJobV4(
         recordId: message.recordId,
       });
       return;
-    case "derived_snapshot": {
-      const claim = makeDirectClaim(db);
-      const res = await rebuildSnapshotPage(
+    case "derived_snapshot":
+      await runSingletonSweepPage(
         db,
-        derivedComputes,
+        "derived_snapshot",
         message.cursor ?? null,
-        claim,
+        (claim) =>
+          rebuildSnapshotPage(
+            db,
+            derivedComputes,
+            message.cursor ?? null,
+            claim,
+          ),
       );
-      if (res.publish) await claim.fenced(res.publish);
-      if (!res.done) {
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "derived_snapshot",
-          cursor: res.cursor ?? null,
-        });
-      }
       return;
-    }
     case "derived_catch_up": {
-      const claim = makeDirectClaim(db);
       const initialCursor =
         message.cursor ??
         (message.entity && message.recordId
@@ -324,48 +344,32 @@ async function runBackgroundJobV4(
               processed: 0,
             }
           : null);
-      const res = await catchUpDerivedPage(
+      await runSingletonSweepPage(
         db,
-        derivedComputes,
+        "derived_catch_up",
         initialCursor,
-        claim,
+        (claim) =>
+          catchUpDerivedPage(db, derivedComputes, initialCursor, claim),
+        { allowWhenActive: initialCursor !== null },
       );
-      if (res.publish) await claim.fenced(res.publish);
-      if (!res.done) {
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "derived_catch_up",
-          cursor: res.cursor ?? null,
-        });
-      }
       return;
     }
-    case "embedding_sync": {
-      const claim = makeDirectClaim(db);
-      const res = await syncEmbeddings(db, message.cursor ?? null, claim);
-      if (res.publish) await claim.fenced(res.publish);
-      if (!res.done) {
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "embedding_sync",
-          cursor: res.cursor ?? null,
-        });
-      }
+    case "embedding_sync":
+      await runSingletonSweepPage(
+        db,
+        "embedding_sync",
+        message.cursor ?? null,
+        (claim) => syncEmbeddings(db, message.cursor ?? null, claim),
+      );
       return;
-    }
-    case "photo_embedding_sync": {
-      const claim = makeDirectClaim(db);
-      const res = await syncPhotoEmbeddings(db, message.cursor ?? null, claim);
-      if (res.publish) await claim.fenced(res.publish);
-      if (!res.done) {
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "photo_embedding_sync",
-          cursor: res.cursor ?? null,
-        });
-      }
+    case "photo_embedding_sync":
+      await runSingletonSweepPage(
+        db,
+        "photo_embedding_sync",
+        message.cursor ?? null,
+        (claim) => syncPhotoEmbeddings(db, message.cursor ?? null, claim),
+      );
       return;
-    }
     case "image_metadata":
       await extractAndStoreImageMetadata(
         db,
