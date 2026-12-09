@@ -26,22 +26,6 @@ SELECT '["purchaseEvent",' || to_json(old_key)::text || ']',
 FROM order_scope_move WHERE old_key <> new_key;
 CREATE UNIQUE INDEX ON order_key_move (old_key);
 ANALYZE order_key_move;
-CREATE TEMP TABLE order_state_move ON COMMIT DROP AS
-SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
-JOIN order_scope_move m ON m.old_key = s."scopeKey" AND m.old_key <> m.new_key
-WHERE s."scopeKind" = 'purchaseEvent'
-UNION
-SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
-JOIN order_scope_move m ON m.old_key = s."mergedIntoKey" AND m.old_key <> m.new_key
-WHERE s."scopeKind" = 'purchaseEvent'
-UNION
--- Scopes whose last run read a moved key. A Vendor merge is rare and
--- member-initiated, so it scans the stored inputs instead of an index.
-SELECT s."scopeKind", s."scopeKey" FROM "ScopeState" s
-WHERE (s.inputs::text || ' ' || coalesce(s."reconciliationBasis"::text, '') || ' ' || s.gaps::text)
-  LIKE ANY (ARRAY(SELECT '%' || old_key || '%' FROM order_key_move));
-CREATE UNIQUE INDEX ON order_state_move ("scopeKind", "scopeKey");
-ANALYZE order_state_move;
 CREATE OR REPLACE FUNCTION pg_temp.order_rekey_text(value text) RETURNS text
 LANGUAGE sql STABLE STRICT AS $$
   SELECT coalesce((SELECT m.new_key FROM pg_temp.order_key_move m WHERE m.old_key = value), value)
@@ -61,44 +45,9 @@ LANGUAGE sql STABLE STRICT AS $$
     ), '{}'::jsonb)
     ELSE value END
 $$;
--- Match the kernel's canonical JSON serialization before hashing a rewritten
--- approval. Canonical member keys are ASCII, and numbers use JS number bounds.
-CREATE OR REPLACE FUNCTION pg_temp.order_rekey_canonical(value jsonb) RETURNS text
-LANGUAGE sql IMMUTABLE STRICT AS $canonical$
-  SELECT CASE jsonb_typeof(value)
-    WHEN 'array' THEN '[' || coalesce((
-      SELECT string_agg(pg_temp.order_rekey_canonical(entry), ',' ORDER BY ord)
-      FROM jsonb_array_elements(value) WITH ORDINALITY items(entry, ord)
-    ), '') || ']'
-    WHEN 'object' THEN '{' || coalesce((
-      SELECT string_agg(to_json(key)::text || ':' || pg_temp.order_rekey_canonical(entry), ',' ORDER BY key COLLATE "C")
-      FROM jsonb_each(value) fields(key, entry)
-    ), '') || '}'
-    WHEN 'number' THEN CASE
-      WHEN abs((value #>> '{}')::float8) >= 1e21 OR abs((value #>> '{}')::float8) < 1e-6 AND (value #>> '{}')::float8 <> 0
-        THEN regexp_replace(((value #>> '{}')::float8)::text, '(e[+-])0+', '\1')
-      ELSE trim_scale((((value #>> '{}')::float8)::text)::numeric)::text END
-    ELSE value::text END
-$canonical$;
-CREATE TEMP TABLE order_drift_move ON COMMIT DROP AS
-WITH rewritten AS (
-  SELECT d."scopeKind", d."scopeKey", d."proposalHash" AS old_hash, m.new_key,
-    d."askCount", pg_temp.order_rekey_json(d.difference) AS difference
-  FROM "Drift" d JOIN order_scope_move m ON m.old_key = d."scopeKey"
-  WHERE d."scopeKind" = 'purchaseEvent'
-)
-SELECT *, encode(sha256(convert_to(pg_temp.order_rekey_canonical(
-  jsonb_build_object('askCount', "askCount", 'difference', difference)
-), 'UTF8')), 'hex') AS new_hash
-FROM rewritten;
-INSERT INTO order_key_move (old_key, new_key)
-SELECT DISTINCT old_hash, new_hash FROM order_drift_move WHERE old_hash <> new_hash;
 UPDATE "SourceOrderObservation" o SET "factKeys" = ARRAY(
   SELECT DISTINCT pg_temp.order_rekey_text(fact.key) FROM unnest(o."factKeys") AS fact(key) ORDER BY 1)
 WHERE o."factKeys" && ARRAY(SELECT old_key FROM order_key_move);
-UPDATE "ManualEntry" e SET "factKeys" = ARRAY(
-  SELECT DISTINCT pg_temp.order_rekey_text(fact.key) FROM unnest(e."factKeys") AS fact(key) ORDER BY 1)
-WHERE e."factKeys" && ARRAY(SELECT old_key FROM order_key_move);
 UPDATE "Decision" d SET subject = least(pg_temp.order_rekey_text(d.subject),
     coalesce(pg_temp.order_rekey_text(d.other), pg_temp.order_rekey_text(d.subject))),
   other = CASE WHEN d.other IS NOT NULL THEN greatest(pg_temp.order_rekey_text(d.subject), pg_temp.order_rekey_text(d.other)) END,
@@ -113,30 +62,6 @@ FROM (
   SELECT d.id FROM "Decision" d JOIN order_key_move m ON m.old_key = d.other
 ) affected
 WHERE d.id = affected.id;
-UPDATE "EvidenceBinding" b SET "eventKey" = m.new_key FROM order_key_move m WHERE b."eventKey" = m.old_key;
-UPDATE "EvidenceBinding" b SET "scopeKey" = m.new_key FROM order_scope_move m
-WHERE b."scopeKind" = 'purchaseEvent' AND b."scopeKey" = m.old_key AND m.old_key <> m.new_key;
-UPDATE "RecordKey" k SET "scopeKey" = m.new_key,
-  "naturalKey" = CASE WHEN k.entity = 'purchase' AND k."naturalKey" IN ('purchase', m.old_key) AND m.mapping_class = 'keyed'
-    THEN m.tuple_key ELSE k."naturalKey" END
-FROM order_scope_move m
-WHERE k."scopeKind" = 'purchaseEvent' AND k."scopeKey" = m.old_key AND m.old_key <> m.new_key;
-UPDATE "AskScope" a SET "scopeKey" = m.new_key FROM order_scope_move m
-WHERE a."scopeKind" = 'purchaseEvent' AND a."scopeKey" = m.old_key AND m.old_key <> m.new_key;
-UPDATE "Drift" d SET "scopeKey" = m.new_key, difference = m.difference, "proposalHash" = m.new_hash
-FROM order_drift_move m
-WHERE (d."scopeKind", d."scopeKey") = (m."scopeKind", m."scopeKey");
-UPDATE "ScopeState" s SET
-  "scopeKey" = CASE WHEN s."scopeKind" = 'purchaseEvent' THEN pg_temp.order_rekey_text(s."scopeKey") ELSE s."scopeKey" END,
-  "mergedIntoKey" = CASE WHEN s."scopeKind" = 'purchaseEvent' THEN pg_temp.order_rekey_text(s."mergedIntoKey") ELSE s."mergedIntoKey" END,
-  "reconciliationBasis" = pg_temp.order_rekey_json(s."reconciliationBasis"),
-  inputs = pg_temp.order_rekey_json(s.inputs), gaps = pg_temp.order_rekey_json(s.gaps)
-FROM order_state_move m
-WHERE (m."scopeKind", m."scopeKey") = (s."scopeKind", s."scopeKey");
-UPDATE "ScopeDirty" d SET "scopeKey" = m.new_key, seq = d.seq + 1,
-  "claimedSeq" = NULL, "claimToken" = NULL, "claimDeadline" = NULL
-FROM order_scope_move m
-WHERE d."scopeKind" = 'purchaseEvent' AND d."scopeKey" = m.old_key AND m.old_key <> m.new_key;
 -- A Sweep stores a closed roster, plus the scope addresses already visited.
 -- Carry its roster in the existing order so its numeric cursor stays valid.
 CREATE TEMP TABLE order_sweep_run ON COMMIT DROP AS
@@ -164,41 +89,9 @@ UPDATE "SourceOrderObservation" o SET "factKeys" = ARRAY(
     WHERE m.mapping_class = 'keyed' AND o."factKeys" @> ARRAY[m.new_key]
   ) AS fact(key) ORDER BY 1)
 WHERE o."factKeys" && ARRAY(SELECT new_key FROM order_scope_move WHERE mapping_class = 'keyed');
--- Only an unsettled collision with live work needs the shared scope.
-INSERT INTO "ScopeDirty" ("scopeKind","scopeKey",lane,reason,"availableAt")
-SELECT 'purchaseEvent', pending.tuple_key, 'money', 'follow-up', now()
-FROM (
-  SELECT DISTINCT m.tuple_key
-  FROM order_scope_move m
-  JOIN "SourceOrderObservation" o ON o."factKeys" @> ARRAY[m.new_key]
-  WHERE m.mapping_class = 'keyed' AND m.new_key <> m.tuple_key
-    AND NOT EXISTS (
-      SELECT 1 FROM "EvidenceBinding" b
-      WHERE (b."factKind", b."factId") = ('orderObservation', o.id::text)
-    )
-    AND (EXISTS (
-      SELECT 1 FROM "ScopeDirty" d
-      WHERE d."scopeKind" = 'purchaseEvent' AND d."scopeKey" = m.new_key
-    ) OR EXISTS (
-      SELECT 1 FROM "ScopeState" s
-      WHERE s."scopeKind" = 'purchaseEvent' AND s."scopeKey" = m.new_key
-        AND s."mergedIntoKey" IS NULL AND s.gaps <> '[]'::jsonb
-    ))
-) pending
-ON CONFLICT DO NOTHING;
-DROP TABLE order_sweep_step, order_sweep_run, order_drift_move, order_state_move, order_key_move, order_scope_move;
+DROP TABLE order_sweep_step, order_sweep_run, order_key_move, order_scope_move;
 END
 $order_move$;
-CREATE FUNCTION cubby_fence_retired_order_scope() RETURNS trigger LANGUAGE plpgsql AS $fence$
-BEGIN
-  IF NEW."scopeKind" = 'purchaseEvent' AND NEW."scopeKey" ~ '^(payment:source:)?order:[0-9a-f-]{36}:' THEN
-    RAISE EXCEPTION 'Retired order scope key' USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END
-$fence$;
-CREATE TRIGGER "ScopeDirty_retired_order_scope" BEFORE INSERT OR UPDATE ON "ScopeDirty"
-FOR EACH ROW EXECUTE FUNCTION cubby_fence_retired_order_scope();
 CREATE FUNCTION cubby_normalized_order_id("orderId" text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT AS $order_id$
   SELECT upper(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace("orderId", '^[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]*(?:[A-Za-z][A-Za-z.]*[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+){0,3}(?:id|no\.?|number|num)[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]*[:#][\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]*', '', 'i'), '^[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]*(?:[A-Za-z][A-Za-z.]*[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+){1,3}#[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]*', '', 'i'), '^[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+|[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+$', '', 'g'), '^#+', ''), '^[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+|[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+$', '', 'g') COLLATE "und-x-icu")
@@ -243,18 +136,6 @@ BEGIN
       AND p."orderId" IS NOT NULL AND p."deletedAt" IS NULL
       AND md5(cubby_normalized_order_id(p."orderId")) = md5(printed)
       AND cubby_normalized_order_id(p."orderId") = printed
-  ) AND NOT EXISTS (
-    SELECT FROM "RecordKey" owner JOIN "EvidenceBinding" b
-      ON b."factKind" = 'orderObservation' AND b.basis = 'decision'
-      AND owner."scopeKey" = 'order:occurrence:' || b."factId" AND b."eventKey" = owner."scopeKey"
-    JOIN LATERAL (
-      SELECT d.kind, d."actorKind" FROM "Decision" d
-      WHERE d.channel = 'assignment' AND d.subject = 'orderObservation:' || b."factId"
-        AND d.slot = 'purchaseId'
-      ORDER BY d.at DESC, d.id DESC LIMIT 1
-    ) choice ON choice.kind = 'none' AND choice."actorKind" = 'member'
-    WHERE owner.entity = 'purchase' AND owner."entityId" = NEW.id
-      AND owner."scopeKind" = 'purchaseEvent' AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
   ) THEN
     RAISE EXCEPTION 'This Vendor and printed order ID already have a Purchase'
       USING ERRCODE = 'unique_violation', CONSTRAINT = 'Purchase_vendor_order_identity';
