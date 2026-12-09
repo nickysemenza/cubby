@@ -21,6 +21,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import type { z } from "zod";
 
+import type { DirectAnswerOwner } from "~/server/ai/direct-answer";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import type { AiFeature } from "~/server/ai/policy/features";
 import { insideProduce, recordProducedCost } from "~/server/ai/produce-ledger";
@@ -31,7 +32,6 @@ import {
   getSourceRelease,
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
-import type { ProduceContext } from "~/server/kernel/define";
 import { recordAskCallMetric } from "~/server/observability/analytics-engine";
 import { usageModelTier } from "~/server/observability/execution-tier";
 import { emitTelemetry } from "~/server/observability/telemetry";
@@ -149,7 +149,7 @@ export interface AiRunContext<T = unknown> extends Pick<
 /** An ended admitting Run still owns attribution. Only a live Run owns admission. */
 export function askUsage<T>(
   ctx: AiRunContext<T>,
-  owner: Pick<ProduceContext, "runId" | "attributedRunId">,
+  owner: Pick<DirectAnswerOwner, "runId" | "attributedRunId">,
 ): AiRunContext<T> {
   const detached = ctx.runId !== undefined && owner.runId === null;
   return {

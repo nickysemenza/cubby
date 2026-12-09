@@ -64,6 +64,7 @@ import {
   type SharedEffort,
 } from "~/server/ai/adapters";
 import { withPlanAvailability } from "~/server/ai/budget";
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import {
   cachedCall,
@@ -83,6 +84,7 @@ import type {
   AiChatFeature,
   AiStructuredFeature,
 } from "~/server/ai/policy/features";
+import { insideProduce } from "~/server/ai/produce-ledger";
 import {
   AiResponseCacheBatch,
   type AiResponseCacheKeyInput,
@@ -105,9 +107,7 @@ import {
 import type { Database } from "~/server/db";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
-import { withAsk } from "~/server/kernel/api";
-import { insideProduce } from "~/server/kernel/produce-ledger";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 import { call, traced, Wave } from "~/server/lib/effect-runtime";
 
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
@@ -788,7 +788,7 @@ async function structuredFeature<T>(
       const input = await retainModelMedia(
         structuredModelInput(spec, sent, ctx.answerRevision),
       );
-      const result = await withAsk(
+      const result = await withDirectAnswer(
         ctx.db,
         {
           ...kind,

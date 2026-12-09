@@ -34,6 +34,7 @@ import { Effect } from "effect";
 import { z } from "zod";
 
 import type { UnparsedError } from "~/lib/error-utils";
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import {
   cachedCall,
   type GatewayMetadata,
@@ -49,6 +50,7 @@ import {
   NONE_KEY,
 } from "~/server/ai/policy/decision-choice";
 import type { AiDecisionFeature } from "~/server/ai/policy/features";
+import { insideProduce } from "~/server/ai/produce-ledger";
 import {
   AiResponseCacheBatch,
   type ApplicationCacheStatus,
@@ -60,8 +62,6 @@ import {
   askUsage,
   recordFeatureUsage,
 } from "~/server/ai/usage";
-import { withAskDbLimiter, withAsk } from "~/server/kernel/api";
-import { insideProduce } from "~/server/kernel/produce-ledger";
 import { call, runEffect, Thrown, traced } from "~/server/lib/effect-runtime";
 
 import { aiWorkDeferral, withCooperativeAiWork } from "./cooperative-work";
@@ -823,9 +823,7 @@ async function settleDecisionChoices<T>(
             : execute();
         }),
       );
-    if (args.length <= 2 || !args.some((item) => item.usage.db && !item.port))
-      return run();
-    return withAskDbLimiter(run);
+    return run();
   };
   const settled = await (options.cooperative
     ? withCooperativeAiWork(settle)
@@ -938,7 +936,7 @@ async function runDecisionChoiceInternal(
     };
   if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
     const kind = modelAskSpecFor(feature);
-    const result = await withAsk(
+    const result = await withDirectAnswer(
       args.usage.db,
       {
         ...kind,
