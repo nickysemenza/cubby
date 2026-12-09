@@ -16,38 +16,31 @@ previewed proposals. The server skips any whose inputs or effects changed.
 From eligible record machinery, **Reconcile in a Sweep** opens a Run for
 review under the accepted-history rule.
 
-| Surface                                  | Purpose                                                                                             |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Needs you (`/work`)                      | Member questions by cause, answered in place.                                                       |
-| Handled (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes; a scope opens pending Suggestions. |
-| Rules (`/work/standing-rules`)           | Standing account identities, Vendor aliases and mail purchasers.                                    |
-| System → Pipelines (`/system/pipelines`) | Kernel pulse, scheduled and recurring jobs, stuck work; `pane=background` and `pane=queue`.         |
-| System → Runs (`/system/runs`)           | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                          |
-| Settings → Maintenance                   | Upkeep and one-off repairs.                                                                         |
+| Surface                                  | Purpose                                                                                           |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Needs you (`/work`)                      | Strict 3-item member questions (`NeedsYouQuestion`) answered in place with `AuditLog` undo.       |
+| Handled (`/work/handled`)                | Receipts by day with domain and record filters; Cubby's changes via `AuditLog`.                   |
+| Rules (`/work/standing-rules`)           | Standing account identities, Vendor aliases and mail purchasers.                                  |
+| System → Pipelines (`/system/pipelines`) | CronGate status, scheduled and recurring jobs, stuck work; `pane=overview` and `pane=background`. |
+| System → Runs (`/system/runs`)           | Retained Runs; a Run's record stays at `/runs/$shortcode`.                                        |
+| Settings → Maintenance                   | Upkeep and one-off repairs.                                                                       |
 
 Work shows the next eligible time or the prerequisite it needs.
 
-## WorkItem projection, consistency check and rebuild
+## Needs you questions (`NeedsYouQuestion`)
 
-Kernel gap reads (`machinery.needsYou`, `workQueue.status`, `workQueue.queue`,
-and `machinery.gaps`) read from the maintained `"WorkItem"` projection table
-instead of scanning and expanding `"ScopeState".gaps` JSONB on every request.
-Writers update `"WorkItem"` transactionally at four choke points:
+Per [ADR 0036](../adr/0036-direct-domain-reconciliation-and-machinery-retirement.md),
+`machinery.needsYou`, `workQueue.status`, and `workQueue.forRecord` read directly
+from the `"NeedsYouQuestion"` table rather than a `WorkItem` or `ScopeState`
+projection. Only three genuine member-decision kinds are ever opened:
 
-1. Kernel reconciliation and drift publication (`apply.ts`, `drift.ts`).
-2. Standalone `ScopeState` work publishers (`work-publication.ts`, `claim.ts`,
-   data-quality derived gaps, shipment packet holds, and statement-history failures).
-3. Entity identity tombstones, merges, and `RecordKey` rejection/merge repoints.
-4. Derived live overlays (`preparedImport` runs, catalog research waits, isolated
-   failures, and `askRetry` gaps) joined directly at read time.
+1. `unmapped_account` — statement row whose account cannot be matched by external account ID or unique alias.
+2. `duplicate_or_conflict` — non-1:1 duplicate or conflict between two existing records, always rendered with both `primaryRef` and `secondaryRef` `<EntityRefLink />` pills side by side.
+3. `ambiguous_purchaser` — truly ambiguous purchaser across household members (never `"from gmail.com"` or self-sent forwards).
 
-To audit or repair the projection after manual SQL intervention or migration:
-
-- **`workQueue.workItemConsistency`** compares `"WorkItem"` against the live
-  `ScopeState` projection and reports `consistent`, `storedCount`, `liveCount`,
-  `missingCount`, `extraCount`, `mismatchedCount`, and up to 25 drifting scopes.
-- **`workQueue.rebuildWorkItems`** transactionally deletes and repopulates
-  `"WorkItem"` from live `ScopeState` and returns the rebuilt `rowCount`.
+Domain reconciliation runs directly and transactionally inside each domain
+module under `pg_advisory_xact_lock(hashtext('cubby:money'))`, writing
+directly to domain tables and `AuditLog` without `Drift` proposals.
 
 ## Standing rules
 
@@ -151,51 +144,18 @@ or keep the records separate. A dependent action still needs its own evidence.
 When a prerequisite changes, recheck only affected work through its owning
 writer. Reuse Run references and preserve explicit stops and completed receipts.
 
-## Scopes, Asks, Run actors and scheduled passes
+## CronGate, direct domain reconciliation, and background jobs
 
 ```mermaid
 flowchart TD
-  Wake["Cron, notifyDirty or member drain"] --> Machinery["HouseholdMachineryDO"]
-  Machinery --> Scope["ScopeDirty drain"]
-  Machinery --> Scheduled["Scheduled passes"]
-  Machinery --> RunDO["RunDO (active Runs)"] --> Pi["Hosted Pi (coordinator claim / generation fence)"] --> Ops["Public operations"] --> Receipts["Receipts"]
-  Machinery --> Ask["Ask"] --> Answer["Answer"] --> Scope
-  Device["Apple device"] --> ImageClaim["Claim image job"] --> ImageResult["Publish image result"]
+  Cron["Hourly cron"] --> CronGate["CronGateDO (quiet hours 23:00–07:00 PT + gates + 4-slot leases)"]
+  CronGate --> Queue["BACKGROUND_QUEUE v4 jobs"]
+  Queue --> RunStep["run_step (Mail/Shop/Photo/Sweep/Maintenance)"]
+  Queue --> DirectJobs["derived / embedding / field_fill / record_analysis / cover_lookup"]
+  RunStep --> Pi["Hosted Pi (Postgres dispatchEventId fence)"] --> Ops["Direct transactional domain modules"] --> Audit["AuditLog + Decision + NeedsYouQuestion"]
+  Device["Apple device"] --> ImageClaim["Claim ImageProcessingJob"] --> ImageResult["Publish image result"]
   Member["Member MCP (optional non-execution Member session Run)"] --> Chrome["Research in Chrome"] --> Ops
 ```
-
-## Reconciler publication
-
-```mermaid
-flowchart TD
-  Inputs["Observation, Answer or Decision"] --> Keys["Dependents rules over current rows"] --> Dirty["ScopeDirty"]
-  Dirty --> Compute["Claim and compute"]
-  Compute -->|Unchanged accepted inputs| Stamp["Update policy stamp"] --> State["ScopeState"]
-  Compute -->|Open unbooked scope or changed inputs| Plan["Plan effects"]
-  Sweep["Member-initiated scoped Sweep"] -->|Preview| Plan
-  Plan -->|Ordinary acceptance guard allows publication| Publish["Fenced publication"]
-  Plan -->|Protected change needs review| Drift["Drift proposal"]
-  Drift --> Approve["Guarded approval"]
-  Approve -->|Matching effect| Publish
-  Approve -->|Changed effect| Recheck["Refresh or retire proposal"] --> State
-  Drift --> Keep["Keep as recorded"] --> State
-  Publish --> Records["Records, RecordKey and EvidenceBinding"]
-  Publish --> State
-```
-
-## Show the flow and its effects
-
-Open **Work flow** on Background Work to read counts by producer and cause for
-the last seven Pacific calendar days. Routine hours filter to the daytime
-admission schedule. The series counts dated gaps still in the current projection,
-dirty scopes still in the queue, and retained Ask and Pass timestamps. Earlier
-episodes can be missing. The read reports coverage per population and per row.
-Needs you includes dated gaps that are still open, so their
-resolution counts are null. Background Work reports null resolutions for dirty
-scopes. A zero on an Ask or Pass row counts zero resolutions in the retained
-timestamps for that bucket.
-The same counts are available through `machinery_read.work_flow` or
-`cubby call machinery.workFlow --json-body '{}'`.
 
 Work diagnostics groups stuck work by producer and failure cause. Gate
 diagnostics show current PostgreSQL waiters and the holder's transaction age,

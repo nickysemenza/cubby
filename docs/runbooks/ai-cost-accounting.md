@@ -64,8 +64,8 @@ replaces it only when the new answer is written; failed or invalid answers are
 never stored, and a failed regeneration keeps the prior answer. A cache
 outage, an unwritten answer or an interactive wait past five minutes never
 places an uncached call: it throws `WorkDeferredError` with the raw cause,
-which an Ask, `RunDurableObject` turn, or scheduled pass on `HouseholdMachineryDurableObject` records as a wait until its `availableAt` without
-spending an attempt, and an interactive caller surfaces. A scheduled pass page or Run turn defers on
+which a background `BACKGROUND_QUEUE` job or Run step records as a retry delay until its `availableAt` without
+spending an attempt, and an interactive caller surfaces. A background job or Run turn defers on
 its first contended lookup instead of polling.
 
 A new answer is written before the call reports success. When the write still
