@@ -41,6 +41,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { emailLinkDecisionsReadForEmail } from "~/server/domains/email/repo/email-decision-sql";
 import {
   foldScopedEmailPurchaseFacts,
+  readEmailPurchaseEvidence,
   strongestLinkState,
 } from "~/server/domains/email/repo/email-purchase-links";
 import {
@@ -664,6 +665,48 @@ async function loadOutcomeContext(
   return { recorded, holder, codeOf };
 }
 
+async function appendSuggestedPurchaseEvidence(
+  db: Database,
+  emailId: typeof email.$inferSelect.id,
+  linkedPurchaseIds: Set<string>,
+  factInputs: Array<{
+    purchaseId: string;
+    eventId: string | null;
+    decisionId: string | null;
+    kind: EmailPurchaseFact["kind"];
+    changed: boolean;
+    proposedBy: EmailPurchaseFact["proposedBy"];
+  }>,
+) {
+  const liveEvidence = await readEmailPurchaseEvidence(
+    db,
+    [emailId],
+    null,
+    "respect",
+    "live",
+  );
+  for (const ev of liveEvidence) {
+    if (ev.kind !== "suggested") continue;
+    const eventId = ev.eventId ?? null;
+    if (
+      factInputs.some(
+        (f) => f.purchaseId === ev.purchaseId && f.eventId === eventId,
+      )
+    ) {
+      continue;
+    }
+    linkedPurchaseIds.add(ev.purchaseId);
+    factInputs.push({
+      purchaseId: ev.purchaseId,
+      eventId,
+      decisionId: ev.decisionId ?? null,
+      kind: "suggested",
+      changed: ev.changed,
+      proposedBy: ev.proposedBy,
+    });
+  }
+}
+
 /**
  * Direct transactional replacement for `emailState` reconciler (ADR 0036).
  * Collapses email state reconciliation to direct updates of `Email`,
@@ -823,6 +866,15 @@ export async function reconcileEmail(
       proposedBy: "import",
     });
   }
+
+  // Include live heuristic Purchase suggestions (amount/date or exact-order matches
+  // not already decided by a member choice or accepted observation).
+  await appendSuggestedPurchaseEvidence(
+    db,
+    row.id,
+    linkedPurchaseIds,
+    factInputs,
+  );
 
   // A merged Purchase's links, evidence and dismissals follow its survivor.
   const survivorOf = await mergeSurvivors(q, [...linkedPurchaseIds]);
