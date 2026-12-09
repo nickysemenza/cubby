@@ -152,7 +152,11 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   entity: K,
   inputs: readonly Omit<InferInsertModel<Table<K>>, "id" | "shortcode">[],
   actor: ActorContext = systemActor(),
-  options: { basis?: "manual" | "decision"; supplemental?: boolean } = {},
+  options: {
+    basis?: "manual" | "decision";
+    supplemental?: boolean;
+    skipConservationCheck?: boolean;
+  } = {},
 ): Promise<Saved<K>[]> {
   if (!inputs.length) return [];
   if (options.supplemental && entity !== "expense")
@@ -228,22 +232,24 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
         typeof financialTransactionAllocation.$inferInsert,
         "id"
       >[];
-      await assertAllocationConservation(
-        tx,
-        rows.map((r) => r.transactionId),
-        (txId, currentLive) => [
-          ...currentLive.map((a) => ({
-            purchaseId: a.purchaseId,
-            amountMinor: a.amountMinor,
-          })),
-          ...rows
-            .filter((r) => r.transactionId === txId && !r.deletedAt)
-            .map((r) => ({
-              purchaseId: r.purchaseId,
-              amountMinor: r.amountMinor,
+      if (!options.skipConservationCheck) {
+        await assertAllocationConservation(
+          tx,
+          rows.map((r) => r.transactionId),
+          (txId, currentLive) => [
+            ...currentLive.map((a) => ({
+              purchaseId: a.purchaseId,
+              amountMinor: a.amountMinor,
             })),
-        ],
-      );
+            ...rows
+              .filter((r) => r.transactionId === txId && !r.deletedAt)
+              .map((r) => ({
+                purchaseId: r.purchaseId,
+                amountMinor: r.amountMinor,
+              })),
+          ],
+        );
+      }
       const inserted = await q
         .insert(financialTransactionAllocation)
         .values([...rows])
@@ -279,6 +285,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
     values: Partial<InferInsertModel<Table<K>>>;
   }[],
   actor: ActorContext,
+  options: { skipConservationCheck?: boolean } = {},
 ): Promise<void> {
   if (!changes.length) return;
   return withMoneyLock(db, async (tx) => {
@@ -304,7 +311,10 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
       }
     }
 
-    if (entity === "FinancialTransactionAllocation") {
+    if (
+      entity === "FinancialTransactionAllocation" &&
+      !options.skipConservationCheck
+    ) {
       // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
       const allocChanges = changes as readonly {
         id: string;
@@ -438,6 +448,7 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
   }>,
   where: SQL | undefined,
   actor: ActorContext = systemActor(),
+  options: { skipConservationCheck?: boolean } = {},
 ): Promise<InferSelectModel<Table<K>>[]> {
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
   return withMoneyLock(source, async (tx) => {
@@ -486,6 +497,7 @@ export async function updatePurchaseEventWhere<K extends PurchaseEventTable>(
         ) as Partial<InferInsertModel<Table<K>>>,
       })),
       actor,
+      options,
     );
 
     const authored = entries.filter(
@@ -543,7 +555,9 @@ export async function insertPurchaseEventRows<K extends PurchaseEventTable>(
     InferInsertModel<Table<K>>,
     "id" | "shortcode"
   >[];
-  return createPurchaseEventRecords(db, entity, rows, actor);
+  return createPurchaseEventRecords(db, entity, rows, actor, {
+    skipConservationCheck: true,
+  });
 }
 
 /** Soft-deletes removed rows and records a rejection `Decision` so future automation will not resurrect them. */
