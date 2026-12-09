@@ -262,4 +262,168 @@ describe("matchStatementAccount", () => {
       outcome(matchStatementAccount(row("Other Visa ...4321"), [current])),
     ).toEqual(["current-card"]);
   });
+
+  // Aggregators label a card with a product name and no network word, and a
+  // second aggregator may not have its own alias registered yet.
+  describe("corroborates a last four from the account's name or another source's label", () => {
+    const sampleCard = {
+      id: "sample-card",
+      name: "Sample Issuer Sample Card ····4321",
+      identity: { kind: "credit_card" as const, network: "amex" as const },
+      cardNumbers: [
+        { ...card("9876"), validTo: "2024-10-31" },
+        { ...card("4321"), validFrom: "2024-11-01" },
+      ],
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Sample Card® (...4321)",
+          externalAccountId: "m-1",
+        },
+      ],
+      institutions: ["Sample Issuer"],
+    };
+    const everyday = {
+      id: "everyday",
+      name: "Everyday Account",
+      identity: {
+        kind: "bank_account" as const,
+        accountType: "checking" as const,
+      },
+      cardNumbers: [card("5555")],
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "Everyday Account (...5555)",
+          externalAccountId: null,
+        },
+      ],
+      institutions: ["Sample Bank"],
+    };
+    const sweep = {
+      id: "sweep",
+      name: "Brokerage Sweep",
+      identity: { kind: "other" as const },
+      cardNumbers: [],
+      sourceAliases: [
+        {
+          source: "monarch",
+          alias: "BROKERAGE SWEEP (...6666)",
+          externalAccountId: null,
+        },
+      ],
+      institutions: ["Sample Broker"],
+    };
+    const roster = [sampleCard, everyday, sweep];
+    const copilot = (descriptor: string, date = "2026-09-01") => ({
+      source: "copilot",
+      descriptor,
+      providerAccountId: null,
+      date,
+    });
+
+    it("matches a product-named card with no network or credit-card word", () => {
+      const match = matchStatementAccount(
+        copilot("Sample Card® (...4321)"),
+        roster,
+      );
+      expect(outcome(match)).toBe("sample-card");
+      expect(match).toMatchObject({ rule: "card_last_four" });
+      // Trademark and punctuation drift still share the base.
+      expect(
+        outcome(matchStatementAccount(copilot("SAMPLE CARD™ ...4321"), roster)),
+      ).toBe("sample-card");
+    });
+
+    it("accepts another source's exact label across the card's validity window", () => {
+      // The aggregator labels the whole history with today's card ending.
+      expect(
+        outcome(
+          matchStatementAccount(
+            copilot("Sample Card® (...4321)", "2022-04-15"),
+            roster,
+          ),
+        ),
+      ).toBe("sample-card");
+      // Without that label, an ending outside its window proves nothing.
+      expect(
+        outcome(
+          matchStatementAccount(
+            copilot("Sample Card Plus (...4321)", "2022-04-15"),
+            [{ ...sampleCard, sourceAliases: [] }],
+          ),
+        ),
+      ).toBeNull();
+    });
+
+    it("matches bank and other accounts whose descriptor names no account type", () => {
+      expect(
+        outcome(
+          matchStatementAccount(copilot("Everyday Account (...5555)"), roster),
+        ),
+      ).toBe("everyday");
+      expect(
+        outcome(
+          matchStatementAccount(copilot("Brokerage Sweep ...6666"), roster),
+        ),
+      ).toBe("sweep");
+    });
+
+    it("still holds a bare last four, a shared ending, and a digitless label", () => {
+      // The ending alone, with an unrelated name, stays a candidate.
+      expect(
+        outcome(
+          matchStatementAccount(copilot("Unrelated Card (...4321)"), roster),
+        ),
+      ).toEqual(["sample-card"]);
+      // Two accounts carrying the same base and ending: a member decides.
+      const twin = {
+        ...sampleCard,
+        id: "twin-card",
+        sourceAliases: [
+          {
+            source: "monarch",
+            alias: "Sample Card® (...4321)",
+            externalAccountId: "m-2",
+          },
+        ],
+      };
+      expect(
+        outcome(
+          matchStatementAccount(copilot("Sample Card® (...4321)"), [
+            sampleCard,
+            twin,
+          ]),
+        ),
+      ).toEqual(["sample-card", "twin-card"]);
+      // Another source's generic label without an ending never decides.
+      const savings = {
+        id: "savings",
+        name: "Savings",
+        identity: {
+          kind: "bank_account" as const,
+          accountType: "savings" as const,
+        },
+        cardNumbers: [],
+        sourceAliases: [
+          { source: "monarch", alias: "Savings", externalAccountId: null },
+        ],
+      };
+      expect(
+        outcome(matchStatementAccount(copilot("Savings"), [savings])),
+      ).toBeNull();
+      // The same-source conflict guard still wins over corroboration.
+      expect(
+        matchStatementAccount(
+          {
+            source: "monarch",
+            descriptor: "Sample Card® (...4321)",
+            providerAccountId: "m-3",
+            date: "2026-09-01",
+          },
+          roster,
+        ),
+      ).toEqual({ kind: "none", conflict: true });
+    });
+  });
 });

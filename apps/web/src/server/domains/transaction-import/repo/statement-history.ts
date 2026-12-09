@@ -19,12 +19,19 @@ import { financialAccount, vendor } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
-import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import {
+  reconcileBankTransaction,
+  type ReconcileBankTransactionResult,
+} from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
-import { createAppError } from "~/server/errors/app-error";
 
+/** Candidate heads per page. */
 const PAGE_SIZE = 32;
+/** Raw occurrences read per query while filling a page. */
+const SCAN_BATCH = 128;
+/** Raw occurrences one call may scan before returning a cursor. */
+const SCAN_CAP = 512;
 
 type HistoryRow = {
   id: string;
@@ -36,7 +43,6 @@ type HistoryRow = {
   providerData: unknown;
   date: string;
   amount: string;
-  inRange: boolean;
   account: string | null;
   assigned: boolean;
   booked: boolean;
@@ -44,26 +50,138 @@ type HistoryRow = {
 };
 
 type Selector = z.infer<typeof statementHistorySelector>;
+type HistoryOut = z.infer<typeof statementHistoryOut>;
+
+/** A retained occurrence on a resolved account, as the preview neighbor check sees it. */
+export type HistoryNeighbor = {
+  occurrenceId: string;
+  accountId: string;
+  source: string;
+  date: string;
+  /** Absolute provider amount in minor units. */
+  amount: string;
+};
+
+type HistoryHead = HistoryNeighbor & { observationId: string; code: string };
+
+/**
+ * Reads occurrences in shortcode order after `after` until `pageSize` rows
+ * are visited as heads, `scanCap` rows are scanned, or the selection ends.
+ * `nextAfter` is the last scanned shortcode while rows remain, else null.
+ */
+export async function scanHistoryPage<R extends { shortcode: string }>(
+  read: (after: string | null, limit: number) => Promise<readonly R[]>,
+  visit: (row: R) => boolean,
+  after: string | null,
+  {
+    pageSize = PAGE_SIZE,
+    batchSize = SCAN_BATCH,
+    scanCap = SCAN_CAP,
+  }: { pageSize?: number; batchSize?: number; scanCap?: number } = {},
+): Promise<{ nextAfter: string | null }> {
+  let scanned = 0;
+  let heads = 0;
+  let cursor = after;
+  for (;;) {
+    const limit = Math.min(batchSize, scanCap - scanned);
+    const batch = await read(cursor, limit + 1);
+    for (const [index, row] of batch.slice(0, limit).entries()) {
+      scanned++;
+      cursor = row.shortcode;
+      if (visit(row) && ++heads === pageSize)
+        return { nextAfter: index < batch.length - 1 ? cursor : null };
+    }
+    if (batch.length <= limit) return { nextAfter: null };
+    if (scanned >= scanCap) return { nextAfter: cursor };
+  }
+}
+
+/**
+ * Same-account, equal-absolute-amount neighbors of one head. Neighbors include
+ * booked occurrences and occurrences outside the selected dates.
+ */
+export function previewNeighborFlags(
+  head: HistoryNeighbor,
+  neighbors: readonly HistoryNeighbor[],
+) {
+  const matches = neighbors.filter(
+    (n) =>
+      n.occurrenceId !== head.occurrenceId &&
+      n.accountId === head.accountId &&
+      n.amount === head.amount,
+  );
+  const near = matches.filter((n) =>
+    withinPostingDateWindow(head.date, n.date),
+  );
+  return {
+    selectionCollision: near.length > 0,
+    otherSourceWithin3Days: near.some((n) => n.source !== head.source),
+    otherSourceBeyond3Days: matches.some(
+      (n) =>
+        n.source !== head.source &&
+        !withinPostingDateWindow(head.date, n.date) &&
+        withinPostingDateWindow(head.date, n.date, 7),
+    ),
+  };
+}
+
+type AcceptedOutcome = Extract<
+  ReconcileBankTransactionResult,
+  { kind: "created" | "updated" | "attached" }
+>;
+
+function historySkipKey(
+  outcome: Exclude<ReconcileBankTransactionResult, AcceptedOutcome>,
+): string {
+  if (outcome.kind === "skipped") return outcome.reason;
+  // Review reasons are usually prose; only slug reasons become their own key.
+  if (outcome.kind === "needs_review")
+    return /^[a-z][a-z0-9_]*$/.test(outcome.reason)
+      ? outcome.reason
+      : "needs_review";
+  return outcome.kind;
+}
+
+/**
+ * Reconciles each head and reports which ones the bank reconciler accepted.
+ * Callers record acceptance only for `acceptedHeads`, so a held head never
+ * carries an acceptance decision.
+ */
+export async function applyHistoryHeads<H>(
+  heads: readonly H[],
+  reconcile: (head: H) => Promise<ReconcileBankTransactionResult>,
+  onAccepted: (head: H, outcome: AcceptedOutcome) => Promise<void>,
+): Promise<{ acceptedHeads: H[]; skipped: Record<string, number> }> {
+  const acceptedHeads: H[] = [];
+  const skipped: Record<string, number> = {};
+  for (const head of heads) {
+    const outcome = await reconcile(head);
+    if (
+      outcome.kind === "created" ||
+      outcome.kind === "updated" ||
+      outcome.kind === "attached"
+    ) {
+      acceptedHeads.push(head);
+      await onAccepted(head, outcome);
+      continue;
+    }
+    const key = historySkipKey(outcome);
+    skipped[key] = (skipped[key] ?? 0) + 1;
+  }
+  return { acceptedHeads, skipped };
+}
 
 /**
  * Direct transactional statement history acceptance (ADR 0036).
- * Replaces the retired `StatementHistorySelection` + `classify-history` kernel
- * pass with bounded direct reconciliation via `reconcileBankTransaction` and
- * `reconcilePurchaseOrder`.
+ * Each call handles one page; repeat with `after` set to `nextAfter` until it
+ * is null. Apply scans only open, ready, unbooked occurrences.
  */
 export async function acceptStatementHistory(
   db: Database,
   actor: ActorContext,
-  history: Selector | { continuation: string },
-): Promise<z.infer<typeof statementHistoryOut>> {
-  if ("continuation" in history) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Statement history continuation tokens are retired; pass a date/account selector directly.",
-    );
-  }
-
-  const runPage = async (tx: Database) => {
+  history: Selector,
+): Promise<HistoryOut> {
+  const runPage = async (tx: Database): Promise<HistoryOut> => {
     const q = repositoryQueries(tx);
     const selectedDates = sql`true
       ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
@@ -74,7 +192,6 @@ export async function acceptStatementHistory(
       SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,
         r."providerAccountId" AS provider, r."providerData" AS "providerData",
         r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount,
-        (${selectedDates}) AS "inRange",
         CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
         account.id IS NOT NULL AS assigned,
         (o."acceptedTransactionId" IS NOT NULL) AS booked,
@@ -97,16 +214,25 @@ export async function acceptStatementHistory(
       WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
       ${filter}`);
 
-    const after = history.previewAfter ?? null;
-    const rows = await readRows(
-      sql`AND (${selectedDates}) ${after ? sql`AND o.shortcode > ${after}` : sql``}
-      ORDER BY o.shortcode LIMIT ${PAGE_SIZE + 1}`,
-    );
-    const page = rows.rows.slice(0, PAGE_SIZE);
+    // Apply only books open, ready, unbooked occurrences; preview also counts the rest.
+    const actionable = history.preview
+      ? sql``
+      : sql`AND o."acceptedTransactionId" IS NULL AND o.disposition = ${"open"}
+          AND o."reviewState" = ${"ready"} AND o."withdrawnAt" IS NULL
+          AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
+    const readBatch = async (after: string | null, limit: number) =>
+      (
+        await readRows(
+          sql`AND (${selectedDates}) ${actionable} ${after ? sql`AND o.shortcode > ${after}` : sql``}
+          ORDER BY o.shortcode LIMIT ${limit}`,
+        )
+      ).rows;
+
     const accounts = await q
       .select({
         id: financialAccount.id,
         shortcode: financialAccount.shortcode,
+        name: financialAccount.name,
         identity: financialAccount.identity,
         sourceAliases: financialAccount.sourceAliases,
         cardNumbers: financialAccount.cardNumbers,
@@ -151,29 +277,21 @@ export async function acceptStatementHistory(
 
     const skipped: Record<string, number> = {};
     let alreadyBooked = 0;
-    const heads: {
-      occurrenceId: string;
-      observationId: string;
-      accountId: string;
-      code: string;
-      date: string;
-      source: string;
-      amount: string;
-    }[] = [];
+    const heads: HistoryHead[] = [];
 
-    for (const row of page) {
+    const visit = (row: HistoryRow): boolean => {
       const account = resolveAccount(row);
       if ("accountId" in history && account?.shortcode !== history.accountId)
-        continue;
+        return false;
       if (row.booked) {
         alreadyBooked++;
-        continue;
+        return false;
       }
       const reason = row.reason ?? (!account ? "unresolved_account" : null);
       if (reason || !account || !row.head) {
         const key = reason ?? "no_current_observation";
         skipped[key] = (skipped[key] ?? 0) + 1;
-        continue;
+        return false;
       }
       heads.push({
         occurrenceId: row.id,
@@ -184,36 +302,36 @@ export async function acceptStatementHistory(
         source: row.source,
         amount: row.amount,
       });
-    }
+      return true;
+    };
 
-    const next =
-      rows.rows.length > PAGE_SIZE
-        ? parseShortcodeFor("sourceTransactionRecord", page.at(-1)!.shortcode)
-        : null;
+    const scan = await scanHistoryPage(readBatch, visit, history.after ?? null);
+    const nextAfter = scan.nextAfter
+      ? parseShortcodeFor("sourceTransactionRecord", scan.nextAfter)
+      : null;
 
     if (history.preview) {
-      const previewAccounts: NonNullable<
-        z.infer<typeof statementHistoryOut>["preview"]
-      >["accounts"] = Object.fromEntries(
-        roster
-          .filter(
-            (a) =>
-              !("accountId" in history) || a.shortcode === history.accountId,
-          )
-          .map((a) => [
-            a.shortcode,
-            {
-              wouldAccept: 0,
-              provenCopies: 0,
-              duplicateHolds: 0,
-              newBookings: 0,
-              selectionCollisions: 0,
-              otherSourceWithin3Days: 0,
-              otherSourceBeyond3Days: 0,
-              waitingForEvidence: 0,
-            },
-          ]),
-      );
+      const previewAccounts: NonNullable<HistoryOut["preview"]>["accounts"] =
+        Object.fromEntries(
+          roster
+            .filter(
+              (a) =>
+                !("accountId" in history) || a.shortcode === history.accountId,
+            )
+            .map((a) => [
+              a.shortcode,
+              {
+                wouldAccept: 0,
+                provenCopies: 0,
+                duplicateHolds: 0,
+                newBookings: 0,
+                selectionCollisions: 0,
+                otherSourceWithin3Days: 0,
+                otherSourceBeyond3Days: 0,
+                waitingForEvidence: 0,
+              },
+            ]),
+        );
       const previewHeads = sql`jsonb_to_recordset(${JSON.stringify(heads)}::jsonb)
         AS h("occurrenceId" uuid, "accountId" uuid, source text, date date, amount bigint)`;
       const nearby: { rows: HistoryRow[] } = heads.length
@@ -222,44 +340,39 @@ export async function acceptStatementHistory(
             WHERE r."providerAmountMinor" IN (h.amount, -h.amount)
               AND r."statementDate" BETWEEN h.date - 7 AND h.date + 7)`)
         : { rows: [] };
-      const peers: { row: HistoryRow; accountId: string }[] = [];
-      for (const row of nearby.rows) {
-        if (!row.head || row.booked) continue;
+      // Booked and out-of-range occurrences are neighbors too: a duplicate can
+      // already own a transaction or sit across the selection boundary.
+      const neighbors = nearby.rows.flatMap((row): HistoryNeighbor[] => {
+        if (!row.head || (!row.booked && row.reason)) return [];
         const account = resolveAccount(row);
-        if (!account) continue;
-        if (row.inRange && !row.reason)
-          peers.push({ row, accountId: account.id });
-      }
+        return account
+          ? [
+              {
+                occurrenceId: row.id,
+                accountId: account.id,
+                source: row.source,
+                date: row.date,
+                amount: row.amount,
+              },
+            ]
+          : [];
+      });
       for (const head of heads) {
         const counts = previewAccounts[head.code]!;
-        const matches = peers.filter(
-          ({ row, accountId }) =>
-            row.id !== head.occurrenceId &&
-            accountId === head.accountId &&
-            row.amount === head.amount,
-        );
-        const near = matches.filter(({ row }) =>
-          withinPostingDateWindow(head.date, row.date),
-        );
-        const beyond = matches.some(
-          ({ row }) =>
-            row.source !== head.source &&
-            !withinPostingDateWindow(head.date, row.date) &&
-            withinPostingDateWindow(head.date, row.date, 7),
-        );
-        if (near.length) counts.selectionCollisions++;
-        if (near.some(({ row }) => row.source !== head.source))
-          counts.otherSourceWithin3Days++;
-        if (beyond) counts.otherSourceBeyond3Days++;
+        const flags = previewNeighborFlags(head, neighbors);
+        if (flags.selectionCollision) counts.selectionCollisions++;
+        if (flags.otherSourceWithin3Days) counts.otherSourceWithin3Days++;
+        if (flags.otherSourceBeyond3Days) counts.otherSourceBeyond3Days++;
         counts.wouldAccept++;
-        if (!near.length && !beyond) counts.newBookings++;
+        if (!flags.selectionCollision && !flags.otherSourceBeyond3Days)
+          counts.newBookings++;
       }
       return {
         accepted: 0,
         alreadyBooked,
         skipped,
-        continuation: null,
-        preview: { accounts: previewAccounts, nextAfter: next },
+        nextAfter,
+        preview: { accounts: previewAccounts, nextAfter },
       };
     }
 
@@ -271,9 +384,24 @@ export async function acceptStatementHistory(
           : ("member" as const);
     const actorId = actor.agentId ?? actor.userId;
 
-    if (heads.length) {
+    const applied = await applyHistoryHeads(
+      heads,
+      (head) =>
+        reconcileBankTransaction(tx, head.observationId, {
+          actor,
+          skipDownstream: true,
+        }),
+      async (_head, outcome) => {
+        await reconcilePurchaseOrder(
+          tx,
+          { kind: "transaction", transactionId: outcome.transactionId },
+          { actor },
+        );
+      },
+    );
+    if (applied.acceptedHeads.length) {
       await q.insert(decision).values(
-        heads.map((head) => ({
+        applied.acceptedHeads.map((head) => ({
           channel: "assignment" as const,
           kind: "set" as const,
           subject: `bank:${head.occurrenceId}`,
@@ -289,33 +417,14 @@ export async function acceptStatementHistory(
         })),
       );
     }
-
-    let accepted = 0;
-    for (const head of heads) {
-      const bankOutcome = await reconcileBankTransaction(
-        tx,
-        head.observationId,
-        { actor, skipDownstream: true },
-      );
-      if (
-        bankOutcome.kind === "created" ||
-        bankOutcome.kind === "updated" ||
-        bankOutcome.kind === "attached"
-      ) {
-        accepted++;
-        await reconcilePurchaseOrder(
-          tx,
-          { kind: "transaction", transactionId: bankOutcome.transactionId },
-          { actor },
-        );
-      }
-    }
+    for (const [key, count] of Object.entries(applied.skipped))
+      skipped[key] = (skipped[key] ?? 0) + count;
 
     return {
-      accepted,
+      accepted: applied.acceptedHeads.length,
       alreadyBooked,
       skipped,
-      continuation: null,
+      nextAfter,
     };
   };
 

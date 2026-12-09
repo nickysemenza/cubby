@@ -1,0 +1,203 @@
+import { describe, expect, it } from "vitest";
+
+import type { ReconcileBankTransactionResult } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import {
+  applyHistoryHeads,
+  previewNeighborFlags,
+  scanHistoryPage,
+  type HistoryNeighbor,
+} from "~/server/domains/transaction-import/repo/statement-history";
+
+type Row = { shortcode: string; account: "A" | "B" };
+
+const code = (n: number) => `STR-${String(n).padStart(4, "0")}`;
+
+/** In-memory stand-in for the ordered `o.shortcode > after LIMIT n` read. */
+function source(rows: Row[]) {
+  const reads: number[] = [];
+  const read = async (after: string | null, limit: number) => {
+    reads.push(limit);
+    return rows.filter((r) => !after || r.shortcode > after).slice(0, limit);
+  };
+  return { read, reads };
+}
+
+async function drain(rows: Row[], account: Row["account"] | null) {
+  const { read } = source(rows);
+  const pages: string[][] = [];
+  let after: string | null = null;
+  do {
+    const page: string[] = [];
+    ({ nextAfter: after } = await scanHistoryPage(
+      read,
+      (row) => {
+        if (account && row.account !== account) return false;
+        page.push(row.shortcode);
+        return true;
+      },
+      after,
+    ));
+    pages.push(page);
+  } while (after);
+  return pages;
+}
+
+describe("scanHistoryPage", () => {
+  it("drains a busy day of 79 rows in pages of 32 with an exact final cursor", async () => {
+    const rows = Array.from({ length: 79 }, (_, i) => ({
+      shortcode: code(i),
+      account: "A" as const,
+    }));
+    const pages = await drain(rows, null);
+    expect(pages.map((p) => p.length)).toEqual([32, 32, 15]);
+    expect(pages.flat()).toEqual(rows.map((r) => r.shortcode));
+  });
+
+  it("returns a null cursor when the page fills on the last row", async () => {
+    const rows = Array.from({ length: 64 }, (_, i) => ({
+      shortcode: code(i),
+      account: "A" as const,
+    }));
+    expect((await drain(rows, null)).map((p) => p.length)).toEqual([32, 32]);
+  });
+
+  it("fills a single-account page past rows from other accounts", async () => {
+    // Other-account rows precede and interleave the target rows.
+    const rows: Row[] = Array.from({ length: 110 }, (_, i) => ({
+      shortcode: code(i),
+      account: i < 30 || i % 7 === 0 ? "B" : "A",
+    }));
+    const pages = await drain(rows, "A");
+    const expected = rows
+      .filter((r) => r.account === "A")
+      .map((r) => r.shortcode);
+    expect(pages[0]).toHaveLength(32);
+    expect(pages.flat()).toEqual(expected);
+  });
+
+  it("returns a cursor at the scan cap so other-account runs still progress", async () => {
+    const rows: Row[] = Array.from({ length: 1200 }, (_, i) => ({
+      shortcode: code(i),
+      account: i < 1100 ? "B" : "A",
+    }));
+    const { read, reads } = source(rows);
+    const first = await scanHistoryPage(read, (r) => r.account === "A", null);
+    expect(first.nextAfter).toBe(code(511));
+    expect(reads.reduce((sum, n) => sum + n - 1, 0)).toBe(512);
+    const pages = await drain(rows, "A");
+    expect(pages.flat()).toHaveLength(100);
+  });
+});
+
+describe("applyHistoryHeads", () => {
+  const accepted = (kind: "created" | "updated" | "attached") =>
+    ({
+      kind,
+      sourceRecordId: "x",
+      transactionId: "tx",
+      transactionShortcode: "FTX-0000",
+      ...(kind === "created"
+        ? { transactionKind: "spending" }
+        : kind === "updated"
+          ? { changed: true }
+          : { rule: "one_to_one_copy" }),
+    }) as ReconcileBankTransactionResult;
+
+  it("accepts only heads the reconciler booked and counts every hold by reason", async () => {
+    const outcomes: Record<string, ReconcileBankTransactionResult> = {
+      h1: accepted("created"),
+      h2: {
+        kind: "needs_review",
+        sourceRecordId: "x",
+        reason: "Loan account binding requires review.",
+      },
+      h3: {
+        kind: "needs_review",
+        sourceRecordId: "x",
+        reason: "unclassified_statement_kind",
+      },
+      h4: {
+        kind: "ambiguous_duplicate",
+        sourceRecordId: "x",
+        candidateIds: [],
+      },
+      h5: { kind: "skipped", reason: "zero_amount" },
+      h6: accepted("attached"),
+      h7: accepted("updated"),
+      h8: {
+        kind: "needs_account",
+        sourceRecordId: "x",
+        clusterKey: "k",
+        aliasKey: null,
+      },
+    };
+    const purchases: string[] = [];
+    const result = await applyHistoryHeads(
+      Object.keys(outcomes),
+      async (head) => outcomes[head]!,
+      async (head) => {
+        purchases.push(head);
+      },
+    );
+    expect(result.acceptedHeads).toEqual(["h1", "h6", "h7"]);
+    expect(purchases).toEqual(["h1", "h6", "h7"]);
+    expect(result.skipped).toEqual({
+      needs_review: 1,
+      unclassified_statement_kind: 1,
+      ambiguous_duplicate: 1,
+      zero_amount: 1,
+      needs_account: 1,
+    });
+  });
+});
+
+describe("previewNeighborFlags", () => {
+  const head: HistoryNeighbor = {
+    occurrenceId: "head",
+    accountId: "acct",
+    source: "monarch",
+    date: "2026-03-10",
+    amount: "1250",
+  };
+  const near = (over: Partial<HistoryNeighbor>): HistoryNeighbor => ({
+    ...head,
+    occurrenceId: "n",
+    ...over,
+  });
+
+  it("counts a booked same-source neighbor within three days as a collision", () => {
+    expect(previewNeighborFlags(head, [near({ date: "2026-03-12" })])).toEqual({
+      selectionCollision: true,
+      otherSourceWithin3Days: false,
+      otherSourceBeyond3Days: false,
+    });
+  });
+
+  it("flags cross-source neighbors across the selection boundary", () => {
+    expect(
+      previewNeighborFlags(head, [
+        near({ occurrenceId: "a", source: "apple_card", date: "2026-03-07" }),
+        near({ occurrenceId: "b", source: "mint", date: "2026-03-16" }),
+      ]),
+    ).toEqual({
+      selectionCollision: true,
+      otherSourceWithin3Days: true,
+      otherSourceBeyond3Days: true,
+    });
+  });
+
+  it("ignores itself, other accounts, other amounts and neighbors past seven days", () => {
+    expect(
+      previewNeighborFlags(head, [
+        head,
+        near({ accountId: "other" }),
+        near({ amount: "1251" }),
+        near({ source: "mint", date: "2026-03-18" }),
+      ]),
+    ).toEqual({
+      selectionCollision: false,
+      otherSourceWithin3Days: false,
+      otherSourceBeyond3Days: false,
+    });
+  });
+});

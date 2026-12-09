@@ -118,7 +118,9 @@ function bankOutcomeGapMessage(
     case "needs_account":
       return "Map the statement's financial account before booking.";
     case "needs_review":
-      return outcome.reason;
+      return outcome.reason === "unclassified_statement_kind"
+        ? "Statement kind could only be inferred from amount sign; specify kindOverride to book."
+        : outcome.reason;
     case "ambiguous_duplicate":
       return "Multiple existing transactions match this statement line; review which transaction it attaches to.";
     case "skipped":
@@ -382,6 +384,7 @@ export async function decideStatement(
     const bankOutcome = await reconcileBankTransaction(tx, observation.id, {
       actor,
       kindHint: input.application.kindOverride ?? undefined,
+      allowSignKind: action === "create" || action === "book",
       skipDownstream: true,
     });
 

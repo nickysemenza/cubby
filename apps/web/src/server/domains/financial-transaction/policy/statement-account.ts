@@ -16,11 +16,11 @@ export const canonicalDescriptor = (value: string) =>
 /**
  * Punctuation-tolerant descriptor key for comparing account aliases when
  * exports vary formatting such as `(...4779)` vs `(4779)` vs `...4779`,
- * hyphens, or trademark marks.
+ * hyphens, or trademark marks. Marks go before NFKC, which spells `™` as
+ * the letters `tm`.
  */
 const looseDescriptor = (value: string) =>
-  canonicalDescriptor(value)
-    .replace(/[®™©]/gu, "")
+  canonicalDescriptor(value.replace(/[®™©℠]/gu, ""))
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
@@ -136,7 +136,10 @@ export type StatementAccountMatch<A> =
  *    and no account claims a conflicting externalAccountId for that descriptor.
  * 3. The descriptor's last four on an active card or account-number/alias
  *    suffix, with compatible account-kind and institution/name evidence (for
- *    both credit cards and bank accounts such as checking/savings). For a
+ *    both credit cards and bank accounts such as checking/savings). The
+ *    holder's name or any source's alias sharing the descriptor's base is
+ *    evidence on its own; another source's alias spelling the whole
+ *    descriptor holds the ending outside its card's validity window. For a
  *    sender-proven payment notice, the issuer already identifies the
  *    institution: the ending must be unique among its compatible active cards.
  *    Otherwise its holders are candidates a member chooses among.
@@ -275,11 +278,18 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     const aliased = descriptorAlias();
     if (aliased) return aliased;
   }
+  // Another source's alias spelling this exact descriptor, ending included:
+  // aggregators label an account's whole history with its current ending, so
+  // that label holds the ending regardless of a card's validity window.
+  const labelsDescriptor = (account: A) =>
+    loose.length > 0 &&
+    aliasesOf(account).some((alias) => looseDescriptor(alias.alias) === loose);
   const holdsLast4 = (account: A, digits: string) => {
     if (row.issuerVendorId)
       return account.cardNumbers.some(
         (card) => card.last4 === digits && cardInForce(card, row.date),
       );
+    if (labelsDescriptor(account)) return true;
     if (account.cardNumbers.some((card) => card.last4 === digits))
       return account.cardNumbers.some(
         (card) => card.last4 === digits && cardInForce(card, row.date),
@@ -311,31 +321,23 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       (alias) => descriptorBase(alias.alias) === base,
     );
   };
+  // `holders` already passed `compatibleKind`, so a bank type or network the
+  // descriptor names agrees with the holder's.
   const evidenced = (account: A) => {
     if (row.issuerVendorId !== undefined)
       return account.identity.kind === "credit_card";
-    if (account.identity.kind === "credit_card") {
-      if (
-        network !== null &&
-        account.identity.network === network &&
-        institutionMatches(account)
-      )
-        return true;
+    // The holder's name or any source's alias carries this descriptor's base:
+    // name and ending corroborate each other without a network word, e.g. an
+    // aggregator's `Platinum Card® (...1234)`.
+    if (nameOrAliasMatchesBase(account)) return true;
+    if (account.identity.kind === "credit_card")
       return (
-        creditCardDescriptor &&
-        compatibleNetwork(account) &&
-        (institutionMatches(account) || nameOrAliasMatchesBase(account))
+        institutionMatches(account) &&
+        ((network !== null && account.identity.network === network) ||
+          creditCardDescriptor)
       );
-    }
-    if (account.identity.kind === "bank_account") {
-      if (
-        bankType !== null &&
-        (account.identity.accountType === bankType ||
-          account.identity.accountType === "other")
-      )
-        return institutionMatches(account) || nameOrAliasMatchesBase(account);
+    if (account.identity.kind === "bank_account")
       return institutionMatches(account);
-    }
     return false;
   };
   const [holder] = holders;

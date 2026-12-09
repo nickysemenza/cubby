@@ -146,11 +146,11 @@ Use `finance`
 with `action: "apply"` and `history: { accounts: "all" }`, or set
 `history.accountId` to the resolved Financial Account shortcode. Optional
 `from` and `to` are inclusive statement dates. Read the accepted, already-booked
-and skipped counts. Submit `history: { continuation }` to follow the totals
-until the returned continuation is null.
-Set `history.preview` to `true` to inspect the selection without accepting it.
-Repeat the selector with `previewAfter` set to `preview.nextAfter` and sum
-the per-account counts until it is null. Distinguish proven copies of booked
+and skipped counts. Each call handles one page; repeat the same selector with
+`after` set to the returned `nextAfter` and sum the counts until it is null.
+Apply reads only open, ready, unbooked occurrences.
+Set `history.preview` to `true` to inspect the selection without accepting it,
+paging the same way and summing the per-account counts. Distinguish proven copies of booked
 charges, likely-duplicate holds, new charges and other evidence waits. Count
 selection collisions per affected head. Cross-source neighbors four to seven
 days apart are outside the booking matcher and may double-book. Before applying

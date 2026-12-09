@@ -8,6 +8,7 @@ import {
   isReplaceableBankLumpPurchase,
   matchBankTransactionToPurchases,
   matchOrderToExistingPurchases,
+  planAdjustmentRefinement,
   planPurchaseEnrichment,
   type BankPurchaseMatchCandidate,
   type OrderPurchaseMatchCandidate,
@@ -474,6 +475,46 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
       kind: "ambiguous",
       candidates: [bank1, bank2],
       reason: "multiple_bank_purchases",
+    });
+  });
+});
+
+describe("planAdjustmentRefinement (idempotent order line reconciliation)", () => {
+  const taxExpense = {
+    id: "00000000-0000-4000-8000-000000004001",
+    name: "Taxes",
+    cost: 35n,
+    lineKind: "tax",
+  };
+  const taxLine = { title: "Taxes", amountMinor: 35n, lineKind: "tax" };
+
+  it("keeps an identical recorded tax line instead of deleting and recreating it", () => {
+    expect(planAdjustmentRefinement([taxExpense], [taxLine])).toEqual({
+      kept: [{ expenseId: taxExpense.id, line: taxLine }],
+      removedIds: [],
+      inserted: [],
+    });
+  });
+
+  it("replaces only adjustments whose amount or kind changed", () => {
+    const shipping = {
+      id: "00000000-0000-4000-8000-000000004002",
+      name: "Shipping",
+      cost: 599n,
+      lineKind: "shipping",
+    };
+    const newTax = { title: "Taxes", amountMinor: 40n, lineKind: "tax" };
+    const keptShipping = {
+      title: "Shipping",
+      amountMinor: 599n,
+      lineKind: "shipping",
+    };
+    expect(
+      planAdjustmentRefinement([taxExpense, shipping], [keptShipping, newTax]),
+    ).toEqual({
+      kept: [{ expenseId: shipping.id, line: keptShipping }],
+      removedIds: [taxExpense.id],
+      inserted: [newTax],
     });
   });
 });
