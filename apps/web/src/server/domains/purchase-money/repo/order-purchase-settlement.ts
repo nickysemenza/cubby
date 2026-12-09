@@ -342,7 +342,9 @@ export async function readOrderSettlement(
         ),
       );
     for (const row of freshObs) {
-      if (row.purchaseId) observationPurchaseId.set(row.id, row.purchaseId);
+      if (row.purchaseId && !observationPurchaseId.has(row.id)) {
+        observationPurchaseId.set(row.id, row.purchaseId);
+      }
     }
   }
   const purchaseIdsToLoad = [

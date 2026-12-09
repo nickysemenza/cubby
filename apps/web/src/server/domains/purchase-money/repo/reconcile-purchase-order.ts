@@ -1971,6 +1971,12 @@ type OrderScopeDecisions = {
   lineChoices: Map<string, OrderLineDecisionChoice>;
   lineRecordChoices: Map<string, typeof decision.$inferSelect>;
   sourceHead: { observationId: string; supersedes: string[] } | null;
+  reimport: { priorPurchaseId: PurchaseId; observationId: string } | null;
+  reimportPurchases: Array<{
+    purchaseId: PurchaseId;
+    observationId: string;
+    priorPurchaseId: string;
+  }>;
   allScopeDecisions: Map<string, typeof decision.$inferSelect>;
   identitySameTxIds: Set<string>;
   identityDistinctTxIds: Set<string>;
@@ -2187,6 +2193,42 @@ async function writeExactOrderEmailLinks(
   }
 }
 
+const reimportPurchaseSchema = z.object({
+  purchaseId: z.string(),
+  observationId: z.string(),
+  priorPurchaseId: z.string(),
+});
+
+const reimportDecisionSchema = z.object({
+  priorPurchaseId: z.string(),
+  observationId: z.string(),
+});
+
+function parseReimportPurchaseDecision(
+  row: typeof decision.$inferSelect,
+): OrderScopeDecisions["reimportPurchases"][number] | null {
+  if (row.kind !== "set") return null;
+  const parsed = reimportPurchaseSchema.safeParse(row.value);
+  if (!parsed.success) return null;
+  return {
+    purchaseId: parseEntityId("purchase", parsed.data.purchaseId),
+    observationId: parsed.data.observationId,
+    priorPurchaseId: parsed.data.priorPurchaseId,
+  };
+}
+
+function parseReimportDecision(
+  row: typeof decision.$inferSelect | undefined,
+): OrderScopeDecisions["reimport"] {
+  if (row?.kind !== "set") return null;
+  const parsed = reimportDecisionSchema.safeParse(row.value);
+  if (!parsed.success) return null;
+  return {
+    priorPurchaseId: parseEntityId("purchase", parsed.data.priorPurchaseId),
+    observationId: parsed.data.observationId,
+  };
+}
+
 async function loadOrderScopeDecisions(
   tx: Database,
   input: {
@@ -2221,6 +2263,7 @@ async function loadOrderScopeDecisions(
     .orderBy(desc(decision.at), desc(decision.id));
 
   const latestAssignment = new Map<string, typeof decision.$inferSelect>();
+  const reimportPurchases: OrderScopeDecisions["reimportPurchases"] = [];
   const identitySameTxIds = new Set<string>();
   const identityDistinctTxIds = new Set<string>();
   const seenTxIdentity = new Set<string>();
@@ -2228,6 +2271,10 @@ async function loadOrderScopeDecisions(
   for (const row of rows) {
     if (row.channel === "assignment") {
       const field = row.field ?? row.slot;
+      if (field === "reimport-purchase") {
+        const parsedReimport = parseReimportPurchaseDecision(row);
+        if (parsedReimport) reimportPurchases.push(parsedReimport);
+      }
       if (!latestAssignment.has(field)) {
         latestAssignment.set(field, row);
       }
@@ -2323,6 +2370,8 @@ async function loadOrderScopeDecisions(
     if (parsed.success) sourceHead = parsed.data;
   }
 
+  const reimport = parseReimportDecision(latestAssignment.get("reimport"));
+
   return {
     explicitPurchaseId,
     explicitPurchaseNone,
@@ -2334,6 +2383,8 @@ async function loadOrderScopeDecisions(
     lineChoices,
     lineRecordChoices,
     sourceHead,
+    reimport,
+    reimportPurchases,
     allScopeDecisions: latestAssignment,
     identitySameTxIds,
     identityDistinctTxIds,
@@ -5861,6 +5912,7 @@ async function createNewPurchaseFromOrder(
     scopeDecisions: OrderScopeDecisions;
     vendorAccountId: EntityId<"vendorAccount"> | null;
     purchaserId: LedgerPartyId | null;
+    purchaserOverrideId: LedgerPartyId | null;
     canonOrderId: string | null;
     orderDate: string | null;
     orderTotalMinor: bigint | null;
@@ -5868,6 +5920,10 @@ async function createNewPurchaseFromOrder(
     candidate: NonNullable<
       (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
     >;
+    reimport?: {
+      priorPurchaseId: PurchaseId;
+      reattachExpenseIds: readonly ExpenseId[];
+    };
     actor: ActorContext;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
@@ -5879,11 +5935,13 @@ async function createNewPurchaseFromOrder(
     scopeDecisions,
     vendorAccountId,
     purchaserId,
+    purchaserOverrideId,
     canonOrderId,
     orderDate,
     orderTotalMinor,
     booking,
     candidate,
+    reimport,
     actor,
   } = input;
 
@@ -5900,7 +5958,7 @@ async function createNewPurchaseFromOrder(
       shortcode: generateShortcode("purchase"),
       vendorId: effectiveVendorId,
       vendorAccountId,
-      purchaserOverrideId: purchaserId,
+      purchaserOverrideId,
       orderId: canonOrderId,
       displayLabel,
       date: orderDate,
@@ -5958,7 +6016,7 @@ async function createNewPurchaseFromOrder(
 
   // Check for existing unlinked (orphan) itemized spending matching any principal line's
   // resolved Product, date, and exact positive cost before creating duplicate Expenses.
-  if (!incomplete && !booking.policy.unpriced && orderDate) {
+  if (!reimport && !incomplete && !booking.policy.unpriced && orderDate) {
     const q = repositoryQueries(tx);
     const resolvedProductIds: EntityId<"product">[] = [];
     const lineProductByIndex = new Map<number, EntityId<"product">>();
@@ -6043,7 +6101,17 @@ async function createNewPurchaseFromOrder(
   }
 
   const createdExpenseIds: ExpenseId[] = [];
-  if (!incomplete) {
+  if (reimport && reimport.reattachExpenseIds.length > 0) {
+    await repositoryQueries(tx)
+      .update(expense)
+      .set({ purchaseId: createdPurchase.id })
+      .where(
+        and(
+          inArray(expense.id, [...reimport.reattachExpenseIds]),
+          notDeleted(expense),
+        ),
+      );
+  } else if (!incomplete) {
     if (booking.policy.unpricedItemization && orderTotalMinor !== null) {
       const allocId = await insertUnpricedAllocationExpense(tx, {
         purchaseId: createdPurchase.id,
@@ -6078,12 +6146,38 @@ async function createNewPurchaseFromOrder(
   if (candidate.orderAliases?.length) {
     await retainOrderAliases(tx, createdPurchase.id, candidate.orderAliases);
   }
-  await linkObservationToPurchase(
-    tx,
-    observation,
-    createdPurchase.id,
-    effectiveVendorId,
-  );
+  if (reimport) {
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    await repositoryQueries(tx)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:${eventKey}`,
+        slot: `reimport-purchase:${reimport.priorPurchaseId}`,
+        field: "reimport-purchase",
+        value: {
+          purchaseId: createdPurchase.id,
+          observationId: observation.id,
+          priorPurchaseId: reimport.priorPurchaseId,
+        },
+        other: null,
+        actorKind,
+        actorId: actor.agentId ?? actor.userId,
+      });
+  } else {
+    await linkObservationToPurchase(
+      tx,
+      observation,
+      createdPurchase.id,
+      effectiveVendorId,
+    );
+  }
   if (canonOrderId) {
     await writeExactOrderEmailLinks(tx, createdPurchase.id);
   }
@@ -6165,6 +6259,7 @@ async function resolveLinkedPurchaseForObservation(
   },
 ): Promise<
   | { kind: "member_deleted" }
+  | { kind: "reimport"; priorPurchaseId: PurchaseId }
   | { kind: "resolved"; linkedPurchaseId: PurchaseId | null }
 > {
   const {
@@ -6177,8 +6272,13 @@ async function resolveLinkedPurchaseForObservation(
   const hasExplicitTarget = scopeDecisions.explicitPurchaseId !== null;
   let linkedPurchaseId: PurchaseId | null = scopeDecisions.explicitPurchaseId;
 
+  const reimportIds = scopeDecisions.reimportPurchases
+    .filter((r) => r.observationId === observation.id)
+    .map((r) => r.purchaseId);
+
   if (!linkedPurchaseId && !scopeDecisions.explicitPurchaseNone) {
     const candidateLinkIds = [
+      ...reimportIds,
       observation.purchaseId,
       ...priorScopeObservations.map((o) => o.purchaseId),
       aliasPurchaseIdRaw,
@@ -6200,13 +6300,16 @@ async function resolveLinkedPurchaseForObservation(
     }
   }
 
-  // Member-deleted Purchase protection: if a prior observation in this order scope
-  // points to a soft-deleted Purchase that was NOT merged into a live Purchase,
-  // never silently re-create a new Purchase for it.
+  // Member-deleted Purchase protection: if a prior observation (or prior
+  // reimport replacement) in this order scope points to a soft-deleted
+  // Purchase that was NOT merged into a live Purchase, never silently
+  // re-create a new Purchase unless an explicit `reimport` Decision authorizes
+  // replacing that exact deleted Purchase.
   if (!linkedPurchaseId && !hasExplicitTarget) {
     const deletedCandidateIds = [
       ...new Set(
         [
+          ...reimportIds,
           observation.purchaseId,
           ...priorScopeObservations.map((o) => o.purchaseId),
         ].filter((id): id is PurchaseId => id !== null),
@@ -6222,11 +6325,20 @@ async function resolveLinkedPurchaseForObservation(
         .from(purchase)
         .leftJoin(entityIdentity, eq(entityIdentity.id, purchase.id))
         .where(inArray(purchase.id, deletedCandidateIds));
-      if (
-        deletedRows.some(
-          (row) => row.deletedAt !== null && row.mergedIntoId === null,
-        )
-      ) {
+      const deletedById = new Map(deletedRows.map((row) => [row.id, row]));
+      const latestDeleted = deletedCandidateIds
+        .map((id) => deletedById.get(id))
+        .find(
+          (row) => row && row.deletedAt !== null && row.mergedIntoId === null,
+        );
+      if (latestDeleted) {
+        if (
+          scopeDecisions.reimport &&
+          scopeDecisions.reimport.priorPurchaseId === latestDeleted.id &&
+          scopeDecisions.reimport.observationId === observation.id
+        ) {
+          return { kind: "reimport", priorPurchaseId: latestDeleted.id };
+        }
         return { kind: "member_deleted" };
       }
     }
@@ -6343,6 +6455,139 @@ async function loadObservationReconcileContext(
   };
 }
 
+async function executeDeletedPurchaseReimport(
+  tx: Database,
+  input: {
+    observation: typeof sourceOrderObservation.$inferSelect;
+    effectiveVendorId: VendorId;
+    vendorRow: typeof vendor.$inferSelect;
+    eventKey: string;
+    scopeDecisions: OrderScopeDecisions;
+    vendorAccountId: EntityId<"vendorAccount"> | null;
+    purchaserId: LedgerPartyId | null;
+    purchaserOverrideId: LedgerPartyId | null;
+    canonOrderId: string | null;
+    initialBooking: ReturnType<typeof orderBookingInput>;
+    candidate: NonNullable<
+      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
+    >;
+    priorPurchaseId: PurchaseId;
+    actor: ActorContext;
+  },
+): Promise<ReconcilePurchaseOrderResult> {
+  const {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    eventKey,
+    scopeDecisions,
+    vendorAccountId,
+    purchaserId,
+    purchaserOverrideId,
+    canonOrderId,
+    initialBooking,
+    candidate,
+    priorPurchaseId,
+    actor,
+  } = input;
+  const q = repositoryQueries(tx);
+  let reattachExpenseIds: ExpenseId[] = [];
+  if (
+    initialBooking.policy.writesLines &&
+    !initialBooking.refund &&
+    scopeDecisions.lineRecordChoices.size > 0
+  ) {
+    const recordedIds = [
+      ...new Set(
+        [...scopeDecisions.lineRecordChoices.values()]
+          .filter(
+            (row): row is typeof row & { value: string } =>
+              row.kind === "set" && typeof row.value === "string",
+          )
+          .map((row) => parseEntityId("expense", row.value)),
+      ),
+    ];
+    const liveRecorded = recordedIds.length
+      ? await q
+          .select()
+          .from(expense)
+          .where(and(inArray(expense.id, recordedIds), notDeleted(expense)))
+      : [];
+    const liveById = new Map(liveRecorded.map((row) => [row.id, row]));
+    const matched = initialBooking.lines.map((line) => {
+      const stableLine = line.binding?.stableLineId ?? String(line.lineIndex);
+      const choice = scopeDecisions.lineRecordChoices.get(stableLine);
+      if (choice?.kind !== "set" || typeof choice.value !== "string") {
+        return undefined;
+      }
+      return liveById.get(parseEntityId("expense", choice.value));
+    });
+    if (
+      matched.some((item) => !item || item.purchaseId !== null) ||
+      new Set(matched.map((item) => item?.id)).size !==
+        initialBooking.lines.length ||
+      liveRecorded.length !== initialBooking.lines.length
+    ) {
+      const msg =
+        "how this reimport corresponds to moved or altered prior item spending";
+      return {
+        kind: "conflict",
+        reason: msg,
+        observationId: observation.id,
+        gaps: [
+          makeGap(
+            "decision",
+            msg,
+            "purchaseEvent.order.reimport-spending-conflict",
+          ),
+        ],
+      };
+    }
+    reattachExpenseIds = matched.map((item) => item!.id);
+  }
+  return createNewPurchaseFromOrder(tx, {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    eventKey,
+    scopeDecisions,
+    vendorAccountId,
+    purchaserId,
+    purchaserOverrideId,
+    canonOrderId,
+    orderDate: initialBooking.date,
+    orderTotalMinor: initialBooking.totalMinor,
+    booking: initialBooking,
+    candidate,
+    reimport: { priorPurchaseId, reattachExpenseIds },
+    actor,
+  });
+}
+
+function collectPriorAcceptedObservations(
+  existingId: PurchaseId,
+  observation: typeof sourceOrderObservation.$inferSelect,
+  graphObservations: readonly (typeof sourceOrderObservation.$inferSelect)[],
+  priorScopeObservations: readonly (typeof sourceOrderObservation.$inferSelect)[],
+  reimportPurchases: OrderScopeDecisions["reimportPurchases"],
+): Array<typeof sourceOrderObservation.$inferSelect> {
+  const isReimportFor = (obsId: string) =>
+    reimportPurchases.some(
+      (r) => r.purchaseId === existingId && r.observationId === obsId,
+    );
+  return [
+    ...new Map(
+      [
+        ...graphObservations,
+        ...priorScopeObservations.filter(
+          (o) => o.purchaseId === existingId || isReimportFor(o.id),
+        ),
+        ...(isReimportFor(observation.id) ? [observation] : []),
+      ].map((o) => [o.id, o]),
+    ).values(),
+  ];
+}
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
@@ -6383,7 +6628,10 @@ async function reconcileOrderObservationTarget(
   if (linkedResult.kind === "member_deleted") {
     return { kind: "noop", reason: "member_deleted_purchase" };
   }
-  const { linkedPurchaseId } = linkedResult;
+  const reimportPriorPurchaseId =
+    linkedResult.kind === "reimport" ? linkedResult.priorPurchaseId : null;
+  const linkedPurchaseId =
+    linkedResult.kind === "resolved" ? linkedResult.linkedPurchaseId : null;
 
   // Initial booking pass (using linkedPurchase date if already known) to determine orderDate for graph loading.
   const preLinkedPurchase = linkedPurchaseId
@@ -6409,6 +6657,25 @@ async function reconcileOrderObservationTarget(
     vaRow?.ledgerPartyId ??
     observation.ledgerPartyId ??
     null;
+  const purchaserOverrideId = scopeDecisions.headerPurchaserId;
+
+  if (reimportPriorPurchaseId !== null) {
+    return executeDeletedPurchaseReimport(tx, {
+      observation,
+      effectiveVendorId,
+      vendorRow,
+      eventKey,
+      scopeDecisions,
+      vendorAccountId,
+      purchaserId,
+      purchaserOverrideId,
+      canonOrderId,
+      initialBooking,
+      candidate,
+      priorPurchaseId: reimportPriorPurchaseId,
+      actor,
+    });
+  }
 
   const graph = await loadOrderCandidateGraph(tx, {
     observation,
@@ -6462,7 +6729,7 @@ async function reconcileOrderObservationTarget(
     statedTotal: orderTotalMinor,
     vendorAccountId,
     date: orderDate,
-    purchaserOverrideId: purchaserId,
+    purchaserOverrideId,
     sourceCurrency: booking.sourceCurrency,
     sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
   };
@@ -6535,16 +6802,13 @@ async function reconcileOrderObservationTarget(
 
     case "existing_order": {
       const existingRow = graph.purchaseRowById.get(match.purchase.id)!;
-      const priorAcceptedObs = [
-        ...new Map(
-          [
-            ...(graph.observationsByPurchase.get(existingRow.id) ?? []),
-            ...priorScopeObservations.filter(
-              (o) => o.purchaseId === existingRow.id,
-            ),
-          ].map((o) => [o.id, o]),
-        ).values(),
-      ];
+      const priorAcceptedObs = collectPriorAcceptedObservations(
+        existingRow.id,
+        observation,
+        graph.observationsByPurchase.get(existingRow.id) ?? [],
+        priorScopeObservations,
+        scopeDecisions.reimportPurchases,
+      );
       return handleExistingOrderPurchase(tx, {
         observation,
         effectiveVendorId,
@@ -6585,6 +6849,7 @@ async function reconcileOrderObservationTarget(
         scopeDecisions,
         vendorAccountId,
         purchaserId,
+        purchaserOverrideId,
         canonOrderId,
         orderDate,
         orderTotalMinor,

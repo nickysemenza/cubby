@@ -60,12 +60,23 @@ const CONSUMER_MAIL_DOMAINS = new Set([
   "me.com",
   "mac.com",
   "yahoo.com",
+  "ymail.com",
   "outlook.com",
   "hotmail.com",
   "live.com",
+  "msn.com",
   "proton.me",
   "protonmail.com",
   "fastmail.com",
+  "sbcglobal.net",
+  "att.net",
+  "bellsouth.net",
+  "comcast.net",
+  "verizon.net",
+  "aol.com",
+  "cox.net",
+  "charter.net",
+  "earthlink.net",
 ]);
 
 type EmailPurchaseFact = z.infer<typeof emailPurchaseFact>;

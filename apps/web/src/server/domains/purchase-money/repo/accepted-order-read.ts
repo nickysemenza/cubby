@@ -6,17 +6,32 @@ import { sourceOrderObservation } from "~/server/db/retained-tables";
 import { decisionProjectionColumns } from "~/server/domains/email/repo/decision-projection";
 import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
 
+const DECISION_CHANNEL_ASSIGNMENT_SQL = sql.raw("'assignment'");
+const DECISION_KIND_SET_SQL = sql.raw("'set'");
+
 /** The Purchase an observation accepted, followed through its merge redirect. */
-const ownerPurchaseId = sql`coalesce(owner."mergedIntoId", observation."purchaseId")`;
+const ownerPurchaseId = sql`coalesce(owner."mergedIntoId", owner_row."acceptedPurchaseId")`;
 
 // The observation keeps its original Purchase; a merge records the survivor
-// on that Purchase's `Entity` row, so the projection binds to the survivor.
+// on that Purchase's `Entity` row, and explicit deleted-Purchase reimports
+// record replacement owners in `Decision` (`reimport-purchase`), so the
+// projection exposes both historical deleted Purchases and live replacements.
 const acceptedOrderProjection = (observationScope?: SQL) => sql`(
-  SELECT observation.*, observation."purchaseId" AS "acceptedPurchaseId",
+  SELECT observation.*, owner_row."acceptedPurchaseId",
     live_owner.id AS "boundPurchaseId"
   FROM "SourceOrderObservation" observation
-  LEFT JOIN "Entity" owner ON owner.id=observation."purchaseId"
-  LEFT JOIN "Purchase" live_owner ON live_owner.id=${ownerPurchaseId} AND ${notDeleted("live_owner")}
+  CROSS JOIN LATERAL (
+    SELECT observation."purchaseId" AS "acceptedPurchaseId"
+    UNION ALL
+    SELECT (reimport.value->>'purchaseId')::uuid AS "acceptedPurchaseId"
+    FROM "Decision" reimport
+    WHERE reimport.channel = ${DECISION_CHANNEL_ASSIGNMENT_SQL}
+      AND reimport.field = 'reimport-purchase'
+      AND reimport.kind = ${DECISION_KIND_SET_SQL}
+      AND reimport.value->>'observationId' = observation.id::text
+  ) owner_row
+  LEFT JOIN "Entity" owner ON owner.id = owner_row."acceptedPurchaseId"
+  LEFT JOIN "Purchase" live_owner ON live_owner.id = ${ownerPurchaseId} AND ${notDeleted("live_owner")}
   ${observationScope ? sql`WHERE ${observationScope}` : sql``}
 )`;
 
@@ -37,7 +52,14 @@ export const acceptedOrdersBoundToSql = (
   bound: (purchaseId: SQL) => SQL,
 ): SQL => sql`(
   SELECT bound_order.* FROM ${acceptedOrderProjection(sql`(${bound(sql`observation."purchaseId"`)}
-    OR observation."purchaseId" IN (SELECT absorbed.id FROM "Entity" absorbed WHERE ${bound(sql`absorbed."mergedIntoId"`)}))`)} bound_order
+    OR observation."purchaseId" IN (SELECT absorbed.id FROM "Entity" absorbed WHERE ${bound(sql`absorbed."mergedIntoId"`)})
+    OR EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE d.channel = ${DECISION_CHANNEL_ASSIGNMENT_SQL}
+        AND d.field = 'reimport-purchase'
+        AND d.kind = ${DECISION_KIND_SET_SQL}
+        AND d.value->>'observationId' = observation.id::text
+    ))`)} bound_order
   WHERE ${bound(sql`bound_order."boundPurchaseId"`)}
 )`;
 
