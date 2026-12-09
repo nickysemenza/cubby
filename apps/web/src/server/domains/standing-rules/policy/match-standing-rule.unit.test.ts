@@ -1,4 +1,8 @@
 /** Synthetic StandingRules: ordering, specificity and safe pattern matching. */
+import {
+  financialAccountShortcode,
+  spendingCategoryShortcode,
+} from "@cubby/schemas/identifiers";
 import type {
   FinanceRuleMatch,
   StandingRuleRecord,
@@ -118,7 +122,10 @@ describe("matchesRulePattern", () => {
 describe("matchFinanceStandingRule", () => {
   it("prefers lower priority, then specificity, then createdAt", () => {
     const broad = financeRule({ pattern: "coffee" }, { priority: 10 });
-    const scoped = financeRule({ pattern: "coffee", accountId: "FAC-AA22" });
+    const scoped = financeRule({
+      pattern: "coffee",
+      accountId: financialAccountShortcode.parse("FAC-AA22"),
+    });
     const exact = financeRule({
       pattern: "example coffee",
       patternKind: "exact",
@@ -139,7 +146,10 @@ describe("matchFinanceStandingRule", () => {
       financeRule({ pattern: "coffee" }, { status: "disabled" }),
       financeRule({ pattern: "coffee" }, { status: "proposed" }),
       financeRule({ pattern: "coffee", direction: "inflow" }),
-      financeRule({ pattern: "coffee", accountId: "FAC-BB33" }),
+      financeRule({
+        pattern: "coffee",
+        accountId: financialAccountShortcode.parse("FAC-BB33"),
+      }),
     ];
     expect(matchFinanceStandingRule(rules, candidate)).toBeNull();
   });
@@ -193,7 +203,10 @@ describe("domain hooks", () => {
           merchantPattern: "hardware",
           patternKind: "contains",
         },
-        outcome: { domain: "purchase", spendingCategoryId: "SPC-AA22" },
+        outcome: {
+          domain: "purchase",
+          spendingCategoryId: spendingCategoryShortcode.parse("SPC-AA22"),
+        },
       },
     );
     expect(

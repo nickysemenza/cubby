@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vitest";
 
 import type { StatementLoanAccount } from "~/server/domains/transaction-import/policy/statement-effective-movement";
@@ -63,7 +64,13 @@ describe("statementProvesLoanEscrow", () => {
   });
 
   it("refuses escrow text when the source/account binding is not verified", () => {
-    const twin = { ...loan, id: "00000000-0000-4000-8000-00000000c002" };
+    const twin: StatementLoanAccount = {
+      ...loan,
+      id: parseEntityId(
+        "financialAccount",
+        "00000000-0000-4000-8000-00000000c002",
+      ),
+    };
     // Two loans share the alias, so the binding is `loan_unknown`.
     expect(
       statementProvesLoanEscrow([row("COUNTY TAX PMT", -250_000n)], loan, [

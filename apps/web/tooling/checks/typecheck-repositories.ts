@@ -116,6 +116,7 @@ export const repositoryOwners = [
   "src/server/domains/run/repo/report-run-results.ts",
   "src/server/db/tables/field-provenance.ts",
   "src/server/db/tables/needs-you.ts",
+  "src/server/db/tables/standing-rules.ts",
   "src/server/db/quality-snapshot-schema.ts",
   "src/server/db/observability-schema.ts",
   "src/server/db/read-snapshot-schema.ts",

@@ -1,3 +1,4 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vitest";
 
 import type { Database } from "~/server/db";
@@ -45,18 +46,19 @@ const message = {
   runId: RUN_ID,
   page: 0,
 };
+const NEXT_AFTER = parseShortcodeFor("sourceTransactionRecord", "STR-ABCDE");
 const page: {
   accepted: number;
   attached: number;
   alreadyBooked: number;
   skipped: Record<string, number>;
-  nextAfter: string | null;
+  nextAfter: typeof NEXT_AFTER | null;
 } = {
   accepted: 4,
   attached: 1,
   alreadyBooked: 0,
   skipped: { zero_amount: 2, needs_review: 3 },
-  nextAfter: "STR-ABCDE",
+  nextAfter: NEXT_AFTER,
 };
 
 const snap = (priorDigest: string, totalMinor = 10_000n): LedgerSnapshot => ({
