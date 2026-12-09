@@ -399,7 +399,7 @@ export function resolveDeterministicBankAccount<
 }
 
 /** A live statement event that already books a candidate transaction. */
-export type BankDedupOwner = {
+type BankDedupOwner = {
   source: string;
   /** The import of its current observation; null when that head is gone. */
   batchId: string | null;
