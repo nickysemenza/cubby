@@ -29,8 +29,8 @@ Bounded reads cover absent candidates as well as positive matches. A catalog
 inference may read committed money history without imposing a circular
 derivation order. Ordinary current-value dependencies must remain acyclic.
 The entity contract owns declarations
-and publication; the [kernel declarations](../../apps/web/src/server/kernel/define.ts)
-own the executable interface.
+and publication; the former `apps/web/src/server/kernel/define.ts`
+owned the executable interface (retired by [ADR 0036](./0036-direct-domain-reconciliation-and-machinery-retirement.md)).
 
 ### Invalidation and publication
 
@@ -43,8 +43,8 @@ pushing an already-due visit into the future.
 
 #### Row-derived discovery
 
-Each reconciler declares `dependents`
-([kernel/dependents.ts](../../apps/web/src/server/kernel/dependents.ts)).
+Each reconciler declared `dependents`
+(former `apps/web/src/server/kernel/dependents.ts`, retired by [ADR 0036](./0036-direct-domain-reconciliation-and-machinery-retirement.md)).
 Its rules map a key family to SQL that finds, from current rows, every scope
 that can read a key of that family. Its `unread` list names declared families
 the reconciler never reads. The kernel derives the shared families: decisions

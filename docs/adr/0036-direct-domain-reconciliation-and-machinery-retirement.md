@@ -10,7 +10,7 @@ We will retire the generic reactive kernel and multi-DO actor runtime in **one c
 
 1. **Direct transactional domain modules.** Replace the five money/mail/shipment reconcilers (`shipmentEvent`, `transferPair`, `emailState`, `bankEvent`, `purchaseEvent`) with five direct transactional TypeScript modules (`reconcileShipment`, `matchTransferPair`, `reconcileEmail`, `reconcileBankTransaction`, `reconcilePurchaseOrder`). Serialize money writes with a single Postgres transaction advisory lock (`pg_advisory_xact_lock`) and idempotent natural-key upserts instead of `ScopeDirty`, `ScopeState`, `RecordKey`, `EvidenceBinding`, `dependents.ts`, and speculative `seq`-fenced batch retries. Move AI field fills (`fields`) out of reconciliation into a plain async Queue job that checks `row[field] == null && !vetoed`.
 2. **One thin `CronGateDO` for quiet hours and rate limits.** Collapse `HouseholdMachineryDurableObject`, `RunDurableObject`, and `ProviderGateDurableObject` (and their 14 SQLite tables, WAL `pending_commit`, WDRR scheduler, and `do-sql` surface) into one ~600-LOC `CronGateDO` holding only quiet-hours scheduling (ADR 0030, 23:00–07:00 America/Los_Angeles), provider backoff timestamps, and sync cursors, dispatching idempotent Cloudflare Queue jobs. Retire the old DO classes in the same deploy via `state: "deleted"` tombstones in `apps/web/cloudflare.config.ts`.
-3. **Immutable accepted history without `Drift`.** Once a `Purchase` or `Expense` is accepted or itemized, automation never replays cutover `legacy:` manual-entry snapshots over it and never overwrites accepted money or order fields. Delete the `Drift` table, baseline-replay engine, and `previewDrift`/`approveDrift` workflow. Undo is served by `AuditLog`; unexpected anomalies bubble to `Problems`.
+3. **Immutable accepted history without `Drift`.** Once a `Purchase` or `Expense` is accepted or itemized, automation never replays legacy `ManualEntry` baseline snapshots over it and never overwrites accepted money or order fields. Delete the `Drift` table, baseline-replay engine, and `previewDrift`/`approveDrift` workflow. Undo is served by `AuditLog`; unexpected anomalies bubble to `Problems`.
 4. **Strict three-item `Needs you` contract.** Only three situations interrupt household members in `Needs you`:
    - a brand-new unmapped `FinancialAccount`,
    - a non-1:1 duplicate or conflict (always displaying both compared records side by side as `<EntityRefLink />` pills), and
@@ -23,13 +23,13 @@ We will retire the generic reactive kernel and multi-DO actor runtime in **one c
 ## Considered Options
 
 - **Keep ADR 0029 reactive kernel and ADR 0034 DO runtime; patch individual bugs.** Rejected. Fixing `bankEvent`, `purchase-event` baseline replay, `order-purchase-event` pair UI, and Gmail classification leaves ~148.5k prod LOC of platform overhead in place for two users and preserves the architectural contradiction between pure full-history replay (ADR 0029) and immutable accepted history (ADR 0032).
-- **Three staged PRs (Wave A -> Wave B -> Wave C).** Rejected. Cubby's default production migration model (`docs/runbooks/production-migrations.md`) and Cloudflare DO tombstones (`apps/web/cloudflare.config.ts`) already support single-PR non-graceful cutover. Staging three PRs would force writing throwaway fixes against `bank-event.ts`, `purchase-event.ts`, and `ScopeState` queries that are deleted days later, and require multiple codegen/TestFlight/migration cycles.
+- **Three staged PRs (Wave A -> Wave B -> Wave C).** Rejected. Cubby's default production migration model (`docs/runbooks/production-migrations.md`) and Cloudflare DO tombstones (`apps/web/cloudflare.config.ts`) already support single-PR non-graceful migration. Staging three PRs would force writing throwaway fixes against `bank-event.ts`, `purchase-event.ts`, and `ScopeState` queries that are deleted days later, and require multiple codegen/TestFlight/migration cycles.
 
 ## Consequences
 
-- **Footprint reduction.** Retires ~105–125k prod LOC plus ~35k test LOC, ~25+ Postgres and DO SQLite tables, and 2–3 Durable Object classes in one clean cutover.
+- **Footprint reduction.** Retires ~105–125k prod LOC plus ~35k test LOC, ~25+ Postgres and DO SQLite tables, and 2–3 Durable Object classes in one clean switchover.
 - **Single preserving migration.** One Drizzle migration preserves member decisions and source/money records, creates the lightweight `NeedsYouQuestion` table (if backed by a table), and drops the retired kernel tables in one transaction under the non-graceful deployment runbook.
-- **Preserved invariants.** The cutover must maintain four load-bearing guarantees:
+- **Preserved invariants.** The migration must maintain four load-bearing guarantees:
   - out-of-order convergence between bank feeds, Gmail receipts, and Shop orders without double-counting `Expense.cost`,
   - Neon overnight idle during quiet hours (23:00–07:00 America/Los_Angeles) via `CronGateDO`,
   - `AuditLog` undo for automated writes, and
