@@ -333,15 +333,58 @@ jobs:
       # One crate at a time: they share the workspace target directory.
       - run: pnpm exec nx run-many -t rust --parallel=1 --outputStyle=stream
 
-  # One macOS VM runs both native checks: a separate host-test job repeated
-  # the runner start, Xcode selection, install, and FFI restore the simulator
-  # build already pays for. Workflow concurrency cancels superseded PRs.
-  apple:
-    name: Apple - host tests and simulator build
+  # The simulator build and the host tests run as parallel macOS jobs: macOS
+  # runners start without queueing, so a second VM costs only its checkout,
+  # Xcode selection, and install, while the two checks stop serializing.
+  # Each job builds only its own FFI slice; workflow concurrency cancels
+  # superseded PRs.
+  apple-sim:
+    name: Apple - simulator build
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Xcode's content-addressed compiler cache replays unchanged inputs
+      # with ordinary checkout mtimes and filesystem identities. Nothing here
+      # builds for a device, so PR CI skips that cross-compile (TestFlight
+      # still archives from its own `device` build). The `sim` FFI output
+      # cache key is shared with journeys.yaml.
+      - uses: ./.github/actions/setup-apple
+        id: apple
+        with:
+          ffi-targets: sim
+          workspace-filter: "cubby @cubby/schemas..."
+          build-cache: "true"
+      - name: Run iOS app checks
+        id: simulator
+        run: pnpm exec nx run apple:simulator-build --outputStyle=stream
+      # A failed or canceled compile must not permanently populate an exact
+      # cache key; caches save only after the check succeeds.
+      - name: Save simulator compilation cache
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        uses: ./.github/actions/save-cache-main-only
+        with:
+          path: ${{ steps.apple.outputs.cache-paths }}
+          key: ${{ steps.apple.outputs.cache-key }}
+          cache-hit: ${{ steps.apple.outputs.cache-hit }}
+          matched-key: ${{ steps.apple.outputs.save-matched-key }}
+      - name: Save SPM clone cache
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        uses: ./.github/actions/save-cache-main-only
+        with:
+          path: apps/apple/SourcePackages
+          key: ${{ steps.apple.outputs.spm-clones-cache-key }}
+          cache-hit: ${{ steps.apple.outputs.spm-clones-cache-hit }}
+          matched-key: ${{ steps.apple.outputs.spm-clones-cache-matched-key }}
+
+  apple-host:
+    name: Apple - CubbyKit host tests
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 30
     env:
       # The restore and save steps must name the same paths.
       HOST_BUILD_CACHE_PATHS: |
@@ -349,17 +392,17 @@ jobs:
         apps/apple/CubbyFeatures/.build/xcode/CompilationCache.noindex
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Xcode's content-addressed compiler cache replays unchanged inputs
-      # with ordinary checkout mtimes and filesystem identities. The generic
-      # simulator build needs the sim slice and the host tests the macOS one;
-      # nothing here builds for a device, so PR CI skips that cross-compile
-      # (TestFlight still archives from its own `device` build).
+      # Host tests build the SwiftPM packages directly: no XcodeGen project,
+      # and package clones live under each package's own `.build`, never
+      # the app's `SourcePackages`. The `mac` slice needs no extra Rust target.
       - uses: ./.github/actions/setup-apple
         id: apple
         with:
-          ffi-targets: sim,mac
+          ffi-targets: mac
           workspace-filter: "cubby @cubby/schemas..."
-          build-cache: "true"
+          xcodegen: "false"
+          spm-cache: "false"
+          build-cache: "false"
       # Host build products are disposable; unchanged compiler inputs replay
       # through Xcode's compilation cache without forging checkout timestamps.
       - name: Restore cached host compilation
@@ -371,24 +414,11 @@ jobs:
           restore-keys: |
             xcode-host-v3-${{ runner.os }}-${{ steps.apple.outputs.toolchain-hash }}-${{ hashFiles('apps/apple/CubbyKit/Package.resolved') }}-
             xcode-host-v3-${{ runner.os }}-${{ steps.apple.outputs.toolchain-hash }}-
-      # Each check keeps its own result even after the other one fails.
-      - name: Run iOS app checks
-        id: simulator
-        run: pnpm exec nx run apple:simulator-build --outputStyle=stream
       - name: Run CubbyKit host tests
         id: host
-        if: ${{ !cancelled() }}
         run: pnpm exec nx run apple:host-tests --outputStyle=stream
       # A failed or canceled compile must not permanently populate an exact
-      # cache key; each cache saves only after its own check succeeds.
-      - name: Save simulator compilation cache
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        uses: ./.github/actions/save-cache-main-only
-        with:
-          path: ${{ steps.apple.outputs.cache-paths }}
-          key: ${{ steps.apple.outputs.cache-key }}
-          cache-hit: ${{ steps.apple.outputs.cache-hit }}
-          matched-key: ${{ steps.apple.outputs.save-matched-key }}
+      # cache key.
       - name: Save host compilation cache
         if: ${{ !cancelled() && steps.host.outcome == 'success' }}
         uses: ./.github/actions/save-cache-main-only
@@ -397,20 +427,12 @@ jobs:
           key: ${{ steps.host-build.outputs.cache-primary-key }}
           cache-hit: ${{ steps.host-build.outputs.cache-hit }}
           matched-key: ${{ steps.host-build.outputs.cache-matched-key }}
-      - name: Save SPM clone cache
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        uses: ./.github/actions/save-cache-main-only
-        with:
-          path: apps/apple/SourcePackages
-          key: ${{ steps.apple.outputs.spm-clones-cache-key }}
-          cache-hit: ${{ steps.apple.outputs.spm-clones-cache-hit }}
-          matched-key: ${{ steps.apple.outputs.spm-clones-cache-matched-key }}
 
   # The required check rejects failures, cancellation, and unplanned skips.
   # Manual diagnostics never satisfy the PR merge check.
   ci-passed:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || 'CI passed' }}
-    needs: [plan, validation, lanes, rust, apple]
+    needs: [plan, validation, lanes, rust, apple-sim, apple-host]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -420,7 +442,7 @@ jobs:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-
             ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
-            ${{ needs.plan.outputs.apple != 'true' && 'apple,' || '' }}
+            ${{ needs.plan.outputs.apple != 'true' && 'apple-sim,apple-host,' || '' }}
 
   # Informative: merges every Vitest and Playwright shard into one published
   # report. Outside `CI passed`, so merging never delays or fails the gate.
