@@ -5,16 +5,6 @@
  * guards on evidence observation tables remain enforced.
  */
 
-export type OwnedColumn = {
-  schema: string | null;
-  table: string;
-  column: string;
-  scope: string;
-};
-
-/** No-op compatibility export until Commit 7 deletes `server/kernel/`. */
-export function registerOwnedColumns(_columns: readonly OwnedColumn[]): void {}
-
 export class OwnedColumnWriteError extends Error {
   override name = "OwnedColumnWriteError";
 }
