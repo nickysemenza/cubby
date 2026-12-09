@@ -107,6 +107,7 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
     due: "stored as the dueDate + dueEndDate column pair",
     pendingImageIds: "writes TaskImage rows",
   },
+  plant: { pendingImageIds: "writes plant EntityAttachment rows" },
   planting: {
     season: "stored as the sowedOn + finishedOn column pair",
   },

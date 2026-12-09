@@ -1,9 +1,26 @@
 import { tsModule, tsReference } from "../../artifacts.ts";
-import { EntityDeclarationError } from "../declarations.ts";
+import {
+  EntityDeclarationError,
+  declaredGalleryEntities,
+} from "../declarations.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 import { kernelEntitiesFor } from "./shared.ts";
 import { entityProjectionMaps, kernelActionsFor } from "./capabilities.ts";
 import { bulkFieldSpecsFor } from "./edit-validation.ts";
+
+const GALLERY_WRITE_KEYS = new Set([
+  "pendingImageIds",
+  "removeImageIds",
+  "imageOrder",
+]);
+
+/** Whether an operation's ordinary writer syncs the entity's gallery. */
+const ordinaryGalleryWrite = (
+  entity: CompiledEntity,
+  operation: "create" | "update",
+) =>
+  declaredGalleryEntities.has(entity.key) &&
+  entity.fieldModel[operation].some((key) => GALLERY_WRITE_KEYS.has(key));
 
 /** Direct stored values supported by the existing ordinary writer. */
 export const ordinaryWriteFields = (
@@ -12,7 +29,12 @@ export const ordinaryWriteFields = (
 ) => {
   const { fieldModel, contract } = entity;
   if (!contract) return null;
-  const keys = fieldModel[operation];
+  // A gallery's image edits are not columns: the ordinary writer hands them
+  // to the shared gallery sync after its own write.
+  const gallery = declaredGalleryEntities.has(entity.key);
+  const keys = fieldModel[operation].filter(
+    (key) => !(gallery && GALLERY_WRITE_KEYS.has(key)),
+  );
   if (!contract[operation] || keys.length === 0) return null;
   // A scalar whose reset only clears itself still writes one column; inherited
   // values and policies touching companion fields require their domain writer.
@@ -29,6 +51,7 @@ export const ordinaryWriteFields = (
       (field.reference !== null && storage.reference === null) ||
       (field.resolution !== null &&
         (field.resolution.inherit !== undefined ||
+          field.resolution.chain !== undefined ||
           field.resolution.confirm !== null ||
           field.resolution.none !== null ||
           Object.keys(field.resolution.reset ?? {}).length !== 1 ||
@@ -200,6 +223,7 @@ export const renderEntitySchemaArtifacts = (
             key,
             reference: storage.reference,
           })),
+          ...(ordinaryGalleryWrite(entity, "create") ? { gallery: true } : {}),
         };
       }
       if (update && entity.contract.update) {
@@ -213,6 +237,7 @@ export const renderEntitySchemaArtifacts = (
             key,
             reference: storage.reference,
           })),
+          ...(ordinaryGalleryWrite(entity, "update") ? { gallery: true } : {}),
         };
       }
       return [entity.key, entry];

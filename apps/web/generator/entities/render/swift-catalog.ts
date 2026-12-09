@@ -355,6 +355,7 @@ const resolutionJSON = (
   if (resolution?.reset === undefined) return null;
   const {
     inherit: _inherit,
+    chain: _chain,
     resetSource: _resetSource,
     labels,
     reset,

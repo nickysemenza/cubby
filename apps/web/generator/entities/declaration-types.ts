@@ -190,6 +190,7 @@ export type EntityField = Readonly<
       confirm: Readonly<Record<string, EntityFieldResolutionValue>> | null;
       labels: Readonly<{ none?: string; unresolved?: string }> | null;
       inherit?: EntityFieldInherit;
+      chain?: EntityFieldChain;
     }> | null;
     validation: Readonly<{
       read: z.ZodType | null;
@@ -214,6 +215,23 @@ type EntityFieldInherit = Readonly<{
         when?: Readonly<{ field: string; value: string }>;
       }>
   )[];
+}>;
+
+type EntityFieldChain = Readonly<{
+  rungs: readonly Readonly<{
+    key: string;
+    reads: string;
+    hierarchy?: true;
+    field: string;
+    label: string;
+    labelWhen?: Readonly<{
+      field: string;
+      value: string;
+      label: string;
+    }>;
+    blocks?: true;
+    explain?: "record" | "reference";
+  }>[];
 }>;
 
 export type EntityStorageField = Readonly<{
@@ -485,6 +503,14 @@ export const booleanValue = (
   }
   return value;
 };
+
+/**
+ * Entities whose gallery comes from `capabilities.images.storage` alone (the
+ * attachment edge is derived, not declared): their ordinary writers sync the
+ * gallery. An entity that declares its own attachment edge keeps a domain
+ * gallery writer.
+ */
+export const declaredGalleryEntities = new Set<string>();
 
 export const declarationModules = new Map<
   string,

@@ -1013,6 +1013,31 @@ export const { definition, readSchemas } = defineEntityModel({
           reset: { itemizationExpectation: null },
           resetSource: "purchaseEvidence",
           redundancy: "eligible",
+          // The Vendor rung reads its own policy, or the one its order
+          // evidence implies (repo/purchase-evidence-policy.ts).
+          chain: {
+            rungs: [
+              {
+                key: "override",
+                reads: "self",
+                field: "itemizationExpectation",
+                label: "purchase override",
+                explain: "record",
+              },
+              {
+                key: "vendor",
+                reads: "vendor",
+                field: "itemizationExpectation",
+                label: "vendor policy",
+              },
+              {
+                key: "category",
+                reads: "spendingCategory",
+                field: "itemizationExpectation",
+                label: "spending category policy",
+              },
+            ],
+          },
         },
         explanation: {
           evidence: { kind: "policy" },

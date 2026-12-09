@@ -1,4 +1,5 @@
 import {
+  generatedAttachmentOwnerRelations,
   generatedRelations,
   relationTables,
 } from "~/server/generated/entity-tables.gen";
@@ -42,46 +43,8 @@ const entityAttachmentRelations = (
       to: [r.image.id],
       optional: false,
     }),
-    product: r.one.product({
-      from: [r.entityAttachment.entityId],
-      to: [r.product.id],
-    }),
-    location: r.one.location({
-      from: [r.entityAttachment.entityId],
-      to: [r.location.id],
-    }),
-    gardenEntry: r.one.gardenEntry({
-      from: [r.entityAttachment.entityId],
-      to: [r.gardenEntry.id],
-    }),
-    recipe: r.one.recipe({
-      from: [r.entityAttachment.entityId],
-      to: [r.recipe.id],
-    }),
-    meal: r.one.meal({
-      from: [r.entityAttachment.entityId],
-      to: [r.meal.id],
-    }),
-    task: r.one.task({
-      from: [r.entityAttachment.entityId],
-      to: [r.task.id],
-    }),
-    purchase: r.one.purchase({
-      from: [r.entityAttachment.entityId],
-      to: [r.purchase.id],
-    }),
-    project: r.one.project({
-      from: [r.entityAttachment.entityId],
-      to: [r.project.id],
-    }),
-    cookbook: r.one.cookbook({
-      from: [r.entityAttachment.entityId],
-      to: [r.cookbook.id],
-    }),
-    vendor: r.one.vendor({
-      from: [r.entityAttachment.entityId],
-      to: [r.vendor.id],
-    }),
+    // Every image owner follows its `capabilities.images.storage` declaration.
+    ...generatedAttachmentOwnerRelations(r),
   },
 });
 

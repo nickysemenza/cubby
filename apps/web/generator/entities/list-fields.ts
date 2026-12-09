@@ -5,6 +5,8 @@ import type {
   GeneratedRowSet,
   GeneratedGroupChoice,
   GeneratedInherit,
+  GeneratedChain,
+  GeneratedChainRung,
   GeneratedListScope,
   GeneratedListFieldPresentation,
   GeneratedListOperation,
@@ -699,6 +701,101 @@ const compileInherit = (
       mode,
       from,
     };
+  }
+  return compiled;
+};
+
+/**
+ * Compiles every field's `resolution.chain`: each rung's path to the record
+ * it reads, the column read there, and the record an explanation names.
+ */
+const compileChains = (
+  entity: CompiledEntity,
+  byKey: ReadonlyMap<string, CompiledEntity>,
+) => {
+  const compiled: Record<string, GeneratedChain<string>> = {};
+  for (const field of entity.fieldModel.fields) {
+    const chain = field.resolution?.chain;
+    if (chain === undefined) continue;
+    const context = `${entity.key}.${field.key}.resolution.chain`;
+    const own = entity.fieldModel.storage.find(({ key }) => key === field.key);
+    if (own === undefined)
+      throw new EntityDeclarationError(`${context} needs a stored field.`);
+    const keys = new Set<string>();
+    const rungs = chain.rungs.map((rung): GeneratedChainRung<string> => {
+      const at = `${context} ${rung.key}`;
+      if (keys.has(rung.key) || !sqlWord.test(rung.key))
+        throw new EntityDeclarationError(
+          `${at}: rung keys must be unique plain words.`,
+        );
+      keys.add(rung.key);
+      const { hops, target } =
+        rung.reads === "self"
+          ? { hops: [], target: entity }
+          : compileInheritHops(entity, rung.reads.split("."), byKey, at);
+      const stored = target.fieldModel.storage.find(
+        ({ key }) => key === rung.field,
+      );
+      if (stored === undefined)
+        throw new EntityDeclarationError(
+          `${at}: ${target.key}.${rung.field} is not stored.`,
+        );
+      let hierarchy: GeneratedChainRung<string>["hierarchy"] = null;
+      if (rung.hierarchy) {
+        const declared = target.fieldModel.hierarchy;
+        const parent =
+          declared === null
+            ? undefined
+            : target.fieldModel.storage.find(
+                ({ key }) => key === declared.parentField,
+              );
+        if (declared === null || parent === undefined || hops.length === 0)
+          throw new EntityDeclarationError(
+            `${at}: hierarchy needs a related ${target.key} that declares model.hierarchy.`,
+          );
+        hierarchy = {
+          parentColumn: parent.column,
+          maxDepth: declared.maxDepth,
+        };
+      }
+      let labelWhen: GeneratedChainRung<string>["labelWhen"] = null;
+      if (rung.labelWhen) {
+        const when = rung.labelWhen;
+        const condition = target.fieldModel.storage.find(
+          ({ key }) => key === when.field,
+        );
+        if (condition === undefined || !sqlWord.test(when.value))
+          throw new EntityDeclarationError(
+            `${at}.labelWhen needs a stored ${target.key} field and a plain-word value.`,
+          );
+        labelWhen = {
+          column: condition.column,
+          value: when.value,
+          label: when.label,
+        };
+      }
+      const explain =
+        rung.explain ?? (rung.reads === "self" ? "reference" : "record");
+      const explains = explain === "record" ? target.key : own.reference;
+      if (explains === null)
+        throw new EntityDeclarationError(
+          `${at}: explain "reference" needs ${entity.key}.${field.key} to reference a record.`,
+        );
+      return {
+        key: rung.key,
+        hops,
+        entity: target.key,
+        hierarchy,
+        field: rung.field,
+        column: stored.column,
+        reference: stored.reference,
+        label: rung.label,
+        labelWhen,
+        blocks: rung.blocks === true,
+        explains,
+      };
+    });
+    compiled[field.key] = { rungs };
   }
   return compiled;
 };
@@ -2436,6 +2533,7 @@ export const compileListFields = (
       rows,
       terms,
       inherit: inherit.get(entity.key) ?? {},
+      chains: compileChains(entity, byKey),
       hierarchy:
         hierarchy === null || parentColumn === undefined
           ? null

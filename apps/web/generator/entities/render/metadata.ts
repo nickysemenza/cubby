@@ -265,7 +265,7 @@ export const renderEntityMetadataArtifacts = (
     resolution: CompiledEntity["fieldModel"]["fields"][number]["resolution"],
   ) => {
     if (resolution?.reset === undefined) return null;
-    const { inherit: _inherit, ...rest } = resolution;
+    const { inherit: _inherit, chain: _chain, ...rest } = resolution;
     return {
       ...rest,
       ...(resolution.inherit?.mode
@@ -1077,6 +1077,8 @@ export const renderEntityMetadataArtifacts = (
           names: [
             "GeneratedListField",
             "GeneratedRowSet",
+            "GeneratedChain",
+            "GeneratedChainRung",
             "GeneratedInherit",
             "GeneratedGroupChoice",
             "GeneratedListScope",

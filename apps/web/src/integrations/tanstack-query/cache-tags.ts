@@ -189,6 +189,8 @@ const relationMutationRipple = (
  */
 export const ripple = {
   planting: rippleTags([["planting"], ["gardenEntry"], ["dashboard"]]),
+  /** A plant's own photos and its garden surfaces. */
+  plant: rippleTags([["plant"], ["planting"], ["image"]]),
   gardenEntry: rippleTags([
     ["dashboard"],
     ["gardenEntry"],

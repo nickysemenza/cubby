@@ -422,6 +422,16 @@ export const renderEntityTableRelationsArtifact = (
         "export const relationTables = {...definitions, ...retained};\n" +
         "export const generatedRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof relationTables>>) => ({\n" +
         relationSource +
+        "\n});\n" +
+        "/** Each record an EntityAttachment row may name, one per entity that declares image storage. */\n" +
+        "export const generatedAttachmentOwnerRelations = (r: RelationsBuilder<ExtractTablesFromSchema<typeof relationTables>>) => ({\n" +
+        tabled
+          .filter((entity) => entity.descriptor.imageStorage !== false)
+          .map(
+            ({ key, table }) =>
+              `  ${key}: r.one.${table.exportName}({ from: [r.entityAttachment.entityId], to: [r.${table.exportName}.id] })`,
+          )
+          .join(",\n") +
         "\n});\n",
     ),
   };

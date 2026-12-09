@@ -42,7 +42,7 @@ import {
 } from "./collection-edit";
 import { useDisplaysFieldError } from "./displayed-errors";
 import type { SearchProviderFor } from "./entity-primitive-fields";
-import { blank, blankCase, isDrawn } from "./structured-value";
+import { blank, blankCase, isDrawn, rowTitle } from "./structured-value";
 
 /**
  * The one structured-value editor, drawn from a field's generated `StructuredValueSchema` (the
@@ -638,6 +638,14 @@ function ArrayEditor({
     >
       {(_row, index) => (
         <div className="min-w-0 flex-1 space-y-3">
+          {scalar ? null : (
+            <ArrayRowTitle
+              form={form}
+              path={`${path}.${index}`}
+              item={item}
+              fallback={`${rowLabel} ${index + 1}`}
+            />
+          )}
           <NodeEditor
             form={form}
             path={`${path}.${index}`}
@@ -648,6 +656,29 @@ function ArrayEditor({
         </div>
       )}
     </ArrayFieldManager>
+  );
+}
+
+/** A composite row is titled by what it holds (a section's title, a claim's kind), so a long
+ * list reads without opening each row; an empty row keeps its number. */
+function ArrayRowTitle({
+  form,
+  path,
+  item,
+  fallback,
+}: {
+  form: Form;
+  path: string;
+  item: StructuredValueSchema;
+  fallback: string;
+}) {
+  const value = z
+    .json()
+    .safeParse(useWatch({ control: form.control, name: path }));
+  return (
+    <h4 className="my-0 truncate text-xs font-medium text-muted-foreground">
+      {(value.success ? rowTitle(value.data, item) : null) ?? fallback}
+    </h4>
   );
 }
 

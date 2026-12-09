@@ -27,6 +27,12 @@ import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  type ChainInputs,
+  chainSourceEntitySql,
+  chainSourceLabelSql,
+  chainValueSql,
+} from "~/server/db/computed/declared-chain";
 import type { Database } from "~/server/db/database";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { columnArrayParam } from "~/server/db/helpers/query";
@@ -75,12 +81,32 @@ const vendorOrderEvidenceItemizationSql = (
 export const vendorItemizationPolicySql = (alias: string): SQL =>
   sql`COALESCE(${column(alias, "itemizationExpectation")},${vendorOrderEvidenceItemizationSql(alias)})`;
 
-const purchaseEvidenceFallbackSql = (alias: string): SQL => sql`COALESCE(
-  (SELECT ${vendorItemizationPolicySql("ep_vendor")} FROM "Vendor" ep_vendor
-   WHERE ep_vendor.id = ${column(alias, "vendorId")} AND ${notDeleted("ep_vendor")}),
-  ${categoryPolicy(column(alias, "spendingCategoryId"), "itemizationExpectation")},
-  ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.unknown)}
-)`;
+const unknownExpectation = sqlEnumConstant(
+  financialTransactionCoverage.shape.products,
+  financialTransactionCoverage.shape.products.enum.unknown,
+);
+
+/** Each declared rung of `purchase.itemizationExpectation.resolution.chain`
+ * over the Purchase `alias`: its own override, its live Vendor's policy, then
+ * its spending category's policy. */
+const itemizationChainInputs = (
+  alias: string,
+): ChainInputs<"purchase", "itemizationExpectation"> => ({
+  override: { value: column(alias, "itemizationExpectation") },
+  vendor: {
+    value: sql`(SELECT ${vendorItemizationPolicySql("ep_vendor")} FROM "Vendor" ep_vendor
+   WHERE ep_vendor.id = ${column(alias, "vendorId")} AND ${notDeleted("ep_vendor")})`,
+  },
+  category: {
+    value: categoryPolicy(
+      column(alias, "spendingCategoryId"),
+      "itemizationExpectation",
+    ),
+  },
+});
+
+const purchaseEvidenceFallbackSql = (alias: string): SQL =>
+  sql`COALESCE(${chainValueSql("purchase", "itemizationExpectation", itemizationChainInputs(alias), { skip: ["override"] })},${unknownExpectation})`;
 
 export const purchaseItemizationExpectationSql = (
   alias: string,
@@ -139,18 +165,42 @@ export const vendorEvidenceFieldResolutionsSql = (
 export const purchaseEvidenceFieldResolutionsSql = (
   alias: string,
 ): SQL<FieldResolutions> => {
-  const vendorSource = sql`(SELECT jsonb_build_object('entityKind',${sqlEnumConstant(entitySchema, entitySchema.enum.vendor)},'entityId',ep_source_vendor.shortcode,${"name"}::text,ep_source_vendor.name)
-    FROM "Vendor" ep_source_vendor WHERE ep_source_vendor.id = ${column(alias, "vendorId")}
-      AND ${notDeleted("ep_source_vendor")} AND ${vendorItemizationPolicySql("ep_source_vendor")} IS NOT NULL)`;
-  const inheritedSource = sql`COALESCE(${vendorSource},${categoryEvidenceSourceSql(alias)})`;
+  const inputs = itemizationChainInputs(alias);
+  const named = {
+    ...inputs,
+    vendor: {
+      ...inputs.vendor,
+      ref: {
+        code: sql`(SELECT shortcode FROM "Vendor" WHERE id = ${column(alias, "vendorId")})`,
+        name: sql`(SELECT name FROM "Vendor" WHERE id = ${column(alias, "vendorId")})`,
+      },
+    },
+    category: {
+      ...inputs.category,
+      ref: {
+        code: sql`(SELECT shortcode FROM "SpendingCategory" WHERE id = ${column(alias, "spendingCategoryId")})`,
+        name: sql`(SELECT name FROM "SpendingCategory" WHERE id = ${column(alias, "spendingCategoryId")})`,
+      },
+    },
+  };
   return evidenceFieldResolutionsSql({
     stored: column(alias, "itemizationExpectation"),
     value: purchaseItemizationExpectationSql(alias),
     fallback: purchaseEvidenceFallbackSql(alias),
-    source: sql`CASE WHEN ${column(alias, "itemizationExpectation")} IS NOT NULL THEN 'purchase override'
-      WHEN ${vendorSource} IS NOT NULL THEN 'vendor policy'
-      WHEN ${categoryEvidenceSourceSql(alias)} IS NOT NULL THEN 'spending category policy' ELSE 'unclassified policy' END`,
-    sourceEntity: inheritedSource,
+    source: chainSourceLabelSql(
+      "purchase",
+      "itemizationExpectation",
+      inputs,
+      sql`'unclassified policy'`,
+    ),
+    // The explanation names what the Purchase would inherit, even under an
+    // override, so a reset preview shows where the value would come from.
+    sourceEntity: chainSourceEntitySql(
+      "purchase",
+      "itemizationExpectation",
+      named,
+      { skip: ["override"] },
+    ),
   });
 };
 

@@ -225,6 +225,24 @@ describe("StructuredValueField", () => {
     ]);
   });
 
+  it("titles composite rows from their content and numbers an empty one", () => {
+    render(
+      <Harness
+        entity="recipe"
+        field="sections"
+        label="Sections"
+        initial={inputOf("recipe", "sections") ?? null}
+        onSubmit={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Dough" })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "500g flour, sifted" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /add section/i }));
+    expect(screen.getByRole("heading", { name: "Section 4" })).toBeVisible();
+  });
+
   it("sends an edited claim's evidence under the identity key it was read with", async () => {
     const onSubmit = vi.fn();
     render(
