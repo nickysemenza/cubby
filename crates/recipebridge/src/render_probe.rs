@@ -154,7 +154,9 @@ fn probe_gif(bytes: &[u8]) -> Result<Probe, String> {
                 }
             }
             Ok(None) => return Err(NO_VISIBLE_PIXEL.into()),
-            Err(gif::DecodingError::MemoryLimit) => return Ok(Probe::Unchecked),
+            Err(gif::DecodingError::MemoryLimit | gif::DecodingError::OutOfMemory) => {
+                return Ok(Probe::Unchecked);
+            }
             Err(error) => return Err(error.to_string()),
         }
     }

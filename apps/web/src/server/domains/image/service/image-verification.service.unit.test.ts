@@ -2,6 +2,7 @@ import { testEntityId } from "@cubby/schemas/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createDatabase } from "~/server/db/database-runtime";
+import type { ImageFileExamination } from "~/server/domains/image/repo/image-integrity";
 
 import {
   type ImageVerificationPorts,
@@ -49,7 +50,10 @@ class InMemoryImageVerificationPorts {
       this.updates.push({ imageId, integrity });
     },
     getObject: async () => this.response.clone(),
-    examineImageFile: async () => ({ file: inspected, renderFailure: null }),
+    examineImageFile: async (): Promise<ImageFileExamination> => ({
+      file: inspected,
+      renderFailure: null,
+    }),
   } satisfies ImageVerificationPorts;
 }
 
