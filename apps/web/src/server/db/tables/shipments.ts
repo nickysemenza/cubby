@@ -2,14 +2,21 @@ import type { ProvenanceJson as KernelJson } from "@cubby/schemas/field-provenan
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type { ShipmentId } from "@cubby/schemas/identifiers";
 import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
-import type {
-  ShipmentEvidenceSource,
-  ShipmentObservationInput,
+import {
+  type ShipmentEvidenceSource,
+  type ShipmentObservationInput,
+  shipmentTrackingLinkOutcome,
+  type ShipmentTrackingLinkOutcome,
+  shipmentTrackingLinkStatus,
+  type ShipmentTrackingLinkStatus,
+  shipmentTrackingPortalKind,
+  type ShipmentTrackingPortalKind,
 } from "@cubby/schemas/shipment-evidence";
 import { sql, getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -25,11 +32,13 @@ import {
   email,
   expense,
   product,
+  purchase,
   shipment,
   shopOrder,
 } from "~/server/generated/entity-table-definitions.gen";
 
 import { user } from "../auth.schema";
+import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
 export const shipmentPackageObservation = pgTable(
   "ShipmentPackageObservation",
@@ -316,6 +325,85 @@ export const shipmentItem = pgTable(
     uniqueIndex("ShipmentItem_shipment_product_key").on(
       table.shipmentId,
       table.productId,
+    ),
+  ],
+);
+
+/**
+ * A public tracking page unwrapped from an Email link (Shopify order status,
+ * Narvar, Malomo, Wonderment, AfterShip, Route, Cirro/GOFO, Swiship, OnTrac,
+ * UniUni). Cubby re-fetches an active link on a decaying cadence until it
+ * reports delivery, fails permanently or reaches `expiresAt`; each fetch that
+ * reads parcel facts records `tracking_page` Shipment evidence.
+ */
+export const shipmentTrackingLink = pgTable(
+  "ShipmentTrackingLink",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    emailId: uuid("emailId").$type<EntityId<"email">>(),
+    shipmentId: uuid("shipmentId").$type<ShipmentId>(),
+    purchaseId: uuid("purchaseId").$type<EntityId<"purchase">>(),
+    /** The unwrapped public URL; secrets stay out of logs, not out of the row. */
+    url: text("url").notNull(),
+    portalKind: text("portalKind")
+      .notNull()
+      .$type<ShipmentTrackingPortalKind>(),
+    status: text("status")
+      .notNull()
+      .default("active")
+      .$type<ShipmentTrackingLinkStatus>(),
+    nextCheckAt: timestamp("nextCheckAt", { mode: "date" }),
+    attemptCount: integer("attemptCount").notNull().default(0),
+    expiresAt: timestamp("expiresAt", { mode: "date" }).notNull(),
+    lastCheckedAt: timestamp("lastCheckedAt", { mode: "date" }),
+    lastOutcome: text("lastOutcome").$type<ShipmentTrackingLinkOutcome>(),
+    lastError: text("lastError"),
+    lastDurationMs: integer("lastDurationMs"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "ShipmentTrackingLink_emailId_Email_id_fk",
+      columns: [table.emailId],
+      foreignColumns: [email.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "ShipmentTrackingLink_shipmentId_Shipment_id_fk",
+      columns: [table.shipmentId],
+      foreignColumns: [shipment.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "ShipmentTrackingLink_purchaseId_Purchase_id_fk",
+      columns: [table.purchaseId],
+      foreignColumns: [purchase.id],
+    }).onDelete("set null"),
+    uniqueIndex("ShipmentTrackingLink_url_key").on(table.url),
+    index("ShipmentTrackingLink_due_idx")
+      .on(table.nextCheckAt)
+      .where(
+        sql`${table.status} = ${sqlEnumConstant(shipmentTrackingLinkStatus, "active")}`,
+      ),
+    index("ShipmentTrackingLink_emailId_idx").on(table.emailId),
+    index("ShipmentTrackingLink_shipmentId_idx").on(table.shipmentId),
+    index("ShipmentTrackingLink_purchaseId_idx").on(table.purchaseId),
+    check(
+      "ShipmentTrackingLink_status_check",
+      sql`${table.status} IN (${sqlEnumList(shipmentTrackingLinkStatus)})`,
+    ),
+    check(
+      "ShipmentTrackingLink_portalKind_check",
+      sql`${table.portalKind} IN (${sqlEnumList(shipmentTrackingPortalKind)})`,
+    ),
+    check(
+      "ShipmentTrackingLink_lastOutcome_check",
+      sql`${table.lastOutcome} IS NULL OR ${table.lastOutcome} IN (${sqlEnumList(shipmentTrackingLinkOutcome)})`,
+    ),
+    check(
+      "ShipmentTrackingLink_attemptCount_check",
+      sql`${table.attemptCount} >= 0`,
     ),
   ],
 );

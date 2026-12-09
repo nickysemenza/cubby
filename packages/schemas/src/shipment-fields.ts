@@ -115,7 +115,17 @@ export const shipmentEventSummarySchema = z.object({
   eventCount: z.number().int().nonnegative(),
 });
 
-export const shipmentPurpose = z.enum(["incoming", "outgoing", "unknown"]);
+/**
+ * Direction relative to the household. `return` is a parcel the household sends
+ * back to the seller of an existing Purchase (a return label); like `outgoing`
+ * it never counts as an arriving package.
+ */
+export const shipmentPurpose = z.enum([
+  "incoming",
+  "outgoing",
+  "return",
+  "unknown",
+]);
 export type ShipmentPurpose = z.infer<typeof shipmentPurpose>;
 
 const shipmentExtraTrackingNumber = z.object({

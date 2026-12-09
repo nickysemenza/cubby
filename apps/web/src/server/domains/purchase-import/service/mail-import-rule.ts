@@ -10,9 +10,10 @@ import type {
   MailEvent,
 } from "@cubby/schemas/mailbox-research";
 
+import { parseCarrierEmail } from "~/server/domains/purchase-import/repo/gmail/carrier-email-parsers";
 import type { MailRuleCandidate } from "~/server/domains/purchase-money/repo/order-purchase-review";
 
-export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-11-08.3";
+export const MAIL_IMPORT_RULE_REVISION = "mail-import-rule-2026-12-09.1";
 
 type RuleLifecycleEvent = Extract<
   MailEvent,
@@ -57,6 +58,14 @@ export function mailLifecycleEvent(
   if (SHIPPED.test(line)) events.push("shipped");
   if (CONFIRMATION.test(line)) events.push("confirmation");
   return events.length === 1 ? events[0]! : null;
+}
+
+/** Whether the subject or body reports a reversal, failure or exception. */
+export function mailHasReversal(subject: string | null, text: string) {
+  return (
+    EXCLUDED_SUBJECT.test(normalized(subject ?? "")) ||
+    BODY_REVERSAL.test(normalized(text))
+  );
 }
 
 const MONTHS = [
@@ -128,14 +137,94 @@ const CARRIER_NOTICE_RULES: readonly CarrierNoticeRule[] = [
 ];
 
 export type CarrierNotice = {
-  carrierName: "USPS" | "FedEx";
+  carrierName: "USPS" | "UPS" | "FedEx" | "DHL";
   trackingNumber: string;
   rawStatus: string;
-  kind: "in_transit" | "unknown";
+  kind:
+    | "in_transit"
+    | "label_created"
+    | "out_for_delivery"
+    | "delayed"
+    | "delivered"
+    | "unknown";
   day: string;
-  timeBasis: "notification_received" | "estimate";
+  timeBasis: "notification_received" | "stated_event" | "estimate";
+  /** A revised or forecast delivery day the notice prints beside its event. */
+  expectedDay?: string | null;
   identityGuard: "exclude_rivals" | "none";
 };
+
+/** Feed statuses a rule records; attempts and exceptions need a decision. */
+const FEED_KINDS: readonly CarrierNotice["kind"][] = [
+  "in_transit",
+  "label_created",
+  "out_for_delivery",
+  "delayed",
+  "delivered",
+];
+
+/**
+ * The one package a carrier-direct feed (Informed Delivery, UPS My Choice,
+ * FedEx Delivery Manager, DHL On Demand) states, when the body prints its
+ * number and its status or forecast is unambiguous.
+ */
+function carrierFeedNotice(evidence: {
+  sender: string;
+  subject: string;
+  text: string;
+  links: readonly string[];
+  notificationDay: string;
+}): CarrierNotice | null {
+  const feed = parseCarrierEmail({
+    sender: evidence.sender,
+    subject: evidence.subject,
+    text: evidence.text,
+    links: evidence.links,
+    receivedDay: evidence.notificationDay,
+  });
+  const [parcel, ...others] = feed?.packages ?? [];
+  if (!feed || !parcel || others.length) return null;
+  if (!evidence.text.replaceAll(/\s/gu, "").includes(parcel.trackingNumber))
+    return null;
+  const base = {
+    carrierName: feed.carrierName,
+    trackingNumber: parcel.trackingNumber,
+    rawStatus: parcel.rawStatus || evidence.subject,
+    identityGuard:
+      feed.carrierName === "USPS"
+        ? ("exclude_rivals" as const)
+        : ("none" as const),
+  };
+  const expectedDay =
+    parcel.expectedDay && parcel.expectedDay >= evidence.notificationDay
+      ? parcel.expectedDay
+      : null;
+  const status = FEED_KINDS.find((kind) => kind === parcel.status) ?? null;
+  if (status) {
+    const stated =
+      status === "delivered" &&
+      parcel.eventDay &&
+      parcel.eventDay <= evidence.notificationDay
+        ? parcel.eventDay
+        : null;
+    return {
+      ...base,
+      kind: status,
+      day: stated ?? evidence.notificationDay,
+      timeBasis: stated ? "stated_event" : "notification_received",
+      expectedDay: status === "delivered" ? null : expectedDay,
+    };
+  }
+  if ((!parcel.status || parcel.status === "unknown") && expectedDay)
+    return {
+      ...base,
+      kind: "delivered",
+      day: expectedDay,
+      timeBasis: "estimate",
+      expectedDay: null,
+    };
+  return null;
+}
 
 /**
  * The package a carrier's own notice states, when its subject is one exact known
@@ -146,6 +235,7 @@ export function carrierNotice(evidence: {
   sender: string | null;
   subject: string | null;
   text: string;
+  links?: readonly string[];
   notificationDay: string | null;
 }): CarrierNotice | null {
   const { sender, notificationDay } = evidence;
@@ -158,7 +248,14 @@ export function carrierNotice(evidence: {
   );
   const match = rule?.subject.exec(subject);
   const trackingNumber = match?.groups?.trackingNumber;
-  if (!rule || !match || !trackingNumber) return null;
+  if (!rule || !match || !trackingNumber)
+    return carrierFeedNotice({
+      sender: senderValue,
+      subject,
+      text: evidence.text,
+      links: evidence.links ?? [],
+      notificationDay,
+    });
   if (!evidence.text.replaceAll(/\s/gu, "").includes(trackingNumber))
     return null;
   const day =
@@ -218,8 +315,14 @@ export function decideMailByRule(evidence: MailRuleEvidence): MailRuleDecision {
       kind: "coordinator",
       reason: "Attachment purposes need a decision.",
     };
+  // A carrier's own delay notice is the delay: its subject says so.
+  const delay = evidence.carrierNotice?.kind === "delayed";
+  const subject = normalized(evidence.subject ?? "").replace(
+    delay ? /\bdelay\w*\b/gu : /$^/u,
+    "",
+  );
   if (
-    EXCLUDED_SUBJECT.test(normalized(evidence.subject ?? "")) ||
+    EXCLUDED_SUBJECT.test(subject) ||
     BODY_REVERSAL.test(normalized(evidence.text))
   )
     return {

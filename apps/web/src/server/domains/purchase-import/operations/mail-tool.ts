@@ -1630,6 +1630,7 @@ async function assertRetainedCarrierShipment(
       sender: mail.sender,
       subject: mail.subject,
       text,
+      links: content.links.map((link) => link.href),
       notificationDay: mail.receivedAt
         ? householdLocalDate(mail.receivedAt)
         : null,
@@ -2400,8 +2401,7 @@ export async function resolveMail(
         importRunId,
         ...receiptMetadata,
         status: "completed",
-        classification: "unrelated",
-        detail: `unrelated: ${disposition.reason}`,
+        ...closedMailFields(disposition),
         ruleRevision,
       },
       actor,
@@ -2512,6 +2512,30 @@ async function assertNoMemberMailDecisions(db: Database, emailId: EmailId) {
     );
 }
 
+/**
+ * What a completed unrelated or dismissed Email records. A dismissal keeps the
+ * classification and retained original: reprocessing the Email undoes it, and
+ * its outcome history keeps the reason.
+ */
+function closedMailFields(
+  disposition:
+    | { kind: "unrelated"; reason: string }
+    | { kind: "dismissed_non_actionable"; category: string; reason: string },
+) {
+  return disposition.kind === "dismissed_non_actionable"
+    ? {
+        detail: `dismissed_non_actionable: ${disposition.reason}`,
+        judgment: {
+          kind: "unrelated" as const,
+          reason: `Dismissed as non-actionable (${disposition.category}): ${disposition.reason}`,
+        },
+      }
+    : {
+        classification: "unrelated" as const,
+        detail: `unrelated: ${disposition.reason}`,
+      };
+}
+
 async function assertStandaloneResolvable(
   db: Database,
   input: {
@@ -2572,7 +2596,8 @@ async function assertStandaloneResolvable(
   }
   if (
     (input.disposition.kind === "unresolved" ||
-      input.disposition.kind === "unrelated") &&
+      input.disposition.kind === "unrelated" ||
+      input.disposition.kind === "dismissed_non_actionable") &&
     message.status === "completed" &&
     (current.outcome === "imported" ||
       (current.outcome === "linked" && !input.reopenedAgentLink))

@@ -947,7 +947,7 @@ const preparedImportOrderInput = z
           (value.candidate?.shipments ?? []).every(
             (packet) => shipmentPurpose.safeParse(packet.purpose).success,
           ),
-        "New shipment purposes must be incoming, outgoing or unknown.",
+        "New shipment purposes must be incoming, outgoing, return or unknown.",
       )
       .refine(
         (value) =>

@@ -2,6 +2,7 @@ import {
   shipmentEventKind,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -73,6 +74,7 @@ const stateRow = z.object({
 const kindStatus: Record<string, ShipmentDeliveryStatus> = {
   out_for_delivery: "out_for_delivery",
   delivery_attempt: "delayed",
+  delayed: "delayed",
   exception: "exception",
   in_transit: "in_transit",
   carrier_possession: "in_transit",
@@ -181,12 +183,14 @@ async function purchaseShipmentIds(
     sql`SELECT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
       FROM "Shipment" s
       WHERE s."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("s")}
+        AND s.purpose <> ${shipmentPurpose.enum.return}
       UNION
       SELECT DISTINCT o."shipmentId"::text, so."linkedPurchaseId"::text
       FROM "ShopOrder" so
       JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
       JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
       JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+        AND s.purpose <> ${shipmentPurpose.enum.return}
       WHERE so."linkedPurchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("so")}`,
     "objects",
   );
@@ -247,6 +251,7 @@ export async function loadShopOrderEffectiveDeliveryStatuses(
           SELECT so.id::text, s.id::text
           FROM "ShopOrder" so
           JOIN "Shipment" s ON s."purchaseId" = so."linkedPurchaseId" AND ${notDeleted("s")}
+            AND s.purpose <> ${shipmentPurpose.enum.return}
           WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])})`,
         "objects",
       ),

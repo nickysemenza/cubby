@@ -1678,6 +1678,43 @@ const waitedSourceSettledSql = sql`SELECT at, evidence FROM (
     AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
       OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
   UNION ALL
+  -- Late arrivals: an order, platform or order-status id recorded on a
+  -- Purchase whose own order id differs, a ShopOrder printing the order, or a
+  -- Shipment joining the Purchase that holds it. Each evidence string
+  -- re-admits a wait once.
+  SELECT x."createdAt", 'external-id:' || x.id::text
+  FROM "EntityExternalId" x
+  JOIN ${purchase} p ON p.id = x."entityId" AND x."entityKind" = ${"purchase"} AND ${notDeleted("p")}
+  LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("x")}
+    AND x.kind IN (${"order_id"}, ${"platform_order_id"}, ${"order_status_token"})
+    AND ${matchingOrderIdSql(sql`x."externalId"`, waitingOn("orderId"))}
+    AND NOT ${matchingOrderIdSql(sql`coalesce(p."orderId", '')`, waitingOn("orderId"))}
+    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
+    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+      OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
+  UNION ALL
+  SELECT so."updatedAt", 'shop-order:' || so.id::text || ':' || coalesce(so."linkedPurchaseId"::text, '')
+  FROM "ShopOrder" so
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("so")}
+    AND so."ledgerPartyId" = ${emailTable.ledgerPartyId}
+    AND (${matchingOrderIdSql(sql`so."displayName"`, waitingOn("orderId"))}
+      OR ${matchingOrderIdSql(sql`so."shopOrderId"`, waitingOn("orderId"))})
+    AND (${waitingOn("vendorId")} IS NULL OR so."vendorId"::text = ${waitingOn("vendorId")})
+  UNION ALL
+  SELECT s."createdAt", 'shipment:' || s.id::text || ':' || p.id::text
+  FROM "Shipment" s
+  JOIN ${purchase} p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+  LEFT JOIN ${vendorAccount} account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+  WHERE ${waitingOn("kind")} = ${"order"}
+    AND ${notDeleted("s")}
+    AND ${matchingOrderIdSql(sql`p."orderId"`, waitingOn("orderId"))}
+    AND (${waitingOn("vendorId")} IS NULL OR p."vendorId"::text = ${waitingOn("vendorId")})
+    AND (coalesce(p."purchaserOverrideId", account."ledgerPartyId") IS NULL
+      OR coalesce(p."purchaserOverrideId", account."ledgerPartyId") = ${emailTable.ledgerPartyId})
+  UNION ALL
   SELECT awaited."completedAt", 'email-outcome:' || awaited.id::text FROM "RunOperation" awaited
   WHERE ${waitingOn("kind")} = ${"email"}
     AND awaited.kind = ${"target_outcome"} AND awaited.state = ${runStatus.enum.completed}

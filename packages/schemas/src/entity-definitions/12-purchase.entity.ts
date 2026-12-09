@@ -139,6 +139,26 @@ export const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "ShipmentTrackingLink.purchaseId",
+      from: "row:ShipmentTrackingLink",
+      to: "purchase",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow evidence about entities, not a relationship between them.",
+      },
+      toEnd: {
+        role: "history",
+        label: "tracking pages",
+        description: "Public tracking pages found for this order.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A registered tracking page outlives the record it was found on.",
+        },
+      },
+    }),
+    fkEdge({
       column: "Shipment.purchaseId",
       from: "shipment",
       to: "purchase",

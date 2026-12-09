@@ -1,3 +1,4 @@
+import { parseCarrierEmail } from "~/server/domains/purchase-import/repo/gmail/carrier-email-parsers";
 import { wasm } from "~/server/wasm";
 
 /**
@@ -40,12 +41,26 @@ const PAYOUT =
 // from the sale's payout, so a label notice never records a purchase.
 const SELLER_LABEL =
   /\b(?:(?:shipping|postage) )?labels? (?:is |are )?(?:ready|printed|created|purchased)\b|\bprint (?:your )?(?:shipping )?labels?\b/iu;
+const OAUTH_SHARING =
+  /\byou shared some google account data\b|\b(?:granted|has|have) access to (?:some of )?your google account\b/iu;
+const ACCOUNT_DELETION =
+  /\baccount (?:has been |was |is being |will be )?(?:deleted|closed|deactivated|scheduled for deletion)\b|\b(?:delete|deletion of|deleting) your account\b|\baccount deletion\b/iu;
+const STATEMENT_READY =
+  /\bstatement (?:is |has been )?(?:now )?(?:ready|available|posted)\b|\bnew (?:e-?)?statement\b|\be-?statement (?:is )?(?:ready|available)\b/iu;
+const PAYMENT_NOTICE =
+  /\bpayment (?:received|posted|scheduled|confirmation|confirmed|processed)\b|\bthank you for your payment\b|\bautopay (?:payment )?(?:scheduled|processed)\b/iu;
+const THANK_YOU = /\bthanks?(?: you)?\b|\ba (?:big |special )?thank you\b/iu;
+// A body detail that makes a thank-you more than fluff: an amount, an order
+// or confirmation reference, or a parcel.
+const TRANSACTION_DETAIL =
+  /[$€£]\s?\d|\b\d+[.,]\d{2}\s?(?:usd|eur|gbp)\b|\b(?:order|confirmation|invoice|receipt|booking|reservation)\s*(?:#|no\.?|number|id)\b|#\s?[A-Z0-9-]{4,}|\btracking\b/iu;
 
 type Sender = {
   address: string;
   domain: string;
   subject: string;
   body: string;
+  links: readonly string[];
   completeBodyWithoutAttachments: boolean;
   /** The subject or body shows purchase-outcome evidence. */
   outcome: boolean;
@@ -61,16 +76,69 @@ type RelevanceRule = {
   subjectAny?: readonly RegExp[];
   subjectNone?: readonly RegExp[];
   bodyAny?: readonly RegExp[];
+  bodyNone?: readonly RegExp[];
   completeBodyWithoutAttachments?: boolean;
   excludeOutcome?: boolean;
+  /** A deterministic reading the rule also requires. */
+  when?: (mail: Sender) => boolean;
 };
+
+/** A USPS digest whose readable parcels the carrier parser finds none of. */
+const uspsWithoutParcels = (mail: Sender) =>
+  !parseCarrierEmail({
+    sender: mail.address,
+    subject: mail.subject,
+    text: mail.body,
+    links: mail.links,
+    receivedDay: null,
+  })?.packages.length;
 
 /** Ordered policy rows. Matching and guards live in the classifier below. */
 const RULES: readonly RelevanceRule[] = [
   {
+    // A digest listing tracked parcels is shipment evidence: the carrier
+    // parser records it without a model (`carrier-email-parsers.ts`).
     reason:
-      "USPS Informed Delivery digests carry no merchant purchase evidence",
+      "USPS Informed Delivery digests listing only letters carry no purchase evidence",
     senderDomains: ["informeddelivery.usps.com"],
+    when: uspsWithoutParcels,
+  },
+  {
+    reason:
+      "Monarch transaction alerts echo bank data Cubby imports from the account itself",
+    senderAddresses: ["email@email.monarch.com"],
+    senderDomains: ["email.monarch.com"],
+  },
+  {
+    reason: "Google Account data-sharing notices are security notices",
+    senderAddresses: [
+      "noreply-accounts@google.com",
+      "no-reply@accounts.google.com",
+    ],
+    subjectAny: [OAUTH_SHARING],
+  },
+  {
+    reason: "Account deletion notices record no transaction",
+    subjectAny: [ACCOUNT_DELETION],
+    subjectNone: [PURCHASE_OUTCOME],
+    excludeOutcome: true,
+  },
+  {
+    reason:
+      "Statement-ready notices confirm no payment; the card account carries the charges",
+    subjectAny: [STATEMENT_READY],
+    subjectNone: [PAYMENT_NOTICE, CONVERSATION_SUBJECT],
+    bodyNone: [PAYMENT_NOTICE],
+    excludeOutcome: true,
+  },
+  {
+    reason:
+      "A thank-you note without an amount, order reference or parcel records no transaction",
+    subjectAny: [THANK_YOU],
+    subjectNone: [PURCHASE_OUTCOME, CONVERSATION_SUBJECT],
+    bodyNone: [TRANSACTION_DETAIL, PURCHASE_OUTCOME],
+    completeBodyWithoutAttachments: true,
+    excludeOutcome: true,
   },
   {
     reason: "Person-to-person payments are not purchase evidence",
@@ -139,9 +207,11 @@ function matchesRule(rule: RelevanceRule, mail: Sender) {
     !rule.subjectNone?.some((pattern) => pattern.test(mail.subject)) &&
     (!rule.bodyAny?.length ||
       rule.bodyAny.some((pattern) => pattern.test(mail.body))) &&
+    !rule.bodyNone?.some((pattern) => pattern.test(mail.body)) &&
     (!rule.completeBodyWithoutAttachments ||
       mail.completeBodyWithoutAttachments) &&
-    (!rule.excludeOutcome || !mail.outcome)
+    (!rule.excludeOutcome || !mail.outcome) &&
+    (!rule.when || rule.when(mail))
   );
 }
 
@@ -164,14 +234,19 @@ export function mailRelevanceRule(
   // The compactor decodes entities and flattens markup; collapsing whitespace
   // lets phrases split by tags or line breaks still match.
   const readable = (text: string) => text.replace(/\s+/gu, " ");
-  const body = readable(
-    `${mail.bodyText ?? ""} ${mail.bodyHtml ? wasm.compact_email_html(mail.bodyHtml).text : ""}`,
-  );
+  const compact = mail.bodyHtml ? wasm.compact_email_html(mail.bodyHtml) : null;
+  const body = readable(`${mail.bodyText ?? ""} ${compact?.text ?? ""}`);
   const sender = {
     address,
     domain: address.split("@")[1] ?? "",
     subject,
     body,
+    links: [
+      ...(compact?.links.map((link) => link.href) ?? []),
+      ...[...(mail.bodyText ?? "").matchAll(/https?:\/\/[^\s<>"']+/gu)].map(
+        ([href]) => href,
+      ),
+    ],
     completeBodyWithoutAttachments,
     outcome:
       OUTCOME_EVIDENCE.test(readable(subject)) || OUTCOME_EVIDENCE.test(body),

@@ -35,6 +35,7 @@ import {
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { admitRetainedMailClassification } from "~/server/domains/purchase-import/service/gmail/retained-classification-admission";
+import { pollDueTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
 import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
 import { withWorkContext } from "~/server/errors/work-errors";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
@@ -245,6 +246,8 @@ async function runScheduledJob(
           });
         }
         await dispatchDueCloudImageJobs(db, 8);
+        // Public tracking pages re-poll on their own 6h/12h/24h schedule.
+        await pollDueTrackingLinks(db, { limit: 6, budgetMs: 90_000 });
         break;
       }
       case "shop-sync":

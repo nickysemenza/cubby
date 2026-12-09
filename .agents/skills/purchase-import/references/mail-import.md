@@ -211,6 +211,18 @@ recovery when Code Mode is unavailable.
      `unresolved` and the concrete gap.
    - **Apparently unrelated kept Email**: Record the unresolved evidence and
      preserve the original under the [deletion rule](../../../../docs/guide/work-queue.md#session-authority).
+   - **Non-actionable notice** (a review or survey request, a bare thank-you,
+     marketing, an account or statement notice, or an echo of an order Email
+     already recorded): `mail_resolve` it
+     `{"kind":"dismissed_non_actionable","category":"review_request","reason":"…"}`.
+     It completes the Email and keeps its classification and original, so a
+     reprocess undoes it; never use it for an Email that carries line items,
+     money, or package evidence.
+   - **Refund or cancellation notice**: link it to the order's Purchase with
+     event `refunded` or `cancelled`; the settlement writer reconciles money
+     against the existing Expense, so never import it as a new Purchase or a
+     second Expense. A return label's parcel is a `return` Shipment on that
+     same Purchase.
 4. When the order's original is missing (a shipment Email for an order you have
    not seen), check retained matches with `purchase_import_read.mail_read` for
    context and use `purchase_import.mail_search` with the order ID, sender or

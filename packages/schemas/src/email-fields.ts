@@ -5,6 +5,7 @@ import {
   purchaseShortcode,
   shortcodeSchema,
 } from "./identifier-fields.js";
+import { shipmentEventKind as shipmentSignalStatus } from "./shipment-evidence.js";
 import { shipmentCarrierFamily } from "./shipment-fields.js";
 
 /**
@@ -50,6 +51,79 @@ const emailTrackingKeys = z.array(
   }),
 );
 export type EmailTrackingKeys = z.infer<typeof emailTrackingKeys>;
+
+/** Where a deterministic structured signal came from. */
+export const emailStructuredSignalSource = z.enum([
+  "json_ld",
+  "microdata",
+  "carrier_email",
+]);
+/** A carrier-direct notification feed Cubby parses without a model. */
+export const emailCarrierFeed = z.enum([
+  "usps_informed_delivery",
+  "usps_expected_delivery",
+  "ups_my_choice",
+  "fedex_delivery_manager",
+  "dhl_on_demand",
+]);
+export type EmailCarrierFeed = z.infer<typeof emailCarrierFeed>;
+const signalText = z.string().trim().min(1).max(500);
+/**
+ * One parcel a schema.org `ParcelDelivery` or a carrier notification states.
+ * `status` uses the Shipment event vocabulary; `null` when the source names none.
+ */
+const emailStructuredParcel = z.object({
+  source: emailStructuredSignalSource,
+  trackingNumber: signalText.nullable(),
+  carrierName: signalText.nullable(),
+  status: shipmentSignalStatus.nullable(),
+  rawStatus: signalText.nullable(),
+  /** Calendar day (YYYY-MM-DD) the source states the event happened. */
+  eventDay: z.string().nullable(),
+  expectedArrivalFrom: z.string().nullable(),
+  expectedArrivalUntil: z.string().nullable(),
+  trackingUrl: z.string().max(2000).nullable(),
+  orderNumber: signalText.nullable(),
+  items: z.array(signalText).max(50),
+});
+export type EmailStructuredParcel = z.infer<typeof emailStructuredParcel>;
+/** A schema.org `Order` or `Invoice` an Email embeds. */
+const emailStructuredOrder = z.object({
+  source: emailStructuredSignalSource,
+  kind: z.enum(["order", "invoice"]),
+  orderNumber: signalText.nullable(),
+  /** The schema.org status token, e.g. `OrderDelivered`, without its URL. */
+  orderStatus: signalText.nullable(),
+  merchantName: signalText.nullable(),
+  /** Offers or line items the order lists; any means new purchase lines. */
+  lineItemCount: z.number().int().nonnegative(),
+  totalPrice: signalText.nullable(),
+  currency: signalText.nullable(),
+});
+export type EmailStructuredOrder = z.infer<typeof emailStructuredOrder>;
+/** A link whose anchor names tracking, kept for unwrapping and the operator view. */
+const emailTrackingLinkCandidate = z.object({
+  /** The href with secret-looking query values redacted. */
+  href: z.string().max(2000),
+  text: z.string().max(200),
+  /** A known click-tracking wrapper that must be followed to its target. */
+  wrapped: z.boolean(),
+});
+/**
+ * Deterministic structured signals read from an Email's retained original at
+ * `mailKeysChecksum`: schema.org markup, a carrier-direct feed's packages and
+ * tracking-cue links. They are evidence hints; writers still verify them.
+ */
+export const emailStructuredSignals = z.object({
+  version: z.literal(1),
+  parcels: z.array(emailStructuredParcel).max(50),
+  orders: z.array(emailStructuredOrder).max(20),
+  carrierFeed: emailCarrierFeed.nullable(),
+  /** A carrier digest that lists only letters or mailpieces, no parcel. */
+  letterOnly: z.boolean(),
+  trackingLinks: z.array(emailTrackingLinkCandidate).max(20),
+});
+export type EmailStructuredSignals = z.infer<typeof emailStructuredSignals>;
 /**
  * How many Mail import Runs admitted this Email at one evidence revision:
  * `revision` is its checksum, followed by `:<evidenceRevision>` when a sender,

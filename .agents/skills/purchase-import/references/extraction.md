@@ -137,12 +137,18 @@ UPS supports 12-digit numbers; shape alone never establishes or excludes a
 carrier. Supply
 an explicit carrier reference only when the literal name matches that Vendor or
 one of its aliases; a merchant reference cannot stand in for a carrier.
-`purpose` is direction relative to the household: incoming, outgoing or
-unknown. Received carrier SMS defaults to incoming. Member eBay sales and
+`purpose` is direction relative to the household: incoming, outgoing, return
+or unknown. Received carrier SMS defaults to incoming. Member eBay sales and
 purchased shipping/postage labels (including Shippo) are outgoing. An eBay
-purchase is incoming; the vendor name alone does not establish a sale. Keep
-replacement and return details in the source observations rather than separate
-purpose choices. Preserve explicit member corrections on replay.
+purchase is incoming; the vendor name alone does not establish a sale. `return`
+is a parcel the household sends back to the seller on a seller-issued return
+label: record it on the original order's Purchase, never as arriving. Keep
+replacement details in the source observations. Preserve explicit member
+corrections on replay.
+
+A delay notice records a `delayed` observation and, when it prints a revised
+delivery day, a separate `delivered` observation with `timeBasis: "estimate"`
+on that day.
 
 Each observation retains `rawStatus`, source event key, location and any
 carrier/tracking wording. Use the literal supported event kind: label creation
