@@ -24,6 +24,39 @@ public enum ValueFormat {
             value: value, minFractionDigits: minFractionDigits, maxFractionDigits: maxFractionDigits)
     }
 
+    /// Two USD values joined by an en dash (`$2.00–$3.00`), collapsing identical cents.
+    public static func currencyRange(lower: Double, upper: Double? = nil) -> String {
+        CubbyFFI.formatCurrencyRange(lower: lower, upper: upper)
+    }
+
+    /// A bare calorie figure: whole, grouped, `kcal` (`1,234 kcal`).
+    public static func kcal(_ value: Double) -> String {
+        CubbyFFI.formatKcal(value: value)
+    }
+
+    /// ISO-4217 minor-unit digits (`0`, `2`, or `3`) for a currency code.
+    public static func currencyMinorDigits(_ currency: String) -> Int {
+        Int(CubbyFFI.currencyMinorDigits(code: currency))
+    }
+
+    /// Non-USD receipt amount in minor units (`€563.50`, `¥1,000`, `12.345 KWD`).
+    public static func sourceMoney(minor: Int64, currency: String) -> String {
+        CubbyFFI.formatSourceMoney(minor: minor, currency: currency)
+    }
+
+    /// FX rate label (`1 EUR = 1.1627 USD`, inverted below 0.1 as `1 USD = 148.5 JPY`).
+    public static func fxRate(
+        _ rate: Double, sourceCurrency: String, quoteCurrency: String = "USD"
+    ) -> String {
+        CubbyFFI.formatFxRate(
+            rate: rate, sourceCurrency: sourceCurrency, quoteCurrency: quoteCurrency)
+    }
+
+    /// Micro-dollar machinery cost label (`$0`, `$0.004`, `$1.20`).
+    public static func machineryCost(micros: Int64) -> String {
+        CubbyFFI.formatMachineryCost(micros: micros)
+    }
+
     /// The shortest round-trip decimal, no grouping.
     public static func number(_ value: Double) -> String {
         CubbyFFI.formatNumber(value: value)
@@ -44,6 +77,11 @@ public enum ValueFormat {
     /// `2 cups`, `3 each`, `2 - 3 tsp`; a missing unit renders a bare count (`1.5`).
     public static func amount(unit: String?, value: Double, upperValue: Double? = nil) -> String {
         CubbyFFI.formatAmount(unit: unit ?? "", value: value, upperValue: upperValue)
+    }
+
+    /// Shopper-friendly amount rendering (`format_amount_shopper`).
+    public static func amountShopper(unit: String?, value: Double, upperValue: Double? = nil) -> String {
+        CubbyFFI.formatAmountShopper(unit: unit ?? "", value: value, upperValue: upperValue)
     }
 
     /// Which number rule a long-form estimate label uses.

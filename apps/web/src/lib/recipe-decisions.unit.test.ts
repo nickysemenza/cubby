@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   computeRecipeCosting,
   computeRecipeCostingList,
-  expandRecipeNeeds,
   type RecipeCostingIngredient,
   type RecipeCostingInput,
   toWAmount,
@@ -25,6 +24,7 @@ import {
   getRecipeIngredientName,
   recipeLinkSignature,
 } from "~/lib/recipe-graph";
+import { expandRecipeNeeds } from "~/server/lib/recipe-availability";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
 

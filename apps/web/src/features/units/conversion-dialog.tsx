@@ -3,6 +3,7 @@ import { type Amount, amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { CalculatorIcon } from "@phosphor-icons/react/dist/csr/Calculator";
+import { err, ok } from "neverthrow";
 import * as React from "react";
 import { useId, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -10,7 +11,6 @@ import { z } from "zod";
 
 import { AmountFieldGroup } from "~/features/inventory/amount-field-group";
 import type { BaseKind } from "~/lib/conversion-coverage";
-import { safeConvertAmount } from "~/lib/recipe-costing";
 import type { Result } from "~/lib/result-types";
 import { wasm } from "~/lib/wasm";
 import { FormWrapper } from "~/ui/forms/form-utils";
@@ -121,21 +121,31 @@ function ConversionDialogContent({
         Record<AmountKind, readonly WConversionStep[]>
       > = {};
 
-      for (const kind of effectiveKinds) {
-        results[kind] = safeConvertAmount(currentAmount, mappings, kind);
-        // The traversed unit-graph path ("show your work") for convertible
-        // kinds — surfaces e.g. a price reached via a bogus whole-count edge.
-        try {
-          const explained = wasm.conv_amount_explain(
-            mappings,
-            kind,
-            currentAmount,
-          );
-          if (explained.path && explained.path.length > 0) {
-            resultPaths[kind] = explained.path;
+      // One MeasureGraph build for all target kinds (replaces 16 rebuilds).
+      try {
+        const explained = wasm.conv_amount_explain_kinds(
+          mappings,
+          [...effectiveKinds],
+          currentAmount,
+        );
+        for (const entry of explained) {
+          const kind = effectiveKinds.find((k) => k === entry.kind);
+          if (!kind) continue;
+          if (entry.result) {
+            results[kind] = ok(entry.result);
+          } else {
+            results[kind] = err(
+              `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
+            );
           }
-        } catch {
-          // SILENT: explain is best-effort; the result row already shows convertibility
+          if (entry.path && entry.path.length > 0) {
+            resultPaths[kind] = entry.path;
+          }
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        for (const kind of effectiveKinds) {
+          results[kind] = err(message);
         }
       }
 

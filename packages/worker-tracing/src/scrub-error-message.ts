@@ -106,6 +106,31 @@ export function queryStringNames(query: string): Set<string> {
 }
 
 /**
+ * Optional native/WASM backend registered by the Worker (`~/server/wasm`) so
+ * Worker requests run through Rust's linear-time `regex` engine while the
+ * browser shell (`sentry-scrub.ts`) remains WASM-free before WASM loads.
+ */
+export interface ScrubBackend {
+  isCredentialProperty(name: string): boolean;
+  redactQueryString(
+    query: string,
+    path: string,
+    contextNames: string[],
+    fragment: boolean,
+  ): string;
+  redactUrlQueryParts(url: string, contextNames: string[]): UrlParts;
+  scrubCredentialValues(message: string): string;
+  scrubErrorMessage(message: string): string;
+}
+
+let activeBackend: ScrubBackend | null = null;
+
+/** Register a Rust/WASM scrubber backend for Worker execution. */
+export function registerScrubBackend(backend: ScrubBackend | null): void {
+  activeBackend = backend;
+}
+
+/**
  * Redact credential values in a query string or parameter-shaped fragment (no
  * leading `?` or `#`), keeping every other field and each separator's
  * spelling (`&` or an HTML-escaped `&amp;`). `path` is the URL path it follows;
@@ -117,6 +142,14 @@ export function redactQueryString(
   contextNames: Iterable<string> = [],
   options: { fragment?: boolean } = {},
 ): string {
+  if (activeBackend) {
+    return activeBackend.redactQueryString(
+      query,
+      path,
+      [...contextNames],
+      Boolean(options.fragment),
+    );
+  }
   const oauth = isOAuthQuery(
     new Set([...contextNames, ...queryStringNames(query)]),
     path,
@@ -164,6 +197,9 @@ export function redactUrlQueryParts(
   url: string,
   contextNames: Iterable<string> = [],
 ): UrlParts {
+  if (activeBackend) {
+    return activeBackend.redactUrlQueryParts(url, [...contextNames]);
+  }
   const { path, query, fragment } = splitUrl(url);
   // An anchor's names never make the query OAuth; the query's can make the fragment.
   const names = new Set([
@@ -189,6 +225,7 @@ function redactUrlToken(token: string): string {
 
 /** Whether a structured field or JSON property name labels a credential value. */
 export function isCredentialProperty(name: string): boolean {
+  if (activeBackend) return activeBackend.isCredentialProperty(name);
   return CREDENTIAL_PROPERTY.test(name);
 }
 
@@ -281,6 +318,7 @@ function isBasicCredential(value: string): boolean {
 }
 
 export function scrubCredentialValues(message: string): string {
+  if (activeBackend) return activeBackend.scrubCredentialValues(message);
   return scrubLabelledValues(
     message
       .replace(
@@ -324,6 +362,7 @@ export function scrubCredentialValues(message: string): string {
 
 /** Preserve complete diagnostics while redacting credential-shaped values. */
 export function scrubErrorMessage(message: string): string {
+  if (activeBackend) return activeBackend.scrubErrorMessage(message);
   const scrubStrings = (text: string): string =>
     text.replace(/"(?:[^"\\]|\\[\s\S])*"/gu, (encoded) => {
       try {

@@ -12,7 +12,8 @@ struct SourceMoneyFormatTests {
 
     @Test func formatsThreeDecimalAndCodeFallback() {
         #expect(SourceMoneyFormat.formatMinor(12_345, currency: "KWD") == "12.345 KWD")
-        #expect(SourceMoneyFormat.formatMinor(10_000, currency: "CHF") == "100.00 CHF")
+        #expect(SourceMoneyFormat.formatMinor(10_000, currency: "CHF") == "CHF 100.00")
+        #expect(SourceMoneyFormat.formatMinor(150_000, currency: "SEK") == "1,500.00 SEK")
     }
 
     @Test func formatsNormalAndInvertedExchangeRates() {

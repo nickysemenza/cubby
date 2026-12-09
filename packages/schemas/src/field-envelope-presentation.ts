@@ -284,8 +284,14 @@ const plural = (n: number, one: string, many: string) =>
 /** @public Micro-dollars as the panel's cost: "$0.004", "$1.20", "$0". */
 export function machineryCostLabel(micros: number): string {
   if (micros === 0) return "$0";
+  if (Math.abs(micros) >= 1_000_000) {
+    const sign = micros < 0 ? "-" : "";
+    const cents = Math.floor((Math.abs(micros) + 5_000) / 10_000);
+    const whole = Math.floor(cents / 100);
+    const frac = String(cents % 100).padStart(2, "0");
+    return `${sign}$${whole}.${frac}`;
+  }
   const dollars = micros / 1_000_000;
-  if (dollars >= 1) return `$${dollars.toFixed(2)}`;
   return `$${Number(dollars.toPrecision(2))}`;
 }
 

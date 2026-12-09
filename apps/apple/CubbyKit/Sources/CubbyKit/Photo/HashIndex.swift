@@ -161,23 +161,8 @@ public struct PhotoMatchVerdict: Codable, Sendable, Hashable, Equatable {
     public static func evaluate(
         distance: Int, leftAspectRatio: Double?, rightAspectRatio: Double?
     ) -> Self {
-        switch distance {
-        case 0...2:
-            return Self(confidence: .strong, reason: .exactDistance)
-        case 3...maxCandidateDistance:
-            guard let leftAspectRatio, let rightAspectRatio else {
-                return Self(confidence: .possible, reason: .missingAspectRatio)
-            }
-            let denominator = max(abs(leftAspectRatio), abs(rightAspectRatio))
-            let agrees =
-                denominator > 0
-                && abs(leftAspectRatio - rightAspectRatio) / denominator <= 0.02
-            return agrees
-                ? Self(confidence: .strong, reason: .aspectRatiosAgree)
-                : Self(confidence: .possible, reason: .aspectRatiosDiffer)
-        default:
-            return Self(confidence: .rejected, reason: .distanceTooLarge)
-        }
+        PhotoHashFFI.evaluateMatch(
+            distance: distance, leftAspectRatio: leftAspectRatio, rightAspectRatio: rightAspectRatio)
     }
 }
 
@@ -186,7 +171,7 @@ public struct HashIndex: Sendable {
 
     public enum Failure: Error, Sendable, Equatable { case unsupportedRevision(Int) }
 
-    private let entries: [ImageHashEntry]
+    private let backing: PhotoHashFFI.Index
 
     public init(
         entries: [ImageHashEntry],
@@ -195,60 +180,17 @@ public struct HashIndex: Sendable {
         guard algorithmRevision == Self.algorithmRevision else {
             throw Failure.unsupportedRevision(algorithmRevision)
         }
-        self.entries = entries
+        self.backing = PhotoHashFFI.Index(entries: entries)
     }
 
     public func candidates(for query: HashQuery) -> [DedupCandidate] {
-        // Called once per library photo against every index entry (~90k x ~6k pairs on a large
-        // library), so a pair beyond `maxCandidateDistance` is rejected before any verdict,
-        // ratio, or allocation. Pairs are considered in the original order, so ties keep the
-        // same first-seen winner.
-        var best: [CandidateKey: DedupCandidate] = [:]
-        func consider(
-            _ lhs: PerceptualHash64, _ lhsRatio: Double?, _ rhs: PerceptualHash64,
-            _ rhsRatio: @autoclosure () -> Double?, id: ImageCode, basis: DedupCandidate.Basis
-        ) {
-            let distance = lhs.distance(to: rhs)
-            guard distance <= PhotoMatchVerdict.maxCandidateDistance else { return }
-            let verdict = PhotoMatchVerdict.evaluate(
-                distance: distance, leftAspectRatio: lhsRatio, rightAspectRatio: rhsRatio())
-            guard let confidence = verdict.candidateConfidence else { return }
-            let candidate = DedupCandidate(id: id, basis: basis, confidence: confidence, distance: distance)
-            let key = CandidateKey(id: id, basis: basis)
-            guard let current = best[key] else {
-                best[key] = candidate
-                return
-            }
-            if candidate.confidence == .strong && current.confidence == .possible
-                || candidate.confidence == current.confidence && candidate.distance < current.distance
-            {
-                best[key] = candidate
-            }
-        }
-        let querySource = query.sourceFingerprint
-        for entry in entries {
-            if let hash = entry.perceptualHash {
-                consider(
-                    query.perceptualHash, query.aspectRatio, hash,
-                    Self.ratio(width: entry.width, height: entry.height), id: entry.id, basis: .content)
-                if let querySource {
-                    consider(
-                        querySource.hash, querySource.aspectRatio, hash,
-                        Self.ratio(width: entry.width, height: entry.height), id: entry.id, basis: .content)
-                }
-            }
-            if let source = entry.sourceFingerprint {
-                if let querySource {
-                    consider(
-                        querySource.hash, querySource.aspectRatio, source.hash, source.aspectRatio,
-                        id: entry.id, basis: .source)
-                }
-                consider(
-                    query.perceptualHash, query.aspectRatio, source.hash, source.aspectRatio,
-                    id: entry.id, basis: .source)
-            }
-        }
-        return Self.ranked(best.values)
+        backing.candidates(for: query)
+    }
+
+    /// Batch lookup over the native Multi-Index Hash table in one FFI crossing.
+    public func candidatesBatch(for queries: [HashQuery]) -> [[DedupCandidate]] {
+        guard !queries.isEmpty else { return [] }
+        return backing.candidatesBatch(for: queries)
     }
 
     /// The one candidate order every matcher result uses — strong first, then closest, then a
@@ -261,11 +203,6 @@ public struct HashIndex: Sendable {
             if $0.id != $1.id { return $0.id.rawValue < $1.id.rawValue }
             return $0.basis == .content && $1.basis == .source
         }
-    }
-
-    private struct CandidateKey: Hashable {
-        let id: ImageCode
-        let basis: DedupCandidate.Basis
     }
 
     public static func ratio(width: Int?, height: Int?) -> Double? {

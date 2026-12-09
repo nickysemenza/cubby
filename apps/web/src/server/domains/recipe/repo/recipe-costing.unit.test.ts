@@ -1,5 +1,4 @@
 import { testShortcode } from "@cubby/schemas/testing";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -9,7 +8,7 @@ import {
   recipeWasmInput,
 } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
-import { estimateIngredientShortfallCost } from "~/server/domains/recipe/service/availability.service";
+import { evaluateAvailability } from "~/server/lib/recipe-availability";
 
 import { collectCostingIngredientIds } from "./recipe-costing";
 
@@ -229,44 +228,44 @@ describe("recipe-costing v2 wiring", () => {
     const butterId = testShortcode("ingredient", "v2-butter");
     const expensiveProductId = testShortcode("product", "v2-butter-expensive");
     const cheapProductId = testShortcode("product", "v2-butter-cheap");
-    const expensiveMappings: UnitMapping[] = [
-      {
-        a: { value: 1, unit: "each" },
-        b: { value: 1000, unit: "g" },
-        source: "manual",
-        sourceMetadata: { type: "product", productId: expensiveProductId },
-      },
-      {
-        a: { value: 1, unit: "each" },
-        b: { value: 12, unit: "dollar" },
-        source: "manual",
-        sourceMetadata: { type: "product", productId: expensiveProductId },
-      },
-    ];
-    const cheapMappings: UnitMapping[] = [
-      {
-        a: { value: 1, unit: "each" },
-        b: { value: 1000, unit: "g" },
-        source: "manual",
-        sourceMetadata: { type: "product", productId: cheapProductId },
-      },
-      {
-        a: { value: 1, unit: "each" },
-        b: { value: 5, unit: "dollar" },
-        source: "manual",
-        sourceMetadata: { type: "product", productId: cheapProductId },
-      },
-    ];
-    const pricedMappings = new Map([
-      [butterId, [expensiveMappings, cheapMappings]],
-    ]);
-
-    const cost = estimateIngredientShortfallCost(
-      pricedMappings,
-      butterId,
-      "g",
-      500,
-    );
-    expect(cost).toBeCloseTo(2.5, 4);
+    const result = evaluateAvailability({
+      groups: [
+        {
+          key: butterId,
+          needs: [{ line_index: 0, amount: { value: 500, unit: "g" } }],
+          products: [
+            {
+              product: {
+                id: expensiveProductId,
+                price: 12,
+                unit_mappings: [
+                  {
+                    a: { value: 1, unit: "each" },
+                    b: { value: 1000, unit: "g" },
+                    source: "manual",
+                  },
+                ],
+              },
+              on_hand: [],
+            },
+            {
+              product: {
+                id: cheapProductId,
+                price: 5,
+                unit_mappings: [
+                  {
+                    a: { value: 1, unit: "each" },
+                    b: { value: 1000, unit: "g" },
+                    source: "manual",
+                  },
+                ],
+              },
+              on_hand: [],
+            },
+          ],
+        },
+      ],
+    });
+    expect(result.groups[0]?.estimated_cost).toBeCloseTo(2.5, 4);
   });
 });

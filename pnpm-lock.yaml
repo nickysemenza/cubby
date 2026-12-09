@@ -504,9 +504,6 @@ importers:
       ical.js:
         specifier: ^2.2.1
         version: 2.2.1
-      image-dimensions:
-        specifier: ^2.6.0
-        version: 2.6.0
       lru-cache:
         specifier: ^11.5.3
         version: 11.5.3
@@ -8518,11 +8515,6 @@ packages:
   ignore@7.0.12:
     resolution: {integrity: sha512-/8UvqAPU9DGTI9k4mxtf49U37Isfwr8Uts96+SBHIkFxPJnHS0Ew4f00sM4Scd8V8EjM0jUNtVDdv1kPdt35lg==}
     engines: {node: '>= 4'}
-
-  image-dimensions@2.6.0:
-    resolution: {integrity: sha512-j1cgVnvl0ltv7tYImMYMlrkYeDB43oSUiQv3zodkImsFbJWmJZ6M5e5N9k5/8zdMVjrtYzRbmcqTqpxvyh29vw==}
-    engines: {node: '>=18'}
-    hasBin: true
 
   import-fresh@3.3.1:
     resolution: {integrity: sha512-TR3KfrTZTYLPB6jUjfx6MF9WcWrHL9su5TObK4ZkYgBdWKPOFoSoQIdEuTuR82pmtxH2spWG9h6etwfr1pLBqQ==}
@@ -17782,8 +17774,6 @@ snapshots:
   ignore@5.3.2: {}
 
   ignore@7.0.12: {}
-
-  image-dimensions@2.6.0: {}
 
   import-fresh@3.3.1:
     dependencies:

@@ -42,7 +42,6 @@ import {
   normalizeImportYield,
 } from "~/lib/import-recipe-normalizer";
 import { isPipeTableMetadata } from "~/lib/recipe-normalization";
-import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
@@ -54,6 +53,7 @@ import type {
   ResolveIngredientLinesOptions,
 } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { wasm } from "~/server/wasm";
 
 import {
   type CookbookRef,

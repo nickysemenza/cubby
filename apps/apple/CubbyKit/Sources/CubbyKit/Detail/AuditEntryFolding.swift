@@ -46,6 +46,8 @@ public enum AuditEntryFolding {
     private static func folds(_ entry: AuditLogEntryOut, after previous: AuditLogEntryOut) -> Bool {
         entry.action == .update && previous.action == .update
             && entry.entityKind == previous.entityKind && entry.entityId == previous.entityId
+            && (entry.provenance.valueIfPresent ?? nil) == nil
+            && (previous.provenance.valueIfPresent ?? nil) == nil
             && entry.userId == previous.userId && entry.channel == previous.channel
             && entry.oauthClient?.id == previous.oauthClient?.id
             && entry.device?.id == previous.device?.id && entry.runId == previous.runId
@@ -105,20 +107,18 @@ extension AuditLogEntryOut {
     public var changedFieldCount: Int { changes?.count ?? 0 }
 
     private static func text(_ value: JSONValue?) -> String? {
-        guard let value,
-            let data = try? encoder.encode(value),
-            case let json = value
-        else { return nil }
-        switch json {
+        guard let value else { return nil }
+        switch value {
         case .null: return nil
         case .string(let string): return string
         case .bool(let flag): return flag ? "Yes" : "No"
         case .number(let number): return ValueFormat.number(number)
         default:
             // An `Amount` is the common object diff; it reads as "3 ea", not raw JSON.
-            if let amount = json["value"]?.doubleValue, let unit = json["unit"]?.stringValue {
+            if let amount = value["value"]?.doubleValue, let unit = value["unit"]?.stringValue {
                 return "\(ValueFormat.number(amount)) \(unit)"
             }
+            guard let data = try? encoder.encode(value) else { return nil }
             return String(decoding: data, as: UTF8.self)
         }
     }

@@ -163,11 +163,7 @@ function bodyRendering(
   return { text: preferPlain ? plain : htmlText, droppedAlternative: true };
 }
 
-/** Footer boilerplate: letters or digits outside URLs, none readable, no purchase cue. */
-const footerLine = (line: string) =>
-  wasm.readable_chars(line) === 0 &&
-  /[\p{L}\p{N}]/u.test(line.replace(/https?:\/\/\S+/giu, "")) &&
-  wasm.purchase_cues(line).cues.length === 0;
+/** Footer boilerplate is stripped in one WASM pass via `wasm.strip_footer_lines`. */
 
 const urlHost = (href: string) => {
   try {
@@ -359,12 +355,7 @@ function triageView(
   const fits = (source: string, length: number) =>
     decisionChoiceFitsContext(prompt(encode(source, length).content));
   // A clipped body drops footer lines first, so its kept tail is content.
-  const source = fits(body, body.length)
-    ? body
-    : body
-        .split("\n")
-        .filter((line) => !footerLine(line))
-        .join("\n");
+  const source = fits(body, body.length) ? body : wasm.strip_footer_lines(body);
   let low = 0;
   let high = source.length;
   while (low < high) {

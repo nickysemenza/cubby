@@ -59,6 +59,22 @@ export function deferWasmMetrics(): () => void {
   return holder.finish;
 }
 
+export function getActiveWasmMetrics(): WasmMetrics | undefined {
+  return store?.getStore()?.metrics;
+}
+
+export function recordWasmMeasurementTo(
+  metrics: WasmMetrics,
+  name: string,
+  durationMs: number,
+  failed: boolean,
+): void {
+  metrics.calls += 1;
+  metrics.failures += Number(failed);
+  metrics.durationMs += durationMs;
+  metrics.methods.set(name, (metrics.methods.get(name) ?? 0) + 1);
+}
+
 export function recordWasmMeasurement(
   name: string,
   durationMs: number,
@@ -66,8 +82,5 @@ export function recordWasmMeasurement(
 ): void {
   const metrics = store?.getStore()?.metrics;
   if (!metrics) return;
-  metrics.calls += 1;
-  metrics.failures += Number(failed);
-  metrics.durationMs += durationMs;
-  metrics.methods.set(name, (metrics.methods.get(name) ?? 0) + 1);
+  recordWasmMeasurementTo(metrics, name, durationMs, failed);
 }

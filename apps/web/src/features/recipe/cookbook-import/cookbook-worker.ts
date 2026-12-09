@@ -9,9 +9,10 @@ import type {
   StructuredCallResponse,
 } from "@cubby/recipebridge/cookbook";
 
+import { normalizeCookbookExtraction } from "~/lib/recipe-normalization";
+
 import {
   isCookbookWorkerOutboundMessage,
-  toPlainJson,
   toWorkerErrorMessage,
   type CookbookWorkerCommand,
   type CookbookWorkerCommandResult,
@@ -59,6 +60,29 @@ type CommandPayloadMap = {
  * Main-thread client for `cookbook.worker.ts`. Owns one Dedicated Web Worker
  * holding one opened EPUB or text-layer PDF cookbook handle off the UI thread.
  */
+/**
+ * Strip explicit `undefined` own-properties before posting an RPC reply to the
+ * cookbook worker so `serde_wasm_bindgen` sees omitted fields rather than
+ * `key: undefined` entries (without a `JSON.stringify`/`JSON.parse` round-trip).
+ */
+const stripUndefined = <T>(value: T): T => {
+  if (Array.isArray(value)) {
+    // SAFETY: mapping an array preserves its runtime type `T` with undefined
+    // object properties omitted recursively.
+    return value.map((item: unknown) => stripUndefined(item)) as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = stripUndefined(v);
+    }
+    // SAFETY: omitting `undefined` keys preserves the declared optional-field
+    // shape of `T`.
+    return out as T;
+  }
+  return value;
+};
+
 export class CookbookExtractionWorker {
   private readonly worker: CookbookWorkerPort;
   private sequence = 0;
@@ -109,7 +133,7 @@ export class CookbookExtractionWorker {
             this.post({
               kind: "rpc_structured_reply",
               rpcId: message.rpcId,
-              response: toPlainJson(response),
+              response: stripUndefined(response),
             });
           },
           (error: unknown) => {
@@ -136,7 +160,7 @@ export class CookbookExtractionWorker {
           this.post({
             kind: "rpc_decide_reply",
             rpcId: message.rpcId,
-            response: toPlainJson(response),
+            response: stripUndefined(response),
           });
         },
         (error: unknown) => {
@@ -207,7 +231,8 @@ export class CookbookExtractionWorker {
     }
     this.activeExtractCallbacks = callbacks;
     try {
-      return await this.sendCommand("extract", { options });
+      const extraction = await this.sendCommand("extract", { options });
+      return normalizeCookbookExtraction(extraction);
     } finally {
       this.activeExtractCallbacks = undefined;
     }

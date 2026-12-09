@@ -87,7 +87,6 @@ fn round_half_away(abs: f64, max: usize) -> (String, String) {
 /// Nonzero amounts below display precision use a signed threshold; only exact
 /// zero prints as zero. Non-finite values print as `$NaN` / `$∞`. Callers pass
 /// `Intl`'s USD defaults (2 and 2) unless a surface needs other precision.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits: u32) -> String {
     if value.is_nan() {
         return "$NaN".to_string();
@@ -129,7 +128,7 @@ pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits
 
 /// A bare numeric field: the shortest round-trip decimal, no grouping and no
 /// rounding (`0.1` -> `0.1`, `1234567` -> `1234567`, `-0` -> `0`).
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn format_number(value: f64) -> String {
     if value.is_nan() {
         "NaN".to_string()
@@ -143,7 +142,6 @@ pub fn format_number(value: f64) -> String {
 }
 
 /// A grouped count, rounded half away from zero, with no trailing zeroes.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_count(value: f64, max_fraction_digits: u32) -> String {
     if !value.is_finite() {
         return format_number(value).replace("Infinity", "∞");
@@ -167,7 +165,6 @@ pub fn format_count(value: f64, max_fraction_digits: u32) -> String {
 
 /// Missing or empty text uses the declared label, otherwise `—` in a list or
 /// `Not recorded` in detail. Nonempty text (including `0` and `No`) is evidence.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_text(value: Option<String>, empty_label: Option<String>, detail: bool) -> String {
     value.filter(|value| !value.is_empty()).unwrap_or_else(|| {
         empty_label.unwrap_or_else(|| if detail { "Not recorded" } else { "—" }.to_string())
@@ -176,7 +173,6 @@ pub fn format_text(value: Option<String>, empty_label: Option<String>, detail: b
 
 /// A real Gregorian `YYYY-MM-DD` day as `MMM d, yyyy`. Invalid inputs stay
 /// visible unchanged. Calendar components need no timezone database.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_plain_date(value: &str) -> String {
     let bytes = value.as_bytes();
     if bytes.len() != 10
@@ -348,9 +344,120 @@ pub fn format_kcal(value: f64) -> String {
 
 /// Two USD values joined by an en dash (`$2.00–$3.00`); a missing upper, or
 /// one that rounds to the same cents, prints once.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_currency_range(lower: f64, upper: Option<f64>) -> String {
     range_text(lower, upper, |value| format_currency(value, 2, 2))
+}
+
+/// ISO-4217 minor-unit exponents for currencies that are not two-decimal.
+/// HUF and TWD are listed as zero-decimal because card networks and receipts
+/// settle them in whole units. Every other code defaults to two decimals.
+pub fn currency_minor_digits(code: &str) -> u8 {
+    match code.trim().to_ascii_uppercase().as_str() {
+        "BIF" | "CLP" | "DJF" | "GNF" | "HUF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF"
+        | "TWD" | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
+}
+
+fn currency_prefix(code: &str) -> Option<&'static str> {
+    match code {
+        "AUD" => Some("A$"),
+        "CAD" => Some("CA$"),
+        "CHF" => Some("CHF "),
+        "CNY" => Some("CN¥"),
+        "EUR" => Some("€"),
+        "GBP" => Some("£"),
+        "HKD" => Some("HK$"),
+        "INR" => Some("₹"),
+        "JPY" => Some("¥"),
+        "KRW" => Some("₩"),
+        "MXN" => Some("MX$"),
+        "NZD" => Some("NZ$"),
+        "USD" => Some("$"),
+        _ => None,
+    }
+}
+
+/// Source-currency minor units as display text with the currency's exact
+/// decimals: `€563.50`, `¥1,000`, `-£4.20`, `12.345 KWD`.
+pub fn format_source_money(minor: i64, currency: &str) -> String {
+    let code = currency.trim().to_ascii_uppercase();
+    let digits = usize::from(currency_minor_digits(&code));
+    let sign = if minor < 0 { "-" } else { "" };
+    let abs = minor.unsigned_abs();
+    let raw = abs.to_string();
+    let padded = if raw.len() <= digits {
+        format!("{}{raw}", "0".repeat(digits + 1 - raw.len()))
+    } else {
+        raw
+    };
+    let split = padded.len() - digits;
+    let whole = group_thousands(&padded[..split]);
+    let amount = if digits == 0 {
+        whole
+    } else {
+        format!("{whole}.{}", &padded[split..])
+    };
+    match currency_prefix(&code) {
+        Some(prefix) => format!("{sign}{prefix}{amount}"),
+        None => format!("{sign}{amount} {code}"),
+    }
+}
+
+/// One FX rate (quote units per one source unit) as reader-facing text. A rate
+/// below 0.1 reads inverted (`1 USD = 148.5 JPY`, 4 significant figures with
+/// thousands grouping); otherwise it reads forward to four decimals
+/// (`1 EUR = 1.1627 USD`). Non-positive or non-finite rates return empty string.
+pub fn format_fx_rate(rate: f64, source_currency: &str, quote_currency: &str) -> String {
+    if !rate.is_finite() || rate <= 0.0 {
+        return String::new();
+    }
+    let source = source_currency.trim().to_ascii_uppercase();
+    let quote = quote_currency.trim().to_ascii_uppercase();
+    if rate >= 0.1 {
+        let (int, mut frac) = round_half_away(rate, 4);
+        while frac.len() < 4 {
+            frac.push('0');
+        }
+        return format!("1 {source} = {int}.{frac} {quote}");
+    }
+    let inverse = 1.0 / rate;
+    let integer_digits = inverse.log10().floor() as i32 + 1;
+    let decimals = usize::try_from((4 - integer_digits).max(0)).unwrap_or(0);
+    let (int, frac) = round_half_away(inverse, decimals);
+    let trimmed = frac.trim_end_matches('0');
+    let grouped = group_thousands(&int);
+    let amount = if trimmed.is_empty() {
+        grouped
+    } else {
+        format!("{grouped}.{trimmed}")
+    };
+    format!("1 {quote} = {amount} {source}")
+}
+
+/// Micro-dollars as the machinery panel's cost: `"$0"`, `"$0.004"`, `"$1.20"`.
+pub fn format_machinery_cost(micros: i64) -> String {
+    if micros == 0 {
+        return "$0".to_string();
+    }
+    let sign = if micros < 0 { "-" } else { "" };
+    let dollars = (micros.unsigned_abs() as f64) / 1_000_000.0;
+    if dollars >= 1.0 {
+        let (int, mut frac) = round_half_away(dollars, 2);
+        while frac.len() < 2 {
+            frac.push('0');
+        }
+        return format!("{sign}${int}.{frac}");
+    }
+    let decimals = usize::try_from((-dollars.log10().floor() as i32 + 1).max(0)).unwrap_or(2);
+    let (int, frac) = round_half_away(dollars, decimals);
+    let trimmed = frac.trim_end_matches('0');
+    if trimmed.is_empty() {
+        format!("{sign}${int}")
+    } else {
+        format!("{sign}${int}.{trimmed}")
+    }
 }
 
 #[cfg(test)]
@@ -417,6 +524,29 @@ mod tests {
     }
 
     #[derive(Deserialize)]
+    struct SourceMoneyVector {
+        minor: i64,
+        currency: String,
+        #[serde(rename = "minorDigits")]
+        minor_digits: u8,
+        out: String,
+    }
+
+    #[derive(Deserialize)]
+    struct FxRateVector {
+        rate: f64,
+        source: String,
+        quote: String,
+        out: String,
+    }
+
+    #[derive(Deserialize)]
+    struct MachineryCostVector {
+        micros: i64,
+        out: String,
+    }
+
+    #[derive(Deserialize)]
     struct Vectors {
         currency: Vec<ValueVector>,
         #[serde(rename = "signedCurrency")]
@@ -433,6 +563,12 @@ mod tests {
         #[serde(rename = "currencyRange")]
         currency_range: Vec<RangeVector>,
         amount: Vec<AmountVector>,
+        #[serde(rename = "sourceMoney")]
+        source_money: Vec<SourceMoneyVector>,
+        #[serde(rename = "fxRate")]
+        fx_rate: Vec<FxRateVector>,
+        #[serde(rename = "machineryCost")]
+        machinery_cost: Vec<MachineryCostVector>,
     }
 
     fn vectors() -> Vectors {
@@ -531,6 +667,51 @@ mod tests {
                 upper_value: v.upper,
             };
             assert_eq!(crate::format_amount_labeled(amount), v.out, "{label}");
+        }
+    }
+
+    #[test]
+    fn source_money_matches_the_shared_vectors() {
+        for v in vectors().source_money {
+            assert_eq!(
+                currency_minor_digits(&v.currency),
+                v.minor_digits,
+                "minorDigits {}",
+                v.currency
+            );
+            assert_eq!(
+                format_source_money(v.minor, &v.currency),
+                v.out,
+                "minor {} {}",
+                v.minor,
+                v.currency
+            );
+        }
+    }
+
+    #[test]
+    fn fx_rate_matches_the_shared_vectors() {
+        for v in vectors().fx_rate {
+            assert_eq!(
+                format_fx_rate(v.rate, &v.source, &v.quote),
+                v.out,
+                "rate {} {}/{}",
+                v.rate,
+                v.source,
+                v.quote
+            );
+        }
+    }
+
+    #[test]
+    fn machinery_cost_matches_the_shared_vectors() {
+        for v in vectors().machinery_cost {
+            assert_eq!(
+                format_machinery_cost(v.micros),
+                v.out,
+                "micros {}",
+                v.micros
+            );
         }
     }
 

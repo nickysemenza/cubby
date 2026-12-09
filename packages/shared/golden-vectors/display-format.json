@@ -787,5 +787,129 @@
       "decimals": 2,
       "out": "12"
     }
+  ],
+  "sourceMoney": [
+    {
+      "minor": 56350,
+      "currency": "EUR",
+      "minorDigits": 2,
+      "out": "€563.50"
+    },
+    {
+      "minor": 1000,
+      "currency": "JPY",
+      "minorDigits": 0,
+      "out": "¥1,000"
+    },
+    {
+      "minor": -420,
+      "currency": "GBP",
+      "minorDigits": 2,
+      "out": "-£4.20"
+    },
+    {
+      "minor": 12345,
+      "currency": "KWD",
+      "minorDigits": 3,
+      "out": "12.345 KWD"
+    },
+    {
+      "minor": 499,
+      "currency": "USD",
+      "minorDigits": 2,
+      "out": "$4.99"
+    },
+    {
+      "minor": 12500,
+      "currency": "CHF",
+      "minorDigits": 2,
+      "out": "CHF 125.00"
+    },
+    {
+      "minor": 8800,
+      "currency": "CNY",
+      "minorDigits": 2,
+      "out": "CN¥88.00"
+    },
+    {
+      "minor": 250000,
+      "currency": "INR",
+      "minorDigits": 2,
+      "out": "₹2,500.00"
+    },
+    {
+      "minor": 1500,
+      "currency": "SGD",
+      "minorDigits": 2,
+      "out": "15.00 SGD"
+    },
+    {
+      "minor": 500,
+      "currency": "UYI",
+      "minorDigits": 0,
+      "out": "500 UYI"
+    }
+  ],
+  "fxRate": [
+    {
+      "rate": 1.1627,
+      "source": "EUR",
+      "quote": "USD",
+      "out": "1 EUR = 1.1627 USD"
+    },
+    {
+      "rate": 0.006734006734006734,
+      "source": "JPY",
+      "quote": "USD",
+      "out": "1 USD = 148.5 JPY"
+    },
+    {
+      "rate": 0.0007244277021153289,
+      "source": "KRW",
+      "quote": "USD",
+      "out": "1 USD = 1,380 KRW"
+    },
+    {
+      "rate": 0.05,
+      "source": "MXN",
+      "quote": "USD",
+      "out": "1 USD = 20 MXN"
+    },
+    {
+      "rate": 0.1,
+      "source": "CAD",
+      "quote": "USD",
+      "out": "1 CAD = 0.1000 USD"
+    }
+  ],
+  "machineryCost": [
+    {
+      "micros": 0,
+      "out": "$0"
+    },
+    {
+      "micros": 4000,
+      "out": "$0.004"
+    },
+    {
+      "micros": 4560,
+      "out": "$0.0046"
+    },
+    {
+      "micros": 123400,
+      "out": "$0.12"
+    },
+    {
+      "micros": 999000,
+      "out": "$1"
+    },
+    {
+      "micros": 1200000,
+      "out": "$1.20"
+    },
+    {
+      "micros": 1005000,
+      "out": "$1.01"
+    }
   ]
 }

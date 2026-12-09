@@ -40,6 +40,28 @@ pub fn scale_display_count(value: f64, factor: f64) -> f64 {
     recipebridge::scale_display_count(value, factor)
 }
 
+/// Scale and format a slice of amounts in one FFI crossing (replaces per-amount
+/// `scale_amount` + `format_amount` loops in Swift recipe rendering).
+#[uniffi::export]
+pub fn scale_and_format_amounts(amounts: Vec<Amount>, factor: f64) -> Vec<String> {
+    amounts
+        .into_iter()
+        .map(|amount| {
+            let scaled = recipebridge::scale_amount(amount.into(), factor);
+            recipebridge::format_amount_labeled(scaled)
+        })
+        .collect()
+}
+
+/// Batch sibling for scaling and formatting every line's amounts in a recipe in one call.
+#[uniffi::export]
+pub fn scale_and_format_amount_groups(groups: Vec<Vec<Amount>>, factor: f64) -> Vec<Vec<String>> {
+    groups
+        .into_iter()
+        .map(|group| scale_and_format_amounts(group, factor))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

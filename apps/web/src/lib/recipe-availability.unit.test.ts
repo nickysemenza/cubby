@@ -1,11 +1,9 @@
-import type { WAvailabilityGroup } from "@cubby/recipebridge";
+import type { WAvailabilityGroup } from "@cubby/recipebridge/worker";
 import { describe, expect, it } from "vitest";
 
-import {
-  evaluateAvailability,
-  toWAmount,
-  toWProductInput,
-} from "./recipe-costing";
+import { evaluateAvailability } from "~/server/lib/recipe-availability";
+
+import { toWAmount, toWProductInput } from "./recipe-costing";
 import { cups, g, makeProduct } from "./recipe-costing.fixtures";
 
 /**

@@ -1,12 +1,17 @@
 import type {
   WAmount,
+  WDecisionLineInput,
+  WDecisionRecipeInput,
+  WLineOption,
   WRecipeDecisions,
   WRecipeLineDecision,
+  WResolvedLineChoice,
 } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
-import type {
-  IngredientShortcode,
-  RecipeShortcode,
+import {
+  type IngredientShortcode,
+  parseShortcodeFor,
+  type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
   DensityQualifier,
@@ -15,6 +20,9 @@ import type {
   StoredIngredientQuantity,
   SubRecipeDecisionMode,
 } from "@cubby/schemas/recipe-shared";
+import type { ReadonlyDeep } from "type-fest";
+
+import { wasm } from "~/lib/wasm";
 
 type DecisionSource = "primary" | "recipe_default" | "decision";
 
@@ -220,94 +228,101 @@ export const collectDecisionSubstituteIds = (
   return [...ids];
 };
 
-const hasMeasuredQuantity = (
-  q: StoredIngredientQuantity | null | undefined,
-): boolean =>
-  q?.kind === "measured" &&
-  q.value.equivalents.some((eq) => eq.terms.length > 0);
-
-const nonEmptyString = (s: string | null | undefined): string | null => {
-  const trimmed = s?.trim();
-  return trimmed ? trimmed : null;
+const fromWAmountLocal = (a: ReadonlyDeep<WAmount>): Amount => {
+  const out: Amount = { value: a.value, unit: a.unit };
+  if (a.upper_value != null) out.upperValue = a.upper_value;
+  return out;
 };
 
-const resolveFromOption = (
-  row: DecisionLineRow,
-  opt: DecisionLineOption,
-  activeOptionIndex: number,
-  excluded: boolean,
-  subRecipeMode: SubRecipeDecisionMode,
-  decisionSource: DecisionSource,
+const toWDecisionOption = (opt: DecisionLineOption): WLineOption => ({
+  kind: opt.type,
+  target_id: opt.type === "ingredient" ? opt.ingredient.id : opt.recipe.id,
+  name: opt.type === "ingredient" ? opt.ingredient.name : opt.recipe.name,
+  amounts: (opt.amounts ?? []).map(toWAmountLocal),
+  ...(opt.quantity ? { quantity: opt.quantity } : {}),
+  ...(opt.modifier != null ? { modifier: opt.modifier } : {}),
+  ...(opt.densityQualifier ? { density_qualifier: opt.densityQualifier } : {}),
+});
+
+const toWDecisionLine = (row: DecisionLineRow): WDecisionLineInput => ({
+  id: row.id,
+  kind: row.type,
+  target_id: row.type === "ingredient" ? row.ingredient.id : row.recipe.id,
+  name: row.type === "ingredient" ? row.ingredient.name : row.recipe.name,
+  amounts: row.amounts.map(toWAmountLocal),
+  ...(row.quantity ? { quantity: row.quantity } : {}),
+  ...(row.modifier != null ? { modifier: row.modifier } : {}),
+  ...(row.densityQualifier ? { density_qualifier: row.densityQualifier } : {}),
+  ...(row.options && row.options.length > 0
+    ? { options: row.options.map(toWDecisionOption) }
+    : {}),
+  ...(row.type === "recipe" && row.recipe.defaultSubstituteIngredientId
+    ? {
+        default_substitute_ingredient_id:
+          row.recipe.defaultSubstituteIngredientId,
+      }
+    : {}),
+  ...(row.type === "recipe" && row.recipe.defaultSubstituteIngredientName
+    ? {
+        default_substitute_ingredient_name:
+          row.recipe.defaultSubstituteIngredientName,
+      }
+    : {}),
+});
+
+const toWDecisionRecipe = (
+  recipe: DecisionRecipeGraph,
+): WDecisionRecipeInput => ({
+  id: recipe.id,
+  ...(recipe.defaultSubstituteIngredientId
+    ? {
+        default_substitute_ingredient_id: recipe.defaultSubstituteIngredientId,
+      }
+    : {}),
+  ...(recipe.defaultSubstituteIngredientName
+    ? {
+        default_substitute_ingredient_name:
+          recipe.defaultSubstituteIngredientName,
+      }
+    : {}),
+  lines: recipe.sections.flatMap((section) =>
+    section.ingredients.map(toWDecisionLine),
+  ),
+});
+
+const fromWResolvedLineChoice = (
+  resolved: ReadonlyDeep<WResolvedLineChoice>,
 ): ResolvedLineChoice => {
-  const optHasAmounts = (opt.amounts?.length ?? 0) > 0;
-  const optHasQty = hasMeasuredQuantity(opt.quantity);
-  const amounts =
-    optHasAmounts || optHasQty ? [...(opt.amounts ?? [])] : [...row.amounts];
-  const quantity =
-    optHasAmounts || optHasQty
-      ? (opt.quantity ?? null)
-      : (row.quantity ?? null);
-  const modifier = nonEmptyString(opt.modifier) ?? nonEmptyString(row.modifier);
-  const densityQualifier = opt.densityQualifier ?? row.densityQualifier ?? null;
+  // SAFETY: `WQuantity` is recipebridge's exact serde mirror of `StoredIngredientQuantity`
+  // round-tripped from the caller's own input line.
+  const quantity = (resolved.quantity ??
+    null) as StoredIngredientQuantity | null;
   const common = {
-    amounts,
+    name: resolved.name,
+    amounts: resolved.amounts.map(fromWAmountLocal),
     quantity,
-    modifier,
-    densityQualifier,
-    excluded,
-    subRecipeMode,
-    activeOptionIndex,
-    decisionSource,
+    modifier: resolved.modifier ?? null,
+    densityQualifier: resolved.density_qualifier ?? null,
+    excluded: resolved.excluded,
+    subRecipeMode: resolved.sub_recipe_mode,
+    activeOptionIndex: resolved.active_option_index ?? null,
+    decisionSource: resolved.decision_source,
   };
-  return opt.type === "ingredient"
+  return resolved.kind === "ingredient"
     ? {
         ...common,
         kind: "ingredient",
-        targetId: opt.ingredient.id,
-        name: opt.ingredient.name,
+        targetId: parseShortcodeFor("ingredient", resolved.target_id),
       }
     : {
         ...common,
         kind: "recipe",
-        targetId: opt.recipe.id,
-        name: opt.recipe.name,
-      };
-};
-
-const resolveFromPrimary = (
-  row: DecisionLineRow,
-  excluded: boolean,
-  subRecipeMode: SubRecipeDecisionMode,
-  decisionSource: DecisionSource,
-): ResolvedLineChoice => {
-  const common = {
-    amounts: [...row.amounts],
-    quantity: row.quantity ?? null,
-    modifier: row.modifier ?? null,
-    densityQualifier: row.densityQualifier ?? null,
-    excluded,
-    subRecipeMode,
-    activeOptionIndex: 0,
-    decisionSource,
-  };
-  return row.type === "ingredient"
-    ? {
-        ...common,
-        kind: "ingredient",
-        targetId: row.ingredient.id,
-        name: row.ingredient.name,
-      }
-    : {
-        ...common,
-        kind: "recipe",
-        targetId: row.recipe.id,
-        name: row.recipe.name,
+        targetId: parseShortcodeFor("recipe", resolved.target_id),
       };
 };
 
 /**
- * Pure TS mirror of Rust `recipebridge::decisions::resolve_line` for UI display.
- * Enforces exact 3-layer precedence:
+ * Resolve one recipe line under Rust's 3-layer decision precedence:
  * 1. `decisions[linePath]`
  * 2. Target sub-recipe's `defaultSubstituteIngredientId`
  * 3. Option 0 (primary authored row)
@@ -319,118 +334,68 @@ export const resolveLineChoice = (
   decisions?: RecipeDecisions | null,
   substituteNames?: Map<string, string> | Readonly<Record<string, string>>,
 ): ResolvedLineChoice => {
-  const decision = decisions?.[linePath];
-  const excluded = decision?.excluded === true;
-  const subRecipeMode: SubRecipeDecisionMode =
-    decision?.subRecipeMode ?? "expand";
-  const options = row.options ?? [];
-  const primaryName =
-    row.type === "ingredient" ? row.ingredient.name : row.recipe.name;
+  const targetRecipe =
+    row.type === "recipe" ? recipeMap[row.recipe.id] : undefined;
+  const defaultSubId =
+    targetRecipe?.defaultSubstituteIngredientId ??
+    (row.type === "recipe" ? row.recipe.defaultSubstituteIngredientId : null) ??
+    null;
+  const defaultSubName =
+    targetRecipe?.defaultSubstituteIngredientName ??
+    (row.type === "recipe"
+      ? row.recipe.defaultSubstituteIngredientName
+      : null) ??
+    null;
+  const wDecisions = toWRecipeDecisions(decisions, substituteNames);
+  const resolved = wasm.resolve_line_choice({
+    line: toWDecisionLine(row),
+    line_path: linePath,
+    ...(defaultSubId ? { default_substitute_ingredient_id: defaultSubId } : {}),
+    ...(defaultSubName
+      ? { default_substitute_ingredient_name: defaultSubName }
+      : {}),
+    decisions: wDecisions,
+  });
+  return fromWResolvedLineChoice(resolved);
+};
 
-  let resolved: ResolvedLineChoice;
-
-  if (decision?.substituteIngredientId) {
-    const subId = decision.substituteIngredientId;
-    const subName =
-      nonEmptyString(lookupSubstituteName(subId, substituteNames)) ??
-      primaryName;
-    resolved = {
-      kind: "ingredient",
-      targetId: subId,
-      name: subName,
-      amounts: [...row.amounts],
-      quantity: row.quantity ?? null,
-      modifier: row.modifier ?? null,
-      densityQualifier: row.densityQualifier ?? null,
-      excluded,
-      subRecipeMode,
-      activeOptionIndex: null,
-      decisionSource: "decision",
-    };
-  } else if (decision?.optionIndex !== undefined) {
-    const idx = decision.optionIndex;
-    if (idx === 0) {
-      resolved = resolveFromPrimary(row, excluded, subRecipeMode, "decision");
-    } else {
-      const opt = options[idx - 1];
-      resolved = opt
-        ? resolveFromOption(row, opt, idx, excluded, subRecipeMode, "decision")
-        : resolveFromPrimary(row, excluded, subRecipeMode, "primary");
-    }
-  } else if (subRecipeMode === "on_hand" && row.type === "recipe") {
-    resolved = resolveFromPrimary(row, excluded, subRecipeMode, "decision");
-  } else if (row.type === "recipe") {
-    const targetRecipe = recipeMap[row.recipe.id];
-    const defaultSubId =
-      targetRecipe?.defaultSubstituteIngredientId ??
-      row.recipe.defaultSubstituteIngredientId ??
-      null;
-    const defaultSubName =
-      targetRecipe?.defaultSubstituteIngredientName ??
-      row.recipe.defaultSubstituteIngredientName ??
-      null;
-
-    if (defaultSubId) {
-      const matchingIdx = options.findIndex(
-        (opt) =>
-          opt.type === "ingredient" && opt.ingredient.id === defaultSubId,
-      );
-      if (matchingIdx >= 0) {
-        const opt = options[matchingIdx]!;
-        resolved = resolveFromOption(
-          row,
-          opt,
-          matchingIdx + 1,
-          excluded,
-          subRecipeMode,
-          "recipe_default",
-        );
-      } else {
-        resolved = {
-          kind: "ingredient",
-          targetId: defaultSubId,
-          name: nonEmptyString(defaultSubName) ?? primaryName,
-          amounts: [...row.amounts],
-          quantity: row.quantity ?? null,
-          modifier: row.modifier ?? null,
-          densityQualifier: row.densityQualifier ?? null,
-          excluded,
-          subRecipeMode,
-          activeOptionIndex: null,
-          decisionSource: "recipe_default",
-        };
-      }
-    } else {
-      resolved = resolveFromPrimary(
-        row,
-        excluded,
-        subRecipeMode,
-        excluded ? "decision" : "primary",
-      );
-    }
-  } else {
-    resolved = resolveFromPrimary(
-      row,
-      excluded,
-      subRecipeMode,
-      excluded ? "decision" : "primary",
+/**
+ * Resolve every active line in a recipe tree and collect sub-recipe occurrence
+ * paths in ONE Rust/WASM crossing (`recipebridge::resolve_recipe_decisions`).
+ */
+export const resolveRecipeDecisions = (
+  root: DecisionRecipeGraph,
+  recipeMap: Readonly<Record<string, DecisionRecipeGraph>>,
+  decisions?: RecipeDecisions | null,
+  substituteNames?: Map<string, string> | Readonly<Record<string, string>>,
+): {
+  resolvedByPath: Map<string, ResolvedLineChoice>;
+  subRecipePaths: Map<RecipeShortcode, string[]>;
+} => {
+  const recipesById = new Map<string, DecisionRecipeGraph>();
+  recipesById.set(root.id, root);
+  for (const recipe of Object.values(recipeMap)) {
+    recipesById.set(recipe.id, recipe);
+  }
+  const output = wasm.resolve_recipe_decisions({
+    root_id: root.id,
+    recipes: [...recipesById.values()].map(toWDecisionRecipe),
+    decisions: toWRecipeDecisions(decisions, substituteNames),
+  });
+  const resolvedByPath = new Map<string, ResolvedLineChoice>();
+  for (const entry of output.entries) {
+    resolvedByPath.set(
+      entry.line_path,
+      fromWResolvedLineChoice(entry.resolved),
     );
   }
-
-  if (decision?.amountsOverride && decision.amountsOverride.length > 0) {
-    resolved = {
-      ...resolved,
-      amounts: [...decision.amountsOverride],
-      quantity: null,
-      decisionSource: "decision",
-    };
+  const subRecipePaths = new Map<RecipeShortcode, string[]>();
+  for (const entry of output.sub_recipe_paths) {
+    subRecipePaths.set(parseShortcodeFor("recipe", entry.sub_recipe_id), [
+      ...entry.paths,
+    ]);
   }
-
-  if (excluded) {
-    resolved = { ...resolved, decisionSource: "decision" };
-  }
-
-  return resolved;
+  return { resolvedByPath, subRecipePaths };
 };
 
 /**
@@ -443,36 +408,8 @@ export const collectSubRecipeLinePaths = (
   subRecipeId: RecipeShortcode,
   decisions?: RecipeDecisions | null,
 ): string[] => {
-  const paths: string[] = [];
-
-  const walk = (
-    recipe: DecisionRecipeGraph,
-    prefix: string,
-    visited: ReadonlySet<RecipeShortcode>,
-  ) => {
-    for (const section of recipe.sections) {
-      for (const row of section.ingredients) {
-        const linePath = joinLinePath(prefix, row.id);
-        if (row.type === "recipe" && row.recipe.id === subRecipeId) {
-          paths.push(linePath);
-        }
-        const resolved = resolveLineChoice(row, linePath, recipeMap, decisions);
-        if (
-          !resolved.excluded &&
-          resolved.kind === "recipe" &&
-          !visited.has(resolved.targetId)
-        ) {
-          const child = recipeMap[resolved.targetId];
-          if (child) {
-            walk(child, linePath, new Set([...visited, resolved.targetId]));
-          }
-        }
-      }
-    }
-  };
-
-  walk(root, "", new Set<RecipeShortcode>([root.id]));
-  return paths;
+  const { subRecipePaths } = resolveRecipeDecisions(root, recipeMap, decisions);
+  return subRecipePaths.get(subRecipeId) ?? [];
 };
 
 export type RecipeLineDecisionPatch = {

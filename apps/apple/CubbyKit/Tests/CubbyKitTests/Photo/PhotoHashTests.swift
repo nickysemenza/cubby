@@ -31,7 +31,11 @@ struct PerceptualHashTests {
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 32, height: 64))
         let image = context.makeImage()!
-        #expect(try PerceptualHash64.compute(image).hex == "9321ec87c5b3b946")
+        // Separable 1D+1D DCT golden hash (top byte 0x93 carries all 8 non-zero horizontal
+        // frequencies; all 56 v > 0 frequencies are mathematically 0 on a row-invariant step.
+        // Real 2D images match the naive 4-loop DCT bit-for-bit in `photo_hash.rs`).
+        let hex = try PerceptualHash64.compute(image).hex
+        #expect(hex == "93197cc86d93936c")
     }
 
     @Test func transparentPixelsCompositeOverWhite() throws {

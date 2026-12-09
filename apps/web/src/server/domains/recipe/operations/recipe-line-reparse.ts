@@ -11,7 +11,6 @@ import {
 import type { z } from "zod";
 
 import { computeParseDrift } from "~/lib/parse-drift";
-import { wasm } from "~/lib/wasm";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import { findExactIngredientCandidatesBatch } from "~/server/domains/ingredient/repo/search";
 import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
@@ -19,6 +18,7 @@ import { parseIngredientLinesHybrid } from "~/server/domains/recipe/service/hybr
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
+import { wasm } from "~/server/wasm";
 
 type LineInput = z.infer<typeof recipeIngredientInput>;
 

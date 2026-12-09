@@ -45,6 +45,12 @@ pub fn scan_code_gtin14(raw: String) -> Option<String> {
     recipebridge::scan_code_gtin14(&raw)
 }
 
+/// Search spellings for a stored product or book barcode (canonical GTIN-14 first).
+#[uniffi::export]
+pub fn product_code_search_terms(value: String) -> Vec<String> {
+    recipebridge::product_code_search_terms(&value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

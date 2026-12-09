@@ -5,7 +5,6 @@ import { sql, and, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
-import { wasm, wasmFormat } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -26,6 +25,7 @@ import type {
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
 import { liveAliasSql } from "~/server/lib/live-row";
+import { wasm, wasmServerFormat } from "~/server/wasm";
 
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
@@ -107,7 +107,9 @@ export const productSearch = {
           placement.primaryPlacement.path,
           ...(placement.onHandUnits === null
             ? []
-            : [`${wasmFormat.format_number(placement.onHandUnits)} on hand`]),
+            : [
+                `${wasmServerFormat.format_number(placement.onHandUnits)} on hand`,
+              ]),
         ],
       ]),
     );

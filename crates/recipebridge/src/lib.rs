@@ -38,8 +38,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "ai-usage")]
-mod ai_usage;
+#[cfg(feature = "worker")]
 mod availability;
 mod conversion;
 mod costing;
@@ -52,18 +51,23 @@ mod food_calculation;
 mod food_mappings;
 #[cfg(feature = "html")]
 mod html;
+#[cfg(feature = "model-images")]
+mod image_inspect;
 mod isbn;
 #[cfg(feature = "model-images")]
 mod model_image;
 mod needs;
 mod parse;
+mod photo_hash;
 mod reconcile;
 #[cfg(feature = "model-images")]
 mod render_probe;
 mod scaling;
+mod scrub;
+#[cfg(feature = "worker")]
+mod title_size;
 
-#[cfg(feature = "ai-usage")]
-pub use ai_usage::*;
+#[cfg(feature = "worker")]
 pub use availability::*;
 pub use conversion::*;
 pub use costing::*;
@@ -74,14 +78,20 @@ pub use email::*;
 pub use estimates::*;
 pub use food_calculation::*;
 pub use food_mappings::*;
+#[cfg(feature = "model-images")]
+pub use image_inspect::*;
 pub use isbn::*;
 #[cfg(feature = "model-images")]
 pub use model_image::*;
 pub use needs::*;
 pub use parse::*;
+pub use photo_hash::*;
 #[cfg(feature = "model-images")]
 pub use render_probe::*;
 pub use scaling::*;
+pub use scrub::*;
+#[cfg(feature = "worker")]
+pub use title_size::*;
 
 // WASM initialization - called automatically when module loads
 #[cfg(feature = "wasm")]

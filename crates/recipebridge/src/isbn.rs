@@ -208,7 +208,7 @@ fn strip_isbn_scheme(raw: &str) -> String {
 /// Search spellings for a stored book barcode. The canonical GTIN remains
 /// first so callers that do not care about books preserve their existing
 /// behavior.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn product_code_search_terms(value: &str) -> Vec<String> {
     // A stored `0` + ISBN-13 GTIN is one of the shapes `normalize_isbn` accepts.
     match normalize_isbn(value) {

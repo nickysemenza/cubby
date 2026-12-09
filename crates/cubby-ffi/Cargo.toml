@@ -12,7 +12,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # No default features and never `wasm`: `html` and `ai-usage` are Worker-only
 # (`ai-usage` would compile the cookbook crate into every Apple target), and
 # without `wasm` recipebridge links no wasm-bindgen, js-sys or tsify.
-recipebridge = { path = "../recipebridge", default-features = false }
+recipebridge = { path = "../recipebridge", default-features = false, features = [
+  "regex-perf",
+] }
 uniffi.workspace = true
 
 # The shared no-panic gate (see the workspace Cargo.toml). UniFFI's

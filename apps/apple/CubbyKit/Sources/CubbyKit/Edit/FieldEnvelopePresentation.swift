@@ -292,7 +292,7 @@ extension FieldEnvelopePresentation {
     public static let vetoLabel = "Wrong, clear it"
     public static let releasedLabel = "Cubby decides this"
     public static let unknownCallNote =
-        "Cubby won't send this paid call again on its own. Asking again may charge again if the original call went through."
+        "The request was sent and its outcome is unknown. Authorize a priced retry in Work Overview."
     public static let decidedNote = "Recorded. Cubby reworks this next; the stage shows its progress."
     public static let noGapLabel = "Nothing is waiting on this."
     public static let emptyMachineryLabel = "Cubby has recorded no work on this yet."
@@ -410,17 +410,7 @@ extension FieldEnvelopePresentation {
     }
 
     public static func costLabel(_ micros: Int) -> String {
-        if micros == 0 { return "$0" }
-        let dollars = Double(micros) / 1_000_000
-        if dollars >= 1 { return String(format: "$%.2f", locale: Locale(identifier: "en_US_POSIX"), dollars) }
-        let rounded =
-            Double(String(format: "%.2g", locale: Locale(identifier: "en_US_POSIX"), dollars)) ?? dollars
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        formatter.maximumFractionDigits = 20
-        return "$" + (formatter.string(from: NSNumber(value: rounded)) ?? "0")
+        ValueFormat.machineryCost(micros: Int64(micros))
     }
 
     public static func etaLabel(_ formatted: String?) -> String {
@@ -445,13 +435,16 @@ extension FieldEnvelopePresentation {
         case "actor": "Actor"
         case "gap": "Gap"
         case "attempts": "Attempts"
-        case "cost": "Cost"
+        case "cost": "Work cost"
         case "eta": "ETA"
         default: "Unsupported column: \(column)"
         }
     }
-    public static func instant(_ date: Date) -> String {
-        date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    public static func instant(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var style = Date.FormatStyle(locale: Locale(identifier: "en_US"), timeZone: timeZone)
+            .month(.abbreviated).day().hour().minute()
+        style.timeZone = timeZone
+        return date.formatted(style)
     }
     private static func plural(_ n: Int, _ one: String, _ many: String) -> String {
         "\(n) \(n == 1 ? one : many)"

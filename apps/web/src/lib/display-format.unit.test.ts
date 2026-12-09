@@ -1,4 +1,6 @@
+import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
 import { measureEstimate } from "@cubby/schemas/nutrition";
+import { formatFxRate, formatSourceMoney } from "@cubby/shared";
 import vectors from "@cubby/shared/golden-vectors/display-format.json";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -15,7 +17,7 @@ import {
   formatEstimate,
   formatKcal,
 } from "~/lib/nutrition-format";
-import { wasmFormat } from "~/lib/wasm";
+import { wasmServerFormat } from "~/server/wasm";
 
 const estimateMeasure = z.enum(["cost", "kcal", "macro", "share"]);
 
@@ -55,7 +57,7 @@ describe("display-format golden vectors", () => {
   // native calls must agree with it.
   it.each(vectors.number)("number $value -> $out", ({ value, out }) => {
     expect(String(value)).toBe(out);
-    expect(wasmFormat.format_number(value)).toBe(out);
+    expect(wasmServerFormat.format_number(value)).toBe(out);
   });
 
   it.each(vectors.compactEstimate)(
@@ -93,20 +95,45 @@ describe("display-format golden vectors", () => {
       expect(formatCurrencyRange(lower, upper ?? undefined)).toBe(out);
     },
   );
+
+  it.each(vectors.sourceMoney)(
+    "sourceMoney $minor $currency -> $out",
+    ({ minor, currency, out }) => {
+      expect(formatSourceMoney(minor, currency)).toBe(out);
+    },
+  );
+
+  it.each(vectors.fxRate)(
+    "fxRate $rate $source/$quote -> $out",
+    ({ rate, source, quote, out }) => {
+      expect(formatFxRate(rate, source, quote)).toBe(out);
+    },
+  );
+
+  it.each(vectors.machineryCost)(
+    "machineryCost $micros -> $out",
+    ({ micros, out }) => {
+      expect(machineryCostLabel(micros)).toBe(out);
+    },
+  );
 });
 
-// formatText mirrors recipebridge `format_text` so the shell never loads the
-// WASM for it; these cases pin it to the real WASM output.
-describe("formatText matches the WASM formatter", () => {
-  const values = [undefined, null, "", "0", "No", " ", "Pantry"];
-  const labels = [undefined, "", "Unknown"];
-  it.each(values)("value %j", (value) => {
-    for (const label of labels) {
-      for (const detail of [false, true]) {
-        expect(formatText(value, label, detail)).toBe(
-          wasmFormat.format_text(value ?? undefined, label, detail),
-        );
-      }
+// formatText is pinned across Rust, web, and Swift by golden vectors above;
+// these cases cover additional empty/non-empty edge combinations directly.
+describe("formatText edge combinations", () => {
+  it("preserves non-empty text including falsy strings and whitespace", () => {
+    for (const value of ["0", "No", " ", "Pantry"]) {
+      expect(formatText(value, "Unknown", false)).toBe(value);
+      expect(formatText(value, "Unknown", true)).toBe(value);
+    }
+  });
+
+  it("falls back to emptyLabel or list/detail default on missing/empty text", () => {
+    for (const value of [undefined, null, ""]) {
+      expect(formatText(value, undefined, false)).toBe("—");
+      expect(formatText(value, undefined, true)).toBe("Not recorded");
+      expect(formatText(value, "Unknown", false)).toBe("Unknown");
+      expect(formatText(value, "", true)).toBe("");
     }
   });
 });

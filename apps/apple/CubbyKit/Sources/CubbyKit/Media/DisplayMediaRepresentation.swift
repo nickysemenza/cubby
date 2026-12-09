@@ -70,13 +70,20 @@ public enum DisplayMediaRepresentation {
             return fallback
         case .avatar, .hero:
             if let entityKind, cutoutEligibleEntities.contains(entityKind) {
-                return transparent ?? preferred ?? fallback
+                return preferred ?? fallback
             }
             return fallback
         }
     }
 
-    public static func prefersContainFit(entityKind: EntityKey?) -> Bool {
+    public static func prefersContainFit(
+        entityKind: EntityKey?,
+        purpose: String? = nil,
+        source: String? = nil
+    ) -> Bool {
+        if purpose == "label" || source == "screenshot" {
+            return true
+        }
         guard let entityKind else { return false }
         return containFitEntities.contains(entityKind)
     }

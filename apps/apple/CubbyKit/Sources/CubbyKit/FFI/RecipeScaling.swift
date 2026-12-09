@@ -35,6 +35,21 @@ public enum RecipeScaling {
     {
         IngredientParser.Amount(CubbyFFI.scaleAmount(amount: amount.ffi, factor: factor))
     }
+
+    /// Scale and format a list of amounts in one FFI crossing.
+    public static func scaleAndFormat(_ amounts: [IngredientParser.Amount], by factor: Double) -> [String] {
+        guard !amounts.isEmpty else { return [] }
+        return CubbyFFI.scaleAndFormatAmounts(amounts: amounts.map(\.ffi), factor: factor)
+    }
+
+    /// Scale and format every line's amounts in one FFI crossing.
+    public static func scaleAndFormatGroups(
+        _ groups: [[IngredientParser.Amount]], by factor: Double
+    ) -> [[String]] {
+        guard !groups.isEmpty else { return [] }
+        return CubbyFFI.scaleAndFormatAmountGroups(
+            groups: groups.map { $0.map(\.ffi) }, factor: factor)
+    }
 }
 
 /// A recipe detail row read for cooking: ingredient lines per section and the instructions as one
@@ -112,10 +127,7 @@ public struct RecipeCookPlan: Sendable, Equatable {
 
     /// One ingredient line at `factor`: `4 cup (500 g) flour, sifted`.
     public func line(_ line: IngredientLine, factor: Double) -> String {
-        let printed = line.amounts.map { amount -> String in
-            let scaled = RecipeScaling.scale(amount, by: factor)
-            return ValueFormat.amount(unit: scaled.unit, value: scaled.value, upperValue: scaled.upperValue)
-        }
+        let printed = RecipeScaling.scaleAndFormat(line.amounts, by: factor)
         var parts: [String] = []
         if let primary = printed.first { parts.append(primary) }
         if printed.count > 1 { parts.append("(\(printed.dropFirst().joined(separator: ", ")))") }

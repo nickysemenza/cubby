@@ -23,7 +23,6 @@ import {
   copyToTransferableUint8Array,
   isCookbookWorkerInboundMessage,
   isCookbookWorkerOutboundMessage,
-  toPlainJson,
   toWorkerErrorMessage,
   type CookbookWorkerInboundMessage,
   type CookbookWorkerOutboundMessage,
@@ -159,14 +158,7 @@ describe("cookbook worker protocol helpers", () => {
     expect(copied.buffer).not.toBe(backing.buffer);
   });
 
-  it("round-trips values to plain JSON and formats unknown errors", () => {
-    const wrapped = Object.assign(Object.create({ hidden: true }), {
-      title: "Soup",
-      nested: [1, 2],
-    });
-    const plain = toPlainJson(wrapped);
-    expect(Object.getPrototypeOf(plain)).toBe(Object.prototype);
-    expect(plain).toEqual({ title: "Soup", nested: [1, 2] });
+  it("formats unknown worker errors", () => {
     expect(toWorkerErrorMessage(new Error("boom"))).toBe("boom");
     expect(toWorkerErrorMessage("cancelled")).toBe("cancelled");
   });

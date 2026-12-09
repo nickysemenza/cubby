@@ -215,6 +215,35 @@ pub fn readable_chars(text: &str) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// True when `line` contains any letter or digit outside `http://` / `https://` URLs.
+fn has_non_url_alphanumeric(line: &str) -> bool {
+    line.split_whitespace().any(|word| {
+        let lower = word.to_ascii_lowercase();
+        let before_url = lower
+            .find("http://")
+            .into_iter()
+            .chain(lower.find("https://"))
+            .min()
+            .map_or(word, |idx| &word[..idx]);
+        before_url.chars().any(char::is_alphanumeric)
+    })
+}
+
+/// Drop footer-boilerplate lines (letters/digits outside URLs, zero readable
+/// chars, and no purchase cues) in one pass instead of per-line WASM calls.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn strip_footer_lines(body: &str) -> String {
+    body.split('\n')
+        .filter(|line| {
+            let is_triage_footer = is_footer_line(line)
+                && has_non_url_alphanumeric(line)
+                && purchase_cues(line).cues.is_empty();
+            !is_triage_footer
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Preheader padding (combining grapheme joiners, zero-width characters,
 /// soft hyphens) that renders as nothing; collapsed whitespace covers `&nbsp;`.
 fn clean(text: &str) -> String {

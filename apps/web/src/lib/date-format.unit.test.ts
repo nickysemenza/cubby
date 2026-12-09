@@ -1,8 +1,6 @@
 import { TZDate } from "@date-fns/tz";
 import { describe, expect, it } from "vitest";
 
-import { wasmFormat } from "~/lib/wasm";
-
 import {
   formatCalendarDay,
   formatInstant,
@@ -93,26 +91,31 @@ describe("formatCalendarDay", () => {
   });
 });
 
-// formatPlainDate mirrors recipebridge `format_plain_date` so the shell never
-// loads the WASM for it; these cases pin it to the real WASM output.
-describe("formatPlainDate matches the WASM formatter", () => {
-  const cases = [
-    "2026-01-05",
-    "2026-12-31",
-    "2024-02-29",
+// formatPlainDate is pinned across Rust, web, and Swift by
+// `display-format.json`; these cases cover leap-year and malformed boundaries.
+describe("formatPlainDate edge cases", () => {
+  it.each([
+    ["2026-01-05", "Jan 5, 2026"],
+    ["2026-12-31", "Dec 31, 2026"],
+    ["2024-02-29", "Feb 29, 2024"],
+    ["2000-02-29", "Feb 29, 2000"],
+    ["2026-04-30", "Apr 30, 2026"],
+    ["0001-01-01", "Jan 1, 1"],
+    ["0099-12-31", "Dec 31, 99"],
+    ["9999-12-31", "Dec 31, 9999"],
+  ])("formats valid %j -> %j", (value, expected) => {
+    expect(formatPlainDate(value)).toBe(expected);
+  });
+
+  it.each([
+    "0000-01-01",
     "2025-02-29",
-    "2000-02-29",
     "1900-02-29",
-    "2026-04-30",
     "2026-04-31",
     "2026-00-10",
     "2026-13-01",
     "2026-01-00",
     "2026-01-32",
-    "0000-01-01",
-    "0001-01-01",
-    "0099-12-31",
-    "9999-12-31",
     "2026-1-05",
     "2026/01/05",
     "2026-01-05T00:00",
@@ -122,21 +125,7 @@ describe("formatPlainDate matches the WASM formatter", () => {
     "+026-01-05",
     "",
     "not-a-date",
-  ];
-  it.each(cases)("%j", (value) => {
-    expect(formatPlainDate(value)).toBe(wasmFormat.format_plain_date(value));
-  });
-
-  it("matches every day of a leap and a common year", () => {
-    for (const year of [2024, 2026, 1900, 2000]) {
-      for (let month = 1; month <= 12; month += 1) {
-        for (let day = 0; day <= 32; day += 1) {
-          const value = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-          expect(formatPlainDate(value)).toBe(
-            wasmFormat.format_plain_date(value),
-          );
-        }
-      }
-    }
+  ])("leaves invalid %j unchanged", (value) => {
+    expect(formatPlainDate(value)).toBe(value);
   });
 });
