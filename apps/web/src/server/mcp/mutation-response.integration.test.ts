@@ -339,7 +339,7 @@ describe("mutation response demand", () => {
       );
       requireMutationSuccess(created);
       expect(published).toContainEqual(
-        expect.objectContaining({ queueType: "background" }),
+        expect.objectContaining({ version: 4, kind: "field_fill" }),
       );
       const identity = generatedMcpEntityMutationCreateResultSchema.parse(
         created.structuredContent,
@@ -365,7 +365,7 @@ describe("mutation response demand", () => {
       );
       requireMutationSuccess(updated);
       expect(published).toContainEqual(
-        expect.objectContaining({ queueType: "background" }),
+        expect.objectContaining({ version: 4, kind: "field_fill" }),
       );
     }
   });

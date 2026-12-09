@@ -16,7 +16,10 @@ import { afterResponse } from "~/server/cf-env";
 import type { DrizzleTransaction } from "~/server/db";
 import { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { databaseForTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  runAfterCommit,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -57,9 +60,14 @@ const isPerson = (actor: ActorContext) => actor.channel !== "system";
 const recordSubject = (entity: string, recordId: string) =>
   `${entity}:${recordId}`;
 
-function enqueueFieldFillBestEffort(
+/**
+ * Queue `field_fill` for each target once the write commits, so the consumer
+ * never reads the record before it is visible.
+ */
+async function enqueueFieldFillBestEffort(
+  db: Database | DrizzleTransaction,
   targets: readonly { entity: ShortcodeEntity; recordId: string }[],
-): void {
+): Promise<void> {
   if (!targets.length) return;
   const deduped = new Map<
     string,
@@ -78,11 +86,13 @@ function enqueueFieldFillBestEffort(
       });
     }
   };
-  afterResponse(() =>
-    send().catch(() => {
-      // SILENT: Best-effort async field-fill enqueue; daily upkeep backstops missed fills.
-    }),
-  );
+  const publish = () =>
+    afterResponse(() =>
+      send().catch(() => {
+        // SILENT: Best-effort async field-fill enqueue; daily upkeep backstops missed fills.
+      }),
+    );
+  await runAfterCommit(db, publish).catch(publish);
 }
 
 /** The newest assignment kind in force per field of one record. */
@@ -322,7 +332,7 @@ export async function settleFieldEdits(
   const fillTargets = basisChanged
     ? [{ entity: plan.entity, recordId }, ...recheckTargets]
     : recheckTargets;
-  enqueueFieldFillBestEffort(fillTargets);
+  await enqueueFieldFillBestEffort(db, fillTargets);
 }
 
 /**
@@ -391,7 +401,9 @@ export function holdFieldsValues<V extends object>(
         effectiveChanges,
       );
       if (mode === "create") {
-        enqueueFieldFillBestEffort([{ entity: plan.entity, recordId }]);
+        await enqueueFieldFillBestEffort(database, [
+          { entity: plan.entity, recordId },
+        ]);
       }
     },
   };

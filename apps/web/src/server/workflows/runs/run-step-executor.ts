@@ -256,7 +256,11 @@ export function withDirectRunExecution<T>(
   runId: RunId,
   generation: number,
   work: () => Promise<T>,
-  options?: { isCancelled?: () => boolean },
+  options?: {
+    isCancelled?: () => boolean;
+    /** A redelivered job recovering its own Run after a failed attempt. */
+    recovered?: boolean;
+  },
 ): Promise<T> {
   const liveSql = sql<boolean>`EXISTS (
     SELECT 1 FROM "Run" r
@@ -286,6 +290,7 @@ export function withDirectRunExecution<T>(
         attempt: generation,
         database: db,
         live: liveSql,
+        recovered: options?.recovered,
         claim: {
           fence: (tx) => assertLive(tx),
           check: () => assertLive(db),

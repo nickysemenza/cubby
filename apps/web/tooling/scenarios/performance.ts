@@ -749,7 +749,7 @@ export async function seedPerformanceCorpus(
     await tx.execute(sql`
       INSERT INTO "Entity" ("id", "kind", "shortcode")
       SELECT "id"::uuid, "kind", "shortcode"
-      FROM jsonb_to_recordset(${JSON.stringify(identities.filter((row) => !["purchase", "expense", "financialTransaction", "shipment", "email"].includes(row.kind)))}::jsonb)
+      FROM jsonb_to_recordset(${JSON.stringify(identities.filter((row) => !["purchase", "expense", "financialTransaction"].includes(row.kind)))}::jsonb)
         AS identities("id" text, "kind" text, "shortcode" text)
     `);
     await tx.insert(vendor).values(suppliers);
@@ -868,6 +868,12 @@ export async function seedPerformanceCorpus(
     await batches(receipts, (rows) =>
       writeOutcomeReceipts(databaseForTransaction(tx), rows),
     );
+    // Email state is reconciled by its owning module (ADR 0036), which
+    // publishes each Email's relationship facts.
+    const { reconcileEmail } =
+      await import("~/server/domains/email/repo/reconcile-email");
+    for (const row of emails)
+      await reconcileEmail(databaseForTransaction(tx), row.id!);
     await batches(audits, (rows) =>
       logAuditEntries(tx, context.actorContext, rows),
     );

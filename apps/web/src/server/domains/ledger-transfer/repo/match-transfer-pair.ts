@@ -498,7 +498,10 @@ export async function linkConfirmedTransferPair(
   if (!outAcc?.ledgerPartyId || !inAcc?.ledgerPartyId) {
     throw new Error("Both accounts must have an owner party.");
   }
-  const transferDate = txDate(outflow) ?? txDate(inflow);
+  // The movement happened when its first leg did, as an automatic pair dates it.
+  const transferDate = [txDate(outflow), txDate(inflow)]
+    .filter((date): date is string => date !== null)
+    .sort()[0];
   if (!transferDate) {
     throw new Error("Transfer legs must carry a date.");
   }

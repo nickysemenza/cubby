@@ -28,6 +28,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { recordImportedShipmentEvidence } from "~/server/domains/purchase-import/repo/shipment-intake";
+import { orderObservationFactKeys } from "~/server/domains/purchase-money/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
 import {
   type LiveSourceOrder,
@@ -174,6 +175,11 @@ export async function recordSourceOrderObservation(
     .values({
       ...values,
       orderScopeKey,
+      factKeys: orderObservationFactKeys({
+        ...values,
+        orderScopeKey,
+        sourceClaimId: values.sourceClaimId ?? null,
+      }),
       id: observationId,
       createdAt: new Date(),
     })

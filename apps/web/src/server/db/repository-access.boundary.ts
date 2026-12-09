@@ -116,19 +116,45 @@ export function repositoryTransactionDatabase<T>(
 
 const MONEY_LOCK_KEY = "cubby:money";
 
-/** Serialize money/mail writes under the transaction-scoped Postgres money lock. */
+const WRITE_LIMITS_MARK = "cubby.write_limits";
+
+/** Row-lock and statement bounds every household write transaction runs under. */
+const HOUSEHOLD_WRITE_LIMITS = {
+  lock_timeout: 2_000,
+  statement_timeout: 20_000,
+  idle_in_transaction_session_timeout: 25_000,
+} as const;
+
+/**
+ * Bound this transaction with `SET LOCAL` semantics unless an outer writer
+ * already did, so a contended row lock refuses busy (`55P03`) and frees the
+ * connection instead of queueing without limit.
+ */
+const householdWriteLimits = (mode: string) => sql`SELECT CASE
+  WHEN coalesce(current_setting(${WRITE_LIMITS_MARK}, true), '') = '' THEN ${sql.join(
+    Object.entries(HOUSEHOLD_WRITE_LIMITS).map(
+      ([name, ms]) => sql`set_config(${name}, ${String(ms)}, true)`,
+    ),
+    sql` || `,
+  )} || set_config(${WRITE_LIMITS_MARK}, ${mode}, true) ELSE '' END`;
+
+/**
+ * Serialize money/mail writes under the transaction-scoped Postgres money
+ * lock, then bound the transaction's row-lock waits by its write mode.
+ */
 export async function repositoryHouseholdWriteDatabase<T>(
   db: Database,
   run: (transactionDb: Database) => Promise<T>,
-  _mode: "member" | "background" | "queued" = "member",
+  mode: "member" | "background" | "queued" = "member",
   lane: "money" | "mail" | "catalog" = "money",
 ): Promise<T> {
   return withTransactionDatabase(db, async (transactionDb) => {
-    if (lane !== "catalog") {
-      await repositoryQueries(transactionDb).execute(
+    const q = repositoryQueries(transactionDb);
+    if (lane !== "catalog")
+      await q.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
       );
-    }
+    await q.execute(householdWriteLimits(mode));
     return run(transactionDb);
   });
 }

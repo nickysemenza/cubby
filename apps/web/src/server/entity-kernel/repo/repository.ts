@@ -56,6 +56,7 @@ import {
   and,
   eq,
   getTableColumns,
+  getTableName,
   type AnyColumn,
   type InferSelectModel,
 } from "drizzle-orm";
@@ -100,6 +101,7 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import type { ListReader } from "~/server/generic/list/repo/field-compiler";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import { type RemovableEntity } from "~/server/generic/removal/repo/core";
@@ -294,6 +296,13 @@ export function createEntityReader<
               action: "create",
             });
           }
+          await requestDerivedForWrite(databaseForTransaction(tx), {
+            table: entityManifest[config.entity].dbTable,
+            entity: config.entity,
+            ids: [entityId],
+            columns: Object.keys(inserted),
+            created: true,
+          });
           await fields.settle(tx, actor, { ...row, id: entityId });
           const detachedImageKeys = await syncOrdinaryGallery(
             tx,
@@ -502,6 +511,15 @@ export function createEntityCrud<
       const updated = written.length
         ? await updateLiveAndReturn(tx, config.table, values, id)
         : before;
+      if (written.length)
+        await requestDerivedForWrite(databaseForTransaction(tx), {
+          table: getTableName(config.table),
+          entity: config.entity,
+          ids: [id],
+          columns: written,
+          before: [{ ...before, id }],
+          after: [{ ...updated, id }],
+        });
       if (entityManifest[config.entity].auditable) {
         const relationsAfter: RelationSnapshot<TRelKey> =
           (await config.relations?.read(tx, id, data)) ?? {};

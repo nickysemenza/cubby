@@ -1277,6 +1277,8 @@ describe("vendor repository — mergeVendors", () => {
       { amountMinor: 1500n },
       eq(financialTransactionAllocation.transactionId, bank.id),
       ctx.actor,
+      // The 25.00 slice below completes the split.
+      { skipConservationCheck: true },
     );
     await createPurchaseEventRecord(ctx.db, "FinancialTransactionAllocation", {
       purchaseId: pair.absorbed,

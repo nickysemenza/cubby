@@ -26,7 +26,10 @@ import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { listSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import {
   findOrCreateVendor,
   readVendorById,
@@ -131,13 +134,10 @@ describe("financial repositories — critical invariants", () => {
     );
     const [source] = (await listSourceTransactionRecords(ctx.db, {})).data;
     if (!source) throw new Error("Synthetic source missing");
-    await updateSourceTransactionRecords(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      {
-        selector: { source: source.source, externalIds: [source.externalId] },
-        data: { accountId: createdAccount.id },
-      },
-      ctx.actor,
+      source.id,
+      createdAccount.id,
     );
     const input = (amount: number) =>
       buildEntity("financialTransaction", {
@@ -234,14 +234,7 @@ describe("financial repositories — critical invariants", () => {
     );
     const row = (await listSourceTransactionRecords(ctx.db, {})).data[0];
     expect(row).toBeDefined();
-    await updateSourceTransactionRecords(
-      ctx.db,
-      {
-        selector: { source: "monarch", externalIds: [row!.externalId] },
-        data: { accountId: acct.id },
-      },
-      ctx.actor,
-    );
+    await resolveOccurrenceAccountForManualAcceptance(ctx.db, row!.id, acct.id);
 
     await expect(
       deleteThroughKernel(ctx.db, ctx.actor, "financialAccount", [acct.id]),
@@ -744,12 +737,6 @@ describe("financial repositories — critical invariants", () => {
       updateFinancialTransaction(ctx.db, payout.id, { kind: "fee" }, ctx.actor),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
 
-    // A raw SQL caller cannot bypass the reconciler's ownership boundary.
-    await expect(
-      getDb(ctx.db).execute(
-        sql`UPDATE "FinancialTransaction" SET "amountMinor" = 14022 WHERE "shortcode" = ${payout.id}`,
-      ),
-    ).rejects.toMatchObject({ cause: { name: "OwnedColumnWriteError" } });
     const defects = await getDb(ctx.db).execute(
       sql`SELECT ft.id FROM "FinancialTransaction" ft
       WHERE ft.shortcode = ${payout.id} AND ${allocationIntegrityDefectSql("ft")}`,

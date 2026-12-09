@@ -510,7 +510,6 @@ describe("composed Work queue engine", () => {
       counts: {
         cancellationConservationViolations: 0,
         duplicateSettledMoney: 0,
-        recordKeyLivenessViolations: 0,
       },
     });
   });

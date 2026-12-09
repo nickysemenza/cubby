@@ -1,6 +1,6 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { costTypeSchema, tradeSchema } from "@cubby/schemas/project";
-import { testUserId } from "@cubby/schemas/testing";
+import { testShortcode, testUserId } from "@cubby/schemas/testing";
 import { inArray } from "drizzle-orm";
 import { TEST_USER_ID, withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -59,7 +59,10 @@ describe("bounded MCP writes", () => {
         "expense",
         subjects.flatMap((subject) =>
           Array.from({ length: 3 }, (_, index) => ({
-            shortcode: `EXP-SYN${subject.entityId.replaceAll("-", "")}${index + 1}`,
+            shortcode: testShortcode(
+              "expense",
+              `bounded-${subject.entityId}-${index}`,
+            ),
             name: "Synthetic dependent expense",
             cost: 100n,
             date: "2026-01-01",

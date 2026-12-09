@@ -506,8 +506,9 @@ describe("photo product candidates", () => {
       ...originalEvidence,
       factKeys: expect.any(Array),
     });
+    // Settlement records the original owner; the merge redirect resolves it.
     expect(unchanged).toMatchObject({
-      purchaseId: null,
+      purchaseId: originalPurchase.id,
       vendorId: originalVendor.id,
     });
     const [current] = await getDb(ctx.db)

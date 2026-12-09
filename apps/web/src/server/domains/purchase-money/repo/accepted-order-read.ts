@@ -6,11 +6,17 @@ import { sourceOrderObservation } from "~/server/db/retained-tables";
 import { decisionProjectionColumns } from "~/server/domains/email/repo/decision-projection";
 import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
 
+/** The Purchase an observation accepted, followed through its merge redirect. */
+const ownerPurchaseId = sql`coalesce(owner."mergedIntoId", observation."purchaseId")`;
+
+// The observation keeps its original Purchase; a merge records the survivor
+// on that Purchase's `Entity` row, so the projection binds to the survivor.
 const acceptedOrderProjection = (observationScope?: SQL) => sql`(
   SELECT observation.*, observation."purchaseId" AS "acceptedPurchaseId",
     live_owner.id AS "boundPurchaseId"
   FROM "SourceOrderObservation" observation
-  LEFT JOIN "Purchase" live_owner ON live_owner.id=observation."purchaseId" AND ${notDeleted("live_owner")}
+  LEFT JOIN "Entity" owner ON owner.id=observation."purchaseId"
+  LEFT JOIN "Purchase" live_owner ON live_owner.id=${ownerPurchaseId} AND ${notDeleted("live_owner")}
   ${observationScope ? sql`WHERE ${observationScope}` : sql``}
 )`;
 
@@ -30,7 +36,8 @@ export const acceptedOrdersForEmailIdsSql = (emailIdsSubquery: SQL) =>
 export const acceptedOrdersBoundToSql = (
   bound: (purchaseId: SQL) => SQL,
 ): SQL => sql`(
-  SELECT bound_order.* FROM ${acceptedOrderProjection(sql`observation."purchaseId" IS NOT NULL AND ${bound(sql`observation."purchaseId"`)}`)} bound_order
+  SELECT bound_order.* FROM ${acceptedOrderProjection(sql`(${bound(sql`observation."purchaseId"`)}
+    OR observation."purchaseId" IN (SELECT absorbed.id FROM "Entity" absorbed WHERE ${bound(sql`absorbed."mergedIntoId"`)}))`)} bound_order
   WHERE ${bound(sql`bound_order."boundPurchaseId"`)}
 )`;
 

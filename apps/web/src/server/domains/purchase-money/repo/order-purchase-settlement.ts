@@ -126,14 +126,14 @@ export async function commitOrderEvidence(
   for (const row of acceptedCaptures.rows)
     acceptedReplayObservations.add(row.id);
 
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  const actorId = actor.agentId ?? actor.userId;
   if (decisions.length) {
-    const actorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
-    const actorId = actor.agentId ?? actor.userId;
     await getDb(database)
       .insert(decision)
       .values(
@@ -170,6 +170,87 @@ export async function commitOrderEvidence(
   const { result: outcomes, auditIds } = await withAuditReceipts(() =>
     settleOrderEvidence(database, observations, { actor }),
   );
+  // The reconciler books one item Expense per accepted line, in line order.
+  // Record that correspondence so accepted-line reads, merges and later
+  // reviews follow each line to the Expense it booked.
+  const lineRecords = outcomes.flatMap((outcome) => {
+    const created =
+      outcome.result.kind === "created_from_order" ||
+      outcome.result.kind === "enriched_bank_purchase"
+        ? outcome.result.createdExpenseIds
+        : [];
+    const observation = observations.find(
+      (row) => row.id === outcome.observationId,
+    );
+    if (
+      !observation ||
+      !created.length ||
+      created.length !== observation.extraction.candidate?.lines.length
+    )
+      return [];
+    return created.map((expenseId, lineIndex) => {
+      const field = `line-record:${
+        observation.productBindings.find((row) => row.lineIndex === lineIndex)
+          ?.stableLineId ?? lineIndex
+      }`;
+      return {
+        channel: "assignment" as const,
+        kind: "set" as const,
+        subject: `purchaseEvent:${outcome.scope.key}`,
+        slot: field,
+        field,
+        value: expenseId,
+        other: null,
+        actorKind,
+        actorId,
+      };
+    });
+  });
+  if (lineRecords.length)
+    await getDb(database).insert(decision).values(lineRecords);
+  // A settled Purchase names the member's Vendor account: the capture Run's
+  // own account, else the member's only live account at that Vendor. Only an
+  // unset account is filled.
+  const capturedAccounts = await getDb(database).execute<{
+    purchaseId: string;
+    vendorAccountId: string;
+  }>(sql`
+    SELECT DISTINCT p.id AS "purchaseId", account.id AS "vendorAccountId"
+    FROM jsonb_to_recordset(${JSON.stringify(
+      outcomes.flatMap((row) =>
+        row.purchaseId
+          ? [{ observationId: row.observationId, purchaseId: row.purchaseId }]
+          : [],
+      ),
+    )}::jsonb) AS settled("observationId" uuid, "purchaseId" uuid)
+    JOIN "SourceOrderObservation" observation ON observation.id = settled."observationId"
+    JOIN "Purchase" p ON p.id = settled."purchaseId"
+      AND p."vendorAccountId" IS NULL
+      AND ${notDeleted("p")}
+    LEFT JOIN "Run" capture ON capture.id = observation."runId"
+    JOIN LATERAL (
+      SELECT (array_agg(candidate.id))[1] AS id
+      FROM "VendorAccount" candidate
+      WHERE candidate."vendorId" = p."vendorId"
+        AND candidate."ledgerPartyId" = observation."ledgerPartyId"
+        AND ${notDeleted("candidate")}
+        AND (capture."vendorAccountId" IS NULL
+          OR candidate.id = capture."vendorAccountId")
+      HAVING count(*) = 1
+    ) account ON true`);
+  for (const row of capturedAccounts.rows)
+    await updatePurchaseEventWhere(
+      database,
+      "purchase",
+      {
+        vendorAccountId: parseEntityId("vendorAccount", row.vendorAccountId),
+      },
+      and(
+        eq(purchase.id, parseEntityId("purchase", row.purchaseId)),
+        sql`${purchase.vendorAccountId} IS NULL`,
+      ),
+      actor,
+    );
   await verifyDeletedPurchaseReimport(database, reimportProofs);
   const settledPurchaseIds = [
     ...new Set(

@@ -86,6 +86,7 @@ import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
+  financialTransaction,
   purchase,
   ledgerTransfer,
   entityExternalId,
@@ -1402,12 +1403,18 @@ async function seedDeletePolicyStagingRows(
     locationId: await resolve("location", "LOC-"),
   };
 
-  if (ids.purchaseId && ids.financialTransactionId)
+  if (ids.purchaseId && ids.financialTransactionId) {
+    // A live allocation set must conserve the transaction amount.
+    const [parent] = await getDb(db)
+      .select({ amount: financialTransaction.amount })
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, ids.financialTransactionId));
     await createPurchaseEventRecord(db, "FinancialTransactionAllocation", {
       purchaseId: ids.purchaseId,
       transactionId: ids.financialTransactionId,
-      amountMinor: 1n,
+      amountMinor: parent!.amount,
     });
+  }
   await seedMealChildRows(db, ids);
   const ingredientCode = shortcodeByPrefix.get("ING-");
   if (ingredientCode) {

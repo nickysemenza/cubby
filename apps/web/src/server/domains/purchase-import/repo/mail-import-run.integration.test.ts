@@ -88,7 +88,10 @@ import {
   resumeControlledMailImport,
   setMailImport,
 } from "./mail-import-settings";
-import { MAIL_SOURCE_TRANSFER_OPERATION } from "./mail-run-membership";
+import {
+  MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+  MAIL_SOURCE_TRANSFER_OPERATION,
+} from "./mail-run-membership";
 import { setSenderAttribution } from "./sender-attribution";
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
@@ -313,7 +316,10 @@ describe("mail research admission", () => {
       await getDb(ctx.db)
         .update(emailTable)
         .set({
-          importAttempts: { revision: mail.rawChecksum, count: 3 },
+          importAttempts: {
+            revision: mail.rawChecksum,
+            count: MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+          },
           // A counter is not an Email change the recheck compares.
           updatedAt: sql`${emailTable.updatedAt}`,
         })
@@ -667,6 +673,16 @@ describe("mail research admission", () => {
       });
     for (const item of waiting.slice(0, 4))
       expect(await admitWait(item)).toHaveLength(1);
+    // At most four Mail import Runs are active; finish two so the wait
+    // window, not Run capacity, decides the competing admission below.
+    for (const item of waiting.slice(2, 4)) {
+      const [held] = await getDb(ctx.db)
+        .select({ runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, item.id));
+      if (!held?.runId) throw new Error("Synthetic wait Run missing");
+      await finish(held.runId);
+    }
     const competing = await Promise.all(waiting.slice(4).map(admitWait));
     expect(competing.flat()).toHaveLength(1);
     // Newer evidence can still open a Run with every preexisting slot occupied.
@@ -698,7 +714,10 @@ describe("mail research admission", () => {
       (row) => row.runId !== holder.row.id,
     );
     expect(reopened).toHaveLength(5);
-    const [link, rewait] = reopened;
+    // The first two admitted waits are still active.
+    const [link, rewait] = waiting
+      .slice(0, 2)
+      .map((item) => reopened.find((row) => row.id === item.id));
     if (!link?.runId || !rewait?.runId)
       throw new Error("Synthetic successor missing");
     const linked = waiting.find(({ id }) => id === link.id);
@@ -1736,6 +1755,12 @@ describe("mail research admission", () => {
         .from(run)
         .where(eq(run.id, firstId));
       if (!firstRow) throw new Error("Synthetic first Run missing");
+      // Start from a fresh admission budget so only the earlier Run's
+      // attempts, not the restart's admission count, decide what stays.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ importAttempts: null })
+        .where(eq(emailTable.runId, firstId));
       const successor = await controlRun(ctx.db, ctx.actor, {
         runPublicId: firstRow.shortcode,
         action: "restart",
@@ -1860,8 +1885,8 @@ describe("mail research admission", () => {
   });
 
   // Each automatic retry re-spends a coordinator: only a transient failure
-  // retries, only unsettled Emails move, and the third attempt is the last.
-  it("retries a transient failure as escalated successors until its third attempt, then leaves its final failure on the Run", async () => {
+  // retries, only unsettled Emails move, and the budget's last attempt ends it.
+  it("retries a transient failure as escalated successors until its last attempt, then leaves its final failure on the Run", async () => {
     const { party, mail } = await source();
     const settled = await retainedMailFixture(ctx.db, {
       ledgerPartyId: party.id,
@@ -1901,7 +1926,11 @@ describe("mail research admission", () => {
         .where(eq(run.predecessorRunId, current));
       return successor;
     };
-    for (let attempt = 1; attempt < 3; attempt++) {
+    for (
+      let attempt = 1;
+      attempt < MAIL_IMPORT_ATTEMPTS_PER_REVISION;
+      attempt++
+    ) {
       const successor = await failTransiently(attempts.at(-1)!);
       expect(successor).toMatchObject({
         cause: "retry",
@@ -1917,7 +1946,7 @@ describe("mail research admission", () => {
     const [final] = await getDb(ctx.db)
       .select({ status: run.status, summary: run.dispatchError })
       .from(run)
-      .where(eq(run.id, attempts[2]!));
+      .where(eq(run.id, attempts.at(-1)!));
     expect(final).toEqual({ status: "failed", summary: detail });
     const [held] = await getDb(ctx.db)
       .select({ runId: emailTable.runId, status: emailTable.status })
@@ -1947,7 +1976,11 @@ describe("mail research admission", () => {
           .where(eq(emailTable.orderMailId, mail.id))
       )[0];
     const attempts: string[] = [];
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (
+      let attempt = 1;
+      attempt <= MAIL_IMPORT_ATTEMPTS_PER_REVISION;
+      attempt++
+    ) {
       expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
       const current = await holder();
       expect(current?.status).toBe("researching");
@@ -1959,15 +1992,21 @@ describe("mail research admission", () => {
       });
     }
     // Out of attempts, it stays with its last Run until new evidence.
-    expect(await holder()).toEqual({ runId: attempts[2], status: "unsettled" });
+    expect(await holder()).toEqual({
+      runId: attempts.at(-1),
+      status: "unsettled",
+    });
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
-    expect(await holder()).toEqual({ runId: attempts[2], status: "unsettled" });
+    expect(await holder()).toEqual({
+      runId: attempts.at(-1),
+      status: "unsettled",
+    });
     expect(
       await getDb(ctx.db)
         .select({ id: run.id })
         .from(run)
         .where(eq(run.purpose, "mail_import")),
-    ).toHaveLength(3);
+    ).toHaveLength(MAIL_IMPORT_ATTEMPTS_PER_REVISION);
   });
 
   it.each([

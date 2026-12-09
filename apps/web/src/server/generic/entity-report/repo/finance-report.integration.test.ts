@@ -25,6 +25,7 @@ import {
 } from "~/server/domains/transaction-import/repo/source-observation-state";
 import { updateSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
+import { resolveOccurrenceAccountForManualAcceptance } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 
 import { buildEntityReport, buildEntityReports } from ".";
 
@@ -96,13 +97,8 @@ describe("finance entity reports", () => {
     const account = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic report cash",
       identity: { kind: "cash" },
-      sourceAliases: [
-        {
-          source: "monarch",
-          alias: "Synthetic report cash",
-          externalAccountId: "synthetic-account",
-        },
-      ],
+      // No source alias: intake would book every row on import (ADR 0036),
+      // and this report needs rows left unbooked.
     });
     const input = recordSourceTransactionRecordsInput.parse({
       import: {
@@ -213,16 +209,10 @@ describe("finance entity reports", () => {
       (row) => row.providerTransactionId !== "synthetic-record-4",
     )) {
       const retained = row.id === original.id ? revision : row;
-      await updateSourceTransactionRecords(
+      await resolveOccurrenceAccountForManualAcceptance(
         ctx.db,
-        {
-          selector: {
-            source: retained.source,
-            externalIds: [retained.externalId],
-          },
-          data: { accountId: account.output.id },
-        },
-        ctx.actor,
+        retained.id,
+        account.output.id,
       );
       await createRepoEntity(ctx, "financialTransaction", {
         accountId: account.output.id,

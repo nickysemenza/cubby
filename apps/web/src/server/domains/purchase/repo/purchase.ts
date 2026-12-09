@@ -2277,6 +2277,14 @@ const moveChargeAllocations = async (
   for (const moving of movingAllocations) {
     const collision = survivorByTransaction.get(moving.transactionId);
     if (collision) {
+      // Retire the moving slice first, so the survivor's summed slice is
+      // checked against the transaction amount with no double count.
+      await rejectPurchaseEventWhere(
+        tx,
+        "FinancialTransactionAllocation",
+        eq(financialTransactionAllocation.id, moving.id),
+        actor,
+      );
       await updatePurchaseEventWhere(
         tx,
         "FinancialTransactionAllocation",
@@ -2287,12 +2295,6 @@ const moveChargeAllocations = async (
           updatedAt: new Date(),
         },
         eq(financialTransactionAllocation.id, collision.id),
-        actor,
-      );
-      await rejectPurchaseEventWhere(
-        tx,
-        "FinancialTransactionAllocation",
-        eq(financialTransactionAllocation.id, moving.id),
         actor,
       );
     } else {

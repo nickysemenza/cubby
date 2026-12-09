@@ -82,6 +82,23 @@ export const orderPaymentKeys = (
   return keys.length ? keys : [`payment:source:${orderEventKey(row)}`];
 };
 
+/**
+ * The stored `SourceOrderObservation.factKeys`: its order scope, its other
+ * identity tokens and its payment keys, which order identity, alias and
+ * decision reads look the observation up by.
+ */
+export const orderObservationFactKeys = (
+  row: Parameters<typeof orderPaymentKeys>[0],
+): string[] => [
+  ...new Set([
+    orderEventKey(row),
+    ...orderIdentityTokens(row.extraction.candidate)
+      .filter((token) => token !== row.orderScopeKey)
+      .map((token) => `order-identity:${row.vendorId}:${token}`),
+    ...orderPaymentKeys(row),
+  ]),
+];
+
 /** Bank record identities cannot collide with purchase-event scope keys during merges. */
 export const paymentBankEventKey = (id: string) => `bank:${id}`;
 

@@ -172,7 +172,7 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       const writeMcp = async () => {
         const result = await callMcpTool(
           createMcpServer(),
-          "suggestions",
+          "field_authority",
           { action: "research", input },
           session,
         );

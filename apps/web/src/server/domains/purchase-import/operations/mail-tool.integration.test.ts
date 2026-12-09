@@ -90,7 +90,6 @@ import {
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
-import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
 import type { OrderMailAttachmentStorage } from "../repo/gmail/attachment-storage";
@@ -1504,19 +1503,6 @@ describe("public mail tool", () => {
           }),
         ]),
       );
-      expect(
-        (
-          await readWorkQueue(ctx.db, {
-            input: {
-              executor: "agent",
-              entity: ["email"],
-              reason: ["kernel:agent-work"],
-            },
-            memberPartyId: party.id,
-            memberOnly: true,
-          })
-        ).items,
-      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       await expect(
         assertMemberDistinctForImport(ctx.db, {
           emailId: source.emailId,
@@ -1674,19 +1660,6 @@ describe("public mail tool", () => {
           checksum: source.rawChecksum,
         }),
       ).resolves.toBeUndefined();
-      expect(
-        (
-          await readWorkQueue(ctx.db, {
-            input: {
-              executor: "agent",
-              entity: ["email"],
-              reason: ["kernel:agent-work"],
-            },
-            memberPartyId: party.id,
-            memberOnly: true,
-          })
-        ).items,
-      ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,
       ]);

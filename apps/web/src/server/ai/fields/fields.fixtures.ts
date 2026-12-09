@@ -3,6 +3,7 @@ import { systemActor } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor, type ShortcodeType } from "@cubby/shared";
 import { eq } from "drizzle-orm";
+import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
@@ -160,8 +161,28 @@ export async function setFieldsFixture(
   id: string,
   values: Readonly<Record<string, string | null>>,
 ) {
+  const { repositoryQueries } =
+    await import("~/server/db/repository-access.boundary");
+  const { SHORTCODE_TABLE } =
+    await import("~/server/generated/shortcode-tables.gen");
+  // SAFETY: callers name a shortcode entity; an unknown one fails below.
+  const table = (SHORTCODE_TABLE as Record<string, PgTable & { id: PgColumn }>)[
+    entity
+  ];
+  if (!table) throw new Error(`No table for ${entity}`);
   await withTransactionDatabase(db, async (tx) => {
-    await holdFieldsValues(entity, values).settle(tx, systemActor(), id);
+    const query = repositoryQueries(tx);
+    const [before] = await query.select().from(table).where(eq(table.id, id));
+    if (!before) throw new Error(`Synthetic ${entity} ${id} is missing`);
+    // Held decisions no longer apply themselves (ADR 0036): write the value
+    // as its owning writer would, then hold it.
+    await query.update(table).set(values).where(eq(table.id, id));
+    await holdFieldsValues(entity, values).settle(
+      tx,
+      systemActor(),
+      id,
+      before,
+    );
   });
 }
 

@@ -23,13 +23,38 @@ export async function acquireMoneyLock(
   );
 }
 
+const QUEUED_WRITE_MODE = "queued";
+
+/** Limits for a queued (agent) write: bounded lock waits and a fixed budget. */
+const QUEUED_WRITE_LIMITS = {
+  lock_timeout: 2_000,
+  statement_timeout: 20_000,
+  idle_in_transaction_session_timeout: 25_000,
+  transaction_timeout: 25_000,
+} as const;
+
+/**
+ * Bound this transaction with `SET LOCAL` semantics before it waits on any
+ * lock, so a queued writer refuses busy (`55P03`) instead of queueing without
+ * limit. `cubby.write_limits` names the mode for diagnostics.
+ */
+const queuedWriteLimits = sql`SELECT ${sql.join(
+  Object.entries(QUEUED_WRITE_LIMITS).map(
+    ([name, ms]) => sql`set_config(${name}, ${String(ms)}, true)`,
+  ),
+  sql`, `,
+)}, set_config('cubby.write_limits', ${QUEUED_WRITE_MODE}, true)`;
+
 /** Runs `fn` inside a database transaction serialized under the money lock. */
 export async function withMoneyLock<T>(
   db: Database,
   fn: (tx: Database) => Promise<T>,
+  options: { limits?: "queued" } = {},
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
-    await repositoryQueries(tx).execute(
+    const q = repositoryQueries(tx);
+    if (options.limits === "queued") await q.execute(queuedWriteLimits);
+    await q.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
     );
     return fn(tx);

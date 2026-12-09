@@ -1,5 +1,8 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import type { SearchableEntity } from "@cubby/schemas/search";
+import {
+  searchableEntitySchema,
+  type SearchableEntity,
+} from "@cubby/schemas/search";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -386,12 +389,11 @@ export async function requestDerivedCatchUp(
 let rebuildInputs: Map<string, Set<string> | null> | undefined;
 
 /** Only declared inputs of a bulk computation can owe a new snapshot. */
-export async function requestSnapshotForWrite(
+async function requestSnapshotForWrite(
   db: Database,
   table: string,
   columns: readonly string[],
   created: boolean,
-  _onQueued?: (tx: RepositoryQueryInput) => Promise<void>,
 ) {
   if (!rebuildInputs) {
     rebuildInputs = new Map();
@@ -413,6 +415,65 @@ export async function requestSnapshotForWrite(
   )
     return;
   await enqueueRebuild(db, { force: false }, true);
+}
+
+const RECIPE_TOTAL_TABLES = new Set([
+  "Recipe",
+  "RecipeSection",
+  "RecipeSectionIngredient",
+]);
+
+type WrittenRow = Readonly<Record<string, unknown>> & { id: unknown };
+
+/**
+ * What an ordinary entity writer just wrote, inside its transaction: a write
+ * to a declared rebuild input owes a derived snapshot, and a searchable or
+ * recipe-total write owes a catch-up. Both are scheduled after commit.
+ */
+export async function requestDerivedForWrite(
+  db: Database,
+  write: {
+    table: string;
+    entity: string;
+    ids: readonly string[];
+    columns: readonly string[];
+    created?: boolean;
+    before?: readonly WrittenRow[];
+    after?: readonly WrittenRow[];
+  },
+): Promise<void> {
+  if (!write.ids.length || !(write.created || write.columns.length)) return;
+  const before = new Map(
+    (write.before ?? []).map((row) => [String(row.id), row]),
+  );
+  const after = write.after ?? [];
+  const columns =
+    after.length === write.ids.length && before.size === write.ids.length
+      ? write.columns.filter((column) =>
+          after.some((row) => {
+            const old = before.get(String(row.id));
+            return (
+              !old ||
+              !(column in old) ||
+              !(column in row) ||
+              !Object.is(old[column], row[column])
+            );
+          }),
+        )
+      : write.columns;
+  if (!write.created && !columns.length) return;
+  await requestSnapshotForWrite(db, write.table, columns, !!write.created);
+  const searchable = searchableEntitySchema.safeParse(write.entity);
+  if (!searchable.success && !RECIPE_TOTAL_TABLES.has(write.table)) return;
+  await requestDerivedCatchUp(db, {
+    dirtySearchRefs:
+      searchable.success && !write.created && write.ids.length <= 20
+        ? write.ids.map((entityId) => ({
+            entityKind: searchable.data,
+            entityId,
+          }))
+        : undefined,
+  });
 }
 
 async function enqueueRebuild(

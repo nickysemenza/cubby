@@ -25,7 +25,10 @@ import {
   BLANK_CAPTURE_MAX_BYTES,
   captureContent,
 } from "~/server/domains/image/policy/blank-capture";
-import { sameOrderOriginal } from "~/server/domains/purchase-money/policy/payment-keys";
+import {
+  orderObservationFactKeys,
+  sameOrderOriginal,
+} from "~/server/domains/purchase-money/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
 import { sourceObservationIdentitySql } from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { createAppError } from "~/server/errors/app-error";
@@ -199,7 +202,7 @@ async function appendOrderEvidenceInTransaction(
             screenshotImageId: input.screenshotImageId,
           }),
         );
-        return {
+        const observation = {
           ...retainedSubject,
           ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
           vendorId: parseEntityId("vendor", input.vendorId),
@@ -217,6 +220,13 @@ async function appendOrderEvidenceInTransaction(
           screenshotImageId: input.screenshotImageId,
           contentFingerprint,
           createdAt: new Date(),
+        };
+        return {
+          ...observation,
+          factKeys: orderObservationFactKeys({
+            ...observation,
+            sourceClaimId: observation.sourceClaimId ?? null,
+          }),
         } satisfies typeof sourceOrderObservation.$inferInsert;
       },
     ),

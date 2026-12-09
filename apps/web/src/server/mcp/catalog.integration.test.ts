@@ -549,9 +549,8 @@ describe("MCP catalog", () => {
         "machinery",
         "decide",
         {
-          entity: "product",
-          id: "PRD-ABCD",
-          decisions: [{ channel: "identity", kind: "same", field: "PRD-BCDE" }],
+          questionId: crypto.randomUUID(),
+          actionId: "same",
         },
       ],
       [

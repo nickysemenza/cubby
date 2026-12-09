@@ -403,8 +403,9 @@ describe("background companion leases", () => {
     // Another device's work comes first for the device that let this go.
     const other = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     expect((await claim())?.id).toBe(other);
+    // The released job comes back under a fresh attempt.
     const second = await claim();
-    expect(second?.id).not.toBe(jobId);
+    expect(second?.id).toBe(jobId);
     expect(second?.attemptId).not.toBe(first.attemptId);
     expect(
       (await completeImageProcessingJob(ctx.db, failure(first))).adopted,

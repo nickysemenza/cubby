@@ -58,15 +58,18 @@ export async function inPurchaseAgentTransaction<T>(
   run: (transactional: Principal, db: Database) => Promise<T>,
 ): Promise<T> {
   const selected = await selectOperationContext(principal.context, "strong");
-  return withMoneyLock(selected.db, (transactionDb) =>
-    run(
-      {
-        ...principal,
-        budget: null,
-        context: bindWriteContext(selected, transactionDb),
-      },
-      transactionDb,
-    ),
+  return withMoneyLock(
+    selected.db,
+    (transactionDb) =>
+      run(
+        {
+          ...principal,
+          budget: null,
+          context: bindWriteContext(selected, transactionDb),
+        },
+        transactionDb,
+      ),
+    { limits: "queued" },
   ).catch((error: unknown) => {
     throw translateDatabaseWriteFailure(error) ?? error;
   });

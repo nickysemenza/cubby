@@ -1885,6 +1885,7 @@ async function applyImageCompletion(
         jobId: input.result.jobId,
         eventKey: `${input.result.attemptId}:rejected`,
         event: "completion.rejected",
+        level: input.result.outcome.status === "failed" ? "error" : "debug",
         details: {
           result: input.result.outcome,
           reason: "Attempt, source, or lease no longer current",

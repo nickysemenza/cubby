@@ -7,12 +7,13 @@ import {
 } from "@cubby/schemas/source-transaction-record";
 import { rawSourceTransactionRecordOut } from "@cubby/schemas/source-transaction-record-raw-read";
 import { rawTransactionImportOut } from "@cubby/schemas/transaction-import-raw-read";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_ACTOR } from "tooling/test/test-setup";
 
 import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
@@ -40,6 +41,25 @@ export async function listSourceTransactionRecords(
     ...page,
     data: page.data.map((row) => rawSourceTransactionRecordOut.parse(row)),
   };
+}
+
+/**
+ * Resolves the account of an observation's occurrence without reconciling it:
+ * the state reconciliation leaves for a member's manual acceptance. An ordinary
+ * account update reconciles eagerly and books the transaction (ADR 0036).
+ */
+export async function resolveOccurrenceAccountForManualAcceptance(
+  db: Database,
+  /** The observation's id or shortcode. */
+  observation: string,
+  /** The account's id or shortcode. */
+  accountId: string,
+) {
+  await getDb(db).execute(
+    sql`UPDATE "SourceTransactionRecord" owner SET "accountId"=(SELECT account.id FROM "FinancialAccount" account WHERE ${accountId} IN (account.id::text, account.shortcode)), version=owner.version+1
+    FROM "SourceTransactionRecord" observation
+    WHERE ${observation} IN (observation.id::text, observation.shortcode) AND owner.id=observation."eventId"`,
+  );
 }
 
 export async function listTransactionImports(db: Database, source?: string) {

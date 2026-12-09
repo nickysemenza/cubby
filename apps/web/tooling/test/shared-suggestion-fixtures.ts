@@ -88,7 +88,7 @@ export async function seedEmailClassificationFeedback(
   });
 }
 
-/** Seed a retained field Answer and the reconciler gap presented to a member. */
+/** Seed a retained field Answer, as a `fields` job stores it (ADR 0036). */
 export async function seedFieldSuggestion(
   db: Database,
   projection: {
@@ -156,37 +156,6 @@ export async function seedFieldSuggestion(
     })
     .returning({ id: answer.inputHash, inputHash: answer.inputHash });
   if (!row) throw new Error("Synthetic Answer missing");
-  const used = [{ kind: "answer", inputHash: row.inputHash }];
-  const gaps =
-    proposal && plan
-      ? [
-          {
-            kind: "decision",
-            input: "Review field",
-            actor: "you",
-            since: null,
-            until: null,
-            inputHash: row.inputHash,
-            actions: [
-              {
-                channel: "assignment",
-                kind: "set",
-                subject,
-                field: projection.field,
-                value: proposal.value,
-                label: "Use this value",
-              },
-            ],
-          },
-        ]
-      : [];
-  await getDb(db)
-    .execute(sql`INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, inputs, gaps)
-    VALUES ('fields', ${subject}, 1, 'synthetic', ${"needs_you"}, ${JSON.stringify(used)}::jsonb, ${JSON.stringify(gaps)}::jsonb)
-    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET inputs="ScopeState".inputs || excluded.inputs, gaps="ScopeState".gaps || excluded.gaps`);
-  await getDb(db).execute(
-    sql`DELETE FROM "ScopeDirty" WHERE "scopeKind"=${"fields"} AND "scopeKey"=${subject}`,
-  );
   return {
     ...projection,
     id: row.id,

@@ -1,6 +1,8 @@
 import {
   emailImportOutcomeDetail,
   type EmailImportOutcomeDetail,
+  MAIL_IMPORT_GAP_EXECUTOR,
+  MAIL_IMPORT_GAP_OUTCOME,
 } from "@cubby/schemas/email-fields";
 import {
   emailPurchaseFact,
@@ -9,14 +11,19 @@ import {
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
+  mailboxClassification,
   type MailboxClassification,
+  mailboxClassificationStage,
 } from "@cubby/schemas/mailbox-research";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
+import { mailImportOutcome } from "@cubby/schemas/suggestion";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
 import { distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -25,10 +32,13 @@ import {
   emailClassificationObservation,
   ledgerParty,
   purchase,
+  run,
+  runOperation,
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { emailLinkDecisionsReadForEmail } from "~/server/domains/email/repo/email-decision-sql";
 import {
   foldScopedEmailPurchaseFacts,
   strongestLinkState,
@@ -37,6 +47,10 @@ import {
   dismissNeedsYouForRecord,
   upsertNeedsYouQuestion,
 } from "~/server/domains/needs-you/repo/needs-you";
+import {
+  importAttemptsExhausted,
+  MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+} from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { findPurchasesForEmailViaShipment } from "~/server/domains/purchase-money/repo/fulfillment-graph";
 
 const CONSUMER_MAIL_DOMAINS = new Set([
@@ -62,7 +76,7 @@ const classificationDecisionValue = z.object({
 });
 
 const linkDecisionValue = z.object({
-  decision: z.enum(["linked", "suggested", "distinct"]),
+  decision: z.enum(["linked", "suggested", "dismissed", "distinct"]),
   evidenceChecksum: z.string().nullable().optional(),
   proposedBy: z
     .enum(["agent", "heuristic", "import", "member", "system"])
@@ -112,105 +126,348 @@ function purchaserPromptSubject(
   return "Which member bought this order?";
 }
 
+/**
+ * The Email's classification: the latest applied prediction for its current
+ * checksum, else the stored value, with each member Decision on a
+ * classification field taking precedence (`none` clears it). A member's
+ * classification is an Email resolution.
+ */
 function resolveEmailClassification(
   row: typeof email.$inferSelect,
   latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>,
-  latestPrediction:
-    | typeof emailClassificationObservation.$inferSelect
-    | undefined,
+  predictions: readonly (typeof emailClassificationObservation.$inferSelect)[],
 ) {
-  const memberClassRow = latestBySlot.get("assignment:classification");
-  const memberClassParsed =
-    memberClassRow?.kind === "set"
-      ? classificationDecisionValue.safeParse(memberClassRow.value)
+  const prediction = predictions.find(
+    (value) =>
+      value.checksum === row.checksum && value.application === "applied",
+  );
+  const held = (field: string) => latestBySlot.get(`assignment:${field}`);
+  const text = (field: string, fallback: string | null): string | null => {
+    const choice = held(field);
+    if (!choice) return fallback;
+    if (choice.kind === "none") return null;
+    return typeof choice.value === "string" ? choice.value : fallback;
+  };
+  const member = held("classification");
+  // Older member Decisions stored `{ classification, reason }`.
+  const legacy =
+    member?.kind === "set"
+      ? classificationDecisionValue.safeParse(member.value)
       : null;
-
-  if (memberClassParsed?.success) {
-    return {
-      classification: memberClassParsed.data.classification,
-      stage: "decision" as const,
-      reason: memberClassParsed.data.reason ?? "Classified by household member",
-      version: row.classificationVersion,
-    };
-  }
-  if (latestPrediction) {
-    return {
-      classification: latestPrediction.classification,
-      stage: latestPrediction.stage ?? row.classificationStage,
-      reason: latestPrediction.reason ?? row.classificationReason,
-      version:
-        latestPrediction.classificationVersion ?? row.classificationVersion,
-    };
-  }
+  const classification = legacy?.success
+    ? legacy.data.classification
+    : mailboxClassification
+        .nullable()
+        .catch(prediction?.classification ?? row.classification)
+        .parse(
+          text(
+            "classification",
+            prediction?.classification ?? row.classification,
+          ),
+        );
+  const stage =
+    member?.kind === "set"
+      ? mailboxClassificationStage.enum.resolution
+      : mailboxClassificationStage
+          .nullable()
+          .catch(prediction?.stage ?? row.classificationStage)
+          .parse(
+            text(
+              "classificationStage",
+              prediction?.stage ?? row.classificationStage,
+            ),
+          );
   return {
-    classification: row.classification,
-    stage: row.classificationStage,
-    reason: row.classificationReason,
-    version: row.classificationVersion,
+    classification,
+    stage,
+    reason:
+      (legacy?.success ? legacy.data.reason : undefined) ??
+      text(
+        "classificationReason",
+        prediction?.reason ?? row.classificationReason,
+      ),
+    version: text(
+      "classificationVersion",
+      prediction?.classificationVersion ?? row.classificationVersion,
+    ),
   };
 }
 
-function buildEmailOutcomeDetail(input: {
-  linked: boolean;
+const recordedMailOutcome = z.object({
+  target: z.object({ entityId: z.string() }),
+  mailOutcome: z.object({
+    checksum: z.string(),
+    judgment: mailImportOutcome,
+  }),
+});
+
+type MailOutcomeJudgment = z.infer<typeof mailImportOutcome>;
+type RecordedOutcome = {
+  runId: string;
+  completedAt: Date | null;
+  judgment: MailOutcomeJudgment;
+};
+type HoldingRun = Pick<
+  typeof run.$inferSelect,
+  "id" | "status" | "retiredAt" | "createdAt"
+>;
+type WaitingOn = Extract<
+  MailOutcomeJudgment,
+  { kind: "unresolved" }
+>["waitingOn"];
+
+/** The recorded Mail import outcomes of this Email's current checksum, newest first. */
+function recordedMailOutcomes(
+  operations: readonly Pick<
+    typeof runOperation.$inferSelect,
+    "runId" | "completedAt" | "result"
+  >[],
+  row: typeof email.$inferSelect,
+): RecordedOutcome[] {
+  return operations.flatMap((operation) => {
+    const parsed = recordedMailOutcome.safeParse(operation.result);
+    return parsed.success &&
+      parsed.data.target.entityId === row.id &&
+      parsed.data.mailOutcome.checksum === row.checksum
+      ? [
+          {
+            runId: operation.runId,
+            completedAt: operation.completedAt,
+            judgment: parsed.data.mailOutcome.judgment,
+          },
+        ]
+      : [];
+  });
+}
+
+/** A member's outcome choice for this checksum, unless a later recorded outcome supersedes it. */
+function chosenMailOutcome(
+  row: typeof email.$inferSelect,
+  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>,
+  recorded: RecordedOutcome | undefined,
+) {
+  const checksumOutcome = latestBySlot.get(
+    `assignment:outcome:${row.checksum}`,
+  );
+  const chosen = checksumOutcome ?? latestBySlot.get("assignment:outcome");
+  if (
+    chosen?.kind !== "set" ||
+    (checksumOutcome &&
+      recorded?.completedAt &&
+      chosen.at < recorded.completedAt)
+  )
+    return null;
+  const parsed = mailImportOutcome.safeParse(chosen.value);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The outcome of an Email a Mail import Run holds without having judged its
+ * current checksum: `importing` while that Run is active; once it ended, what
+ * stays settled without it, else `failed` unless a member chose the outcome.
+ * Null when no Run holds it this way.
+ */
+function heldOutcome(
+  holder: HoldingRun | undefined,
+  recorded: RecordedOutcome | undefined,
+  prediction: typeof emailClassificationObservation.$inferSelect | undefined,
+  flags: { linked: boolean; decided: boolean; reclassifiedUnrelated: boolean },
+) {
+  if (!holder || recorded?.runId === holder.id) return null;
+  if (!holder.retiredAt && !runStatusEnded(holder.status)) return "importing";
+  if (flags.linked) return "linked";
+  if (flags.decided) return null;
+  const kind = recorded?.judgment.kind;
+  if (kind === "linked" || kind === "unrelated") return kind;
+  return flags.reclassifiedUnrelated &&
+    prediction &&
+    prediction.createdAt >= holder.createdAt
+    ? "unrelated"
+    : "failed";
+}
+
+/** A waiting target with each named record shown by its shortcode. */
+function waitingTarget(
+  waiting: WaitingOn | null,
+  codeOf: ReadonlyMap<string, string>,
+) {
+  const code = (id: string | null) => (id ? (codeOf.get(id) ?? null) : null);
+  if (!waiting) return null;
+  switch (waiting.kind) {
+    case "email": {
+      const id = code(waiting.emailId);
+      return id ? { kind: "email" as const, emailId: id } : null;
+    }
+    case "order":
+      return {
+        kind: "order" as const,
+        orderId: waiting.orderId,
+        vendorId: code(waiting.vendorId),
+      };
+    case "payment":
+      return {
+        ...waiting,
+        vendorId: code(waiting.vendorId),
+        accountId: code(waiting.accountId),
+      };
+    case "purchase": {
+      const id = code(waiting.purchaseId);
+      return id ? { kind: "purchase" as const, purchaseId: id } : null;
+    }
+    default:
+      return { ...waiting, vendorId: code(waiting.vendorId) };
+  }
+}
+
+/** Record ids an outcome shows by shortcode: its Runs and waiting targets. */
+function outcomeReferenceIds(
+  recorded: readonly RecordedOutcome[],
+  holderId: string | null,
+) {
+  const ids = new Set<string>(holderId ? [holderId] : []);
+  for (const entry of recorded) {
+    ids.add(entry.runId);
+    if (entry.judgment.kind !== "unresolved" || !entry.judgment.waitingOn)
+      continue;
+    for (const [key, value] of Object.entries(entry.judgment.waitingOn))
+      if (
+        typeof value === "string" &&
+        ["emailId", "vendorId", "purchaseId", "accountId"].includes(key)
+      )
+        ids.add(value);
+  }
+  return [...ids];
+}
+
+/** Which import outcome an Email shows before its waiting details apply. */
+function importOutcomeKind(input: {
+  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>;
+  prediction: typeof emailClassificationObservation.$inferSelect | undefined;
+  holder: HoldingRun | undefined;
+  recorded: RecordedOutcome | undefined;
+  chosen: MailOutcomeJudgment | null;
+  judgment: MailOutcomeJudgment | undefined;
+  reclassifiedUnrelated: boolean;
   classification: MailboxClassification | null;
-  status: typeof email.$inferSelect.status;
-  reason: string | null;
+  accepted: boolean;
+  linked: boolean;
+}) {
+  const { judgment, reclassifiedUnrelated } = input;
+  if (input.accepted) return "imported";
+  if (
+    input.classification === "unrelated" &&
+    input.latestBySlot.has("assignment:classification")
+  )
+    return "unrelated";
+  const held = heldOutcome(input.holder, input.recorded, input.prediction, {
+    linked: input.linked,
+    decided: input.chosen !== null,
+    reclassifiedUnrelated,
+  });
+  if (held) return held;
+  if (input.linked) return "linked";
+  if (judgment?.kind === "unresolved")
+    return reclassifiedUnrelated
+      ? "unrelated"
+      : MAIL_IMPORT_GAP_OUTCOME[MAIL_IMPORT_GAP_EXECUTOR[judgment.category]];
+  return (
+    judgment?.kind ??
+    (input.classification === "unrelated" ? "unrelated" : "not_imported")
+  );
+}
+
+/**
+ * An Email's import outcome: accepted order evidence imported it; otherwise
+ * its holding Run, a member's choice or the latest recorded judgment of the
+ * current checksum decides, and an unresolved judgment maps its category to
+ * who acts next.
+ */
+function emailOutcomeDetail(input: {
+  row: typeof email.$inferSelect;
+  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>;
+  prediction: typeof emailClassificationObservation.$inferSelect | undefined;
+  recorded: readonly RecordedOutcome[];
+  holder: (HoldingRun & { shortcode: string }) | undefined;
+  codeOf: ReadonlyMap<string, string>;
+  classification: MailboxClassification | null;
+  accepted: boolean;
+  linked: boolean;
   askPurchaser: boolean;
   hasPurchaserDecision: boolean;
-  exhausted: boolean;
-  sender: string | null;
-  subject: string | null;
 }): EmailImportOutcomeDetail {
-  if (input.linked) {
-    return emailImportOutcomeDetail.parse({
-      outcome: "imported",
-      category: null,
-      executor: null,
-      reason: null,
-      waitingOn: null,
-      runId: null,
-    });
-  }
+  const { row, latestBySlot, prediction, holder, codeOf } = input;
+  const recorded = input.recorded[0];
+  const chosen = chosenMailOutcome(row, latestBySlot, recorded);
+  const judgment = chosen ?? recorded?.judgment;
+  const recordedAt = recorded?.completedAt;
+  const reclassifiedUnrelated =
+    !chosen &&
+    input.classification === "unrelated" &&
+    prediction?.classification === "unrelated" &&
+    (!recordedAt || prediction.createdAt >= recordedAt);
   if (
-    input.classification === "unrelated" ||
-    input.status === emailStatus.enum.excluded
-  ) {
-    return emailImportOutcomeDetail.parse({
-      outcome: "unrelated",
-      category: null,
-      executor: null,
-      reason: input.reason,
-      waitingOn: null,
-      runId: null,
-    });
-  }
-  if (input.askPurchaser && !input.hasPurchaserDecision) {
+    input.askPurchaser &&
+    !input.hasPurchaserDecision &&
+    !input.accepted &&
+    !input.linked
+  )
     return emailImportOutcomeDetail.parse({
       outcome: "needs_member",
       category: "identity_ambiguity",
       executor: "human",
-      reason: purchaserPromptSubject(input.sender, input.subject),
+      reason: purchaserPromptSubject(row.sender, row.subject),
       waitingOn: null,
-      runId: null,
+      runId: holder?.shortcode ?? null,
     });
-  }
-  if (input.exhausted) {
-    return emailImportOutcomeDetail.parse({
-      outcome: "unresolved_exhausted",
-      category: null,
-      executor: null,
-      reason: "Import attempts exhausted for this email revision.",
-      waitingOn: null,
-      runId: null,
-    });
-  }
+  const outcome = importOutcomeKind({
+    ...input,
+    recorded,
+    chosen,
+    judgment,
+    reclassifiedUnrelated,
+  });
+  const unresolved =
+    judgment?.kind === "unresolved" &&
+    !input.accepted &&
+    !input.linked &&
+    outcome !== "unrelated"
+      ? judgment
+      : null;
+  const waitingOn = waitingTarget(unresolved?.waitingOn ?? null, codeOf);
+  const missingTarget =
+    outcome === "waiting" &&
+    unresolved?.category === "missing_evidence" &&
+    !waitingOn;
+  const resolved = missingTarget ? "needs_research" : outcome;
+  // Unresolved agent retries without new evidence stop after the attempt
+  // budget at this checksum.
+  const unresolvedRuns = new Set(
+    input.recorded
+      .filter((entry) => entry.judgment.kind === "unresolved")
+      .map((entry) => entry.runId),
+  ).size;
+  const exhausted =
+    resolved === "needs_research" &&
+    !waitingOn &&
+    (importAttemptsExhausted(row) ||
+      unresolvedRuns >= MAIL_IMPORT_ATTEMPTS_PER_REVISION);
   return emailImportOutcomeDetail.parse({
-    outcome: "not_imported",
-    category: null,
-    executor: null,
-    reason: null,
-    waitingOn: null,
-    runId: null,
+    outcome: exhausted ? "unresolved_exhausted" : resolved,
+    category: unresolved?.category ?? null,
+    executor: exhausted
+      ? null
+      : missingTarget
+        ? "agent"
+        : unresolved
+          ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category]
+          : null,
+    reason:
+      unresolved?.reason ??
+      (judgment?.kind === "unrelated" ? judgment.reason : null),
+    waitingOn,
+    runId:
+      holder?.shortcode ??
+      (recorded ? (codeOf.get(recorded.runId) ?? null) : null),
   });
 }
 
@@ -307,6 +564,95 @@ async function syncEmailNeedsYou(
   }
 }
 
+/** Each merged Purchase id's live survivor, following chained merges. */
+async function mergeSurvivors(
+  q: ReturnType<typeof repositoryQueries>,
+  ids: readonly string[],
+) {
+  const survivorOf = new Map<string, string>();
+  let pending = [...ids];
+  for (let hop = 0; pending.length && hop < 8; hop++) {
+    const redirects = await q
+      .select({ id: entityIdentity.id, survivor: entityIdentity.mergedIntoId })
+      .from(entityIdentity)
+      .where(
+        and(
+          inArray(entityIdentity.id, pending),
+          sql`${entityIdentity.mergedIntoId} IS NOT NULL`,
+        ),
+      );
+    pending = [];
+    for (const { id, survivor } of redirects) {
+      if (!survivor) continue;
+      for (const [from, to] of survivorOf)
+        if (to === id) survivorOf.set(from, survivor);
+      survivorOf.set(id, survivor);
+      pending.push(survivor);
+    }
+  }
+  return survivorOf;
+}
+
+/** The recorded Mail import outcomes, holding Run and shortcodes an outcome reads. */
+async function loadOutcomeContext(
+  q: ReturnType<typeof repositoryQueries>,
+  row: typeof email.$inferSelect,
+) {
+  const [operations, holders] = await Promise.all([
+    q
+      .select({
+        runId: runOperation.runId,
+        completedAt: runOperation.completedAt,
+        result: runOperation.result,
+      })
+      .from(runOperation)
+      .where(
+        and(
+          eq(runOperation.kind, "target_outcome"),
+          sql`${runOperation.result}->'mailOutcome' IS NOT NULL`,
+          sql`${runOperation.result} #>> '{target,entityId}' = ${row.id}::text`,
+        ),
+      )
+      .orderBy(
+        sql`${runOperation.completedAt} DESC NULLS LAST`,
+        desc(runOperation.id),
+      ),
+    row.runId
+      ? q
+          .select({
+            id: run.id,
+            shortcode: run.shortcode,
+            status: run.status,
+            retiredAt: run.retiredAt,
+            createdAt: run.createdAt,
+          })
+          .from(run)
+          .where(
+            and(
+              eq(run.id, row.runId),
+              eq(run.purpose, "mail_import"),
+              notDeleted(run),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+  const recorded = recordedMailOutcomes(operations, row);
+  const holder = holders[0];
+  const referenceIds = outcomeReferenceIds(recorded, holder?.id ?? null);
+  const codes = referenceIds.length
+    ? await q
+        .select({ id: entityIdentity.id, shortcode: entityIdentity.shortcode })
+        .from(entityIdentity)
+        .where(inArray(entityIdentity.id, referenceIds))
+    : [];
+  const codeOf = new Map(
+    codes.flatMap((entry) =>
+      entry.shortcode ? [[entry.id, entry.shortcode] as const] : [],
+    ),
+  );
+  return { recorded, holder, codeOf };
+}
+
 /**
  * Direct transactional replacement for `emailState` reconciler (ADR 0036).
  * Collapses email state reconciliation to direct updates of `Email`,
@@ -341,12 +687,18 @@ export async function reconcileEmail(
     q
       .select()
       .from(emailClassificationObservation)
-      .where(eq(emailClassificationObservation.emailId, row.id))
+      .where(
+        and(
+          eq(emailClassificationObservation.emailId, row.id),
+          eq(emailClassificationObservation.application, "applied"),
+          sql`${emailClassificationObservation.checksum} IS NOT DISTINCT FROM ${row.checksum}`,
+        ),
+      )
       .orderBy(
         desc(emailClassificationObservation.createdAt),
         desc(emailClassificationObservation.id),
       )
-      .limit(5),
+      .limit(1),
     q
       .select()
       .from(decision)
@@ -374,7 +726,7 @@ export async function reconcileEmail(
   const resolvedClass = resolveEmailClassification(
     row,
     latestBySlot,
-    predictions[0],
+    predictions,
   );
   const nextClassification = resolvedClass.classification;
   const nextStage = resolvedClass.stage;
@@ -425,6 +777,28 @@ export async function reconcileEmail(
       proposedBy: normalizeLinkProposer(parsed.data.proposedBy ?? d.actorKind),
     });
   }
+  // A choice on a retained event follows the event's original to the Email
+  // that holds it now, whichever Email it was recorded on.
+  const eventLinks = emailLinkDecisionsReadForEmail(sql`${row.id}::uuid`);
+  for (const held of await q
+    .select()
+    .from(eventLinks)
+    .where(and(eq(eventLinks.emailId, row.id), eq(eventLinks.active, true)))) {
+    if (factInputs.some((fact) => fact.decisionId === held.id)) continue;
+    const kind = linkDecisionValue.shape.decision.safeParse(held.decision);
+    if (!kind.success) continue;
+    linkedPurchaseIds.add(held.purchaseId);
+    factInputs.push({
+      purchaseId: held.purchaseId,
+      eventId: held.eventId,
+      decisionId: held.id,
+      kind: kind.data,
+      changed: row.checksum != null && held.evidenceChecksum !== row.checksum,
+      proposedBy: normalizeLinkProposer(
+        held.proposedBy ?? (held.authority === "member" ? "member" : "system"),
+      ),
+    });
+  }
 
   const shipmentLinks = shipmentLinksMap.get(row.id) ?? [];
   for (const sl of shipmentLinks) {
@@ -439,6 +813,11 @@ export async function reconcileEmail(
     });
   }
 
+  // A merged Purchase's links, evidence and dismissals follow its survivor.
+  const survivorOf = await mergeSurvivors(q, [...linkedPurchaseIds]);
+  for (const fact of factInputs)
+    fact.purchaseId = survivorOf.get(fact.purchaseId) ?? fact.purchaseId;
+  for (const survivor of survivorOf.values()) linkedPurchaseIds.add(survivor);
   const purchaseIdList = [...linkedPurchaseIds].map((pid) =>
     parseEntityId("purchase", pid),
   );
@@ -518,15 +897,12 @@ export async function reconcileEmail(
   const linked = links.some((l) => l.state === "linked");
 
   // 3. Determine Email status and dismiss/open NeedsYouQuestion.
-  let nextStatus = row.status;
-  if (
-    row.status !== emailStatus.enum.excluded &&
-    row.status !== emailStatus.enum.deleted
-  ) {
-    if (linked || nextClassification === "unrelated") {
-      nextStatus = emailStatus.enum.completed;
-    }
-  }
+  // Import operations own an Email's status; reconciliation only settles an
+  // `unsettled` import once its outcome is linked.
+  const nextStatus =
+    row.status === emailStatus.enum.unsettled && linked
+      ? emailStatus.enum.completed
+      : row.status;
 
   const hasPurchaserDecision =
     latestBySlot.get("assignment:purchaser")?.kind === "set";
@@ -564,23 +940,19 @@ export async function reconcileEmail(
   }
 
   // 5. Refresh EmailReadSnapshot.relationshipFacts directly.
-  const attemptCount =
-    row.importAttempts &&
-    typeof row.importAttempts === "object" &&
-    "count" in row.importAttempts &&
-    typeof row.importAttempts.count === "number"
-      ? row.importAttempts.count
-      : 0;
-  const outcomeDetail = buildEmailOutcomeDetail({
-    linked,
+  const { recorded, holder, codeOf } = await loadOutcomeContext(q, row);
+  const outcomeDetail = emailOutcomeDetail({
+    row,
+    latestBySlot,
+    prediction: predictions[0],
+    recorded,
+    holder,
+    codeOf,
     classification: nextClassification,
-    status: nextStatus,
-    reason: nextReason,
+    accepted: facts.some((fact) => fact.kind === "accepted"),
+    linked,
     askPurchaser: Boolean(options?.askPurchaser),
     hasPurchaserDecision,
-    exhausted: attemptCount >= 2,
-    sender: row.sender,
-    subject: row.subject,
   });
 
   const relationshipFacts = emailRelationshipResult.parse({

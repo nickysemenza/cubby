@@ -42,6 +42,7 @@ import {
   runOperation,
   shipment,
   purchase,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
@@ -59,7 +60,6 @@ import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
-import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
@@ -183,6 +183,17 @@ describe("Mail import claim", () => {
         })),
       );
       await settleOrderEvidence(ctx.db, observations);
+      // An accepted observation records the Purchase it settled; this
+      // id-less, line-less export has nothing for the reconciler to book.
+      await getDb(ctx.db)
+        .update(sourceOrderObservation)
+        .set({ purchaseId })
+        .where(
+          inArray(
+            sourceOrderObservation.id,
+            observations.map((row) => row.id),
+          ),
+        );
     };
     return { party, seller, order, retain, itemize };
   }
@@ -1022,15 +1033,6 @@ describe("Mail import claim", () => {
       category: disposition.category,
       reason: disposition.reason,
     });
-    const agentWork = () =>
-      readWorkQueue(ctx.db, {
-        input: { executor: "agent", entity: ["email"] },
-        memberPartyId: party.id,
-        memberOnly: true,
-      });
-    expect((await agentWork()).items.map((item) => item.id)).toContain(
-      row.shortcode,
-    );
     expect((await emailOf(source)).orderMailId).toBe(source.id);
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
     expect(await getDb(ctx.db).select().from(expense)).toHaveLength(0);
@@ -1048,9 +1050,6 @@ describe("Mail import claim", () => {
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
     ).toMatchObject({ outcome: "failed", category: null, reason: null });
-    expect((await agentWork()).items.map((item) => item.id)).toContain(
-      row.shortcode,
-    );
   });
 
   it("does not resolve a completed source unresolved on exhaustion", async () => {

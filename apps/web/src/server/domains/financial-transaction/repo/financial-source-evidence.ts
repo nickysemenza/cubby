@@ -715,6 +715,14 @@ export async function acceptFreshFinancialSources(
       (owner) => owner.id,
     ).map((owner) => ({ owner, transactionId })),
   );
+  const booked = requestedRows(
+    accepting.map(({ owner, transactionId }) => ({
+      id: owner.id,
+      accepted: transactionId,
+    })),
+    { id: "uuid", accepted: "uuid" },
+    "booked",
+  );
   const admitted = accepting.length
     ? await repositoryQueries(tx)
         .update(sourceTransactionRecord)
@@ -734,7 +742,12 @@ export async function acceptFreshFinancialSources(
               sourceTransactionRecord.id,
               accepting.map(({ owner }) => owner.id),
             ),
-            isNull(sourceTransactionRecord.acceptedTransactionId),
+            or(
+              isNull(sourceTransactionRecord.acceptedTransactionId),
+              // The bank write already booked this occurrence for the same
+              // new transaction inside this lock (`createBankTransactions`).
+              sql`(${sourceTransactionRecord.id}, ${sourceTransactionRecord.acceptedTransactionId}) IN (SELECT ${booked.col("id")}, ${booked.col("accepted")} FROM ${booked.from})`,
+            ),
           ),
         )
         .returning()

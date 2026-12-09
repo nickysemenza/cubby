@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { withConnection } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { run as runTable } from "~/server/db/schema";
 import { retainedMailFixture } from "~/server/domains/purchase-import/operations/order-import.fixtures";
 import { requireActor } from "~/server/http/request-context";
@@ -102,8 +103,10 @@ describe("MCP write connection budget", () => {
     };
     const locked = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    // A concurrent money writer holds the money lock: a reconciliation Sweep
+    // starts without waiting on it (ADR 0036).
     const blocker = getDb(ctx.db).transaction(async (tx) => {
-      await tx.execute(sql`LOCK TABLE "ScopeState" IN ACCESS EXCLUSIVE MODE`);
+      await acquireMoneyLock(tx);
       locked.resolve();
       await release.promise;
     });
@@ -318,7 +321,7 @@ describe("MCP write connection budget", () => {
       field: "itemizationExpectation",
     };
     const { basis } = await readResearchBasis(ctx.db, target);
-    await call("suggestions", {
+    await call("field_authority", {
       action: "research",
       input: {
         ...target,

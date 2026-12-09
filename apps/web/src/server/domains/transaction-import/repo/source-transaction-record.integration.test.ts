@@ -61,6 +61,7 @@ import {
 import {
   listSourceTransactionRecords,
   listTransactionImports,
+  resolveOccurrenceAccountForManualAcceptance,
 } from "./source-transaction-record.fixtures";
 
 const rowInput = (
@@ -1045,12 +1046,10 @@ describe("statement row ledger", () => {
         sourceAliases: [],
       })
     ).output;
-    await updateThroughKernel(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
       row.id,
-      { accountId: account.id },
+      account.id,
     );
     await expect(
       createRepoEntity(ctx, "financialTransaction", {
@@ -1122,14 +1121,10 @@ describe("statement row ledger", () => {
       (observation) => observation.id !== row.id,
     );
     if (!racing) throw new Error("Synthetic race observation missing");
-    await updateThroughKernel(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
       racing.id,
-      {
-        accountId: account.id,
-      },
+      account.id,
     );
     const outcomes = await Promise.allSettled([
       createRepoEntity(ctx, "financialTransaction", {

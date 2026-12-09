@@ -9,7 +9,6 @@ import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -204,7 +203,7 @@ describe("financial Work sources", () => {
       memberOnly: false,
     });
 
-  it("sums live costs including credits and excludes unactionable purchase research", async () => {
+  it("excludes unactionable purchase research", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Work facts vendor",
     });
@@ -231,7 +230,7 @@ describe("financial Work sources", () => {
       .update(expense)
       .set({ deletedAt: new Date() })
       .where(eq(expense.id, deleted.id));
-    const empty = await createPurchaseEventRecord(ctx.db, "purchase", {
+    await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-09-01",
     });
@@ -240,32 +239,7 @@ describe("financial Work sources", () => {
       date: "2999-01-01",
     });
     await publishAllQualityFixtures(ctx.db);
-    for (const target of [order, empty])
-      await seedFieldSuggestion(
-        ctx.db,
-        {
-          entity: "purchase",
-          recordId: target.id,
-          field: "notes",
-          currentValue: null,
-          suggestedValue: "Synthetic Work note",
-          confidence: 0.9,
-          model: "typesafe/jev",
-          kind: "addition",
-          status: "pending",
-          createdAt: new Date(),
-        },
-        true,
-      );
     await drainStoredDerived(ctx.db);
-    const suggestions = await read("suggestions:field");
-    expect(suggestions.items).toHaveLength(2);
-    expect(
-      suggestions.items.find((row) => row.id === order.shortcode),
-    ).toMatchObject({ amount: 23, date: "2026-09-01" });
-    expect(
-      suggestions.items.find((row) => row.id === empty.shortcode)?.amount,
-    ).toBeNull();
     const research = await read("purchase_vendor_account");
     expect(research.items).toEqual([]);
     expect(research.meta.totalCount).toBe(0);

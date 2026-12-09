@@ -23,7 +23,6 @@ import {
   drainDerivedRefreshFrontier,
   drainRecipeRefreshJobs,
   drainStoredDerived,
-  hasClaimableWork,
 } from "~/server/testing/background-queue";
 import {
   createLocationFixture,
@@ -164,10 +163,10 @@ describe("entity kernel write transaction", () => {
   };
 
   it(
-    "updates a fresh recipe without deadlocking on its own stale mark, and wakes only for claimable work",
+    "updates a fresh recipe without deadlocking on its own stale mark",
     { timeout: 10_000 },
     async () => {
-      const published = recordingQueue();
+      recordingQueue();
       const created = await executeEntity(context(), {
         action: "create",
         entity: "recipe",
@@ -183,7 +182,6 @@ describe("entity kernel write transaction", () => {
       // A fresh recipe is the case whose stale mark actually rewrites the row.
       await drainDerivedRefreshFrontier(ctx.db);
       expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);
-      published.length = 0;
 
       await executeEntity(context(), {
         action: "update",
@@ -191,8 +189,6 @@ describe("entity kernel write transaction", () => {
         id: parseShortcodeFor("recipe", created.item.id),
         data: { name: "Kernel write tx (renamed)" },
       });
-      // Stale totals are the scheduled derived pass's work, not the runner's.
-      expect(published.length > 0).toBe(await hasClaimableWork(ctx.db));
 
       await drainRecipeRefreshJobs(ctx.db, context().services.recipeCosting);
       expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);

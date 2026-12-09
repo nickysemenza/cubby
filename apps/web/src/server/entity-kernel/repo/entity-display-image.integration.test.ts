@@ -53,7 +53,10 @@ import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { listSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { createFinancialEvidenceFixture } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -134,16 +137,10 @@ describe("entity display image resolver", () => {
       (row) => row.id === record.shortcode,
     );
     if (!evidence) throw new Error("Synthetic source projection missing");
-    await updateSourceTransactionRecords(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      {
-        selector: {
-          source: evidence.source,
-          externalIds: [evidence.externalId],
-        },
-        data: { accountId: account.output.id },
-      },
-      ctx.actor,
+      evidence.id,
+      account.output.id,
     );
     const transaction = await createRepoEntity(ctx, "financialTransaction", {
       accountId: account.output.id,
