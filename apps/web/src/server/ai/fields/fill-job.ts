@@ -14,13 +14,6 @@ import { systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { runEntityId } from "@cubby/schemas/identifiers";
-import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
-import type { KernelAuditProvenance } from "@cubby/schemas/kernel/machinery";
-import {
-  decisionChannel,
-  decisionKind,
-  type DecisionKind,
-} from "@cubby/schemas/kernel/stage";
 import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -47,7 +40,6 @@ import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { withKernelApply } from "~/server/db/kernel-apply-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -61,7 +53,6 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
-import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
 import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
 import {
@@ -76,8 +67,13 @@ import {
   runSummaryInput,
   summarizesRun,
 } from "./analysis";
-import type { FieldAskInput } from "./ask";
-import { fieldAnswer, type FieldAnswer } from "./repo/field-answer";
+import type { FieldAskInput } from "./field-question";
+import {
+  FIELD_RESEARCH_FEATURE,
+  fieldAnswer,
+  type FieldAnswer,
+} from "./repo/field-answer";
+import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   fieldsPlanOf,
   type EntityFieldsPlan,
@@ -90,7 +86,14 @@ import {
   personHeldAtSql,
   type Precedent,
 } from "./repo/precedents";
-import { loadInheritedFields } from "./research";
+import {
+  decisionChannel,
+  decisionKind,
+  FIELDS_SCOPE,
+  recordScopeKey,
+  type DecisionKind,
+  type FieldAuditProvenance,
+} from "./repo/provenance-keys";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 7;
@@ -104,6 +107,11 @@ export type FieldFillJobInput = {
   /** Only these fields; all of the entity's fill fields when omitted. */
   fields?: readonly string[];
   runId?: string | null;
+};
+
+/** Test seam: a synthetic producer answers in place of the decision model. */
+export type FieldFillPorts = {
+  produce?: (input: FieldAskInput) => Promise<FieldAnswer>;
 };
 
 export type FieldFillOutcome = {
@@ -298,6 +306,9 @@ async function readQueryEmbedding(
 const answerHash = (feature: string, promptVersion: string, input: unknown) =>
   sha256CanonicalJson(jsonSnapshot.parse({ feature, promptVersion, input }));
 
+/** The research Answer's prompt version (ADR 0031). */
+export const FIELD_RESEARCH_PROMPT_VERSION = "1";
+
 async function storedAnswer(db: Database, inputHash: string) {
   const [row] = await repositoryQueries(db)
     .select({ output: answer.output })
@@ -306,11 +317,31 @@ async function storedAnswer(db: Database, inputHash: string) {
   return row?.output;
 }
 
+/**
+ * The research question's `Answer` key: the field's basis without the field
+ * itself (`research-record.ts`), so research that changes the basis retires it.
+ */
+export const fieldResearchHash = (input: {
+  entity: string;
+  field: string;
+  recordId: string;
+  row: Record<string, unknown>;
+}) =>
+  answerHash(FIELD_RESEARCH_FEATURE, FIELD_RESEARCH_PROMPT_VERSION, {
+    entity: input.entity,
+    field: input.field,
+    recordId: input.recordId,
+    row: Object.fromEntries(
+      Object.entries(input.row).filter(([key]) => key !== input.field),
+    ),
+  });
+
 /** The field question's Answer: the stored one for this input, or a new one. */
 async function fieldQuestionAnswer(
   db: Database,
   input: FieldAskInput,
   runId: string | null,
+  ports: FieldFillPorts,
 ): Promise<
   | { kind: "answered"; inputHash: string; output: FieldAnswer }
   | { kind: "skipped"; reason: string }
@@ -324,6 +355,34 @@ async function fieldQuestionAnswer(
   const stored = fieldAnswer.safeParse(await storedAnswer(db, inputHash));
   if (stored.success)
     return { kind: "answered", inputHash, output: stored.data };
+  // A Member session's research over this basis answers before the model.
+  const researchHash = await fieldResearchHash(input);
+  const researched = fieldAnswer.safeParse(
+    await storedAnswer(db, researchHash),
+  );
+  if (researched.success)
+    return {
+      kind: "answered",
+      inputHash: researchHash,
+      output: researched.data,
+    };
+  if (ports.produce) {
+    const output = fieldAnswer.parse(await ports.produce(input));
+    await repositoryQueries(db)
+      .insert(answer)
+      .values({
+        inputHash,
+        feature: feature.feature,
+        producer: "model",
+        promptVersion: feature.promptVersion,
+        output,
+        runId,
+        field: input.field,
+        recordKey: recordScopeKey(input.entity, input.recordId),
+      })
+      .onConflictDoNothing();
+    return { kind: "answered", inputHash, output };
+  }
   const [prepared] = await prepareFieldQuestions(db, [input], {
     readQueryEmbedding: (_input, text) => readQueryEmbedding(db, text),
   });
@@ -441,35 +500,35 @@ async function writeFieldValue(
         };
       }
     }
-    const provenance: KernelAuditProvenance = {
+    const provenance: FieldAuditProvenance = {
       scope: { kind: FIELDS_SCOPE, key: subject },
       version: FIELD_FILL_VERSION,
       inputs: [{ kind: "answer", inputHash }],
     };
-    const actor = systemActor();
-    await withKernelApply(
-      provenance,
-      async () => {
-        // SAFETY: the plan lists only columns of this table.
-        await repositoryQueries(tx)
-          .update(plan.table)
-          .set({ [field.key]: value } as never)
-          .where(eq(plan.table.id, recordId));
-        if (isAuditableEntity(plan.entity))
-          await logAuditEntry(
-            tx,
-            runId ? { ...actor, runId: runEntityId.parse(runId) } : actor,
-            {
-              entityKind: plan.entity,
-              entityId: recordId,
-              action: "update",
-              changes: { [field.key]: { from: current, to: value } },
-            },
-          );
-      },
-      undefined,
-      [{ kind: FIELDS_SCOPE, key: subject }],
-    );
+    // SAFETY: the plan lists only columns of this table.
+    await repositoryQueries(tx)
+      .update(plan.table)
+      .set({ [field.key]: value } as never)
+      .where(eq(plan.table.id, recordId));
+    // The audit row's provenance names the Answer, so Why this value
+    // (`field-origin.ts`) attributes the value to Cubby.
+    if (isAuditableEntity(plan.entity)) {
+      const actor = systemActor();
+      await repositoryQueries(tx)
+        .insert(auditLog)
+        .values({
+          entityKind: plan.entity,
+          entityId: recordId,
+          action: "update",
+          changes: { [field.key]: { from: current, to: value } },
+          userId: actor.userId,
+          channel: actor.channel,
+          oauthClientId: actor.oauthClientId,
+          deviceId: actor.deviceId,
+          runId: runId ? runEntityId.parse(runId) : null,
+          provenance,
+        });
+    }
     return { kind: "written" };
   });
 }
@@ -484,6 +543,7 @@ async function writeFieldValue(
 export async function runFieldFillJob(
   db: Database,
   input: FieldFillJobInput,
+  ports: FieldFillPorts = {},
 ): Promise<FieldFillOutcome[]> {
   const plan = fieldsPlanOf(input.entity);
   if (!plan) throw new Error(`${input.entity} has no AI fields`);
@@ -532,7 +592,7 @@ export async function runFieldFillJob(
         ? await readPrecedents(db, plan, field, row)
         : [],
     };
-    const answered = await fieldQuestionAnswer(db, askInput, runId);
+    const answered = await fieldQuestionAnswer(db, askInput, runId, ports);
     if (answered.kind === "skipped") {
       outcomes.push({
         field: field.key,

@@ -10,12 +10,6 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { FieldGuess, FieldOrigin } from "@cubby/schemas/field-authority";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
-import { recordScopeKey } from "@cubby/schemas/kernel/capability";
-import {
-  decisionActorKind,
-  decisionChannel,
-  decisionKind,
-} from "@cubby/schemas/kernel/stage";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -27,6 +21,12 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { fieldPlan, type FieldsRow } from "./plan";
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+  recordScopeKey,
+} from "./provenance-keys";
 import { readStoredRows } from "./stored-field";
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");

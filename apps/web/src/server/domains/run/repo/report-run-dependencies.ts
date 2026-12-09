@@ -13,10 +13,11 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
+import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
-import { run as runTable } from "~/server/db/schema";
+import { run as runTable, runOperation, runStep } from "~/server/db/schema";
 import { loadRunReportedWork } from "~/server/domains/run/repo/import-review-gaps";
 import {
   aiUsageBlocks,
@@ -25,6 +26,7 @@ import {
   isImportReportSlot,
   liveProgressBlocks,
   runDiagnosticsBlocks,
+  type RunWork,
   runFindingBlocks,
   runLogBlocks,
   runStepsBlocks,
@@ -49,9 +51,46 @@ import {
 } from "~/server/generic/entity-report/repo/dependency";
 import { runId } from "~/server/generic/entity-report/repo/record-dependencies";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { runWork } from "~/server/kernel/api";
 
 const PAGE_SIZE = 25;
+
+const ENDED_STEP_STATES: readonly string[] = ["done", "failed"];
+const ENDED_OPERATION_STATES: readonly string[] = ["completed", "failed"];
+
+/** A Run's steps and durable operations, straight from `RunStep` and `RunOperation`. */
+async function runWork(db: Database, id: string): Promise<RunWork> {
+  const q = getDb(db);
+  const [steps, operations] = await Promise.all([
+    q
+      .select({
+        key: runStep.key,
+        label: runStep.label,
+        state: runStep.state,
+        pausedReason: runStep.pausedReason,
+        errors: runStep.errors,
+      })
+      .from(runStep)
+      .where(sql`${runStep.runId} = ${id}::uuid`)
+      .orderBy(runStep.position),
+    q
+      .select({
+        operationId: runOperation.operationId,
+        kind: runOperation.kind,
+        state: runOperation.state,
+        error: runOperation.error,
+      })
+      .from(runOperation)
+      .where(sql`${runOperation.runId} = ${id}::uuid`)
+      .orderBy(runOperation.startedAt),
+  ]);
+  return {
+    steps: steps.map(({ errors, ...step }) => ({
+      ...step,
+      lastError: errors.at(-1)?.message ?? null,
+    })),
+    operations,
+  };
+}
 
 type ReportRunHeader = Pick<
   typeof runTable.$inferSelect,
@@ -253,19 +292,15 @@ export const RUN_REPORTS = {
       loadRunReportedWork(db, id),
       runWork(db, id),
     ]);
-    const open = (row: { stage: string }) =>
-      row.stage !== "done" && row.stage !== "ended";
-    const current = {
-      ...work,
-      scopes: work.scopes.filter(open),
-      asks: work.asks.filter(open),
-      passes: work.passes.filter(open),
+    const current: RunWork = {
+      steps: work.steps.filter((row) => !ENDED_STEP_STATES.includes(row.state)),
+      operations: work.operations.filter(
+        (row) => !ENDED_OPERATION_STATES.includes(row.state),
+      ),
     };
     return {
       blocks: [
-        ...(current.scopes.length ||
-        current.asks.length ||
-        current.passes.length
+        ...(current.steps.length || current.operations.length
           ? runDiagnosticsBlocks(current)
           : []),
         ...runFindingBlocks(evidence),

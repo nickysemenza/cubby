@@ -35,9 +35,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
+import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { lockWrites, changed } from "~/server/kernel/api";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -415,14 +415,6 @@ export async function finishStepRunRow(
 ) {
   return withTransactionDatabase(db, async (tx) => {
     const failed = outcome.failedLabels.length > 0;
-    const write = {
-      table: run,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "failureCode"],
-    };
-    // Revisions before the Run row, the order a kernel apply takes.
-    await lockWrites(tx, write);
     const [finished] = await getDb(tx)
       .update(run)
       .set({
@@ -439,7 +431,7 @@ export async function finishStepRunRow(
       )
       .returning({ id: run.id, purpose: run.purpose, trigger: run.trigger });
     if (finished) {
-      await changed(tx, write);
+      await queueRunSummary(tx, runId);
       await recordChange(tx, {
         kind: finished.purpose === "derived_refresh" ? "projection" : "source",
         categories: ["run"],

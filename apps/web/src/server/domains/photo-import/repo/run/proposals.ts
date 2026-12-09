@@ -57,6 +57,7 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import type { Database } from "~/server/db";
 import {
   productBrandNameSql,
@@ -115,7 +116,6 @@ import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/r
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide } from "~/server/kernel/api";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 function normalizeReview(review: PhotoGroupReview | null | undefined) {
@@ -1265,7 +1265,7 @@ async function recordPhotoBrandRejection(
             "vendor",
             suggestion.value,
           );
-          await decide(txDb, actor, [
+          await appendDecisions(txDb, actor, [
             {
               channel: "veto",
               kind: "veto",

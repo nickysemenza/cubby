@@ -9,8 +9,7 @@ import { derivedSnapshotPass } from "./derived-snapshot-pass";
 import { drainPass } from "./drain-pass";
 /**
  * The workflow module's passes: retention, purchase admission, scheduled
- * daytime actions, snapshot maintenance, automatic Product covers, and hosted
- * turn retirement.
+ * daytime actions, snapshot maintenance and automatic Product covers.
  */
 import { locationInventoryPass } from "./location-inventory-pass";
 import { productCoverLookupPass } from "./product-cover-lookup-pass";
@@ -20,7 +19,6 @@ import {
   recordedOrderHistoryPass,
 } from "./purchase-discovery-pass";
 import { retentionPass } from "./retention-pass";
-import { hostedTurnRetirementPass } from "./runs/hosted-turn-retirement-pass";
 import {
   dailyMaintenancePass,
   fundingResumePass,
@@ -40,7 +38,6 @@ const WORKFLOW_PASSES: readonly Pass[] = [
   recordedOrderHistoryPass,
   mailboxDiscoveryPass,
   mailAdmissionReleasePass,
-  hostedTurnRetirementPass,
   recheckCausePass,
   probeReleasePass,
   fundingResumePass,

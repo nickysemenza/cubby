@@ -20,14 +20,13 @@ import { precedentLines } from "~/server/ai/fields/repo/precedents";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
+import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db";
 import { prepareSuggestionClassification } from "~/server/domains/spending-category/repo/classification-field-policy";
+import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import type { Produced } from "~/server/kernel/declare";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
-import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
 
-import type { FieldAskInput } from "./ask";
+import type { FieldAskInput, Produced } from "./field-question";
 import { createProductCategoryOptionsReader } from "./registry";
 import type { FieldAnswer } from "./repo/field-answer";
 import { readStoredRows, storedReferenceId } from "./repo/stored-field";

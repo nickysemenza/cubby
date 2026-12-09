@@ -17,7 +17,10 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { reconcileNow } from "~/server/kernel/api";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 const SUGGESTION_SWEEP_PAGE_SIZE = 100;
 
@@ -58,8 +61,8 @@ export type RosterSuggestionTargetsPageResult = {
 };
 
 /**
- * Reconciles one bounded page of listed records and links the field Asks to the
- * owning Sweep.
+ * Queues the `fields` job for one bounded page of listed records, owned by
+ * the Sweep.
  */
 export async function rosterSuggestionTargetsPage(
   db: Database,
@@ -95,16 +98,15 @@ export async function rosterSuggestionTargetsPage(
     queued += input.fields.length;
     uniqueEntityIds.add(recordId);
   }
-  if (uniqueEntityIds.size > 0) {
-    await reconcileNow(
-      db,
-      [...uniqueEntityIds].map((entityId) => ({
-        kind: "fields",
-        key: `${input.entity}:${entityId}`,
-      })),
-      { runId },
-    );
-  }
+  for (const recordId of uniqueEntityIds)
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "field_fill",
+      entity: input.entity,
+      recordId,
+      fields: input.fields,
+      runId,
+    });
   return {
     queued,
     rowsSeen,

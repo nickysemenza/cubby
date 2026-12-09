@@ -4,7 +4,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
@@ -13,7 +13,6 @@ import {
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
-import { householdWrite } from "~/server/kernel/gate";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
 const receiptScopeOf = (actor: ActorContext) => actor.agentId ?? "member";
@@ -102,6 +101,5 @@ export async function recordSessionOperation<T>(
     await completeOperation(q, key, output);
     return output;
   };
-  // Member writes acquire the household gate before the receipt Run lock.
-  return options.external ? execute(db) : householdWrite(db, execute);
+  return options.external ? execute(db) : withTransactionDatabase(db, execute);
 }

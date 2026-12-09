@@ -28,7 +28,11 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { getDb, databaseForTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   run as runTable,
@@ -65,7 +69,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 /**
@@ -82,10 +85,11 @@ type LockedTarget = Pick<
   "id" | "imageId" | "state" | "outcome" | "commitReceipt"
 >;
 
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { fieldPlan } from "~/server/ai/fields/repo/plan";
 import { effectivePhotoGroupConcern } from "~/server/domains/photo-import/repo/photo-correctness";
 import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/server/domains/purchase-import/repo/retained-product-reconsideration";
-import { decide, changed } from "~/server/kernel/api";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
 
 type ResolvedAttach = {
   code: ImageShortcode;
@@ -453,7 +457,7 @@ async function resolveProduct(
             };
           }),
       );
-      await decide(txDb, actor, decisions);
+      await appendDecisions(txDb, actor, decisions);
       return { id: input.product.existingId, fieldSuggestions: suggestions };
     }
     return { id: input.product.existingId };
@@ -713,12 +717,7 @@ async function completeRunIfDone(
         endedAt: now,
       })
       .where(eq(runTable.id, scope.public.runId));
-    await changed(txDb, {
-      table: runTable,
-      entity: "run",
-      ids: [scope.public.runId],
-      columns: ["status", "endedAt", "failureCode"],
-    });
+    await queueRunSummary(txDb, scope.public.runId);
   } else {
     await getDb(txDb)
       .update(runTable)
@@ -920,7 +919,7 @@ export async function commitPhotoGroup(
           !(await committedGroupTargets(db, scope, input.groupKey)).length,
       },
       ({ exactRetry }) =>
-        withHouseholdWrite(db, async (tx) => {
+        withTransaction(db, async (tx) => {
           const result = await doCommit(
             tx,
             servicesFor,

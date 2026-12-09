@@ -2,9 +2,6 @@
  * Run execution predicates over RunDO-hosted Runs (`Run.commitSeq IS NOT NULL`)
  * and prepared-import Work scopes.
  */
-import { PREPARED_IMPORT_SCOPE } from "@cubby/schemas/kernel/background-work";
-import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { resolveStage, type KernelGap } from "@cubby/schemas/kernel/stage";
 import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
 import {
   runPurpose,
@@ -18,8 +15,14 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-import { memberRunIdSql, PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import { isoText } from "~/server/kernel/sql-time";
+import {
+  isoText,
+  memberRunIdSql,
+  PASS_MEMBER_KEY,
+} from "~/server/domains/run/repo/run-timing";
+
+/** Matches `PREPARED_IMPORT_SCOPE` in the kernel background-work vocabulary. */
+const PREPARED_IMPORT_SCOPE = "preparedImport";
 
 export const PREPARED_IMPORT_WAIT =
   "Prepared, waiting for a member to approve and import";
@@ -54,7 +57,7 @@ const preparedImportReadyGap = {
   until: null,
   inputHash: null,
   actions: [],
-} satisfies Omit<KernelGap, "since">;
+};
 const preparedImportHeldGap = {
   kind: "decision",
   input:
@@ -67,22 +70,10 @@ const preparedImportHeldGap = {
   until: null,
   inputHash: null,
   actions: [],
-} satisfies Omit<KernelGap, "since" | "cohort">;
-
-const preparedImportStage = {
-  ready: resolveStage({
-    ended: false,
-    working: false,
-    stuck: false,
-    gaps: [preparedImportReadyGap],
-  }),
-  held: resolveStage({
-    ended: false,
-    working: false,
-    stuck: false,
-    gaps: [preparedImportHeldGap],
-  }),
 };
+
+/** The stage the first gap implies: a member hold needs you, evidence waits. */
+const preparedImportStage = { ready: "waiting", held: "needs_you" } as const;
 
 /**
  * A prepare receipt is ready when it lists at least one order and every order
@@ -207,11 +198,8 @@ export const runHasLivePass = (input: {
     AND (r.progress->>'attempt') = (${input.generation})::text
     ${input.requireAttempt ? sql`AND (coalesce((r.progress->>'attempt')::int, 0) > 1 OR r."commitSeq" > 0)` : sql``})`;
 
-/** The frozen future funding deadline of a Run's kernel or RunDO work, or all work when unscoped. */
-export const fundingWaitUntilSql = (runId?: SQL): SQL => sql`least(
-  (SELECT min(a."availableAt") FROM "Ask" a WHERE a.state = ${askState.enum.queued}
-    AND a."waitCause" = ${kernelWaitCause.enum.funding} AND a."cancelledAt" IS NULL AND a."availableAt" > now()
-    ${runId ? sql`AND EXISTS (SELECT 1 FROM "AskScope" s WHERE s."askId" = a.id AND s."runId" = ${runId})` : sql``}),
+/** The frozen future funding deadline of a Run's RunDO work, or all work when unscoped. */
+export const fundingWaitUntilSql = (runId?: SQL): SQL => sql`(
   (SELECT min(((r.progress->>'fundingWaitUntil')::timestamptz AT TIME ZONE 'UTC'))
     FROM "Run" r WHERE r."commitSeq" IS NOT NULL
     AND r.status = ${runStatus.enum.paused_auth}

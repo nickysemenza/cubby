@@ -4,8 +4,7 @@ import { type SQL } from "drizzle-orm";
 
 import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
-import { withWorkContext, inWorkContext } from "~/server/kernel/context";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
+import { WorkSupersededError } from "~/server/errors/work-errors";
 
 /** What an executing claim lends workflow code: a fence for open transactions and a pre-provider check. */
 type ExecutionClaim = Readonly<{
@@ -22,7 +21,7 @@ type ExecutionFence = Readonly<{
 }>;
 
 /**
- * One Run's execution under its kernel Pass. Workflow code reads
+ * One Run's execution under its claim. Workflow code reads
  * the generation it runs under and fences its writes on `live`.
  */
 export type RunExecution = Readonly<{
@@ -47,8 +46,7 @@ type WorkflowExecution = ExecutionFence &
 const execution = new AsyncLocalStorage<
   ExecutionFence & { run: RunExecution | null }
 >();
-export const hasWorkflowExecution = () =>
-  execution.getStore() !== undefined || inWorkContext();
+export const hasWorkflowExecution = () => execution.getStore() !== undefined;
 
 /** The Run execution the current code runs under; null outside one. */
 export const currentRunExecution = (): RunExecution | null =>
@@ -89,15 +87,13 @@ export const withWorkflowExecution = <T>(
         recovered: identity.recovered ?? false,
       }
     : null;
-  return withWorkContext(() =>
-    execution.run({ claim: identity.claim, run }, work),
-  );
+  return execution.run({ claim: identity.claim, run }, work);
 };
 /** A standalone claim that calls providers outside a Run scopes its own fence, so a lost claim stops the next paid request. */
 export const withExecutionFence = <T>(
   claim: ExecutionFence["claim"],
   work: () => Promise<T>,
-) => withWorkContext(() => execution.run({ claim, run: null }, work));
+) => execution.run({ claim, run: null }, work);
 
 /** Check current ownership before starting another provider batch; no connection spans inference. */
 export async function assertWorkflowCurrent(): Promise<void> {

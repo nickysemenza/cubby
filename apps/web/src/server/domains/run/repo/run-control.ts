@@ -75,6 +75,7 @@ import {
 } from "~/server/domains/run/repo/purpose-policy";
 import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
 import {
   requestHostedTurnRetirement,
   stopRunExecution,
@@ -83,8 +84,6 @@ import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { lockWrites, changed, enterHouseholdGate } from "~/server/kernel/api";
-import { admitRunSlices } from "~/server/kernel/requesters";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -553,14 +552,6 @@ export async function markRunFailed(
 ) {
   const runId = runEntityId.parse(input.runId);
   const run = await withTransaction(db, async (tx) => {
-    const write = {
-      table: runTable,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "failureCode"],
-    };
-    // Revisions before the Run row, the order a kernel apply takes.
-    await lockWrites(databaseForTransaction(tx), write);
     const [failed] = await tx
       .update(runTable)
       .set({
@@ -589,7 +580,7 @@ export async function markRunFailed(
       });
     if (!failed) return failed;
     await requestHostedTurnRetirement(databaseForTransaction(tx));
-    await changed(databaseForTransaction(tx), write);
+    await queueRunSummary(databaseForTransaction(tx), runId);
     await recordChange(tx, {
       kind: "source",
       categories: ["run"],
@@ -674,17 +665,8 @@ export async function controlRun(
   )
     throw new Error("Only the member this Run belongs to can control it");
   return withTransaction(db, async (tx) => {
-    // Every action ends or creates a Run, which dirties kernel scopes: the
-    // gate before the vendor-account and Run locks below.
-    await enterHouseholdGate(databaseForTransaction(tx));
     if (scope.vendorAccountId)
       await advisoryXactLock(tx, "run-vendor-account", scope.vendorAccountId);
-    const ended = {
-      table: runTable,
-      entity: "run",
-      ids: [scope.runId],
-      columns: ["status", "endedAt", "failureCode"],
-    };
     const [locked] = await tx
       .select({
         status: runTable.status,
@@ -823,15 +805,6 @@ export async function controlRun(
           "This Run is no longer active",
         );
       const txDb = databaseForTransaction(tx);
-      if (input.action === "wake_now") {
-        await admitRunSlices(txDb, scope.runId, "wake_now");
-      } else {
-        await admitRunSlices(txDb, scope.runId, "retry_failed_slice").catch(
-          () => {
-            // SILENT: RunDO-hosted Runs retry their slice in the RunDO even when no Ask slice failed.
-          },
-        );
-      }
       const action = input.action;
       const parsedPurpose = hostedRunStepPurposeSchema.safeParse(
         locked.purpose,
@@ -1008,7 +981,7 @@ export async function controlRun(
         })
         .where(eq(runTable.id, scope.runId));
       await stopRunExecution(databaseForTransaction(tx), scope.runId, "ended");
-      await changed(databaseForTransaction(tx), ended);
+      await queueRunSummary(databaseForTransaction(tx), scope.runId);
       await failOperationsForRun(
         tx,
         scope.runId,
@@ -1032,11 +1005,6 @@ export async function controlRun(
         .set({ status: "paused", updatedAt: new Date() })
         .where(eq(runTable.id, scope.runId));
       await stopRunExecution(databaseForTransaction(tx), scope.runId, "pause");
-      // Email state reads a held Email's outcome from its Run's status.
-      await changed(databaseForTransaction(tx), {
-        ...ended,
-        columns: ["status"],
-      });
       return {
         publicId: input.runPublicId,
         status: "paused" as const,
@@ -1069,7 +1037,6 @@ export async function controlRun(
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
-      await changed(databaseForTransaction(tx), ended);
       await scheduleCoordinatorExecution(databaseForTransaction(tx), {
         runId: scope.runId,
         purpose: locked.purpose,

@@ -29,7 +29,11 @@ import {
   type PhotoImportCommitInput,
 } from "~/contracts/photo-import.contract";
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -57,7 +61,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
 
 /**
  * The one order every photo-run read uses: capture time, because grouping a
@@ -392,7 +395,7 @@ export async function withPhotoImportTransaction<T>(
   db: Database,
   operation: (transactionDb: Database) => Promise<T>,
 ): Promise<T> {
-  return withHouseholdWriteDatabase(db, operation);
+  return withTransactionDatabase(db, operation);
 }
 
 export interface PhotoImportRelationTraversal {

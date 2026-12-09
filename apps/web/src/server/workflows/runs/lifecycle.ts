@@ -1,5 +1,4 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
-import { askState } from "@cubby/schemas/kernel/machinery";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -46,20 +45,22 @@ import {
   type PassRunPurpose,
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress as recordProgress } from "~/server/domains/run/repo/run-progress";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
+import {
+  backoffMs,
+  PASS_MEMBER_KEY,
+} from "~/server/domains/run/repo/run-timing";
 import { createAppError } from "~/server/errors/app-error";
 import {
   findPgError,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 import { reportServerError } from "~/server/errors/report-error";
-import { retryRunAsks, lockWrites, changed } from "~/server/kernel/api";
-import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
-import type { PassPageTransaction } from "~/server/kernel/pass";
-import { backoffMs, PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import {
   WorkDeferredError,
+  WorkPausedError,
   WorkSupersededError,
-} from "~/server/kernel/work-errors";
+} from "~/server/errors/work-errors";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -81,6 +82,31 @@ import {
 export { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger };
 
 const log = createLogger("workflow");
+
+/** Runs `work` in a transaction of the caller's choosing. */
+type RunTransaction = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
+
+/**
+ * Whether a failure stops the page instead of failing it: a pause, a deferral,
+ * a superseded turn, or any error carrying a `retryAt` (a provider's rate limit
+ * outside a kernel work context).
+ */
+function stopsRunPage(error: UnparsedError): boolean {
+  for (
+    let cause: unknown = error, depth = 0;
+    cause instanceof Error && depth < 16;
+    cause = cause.cause, depth++
+  ) {
+    if (
+      cause instanceof WorkPausedError ||
+      cause instanceof WorkDeferredError ||
+      cause instanceof WorkSupersededError ||
+      ("retryAt" in cause && cause.retryAt != null)
+    )
+      return true;
+  }
+  return false;
+}
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
 
 /** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
@@ -103,7 +129,7 @@ export const mailAdmissionRecoveryAt = (checks = 1): Date =>
 export async function announceMailDiscoveryVacancy(
   db: Database,
   runId: RunId,
-  transaction?: PassPageTransaction,
+  transaction?: RunTransaction,
 ): Promise<void> {
   // Persist before the transition commits. Abrupt termination or a failed
   // fast announcement leaves a claimable retry in the existing kernel.
@@ -114,7 +140,7 @@ export async function announceMailDiscoveryVacancy(
   if (owner?.purpose !== "mail_discovery") return;
   await queueMailAdmissionRelease(db, runId);
   await repositoryAfterCommit(db, async (committed) => {
-    const runTransaction: PassPageTransaction =
+    const runTransaction: RunTransaction =
       transaction ?? ((work) => withTransactionDatabase(committed, work));
     try {
       await runTransaction(async (tx) => {
@@ -195,7 +221,7 @@ export function mailDiscoveryBackpressure(
 ): Error | undefined {
   if (error instanceof MailDiscoveryBackpressureError) return error;
   // A wrapped database cause cannot turn cancellation or lease loss into demand.
-  if (stopsPage(classifyWorkFailure(error))) return undefined;
+  if (stopsRunPage(error)) return undefined;
   const execution = currentRunExecution();
   const pg = findPgError(error);
   const admissionConflict =
@@ -376,7 +402,6 @@ async function launchMailDiscoveryRunActor(
       reason: input.automatic ? "launch" : "member_launch",
     });
   });
-  if (!input.automatic) await reviveRunAsks(tx, input.runId);
   return {
     attempt: generation,
     instanceId: `run:${input.runId}`,
@@ -497,21 +522,12 @@ function activeSlotRefusal(input: LaunchWorkflowRunInput, error: unknown) {
 
 const progressAttempt = z.object({ attempt: z.number().int().nonnegative() });
 
-/** Whether a finished Run still owes queued steps or AI work a relaunch would run. */
+/** Whether a finished Run still owes queued steps a relaunch would run. */
 async function runOwesWork(tx: Database, runId: RunId) {
-  const pending = await getDb(tx).execute<{ pending: boolean }>(sql`SELECT (
-    EXISTS (SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId"=a.id
-      WHERE s."runId"=${runId}::uuid AND s."cancelledAt" IS NULL AND a.state=${askState.enum.queued})
-    OR EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId"=${runId}::uuid AND s.state=${runStepState.enum.queued})
-  ) AS pending`);
+  const pending = await getDb(tx).execute<{ pending: boolean }>(sql`SELECT
+    EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId"=${runId}::uuid AND s.state=${runStepState.enum.queued})
+    AS pending`);
   return pending.rows[0]?.pending ?? false;
-}
-
-/** Items parked while a Run was stopped return when a member relaunches it. */
-async function reviveRunAsks(tx: Database, runId: RunId) {
-  await retryRunAsks(tx, runId, {
-    wake: true,
-  });
 }
 
 function hasMemberRequestProgress(progress: unknown): boolean {
@@ -600,7 +616,6 @@ async function launchHostedPassRunActor(
       reason: input.automatic ? "launch" : "member_launch",
     });
   });
-  if (!input.automatic) await reviveRunAsks(tx, input.runId);
   return {
     attempt: generation,
     instanceId: `run:${input.runId}`,
@@ -903,13 +918,6 @@ export async function releaseRoutineMailDiscovery(
   // admission check is released before this transaction, and the claim is
   // fenced again before the terminal state can commit.
   return withTransactionDatabase(db, async (tx) => {
-    const write = {
-      table: runTable,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "failureCode"],
-    };
-    await lockWrites(tx, write);
     const [locked] = await getDb(tx)
       .select({ id: runTable.id })
       .from(runTable)
@@ -929,7 +937,7 @@ export async function releaseRoutineMailDiscovery(
       .where(eligible)
       .returning({ id: runTable.id });
     if (!failed) return null;
-    await changed(tx, write);
+    await queueRunSummary(tx, runId);
     await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
   });

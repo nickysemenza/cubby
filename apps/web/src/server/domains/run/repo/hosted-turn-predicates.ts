@@ -1,18 +1,19 @@
-import { askState } from "@cubby/schemas/kernel/machinery";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 
 export const PURCHASE_AGENT_TURN_FEATURE = "purchase.agent-turn";
+
+/** An `Ask` still owed: not given up, and queued, sent or of unknown outcome. */
+const openAskSql = sql`a."cancelledAt" IS NULL AND a.state IN (${"queued"}, ${"sent"}, ${"unknown"})`;
 
 const ownerId = sql`a.input#>>'{input,runId}'`;
 export const hostedTurnOwnerSql = sql`r.id = CASE WHEN pg_input_is_valid(${ownerId}, ${"uuid"}) THEN (${ownerId})::uuid END`;
 // Statement-history Asks are hosted by their own Pass, outside Run retirement.
-export const openHostedTurnSql = sql`a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a.hosted AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`;
+export const openHostedTurnSql = sql`a.feature = ${PURCHASE_AGENT_TURN_FEATURE} AND a.hosted AND ${openAskSql}`;
 const openExecution = sql`(r."commitSeq" IS NOT NULL AND r.status = ${runStatus.enum.running}
   AND ${notDeleted("r")} AND r."retiredAt" IS NULL)`;
 const sameGeneration = sql`a.input#>>'{input,generation}' = r."dispatchEventId"::text`;
@@ -23,7 +24,7 @@ export const currentHostedTurnOwnerSql = sql`${sameGeneration} AND ${notDeleted(
   AND NOT (${ended})
   AND (r.status NOT IN (${runStatus.enum.paused}, ${runStatus.enum.paused_auth}, ${runStatus.enum.paused_offline}) OR ${openExecution})`;
 export const obsoleteHostedTurnSql = sql`(NOT coalesce(${currentHostedTurnOwnerSql}, false)
-  OR (a.state = ${askState.enum.unknown} AND NOT coalesce(a."claimDeadline" > now(), false)
+  OR (a.state = ${"unknown"} AND NOT coalesce(a."claimDeadline" > now(), false)
     AND NOT ${openExecution}))`;
 
 // includes-deleted: a deleted Run also retires its hosted turns.

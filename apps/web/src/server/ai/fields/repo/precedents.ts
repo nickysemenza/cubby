@@ -11,7 +11,6 @@ import {
   type ShortcodeEntity,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -19,6 +18,8 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
+
+import { decisionChannel, decisionKind } from "./provenance-keys";
 
 /** Precedents one prompt carries. */
 export const PRECEDENT_LIMIT = 8;

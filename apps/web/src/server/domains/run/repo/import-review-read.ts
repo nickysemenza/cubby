@@ -1,25 +1,35 @@
 import { suggestionStatus } from "@cubby/schemas/ai";
 import type { LedgerPartyId, RunId } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { sql, type SQLWrapper } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import {
+  decisionChannel,
+  decisionKind,
+} from "~/server/ai/fields/repo/provenance-keys";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { related } from "~/server/db/helpers/related";
-import { scopeState } from "~/server/db/kernel-schema";
 import { entityIdentity } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
 import { purchaseReceivingPendingSql } from "~/server/domains/inventory/repo/stock-tracking";
 
-const current = sql`SELECT
-  substr(s."scopeKey", 20)::uuid AS id,
-  s.gaps->0->'review' AS review, s.gaps->0->>'input' AS summary,
-  (s.gaps->0->>'since')::timestamptz AT TIME ZONE 'UTC' AS "createdAt",
-  ${sqlEnumConstant(suggestionStatus, "pending")}::text AS status, true AS active, false AS "autoApplied", '[]'::jsonb AS resolutions
-FROM "ScopeState" s
-WHERE s."scopeKind" = 'importReview' AND s."mergedIntoKey" IS NULL
-  AND s.gaps <> '[]'::jsonb`;
+const PENDING = sqlEnumConstant(suggestionStatus, "pending");
+
+/** An open review is its slot's `pending` importReview Decision (`import-review-gaps.ts`). */
+const pendingReview = (d: string) =>
+  sql`${sql.identifier(d)}.channel = ${decisionChannel.enum.assignment} AND ${sql.identifier(d)}.kind = ${decisionKind.enum.set}
+    AND ${sql.identifier(d)}.field = 'importReview' AND ${sql.identifier(d)}.value->>'status' = ${PENDING}`;
+
+const current = sql`SELECT DISTINCT ON (d.slot)
+  substr(d.slot, 20)::uuid AS id,
+  d.value->'review' AS review, d.value->>'summary' AS summary,
+  (d.value->>'createdAt')::timestamptz AT TIME ZONE 'UTC' AS "createdAt",
+  ${PENDING}::text AS status, true AS active, false AS "autoApplied", '[]'::jsonb AS resolutions
+FROM "Decision" d
+WHERE ${pendingReview("d")}
+ORDER BY d.slot, d.at DESC, d.id DESC`;
 
 const history = sql`SELECT DISTINCT ON (d.slot)
   substr(d.slot, 20)::uuid AS id, d.value->'review' AS review,
@@ -27,11 +37,10 @@ const history = sql`SELECT DISTINCT ON (d.slot)
   d.value->>'status' AS status, false AS active,
   false AS "autoApplied", coalesce(d.value->'answers', '[]'::jsonb) AS resolutions
 FROM "Decision" d
-WHERE d.channel = ${sqlEnumConstant(decisionChannel, "assignment")} AND d.kind = ${sqlEnumConstant(decisionKind, "set")} AND d.field = 'importReview'
+WHERE d.channel = ${decisionChannel.enum.assignment} AND d.kind = ${decisionKind.enum.set} AND d.field = 'importReview'
+  AND d.value->>'status' IS DISTINCT FROM ${PENDING}
   AND (d.value->>'retainsPendingReview' IS DISTINCT FROM 'true' OR NOT EXISTS (
-    SELECT FROM "ScopeState" s WHERE s."scopeKind" = 'importReview'
-      AND s."scopeKey" = d.slot AND s."mergedIntoKey" IS NULL
-      AND s.gaps <> '[]'::jsonb
+    SELECT FROM "Decision" p WHERE p.slot = d.slot AND ${pendingReview("p")}
   ))
 ORDER BY d.slot, d.at DESC, (d.value->>'legacyOrdinal')::int DESC NULLS LAST, d.id DESC`;
 
@@ -82,7 +91,7 @@ export function importReviewRows(name: string, withHistory = false) {
       probability: sql<number | null>`(${original}->>'probability')::float8`.as(
         "probability",
       ),
-      expiresAt: expiresAt.mapWith(scopeState.reconciledAt).as("expiresAt"),
+      expiresAt: expiresAt.mapWith(decision.at).as("expiresAt"),
       evidenceFingerprint: sql<string>`${original}->>'evidenceFingerprint'`.as(
         "evidenceFingerprint",
       ),
@@ -100,8 +109,7 @@ export function importReviewRows(name: string, withHistory = false) {
       resolutions: sql<unknown>`source.resolutions`.as("resolutions"),
       createdAt: sql<Date>`source."createdAt"`
         .mapWith({
-          mapFromDriverValue: (value) =>
-            scopeState.reconciledAt.mapFromDriverValue(value),
+          mapFromDriverValue: (value) => decision.at.mapFromDriverValue(value),
         })
         .as("createdAt"),
     })

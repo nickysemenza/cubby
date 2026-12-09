@@ -3,7 +3,6 @@ import {
   type LedgerPartyId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
 import {
   runFindingEntity,
   storedImportFix,
@@ -20,8 +19,8 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { decision, scopeState } from "~/server/db/kernel-schema";
 import { entityIdentity, sourceOrderObservation } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   importReviewColumns,
   importReviewHistory,
@@ -29,9 +28,14 @@ import {
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
+/**
+ * An open import review is its slot's `pending` importReview `Decision`
+ * (ADR 0036): a resolution appends the member's or Cubby's answer, and a
+ * machine closure removes the pending row.
+ */
 const prefix = "work:import-review:";
-const scopeKind = "importReview";
 const field = "importReview";
+const PENDING = "pending";
 const scopeKey = (id: string) => prefix + id;
 
 const review = z.object({
@@ -45,7 +49,20 @@ const review = z.object({
   probability: z.number().nullable(),
   expiresAt: z.string().nullable(),
 });
-type ReviewGap = KernelGap & { review: z.output<typeof review> };
+type ReviewGap = {
+  /** The review's summary as Work shows it. */
+  input: string;
+  since: string;
+  until: string | null;
+  review: z.output<typeof review>;
+};
+
+const pendingValue = z.object({
+  review,
+  summary: z.string(),
+  createdAt: z.string(),
+  until: z.string().nullable().optional(),
+});
 
 /** Findings are shared by every Run purpose, independently of import detail. */
 export async function loadRunReportedWork(
@@ -112,24 +129,48 @@ export function lockImportReview(tx: DrizzleTransaction, id: string) {
   return advisoryXactLock(tx, "import-review", id);
 }
 
-const activeKey = (id: string) =>
+const pendingKey = (id: string) =>
   and(
-    eq(scopeState.scopeKind, scopeKind),
-    eq(scopeState.scopeKey, scopeKey(id)),
+    eq(decision.slot, scopeKey(id)),
+    eq(decision.field, field),
+    eq(decision.channel, "assignment"),
+    sql`${decision.value}->>'status' = ${PENDING}`,
   );
 
 async function readGap(
   tx: DrizzleTransaction,
   id: string,
 ): Promise<ReviewGap | null> {
-  const [state] = await tx
-    .select({ gaps: scopeState.gaps })
-    .from(scopeState)
-    .where(activeKey(id));
-  const gap = state?.gaps[0];
-  return gap && "review" in gap
-    ? { ...gap, review: review.parse(gap.review) }
-    : null;
+  const [row] = await tx
+    .select({ value: decision.value })
+    .from(decision)
+    .where(pendingKey(id))
+    .orderBy(sql`${decision.at} DESC, ${decision.id} DESC`)
+    .limit(1);
+  const pending = pendingValue.safeParse(row?.value);
+  if (!pending.success) return null;
+  return {
+    input: pending.data.summary,
+    since: pending.data.createdAt,
+    until: pending.data.until ?? pending.data.review.expiresAt,
+    review: pending.data.review,
+  };
+}
+
+/** Store the open review's current shape on its pending row. */
+async function writeGap(tx: DrizzleTransaction, id: string, gap: ReviewGap) {
+  await tx
+    .update(decision)
+    .set({
+      value: {
+        review: gap.review,
+        summary: gap.input,
+        createdAt: gap.since,
+        until: gap.until,
+        status: PENDING,
+      },
+    })
+    .where(pendingKey(id));
 }
 
 export type ImportReviewInput = Omit<
@@ -205,10 +246,7 @@ export async function publishImportReview(
       if (before !== null && (expiresAt === null || expiresAt > before)) {
         existing.review.expiresAt = expiresAt;
         existing.until = expiresAt;
-        await tx
-          .update(scopeState)
-          .set({ gaps: [existing] })
-          .where(activeKey(id));
+        await writeGap(tx, id, existing);
       }
       return { id, created: false, open: true };
     }
@@ -221,6 +259,7 @@ export async function publishImportReview(
           eq(decision.channel, "assignment"),
           eq(decision.slot, scopeKey(id)),
           eq(decision.field, field),
+          sql`${decision.value}->>'status' IS DISTINCT FROM ${PENDING}`,
         ),
       )
       .limit(1);
@@ -228,19 +267,11 @@ export async function publishImportReview(
     const now = new Date();
     const receiving = input.kind === "arrived";
     const gap: ReviewGap = {
-      kind: receiving ? "evidence" : "decision",
       input: receiving
         ? "Wait for receipt of remaining product lines"
         : input.summary,
-      actor: receiving ? "source:receiving" : "agent",
-      workClass: receiving ? "evidence_wait" : "agent_work",
-      holdKind: null,
-      cause: receiving ? "importReview.remaining-lines" : "importReview.review",
-      roster: "stable",
       since: now.toISOString(),
       until: expiresAt,
-      inputHash: null,
-      actions: [],
       review: review.parse({
         ...input,
         proposedFix: await compactFix(tx, input.proposedFix),
@@ -248,16 +279,21 @@ export async function publishImportReview(
         probability: input.probability ?? null,
       }),
     };
-    await tx.insert(scopeState).values({
-      scopeKind,
-      scopeKey: scopeKey(id),
-      version: 1,
-      rules: "work-publication",
-      stage: "waiting",
-      nextActor: gap.actor,
-      firstGap: gap.input,
-      gaps: [gap],
-      reconciledAt: now,
+    await tx.insert(decision).values({
+      channel: "assignment",
+      kind: "set",
+      field,
+      subject: input.entityKind + ":" + input.entityId,
+      slot: scopeKey(id),
+      actorKind: "system",
+      actorId: null,
+      value: {
+        review: gap.review,
+        summary: gap.input,
+        createdAt: gap.since,
+        until: gap.until,
+        status: PENDING,
+      },
     });
     if (keepRecorded) {
       await keepRecordedImportReview(tx, id, input.evidenceFingerprint);
@@ -289,10 +325,7 @@ export async function reviseImportReview(
     if (patch.expiresAt !== undefined)
       gap.until = gap.review.expiresAt = patch.expiresAt?.toISOString() ?? null;
     gap.input = patch.summary ?? gap.input;
-    await tx
-      .update(scopeState)
-      .set({ gaps: [gap], firstGap: gap.input })
-      .where(activeKey(id));
+    await writeGap(tx, id, gap);
     await notify(tx, gap.review.entityKind);
     return true;
   });
@@ -365,7 +398,7 @@ export async function answerImportReview(
       },
     });
   }
-  if (!input.retainGap) await tx.delete(scopeState).where(activeKey(id));
+  if (!input.retainGap) await tx.delete(decision).where(pendingKey(id));
   await notify(tx, gap.review.entityKind);
 }
 
@@ -419,22 +452,21 @@ export async function closePacketReview(
 ) {
   await withTransaction(db, async (tx) => {
     const removed = await tx
-      .delete(scopeState)
+      .delete(decision)
       .where(
         and(
-          eq(scopeState.scopeKind, scopeKind),
-          sql`${scopeState.gaps} @> ${JSON.stringify([
-            {
-              review: {
-                ledgerPartyId,
-                kind: "shipment_identity_ambiguous",
-                evidenceFingerprint,
-              },
+          eq(decision.field, field),
+          sql`${decision.value}->>'status' = ${PENDING}`,
+          sql`${decision.value} @> ${JSON.stringify({
+            review: {
+              ledgerPartyId,
+              kind: "shipment_identity_ambiguous",
+              evidenceFingerprint,
             },
-          ])}::jsonb`,
+          })}::jsonb`,
         ),
       )
-      .returning({ key: scopeState.scopeKey });
+      .returning({ key: decision.slot });
     if (removed.length) await notify(tx, "shipment");
   });
 }

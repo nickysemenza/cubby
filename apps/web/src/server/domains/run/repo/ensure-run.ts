@@ -33,6 +33,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run as runTable, ledgerParty, user } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
@@ -40,7 +41,6 @@ import {
   insertWithShortcode,
   type ShortcodeGeneratorPort,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { isRunActorHostedPurpose } from "~/server/machinery/client";
 import {
   buildRunActorInput,

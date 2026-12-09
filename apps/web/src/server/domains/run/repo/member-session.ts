@@ -6,7 +6,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity, run, runOperation } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -14,17 +14,14 @@ import {
   completeOperation,
   insertOperation,
 } from "~/server/domains/run/repo/run-operation";
+import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import {
   prepareQualityPublications,
   publishQualitySnapshots,
 } from "~/server/generic/data-quality/repo/stored";
-import {
-  householdWrite,
-  resolveForRead,
-  lockWrites,
-  changed,
-} from "~/server/kernel/api";
+
+import { queueRunSummary } from "./run-summary-job";
 
 const KIND = "member_session_assignment";
 const operationId = (id: string) => `member-session:${id}`;
@@ -83,15 +80,15 @@ export async function startMemberSession(
     inputFingerprint: string;
   }[] = [];
   for (const id of records) {
-    const record = await resolveForRead(db, id);
-    if (!record || record.shortcode !== id) throw missing();
+    const record = await resolveEntityIdentity(db, id);
+    if (record.state !== "live" || record.shortcode !== id) throw missing();
     targets.push({
-      result: { record: id, entityId: record.id, entityKind: record.entity },
+      result: { record: id, entityId: record.id, entityKind: record.kind },
       operationId: operationId(id),
       inputFingerprint: await sha256Hex(id),
     });
   }
-  return householdWrite(db, async (tx) => {
+  return withTransactionDatabase(db, async (tx) => {
     const q = getDb(tx);
     const live = await q
       .select({ id: entityIdentity.id })
@@ -181,7 +178,7 @@ export async function completeMemberSessionAssignment(
       "MACHINERY_DECISION_NOT_OFFERED",
       "Completion requires no remaining Agent work on this record.",
     );
-  return householdWrite(db, async (tx) => {
+  return withTransactionDatabase(db, async (tx) => {
     const q = getDb(tx);
     const assignment = await requireAssignment(tx);
     const research = workQueueGapViews.find(
@@ -212,21 +209,11 @@ export async function completeMemberSessionAssignment(
       )
       .limit(1);
     if (!open) {
-      await lockWrites(tx, {
-        table: run,
-        ids: [assignment.runId],
-        columns: ["status", "endedAt"],
-      });
       await q
         .update(run)
         .set({ status: "completed", endedAt: new Date() })
         .where(eq(run.id, assignment.runId));
-      await changed(tx, {
-        table: run,
-        entity: "run",
-        ids: [assignment.runId],
-        columns: ["status", "endedAt"],
-      });
+      await queueRunSummary(tx, assignment.runId);
     }
     return { completed: true, runCompleted: !open };
   });

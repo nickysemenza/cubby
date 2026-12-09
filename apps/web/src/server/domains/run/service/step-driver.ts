@@ -8,7 +8,7 @@ import type {
 } from "@cubby/schemas/run-step";
 
 import type { Database } from "~/server/db";
-import type { PageWork } from "~/server/kernel/page-work";
+import type { PageWork } from "~/server/domains/run/repo/page-work";
 
 import type { RunStepRow, StepRunOwner } from "../repo/run-step";
 

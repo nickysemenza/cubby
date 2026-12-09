@@ -52,11 +52,14 @@ import {
   type RunRow,
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
+import { withRunPage } from "~/server/domains/run/repo/run-page";
 import {
   scheduledSweepAhead,
   wakeNextScheduledSweep,
   withHostedRunInputSnapshot,
 } from "~/server/domains/run/repo/run-step";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
+import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/server/domains/run/repo/work-progress";
 import { intakeShopOrder } from "~/server/domains/shop/operations/order-intake";
 import { mapShopOrder } from "~/server/domains/shop/policy/order";
@@ -66,10 +69,6 @@ import type {
   ShopRead,
 } from "~/server/domains/shop/policy/read";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { changed } from "~/server/kernel/api";
-import { withPassPage } from "~/server/kernel/context";
-import type { Json } from "~/server/kernel/define";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   acquireCronGateSlot,
@@ -244,7 +243,6 @@ function withDirectRunExecution<T>(
   db: Database,
   runId: RunId,
   generation: number,
-  memberRequested: boolean,
   work: () => Promise<T>,
 ): Promise<T> {
   const liveSql = sql<boolean>`EXISTS (
@@ -265,7 +263,7 @@ function withDirectRunExecution<T>(
     }
   };
 
-  return withPassPage(!memberRequested, 0, () =>
+  return withRunPage(() =>
     withWorkflowExecution(
       {
         runId,
@@ -463,7 +461,6 @@ async function executeStepLedgerStep(
   row: RunRow,
   purpose: "maintenance" | "sweep",
   generation: number,
-  memberRequested: boolean,
 ): Promise<ExecuteRunStepJobResult> {
   if (purpose === "sweep" && (await scheduledSweepAhead(db, row.id))) {
     await requeueRunStep(row.id, purpose, {
@@ -478,15 +475,10 @@ async function executeStepLedgerStep(
   }
 
   try {
-    const outcome = await withDirectRunExecution(
-      db,
-      row.id,
-      generation,
-      memberRequested,
-      () =>
-        withHostedRunInputSnapshot(row.id, row.input, () =>
-          advanceHostedStepRun(db, { runId: row.id, attempt: generation }, row),
-        ),
+    const outcome = await withDirectRunExecution(db, row.id, generation, () =>
+      withHostedRunInputSnapshot(row.id, row.input, () =>
+        advanceHostedStepRun(db, { runId: row.id, attempt: generation }, row),
+      ),
     );
     if (outcome.kind === "continue") {
       const delaySeconds =
@@ -564,90 +556,84 @@ async function executeMailDiscoveryStep(
   };
 
   try {
-    return await withDirectRunExecution(
-      db,
-      row.id,
-      generation,
-      memberRequested,
-      async () => {
-        const parked = await parkHistoricalMailDiscovery(db, row.id, params);
-        if (parked === true) {
-          return { status: "paused", detail: "historical_mail_import_off" };
-        }
+    return await withDirectRunExecution(db, row.id, generation, async () => {
+      const parked = await parkHistoricalMailDiscovery(db, row.id, params);
+      if (parked === true) {
+        return { status: "paused", detail: "historical_mail_import_off" };
+      }
 
-        if (
-          row.status === "paused" &&
-          row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
-        ) {
-          const wait = await resumeClaimedWorkflowRun(
-            db,
-            params,
-            "mail_admission",
-          );
-          if (wait instanceof Date) {
-            const delaySeconds = secondsUntil(wait.getTime(), 15);
-            await requeueRunStep(row.id, "mail_discovery", {
-              delaySeconds,
-              reason: "mail_admission",
-            });
-            return {
-              status: "waiting",
-              delaySeconds,
-              detail: "mail_admission",
-            };
-          }
-          if (wait === "vacancy") {
-            return { status: "paused", detail: "mail_admission_vacancy" };
-          }
-        }
-
-        const conflict = await recheckRunningMailDiscoveryAdmission(db, params);
-        if (conflict instanceof Date) {
-          const delaySeconds = secondsUntil(conflict.getTime(), 15);
+      if (
+        row.status === "paused" &&
+        row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+      ) {
+        const wait = await resumeClaimedWorkflowRun(
+          db,
+          params,
+          "mail_admission",
+        );
+        if (wait instanceof Date) {
+          const delaySeconds = secondsUntil(wait.getTime(), 15);
           await requeueRunStep(row.id, "mail_discovery", {
             delaySeconds,
-            reason: "mail_admission_conflict",
+            reason: "mail_admission",
           });
           return {
             status: "waiting",
             delaySeconds,
-            detail: "mail_admission_conflict",
+            detail: "mail_admission",
           };
         }
-        if (conflict === "vacancy") {
+        if (wait === "vacancy") {
           return { status: "paused", detail: "mail_admission_vacancy" };
         }
+      }
 
-        const savedCursor: Json | null =
-          discoveryStepProgressSchema.safeParse(row.progress).data
-            ?.discoveryStepCursor ?? null;
+      const conflict = await recheckRunningMailDiscoveryAdmission(db, params);
+      if (conflict instanceof Date) {
+        const delaySeconds = secondsUntil(conflict.getTime(), 15);
+        await requeueRunStep(row.id, "mail_discovery", {
+          delaySeconds,
+          reason: "mail_admission_conflict",
+        });
+        return {
+          status: "waiting",
+          delaySeconds,
+          detail: "mail_admission_conflict",
+        };
+      }
+      if (conflict === "vacancy") {
+        return { status: "paused", detail: "mail_admission_vacancy" };
+      }
 
-        const page = await advanceHostedMailDiscoveryPage(
-          db,
-          params,
-          savedCursor,
-        );
-        if (page.done) {
-          await getDb(db)
-            .update(runTable)
-            .set({
-              progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor'`,
-            })
-            .where(eq(runTable.id, row.id));
-          return { status: "terminal", runStatus: "completed" };
-        }
+      const savedCursor: z.JSONType | null =
+        discoveryStepProgressSchema.safeParse(row.progress).data
+          ?.discoveryStepCursor ?? null;
 
+      const page = await advanceHostedMailDiscoveryPage(
+        db,
+        params,
+        savedCursor,
+      );
+      if (page.done) {
         await getDb(db)
           .update(runTable)
           .set({
-            progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(page.cursor ?? null)}::jsonb)`,
-            heartbeatAt: new Date(),
+            progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor'`,
           })
           .where(eq(runTable.id, row.id));
-        await requeueRunStep(row.id, "mail_discovery", { reason: "next_page" });
-        return { status: "continued", detail: "next_page" };
-      },
-    );
+        return { status: "terminal", runStatus: "completed" };
+      }
+
+      await getDb(db)
+        .update(runTable)
+        .set({
+          progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(page.cursor ?? null)}::jsonb)`,
+          heartbeatAt: new Date(),
+        })
+        .where(eq(runTable.id, row.id));
+      await requeueRunStep(row.id, "mail_discovery", { reason: "next_page" });
+      return { status: "continued", detail: "next_page" };
+    });
   } catch (error) {
     if (isWorkflowInterrupted(error)) {
       return { status: "skipped", detail: "interrupted" };
@@ -715,16 +701,11 @@ async function executeMailReclassifyStep(
   }
 
   try {
-    const remaining = await withDirectRunExecution(
-      db,
-      row.id,
-      generation,
-      memberRequested,
-      () =>
-        advanceHostedReclassificationRun(db, {
-          runId: row.id,
-          attempt: generation,
-        }),
+    const remaining = await withDirectRunExecution(db, row.id, generation, () =>
+      advanceHostedReclassificationRun(db, {
+        runId: row.id,
+        attempt: generation,
+      }),
     );
     if (remaining === null) {
       return { status: "skipped", detail: "claim_lost" };
@@ -806,7 +787,6 @@ async function executeShopSyncStep(
   db: Database,
   row: RunRow,
   generation: number,
-  memberRequested: boolean,
 ): Promise<ExecuteRunStepJobResult> {
   const parsedInput = shopSyncInput.safeParse(row.input).data;
   if (!parsedInput || !row.ledgerPartyId || !row.actorUserId) {
@@ -1036,7 +1016,7 @@ async function executeShopSyncStep(
     lines: readonly ExtractedPurchaseLine[];
   }> = [];
 
-  await withDirectRunExecution(db, row.id, generation, memberRequested, () =>
+  await withDirectRunExecution(db, row.id, generation, () =>
     withTransactionDatabase(db, async (tx) => {
       for (const mapped of mappedRecords) {
         const result = await intakeShopOrder(
@@ -1174,12 +1154,6 @@ async function completeShopSyncRun(
       trigger: runTable.trigger,
     });
   if (completed) {
-    await changed(db, {
-      table: runTable,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "progress"],
-    });
     await checkpointRunWorkProgress(db, completed.shortcode);
     await recordChange(db, {
       kind: "source",
@@ -1268,24 +1242,38 @@ export async function executeRunStepJob(
     });
   }
 
+  const outcome = await executePurposeStep(
+    db,
+    row,
+    purpose,
+    generation,
+    memberRequested,
+  );
+  // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
+  if (outcome.status === "terminal" && outcome.runStatus === "completed")
+    await queueRunSummary(db, runId);
+  return outcome;
+}
+
+function executePurposeStep(
+  db: Database,
+  row: RunRow,
+  purpose: HostedRunStepPurpose,
+  generation: number,
+  memberRequested: boolean,
+): Promise<ExecuteRunStepJobResult> {
   switch (purpose) {
     case "mail_import":
     case "photo_inventory":
       return executeCoordinatorStep(db, row, purpose, memberRequested);
     case "maintenance":
     case "sweep":
-      return executeStepLedgerStep(
-        db,
-        row,
-        purpose,
-        generation,
-        memberRequested,
-      );
+      return executeStepLedgerStep(db, row, purpose, generation);
     case "mail_discovery":
       return executeMailDiscoveryStep(db, row, generation, memberRequested);
     case "mail_reclassify":
       return executeMailReclassifyStep(db, row, generation, memberRequested);
     case "shop_sync":
-      return executeShopSyncStep(db, row, generation, memberRequested);
+      return executeShopSyncStep(db, row, generation);
   }
 }

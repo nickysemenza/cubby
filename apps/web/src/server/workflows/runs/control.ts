@@ -31,10 +31,10 @@ import { listMemberMailboxes } from "~/server/domains/purchase-import/repo/gmail
 import { workflowRunControlledBy } from "~/server/domains/run/repo/control-scope";
 import { wakeNextScheduledSweep } from "~/server/domains/run/repo/run-step";
 import { reopenRunStep } from "~/server/domains/run/repo/run-step";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
+import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
-import { cancelRunAsks, lockWrites, changed } from "~/server/kernel/api";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 
 import {
   announceMailDiscoveryVacancy,
@@ -203,14 +203,6 @@ export async function controlWorkflowRun(
     );
   await withTransactionDatabase(db, async (tx) => {
     const database = getDb(tx);
-    const write = {
-      table: runTable,
-      entity: "run",
-      ids: [row.id],
-      columns: ["status", "endedAt", "failureCode"],
-    };
-    // Revisions before the Run row, the order a kernel apply takes.
-    await lockWrites(tx, write);
     const [cancelled] = await database
       .update(runTable)
       .set({
@@ -235,7 +227,7 @@ export async function controlWorkflowRun(
         "RUN_CONTROL_REFUSED",
         "The Run finished before it was cancelled",
       );
-    await changed(tx, write);
+    await queueRunSummary(tx, row.id);
     await stopHostedRunWork(
       tx,
       {
@@ -267,7 +259,6 @@ export async function controlWorkflowRun(
           eq(runStep.state, runStepState.enum.running),
         ),
       );
-    await cancelRunAsks(tx, row.id);
     // A cancelled discovery frees its slot or its place in line, either of
     // which can admit a waiter; announced under the admission lock after
     // commit, since the gate is this transaction's first lock.
@@ -389,11 +380,14 @@ export async function promoteMailDiscovery(
   });
 }
 
-/** Withdraw this Run's demand without discarding shared paid Answers. */
+/**
+ * Withdraw this Run's AI demand. Direct producers (ADR 0036) hold no queued
+ * Asks for a Run, so there is nothing to withdraw and shared paid Answers stay.
+ */
 export async function cancelRunAiWork(
-  db: Database,
-  runId: RunId,
+  _db: Database,
+  _runId: RunId,
   _reason: string,
-) {
-  return cancelRunAsks(db, runId);
+): Promise<number> {
+  return 0;
 }

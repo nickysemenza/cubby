@@ -6,6 +6,7 @@ import {
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
+import { runStepState } from "@cubby/schemas/run-step";
 import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
 import { inArray, sql, type SQL } from "drizzle-orm";
 
@@ -18,7 +19,6 @@ import {
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { outer, related } from "~/server/db/helpers/related";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run } from "~/server/db/retained-tables";
 import {
@@ -34,7 +34,6 @@ import {
   historicalRoutineRunPredicate,
   settledAiRunPredicate,
 } from "~/server/domains/run/repo/work-attention";
-import { askStuckSql } from "~/server/kernel/ask-rejection";
 
 const STALE_RUN_GRACE_MS = 15 * 60_000;
 
@@ -55,52 +54,27 @@ export function hostedRunLive(live: ActiveRunSummary, now: Date): boolean {
   );
 }
 
-/** Whether the outer Run has an active scope on a stuck Ask. */
-function runHasStuckAskSql({
-  population = false,
-}: { population?: boolean } = {}): SQL<boolean> {
-  const id = outer(run.id);
-  const activeScope = sql`s."runId" IS NOT NULL AND s."cancelledAt" IS NULL`;
-  // The planner overestimates exhausted Asks. Keep the scope lookup keyed by
-  // each actual stuck id so a population read cannot scan the waiter table.
-  return population
-    ? sql<boolean>`${id} IN (
-      WITH stuck_asks AS MATERIALIZED (SELECT a.id FROM "Ask" a WHERE ${askStuckSql(sql`a`)})
-      SELECT scope."runId" FROM stuck_asks a CROSS JOIN LATERAL (
-        SELECT s."runId" FROM "AskScope" s WHERE s."askId" = a.id AND ${activeScope} OFFSET 0
-      ) scope
-    )`
-    : sql<boolean>`EXISTS (SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId" = a.id
-      WHERE ${activeScope} AND ${askStuckSql(sql`a`)} AND s."runId" = ${id})`;
-}
-
+/**
+ * A Run whose heartbeat went quiet while running. Ask-era predicates are gone
+ * (ADR 0036); callers may still pass extra stuck/active facts.
+ */
 export function runStalledSql({
   now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
-  population = false,
-  hasStuckAsk = runHasStuckAskSql({ population }),
-  hasActiveNonStuckAsk: precomputedActiveNonStuckAsk,
+  hasStuckAsk = sql<boolean>`false`,
+  hasActiveNonStuckAsk = sql<boolean>`false`,
 }: {
   now?: Date;
+  /** Kept for population reads; Run rows alone decide staleness now. */
   population?: boolean;
   hasStuckAsk?: SQL<boolean>;
   hasActiveNonStuckAsk?: SQL<boolean>;
 } = {}): SQL<boolean> {
-  const id = outer(run.id);
-
   const cutoff = new Date(now.getTime() - STALE_RUN_GRACE_MS);
   const morning = householdDateTime(
     householdLocalDate(now),
     QUIET_HOURS_END * 60,
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
-  const hasActiveNonStuckAsk =
-    precomputedActiveNonStuckAsk ??
-    sql`EXISTS (
-    SELECT 1 FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
-    WHERE s."runId" = ${id} AND s."cancelledAt" IS NULL
-      AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
-      AND NOT ${askStuckSql(sql`a`)}
-  )`;
   const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
     AND (${automaticHadTime} OR NOT ${outer(run.routine)})
     AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
@@ -115,7 +89,7 @@ export type RunRollup = {
   stalled: boolean;
 };
 
-/** Run waiting state comes directly from Postgres Run rows and requesting Ask links. */
+/** Run waiting state comes directly from Postgres Run and RunStep rows. */
 export async function readRunRollups(
   db: Database,
   ids: readonly RunId[],
@@ -123,7 +97,7 @@ export async function readRunRollups(
 ): Promise<RunRollup[]> {
   if (!ids.length) return [];
   const q = repositoryQueries(db);
-  const [owners, asks] = await Promise.all([
+  const [owners, steps] = await Promise.all([
     q
       .select({
         id: run.id,
@@ -142,30 +116,20 @@ export async function readRunRollups(
       })
       .from(run)
       .where(inArray(run.id, [...ids])),
-    q.execute<{
-      runId: string;
-      state: string;
-      waitCause: string | null;
-      stuck: boolean;
-    }>(sql`
-      SELECT DISTINCT s."runId", a.id, a.state, a."waitCause", ${askStuckSql(sql`a`)} AS stuck
-      FROM "AskScope" s JOIN "Ask" a ON a.id = s."askId"
-      WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[]) AND s."cancelledAt" IS NULL
-        AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`),
+    q.execute<{ runId: string; state: string }>(sql`
+      SELECT s."runId", s.state FROM "RunStep" s
+      WHERE s."runId" = ANY(${textArrayParam(ids)}::uuid[])
+        AND s.state IN (${runStepState.enum.running}, ${runStepState.enum.waiting})`),
   ]);
   return owners.map((owner) => {
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
     if (owner.status === "running" && !owner.stalled) {
       counts.leased = 1;
     }
-    const runAsks = asks.rows.filter((item) => item.runId === owner.id);
-    for (const ask of runAsks) {
+    for (const step of steps.rows) {
+      if (step.runId !== owner.id) continue;
       const reason =
-        ask.state === "sent"
-          ? "leased"
-          : ask.waitCause === "funding"
-            ? "waiting_funding"
-            : "due";
+        step.state === runStepState.enum.running ? "leased" : "due";
       counts[reason] = (counts[reason] ?? 0) + 1;
     }
     if (owner.status === "paused") counts.paused = 1;

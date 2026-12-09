@@ -3,8 +3,6 @@ import { createHash } from "node:crypto";
 import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { backgroundWork } from "@cubby/schemas/kernel/background-work";
-import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
-import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { needsYouPage, recordGapsPage } from "@cubby/schemas/kernel/work";
 import {
   mailboxDiscoveryProgress,
@@ -20,14 +18,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { workQueueContract } from "~/contracts/work-queue.contract";
-import { fieldAsk } from "~/server/ai/fields/ask";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { fieldsKernelModule } from "~/server/ai/fields/module";
-import { fieldsReconciler } from "~/server/ai/fields/reconciler";
-import {
-  readResearchBasis,
-  recordFieldResearch,
-} from "~/server/ai/fields/research-record";
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -50,31 +42,20 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { createExpense } from "~/server/domains/expense/repo/crud";
-import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
-import {
-  deleteProducts,
-  updateProduct,
-} from "~/server/domains/product/repo/crud";
-import { mergeProducts } from "~/server/domains/product/repo/merge";
+import { updateProduct } from "~/server/domains/product/repo/crud";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { sessionReceiptRun } from "~/server/domains/run/repo/session-operation";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
-import { researchDuplicateReason } from "~/server/generic/data-quality/repo/exception-reasons";
-import {
-  reportResearchDuplicate,
-  setDataException,
-} from "~/server/generic/data-quality/repo/exceptions";
+import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import {
   prepareQualityPublications,
   publishQualitySnapshots,
 } from "~/server/generic/data-quality/repo/stored";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { decide, needsYou, reconcileNow } from "~/server/kernel/api";
 import { publishUnknownAsks } from "~/server/kernel/ask-retry-publication";
-import { createKernel } from "~/server/kernel/kernel";
 import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
 import { createMcpServer } from "~/server/mcp/server";
@@ -82,7 +63,6 @@ import { loadOperationHandler } from "~/server/operation-runtime/operation-handl
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import {
-  createImageFixture,
   createProductIdentityFixture,
   makeExpenseInput,
   makeProductInput,
@@ -92,361 +72,6 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 // The boundary exposes the kernel's member gaps, not a second queue projection.
 describe("machinery.needsYou MCP read", () => {
   const ctx = withTestDb("mcp");
-
-  const keepProductsSeparate = async (id: string, action: KernelGapAction) => {
-    const { label: _label, ...decision } = action;
-    const operation = await loadOperationHandler("machinery.decide");
-    const response = await operation({
-      data: { entity: "product", id, decisions: [decision] },
-      request: {
-        headers: new Headers(),
-        signal: new AbortController().signal,
-        principal: {
-          ...systemPrincipal(
-            requireActor(
-              createTestRequestContext(ctx.db, {
-                auth: { userId: ctx.actor.userId },
-              }),
-            ),
-          ),
-          channel: "browser",
-          credential: "cookie",
-        },
-      },
-    });
-    expect(response.ok).toBe(true);
-  };
-
-  it("retries a retained brand assignment as a duplicate question", async () => {
-    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic research member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const brand = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic maker",
-    });
-    const name = "Synthetic paired bearing";
-    const first = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name }),
-      ctx.actor,
-    );
-    await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name, brandId: brand.shortcode }),
-      ctx.actor,
-    );
-    await expect(
-      updateProduct(
-        ctx.db,
-        first.entityId,
-        { brandId: brand.shortcode },
-        ctx.actor,
-      ),
-    ).rejects.toMatchObject({ reason: "PRODUCT_ALREADY_EXISTS" });
-
-    // Reproduce the decision and attempt limit left by an earlier deployment.
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `product:${first.entityId}`,
-        field: "brandId",
-        value: brand.id,
-      },
-    ]);
-    const scope = {
-      kind: FIELDS_SCOPE,
-      key: recordScopeKey("product", first.entityId),
-    };
-    const [dirty] = await getDb(ctx.db)
-      .update(scopeDirty)
-      .set({
-        attempts: 5,
-        lastError: "Synthetic Product_name_brandId_key collision",
-      })
-      .where(eq(scopeDirty.scopeKey, scope.key))
-      .returning({ attempts: scopeDirty.attempts });
-    expect(dirty?.attempts).toBe(5);
-    await getDb(ctx.db)
-      .update(scopeState)
-      .set({ errorClass: "isolated" })
-      .where(eq(scopeState.scopeKey, scope.key));
-    const state = () =>
-      readResearchBasis(ctx.db, {
-        entity: "product",
-        id: first.id,
-        field: "brandId",
-      });
-    const duplicates = async () =>
-      (
-        await needsYou(ctx.db, {
-          memberPartyId: party.id,
-          entities: ["product"],
-        })
-      ).items.filter((item) => item.holdKind === "duplicate");
-    expect(await duplicates()).toHaveLength(0);
-
-    // The ordinary reconciliation Sweep redirties and retries isolated work.
-    const [retried] = await reconcileNow(ctx.db, [scope], { sweep: true });
-    expect(retried?.error).toBeUndefined();
-    expect((await state()).value).toBeNull();
-    const questions = await duplicates();
-    expect(questions).toHaveLength(1);
-    const distinct = questions[0]?.actions.find(
-      ({ kind }) => kind === "distinct",
-    );
-    if (!distinct) throw new Error("Missing duplicate answer");
-    await keepProductsSeparate(first.id, distinct);
-    await reconcileNow(ctx.db, [scope]);
-    expect(await duplicates()).toHaveLength(0);
-    expect((await state()).value).toBeNull();
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(scopeDirty)
-        .where(eq(scopeDirty.scopeKey, scope.key)),
-    ).toHaveLength(0);
-  });
-
-  it("puts a researched pair in Needs you until the offered distinction is saved", async () => {
-    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic research member",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const checkedAt = async () => {
-      const [clock] = await getDb(ctx.db).execute<{ time: string }>(
-        sql`SELECT clock_timestamp()::text AS time`,
-        "objects",
-      );
-      return new Date(clock!.time).toISOString();
-    };
-    const category = await insertFieldsFixture(ctx.db, "productCategory", {
-      name: "Synthetic parts",
-    });
-    const first = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic replacement part",
-        model: "Synthetic-model",
-        categoryId: category.shortcode,
-      }),
-      ctx.actor,
-    );
-    const brand = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic parts maker",
-    });
-    const other = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic replacement part",
-        brandId: brand.shortcode,
-      }),
-      ctx.actor,
-    );
-    const target = {
-      entity: "product",
-      id: first.id,
-      field: "brandId",
-    } as const;
-    const { basis } = await readResearchBasis(ctx.db, target);
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "member_session",
-      trigger: "manual",
-      status: "running",
-      execution: false,
-    });
-    const [session] = await getDb(ctx.db)
-      .select({ code: run.shortcode })
-      .from(run)
-      .where(eq(run.id, runId));
-    await insertOperation(getDb(ctx.db), {
-      runId,
-      operationId: `member-session:${first.id}`,
-      kind: "member_session_assignment",
-      inputFingerprint: "synthetic",
-      result: {
-        record: first.id,
-        entityId: first.entityId,
-        entityKind: "product",
-      },
-    });
-    const actor = { ...ctx.actor, agentId: "member-session:synthetic" };
-    const sessionCode = parseShortcodeFor("run", session!.code);
-    const fileAnswer = () =>
-      recordFieldResearch(
-        ctx.db,
-        actor,
-        {
-          ...target,
-          run: sessionCode,
-          basis,
-          value: brand.shortcode,
-          confidence: 0.99,
-          model: "synthetic-research",
-          sources: [{ note: "Synthetic packaging names the maker." }],
-        },
-        async () => {},
-      );
-    expect(await fileAnswer()).toMatchObject({ status: "recorded" });
-    const scopes = [
-      { kind: FIELDS_SCOPE, key: recordScopeKey("product", first.entityId) },
-    ];
-    const reconcile = () => reconcileNow(ctx.db, scopes);
-    const fields = fieldsReconciler();
-    const held = createKernel([
-      {
-        ...fieldsKernelModule,
-        reconcilers: [
-          {
-            ...fields,
-            reconcile(input: Parameters<typeof fields.reconcile>[0], pure) {
-              pure.disagree("Synthetic accepted history is held", {
-                asked: true,
-              });
-              return fields.reconcile(input, pure);
-            },
-          },
-        ],
-      },
-    ]);
-    const [reconciled] = await held.reconcileNow(ctx.db, scopes);
-    expect(reconciled?.disagreements).toContain(
-      "Synthetic accepted history is held",
-    );
-    expect(reconciled?.error).toBeUndefined();
-    expect(
-      reconciled?.gaps.some(
-        (gap) => gap.cohort === "brand_collision" || gap.kind === "unsupported",
-      ),
-    ).toBe(false);
-    expect((await readResearchBasis(ctx.db, target)).value).toBeNull();
-    const page = () =>
-      needsYou(ctx.db, { memberPartyId: party.id, entities: ["product"] });
-    const duplicates = (await page()).items.filter(
-      (item) => item.holdKind === "duplicate",
-    );
-    expect(duplicates).toHaveLength(1);
-    const [row] = duplicates;
-    expect(row?.actions).toMatchObject([
-      {
-        channel: "identity",
-        kind: "same",
-        value: { researchMerge: { records: [first.id, other.id] } },
-      },
-      { channel: "identity", kind: "distinct" },
-    ]);
-    const action = row?.actions.find(({ kind }) => kind === "distinct");
-    if (!action) throw new Error("Missing duplicate answer");
-    await keepProductsSeparate(first.id, action);
-    expect((await reconcile())[0]?.error).toBeUndefined();
-    expect((await reconcile())[0]?.error).toBeUndefined();
-    expect(await fileAnswer()).toMatchObject({ status: "already_answered" });
-    expect(
-      (await page()).items.some((item) => item.holdKind === "duplicate"),
-    ).toBe(false);
-    const { readRecordWorkQueue } =
-      await import("~/server/domains/work/service/work-queue-read");
-    const inResearch = async () =>
-      (
-        await readRecordWorkQueue(ctx.db, {
-          id: first.id,
-          memberPartyId: party.id,
-          memberOnly: true,
-        })
-      ).items.some((item) => item.family === "research");
-    expect(await inResearch()).toBe(false);
-    const cover = await createImageFixture(ctx.db, "synthetic-distinct-cover");
-    await attachExistingImageToEntity(
-      ctx.db,
-      { targetId: first.id, imageId: cover.shortcode },
-      actor,
-    );
-    expect(await inResearch()).toBe(false);
-    await updateProduct(
-      ctx.db,
-      other.entityId,
-      { name: "Synthetic differently named part" },
-      ctx.actor,
-    );
-    expect(await inResearch()).toBe(true);
-    await updateProduct(
-      ctx.db,
-      other.entityId,
-      { name: "Synthetic replacement part" },
-      ctx.actor,
-    );
-    expect((await reconcile())[0]?.error).toBeUndefined();
-    expect(await inResearch()).toBe(false);
-    expect(
-      (await page()).items.some((item) => item.holdKind === "duplicate"),
-    ).toBe(false);
-    expect(
-      await getDb(ctx.db)
-        .select({ key: scopeDirty.scopeKey })
-        .from(scopeDirty)
-        .where(eq(scopeDirty.scopeKey, scopes[0]!.key)),
-    ).toEqual([]);
-    const report = async (record: string, candidate: string) =>
-      reportResearchDuplicate(ctx.db, ctx.actor, {
-        record,
-        candidate,
-        note: "Possible duplicate based on synthetic packaging.",
-        checkedAt: await checkedAt(),
-      });
-    expect(await report(first.id, other.id)).toEqual({ offered: false });
-    expect(await report(other.id, first.id)).toEqual({ offered: false });
-    const survivor = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic survivor assembly" }),
-      ctx.actor,
-    );
-    await mergeProducts(
-      ctx.db,
-      { keepId: survivor.id, mergeIds: [other.id] },
-      ctx.actor,
-    );
-    expect(await report(first.id, survivor.id)).toEqual({ offered: false });
-
-    // Retiring either side of an offered pair withdraws the question.
-    for (const [action, retireReporter] of [
-      ["merge", false],
-      ["delete", true],
-    ] as const) {
-      const retired = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({
-          name: `Synthetic retired ${action} ${retireReporter}`,
-        }),
-        ctx.actor,
-      );
-      const record = retireReporter ? retired : first;
-      const candidate = retireReporter ? first : retired;
-      expect(await report(record.id, candidate.id)).toEqual({
-        offered: true,
-      });
-      if (action === "merge") {
-        await mergeProducts(
-          ctx.db,
-          { keepId: survivor.id, mergeIds: [retired.id] },
-          ctx.actor,
-        );
-      } else {
-        await deleteProducts(ctx.db, [retired.entityId], ctx.actor);
-      }
-      expect(
-        (await page()).items.some((item) => item.holdKind === "duplicate"),
-      ).toBe(false);
-      const { rows } = await repositoryQueries(ctx.db).execute<{
-        found: number;
-      }>(sql`
-        SELECT 1 AS found FROM "DataException"
-        WHERE "entityId" = ${record.entityId} AND reason = ${researchDuplicateReason}`);
-      expect(rows).toHaveLength(0);
-    }
-  });
 
   it("reopens a Member session research wait when independent evidence arrives", async () => {
     const candidate = await createProductIdentityFixture(
@@ -1387,25 +1012,25 @@ describe("machinery.backgroundWork MCP read", () => {
       .insert(ask)
       .values([
         {
-          feature: fieldAsk.feature,
+          feature: FIELD_SUGGESTION_FEATURE.feature,
           producer: "model",
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: "synthetic-hidden-ask",
           input: { secret: "synthetic-private-payload" },
           state: "unknown",
         },
         {
-          feature: fieldAsk.feature,
+          feature: FIELD_SUGGESTION_FEATURE.feature,
           producer: "model",
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: "synthetic-mixed-ask",
           input: {},
           state: "unknown",
         },
         {
-          feature: fieldAsk.feature,
+          feature: FIELD_SUGGESTION_FEATURE.feature,
           producer: "model",
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: "synthetic-orphan-ask",
           input: {},
           state: "unknown",
@@ -1675,17 +1300,17 @@ describe("machinery.backgroundWork MCP read", () => {
       .insert(ask)
       .values([
         {
-          feature: fieldAsk.feature,
+          feature: FIELD_SUGGESTION_FEATURE.feature,
           producer: "model",
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: "synthetic-owner-mixed",
           input: {},
           state: "unknown",
         },
         {
-          feature: fieldAsk.feature,
+          feature: FIELD_SUGGESTION_FEATURE.feature,
           producer: "model",
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: "synthetic-owner-private",
           input: {},
           state: "unknown",
@@ -1892,7 +1517,7 @@ describe("machinery.backgroundWork MCP read", () => {
               ? "uncertain-mail"
               : fieldAsk.feature,
           producer: "model",
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: `synthetic-class-${entry.key}`,
           input: {},
           state: entry.state,
@@ -2027,7 +1652,7 @@ describe("machinery.backgroundWork MCP read", () => {
         Array.from({ length: 4 }, (_, index) => ({
           feature: "uncertain-mail",
           producer: "model" as const,
-          promptVersion: fieldAsk.promptVersion,
+          promptVersion: FIELD_SUGGESTION_FEATURE.promptVersion,
           inputHash: `synthetic-slotted-ask-${index}`,
           input: {},
           state: "queued" as const,

@@ -1,32 +1,30 @@
 /**
  * Records a Member session's research as the field's research Answer
  * (ADR 0031). The session reads the field's question (`readResearchBasis`)
- * before researching: a token holding its basis and the exact field Asks
- * Cubby owed then. The write refuses a record whose basis changed since,
- * appends the session's sourced notes once, answers the resulting question and
- * gives up only those Asks, all in one household transaction. A field whose
- * value another record decides is never overridden.
+ * before researching: a token holding its basis. The write refuses a record
+ * whose basis changed since, appends the session's sourced notes once and
+ * stores the resulting question's Answer, in one transaction; the record's
+ * `fields` job then applies it before asking the decision model (ADR 0036).
+ * A field whose value another record decides is never overridden.
  */
 import type { ActorContext } from "@cubby/schemas/context";
-import type {
-  fieldResearchBasisInput,
-  fieldResearchBasisOut,
-  fieldResearchInput,
-  fieldResearchOut,
+import {
+  fieldResearchSource,
+  type fieldResearchBasisInput,
+  type fieldResearchBasisOut,
+  type fieldResearchInput,
+  type fieldResearchOut,
 } from "@cubby/schemas/field-authority";
-import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
-import { askState } from "@cubby/schemas/kernel/machinery";
 import { decodeBase64UrlText, encodeBase64Url } from "@cubby/shared/base64";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq, getTableColumns, sql } from "drizzle-orm";
+import { eq, getTableColumns } from "drizzle-orm";
 import { z } from "zod";
 
-import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
+import { fieldJson } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { answer } from "~/server/db/tables/field-provenance";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
@@ -35,32 +33,42 @@ import { createAppError } from "~/server/errors/app-error";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
-  householdWrite,
-  queueAsk,
-  releaseExternalAsk,
-  claimExternalAsk,
-  settleExternalAsk,
-  decide,
-} from "~/server/kernel/api";
-import {
-  hashCanonical,
-  askSubject,
-  ASK_OUTCOME_FIELD,
-} from "~/server/kernel/declare";
-import { productionKernel } from "~/server/kernel/kernel";
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
+import { FIELD_RESEARCH_PROMPT_VERSION, fieldResearchHash } from "./fill-job";
+import { FIELD_RESEARCH_FEATURE, fieldAnswer } from "./repo/field-answer";
+import { loadInheritedFields } from "./repo/inherited-fields";
 import {
   fieldsPlanOf,
   type EntityFieldsPlan,
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
-import {
-  fieldResearchAsk,
-  fieldResearchQuestion,
-  loadInheritedFields,
-  type FieldResearchAnswer,
-} from "./research";
+import { recordScopeKey } from "./repo/provenance-keys";
+
+const fieldResearchAnswer = fieldAnswer.extend({
+  sources: z.array(fieldResearchSource).min(1).max(10),
+});
+type FieldResearchAnswer = z.infer<typeof fieldResearchAnswer>;
+
+/** The research question for a field over the record's current basis. */
+const fieldResearchQuestion = (
+  entity: string,
+  recordId: string,
+  field: FieldPlan,
+  row: FieldsRow,
+) => ({
+  entity,
+  field: field.key,
+  recordId,
+  row: Object.fromEntries(
+    field.basis
+      .filter((key) => key !== field.key)
+      .map((key) => [key, fieldJson(row[key])]),
+  ),
+});
 
 type FieldTarget = z.output<typeof fieldResearchBasisInput>;
 type FieldResearch = z.output<typeof fieldResearchInput>;
@@ -71,8 +79,6 @@ export type NotesWriter = (tx: Database, notes: string) => Promise<void>;
 
 const refused = (message: string) =>
   createAppError("FIELD_RESEARCH_REFUSED", message);
-
-const OWED = sql`(${sqlEnumConstant(askState, "queued")}, ${sqlEnumConstant(askState, "unknown")})`;
 
 async function readRow(db: Database, plan: EntityFieldsPlan, id: string) {
   const [row] = await repositoryQueries(db)
@@ -112,8 +118,8 @@ const inheritsValue = async (
 const researchToken = z.object({
   /** The field's research question hash. */
   b: z.string(),
-  /** Cubby's field Asks owed when the basis was read. */
-  a: z.array(z.string()),
+  /** Retired: the field Asks Cubby owed when the basis was read. */
+  a: z.array(z.string()).optional(),
 });
 
 const encodeToken = (token: z.output<typeof researchToken>) =>
@@ -129,30 +135,13 @@ function decodeToken(basis: string) {
   }
 }
 
-/** Cubby's field-suggestion Asks for the field still queued or unknown. */
-async function owedAsks(
-  db: Database,
-  plan: EntityFieldsPlan,
-  field: FieldPlan,
-  recordId: string,
-) {
-  const result = await repositoryQueries(db).execute<{ inputHash: string }>(sql`
-    SELECT DISTINCT k."inputHash" FROM "AskScope" s JOIN "Ask" k ON k.id = s."askId"
-    WHERE s."scopeKind" = ${FIELDS_SCOPE}
-      AND s."scopeKey" = ${recordScopeKey(plan.entity, recordId)}
-      AND k.feature = ${FIELD_SUGGESTION_FEATURE.feature}
-      AND k.input->${"input"}->>${"field"} = ${field.key}
-      AND k."cancelledAt" IS NULL AND k.state IN ${OWED}
-    ORDER BY k."inputHash"`);
-  return result.rows.map((row) => row.inputHash);
-}
-
 const basisOf = async (
   plan: EntityFieldsPlan,
   field: FieldPlan,
   recordId: string,
   row: FieldsRow,
-) => hashCanonical(fieldResearchQuestion(plan.entity, recordId, field, row));
+) =>
+  fieldResearchHash(fieldResearchQuestion(plan.entity, recordId, field, row));
 
 export async function readResearchBasis(
   db: Database,
@@ -162,10 +151,7 @@ export async function readResearchBasis(
   const row = await readRow(db, plan, recordId);
   if (!row) throw refused(`${target.id} was not found.`);
   return {
-    basis: encodeToken({
-      b: await basisOf(plan, field, recordId, row),
-      a: await owedAsks(db, plan, field, recordId),
-    }),
+    basis: encodeToken({ b: await basisOf(plan, field, recordId, row) }),
     value: fieldJson(row[field.key]),
     inherited: await inheritsValue(db, plan, field, recordId),
   };
@@ -222,12 +208,10 @@ export async function recordFieldResearch(
   if (research.notes && !getTableColumns(plan.table).notes)
     throw refused(`${plan.entity} records have no notes to append to.`);
   const proposal = await storedValue(db, plan, field, research);
-  const registry = (await productionKernel()).registry;
-  const executor = actor.agentId ?? `member:${actor.userId}`;
   const sessionId = research.run
     ? await resolveOrThrow(db, "run", research.run)
     : null;
-  return householdWrite(db, async (tx) => {
+  const outcome = await withTransactionDatabase(db, async (tx) => {
     if (
       sessionId &&
       !(actor.agentId?.startsWith("pi:") && actor.runId === sessionId)
@@ -268,7 +252,7 @@ export async function recordFieldResearch(
       );
       row = (await readRow(tx, plan, recordId)) ?? current;
     }
-    const question = fieldResearchQuestion(plan.entity, recordId, field, row);
+    const inputHash = await basisOf(plan, field, recordId, row);
     const output: FieldResearchAnswer = {
       proposal: {
         ...proposal,
@@ -278,88 +262,28 @@ export async function recordFieldResearch(
       outcome: "research",
       sources: research.sources,
     };
-    const askId = await queueAsk(tx, fieldResearchAsk, question, {
-      scopes: [
-        { kind: FIELDS_SCOPE, key: recordScopeKey(plan.entity, recordId) },
-      ],
-      record: { entity: plan.entity, id: recordId },
-    });
-    const held = await researchClaim(tx, askId);
-    // An interrupted session's lapsed claim is released without spending an
-    // attempt: research places no paid call, so taking it over is safe.
-    if (held.lapsed && held.token && held.executor)
-      await releaseExternalAsk(tx, {
-        id: askId,
-        token: held.token,
-        executor: held.executor,
-      });
-    const claim = held.answered
-      ? null
-      : await claimExternalAsk(tx, fieldResearchAsk, {
-          id: askId,
-          executor,
-          leaseMs: 60_000,
-        });
-    let status: ResearchOutcome["status"];
-    if (claim) {
-      const settled = await settleExternalAsk(
-        tx,
-        registry,
-        fieldResearchAsk,
-        claim,
-        {
-          output,
-          model: actor.agentId?.startsWith("pi:")
-            ? actor.agentId.slice(3)
-            : research.model,
-          costMicros: 0,
-        },
-        {
-          validate: async (inner) => {
-            const latest = await readRow(inner, plan, recordId);
-            return (
-              latest !== null &&
-              valueKey(
-                fieldResearchQuestion(plan.entity, recordId, field, latest),
-              ) === valueKey(question)
-            );
-          },
-          evidence: async () => [],
-        },
-      );
-      if (settled.status === "refused")
-        throw refused(
-          `${research.id} changed while the research was recorded; read it again and retry.`,
-        );
-      status = settled.status === "replayed" ? "already_answered" : "recorded";
-    } else {
-      const after = await researchClaim(tx, askId);
-      if (after.answered) status = "already_answered";
-      else if (after.live) status = "in_progress";
-      else
-        throw refused(
-          `The research question for ${research.id} cannot be answered (${after.state}${after.cancelled ? ", given up" : ""}).`,
-        );
-    }
-    if (status === "in_progress") return { status, retiredAsks: 0 };
-    // Exactly the Asks Cubby owed when the session read its basis; any newer
-    // question stays the Worker's. A replay completes the same set.
-    const seenAsks = new Set(token.a);
-    const retired = (await owedAsks(tx, plan, field, recordId)).filter((hash) =>
-      seenAsks.has(hash),
-    );
-    if (retired.length)
-      await decide(
-        tx,
-        actor,
-        retired.map((hash) => ({
-          channel: "assignment" as const,
-          kind: "set" as const,
-          subject: askSubject(hash),
-          field: ASK_OUTCOME_FIELD,
-          value: "abandoned",
-        })),
-      );
+    const inserted = await repositoryQueries(tx)
+      .insert(answer)
+      .values({
+        inputHash,
+        feature: FIELD_RESEARCH_FEATURE,
+        producer: "model",
+        promptVersion: FIELD_RESEARCH_PROMPT_VERSION,
+        output: fieldResearchAnswer.parse(output),
+        model: actor.agentId?.startsWith("pi:")
+          ? actor.agentId.slice(3)
+          : research.model,
+        costMicros: 0,
+        executor: actor.agentId ?? `member:${actor.userId}`,
+        runId: sessionId,
+        field: field.key,
+        recordKey: recordScopeKey(plan.entity, recordId),
+      })
+      .onConflictDoNothing()
+      .returning({ inputHash: answer.inputHash });
+    const status: ResearchOutcome["status"] = inserted.length
+      ? "recorded"
+      : "already_answered";
     if (sessionId && status === "recorded") {
       const fingerprint = await sha256Hex(
         JSON.stringify({
@@ -390,30 +314,17 @@ export async function recordFieldResearch(
         { ifAbsent: true },
       );
     }
-    return { status, retiredAsks: retired.length };
+    return { status, retiredAsks: 0 };
   });
-}
-
-const claimState = z.object({
-  state: z.string(),
-  token: z.string().nullable(),
-  executor: z.string().nullable(),
-  cancelled: z.boolean(),
-  answered: z.boolean(),
-  live: z.boolean(),
-  lapsed: z.boolean(),
-});
-
-/** The research Ask's claim: answered, held under a live lease, or lapsed. */
-async function researchClaim(db: Database, askId: string) {
-  const result = await repositoryQueries(db).execute<
-    z.input<typeof claimState>
-  >(sql`
-    SELECT k.state, k."claimToken"::text AS token, k.executor,
-      k."cancelledAt" IS NOT NULL AS cancelled,
-      EXISTS (SELECT 1 FROM "Answer" a WHERE a."inputHash" = k."inputHash") AS answered,
-      coalesce(k."claimDeadline" > clock_timestamp(), false) AS live,
-      k."claimToken" IS NOT NULL AND NOT coalesce(k."claimDeadline" > clock_timestamp(), false) AS lapsed
-    FROM "Ask" k WHERE k.id = ${askId}::uuid`);
-  return claimState.parse(result.rows[0]);
+  // The record's `fields` job applies the research under ADR 0028's rules.
+  if (outcome.status === "recorded")
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "field_fill",
+      entity: plan.entity,
+      recordId,
+      fields: [field.key],
+      ...(sessionId ? { runId: sessionId } : {}),
+    });
+  return outcome;
 }

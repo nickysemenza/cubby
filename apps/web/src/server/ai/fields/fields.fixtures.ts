@@ -32,8 +32,9 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
       where: eq(email.id, id),
       values: () => ({ ...data, id }),
     });
-    const { reconcileNow } = await import("~/server/kernel/api");
-    await reconcileNow(db, [{ kind: "emailState", key: result.row.id }]);
+    const { reconcileEmail } =
+      await import("~/server/domains/email/repo/reconcile-email");
+    await reconcileEmail(db, result.row.id);
     // SAFETY: the entity literal selects the same output model as the generic caller.
     return {
       ...result.row,
@@ -164,7 +165,7 @@ export async function setFieldsFixture(
   });
 }
 
-/** A local field producer runs the real reconciler and apply gate, without inference. */
+/** A local field producer runs the real `fields` job and write, without inference. */
 export async function applyFieldAnswerFixture(
   db: Database,
   input: {
@@ -176,18 +177,12 @@ export async function applyFieldAnswerFixture(
     runnerUp?: { value: string; confidence: number };
   },
 ) {
-  const { fieldAsk } = await import("./ask");
-  const { fieldsReconciler, fieldsCapabilities } = await import("./reconciler");
-  const { createKernel } = await import("~/server/kernel/kernel");
-  const { defineModule } = await import("~/server/kernel/declare");
-  const { computeBatch } = await import("~/server/kernel/compute");
-  const { repositoryQueries } =
-    await import("~/server/db/repository-access.boundary");
-  const ask = {
-    ...fieldAsk,
-    admit: async () => {},
-    produce: async (request: import("./ask").FieldAskInput) => ({
-      output: {
+  const { runFieldFillJob } = await import("./fill-job");
+  await runFieldFillJob(
+    db,
+    { entity: input.entity, recordId: input.recordId, fields: [input.field] },
+    {
+      produce: async (request) => ({
         proposal:
           request.recordId === input.recordId && request.field === input.field
             ? {
@@ -200,34 +195,7 @@ export async function applyFieldAnswerFixture(
               }
             : null,
         outcome: "synthetic",
-      },
-    }),
-  };
-  const reconciler = fieldsReconciler();
-  const kernel = createKernel([
-    defineModule({
-      name: "fields",
-      asks: [ask],
-      reconcilers: [reconciler],
-      machinery: fieldsCapabilities(),
-    }),
-  ]);
-  const scope = { kind: "fields", key: `${input.entity}:${input.recordId}` };
-  const [computed] = await computeBatch(
-    repositoryQueries(db),
-    kernel.registry,
-    reconciler,
-    [scope],
-    { db, locked: false, hideBaseline: false },
+      }),
+    },
   );
-  if (!computed || computed.error)
-    throw new Error(
-      `Synthetic field preparation failed: ${JSON.stringify(computed?.error)}`,
-    );
-  for (const missing of computed.missing) {
-    if (missing.kind.feature !== ask.feature)
-      throw new Error("Synthetic field fixture refuses another producer");
-    await kernel.withAsk(db, ask, missing.envelope.input, { scopes: [scope] });
-  }
-  await kernel.reconcileNow(db, [scope]);
 }

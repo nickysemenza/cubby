@@ -6,8 +6,6 @@ import type {
   ReportCommand,
   ReportBlock,
 } from "@cubby/schemas/entity-report";
-import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
-import type { RunWork } from "@cubby/schemas/kernel/work";
 import {
   countRunTargets,
   runTargetState,
@@ -1258,42 +1256,55 @@ export function runLogBlocks(log: {
   ];
 }
 
-/** A Run's kernel scopes, producer requests and resumable Passes. */
+/** A Run's steps and durable operations, read from `RunStep` and `RunOperation`. */
+export type RunWork = {
+  steps: readonly {
+    key: string;
+    label: string;
+    state: string;
+    pausedReason: string | null;
+    lastError: string | null;
+  }[];
+  operations: readonly {
+    operationId: string;
+    kind: string;
+    state: string;
+    error: string | null;
+  }[];
+};
+
+/** A Run's steps and durable operations, with their states and last errors. */
 export function runDiagnosticsBlocks(work: RunWork): ReportBlock[] {
   return [
     {
       kind: "table",
-      title: "Kernel work",
-      columns: ["Work", "Stage", "Detail"],
+      title: "Run work",
+      columns: ["Work", "State", "Detail"],
       rows: [
-        // Stages, wait causes and states are stored keys; the table reads
-        // them as words (`scheduled` → Scheduled), never raw codes.
-        ...work.scopes.map((row) => ({
-          id: `scope:${row.kind}:${row.key}`,
-          cells: [row.label, kernelStageLabel(row.stage), row.firstGap ?? ""],
-        })),
-        ...work.asks.map((row) => ({
-          id: row.inputHash,
+        // States are stored keys; the table reads them as words
+        // (`waiting` → Waiting), never raw codes.
+        ...work.steps.map((row) => ({
+          id: `step:${row.key}`,
           cells: [
             row.label,
-            kernelStageLabel(row.stage),
-            sentenceCase(row.waitCause ?? row.state),
-          ],
-        })),
-        ...work.passes.map((row) => ({
-          id: `${row.name}:${row.key}`,
-          cells: [
-            row.name,
-            kernelStageLabel(row.stage),
+            sentenceCase(row.state),
             row.lastError
               ? sanitizeRunErrorText(row.lastError)
-              : row.waitCause
-                ? sentenceCase(row.waitCause)
+              : row.pausedReason
+                ? sentenceCase(row.pausedReason)
                 : "",
           ],
         })),
+        ...work.operations.map((row) => ({
+          id: `operation:${row.operationId}`,
+          cells: [
+            sentenceCase(row.kind),
+            sentenceCase(row.state),
+            row.error ? sanitizeRunErrorText(row.error) : "",
+          ],
+        })),
       ],
-      empty: "No kernel work is recorded for this Run.",
+      empty: "No work is recorded for this Run.",
     },
   ];
 }
