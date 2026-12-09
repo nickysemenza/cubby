@@ -47,7 +47,6 @@ import {
   readFoldLines,
   readFoldLineShares,
 } from "~/server/domains/purchase/repo/booking-fold-lines";
-import { foldChargeInto } from "~/server/domains/purchase/repo/purchase";
 import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
@@ -130,6 +129,12 @@ export async function mergeDuplicateOrderSources(
   survivorCode: ShortcodeFor<"purchase">,
   duplicateCode: ShortcodeFor<"purchase">,
   actor: ActorContext,
+  foldCharge: (
+    tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+    donorId: PurchaseId,
+    keeperId: PurchaseId,
+    actor: ActorContext,
+  ) => Promise<unknown>,
 ) {
   return withMoneyLock(db, async (database) => {
     const resolvedFirst = await resolveEntityIdentity(database, survivorCode);
@@ -270,7 +275,7 @@ export async function mergeDuplicateOrderSources(
       actor,
     );
     await withTransaction(database, (tx) =>
-      foldChargeInto(tx, duplicateId, survivorId, actor),
+      foldCharge(tx, duplicateId, survivorId, actor),
     );
     await verifyDuplicateSourceOrder(database, plan, actor);
     return sourceOrderMergeReceipt.parse({

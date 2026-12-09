@@ -36,7 +36,9 @@ export type PurchaseImportRunAgent = PurchaseImportRunAgentRpc &
 export type UsdaReleaseDurableObject = UsdaReleaseRpc &
   DurableSqlRpc &
   Rpc.DurableObjectBranded;
-export type CronGateDurableObject = CronGateRpc & Rpc.DurableObjectBranded;
+export type CronGateDurableObject = CronGateRpc &
+  DurableSqlRpc &
+  Rpc.DurableObjectBranded;
 
 export type AiGatewayEgressDurableObject =
   import("./ai/gateway-egress-contract").AiGatewayEgressRpc &

@@ -5,6 +5,7 @@ export const durableSqlBinding = z.enum([
   "AI_RESPONSE_CACHE",
   "CALENDAR_FEED",
   "CHATGPT_PLAN",
+  "CRON_GATE",
   "DB_FRESHNESS",
   "IMAGE_PROCESSING",
   "PURCHASE_IMPORT_RUN",

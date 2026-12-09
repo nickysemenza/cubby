@@ -1,5 +1,6 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { DurableObject } from "cloudflare:workers";
+
+import { SqlDurableObject } from "~/server/durable-sql-object";
 
 import { CronGateDurableObjectImpl } from "./durable-object-impl";
 import type {
@@ -20,7 +21,7 @@ import type {
  * gating, provider rate-limit backoffs, daytime job slots, and slot leases.
  */
 export class CronGateDurableObject
-  extends DurableObject<Env>
+  extends SqlDurableObject
   implements CronGateRpc
 {
   private readonly impl: CronGateDurableObjectImpl;

@@ -2572,6 +2572,7 @@ export const mergePurchases = async (
       input.keepId,
       duplicate,
       actor,
+      foldChargeInto,
     );
     const applied = sourceOrder.status === "applied";
     return {
