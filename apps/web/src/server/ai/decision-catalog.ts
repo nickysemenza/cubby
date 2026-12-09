@@ -7,7 +7,6 @@
 import type { DecisionCatalogRow } from "@cubby/schemas/ai";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import { extractedPurchaseLine } from "@cubby/schemas/purchase-import";
-import type { SuggestionFieldCount } from "@cubby/schemas/suggestion-list";
 
 import { externalIdKindSubject } from "~/server/ai/external-id-kind";
 import {
@@ -43,8 +42,6 @@ import {
   EXTERNAL_ID_KIND_DESCRIPTIONS,
   EXTERNAL_ID_KIND_RULES,
 } from "~/server/ai/vocabularies";
-import type { Database } from "~/server/db";
-import { suggestionCountsByFamily } from "~/server/generic/suggestions/repo/suggestion-list";
 
 type Option = DecisionCatalogRow["options"][number];
 
@@ -270,34 +267,7 @@ function featureRows(): CatalogRow[] {
   ];
 }
 
-/** The catalog without counts: pure, so its coverage is unit-tested. */
+/** The catalog: pure, so its coverage is unit-tested. */
 export function decisionCatalogRows(): CatalogRow[] {
   return [...fieldDecisionRows(), ...featureRows()];
-}
-
-export async function decisionCatalog(
-  db: Database,
-): Promise<DecisionCatalogRow[]> {
-  const { families } = await suggestionCountsByFamily(db, { family: "field" });
-  const counts = new Map<string, SuggestionFieldCount>(
-    (families[0]?.fields ?? []).map((row) => [
-      `${row.entity}.${row.field}`,
-      row,
-    ]),
-  );
-  return decisionCatalogRows().map((row) => {
-    const stored = row.field === null ? null : counts.get(row.key);
-    return {
-      ...row,
-      counts:
-        row.field === null
-          ? null
-          : {
-              pending: stored?.pending ?? 0,
-              applied: stored?.applied ?? 0,
-              rejected: stored?.rejected ?? 0,
-              superseded: stored?.superseded ?? 0,
-            },
-    };
-  });
 }

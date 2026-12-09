@@ -3,7 +3,6 @@ import type { WorkQueueRow } from "@cubby/schemas/work-queue";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
-import { EntityPill } from "~/entity/components/entity-pill";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entities, isBrowserRoutedEntity } from "~/entity/entities";
 
@@ -12,25 +11,14 @@ type WorkRowSource = Pick<
   "entity" | "id" | "name" | "link" | "reasonKeys"
 >;
 
-/** A Suggestion row's review search: every kind, scoped to its record. */
-export function suggestionsSearch(row: WorkRowSource) {
-  if (row.link.kind !== "suggestions") return null;
-  return row.entity && row.id ? { record: `${row.entity}:${row.id}` } : {};
-}
-
 /** A diagnostic row's queue search: its own reason group. */
 function reasonSearch(row: WorkRowSource) {
   const reason = row.reasonKeys[0];
   return row.link.kind === "reason" && reason ? { reason } : null;
 }
 
-/** Where a row's Open goes: the scoped Suggestions page, its reason group, or its record. */
+/** Where a row's Open goes: its reason group or its record. */
 export function workRowHref(row: WorkRowSource) {
-  const suggestions = suggestionsSearch(row);
-  if (suggestions)
-    return suggestions.record
-      ? `/work/handled?${new URLSearchParams({ record: suggestions.record }).toString()}`
-      : "/work/handled";
   const reason = reasonSearch(row);
   if (reason)
     return `/system/pipelines?${new URLSearchParams({ pane: "queue", ...reason }).toString()}`;
@@ -56,27 +44,6 @@ export function WorkRowLink({
   row: WorkRowSource;
   className?: string;
 }) {
-  const suggestions = suggestionsSearch(row);
-  if (suggestions)
-    return (
-      <Link
-        to="/work/handled"
-        search={suggestions}
-        title={row.name}
-        className={cn(LINK_CLASS, className)}
-      >
-        {row.entity && row.id ? (
-          <EntityPill
-            entity={row.entity}
-            id={row.id}
-            name={row.name}
-            displayImage={null}
-          />
-        ) : (
-          row.name
-        )}
-      </Link>
-    );
   const reason = reasonSearch(row);
   if (reason)
     return (

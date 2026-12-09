@@ -12,7 +12,6 @@ import { locationContract } from "~/contracts/location.contract";
 import { mealContract } from "~/contracts/meal.contract";
 import { purchaseContract } from "~/contracts/purchase.contract";
 import { searchContract } from "~/contracts/search.contract";
-import { suggestionsContract } from "~/contracts/suggestions.contract";
 
 import { inputReadPolicy } from "./read-policy";
 
@@ -23,7 +22,6 @@ describe("shared read policy", () => {
   it("allows bounded-stale reads for display workflows and Home summaries", () => {
     for (const [contract, member] of [
       [dashboardContract, "counts"],
-      [suggestionsContract, "list"],
       [expenseContract, "monthlySummary"],
       [locationContract, "valuationSummary"],
       [mealContract, "getNutrition"],

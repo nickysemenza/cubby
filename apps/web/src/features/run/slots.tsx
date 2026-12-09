@@ -1,10 +1,8 @@
 import type { ReportSlot } from "@cubby/schemas/entity-report";
-import { Link } from "@tanstack/react-router";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
-import { Stack } from "~/ui/surfaces/stack";
 
 import { RunActivity } from "./run-activity";
 
@@ -31,26 +29,6 @@ export const runReportSlots = {
   "import-timeline": runReport("run.import-timeline"),
   "ai-usage": runReport("run.ai-usage"),
 } as const;
-
-/** A sweep Run's stored outcomes (the shared report) and the way into reviewing them. */
-export function RunSuggestions({ record }: { record: RunOut }) {
-  return (
-    <Stack gap="sm">
-      <EntityReportSlot
-        slot="run.suggestions"
-        id={record.id}
-        status={record.status}
-      />
-      <Link
-        to="/work/handled"
-        search={{ runId: record.id }}
-        className="text-sm font-medium text-primary underline-offset-2 hover:underline"
-      >
-        Review this sweep's handled changes
-      </Link>
-    </Stack>
-  );
-}
 
 export function RunChanges({ record }: { record: RunOut }) {
   return <RunActivity runId={record.id} />;

@@ -57,7 +57,6 @@ const workFamily = z.enum([
   "execution",
   "account",
   "problem",
-  "suggestion",
 ]);
 export type WorkFamily = z.infer<typeof workFamily>;
 
@@ -72,7 +71,6 @@ const humanLabels = {
   execution: "Execution",
   account: "Account",
   problem: "Problem",
-  suggestion: "Suggestion",
 } as const satisfies Record<WorkExecutor | WorkFamily, string>;
 
 const optionsOf = <const T extends readonly (keyof typeof humanLabels)[]>(
@@ -103,18 +101,12 @@ export type WorkAction = z.infer<typeof workAction>;
 
 /** Actions a work source declares outside Problems, whose ids are namespaced
  * by `problemActionId`; the web fills one handler for each. */
-const workSourceActionIds = [
-  "open-list",
-  "pair-transfer",
-  "review-order-lines",
-] as const;
+const workSourceActionIds = ["open-list", "review-order-lines"] as const;
 export type WorkSourceActionId = (typeof workSourceActionIds)[number];
 
 /** Where a row opens; route paths are client knowledge. */
 const workLink = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("record") }),
-  /** Opens the record's pending Suggestions across every family. */
-  z.object({ kind: z.literal("suggestions") }),
   /** Filters the queue to the row's reason group (a diagnostic count). */
   z.object({ kind: z.literal("reason") }),
 ]);

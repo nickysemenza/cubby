@@ -2,10 +2,7 @@ import {
   financialTransactionStatus,
   financialTransactionKind,
 } from "@cubby/schemas/financial-transaction";
-import {
-  workExecutor,
-  type WorkSourceActionId,
-} from "@cubby/schemas/work-queue";
+import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -34,14 +31,6 @@ const source: WorkSource = {
   executor: "dynamic",
   entity: "financialTransaction",
   link: { kind: "record" },
-  actions: [
-    {
-      id: "pair-transfer" satisfies WorkSourceActionId,
-      label: "Pair transfer",
-      scope: "item",
-      target: "guided-flow",
-    },
-  ],
   reasons: [
     {
       key: "reconciliation:transfer",

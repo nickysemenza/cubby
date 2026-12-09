@@ -429,8 +429,6 @@ export const nativeCoverage = {
       // after the confirmation each declares. Web keeps its corrections review (targets) and
       // audit diffs (changes) as richer fills of the same slots.
       "run.ai-usage",
-      "run.suggestions",
-      "run.decisions",
       "run.diagnostics",
       "run.changes",
       "run.import-debug-log",
@@ -491,6 +489,10 @@ export const nativeCoverage = {
     "productCategory.spending-classification": handoff(
       { section: "spending-classification", label: "Classify spending on web" },
       "A category's spending mapping changes only after a historical-impact review, which web draws.",
+    ),
+    "run.decisions": handoff(
+      { section: "decisions", label: "Open decisions on web" },
+      "A Run's published decisions, their evidence and facets are reviewed on web.",
     ),
     "run.evaluations": handoff(
       { section: "evaluations", label: "Open evaluation progress on web" },

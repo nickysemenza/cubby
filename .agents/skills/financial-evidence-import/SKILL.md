@@ -237,9 +237,8 @@ unresolved inputs, decisions, and baseline drift.
    booking choices (`booking.spendingCategoryId` only when confident; never hold a
    booking for an uncertain category — book Uncategorized and categorize later).
    Never rewrite accepted money or attribution solely to satisfy baseline drift.
-4. Accept reviewed transfer pairs via `suggestions.review` (`verdict: "correct"`,
-   `intent: "apply"`, listed fingerprint, `application: { kind: "transfer_pair" }`);
-   cross-owner pairs use a LedgerTransfer. Handle payment-app person repayments via
+4. Accept reviewed transfer pairs via `finance.accept_transfer_pair` (the outflow
+   and inflow FTX- legs); cross-owner pairs use a LedgerTransfer. Handle payment-app person repayments via
    the [household ledger](../purchase-import/references/household-ledger.md), never
    inventing a Vendor from a person's name or booking artificial ATM/cash-balance spend.
 5. Reject non-transaction observations via `application: { action: "reject" }`.

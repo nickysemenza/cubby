@@ -43,7 +43,7 @@ const fieldResearchAnswer = fieldAnswer.extend({
 });
 export type FieldResearchAnswer = z.infer<typeof fieldResearchAnswer>;
 
-/** Answered only by a Member session, through `suggestions.research`. */
+/** Answered only by a Member session, through `field_authority.research`. */
 export const fieldResearchAsk = defineAsk({
   feature: FIELD_RESEARCH_FEATURE,
   producer: "model",

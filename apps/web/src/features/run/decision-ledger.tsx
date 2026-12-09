@@ -1,5 +1,3 @@
-import type { SuggestionListRow } from "@cubby/schemas/suggestion-list";
-import { useQuery } from "@tanstack/react-query";
 import {
   functionalUpdate,
   type ColumnFiltersState,
@@ -7,13 +5,7 @@ import {
 import { useMemo, useState } from "react";
 
 import type { RunDecision } from "~/contracts/run-detail.contract";
-import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { SuggestionActions } from "~/entity/suggestions/queue/suggestion-actions";
-import { SuggestionEvidence } from "~/entity/suggestions/queue/suggestion-evidence";
-import { SuggestionReviewProvider } from "~/entity/suggestions/queue/suggestion-review-context";
 import RTable from "~/entity/table/table";
-import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
-import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import {
   createCubbyColumnCollection,
@@ -23,10 +15,7 @@ import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { InlineLoadFailure } from "~/ui/primitives/load-failure";
-import { LoadingLine } from "~/ui/primitives/loading-line";
 import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
 import type { DecisionPresenter } from "./decision-presenters";
@@ -39,12 +28,10 @@ function DecisionEvidence({
   row,
   presenter,
   onClose,
-  suggestion,
 }: {
   row: RunDecision;
   presenter: DecisionPresenter;
   onClose: () => void;
-  suggestion?: SuggestionListRow;
 }) {
   const step = useTableRowStep();
   return (
@@ -60,27 +47,19 @@ function DecisionEvidence({
       onPrev={() => step(-1)}
       onNext={() => step(1)}
     >
-      {suggestion && row.active && row.status === "pending" ? (
-        <SuggestionActions suggestion={suggestion} />
-      ) : null}
-      {suggestion ? (
-        <SuggestionEvidence row={suggestion} />
-      ) : (
-        <presenter.Evidence row={row} />
-      )}
+      <presenter.Evidence row={row} />
     </SidePanel>
   );
 }
 
 /** A Run's bounded publication, using the shared list filters and inspector. */
-function DecisionLedgerBody({
+export function DecisionLedger({
   rows,
   total,
   presenter,
   facet,
   onFacet,
   caption,
-  actionableRows,
 }: {
   rows: readonly RunDecision[];
   total: number;
@@ -88,16 +67,11 @@ function DecisionLedgerBody({
   facet: string | null;
   onFacet: (facet: string | null) => void;
   caption?: string;
-  actionableRows?: readonly SuggestionListRow[];
 }) {
   const attentionFor = (row: RunDecision) =>
     row.active &&
     row.status === "pending" &&
-    (actionableRows
-      ? actionableRows.some(
-          (item) => item.suggestionId === row.id && item.actions.length > 0,
-        )
-      : presenter.facetOf(row).key === "ready_to_apply");
+    presenter.facetOf(row).key === "ready_to_apply";
   const [admittedIds, setAdmittedIds] = useState(() => rows.map(decisionId));
   const [attentionIds, setAttentionIds] = useState(() =>
     rows.filter(attentionFor).map(decisionId),
@@ -256,13 +230,6 @@ function DecisionLedgerBody({
               row={open}
               presenter={presenter}
               onClose={close}
-              suggestion={
-                open.active && open.status === "pending"
-                  ? actionableRows?.find(
-                      (item) => item.suggestionId === open.id,
-                    )
-                  : undefined
-              }
             />
           ) : null,
           title: "Decision evidence",
@@ -288,55 +255,3 @@ function DecisionLedgerBody({
     </div>
   );
 }
-
-type LedgerProps = Parameters<typeof DecisionLedgerBody>[0];
-const EMPTY_ACTIONS: readonly SuggestionListRow[] = [];
-
-/** Queue receipts own review authority; a stored judgment alone never authorizes a write. */
-function RunDecisionQueue({
-  runId,
-  poll,
-  ...props
-}: LedgerProps & { runId: RunOut["id"]; poll: () => number | false }) {
-  const query = useQuery({
-    ...suggestions.list.queryOptions({ runId, limit: 200 }),
-    refetchInterval: poll,
-  });
-  const loading = useHydratedLoading(query.isPending);
-  if (loading) return <LoadingLine label="Loading review actions…" />;
-  return (
-    <SuggestionReviewProvider scope={runId}>
-      {query.isError ? (
-        <InlineLoadFailure
-          title="review actions"
-          error={query.error}
-          onRetry={() => void query.refetch()}
-        />
-      ) : null}
-      {query.data?.next ? (
-        <Description size="xs" className="pb-2">
-          Review actions are available for the first 200 queued suggestions.
-          Other decisions retain their source links and evidence.
-        </Description>
-      ) : null}
-      <DecisionLedgerBody
-        {...props}
-        actionableRows={query.data?.items ?? EMPTY_ACTIONS}
-      />
-    </SuggestionReviewProvider>
-  );
-}
-
-export function DecisionLedger({
-  runId,
-  poll = () => false,
-  ...props
-}: LedgerProps & { runId?: RunOut["id"]; poll?: () => number | false }) {
-  return runId ? (
-    <RunDecisionQueue key={runId} runId={runId} poll={poll} {...props} />
-  ) : (
-    <DecisionLedgerBody {...props} />
-  );
-}
-
-type RunOut = DetailRecordOf<"run">;

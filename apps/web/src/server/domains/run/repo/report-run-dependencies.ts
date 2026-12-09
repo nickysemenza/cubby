@@ -29,7 +29,6 @@ import {
   runLogBlocks,
   runStepsBlocks,
   runTimelineBlocks,
-  suggestionBlocks,
   type RunReportSlot,
 } from "~/server/domains/run/repo/report-run";
 import { runResultsBlocks } from "~/server/domains/run/repo/report-run-results";
@@ -50,7 +49,6 @@ import {
 } from "~/server/generic/entity-report/repo/dependency";
 import { runId } from "~/server/generic/entity-report/repo/record-dependencies";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { suggestionCountsByFamily } from "~/server/generic/suggestions/repo/suggestion-list";
 import { runWork } from "~/server/kernel/api";
 
 const PAGE_SIZE = 25;
@@ -157,15 +155,6 @@ const runChanges = reportDependency(async (execution) => {
     limit: PAGE_SIZE,
   });
 });
-const runSuggestions = reportDependency(async (execution) => {
-  const { code, purpose } = await execution.read(runBase);
-  return purpose === "sweep"
-    ? suggestionBlocks(
-        await suggestionCountsByFamily(execution.request.db, { runId: code }),
-      )
-    : [];
-});
-
 function runSlot(
   blocks: (
     execution: ReportExecution,
@@ -300,15 +289,6 @@ export const RUN_REPORTS = {
       nextCursor: usage.nextCursor ?? undefined,
     };
   }),
-  "run.decisions": runSlot(async (execution) => {
-    const { code, purpose } = await execution.read(runBase);
-    if (!isStepRunPurpose(purpose)) return { blocks: [] };
-    return {
-      blocks: suggestionBlocks(
-        await suggestionCountsByFamily(execution.request.db, { runId: code }),
-      ),
-    };
-  }),
   "run.diagnostics": runSlot(async (execution) => {
     const { purpose } = await execution.read(runBase);
     if (!isExecutedRunPurpose(purpose)) return { blocks: [] };
@@ -318,9 +298,6 @@ export const RUN_REPORTS = {
       ),
     };
   }),
-  "run.suggestions": runSlot(async (execution) => ({
-    blocks: await execution.read(runSuggestions),
-  })),
   "run.changes": runSlot(async (execution) => {
     const list = await execution.read(runChanges);
     return {

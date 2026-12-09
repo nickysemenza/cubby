@@ -664,13 +664,8 @@ describe("MCP catalog schemas", () => {
       "purchase_import.set_mail_import.mailboxId",
       "shipments.edit_observation.observationId",
       "shipments.reassign.sourcePackageId",
-      "suggestions_read.automatic_decisions.recordIds",
-      "suggestions_read.list.recordIds",
-      "suggestions.review.items[].operationId",
-      // Preview consumes the same opaque Suggestion review handle as acceptance.
-      "suggestions.review.items[].suggestionId",
-      // A Changes by Cubby row names the same opaque Suggestion handle.
-      "suggestions.field_authority.suggestionId",
+      // A Changes by Cubby row names the field's opaque Answer handle.
+      "field_authority.apply.suggestionId",
     ]);
     const freeTextIds = new Set([
       "orderId",
@@ -861,8 +856,6 @@ describe("MCP catalog publication without services", () => {
         "run_read.run_context",
         "run_read.transcript",
         "search_read.global",
-        "suggestions_read.automatic_decisions",
-        "suggestions_read.list",
       ]),
     );
   });

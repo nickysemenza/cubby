@@ -96,12 +96,7 @@ import { Panel } from "~/ui/surfaces/panel";
 
 import type { WorkQueueSearch } from "./work-queue-search";
 import { WorkQueueSummary } from "./work-queue-summary";
-import {
-  suggestionsSearch,
-  workRowHref,
-  WorkRowLink,
-  workRowType,
-} from "./work-row-link";
+import { workRowHref, WorkRowLink, workRowType } from "./work-row-link";
 
 const NO_REASONS: WorkCauseQueueOutput["reasons"] = [];
 type QueueFilters = Omit<
@@ -280,7 +275,6 @@ const FILTER_FIELDS: readonly FilterBarField[] = [
 
 function WorkRowActions({ work }: { work: QueueTableRow }) {
   const source = rowSource(work);
-  const suggestions = suggestionsSearch(source);
   const href = workRowHref(source);
   return (
     <span className="flex items-center justify-end gap-1">
@@ -288,16 +282,7 @@ function WorkRowActions({ work }: { work: QueueTableRow }) {
         actions={work.actions}
         target={{ scope: "item", row: source }}
       />
-      {suggestions ? (
-        <Button
-          variant="ghost"
-          size="xs"
-          nativeButton={false}
-          render={<Link to="/work/handled" search={suggestions} />}
-        >
-          Review
-        </Button>
-      ) : href ? (
+      {href ? (
         <Button
           variant="ghost"
           size="xs"

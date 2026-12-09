@@ -4,8 +4,6 @@ import type {
 } from "@cubby/schemas/ai";
 import type { ReactNode } from "react";
 
-import { suggestion as suggestionApi } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
-
 import { SuggestionReview, type SuggestionSurface } from "./suggestion-review";
 
 /** A form field's actionable proposal; nothing renders once it is applied. */
@@ -42,18 +40,6 @@ export function FieldSuggestionHint({
       questionKey={questionKey}
       pending={pending}
       onApply={onApply ?? (() => undefined)}
-      onDismiss={async () => {
-        const suggestionId =
-          suggestion?.suggestionId ??
-          (outcome?.kind === "evaluated" ? outcome.suggestionId : undefined);
-        if (!suggestionId) return;
-        await suggestionApi.review.call({
-          suggestionId,
-          operationId: crypto.randomUUID(),
-          verdict: "wrong",
-          intent: "history",
-        });
-      }}
       outcome={outcome}
       surface={surface}
       renderValue={renderValue}

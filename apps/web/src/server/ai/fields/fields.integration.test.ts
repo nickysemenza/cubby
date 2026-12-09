@@ -13,13 +13,11 @@ import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
-import { decideField } from "~/server/ai/policy/field-rules";
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { decision, scopeDirty } from "~/server/db/kernel-schema";
@@ -45,15 +43,7 @@ import {
   productionVectorStore,
 } from "~/server/generic/embedding/service/semantic/vector-store";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { readFieldSuggestions } from "~/server/generic/suggestions/repo/field-gaps";
-import { reviewSuggestion } from "~/server/generic/suggestions/repo/review";
-import {
-  decide,
-  changed,
-  loadMachineryRows,
-  reconcileNow,
-  withAsk,
-} from "~/server/kernel/api";
+import { decide, changed, reconcileNow, withAsk } from "~/server/kernel/api";
 import { computeBatch } from "~/server/kernel/compute";
 import {
   defineAsk,
@@ -1123,161 +1113,5 @@ describe("fields scope", () => {
       ]),
     );
     expect(rows.every((row) => row.sentAt === null)).toBe(true);
-  });
-
-  it("dismisses a proposal on a blank field without assigning None or requiring a current value", async () => {
-    const record = await createRepoEntity(ctx, "project", {
-      name: "Synthetic blank field review",
-      kind: "household",
-    });
-    const proposal = await seedFieldSuggestion(ctx.db, {
-      entity: "project",
-      recordId: record.entityId,
-      field: "emoji",
-      suggestedValue: "🪴",
-      confidence: 0.7,
-    });
-    await expect(
-      reviewSuggestion(ctx.db, kernelCtx(ctx), {
-        suggestionId: proposal.id,
-        operationId: "synthetic-blank-dismiss",
-        verdict: "dismissed",
-        intent: "history",
-        expectedFingerprint: proposal.id,
-      }),
-    ).resolves.toMatchObject({ status: "waiting" });
-    expect((await stored(record.entityId)).emoji).toBeNull();
-    const { decision } = await import("~/server/db/kernel-schema");
-    const decisions = await getDb(ctx.db)
-      .select()
-      .from(decision)
-      .where(eq(decision.subject, `project:${record.entityId}`));
-    expect(decisions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          channel: "veto",
-          field: "emoji",
-          value: "🪴",
-        }),
-      ]),
-    );
-    expect(
-      decisions.filter(
-        (row) => row.field === "emoji" && row.channel === "assignment",
-      ),
-    ).toEqual([]);
-  });
-
-  it("hides inferred empty offers and applies a member's explicit clear", async () => {
-    const record = await createRepoEntity(ctx, "project", {
-      name: "Synthetic empty field offer",
-      kind: "household",
-      emoji: "🪴",
-    });
-    const proposal = { value: "", label: null, confidence: 1, runnerUp: null };
-    expect(
-      decideField({
-        apply: "review",
-        current: "🪴",
-        currentUndecided: false,
-        fillOnly: false,
-        personHolds: false,
-        vetoed: [],
-        replaced: [],
-        proposal,
-      }),
-    ).toMatchObject({ kind: "keep" });
-    await seedFieldSuggestion(ctx.db, {
-      entity: "project",
-      recordId: record.entityId,
-      field: "emoji",
-      suggestedValue: proposal.value,
-    });
-    expect(
-      await readFieldSuggestions(ctx.db, {
-        records: [{ entity: "project", id: record.entityId }],
-      }),
-    ).toEqual([]);
-    expect(
-      await readFieldGuess(ctx.db, "project", record.entityId, "emoji"),
-    ).toBeNull();
-    const capability = fieldsCapabilities().find(
-      ({ entity }) => entity === "project",
-    );
-    if (!capability) throw new Error("Project field machinery is missing");
-    expect(
-      (await loadMachineryRows(ctx.db, capability, [record.entityId])).get(
-        record.entityId,
-      ),
-    ).toMatchObject({ stage: "waiting", firstGap: "Cubby's answer" });
-    const kernel = createKernel([fieldsKernelModule]);
-    const review = await kernel.machinery(ctx.db, ctx.actor, {
-      entity: "project",
-      id: record.entityId,
-    });
-    expect(review.gaps.items).not.toContainEqual(
-      expect.objectContaining({ input: "Review field" }),
-    );
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "none",
-        subject: `project:${record.entityId}`,
-        field: "emoji",
-        value: null,
-      },
-    ]);
-    await kernel.reconcileNow(ctx.db, [
-      { kind: FIELDS_SCOPE, key: `project:${record.entityId}` },
-    ]);
-    expect((await stored(record.entityId)).emoji).toBeNull();
-  });
-
-  it("keeps vetoes independent of corrections and replays only the exact field command", async () => {
-    const record = await createRepoEntity(ctx, "project", {
-      name: "Synthetic field review",
-      kind: "household",
-    });
-    const first = await seedFieldSuggestion(ctx.db, {
-      entity: "project",
-      recordId: record.entityId,
-      field: "emoji",
-      suggestedValue: "🪴",
-      confidence: 0.6,
-    });
-    const command = {
-      suggestionId: first.id,
-      operationId: "synthetic-field-command",
-      verdict: "wrong" as const,
-      intent: "apply" as const,
-      expectedFingerprint: first.id,
-      correction: { present: true as const, value: "🛠️" },
-    };
-    const receipt = await reviewSuggestion(ctx.db, kernelCtx(ctx), command);
-    expect(receipt).toMatchObject({ status: "waiting" });
-    await createKernel([fieldsKernelModule]).reconcileNow(ctx.db, [
-      { kind: FIELDS_SCOPE, key: `project:${record.entityId}` },
-    ]);
-    expect((await stored(record.entityId)).emoji).toBe("🛠️");
-    expect(await reviewSuggestion(ctx.db, kernelCtx(ctx), command)).toEqual(
-      receipt,
-    );
-    await expect(
-      reviewSuggestion(ctx.db, kernelCtx(ctx), {
-        ...command,
-        correction: { present: true, value: "🌱" },
-      }),
-    ).rejects.toThrow("different review");
-    const { decision } = await import("~/server/db/kernel-schema");
-    const rows = await getDb(ctx.db)
-      .select()
-      .from(decision)
-      .where(eq(decision.subject, `project:${record.entityId}`));
-    expect(rows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ channel: "veto", value: "🪴" }),
-        expect.objectContaining({ channel: "assignment", value: "🛠️" }),
-      ]),
-    );
   });
 });

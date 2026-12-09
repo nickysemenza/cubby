@@ -183,7 +183,7 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       const writeHttp = async () =>
         z
           .object({ ok: z.literal(true), data: z.unknown() })
-          .parse(await callHttp("suggestion.research", input)).data;
+          .parse(await callHttp("fieldAuthority.research", input)).data;
       const writeMcp = async () => {
         const result = await callMcpTool(
           createMcpServer(),

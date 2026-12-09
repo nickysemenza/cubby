@@ -61,8 +61,6 @@ const reportSlots = [
   "run.import-timeline",
   "run.import-debug-log",
   "run.ai-usage",
-  "run.suggestions",
-  "run.decisions",
   "run.diagnostics",
   "run.changes",
 ] as const;

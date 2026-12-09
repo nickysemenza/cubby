@@ -5,7 +5,7 @@ import {
 import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 
 import { aiContract, aiStreamsContract } from "~/contracts/ai.contract";
-import { decisionCatalog } from "~/server/ai/decision-catalog";
+import { decisionCatalogRows } from "~/server/ai/decision-catalog";
 import {
   approveDetectedInventoryItem,
   describeLocation,
@@ -156,9 +156,7 @@ export const aiHandlers = implementOperationDomain(aiContract, {
     }),
   applyFinanceCategorySuggestion: (context, input) =>
     applyFinanceCategorySuggestion(context, input),
-  decisionCatalog: async (context) => {
-    return decisionCatalog(context.db);
-  },
+  decisionCatalog: async () => decisionCatalogRows(),
   // Both presentations share the page run grouping and authoritative inference.
   suggestFields: (context, input) => inferFieldSuggestions(context, input),
   suggestExternalIdKind: async (context, input) =>

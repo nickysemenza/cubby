@@ -74,15 +74,6 @@ const GraphLoading = () => (
   </output>
 );
 
-const RecordProposals = browserOnlyLazy<{ id: string }>(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("~/entity/suggestions/queue/record-proposals").then(
-          (module) => ({ default: module.RecordProposals }),
-        ),
-);
-
 const GraphMapCanvas = browserOnlyLazy<
   ComponentProps<typeof GraphMapCanvasComponent>
 >(
@@ -582,9 +573,6 @@ export function GraphExplorer({
     onAskMap: handleAskMap,
     askResult,
     onClearAskSpotlight: () => setAskResult(null),
-    suggestionsSlot: selectedNode ? (
-      <RecordProposals id={selectedNode.entityId} />
-    ) : null,
     activeTab: inspectorTab,
     onTabChange: setInspectorTab,
   };

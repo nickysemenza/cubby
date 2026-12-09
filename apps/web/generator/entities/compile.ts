@@ -2243,48 +2243,6 @@ const assertPolicyGapChecksExist = (
   }
 };
 
-const suggestionFilterDescriptors = (
-  fields: readonly EntityField[],
-): FilterDescriptor[] => {
-  if (!fields.some((field) => field.control?.suggest)) return [];
-  return [
-    {
-      columnId: "suggestion",
-      field: "suggestionKind",
-      urlKey: "suggestion",
-      kind: "multiselect",
-      placeholder: "Filter by pending suggestion...",
-      options: [
-        { value: "addition", label: "Addition" },
-        { value: "correction", label: "Correction" },
-      ],
-      optionsRef: null,
-      optionsKey: null,
-      label: "Suggestion",
-      schemaDescription: null,
-      deriveSchema: true,
-      schemaFromRead: false,
-      brandRef: null,
-      expandRef: null,
-      schemaRef: null,
-      stored: null,
-      anyOf: null,
-      derived: null,
-      range: null,
-      nullable: { field: "suggestionPresenceFilter", label: "suggestion" },
-      sentinels: null,
-      match: null,
-      exclude: { field: "suggestionExclude" },
-      subtree: null,
-      currentMember: false,
-      singleValue: null,
-      exclusiveGroup: null,
-      aliasOf: null,
-      wire: { kind: "param", name: "suggestionKind" },
-    },
-  ];
-};
-
 /**
  * The Inherited / Set here filter each `resolution.inherit` field implies;
  * its derived value is compiled in `compileListFields`.
@@ -2733,7 +2691,6 @@ export const compileEntity = (
     : [];
   const filterDescriptorsWithAudit = [
     ...filterDescriptors,
-    ...suggestionFilterDescriptors(declaredFieldModel.fields),
     ...phaseFilterDescriptors(declaration.presentation.state),
     ...inheritanceFilterDescriptors(declaredFieldModel.fields),
     ...auditDescriptors,

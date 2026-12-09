@@ -1,13 +1,13 @@
 import type { FieldSuggestion } from "@cubby/schemas/ai";
 import { fieldGuessInput } from "@cubby/schemas/field-authority";
 import type { FieldGuess } from "@cubby/schemas/field-authority";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
 
 import { renderSuggestedListFieldValue } from "~/entity/display/field-value-renderers";
 import { useEntityMetadata } from "~/entity/metadata";
-import { suggestion as suggestionApi } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
+import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -45,16 +45,12 @@ interface FieldGuessRows {
   pinItems: <TId extends string>(
     items: readonly ComboboxItem<TId>[],
   ) => ComboboxItem<TId>[];
-  /** Whether a picked value is Cubby's guess, which saves as an accept. */
-  isGuess: (value: string | null | undefined) => boolean;
-  accept: () => Promise<void>;
 }
 
 /**
  * Cubby's stored guess for one saved field, read when its editor opens. The
- * editor pins it as the first "Cubby's guess" group; picking it accepts the
- * Suggestion, and picking any other value is an ordinary edit, which the
- * server records as the correction. No model call is made.
+ * editor pins it as the first "Cubby's guess" group; picking it, or any other
+ * value, is an ordinary edit. No model call is made.
  */
 export function useFieldGuess(
   source: FieldSuggestionSource | null | undefined,
@@ -73,14 +69,12 @@ export function useFieldGuess(
       ? candidate
       : null;
   const enabled = input !== null;
-  const options = suggestionApi.fieldGuess.queryOptions(input ?? INACTIVE);
+  const options = fieldAuthority.guess.queryOptions(input ?? INACTIVE);
   const query = useQuery({
     ...options,
     enabled,
     meta: { ...options.meta, silentErrors: true },
   });
-  // A mutation, not a bare call, so the contract's invalidation refreshes the row.
-  const review = useMutation(suggestionApi.review.mutationOptions());
   const guess = (enabled ? query.data?.guess : null) ?? null;
   const rows = useMemo<GuessRow[]>(() => {
     const winner = stringValue.safeParse(guess?.value).data;
@@ -139,33 +133,11 @@ export function useFieldGuess(
     },
     [rows, ids],
   );
-  const winnerId = rows[0]?.id;
-  const suggestionId = guess?.suggestionId;
-  const fingerprint = guess?.fingerprint;
-  const { mutateAsync } = review;
-  const accept = useCallback(async () => {
-    if (!suggestionId) throw new Error("Cubby's guess is no longer available");
-    await mutateAsync({
-      suggestionId,
-      operationId: crypto.randomUUID(),
-      verdict: "correct",
-      intent: "apply",
-      expectedFingerprint: fingerprint,
-      correction: { present: false },
-    });
-  }, [suggestionId, fingerprint, mutateAsync]);
-  const isGuess = useCallback(
-    (value: string | null | undefined) =>
-      winnerId !== undefined && value === winnerId,
-    [winnerId],
-  );
   return {
     guess,
     ids,
     pinOptions,
     pinItems,
-    isGuess,
-    accept,
   };
 }
 

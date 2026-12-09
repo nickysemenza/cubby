@@ -1,18 +1,40 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition";
+import { shortcodeEntities } from "@cubby/schemas/entity-roster";
+import { parseShortcode } from "@cubby/shared";
 import { z } from "zod";
-
-import { suggestionsSearchSchema } from "~/entity/suggestions/queue/suggestions-search";
 
 // Kept apart from the page: the route's `validateSearch` loads eagerly.
 
 export const wayfindingDomain = z.enum(WAYFINDING_DOMAINS);
+const shortcodeEntity = z.enum(shortcodeEntities);
+
+/** `<entityKind>:<SHORTCODE>` as its parts, or null when malformed. */
+export function parseRecordParam(value: string | undefined) {
+  const [kind, code] = value?.split(":") ?? [];
+  const entity = shortcodeEntity.safeParse(kind).data;
+  return entity && code && parseShortcode(code) ? { entity, code } : null;
+}
 
 /**
- * `/work/handled`: the Suggestions scope keys plus the log's domain and
- * record-kind filters, and `since`, the instant Today's receipts count from.
+ * `/work/handled`: who changed what, scoped by domain, record kind, one
+ * record, and `since`, the instant Today's receipts count from.
  */
-export const handledSearchSchema = suggestionsSearchSchema.extend({
+export const handledSearchSchema = z.object({
+  /** `automatic` (or the legacy `applied_automatically`) shows Cubby's changes. */
+  status: z
+    .enum(["applied_automatically", "automatic"])
+    .optional()
+    .catch(undefined),
+  /** `<entityKind>:<SHORTCODE>`. */
+  record: z
+    .string()
+    .max(200)
+    .refine((value) => parseRecordParam(value) !== null)
+    .optional()
+    .catch(undefined),
+  /** The Sweep this page started, followed in the status line. */
+  sweep: z.string().max(40).optional().catch(undefined),
   domain: wayfindingDomain.optional().catch(undefined),
   entityKind: auditEntitySchema.optional().catch(undefined),
   since: z.iso.datetime().optional().catch(undefined),

@@ -1,4 +1,3 @@
-import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { testUserId } from "@cubby/schemas/testing";
 import {
   workQueueInput,
@@ -8,8 +7,6 @@ import {
 } from "@cubby/schemas/work-queue";
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { sql } from "drizzle-orm";
-import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
@@ -27,8 +24,6 @@ import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnos
 import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
-import { needsYou } from "~/server/kernel/api";
-import { askBlockedGap } from "~/server/kernel/ask-gap";
 import {
   createIngredientFixture,
   createProductIdentityFixture,
@@ -687,79 +682,5 @@ describe("composed Work queue engine", () => {
         ],
       },
     ]);
-    const pendingProject = await createRepoEntity(ctx, "project", {
-      name: "Synthetic source pending project",
-      kind: "household",
-    });
-    for (const record of [
-      {
-        entity: "product",
-        recordId: product.entityId,
-        field: "model",
-        suggestedValue: "Synthetic revised model",
-      },
-      {
-        entity: "project",
-        recordId: pendingProject.entityId,
-        field: "emoji",
-        suggestedValue: "🧰",
-      },
-    ])
-      await seedFieldSuggestion(ctx.db, record);
-    const retryProject = await createRepoEntity(ctx, "project", {
-      name: "Synthetic source uncertain field request",
-      kind: "household",
-    });
-    const retryGap = askBlockedGap(
-      {
-        inputHash: "synthetic-work-unknown-answer",
-        state: "unknown",
-        attempts: 1,
-        maxAttempts: 3,
-        cancelled: false,
-        hosted: false,
-        lastError: null,
-      },
-      "Suggest a project emoji",
-    )!;
-    const retryProjectScope = `project:${retryProject.entityId}`;
-    const pendingProjectScope = `project:${pendingProject.entityId}`;
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, gaps)
-      VALUES ('fields', ${retryProjectScope}, 1, 'synthetic', ${kernelStage.enum.stuck}, ${JSON.stringify([retryGap])}::jsonb)
-      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET gaps = excluded.gaps
-    `);
-    await getDb(ctx.db).execute(sql`
-      UPDATE "ScopeState" SET gaps = gaps || ${JSON.stringify([retryGap])}::jsonb
-      WHERE "scopeKind" = 'fields' AND "scopeKey" = ${pendingProjectScope}
-    `);
-    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
-    await syncWorkItemsForScopes(ctx.db, [
-      { kind: "fields", key: retryProjectScope },
-      { kind: "fields", key: pendingProjectScope },
-    ]);
-    const memberWork = await needsYou(ctx.db, {
-      selected: [{ entity: "project", shortcode: retryProject.output.id }],
-    });
-    expect(memberWork.items).toEqual([]);
-    const pending = async (filters: WorkQueueInput) => {
-      const result = await readComposedQueue(ctx.db, {
-        input: {
-          family: "suggestion",
-          reason: "suggestions:field",
-          query: "Synthetic source",
-          ...filters,
-        },
-        memberPartyId: null,
-        memberOnly: false,
-      });
-      return result.items.map((row) => row.id).sort();
-    };
-    expect(await pending({ entity: "product" })).toEqual([product.id]);
-    expect(await pending({ entityExclude: "project" })).toEqual([product.id]);
-    expect(
-      await pending({ entity: "inventory", entityPresence: "has" }),
-    ).toEqual([product.id, pendingProject.output.id].sort());
-    expect(await pending({ entityPresence: "none" })).toEqual([]);
   });
 });

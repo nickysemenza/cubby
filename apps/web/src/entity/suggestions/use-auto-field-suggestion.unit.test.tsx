@@ -4,7 +4,6 @@ import type {
   FieldSuggestionsInput,
   FieldSuggestionsOut,
 } from "@cubby/schemas/ai";
-import { suggestionReviewInput } from "@cubby/schemas/suggestion";
 import { sleep } from "@cubby/shared/retry";
 import {
   act,
@@ -39,11 +38,6 @@ import { useAutoFieldSuggestion } from "./use-auto-field-suggestion";
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 let calls: FieldSuggestionsInput[];
-let reviewCalls: {
-  suggestionId?: string;
-  intent: string;
-  application?: unknown;
-}[];
 
 beforeEach(() => {
   // Real timers: TanStack Query's notify path schedules a zero-delay
@@ -54,23 +48,8 @@ beforeEach(() => {
   // instead of advancing a clock.
   harness = createBrowserTestHarness();
   calls = [];
-  reviewCalls = [];
-  restoreDispatch = overrideOperationDispatch(async (operation, input) => {
-    if (operation !== "suggestion.review")
-      throw new Error(`Unexpected operation: ${operation}`);
-    const { suggestionId, intent, application } =
-      suggestionReviewInput.parse(input);
-    if (!suggestionId) throw new Error("Review requires an suggestion ID.");
-    reviewCalls.push({ suggestionId, intent, application });
-    return {
-      ok: true,
-      data: {
-        suggestionId,
-        feedbackId: crypto.randomUUID(),
-        status: "recorded",
-        applied: intent === "apply",
-      },
-    };
+  restoreDispatch = overrideOperationDispatch(async (operation) => {
+    throw new Error(`Unexpected operation: ${operation}`);
   });
 });
 
@@ -856,7 +835,6 @@ describe("useAutoFieldSuggestion", () => {
     );
     expect(isDirtyText("spendingCategoryId")).toBe("true");
     expect(form.getValues("name")).toBe("Unsaved sibling note");
-    expect(reviewCalls).toEqual([]);
     act(() => form.resetField("spendingCategoryId"));
     expect(form.getValues("spendingCategoryId")).toBe("SPC-4K7M");
   });
@@ -981,7 +959,6 @@ describe("useAutoFieldSuggestion", () => {
 
     await waitFor(() => expect(form.getValues("trade")).toBe("cabinetry"));
     expect(isDirtyText("trade")).toBe("true");
-    expect(reviewCalls).toEqual([]);
   });
 
   it.each([

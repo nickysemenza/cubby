@@ -19,7 +19,6 @@ package struct EntityDetailView: View {
     @State private var model: GenericEntityDetailModel?
     @State private var relationSections: [RelationSectionModel] = []
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
-    @State private var suggestions: DetailSuggestionsModel?
     @State private var quality: DetailQualityModel?
     @State private var photoCapture: PhotoCaptureModel?
     @State private var editing = false
@@ -353,7 +352,6 @@ package struct EntityDetailView: View {
                     onAction: perform,
                     actionsBusy: actions?.isBusy ?? false
                 )
-                .environment(\.detailSuggestions, suggestions)
             }
         } else if let model {
             switch model.phase {
@@ -411,17 +409,11 @@ package struct EntityDetailView: View {
             connectedRecords = ConnectedRecordsPreviewModel(
                 source: EntityRef(entity: key, id: survivorID), client: appModel.client)
         }
-        if suggestions == nil, DetailSuggestionsModel.applies(to: descriptor) {
-            suggestions = DetailSuggestionsModel(
-                entity: key, recordID: survivorID, client: appModel.client,
-                onChanged: { [appModel, key] in appModel.recordEntityMutation(keys: [key]) })
-        }
         if quality == nil, DetailQualityModel.applies(to: descriptor) {
             quality = DetailQualityModel(
                 subject: EntityRef(entity: key, id: survivorID), client: appModel.client)
         }
         await connectedRecords?.loadInitial()
-        await suggestions?.load()
         await quality?.load(row: row)
         if !Task.isCancelled { setUpID = id }
     }
@@ -442,7 +434,6 @@ package struct EntityDetailView: View {
             await section.loadConnectionEvidence()
         }
         await connectedRecords?.refresh()
-        await suggestions?.load()
         if let row = model.row { await quality?.load(row: row) }
     }
 
@@ -525,7 +516,6 @@ struct EntityDetailContent: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
-    @Environment(\.detailSuggestions) private var suggestions
     @Environment(\.detailRefreshToken) private var detailRefreshToken
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -691,12 +681,9 @@ struct EntityDetailContent: View {
         if actionsFollowGlance {
             Section { actionBar }
         }
-        if DetailNeedsRow.waits(
-            descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
-        {
+        if DetailNeedsRow.waits(descriptor: descriptor, row: row, quality: quality) {
             Section {
-                DetailNeedsRow(
-                    descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+                DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
             }
             .sunroomRowOnPhone()
         }

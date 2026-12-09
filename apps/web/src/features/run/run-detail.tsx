@@ -304,7 +304,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
 /** The Suggestions the Run published in its current family, with evidence. */
 export function RunDecisions({ record }: { record: RunOut }) {
-  const { polling, decisions, presenter, rows, family, families, setFamily } =
+  const { decisions, presenter, rows, family, families, setFamily } =
     useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);
   useSectionCount(presenter ? decisions.data?.total : undefined);
@@ -344,8 +344,6 @@ export function RunDecisions({ record }: { record: RunOut }) {
       ) : (
         <DecisionLedger
           key={family}
-          runId={record.id}
-          poll={polling}
           rows={rows}
           total={decisions.data.total}
           presenter={presenter}

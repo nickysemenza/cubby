@@ -693,12 +693,6 @@ export const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "slot",
-          id: "suggestions",
-          group: "standalone",
-          title: "Suggestions",
-        },
-        {
-          kind: "slot",
           id: "import-targets",
           group: "standalone",
           title: "Items and outcomes",

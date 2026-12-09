@@ -4,8 +4,8 @@ import CubbyKit
 import SwiftUI
 
 /// The Mac table's `.inspector`: the selected record's `DataQualityInspectorRail`. It reads the
-/// row it is given plus the record's failing quality checks and pending field Suggestions, the
-/// same sources the Dossier's Needs you row reads, and never writes. `onOpenDossier` opens the full
+/// row it is given plus the record's failing quality checks, the same source the Dossier's Needs
+/// you row reads, and never writes. `onOpenDossier` opens the full
 /// record (Return or double-click on the table does the same).
 struct EntityInspectorRail: View {
     let descriptor: EntityDescriptor
@@ -14,7 +14,6 @@ struct EntityInspectorRail: View {
 
     @Environment(AppModel.self) private var appModel
     @State private var quality: DetailQualityModel?
-    @State private var suggestions: DetailSuggestionsModel?
     @State private var loading = false
 
     private var qualityValue: JSONValue? { row.raw.recordValue(DetailQualityModel.fieldKey) }
@@ -30,12 +29,10 @@ struct EntityInspectorRail: View {
             gaps: (quality?.failing ?? []).map {
                 InspectorGap(id: $0.id, label: $0.label, detail: $0.detail)
             },
-            pendingProposals: suggestions?.items.count ?? 0,
             provenance: provenance,
             isLoading: loading,
-            error: quality?.error ?? suggestions?.error,
-            onOpenDossier: onOpenDossier,
-            onReviewProposals: onOpenDossier
+            error: quality?.error,
+            onOpenDossier: onOpenDossier
         ) {
             header
         }
@@ -90,14 +87,6 @@ struct EntityInspectorRail: View {
             await model.load(row: row)
         } else {
             quality = nil
-        }
-        if DetailSuggestionsModel.applies(to: descriptor) {
-            let model = DetailSuggestionsModel(
-                entity: descriptor.key, recordID: row.id, client: appModel.client)
-            suggestions = model
-            await model.load()
-        } else {
-            suggestions = nil
         }
     }
 }

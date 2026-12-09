@@ -118,20 +118,6 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "image_read.correction.owner.targetSuggestionId",
   "image_read.correction.owner.originalApplicationFeedbackId",
   "image_read.correction.owner.priorCorrectionApplicationFeedbackId",
-  "suggestions_read.items[].id",
-  "suggestions_read.items[].suggestionId",
-  "suggestions_read.items[].evidence.suggestionId",
-  "suggestions_read.items[].evidence.acceptanceReceipt.auditIds[]",
-  "suggestions_read.items[].evidence.id",
-  // Changes by Cubby rows repeat the field review row Keep and Wrong, clear it act on.
-  "suggestions_read.items[].field.suggestionId",
-  "suggestions_read.items[].field.acceptanceReceipt.auditIds[]",
-  "suggestions_read.items[].field.id",
-  // A draft preview echoes the same Suggestion child-row handle for explicit review.
-  // Each review result names its Suggestion and the opaque Feedback row it
-  // recorded; neither is an entity.
-  "suggestions.results[].item.suggestionId",
-  "suggestions.results[].item.feedbackId",
 ]);
 
 const NOT_YET_CUT_OVER: string[] = [];

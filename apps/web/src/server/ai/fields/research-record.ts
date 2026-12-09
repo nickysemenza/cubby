@@ -124,7 +124,7 @@ function decodeToken(basis: string) {
     return researchToken.parse(JSON.parse(decodeBase64UrlText(basis)));
   } catch {
     throw refused(
-      "That is not a research basis; read suggestions_read.research_basis.",
+      "That is not a research basis; read field_authority_read.research_basis.",
     );
   }
 }
@@ -256,7 +256,7 @@ export async function recordFieldResearch(
       (await basisOf(plan, field, recordId, current)) !== token.b
     )
       throw refused(
-        `${research.id} changed since its research basis was read; read suggestions_read.research_basis again, check the research still holds, and retry.`,
+        `${research.id} changed since its research basis was read; read field_authority_read.research_basis again, check the research still holds, and retry.`,
       );
     let row = current;
     if (research.notes && !appended) {

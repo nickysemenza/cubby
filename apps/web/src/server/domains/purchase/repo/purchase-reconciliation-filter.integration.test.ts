@@ -384,14 +384,7 @@ describe("financial Work sources", () => {
           executor: "external",
           amount: -25,
           owners: [expect.objectContaining({ id: member.shortcode })],
-          actions: [
-            {
-              id: "pair-transfer",
-              label: "Pair transfer",
-              scope: "item",
-              target: "guided-flow",
-            },
-          ],
+          actions: [],
         }),
       ]);
       vi.setSystemTime(new Date("2026-10-14T18:00:00Z"));

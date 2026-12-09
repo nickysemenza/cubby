@@ -145,7 +145,7 @@ export const repositoryOwners = [
   "src/server/generic/shortcode/repo/shortcode-tables.ts",
   "src/server/generic/shortcode/repo/shortcode-utils.ts",
   "src/server/generic/audit-log/repo/field-write.ts",
-  "src/server/generic/suggestions/repo/field-input-fence.ts",
+  "src/server/ai/fields/repo/field-input-fence.ts",
   "src/server/entity-kernel/repo/entity-identity-writer.ts",
   "src/server/errors/db-errors.ts",
 

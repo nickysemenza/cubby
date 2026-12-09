@@ -30,7 +30,6 @@ import { entityMetadata, listFieldPresentation } from "~/entity/metadata";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { fieldGuessSource } from "~/entity/suggestions/field-suggestion";
-import { RecordFieldSuggestion } from "~/entity/suggestions/record-suggestions";
 import { createEditableAccessorColumn } from "~/entity/table/column-helpers";
 import {
   EditableCell,
@@ -589,19 +588,7 @@ export function EntityBasicInfo<TRecord extends object>({
           ) : undefined;
         // Keep suggestion and resolution with the value; the fact list's separate
         // action rail owns the controls regardless of caption wrapping.
-        const decoratedValue = field.control?.suggest ? (
-          <span className="inline-flex max-w-full min-w-0 items-center gap-1">
-            <RecordFieldSuggestion
-              entity={entity}
-              record={record}
-              field={field.key}
-            >
-              {rendered.value ?? <NotRecordedValue />}
-            </RecordFieldSuggestion>
-          </span>
-        ) : (
-          (rendered.value ?? <NotRecordedValue />)
-        );
+        const decoratedValue = rendered.value ?? <NotRecordedValue />;
         return [
           {
             label: field.label,

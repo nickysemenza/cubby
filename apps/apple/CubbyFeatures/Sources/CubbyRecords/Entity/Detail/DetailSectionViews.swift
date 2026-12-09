@@ -430,7 +430,6 @@ struct FieldsSectionView: View {
     var summary = false
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
-    @Environment(\.detailSuggestions) private var suggestions
     @State private var resolutionReview: ResolutionActionRequest?
     @State private var inlineSession: InlineEditSession?
 
@@ -507,7 +506,6 @@ struct FieldsSectionView: View {
                     FieldValueStatus(raw: row.raw, field: field)
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
-                suggestionMarker(field)
             }
             .frame(minHeight: isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
             .modifier(inlineEntry(field))
@@ -552,13 +550,6 @@ struct FieldsSectionView: View {
     /// A save that outlives its row finishes late; it must not close another field's editor.
     private func finishEditing(_ session: InlineEditSession) {
         if inlineSession === session { inlineSession = nil }
-    }
-
-    @ViewBuilder
-    private func suggestionMarker(_ field: FieldDescriptor) -> some View {
-        if !summary, let suggestions, let pending = suggestions.pending(for: field) {
-            FieldSuggestionMarker(suggestion: pending, field: field, model: suggestions)
-        }
     }
 
     private var listRowMinimumHeight: CGFloat {

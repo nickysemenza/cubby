@@ -12,8 +12,8 @@ import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
 import { useMachinery } from "~/entity/machinery/record-machinery";
+import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
 import { machinery as machineryApi } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
-import { suggestion } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
 import { Button } from "~/ui/primitives/button";
@@ -79,7 +79,7 @@ export function FieldOriginLine({
   const session = authClient.useSession();
   const [done, setDone] = useState<Action | null>(null);
   const authority = useMutation(
-    suggestion.fieldAuthority.mutationOptions({
+    fieldAuthority.apply.mutationOptions({
       onSuccess: (_, input) => setDone(input.action),
     }),
   );

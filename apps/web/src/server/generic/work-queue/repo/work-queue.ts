@@ -744,8 +744,7 @@ const summaryOrder = (source: WorkSource) => {
     source.entity === "project"
   )
     return 4;
-  if (source.id === "pending-suggestions" || source.entity === "image")
-    return 3;
+  if (source.entity === "image") return 3;
   if (source.family === "problem") return 2;
   return 1;
 };

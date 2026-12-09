@@ -2,14 +2,13 @@ import type { DecisionCatalogRow } from "@cubby/schemas/ai";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { CatchBoundary, Link } from "@tanstack/react-router";
+import { CatchBoundary } from "@tanstack/react-router";
 import { Suspense, useMemo, useState } from "react";
 
 import { EntityIcon } from "~/entity/entities";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatCount } from "~/lib/number-format";
-import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
@@ -25,7 +24,6 @@ import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
-import { NoneValue } from "~/ui/primitives/none-value";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { SidePanel, SidePanelLayout } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
@@ -63,57 +61,6 @@ function matchingDecisions(
       [row.label, row.key, decisionScope(row), row.model, row.feature].some(
         (text) => text.toLowerCase().includes(needle),
       ),
-  );
-}
-
-/** Accepted over reviewed (accepted + Misses); null before any review. */
-function acceptRate(row: DecisionCatalogRow) {
-  const counts = row.counts;
-  if (!counts) return null;
-  const reviewed = counts.applied + counts.rejected;
-  return reviewed === 0 ? null : counts.applied / reviewed;
-}
-
-/** Pending outcomes, linked to their review queue when a field owns them. */
-function PendingLink({ row }: { row: DecisionCatalogRow }) {
-  if (!row.counts) return <NoneValue />;
-  const pending = row.counts.pending;
-  if (pending === 0 || !row.entity || !row.field)
-    return (
-      <span className="text-muted-foreground">{formatCount(pending)}</span>
-    );
-  return (
-    <Link
-      to="/work/handled"
-      search={{ family: "field" }}
-      onClick={(event) => event.stopPropagation()}
-      className="font-medium text-info underline-offset-2 hover:underline"
-    >
-      {formatCount(pending)}
-    </Link>
-  );
-}
-
-/** The accept rate as a number and a bar; Misses tint the remainder. */
-function AcceptRateBar({ row }: { row: DecisionCatalogRow }) {
-  const rate = acceptRate(row);
-  if (rate === null) return <NoneValue />;
-  const reviewed = (row.counts?.applied ?? 0) + (row.counts?.rejected ?? 0);
-  return (
-    <span
-      className="inline-flex w-full items-center justify-end gap-1.5"
-      title={`${formatCount(row.counts?.applied ?? 0)} of ${formatCount(reviewed)} reviewed accepted`}
-    >
-      <MeterBar
-        value={rate}
-        max={1}
-        className="w-12 min-w-0 shrink-0 bg-destructive-surface"
-        fillClassName="bg-positive"
-      />
-      <span className="w-9 text-right tabular-nums">
-        {Math.round(rate * 100)}%
-      </span>
-    </span>
   );
 }
 
@@ -201,51 +148,6 @@ function catalogColumns() {
       }),
     );
     add(
-      helper.accessor((row) => row.counts?.pending ?? null, {
-        id: "pending",
-        header: "Pending",
-        size: 80,
-        enableSorting: false,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          menuLabel: "Pending",
-        }),
-        cell: ({ row }) => <PendingLink row={row.original} />,
-      }),
-    );
-    add(
-      helper.accessor(acceptRate, {
-        id: "acceptRate",
-        header: "Accept rate",
-        size: 120,
-        enableSorting: false,
-        meta: attachCubbyColumnMeta<DecisionCatalogRow>({
-          numeric: true,
-          menuLabel: "Accept rate",
-        }),
-        cell: ({ row }) => <AcceptRateBar row={row.original} />,
-      }),
-    );
-    add(
-      helper.accessor((row) => row.counts?.applied ?? null, {
-        id: "applied",
-        header: "Accepted",
-        size: 80,
-        enableSorting: false,
-        cell: ({ row }) =>
-          row.original.counts ? formatCount(row.original.counts.applied) : "—",
-      }),
-    );
-    add(
-      helper.accessor((row) => row.counts?.rejected ?? null, {
-        id: "rejected",
-        header: "Misses",
-        size: 80,
-        enableSorting: false,
-        cell: ({ row }) =>
-          row.original.counts ? formatCount(row.original.counts.rejected) : "—",
-      }),
-    );
-    add(
       helper.accessor((row) => row.model, {
         id: "model",
         header: "Model",
@@ -276,26 +178,6 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
             ? " · guess only"
             : ""}
       </Description>
-      {row.counts ? (
-        <p className="tabular-nums">
-          {formatCount(row.counts.pending)} pending ·{" "}
-          {formatCount(row.counts.applied)} accepted ·{" "}
-          {formatCount(row.counts.rejected)} Misses ·{" "}
-          {formatCount(row.counts.superseded)} superseded
-          {row.counts.pending > 0 && row.entity && row.field ? (
-            <>
-              {" · "}
-              <Link
-                to="/work/handled"
-                search={{ family: "field" }}
-                className="font-medium text-primary underline-offset-2 hover:underline"
-              >
-                Review {formatCount(row.counts.pending)} pending
-              </Link>
-            </>
-          ) : null}
-        </p>
-      ) : null}
       {row.basis.length > 0 ? (
         <section>
           <h3 className="text-sm font-medium">Basis</h3>
@@ -341,8 +223,7 @@ function DecisionDetail({ row }: { row: DecisionCatalogRow }) {
 
 /**
  * The Decisions tab: every Jev/Clef decision with its basis, options, rules,
- * rendered request and stored outcomes. Email relevance accuracy stays an
- * Emails view, linked here.
+ * and rendered request. Email relevance accuracy stays an Emails view.
  */
 export function DecisionsCatalog({
   selected,
@@ -377,7 +258,7 @@ export function DecisionsCatalog({
       </div>
       <Description size="xs" className="text-muted-foreground">
         Jev and Clef return no reasoning, so each decision shows what the model
-        reads and how its suggestions were reviewed.
+        reads.
       </Description>
       <QuerySection
         title="AI decisions"
@@ -414,21 +295,9 @@ const NoTotals = () => null;
 function Totals({ query }: { query: string }) {
   const { data } = useSuspenseQuery(catalogQuery());
   const shown = matchingDecisions(data, query).length;
-  const totals = data.reduce(
-    (sum, row) => ({
-      pending: sum.pending + (row.counts?.pending ?? 0),
-      applied: sum.applied + (row.counts?.applied ?? 0),
-      rejected: sum.rejected + (row.counts?.rejected ?? 0),
-    }),
-    { pending: 0, applied: 0, rejected: 0 },
-  );
-  const reviewed = totals.applied + totals.rejected;
   return (
     <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-      {formatCount(shown)} decisions · {formatCount(totals.pending)} pending
-      {reviewed > 0
-        ? ` · ${Math.round((totals.applied / reviewed) * 100)}% accepted`
-        : ""}
+      {formatCount(shown)} decisions
     </span>
   );
 }

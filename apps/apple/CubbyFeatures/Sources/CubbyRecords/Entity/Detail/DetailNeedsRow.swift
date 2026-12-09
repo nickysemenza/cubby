@@ -68,37 +68,32 @@ final class DetailQualityModel {
     }
 }
 
-/// Needs you for one record: its declared needs, its pending Suggestions and its failing checks,
+/// Needs you for one record: its declared needs and its failing checks,
 /// the same membership web's Needs you bar reads. One collapsed row names what waits; opening it
 /// lists each item with its own action. Nothing waiting draws nothing.
 struct DetailNeedsRow: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
-    var suggestions: DetailSuggestionsModel?
     var quality: DetailQualityModel?
     @State private var expanded = false
 
     private var needs: [DetailDisplayRow] { descriptor.declaredNeeds(in: row.raw) }
-    private var pending: [PendingFieldSuggestion] { suggestions?.items ?? [] }
     private var failing: [DetailQualityModel.Check] { quality?.failing ?? [] }
-    private var count: Int { needs.count + pending.count + failing.count }
-    private var errors: [String] { [suggestions?.error, quality?.error].compactMap { $0 } }
+    private var count: Int { needs.count + failing.count }
+    private var errors: [String] { [quality?.error].compactMap { $0 } }
 
     /// The first things waiting, by name, so the closed row already says what it holds.
     private var summary: String {
-        let names =
-            needs.map(\.title) + pending.compactMap { field(for: $0)?.label }
-            + failing.map(\.label)
+        let names = needs.map(\.title) + failing.map(\.label)
         let shown = names.prefix(2).joined(separator: ", ")
         return names.count > 2 ? "\(shown), +\(names.count - 2)" : shown
     }
 
     /// Whether the row draws anything, so the caller adds no empty section for a clear record.
     static func waits(
-        descriptor: EntityDescriptor, row: EntityRow, suggestions: DetailSuggestionsModel?,
-        quality: DetailQualityModel?
+        descriptor: EntityDescriptor, row: EntityRow, quality: DetailQualityModel?
     ) -> Bool {
-        let row = DetailNeedsRow(descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+        let row = DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
         return row.count > 0 || !row.errors.isEmpty
     }
 
@@ -113,8 +108,7 @@ struct DetailNeedsRow: View {
         }
     }
 
-    /// "Needs you" with its citron live count; pending field Suggestions are unconfirmed
-    /// proposals, so while any wait the row wears the quiet proposal hairline.
+    /// "Needs you" with its citron live count.
     private var label: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
             Image(systemName: "checklist")
@@ -137,11 +131,9 @@ struct DetailNeedsRow: View {
             if count > 0 { LiveCountBadge(count: count, attention: true) }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
-        .padding(.horizontal, pending.isEmpty ? 0 : CubbyTokens.Space.sm)
         .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Needs you, \(count): \(summary)")
-        .iridescentProposal(!pending.isEmpty, cornerRadius: CubbyTokens.Radius.well)
     }
 
     @ViewBuilder private var items: some View {
@@ -153,16 +145,6 @@ struct DetailNeedsRow: View {
                     .modifier(RecordReferenceMenu(ref: ref))
             } else {
                 needLabel(item)
-            }
-        }
-        if let suggestions {
-            ForEach(pending) { suggestion in
-                if let field = field(for: suggestion) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(field.label).font(.subheadline)
-                        FieldSuggestionMarker(suggestion: suggestion, field: field, model: suggestions)
-                    }
-                }
             }
         }
         ForEach(failing) { check in
@@ -193,11 +175,6 @@ struct DetailNeedsRow: View {
             }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private func field(for suggestion: PendingFieldSuggestion) -> FieldDescriptor? {
-        descriptor.field(suggestion.field)
-            ?? descriptor.fields.first(where: { $0.readKey == suggestion.field })
     }
 }
 

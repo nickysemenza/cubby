@@ -21,7 +21,6 @@ export function createEntityReadMedia<ImageFields extends z.ZodRawShape>(
     displayImages: displayImagesField,
     displayCover: displayCoverField.optional(),
     machinery: machineryListFields.nullable().optional(),
-    pendingSuggestionCount: z.number().int().nonnegative().optional(),
   });
   const detailMediaFields = z.object({
     displayImages: displayImagesField,

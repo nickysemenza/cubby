@@ -582,15 +582,6 @@ const decisionCatalogRowSchema = z.object({
   /** A stored placeholder Cubby treats as empty, such as an enum's undecided default. */
   undecided: z.string().optional(),
   prompt: z.object({ subject: z.string(), input: z.json() }),
-  /** Stored Suggestion outcomes; null for decisions that store none. */
-  counts: z
-    .object({
-      pending: z.number().int().nonnegative(),
-      applied: z.number().int().nonnegative(),
-      rejected: z.number().int().nonnegative(),
-      superseded: z.number().int().nonnegative(),
-    })
-    .nullable(),
 });
 export const decisionCatalogOut = z.array(decisionCatalogRowSchema);
 export type DecisionCatalogRow = z.infer<typeof decisionCatalogRowSchema>;

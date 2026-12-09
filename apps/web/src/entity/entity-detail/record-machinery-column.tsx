@@ -11,14 +11,13 @@ import {
   machineryCountLine,
 } from "@cubby/schemas/field-envelope-presentation";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
-import { countLabel } from "@cubby/shared/pluralize";
 import {
   useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense, useId } from "react";
+import { useId } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -43,11 +42,9 @@ import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
-import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { DetailActivity } from "./detail-activity";
@@ -63,12 +60,6 @@ import {
 import { RecordConnectedPills } from "./record-relations";
 import { declaredNeedsOf, useNeedsYou } from "./record-signals";
 import { RecordTraceStrip } from "./record-trace-strip";
-
-const RecordProposals = lazy(() =>
-  import("~/entity/suggestions/queue/record-proposals").then((module) => ({
-    default: module.RecordProposals,
-  })),
-);
 
 type AuditEntry = AuditLogListOut["entries"][number];
 
@@ -287,19 +278,17 @@ function RecordProvenance<E extends GenericDetailEntity>({
 
 /**
  * Single merged Gaps section in the flat right rail: combines declared needs,
- * work-queue rows, pending suggestions, machinery status/action, and open
+ * work-queue rows, machinery status/action, and open
  * quality checks once without duplicating across multiple cards.
  */
 function RecordGapsSection<E extends GenericDetailEntity>({
   entity,
   record,
   includeNeeds,
-  reviewAnchor,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
   includeNeeds: boolean;
-  reviewAnchor: string;
 }) {
   const headingId = useId();
   const target = { entity, id: record.id };
@@ -326,9 +315,8 @@ function RecordGapsSection<E extends GenericDetailEntity>({
     (check) => check.state === "gap",
   ).length;
   const totalGaps =
-    (includeNeeds
-      ? needs.items.length + needs.rows.length + (needs.suggestions > 0 ? 1 : 0)
-      : 0) + openQualityCount;
+    (includeNeeds ? needs.items.length + needs.rows.length : 0) +
+    openQualityCount;
 
   const placed = new Set(assessment?.checks ?? []);
   const anchoredHere = (check: (typeof qualityChecks)[number]) =>
@@ -477,20 +465,6 @@ function RecordGapsSection<E extends GenericDetailEntity>({
                 </li>
               ))
             : null}
-          {includeNeeds && needs.suggestions > 0 ? (
-            <li
-              data-needs-item
-              tabIndex={-1}
-              className="min-w-0 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <a
-                href={`#${reviewAnchor}`}
-                className="text-link hover:underline"
-              >
-                {countLabel(needs.suggestions, "Suggestion")} to review
-              </a>
-            </li>
-          ) : null}
           {qualityChecks.map((check) => (
             <li
               key={check.check}
@@ -518,20 +492,6 @@ function RecordGapsSection<E extends GenericDetailEntity>({
         </ul>
       ) : !statusLine ? (
         <p className="text-xs text-muted-foreground">No open gaps</p>
-      ) : null}
-
-      {includeNeeds && needs.suggestions > 0 ? (
-        <div
-          id={reviewAnchor}
-          tabIndex={-1}
-          className="scroll-mt-[calc(var(--app-chrome-top)+3rem)] pt-1 outline-none"
-        >
-          <IridescentProposalFrame showLabel innerClassName="p-2">
-            <Suspense fallback={<Skeleton className="h-10 w-full" />}>
-              <RecordProposals key={record.id} id={record.id} />
-            </Suspense>
-          </IridescentProposalFrame>
-        </div>
       ) : null}
 
       {assessment ? (
@@ -610,7 +570,6 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   record,
   activity = true,
   includeNeeds = false,
-  reviewAnchor = "suggestions",
 }: {
   entity: E;
   record: DetailRecordOf<E>;
@@ -618,7 +577,6 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
   activity?: boolean;
   /** True on full dossier pages where Gaps merges Needs you in the rail. */
   includeNeeds?: boolean;
-  reviewAnchor?: string;
 }) {
   const queryClient = useQueryClient();
   const activityHeading = useId();
@@ -637,7 +595,6 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
         entity={entity}
         record={record}
         includeNeeds={includeNeeds}
-        reviewAnchor={reviewAnchor}
       />
       <RecordConnectedPills entity={entity} recordId={record.id} />
       <RecordProvenance entity={entity} record={record} />

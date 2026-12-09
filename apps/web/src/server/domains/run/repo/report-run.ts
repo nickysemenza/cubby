@@ -20,7 +20,6 @@ import {
   formatRunWorkEstimate,
   runWorkEstimate,
 } from "@cubby/schemas/run-work-progress";
-import type { SuggestionCountsOut } from "@cubby/schemas/suggestion-list";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
@@ -1259,28 +1258,6 @@ export function runLogBlocks(log: {
   ];
 }
 
-/** A sweep Run's stored Suggestion outcomes across families; review happens on web or over MCP. */
-export function suggestionBlocks(counts: SuggestionCountsOut): ReportBlock[] {
-  const total = (key: "pending" | "applied" | "rejected" | "superseded") =>
-    counts.families.reduce((sum, row) => sum + row[key], 0);
-  const figure = (label: string, value: number) => ({
-    label,
-    value,
-    format: "count" as const,
-  });
-  return [
-    {
-      kind: "stats",
-      figures: [
-        figure("Pending", total("pending")),
-        figure("Accepted", total("applied")),
-        figure("Rejected", total("rejected")),
-        figure("Superseded", total("superseded")),
-      ],
-    },
-  ];
-}
-
 /** A Run's kernel scopes, producer requests and resumable Passes. */
 export function runDiagnosticsBlocks(work: RunWork): ReportBlock[] {
   return [
@@ -1509,9 +1486,7 @@ export type RunReportSlot =
   | "run.live-progress"
   | "run.import-debug-log"
   | "run.ai-usage"
-  | "run.suggestions"
   | "run.results"
-  | "run.decisions"
   | "run.diagnostics"
   | "run.changes";
 

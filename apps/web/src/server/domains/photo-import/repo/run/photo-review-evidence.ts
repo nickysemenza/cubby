@@ -9,13 +9,13 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { fieldInputFingerprint } from "~/server/ai/fields/repo/field-input-fence";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/schema";
 import { loadImageAnalysisEvidence } from "~/server/domains/image/repo/image-analysis-summary";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { fieldInputFingerprint } from "~/server/generic/suggestions/repo/field-input-fence";
 import { canonicalJson } from "~/server/lib/canonical-json";
 import { textArraySomeSql } from "~/server/lib/name-alias-match";
 

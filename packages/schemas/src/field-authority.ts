@@ -92,7 +92,7 @@ export const fieldResearchBasisInput = z.strictObject({
   field: z.string().min(1),
 });
 export const fieldResearchBasisOut = z.object({
-  /** The field's question as stored now; `suggestions.research` refuses another. */
+  /** The field's question as stored now; `field_authority.research` refuses another. */
   basis: z.string(),
   /** The stored value, null when blank. */
   value: z.json(),
@@ -104,7 +104,7 @@ export const fieldResearchBasisOut = z.object({
 export const fieldResearchInput = fieldResearchBasisInput.extend({
   /** Optional Member session that assigned this record. */
   run: runShortcode.optional(),
-  /** `suggestions_read.research_basis` as read before researching. */
+  /** `field_authority_read.research_basis` as read before researching. */
   basis: z.string().min(1),
   /** The value as the entity's own update takes it: a reference's shortcode. */
   value: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
