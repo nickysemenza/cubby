@@ -36,6 +36,7 @@ import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmai
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { admitRetainedMailClassification } from "~/server/domains/purchase-import/service/gmail/retained-classification-admission";
 import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
+import { withWorkContext } from "~/server/errors/work-errors";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-sync";
@@ -244,6 +245,13 @@ async function runScheduledJob(
  * without kernel ScopeDirty/Ask/Pass orchestration (ADR 0036).
  */
 export async function executeBackgroundJobV4(
+  db: Database,
+  message: BackgroundJobMessage,
+): Promise<void> {
+  return withWorkContext(() => runBackgroundJobV4(db, message));
+}
+
+async function runBackgroundJobV4(
   db: Database,
   message: BackgroundJobMessage,
 ): Promise<void> {
