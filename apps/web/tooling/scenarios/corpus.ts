@@ -204,7 +204,7 @@ export async function seedCorpus(
   try {
     await seedConnectedHousehold(pool, userId, options, readImage);
     const { drainDerivedRefreshFrontier } =
-      await import("~/server/testing/background-queue");
+      await import("~/server/testing/derived-refresh");
     // Settle static search through its real Job; provider work stays queued for the Worker.
     await drainDerivedRefreshFrontier(buildScenarioDatabase(pool));
     const coverage = await readHouseholdCoverage(pool);
