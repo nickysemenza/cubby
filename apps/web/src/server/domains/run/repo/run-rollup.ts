@@ -1,14 +1,9 @@
 import {
   summarizeRunWait,
-  type RunWaitGroup,
   type WorkWaitingOnReason,
   type RunWaitingOn,
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
-import {
-  kernelWaitCause,
-  type KernelWaitCause,
-} from "@cubby/schemas/kernel/machinery";
 import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
@@ -40,95 +35,12 @@ import {
   settledAiRunPredicate,
 } from "~/server/domains/run/repo/work-attention";
 import { askStuckSql } from "~/server/kernel/ask-rejection";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
 const STALE_RUN_GRACE_MS = 15 * 60_000;
 
-const WAIT_CAUSE_TO_GROUP_REASON: Record<
-  KernelWaitCause,
-  RunWaitGroup["reason"]
-> = {
-  funding: "ai_funding_window",
-  provider_capacity: "provider_capacity",
-  in_flight: "dependency",
-  configuration: "configuration",
-  rendition: "rendition",
-  sweep_turn: "sweep_turn",
-  quiet_hours: "quiet_hours",
-  rate_limit: "rate_limit",
-  rate_limited: "rate_limit",
-  device: "device",
-  gate_contention: "gate_contention",
-  coordinator_slots_full: "coordinator_slots_full",
-};
-
-async function readLiveRuns(): Promise<Map<string, ActiveRunSummary>> {
-  const stub = getHouseholdMachineryStub();
-  if (!stub) return new Map();
-  try {
-    const entries: ActiveRunSummary[] = await retryDoCall(
-      async (): Promise<ActiveRunSummary[]> =>
-        stub.listRuns({ includeFinished: false, limit: 200 }),
-      { maxAttempts: 2 },
-    );
-    return new Map(entries.map((entry) => [entry.runId, entry]));
-  } catch {
-    return new Map();
-  }
-}
-
-function summarizeLiveRunActor(summary: ActiveRunSummary): {
-  reason: WorkWaitingOnReason;
-  group: RunWaitGroup | null;
-} | null {
-  if (summary.finishedAt !== null) return null;
-  if (summary.status === "running" && summary.waitingCause === null) {
-    return { reason: "leased", group: null };
-  }
-  const waitCause = summary.yieldedToDaylight
-    ? kernelWaitCause.enum.quiet_hours
-    : summary.waitingCause;
-  if (waitCause) {
-    const groupReason = WAIT_CAUSE_TO_GROUP_REASON[waitCause];
-    return {
-      reason:
-        groupReason === "ai_funding_window" ? "waiting_funding" : "backing_off",
-      group: {
-        kind: summary.purpose,
-        reason: groupReason,
-        mine: 1,
-        position: null,
-        total: null,
-        nextAt: summary.retryAt ? new Date(summary.retryAt) : null,
-        errorClass: null,
-      },
-    };
-  }
-  if (summary.status === "held") {
-    return { reason: "paused", group: null };
-  }
-  if (summary.status === "waiting") {
-    return {
-      reason: "backing_off",
-      group: {
-        kind: summary.purpose,
-        reason: "turn",
-        mine: 1,
-        position: null,
-        total: null,
-        nextAt: summary.retryAt ? new Date(summary.retryAt) : null,
-        errorClass: null,
-      },
-    };
-  }
-  return null;
-}
-
 /**
- * A hosted Run HouseholdMachinery reports as explicitly waiting, or running
- * with a fresh update, is live work even when Neon's heartbeat is stale.
- * A stuck Ask still stalls the Run; callers check that first.
+ * Pure helper evaluating whether a reported run summary showed live progress
+ * or an explicit wait within the stale grace window.
  */
 export function hostedRunLive(live: ActiveRunSummary, now: Date): boolean {
   if (live.finishedAt !== null) return false;
@@ -203,7 +115,7 @@ export type RunRollup = {
   stalled: boolean;
 };
 
-/** Run waiting state comes from HouseholdMachineryDO live actors and requesting Ask links. */
+/** Run waiting state comes directly from Postgres Run rows and requesting Ask links. */
 export async function readRunRollups(
   db: Database,
   ids: readonly RunId[],
@@ -211,13 +123,12 @@ export async function readRunRollups(
 ): Promise<RunRollup[]> {
   if (!ids.length) return [];
   const q = repositoryQueries(db);
-  const [owners, liveRuns, asks] = await Promise.all([
+  const [owners, asks] = await Promise.all([
     q
       .select({
         id: run.id,
         code: run.shortcode,
         status: run.status,
-        commitSeq: run.commitSeq,
         prepared: preparedImportWaitingSql({
           id: outer(run.id),
           status: outer(run.status),
@@ -231,7 +142,6 @@ export async function readRunRollups(
       })
       .from(run)
       .where(inArray(run.id, [...ids])),
-    readLiveRuns(),
     q.execute<{
       runId: string;
       state: string;
@@ -244,18 +154,12 @@ export async function readRunRollups(
         AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}`),
   ]);
   return owners.map((owner) => {
-    const live = liveRuns.get(owner.id);
-    const actorRollup = live ? summarizeLiveRunActor(live) : null;
     const counts: Partial<Record<WorkWaitingOnReason, number>> = {};
-    if (actorRollup) {
-      counts[actorRollup.reason] = 1;
-    } else if (owner.commitSeq !== null && owner.status === "running") {
+    if (owner.status === "running" && !owner.stalled) {
       counts.leased = 1;
     }
     const runAsks = asks.rows.filter((item) => item.runId === owner.id);
-    let hasStuckAsk = false;
     for (const ask of runAsks) {
-      if (ask.stuck) hasStuckAsk = true;
       const reason =
         ask.state === "sent"
           ? "leased"
@@ -266,12 +170,9 @@ export async function readRunRollups(
     }
     if (owner.status === "paused") counts.paused = 1;
 
-    const stalled =
-      owner.stalled && (hasStuckAsk || !live || !hostedRunLive(live, now));
-
     return {
       runId: owner.code,
-      stalled,
+      stalled: owner.stalled,
       waitingOn: owner.prepared
         ? {
             reason: "blocked",
@@ -292,7 +193,7 @@ export async function readRunRollups(
               owner.status === "paused_auth" &&
               owner.failureCode === "execution_limit",
             fundingResumeAt: owner.funding ? new Date(owner.funding) : null,
-            groups: actorRollup?.group ? [actorRollup.group] : [],
+            groups: [],
             perMinute: new Map(),
             paceMinutes: 7 * 24 * 60,
             counts,

@@ -7,9 +7,11 @@ import { z } from "zod";
 
 import type { run as runTable } from "~/server/db/retained-tables";
 import type { retainedMailDiscoveryScope } from "~/server/domains/purchase-import/repo/gmail/discovery-admission";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub } from "~/server/machinery/client";
-import type { HostedRunPurpose } from "~/server/machinery/run/rpc";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+  type HostedRunStepPurpose,
+} from "~/server/worker/background-jobs";
 
 export function toRunActorTrigger(
   trigger: string,
@@ -95,17 +97,17 @@ export function buildRunActorInput(
 }
 
 /**
- * Start or resume a RunDO-hosted Run after Neon commit.
- * Handles fresh starts, parked resumes, and post-teardown retries transparently.
+ * Enqueue an idempotent direct `run_step` job onto `BACKGROUND_QUEUE` after a
+ * Postgres Run state transition commits.
  */
 export async function startOrResumeRunActor(input: {
   runId: string;
-  purpose: HostedRunPurpose;
+  purpose: HostedRunStepPurpose;
   generation: number;
   trigger: "manual" | "scheduled" | "event" | "backfill";
   memberRequested: boolean;
   actorInput: Record<string, unknown>;
-  /** Current Neon Run.commitSeq so restarted/resumed actors never replay stale seqs. */
+  /** Legacy WAL sequence parameter retained as optional for transitional callers. */
   commitSeqBase?: number;
   initialCursor?: Record<string, unknown>;
   runAfterMs?: number;
@@ -114,87 +116,18 @@ export async function startOrResumeRunActor(input: {
   reason?: string;
   preferStart?: boolean;
 }): Promise<void> {
-  const stub = getRunStub(input.runId);
-  if (!stub) return;
-  const commitSeqBase = Math.max(0, input.commitSeqBase ?? 0);
-  await retryDoCall(
-    async () => {
-      if (input.preferStart) {
-        const started = await stub.start({
-          runId: input.runId,
-          purpose: input.purpose,
-          generation: input.generation,
-          trigger: input.trigger,
-          memberRequested: input.memberRequested,
-          commitSeqBase,
-          neonRowConfirmed: true,
-          input: input.actorInput,
-          ...(input.initialCursor
-            ? { initialCursor: input.initialCursor }
-            : {}),
-          ...(input.runAfterMs !== undefined
-            ? { runAfterMs: input.runAfterMs }
-            : {}),
-        });
-        if (started.status !== "running") {
-          await stub.resume({
-            generation: input.generation,
-            memberRequested: input.memberRequested,
-            commitSeqBase,
-            ...(input.runAfterMs !== undefined
-              ? { runAfterMs: input.runAfterMs }
-              : {}),
-            reason: input.reason ?? "launch",
-          });
-        } else if (input.memberRequested && !started.memberRequested) {
-          await stub.promote(input.generation);
-        }
-        if (input.event) {
-          await stub.enqueueEvent(input.event, {
-            generation: input.generation,
-            memberRequested: input.memberRequested,
-            drainAdmitted: input.drainAdmitted,
-            runAfterMs: input.runAfterMs,
-          });
-        }
-        return;
-      }
-      const resumed = await stub.resume({
-        generation: input.generation,
-        memberRequested: input.memberRequested,
-        commitSeqBase,
-        ...(input.runAfterMs !== undefined
-          ? { runAfterMs: input.runAfterMs }
-          : {}),
-        reason: input.reason ?? "resume",
-      });
-      if (resumed.status === "empty") {
-        await stub.start({
-          runId: input.runId,
-          purpose: input.purpose,
-          generation: input.generation,
-          trigger: input.trigger,
-          memberRequested: input.memberRequested,
-          commitSeqBase,
-          neonRowConfirmed: true,
-          input: input.actorInput,
-          ...(input.initialCursor
-            ? { initialCursor: input.initialCursor }
-            : {}),
-          ...(input.runAfterMs !== undefined
-            ? { runAfterMs: input.runAfterMs }
-            : {}),
-        });
-      }
-      if (input.event) {
-        await stub.enqueueEvent(input.event, {
-          generation: input.generation,
-          memberRequested: input.memberRequested,
-          drainAdmitted: input.drainAdmitted,
-          runAfterMs: input.runAfterMs,
-        });
-      }
+  const delaySeconds =
+    input.runAfterMs !== undefined && input.runAfterMs > Date.now()
+      ? Math.ceil((input.runAfterMs - Date.now()) / 1_000)
+      : undefined;
+  await enqueueBackgroundJob(
+    {
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "run_step",
+      runId: input.runId,
+      purpose: input.purpose,
+      reason: input.reason ?? (input.preferStart ? "start" : "resume"),
     },
-    { maxAttempts: 3 },
+    delaySeconds !== undefined ? { delaySeconds } : undefined,
   );
 }

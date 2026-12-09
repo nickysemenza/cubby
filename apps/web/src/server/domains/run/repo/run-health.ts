@@ -1,11 +1,8 @@
 import { askState, kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { kernelStage } from "@cubby/schemas/kernel/stage";
-import type {
-  ActiveRunSummary,
-  ProviderGateState,
-} from "@cubby/schemas/provider-gate";
+import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import type { RunProgressEvent } from "@cubby/schemas/run-fields";
 import { type RunHealth, type RunWaitingOn } from "@cubby/schemas/run-health";
+import { runStepState } from "@cubby/schemas/run-step";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 
@@ -21,13 +18,10 @@ import {
   askWork,
   claimWork,
 } from "~/server/kernel/work-state";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getHouseholdMachineryStub } from "~/server/machinery/client";
 
 /** Matches `RUN_WAITER` in `server/kernel/vocab.ts` without crossing the repository boundary. */
 const RUN_WAITER = "run";
-const STALE_RUN_GRACE_MS = 15 * 60_000;
-/** The claim a live RunDO turn holds in health: its stall cutoff, not a timer. */
+/** The claim a live run turn holds in health: its stall cutoff, not a timer. */
 const RUN_ACTOR_CLAIM = "run_actor";
 
 /** Only live waiter links authorize attribution of a shared Ask to a Run. */
@@ -57,121 +51,25 @@ type WorkOperation = {
   completedAt: Date | null;
 };
 
-async function readActiveRunSummary(
-  runId: string,
-): Promise<ActiveRunSummary | null> {
-  const stub = getHouseholdMachineryStub();
-  if (!stub) return null;
-  try {
-    return await retryDoCall(() => stub.getRun(runId), { maxAttempts: 2 });
-  } catch {
-    return null;
-  }
-}
-
-function summarizeActorHealth(
-  summary: ActiveRunSummary | null,
-  nowMs: number,
-): {
-  passes: PassDebug[];
-  waitingOn: RunWaitingOn | null;
-  stallReason: string | null;
-} {
-  if (!summary) {
-    return { passes: [], waitingOn: null, stallReason: null };
-  }
-  const updatedMs = Date.parse(summary.updatedAt) || nowMs;
-  const cutoff = nowMs - STALE_RUN_GRACE_MS;
-  const liveRunning =
-    summary.finishedAt === null &&
-    summary.status === "running" &&
-    summary.waitingCause === null;
-  const stage: PassDebug["stage"] =
-    summary.status === "completed"
-      ? kernelStage.enum.done
-      : summary.status === "cancelled" || summary.status === "cancelling"
-        ? kernelStage.enum.ended
-        : summary.status === "failed"
-          ? kernelStage.enum.stuck
-          : liveRunning
-            ? kernelStage.enum.working
-            : kernelStage.enum.waiting;
-
-  const synthetic: PassDebug = {
-    name: summary.purpose,
-    key: summary.runId,
-    stage,
-    cursor: null,
-    claimToken: liveRunning ? RUN_ACTOR_CLAIM : null,
-    claimDeadline: liveRunning
-      ? new Date(updatedMs + STALE_RUN_GRACE_MS).toISOString()
-      : null,
-    availableAt: summary.retryAt,
-    waitCause: summary.yieldedToDaylight
-      ? kernelWaitCause.enum.quiet_hours
-      : summary.waitingCause,
-    attempts: 0,
-    maxAttempts: 1,
-    durationHistory: [],
-    lastError: summary.status === "failed" ? summary.waitingDetail : null,
-  };
-
-  let waitingOn: RunWaitingOn | null = null;
-  if (summary.finishedAt === null) {
-    if (
-      summary.yieldedToDaylight ||
-      summary.waitingCause === kernelWaitCause.enum.quiet_hours
-    ) {
-      waitingOn = {
-        cause: kernelWaitCause.enum.quiet_hours,
-        until: summary.retryAt,
-        detail: summary.waitingDetail ?? summary.purpose,
-      };
-    } else if (summary.waitingCause !== null) {
-      waitingOn = {
-        cause: summary.waitingCause,
-        until: summary.retryAt,
-        detail:
-          summary.waitingDetail ?? summary.waitingGateKey ?? summary.purpose,
-      };
-    } else if (
-      summary.status === "waiting" &&
-      summary.retryAt !== null &&
-      Date.parse(summary.retryAt) > nowMs
-    ) {
-      waitingOn = {
-        cause: "timer",
-        until: summary.retryAt,
-        detail: summary.waitingDetail ?? summary.purpose,
-      };
-    }
-  }
-
-  let stallReason: string | null = null;
-  if (summary.finishedAt === null) {
-    if (liveRunning && updatedMs <= cutoff) {
-      stallReason = "Run actor has not reported progress within 15 minutes";
-    } else if (
-      summary.status === "waiting" &&
-      summary.retryAt !== null &&
-      Date.parse(summary.retryAt) <= cutoff
-    ) {
-      stallReason = "Run actor retry remained overdue beyond 15 minutes";
-    }
-  }
-
-  return { passes: [synthetic], waitingOn, stallReason };
-}
-
 export async function readRunHealthRows(
   db: RepositoryQueryInput,
   runId: string,
-  now: Date,
+  _now: Date,
 ) {
   const q = repositoryQueries(db);
   const id = sql`${runId}::uuid`;
-  const [activeRun, facts, asks] = await Promise.all([
-    readActiveRunSummary(runId),
+  const [pausedSteps, facts, asks] = await Promise.all([
+    q.execute<{
+      key: string;
+      pausedReason: string | null;
+      pausedUntil: string | null;
+    }>(sql`
+      SELECT s.key, s."pausedReason", ${isoText(sql`s."pausedUntil"`)} AS "pausedUntil"
+      FROM "RunStep" s
+      WHERE s."runId" = ${id} AND s.state = ${runStepState.enum.paused}
+      ORDER BY s.position ASC
+      LIMIT 1
+    `),
     q.execute<{ waitingOn: RunWaitingOn | null }>(
       sql`SELECT (SELECT row_to_json(w) FROM (${runWaitSql(id)}) w) AS "waitingOn"`,
     ),
@@ -188,11 +86,20 @@ export async function readRunHealthRows(
       UNION ALL SELECT d."scopeKind",d."claimDeadline",coalesce(d."claimDeadline"<=now(),false),false,false FROM ${runScopes(id)} WHERE d."claimToken" IS NOT NULL) leases
       ORDER BY (deadline>now()) DESC NULLS LAST, "needsDecision" DESC, exhausted DESC, deadline DESC NULLS LAST LIMIT 1`),
   ]);
-  const actor = summarizeActorHealth(activeRun, now.getTime());
+  const pausedStep = pausedSteps.rows[0];
+  const stepWaitingOn: RunWaitingOn | null = pausedStep
+    ? {
+        cause: pausedStep.pausedUntil ? "timer" : "paused",
+        until: pausedStep.pausedUntil,
+        detail: pausedStep.pausedReason ?? pausedStep.key,
+      }
+    : null;
+  const passes: PassDebug[] = [];
+  const stallReason: string | null = null;
   return {
-    passes: actor.passes,
-    waitingOn: actor.waitingOn ?? facts.rows[0]?.waitingOn ?? null,
-    stallReason: actor.stallReason,
+    passes,
+    waitingOn: stepWaitingOn ?? facts.rows[0]?.waitingOn ?? null,
+    stallReason,
     ask: asks.rows[0],
   };
 }

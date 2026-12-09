@@ -3,17 +3,13 @@ import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
-  repositoryAfterCommit,
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { scheduleMachineryPass } from "~/server/kernel/api";
 import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
 import { rawError } from "~/server/kernel/claim";
 import { enterWriteTransaction } from "~/server/kernel/gate";
 import { isoText } from "~/server/kernel/sql-time";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub } from "~/server/machinery/client";
 
 import {
   currentHostedTurnOwnerSql as currentOwner,
@@ -136,36 +132,25 @@ export async function cancelObsoleteHostedTurns(
   });
 }
 
-/** Stop execution immediately. Hosted Ask cache work starts after this commit. */
+/**
+ * Stop execution immediately: Postgres `Run.status` already fences subsequent
+ * `run_step` jobs without any Durable Object RPC.
+ */
 export async function stopRunExecution(
-  db: Database,
-  runId: string,
-  mode: "pause" | "ended",
+  _db: Database,
+  _runId: string,
+  _mode: "pause" | "ended",
 ) {
-  await repositoryTransactionDatabase(db, async (tx) => {
-    await requestHostedTurnRetirement(tx, true);
-    await repositoryAfterCommit(tx, async () => {
-      const stub = getRunStub(runId);
-      if (!stub) return;
-      await retryDoCall(
-        () =>
-          mode === "pause"
-            ? stub.pause("member_paused")
-            : stub.cancel({ reason: "run_ended" }),
-        { maxAttempts: 2 },
-      ).catch(() => {
-        // SILENT: RunDO stop signal is best-effort; Neon status/generation fences the next turn.
-      });
-    });
-  });
+  // No-op: Run status persisted in Postgres fences direct BACKGROUND_QUEUE jobs.
 }
 
-/** Arm the existing pass in the transaction that changes the Run. */
+/**
+ * Compatibility hook preserved while legacy Ask cleanup callers migrate off
+ * `HouseholdMachineryDO`.
+ */
 export async function requestHostedTurnRetirement(
-  db: Database,
-  memberRequested = false,
+  _db: Database,
+  _memberRequested = false,
 ) {
-  await scheduleMachineryPass(db, HOSTED_TURN_RETIREMENT_PASS, {
-    memberRequested,
-  });
+  // No-op: hosted turn retirement no longer schedules HouseholdMachineryDO passes.
 }

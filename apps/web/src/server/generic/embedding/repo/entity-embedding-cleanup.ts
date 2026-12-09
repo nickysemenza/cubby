@@ -8,6 +8,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
+  runAfterCommit,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -16,11 +17,11 @@ import { getRelationalDb } from "~/server/db/relational";
 import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getOrphanedSearchDocumentRefs } from "~/server/generic/search/repo/search-document";
-import { scheduleMachineryPass } from "~/server/kernel/api";
 import {
-  productionEmbeddingRefreshPort,
-  schedulePhotoEmbeddingSync,
-} from "~/server/workflows/background-tasks/embedding";
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
+import { productionEmbeddingRefreshPort } from "~/server/workflows/background-tasks/embedding";
 
 /** Revalidate persisted candidates and retire orphaned search documents atomically. */
 export async function retireStillOrphanedSearchArtifacts(
@@ -78,11 +79,13 @@ async function retireSearchArtifactsTx(
     });
   if (changed.length) {
     if (changed.some((row) => row.embeddedAt !== null)) {
-      await scheduleMachineryPass(
-        databaseForTransaction(tx),
-        "embedding.sync",
-        { key: "default" },
-      );
+      await runAfterCommit(databaseForTransaction(tx), async () => {
+        await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "embedding_sync",
+          entity: entityKind,
+        });
+      });
     }
     await recordChange(tx, {
       kind: "projection",
@@ -91,7 +94,12 @@ async function retireSearchArtifactsTx(
   }
   if (entityKind === "image") {
     if (productionEmbeddingRefreshPort.configured()) {
-      await schedulePhotoEmbeddingSync(databaseForTransaction(tx));
+      await runAfterCommit(databaseForTransaction(tx), async () => {
+        await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "photo_embedding_sync",
+        });
+      });
     }
   }
 }

@@ -16,11 +16,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import {
-  getHouseholdMachineryStub,
-  getRunStub,
-  isRunActorHostedPurpose,
-} from "~/server/machinery/client";
+import { hostedRunStepPurposeSchema } from "~/server/worker/background-jobs";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -28,81 +24,21 @@ import {
 
 import { getRunWorkProgress } from "./work-progress";
 
-/** The execution behind a Run's detail: its RunDO actor or HouseholdMachineryDO summary. */
-async function readRunWorkflow(owner: {
+/** The execution behind a Run's detail, read directly from its Postgres Run row. */
+function readRunWorkflow(owner: {
   id: string;
   purpose: string;
   status: string;
-  commitSeq: number | null;
   progress: unknown;
+  dispatchError: string | null;
 }) {
-  if (!isRunActorHostedPurpose(owner.purpose)) return null;
+  if (!hostedRunStepPurposeSchema.safeParse(owner.purpose).success) return null;
 
-  const stub = getRunStub(owner.id);
-  const actorState = stub ? await stub.state().catch(() => null) : null;
-  const progressAttempt =
+  const attempt =
     z
       .object({ attempt: z.number().int().nonnegative() })
       .safeParse(owner.progress).data?.attempt ?? 1;
-  const attempt =
-    actorState && actorState.generation > 0
-      ? actorState.generation
-      : progressAttempt;
 
-  if (actorState && actorState.status !== "empty") {
-    const state =
-      actorState.status === "running" ||
-      actorState.status === "starting" ||
-      actorState.status === "confirmed" ||
-      actorState.status === "flushing"
-        ? "working"
-        : actorState.status === "parked"
-          ? "waiting"
-          : actorState.status === "completed"
-            ? "done"
-            : actorState.status === "cancelled" ||
-                actorState.status === "finishing"
-              ? "cancelled"
-              : "stuck";
-    return {
-      purpose: owner.purpose,
-      attempt,
-      instanceId: `run:${owner.id}`,
-      instance: {
-        state,
-        error: actorState.lastError,
-      },
-    };
-  }
-
-  const machinery = getHouseholdMachineryStub();
-  const summary = machinery
-    ? await machinery.getRun(owner.id).catch(() => null)
-    : null;
-  if (summary) {
-    const state =
-      summary.status === "running"
-        ? "working"
-        : summary.status === "waiting" || summary.status === "held"
-          ? "waiting"
-          : summary.status === "completed"
-            ? "done"
-            : summary.status === "cancelled" || summary.status === "cancelling"
-              ? "cancelled"
-              : "stuck";
-    return {
-      purpose: owner.purpose,
-      attempt,
-      instanceId: `run:${owner.id}`,
-      instance: {
-        state,
-        error: summary.status === "failed" ? summary.waitingDetail : null,
-      },
-    };
-  }
-
-  const actorMissingWhileRunning =
-    actorState?.status === "empty" && owner.status === "running";
   const state =
     owner.status === "completed" || owner.status === "needs_review"
       ? "done"
@@ -110,18 +46,17 @@ async function readRunWorkflow(owner: {
         ? "cancelled"
         : owner.status === "paused" || owner.status === "paused_auth"
           ? "waiting"
-          : actorMissingWhileRunning
-            ? "stuck"
-            : "working";
+          : "working";
   return {
     purpose: owner.purpose,
     attempt,
     instanceId: `run:${owner.id}`,
     instance: {
       state,
-      error: actorMissingWhileRunning
-        ? "Run actor missing; retry to relaunch"
-        : null,
+      error:
+        owner.status === "failed" || owner.status === "dispatch_failed"
+          ? owner.dispatchError
+          : null,
     },
   };
 }
@@ -136,9 +71,9 @@ export async function getRunLiveProgress(db: Database, shortcode: string) {
         status: run.status,
         purpose: run.purpose,
         shortcode: run.shortcode,
-        commitSeq: run.commitSeq,
         progress: run.progress,
         progressHistory: run.progressHistory,
+        dispatchError: run.dispatchError,
         routine: run.routine,
       },
     })
@@ -152,7 +87,7 @@ export async function getRunLiveProgress(db: Database, shortcode: string) {
     record.run.purpose === "mail_discovery"
       ? mailDiscoveryRunProgress.safeParse(record.run.progress).data
       : undefined;
-  const workflow = await readRunWorkflow(record.run);
+  const workflow = readRunWorkflow(record.run);
   const events = record.run.progressHistory ?? [];
   return {
     status: runStatus.parse(record.run.status),

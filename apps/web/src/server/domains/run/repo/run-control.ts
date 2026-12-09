@@ -20,7 +20,6 @@ import {
   agentProgressEvent,
 } from "@cubby/schemas/purchase-agent-services";
 import {
-  purchaseAgentEvent,
   runShortcode,
   runPurpose,
   runScope,
@@ -86,17 +85,16 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { lockWrites, changed, enterHouseholdGate } from "~/server/kernel/api";
 import { admitRunSlices } from "~/server/kernel/requesters";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub } from "~/server/machinery/client";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+  hostedRunStepPurposeSchema,
+} from "~/server/worker/background-jobs";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
-const initialCoordinatorCommitSeq = () => 0;
-const coordinatorCommitSeqUpdate = () => ({
-  commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
-});
-
 /**
- * Schedule a coordinator Run (`mail_import` / `photo_inventory`) on `RunDurableObject`.
+ * Schedule a coordinator Run (`mail_import` / `photo_inventory`) via a direct
+ * `BACKGROUND_QUEUE` `run_step` job after commit.
  */
 export async function scheduleCoordinatorExecution(
   db: Database,
@@ -111,69 +109,14 @@ export async function scheduleCoordinatorExecution(
   },
 ): Promise<void> {
   const parsedPurpose = agentImportRunPurpose.parse(input.purpose);
-  const event = purchaseAgentEvent.parse({
-    version: 1,
-    runId: input.runId,
-    purpose: parsedPurpose,
-    eventId: input.eventId,
-    generation: input.eventId,
-    type: "start_or_resume",
-  });
-  const memberRequested = Boolean(input.memberRequested);
-  const commitSeqBase = Math.max(0, input.commitSeqBase ?? 0);
-  const actorTrigger =
-    input.trigger === "manual" ||
-    input.trigger === "scheduled" ||
-    input.trigger === "backfill"
-      ? input.trigger
-      : input.trigger === "foreground"
-        ? "manual"
-        : "event";
   await runAfterCommit(db, async () => {
-    const stub = getRunStub(input.runId);
-    if (!stub) return;
-    await retryDoCall(
-      async () => {
-        if (input.isNewRun) {
-          await stub.start({
-            runId: input.runId,
-            purpose: parsedPurpose,
-            generation: 1,
-            trigger: actorTrigger,
-            memberRequested,
-            commitSeqBase,
-            neonRowConfirmed: true,
-            input: { kind: parsedPurpose },
-            initialCursor: { pendingEvent: event },
-          });
-          return;
-        }
-        const enqueued = await stub.enqueueEvent(event, {
-          memberRequested,
-        });
-        if (
-          enqueued.status === "empty" ||
-          enqueued.status === "completed" ||
-          enqueued.status === "failed" ||
-          enqueued.status === "cancelled"
-        ) {
-          const nextGen =
-            enqueued.status === "empty" ? 1 : enqueued.generation + 1;
-          await stub.start({
-            runId: input.runId,
-            purpose: parsedPurpose,
-            generation: nextGen,
-            trigger: actorTrigger,
-            memberRequested,
-            commitSeqBase,
-            neonRowConfirmed: true,
-            input: { kind: parsedPurpose },
-            initialCursor: { pendingEvent: event },
-          });
-        }
-      },
-      { maxAttempts: 3 },
-    );
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "run_step",
+      runId: input.runId,
+      purpose: parsedPurpose,
+      reason: input.isNewRun ? "start" : "resume",
+    });
   });
 }
 
@@ -431,18 +374,7 @@ export async function pauseRunForAuthorization(db: Database, runId: RunId) {
         eq(runTable.status, "running"),
       ),
     )
-    .returning({ publicId: runTable.shortcode, commitSeq: runTable.commitSeq });
-  if (run && run.commitSeq !== null) {
-    await runAfterCommit(db, async () => {
-      const stub = getRunStub(runId);
-      if (!stub) return;
-      await retryDoCall(() => stub.pause("paused_auth"), {
-        maxAttempts: 2,
-      }).catch(() => {
-        // SILENT: Best-effort pause; paused_auth status in Neon fences future turns.
-      });
-    });
-  }
+    .returning({ publicId: runTable.shortcode });
   return run ? { publicId: run.publicId } : null;
 }
 
@@ -463,7 +395,6 @@ export async function resumeAuthorizedRuns(
         failureCode: null,
         endedAt: null,
         coordinatorStartedAt: null,
-        commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
         updatedAt: now,
       })
       .where(
@@ -480,7 +411,6 @@ export async function resumeAuthorizedRuns(
         publicId: runTable.shortcode,
         purpose: runTable.purpose,
         trigger: runTable.trigger,
-        commitSeq: runTable.commitSeq,
         eventId: runTable.dispatchEventId,
       });
     const interrupted = await tx
@@ -489,7 +419,6 @@ export async function resumeAuthorizedRuns(
         publicId: runTable.shortcode,
         purpose: runTable.purpose,
         trigger: runTable.trigger,
-        commitSeq: runTable.commitSeq,
         eventId: runTable.dispatchEventId,
       })
       .from(runTable)
@@ -505,15 +434,6 @@ export async function resumeAuthorizedRuns(
           lt(runTable.updatedAt, repairCutoff),
         ),
       );
-    const unhostedIds = interrupted
-      .filter((item) => item.commitSeq === null)
-      .map((item) => item.id);
-    if (unhostedIds.length > 0) {
-      await tx
-        .update(runTable)
-        .set({ commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` })
-        .where(inArray(runTable.id, unhostedIds));
-    }
     const txDb = databaseForTransaction(tx);
     for (const item of [...resumed, ...interrupted])
       if (item.eventId)
@@ -522,7 +442,6 @@ export async function resumeAuthorizedRuns(
           purpose: item.purpose,
           eventId: item.eventId,
           trigger: item.trigger,
-          commitSeqBase: item.commitSeq,
         });
     if (resumed.length) await requestHostedTurnRetirement(txDb);
     return [...resumed, ...interrupted];
@@ -572,7 +491,6 @@ export async function redispatchFundingPausedImports(
         endedAt: null,
         coordinatorStartedAt: null,
         progress: sql`CASE WHEN ${runTable.progress} IS NOT NULL THEN ${runTable.progress} - 'fundingWaitUntil' ELSE NULL END`,
-        commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
         updatedAt: now,
       })
       .where(fundingStoppedImports(now))
@@ -580,7 +498,6 @@ export async function redispatchFundingPausedImports(
         id: runTable.id,
         purpose: runTable.purpose,
         trigger: runTable.trigger,
-        commitSeq: runTable.commitSeq,
         eventId: runTable.dispatchEventId,
       });
     const txDb = databaseForTransaction(tx);
@@ -591,7 +508,6 @@ export async function redispatchFundingPausedImports(
           purpose: item.purpose,
           eventId: item.eventId,
           trigger: item.trigger,
-          commitSeqBase: item.commitSeq,
         });
     if (resumed.length) await requestHostedTurnRetirement(txDb);
     return resumed.length;
@@ -608,23 +524,7 @@ export async function pauseAuthorizedRuns(db: Database, actorUserId: string) {
         eq(runTable.status, "running"),
       ),
     )
-    .returning({ id: runTable.id, commitSeq: runTable.commitSeq });
-  const hostedIds = paused
-    .filter((row) => row.commitSeq !== null)
-    .map((row) => row.id);
-  if (hostedIds.length > 0) {
-    await runAfterCommit(db, async () => {
-      await Promise.allSettled(
-        hostedIds.map(async (id) => {
-          const stub = getRunStub(id);
-          if (!stub) return;
-          await retryDoCall(() => stub.pause("paused_auth"), {
-            maxAttempts: 2,
-          });
-        }),
-      );
-    });
-  }
+    .returning({ id: runTable.id });
   return paused.map(({ id }) => ({ id }));
 }
 
@@ -807,7 +707,6 @@ export async function controlRun(
         skillRevision: runTable.skillRevision,
         runtimeRevision: runTable.runtimeRevision,
         dispatchEventId: runTable.dispatchEventId,
-        commitSeq: runTable.commitSeq,
         coordinatorStartedAt: runTable.coordinatorStartedAt,
         decisionRevision: runTable.decisionRevision,
         retiredAt: runTable.retiredAt,
@@ -863,7 +762,6 @@ export async function controlRun(
         skillRevision: locked.skillRevision,
         runtimeRevision: locked.runtimeRevision,
         dispatchEventId,
-        commitSeq: initialCoordinatorCommitSeq(),
         agentSessionId: importRunAgentIdentity(
           successorId,
           agentImportRunPurpose.parse(locked.purpose),
@@ -935,21 +833,22 @@ export async function controlRun(
         );
       }
       const action = input.action;
-      await runAfterCommit(txDb, async () => {
-        const stub = getRunStub(scope.runId);
-        if (!stub) return;
-        await retryDoCall(
-          async () => {
-            if (action === "wake_now") {
-              await stub.promote();
-              await stub.wake("member_wake");
-            } else {
-              await stub.retrySlice();
-            }
-          },
-          { maxAttempts: 2 },
-        );
-      });
+      const parsedPurpose = hostedRunStepPurposeSchema.safeParse(
+        locked.purpose,
+      );
+      if (parsedPurpose.success) {
+        const targetPurpose = parsedPurpose.data;
+        await runAfterCommit(txDb, async () => {
+          await enqueueBackgroundJob({
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "run_step",
+            runId: scope.runId,
+            purpose: targetPurpose,
+            reason:
+              action === "wake_now" ? "member_wake" : "retry_failed_slice",
+          });
+        });
+      }
       return { publicId: input.runPublicId, status: locked.status };
     }
     if (input.action === "retry_dispatch") {
@@ -968,7 +867,6 @@ export async function controlRun(
           endedAt: null,
           dispatchEventId,
           dispatchError: null,
-          ...coordinatorCommitSeqUpdate(),
           coordinatorModel: coordinatorModelFor(
             agentImportRunPurpose.parse(locked.purpose),
           ),
@@ -981,7 +879,6 @@ export async function controlRun(
         eventId: dispatchEventId,
         trigger: locked.trigger,
         memberRequested: true,
-        commitSeqBase: locked.commitSeq,
       });
       await requestHostedTurnRetirement(databaseForTransaction(tx), true);
       return {
@@ -1051,7 +948,6 @@ export async function controlRun(
         trigger: locked.trigger,
         input: successorInput,
         dispatchEventId,
-        commitSeq: initialCoordinatorCommitSeq(),
         coordinatorModel: coordinatorModelFor(
           agentImportRunPurpose.parse(locked.purpose),
         ),
@@ -1170,7 +1066,6 @@ export async function controlRun(
           dispatchError: null,
           coordinatorStartedAt: null,
           endedAt: null,
-          ...coordinatorCommitSeqUpdate(),
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.runId));
@@ -1181,7 +1076,6 @@ export async function controlRun(
         eventId: dispatchEventId,
         trigger: locked.trigger,
         memberRequested: true,
-        commitSeqBase: locked.commitSeq,
       });
       await requestHostedTurnRetirement(databaseForTransaction(tx), true);
       return {

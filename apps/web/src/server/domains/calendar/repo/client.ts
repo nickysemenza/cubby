@@ -2,8 +2,11 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { getCalendarFeedNamespace, getExecutionCtx } from "~/server/cf-env";
-import { scheduleMachineryPassRpc } from "~/server/machinery/client";
 import { withTrace } from "~/server/observability/tracing";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import { calDavProtocolResponse } from "./caldav-protocol";
 import type { CalendarFeedState, CalendarCredentialState } from "./contracts";
@@ -108,8 +111,8 @@ export async function handleCalDavRequest(request: Request): Promise<Response> {
 }
 
 /**
- * Db-less fallback: schedules `calendar.invalidate` directly on
- * HouseholdMachineryDO (zero Neon). Without a calendar Durable Object binding
+ * Db-less fallback: enqueues `calendar_invalidate` directly on
+ * `BACKGROUND_QUEUE` (zero Neon). Without a calendar Durable Object binding
  * (plain Node) there is nothing to fall back to.
  */
 async function enqueueMarkDirtyFallback(
@@ -117,15 +120,14 @@ async function enqueueMarkDirtyFallback(
   reason: string,
 ): Promise<void> {
   try {
-    await scheduleMachineryPassRpc({
-      name: "calendar.invalidate",
-      key: origin,
-      cursor: { origin, reason },
-      routine: false,
-      ephemeral: true,
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "calendar_invalidate",
+      origin,
+      reason,
     });
   } catch (error) {
-    // SILENT: the last resort — the dirty mark and the DO fallback both
+    // SILENT: the last resort — the dirty mark and the queue fallback both
     // failed inside a committed `waitUntil`, so there is no caller left to
     // report to. The feed stays stale until the next write re-marks it.
     log.error("failed to enqueue mark-dirty fallback", { reason, error });
@@ -152,7 +154,7 @@ export function scheduleCalendarFeedDirty(
   const origin = execution?.origin ?? options.origin;
   if (!origin || !getCalendarFeedNamespace()) return;
   // `markDirty` only sets a flag, so a failed mark hands the same idempotent
-  // mark to the durable `calendar.invalidate` Pass rather than leaving
+  // mark to a direct `calendar_invalidate` queue job rather than leaving
   // the feed stale; the response is already committed.
   const task = (async () => {
     try {

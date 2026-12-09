@@ -1,0 +1,1291 @@
+import { buildActorContext } from "@cubby/schemas/context";
+import {
+  runEntityId,
+  userId,
+  type PurchaseId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
+import {
+  agentImportRunPurpose,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
+import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
+import {
+  purchaseAgentEvent,
+  type ExtractedPurchaseLine,
+} from "@cubby/schemas/purchase-import";
+import {
+  isMemberStartedRun,
+  mailReclassifyRunInput,
+  runStatus,
+  runWorkClass,
+  shopSyncInput,
+} from "@cubby/schemas/run-fields";
+import { runStatusEnded } from "@cubby/schemas/run-work-progress";
+import { createLogger } from "@cubby/worker-tracing";
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { findErrorCause } from "~/lib/error-diagnostics";
+import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
+import { findFundingWait } from "~/server/ai/budget";
+import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
+import {
+  getCoordinatorHostEnv,
+  getShopAccountNamespace,
+} from "~/server/cf-env";
+import type { Database } from "~/server/db";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
+import {
+  run as runTable,
+  shopOrder,
+  shopSyncWindowReceipt,
+} from "~/server/db/schema";
+import type { PurchaseCoordinatorClaim } from "~/server/domains/purchase-agent/service/environment";
+import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
+import {
+  readRun,
+  writeRunningAttemptProgress,
+  type RunRow,
+} from "~/server/domains/run/repo/ai-work-state";
+import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
+import {
+  scheduledSweepAhead,
+  wakeNextScheduledSweep,
+  withHostedRunInputSnapshot,
+} from "~/server/domains/run/repo/run-step";
+import { checkpointRunWorkProgress } from "~/server/domains/run/repo/work-progress";
+import { intakeShopOrder } from "~/server/domains/shop/operations/order-intake";
+import { mapShopOrder } from "~/server/domains/shop/policy/order";
+import type {
+  ShopOrders,
+  ShopOrderSearch,
+  ShopRead,
+} from "~/server/domains/shop/policy/read";
+import { recordChange } from "~/server/generic/changes/repo/change";
+import { changed } from "~/server/kernel/api";
+import { withPassPage } from "~/server/kernel/context";
+import type { Json } from "~/server/kernel/define";
+import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
+import { retryDoCall } from "~/server/lib/do-retry";
+import {
+  acquireCronGateSlot,
+  checkCronProviderGate,
+  getCronGateStubFromNamespace,
+  recordCronProviderOutcome,
+  releaseCronGateSlot,
+  type CronGateNamespaceLike,
+} from "~/server/machinery/cron-gate/client";
+import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+  hostedRunStepPurposeSchema,
+  type HostedRunStepPurpose,
+} from "~/server/worker/background-jobs";
+import {
+  WorkflowInterruptedError,
+  isWorkflowInterrupted,
+  withWorkflowExecution,
+} from "~/server/workflows/runs/execution";
+import { loadCoordinatorRuntime } from "~/server/workflows/runs/hosted-coordinator";
+import { advanceHostedMailDiscoveryPage } from "~/server/workflows/runs/hosted-mail-discovery";
+import { advanceHostedReclassificationRun } from "~/server/workflows/runs/hosted-reclassification";
+import { advanceHostedStepRun } from "~/server/workflows/runs/hosted-step-run";
+import {
+  mailDiscoveryBackpressure,
+  MailDiscoveryBackpressureError,
+  parkHistoricalMailDiscovery,
+  recheckRunningMailDiscoveryAdmission,
+  releaseRoutineMailDiscovery,
+  resumeClaimedWorkflowRun,
+} from "~/server/workflows/runs/lifecycle";
+
+const log = createLogger("workflows.runs.step-executor");
+
+const AI_GATEWAY_PROVIDER = "ai:gateway";
+const MAIL_IMPORT_SLOT_POOL = "mail_import";
+const MAIL_IMPORT_MAX_SLOTS = 4;
+const MAIL_IMPORT_SLOT_LEASE_MS = 180_000;
+const SLOT_UNAVAILABLE_FALLBACK_SECONDS = 15;
+const COORDINATOR_SEND_WINDOW_MS = 120_000;
+const SWEEP_TURN_DELAY_SECONDS = 60;
+const SHOP_BACKFILL_PACE_MS = 60_000;
+const SHOP_BACKFILL_RATE_LIMIT_YIELD_MS = 5_000;
+const SHOP_PREFETCH_BACKSTOP_MS = 15_000;
+const SHOP_REJECTED_INCREMENTAL_RETRY_MS = 10_000;
+const MS_PER_DAY = 86_400_000;
+
+export type ExecuteRunStepJobInput = {
+  runId: string;
+  purpose: HostedRunStepPurpose;
+  reason?: string;
+};
+
+export type ExecuteRunStepJobResult =
+  | { status: "skipped"; detail: string }
+  | { status: "continued"; delaySeconds?: number; detail?: string }
+  | { status: "waiting"; delaySeconds?: number; detail?: string }
+  | { status: "paused"; detail?: string }
+  | { status: "terminal"; runStatus: string; detail?: string };
+
+const progressAttemptSchema = z.object({
+  attempt: z.number().int().nonnegative(),
+});
+
+const discoveryStepProgressSchema = z.object({
+  discoveryStepCursor: z.json().nullable().optional(),
+});
+
+const shopWindowCountsSchema = z.object({
+  nativeOrders: z.int().default(0),
+  emailOrders: z.int().default(0),
+  standaloneShipments: z.int().default(0),
+  pagesFetched: z.int().default(0),
+  upstream429Count: z.int().default(0),
+  localDeferralCount: z.int().default(0),
+});
+
+const skippedShopDaySchema = z.object({
+  day: z.iso.date(),
+  detail: z.string().nullable(),
+});
+
+const shopSyncCursorSchema = z.object({
+  from: z.iso.date(),
+  to: z.iso.date(),
+  recent: z.boolean().optional(),
+  rejectedOnce: z.boolean().optional(),
+  cursor: z.string().optional(),
+  counts: shopWindowCountsSchema.optional(),
+  windowOrderIds: z.array(z.string()).optional(),
+  skippedDays: z.array(skippedShopDaySchema).optional(),
+  lastCoveredTo: z.iso.date().optional(),
+  done: z.boolean().optional(),
+});
+type ShopSyncCursor = z.infer<typeof shopSyncCursorSchema>;
+
+const shopSyncProgressSchema = z.object({
+  shopCursor: shopSyncCursorSchema.optional(),
+});
+
+const shopPaginationSchema = z.object({
+  has_next_page: z.boolean(),
+  cursor: z.string().nullish(),
+  end_cursor: z.string().nullish(),
+  next_cursor: z.string().nullish(),
+});
+
+function getCronGateStub() {
+  // SAFETY: `CRON_GATE` is wired in `cloudflare.config.ts` during cutover; reading
+  // it optionally here keeps unit tests and pre-cutover environments safe.
+  const env = getCoordinatorHostEnv() as
+    | (Env & { CRON_GATE?: CronGateNamespaceLike })
+    | undefined;
+  return getCronGateStubFromNamespace(env?.CRON_GATE);
+}
+
+function secondsUntil(targetMs: number, minSeconds = 1): number {
+  return Math.max(minSeconds, Math.ceil((targetMs - Date.now()) / 1_000));
+}
+
+function isMemberRequestedRun(row: RunRow): boolean {
+  if (
+    row.cause === "member_request" ||
+    row.trigger === "manual" ||
+    row.trigger === "foreground" ||
+    runWorkClass(row) === "immediate"
+  ) {
+    return true;
+  }
+  const progress =
+    typeof row.progress === "object" && row.progress !== null
+      ? row.progress
+      : null;
+  return Boolean(
+    progress &&
+    PASS_MEMBER_KEY in progress &&
+    progress[PASS_MEMBER_KEY] !== null &&
+    progress[PASS_MEMBER_KEY] !== undefined,
+  );
+}
+
+function attemptFromProgress(progress: unknown): number {
+  const parsed = progressAttemptSchema.safeParse(progress);
+  return parsed.success && parsed.data.attempt > 0 ? parsed.data.attempt : 1;
+}
+
+async function requeueRunStep(
+  runId: string,
+  purpose: HostedRunStepPurpose,
+  options?: { delaySeconds?: number; reason?: string },
+): Promise<void> {
+  await enqueueBackgroundJob(
+    {
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "run_step",
+      runId,
+      purpose,
+      ...(options?.reason ? { reason: options.reason } : {}),
+    },
+    options?.delaySeconds !== undefined
+      ? { delaySeconds: options.delaySeconds }
+      : undefined,
+  );
+}
+
+/**
+ * Direct Postgres execution fence for a hosted run step (zero `RunDO` / `commitSeq`).
+ */
+function withDirectRunExecution<T>(
+  db: Database,
+  runId: RunId,
+  generation: number,
+  memberRequested: boolean,
+  work: () => Promise<T>,
+): Promise<T> {
+  const liveSql = sql<boolean>`EXISTS (
+    SELECT 1 FROM "Run" r
+    WHERE r.id = ${runId}::uuid
+      AND r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused}, ${runStatus.enum.paused_auth})
+      AND coalesce((r.progress->>'attempt')::int, 1) = ${generation}
+      AND ${notDeleted("r")}
+      AND r."retiredAt" IS NULL
+  )`;
+
+  const assertLive = async (targetDb: Database) => {
+    const { rows } = await getDb(targetDb).execute<{ ok: boolean }>(
+      sql`SELECT ${liveSql} AS ok`,
+    );
+    if (!rows[0]?.ok) {
+      throw new WorkflowInterruptedError("superseded");
+    }
+  };
+
+  return withPassPage(!memberRequested, 0, () =>
+    withWorkflowExecution(
+      {
+        runId,
+        attempt: generation,
+        database: db,
+        live: liveSql,
+        claim: {
+          fence: (tx) => assertLive(tx),
+          check: () => assertLive(db),
+        },
+      },
+      work,
+    ),
+  );
+}
+
+async function handleProviderDelayError(
+  error: unknown,
+  runId: RunId,
+  purpose: HostedRunStepPurpose,
+): Promise<ExecuteRunStepJobResult | null> {
+  const funding = findFundingWait(error);
+  const providerStop = findErrorCause(
+    error,
+    (cause): cause is GatewayProviderStopError =>
+      cause instanceof GatewayProviderStopError,
+  );
+  if (!funding && !providerStop) return null;
+
+  const waitUntil = funding?.until ?? providerStop!.until;
+  const retryAfterMs = Math.max(5_000, waitUntil.getTime() - Date.now());
+  const cronGate = getCronGateStub();
+  await recordCronProviderOutcome(cronGate, AI_GATEWAY_PROVIDER, {
+    kind:
+      funding || providerStop?.kind === "funding" ? "funding" : "rate_limited",
+    retryAfterMs,
+    upstream: true,
+  });
+
+  const delaySeconds = secondsUntil(waitUntil.getTime(), 5);
+  await requeueRunStep(runId, purpose, {
+    delaySeconds,
+    reason: funding ? "funding_wait" : "provider_backoff",
+  });
+  return {
+    status: "waiting",
+    delaySeconds,
+    detail: funding?.message ?? providerStop?.message ?? "provider_wait",
+  };
+}
+
+async function executeCoordinatorStep(
+  db: Database,
+  row: RunRow,
+  purpose: "mail_import" | "photo_inventory",
+  memberRequested: boolean,
+): Promise<ExecuteRunStepJobResult> {
+  const cronGate = getCronGateStub();
+  const parsedPurpose = agentImportRunPurpose.parse(purpose);
+
+  let slotAcquired = false;
+  if (parsedPurpose === "mail_import") {
+    const slot = await acquireCronGateSlot(
+      cronGate,
+      MAIL_IMPORT_SLOT_POOL,
+      row.id,
+      {
+        maxSlots: MAIL_IMPORT_MAX_SLOTS,
+        leaseMs: MAIL_IMPORT_SLOT_LEASE_MS,
+      },
+    );
+    if (!slot.acquired) {
+      const delaySeconds = slot.earliestExpiryMs
+        ? Math.min(180, secondsUntil(slot.earliestExpiryMs, 15))
+        : SLOT_UNAVAILABLE_FALLBACK_SECONDS;
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds,
+        reason: "slot_unavailable",
+      });
+      return {
+        status: "waiting",
+        delaySeconds,
+        detail: "mail_import_slot_unavailable",
+      };
+    }
+    slotAcquired = true;
+  }
+
+  try {
+    const gate = await checkCronProviderGate(cronGate, AI_GATEWAY_PROVIDER, {
+      respectQuietHours: !memberRequested,
+    });
+    if (!gate.admitted) {
+      const delaySeconds = secondsUntil(gate.retryAtMs, 5);
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds,
+        reason: gate.cause,
+      });
+      return {
+        status: "waiting",
+        delaySeconds,
+        detail: gate.cause,
+      };
+    }
+
+    if (!row.dispatchEventId) {
+      return { status: "paused", detail: "no_dispatch_generation" };
+    }
+
+    const env = getCoordinatorHostEnv();
+    if (!env) {
+      return { status: "skipped", detail: "no_worker_env" };
+    }
+
+    const generation = row.dispatchEventId;
+    const hostedClaim: PurchaseCoordinatorClaim = {
+      mode: "run_actor",
+      token: crypto.randomUUID(),
+      generation,
+      runId: row.id,
+      workClass: memberRequested ? "immediate" : runWorkClass(row),
+      sendBefore: Date.now() + COORDINATOR_SEND_WINDOW_MS,
+    };
+    const { deliverPurchaseDispatch, coordinatorEnvironment } =
+      loadCoordinatorRuntime();
+    const pending: Promise<unknown>[] = [];
+    const hostEnv = coordinatorEnvironment(
+      env,
+      {
+        waitUntil: (work) => {
+          pending.push(work);
+        },
+      },
+      hostedClaim,
+    );
+
+    if (row.coordinatorStartedAt === null) {
+      const event = purchaseAgentEvent.parse({
+        version: 1,
+        runId: row.id,
+        purpose: parsedPurpose,
+        eventId: generation,
+        generation,
+        type: "start_or_resume",
+      });
+      await deliverPurchaseDispatch(event, hostEnv);
+    }
+
+    const agentId = importRunAgentIdentity(row.id, parsedPurpose);
+    const outcome = await hostEnv.coordinator(agentId).work(hostedClaim);
+    await Promise.allSettled(pending);
+
+    const latest = await readRun(db, row.id);
+    if (!latest || latest.deletedAt || latest.retiredAt) {
+      return { status: "terminal", runStatus: "cancelled", detail: "retired" };
+    }
+    if (runStatusEnded(latest.status)) {
+      return { status: "terminal", runStatus: latest.status };
+    }
+    if (latest.status !== "running") {
+      return { status: "paused", detail: `run_status_${latest.status}` };
+    }
+
+    if (outcome.state === "checkpoint") {
+      await requeueRunStep(row.id, parsedPurpose, { reason: "checkpoint" });
+      return { status: "continued", detail: "checkpoint" };
+    }
+    if (outcome.state === "daylight") {
+      const quietEnd = quietHoursEndAt(Date.now());
+      const delaySeconds = quietEnd ? secondsUntil(quietEnd, 60) : 60;
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds,
+        reason: "daylight",
+      });
+      return { status: "waiting", delaySeconds, detail: "daylight" };
+    }
+    if (outcome.state === "waiting") {
+      const delaySeconds = secondsUntil(outcome.at, 5);
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds,
+        reason: "waiting",
+      });
+      return { status: "waiting", delaySeconds, detail: "waiting" };
+    }
+    return { status: "paused", detail: "idle" };
+  } finally {
+    if (slotAcquired) {
+      await releaseCronGateSlot(cronGate, MAIL_IMPORT_SLOT_POOL, row.id);
+    }
+  }
+}
+
+async function executeStepLedgerStep(
+  db: Database,
+  row: RunRow,
+  purpose: "maintenance" | "sweep",
+  generation: number,
+  memberRequested: boolean,
+): Promise<ExecuteRunStepJobResult> {
+  if (purpose === "sweep" && (await scheduledSweepAhead(db, row.id))) {
+    await requeueRunStep(row.id, purpose, {
+      delaySeconds: SWEEP_TURN_DELAY_SECONDS,
+      reason: "sweep_turn",
+    });
+    return {
+      status: "waiting",
+      delaySeconds: SWEEP_TURN_DELAY_SECONDS,
+      detail: "sweep_turn",
+    };
+  }
+
+  try {
+    const outcome = await withDirectRunExecution(
+      db,
+      row.id,
+      generation,
+      memberRequested,
+      () =>
+        withHostedRunInputSnapshot(row.id, row.input, () =>
+          advanceHostedStepRun(db, { runId: row.id, attempt: generation }, row),
+        ),
+    );
+    if (outcome.kind === "continue") {
+      const delaySeconds =
+        outcome.waitSeconds && outcome.waitSeconds > 0
+          ? outcome.waitSeconds
+          : undefined;
+      await requeueRunStep(row.id, purpose, {
+        delaySeconds,
+        reason: outcome.awaitsAnswers ? "awaits_answers" : "next_step",
+      });
+      return {
+        status: "continued",
+        ...(delaySeconds !== undefined ? { delaySeconds } : {}),
+      };
+    }
+    if (outcome.kind === "paused") {
+      if (outcome.until) {
+        const delaySeconds = secondsUntil(outcome.until.getTime(), 5);
+        await requeueRunStep(row.id, purpose, {
+          delaySeconds,
+          reason: outcome.reason,
+        });
+        return { status: "waiting", delaySeconds, detail: outcome.reason };
+      }
+      return { status: "paused", detail: outcome.reason };
+    }
+    if (outcome.kind === "finished") {
+      if (purpose === "sweep") {
+        await wakeNextScheduledSweep(db, row.id);
+      }
+      return { status: "terminal", runStatus: "completed" };
+    }
+    return { status: "skipped", detail: "claim_lost" };
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) {
+      return { status: "skipped", detail: "interrupted" };
+    }
+    const providerDelay = await handleProviderDelayError(
+      error,
+      row.id,
+      purpose,
+    );
+    if (providerDelay) return providerDelay;
+    throw error;
+  }
+}
+
+async function executeMailDiscoveryStep(
+  db: Database,
+  row: RunRow,
+  generation: number,
+  memberRequested: boolean,
+): Promise<ExecuteRunStepJobResult> {
+  const cronGate = getCronGateStub();
+  if (row.actorUserId) {
+    const gate = await checkCronProviderGate(
+      cronGate,
+      `gmail:${row.actorUserId}`,
+      { respectQuietHours: !memberRequested },
+    );
+    if (!gate.admitted) {
+      const delaySeconds = secondsUntil(gate.retryAtMs, 5);
+      await requeueRunStep(row.id, "mail_discovery", {
+        delaySeconds,
+        reason: gate.cause,
+      });
+      return { status: "waiting", delaySeconds, detail: gate.cause };
+    }
+  }
+
+  const params = {
+    runId: row.id,
+    attempt: generation,
+    purpose: "mail_discovery" as const,
+  };
+
+  try {
+    return await withDirectRunExecution(
+      db,
+      row.id,
+      generation,
+      memberRequested,
+      async () => {
+        const parked = await parkHistoricalMailDiscovery(db, row.id, params);
+        if (parked === true) {
+          return { status: "paused", detail: "historical_mail_import_off" };
+        }
+
+        if (
+          row.status === "paused" &&
+          row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+        ) {
+          const wait = await resumeClaimedWorkflowRun(
+            db,
+            params,
+            "mail_admission",
+          );
+          if (wait instanceof Date) {
+            const delaySeconds = secondsUntil(wait.getTime(), 15);
+            await requeueRunStep(row.id, "mail_discovery", {
+              delaySeconds,
+              reason: "mail_admission",
+            });
+            return {
+              status: "waiting",
+              delaySeconds,
+              detail: "mail_admission",
+            };
+          }
+          if (wait === "vacancy") {
+            return { status: "paused", detail: "mail_admission_vacancy" };
+          }
+        }
+
+        const conflict = await recheckRunningMailDiscoveryAdmission(db, params);
+        if (conflict instanceof Date) {
+          const delaySeconds = secondsUntil(conflict.getTime(), 15);
+          await requeueRunStep(row.id, "mail_discovery", {
+            delaySeconds,
+            reason: "mail_admission_conflict",
+          });
+          return {
+            status: "waiting",
+            delaySeconds,
+            detail: "mail_admission_conflict",
+          };
+        }
+        if (conflict === "vacancy") {
+          return { status: "paused", detail: "mail_admission_vacancy" };
+        }
+
+        const savedCursor: Json | null =
+          discoveryStepProgressSchema.safeParse(row.progress).data
+            ?.discoveryStepCursor ?? null;
+
+        const page = await advanceHostedMailDiscoveryPage(
+          db,
+          params,
+          savedCursor,
+        );
+        if (page.done) {
+          await getDb(db)
+            .update(runTable)
+            .set({
+              progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor'`,
+            })
+            .where(eq(runTable.id, row.id));
+          return { status: "terminal", runStatus: "completed" };
+        }
+
+        await getDb(db)
+          .update(runTable)
+          .set({
+            progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(page.cursor ?? null)}::jsonb)`,
+            heartbeatAt: new Date(),
+          })
+          .where(eq(runTable.id, row.id));
+        await requeueRunStep(row.id, "mail_discovery", { reason: "next_page" });
+        return { status: "continued", detail: "next_page" };
+      },
+    );
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) {
+      return { status: "skipped", detail: "interrupted" };
+    }
+    const backpressure = mailDiscoveryBackpressure(error);
+    if (backpressure instanceof MailDiscoveryBackpressureError) {
+      const yielded = await releaseRoutineMailDiscovery(
+        db,
+        params,
+        backpressure,
+      ).catch(() => null);
+      if (yielded === "failed") {
+        return {
+          status: "terminal",
+          runStatus: "failed",
+          detail: backpressure.message,
+        };
+      }
+      const delaySeconds = secondsUntil(
+        (yielded ?? backpressure.until).getTime(),
+        15,
+      );
+      await requeueRunStep(row.id, "mail_discovery", {
+        delaySeconds,
+        reason: "backpressure",
+      });
+      return { status: "waiting", delaySeconds, detail: backpressure.message };
+    }
+    const providerDelay = await handleProviderDelayError(
+      error,
+      row.id,
+      "mail_discovery",
+    );
+    if (providerDelay) return providerDelay;
+    throw error;
+  }
+}
+
+async function executeMailReclassifyStep(
+  db: Database,
+  row: RunRow,
+  generation: number,
+  memberRequested: boolean,
+): Promise<ExecuteRunStepJobResult> {
+  const cronGate = getCronGateStub();
+  const parsedInput = mailReclassifyRunInput.safeParse(row.input).data;
+  const gatesToCheck = [
+    AI_GATEWAY_PROVIDER,
+    ...(!parsedInput?.retained && row.actorUserId
+      ? [`gmail:${row.actorUserId}`]
+      : []),
+  ];
+  for (const provider of gatesToCheck) {
+    const gate = await checkCronProviderGate(cronGate, provider, {
+      respectQuietHours: !memberRequested,
+    });
+    if (!gate.admitted) {
+      const delaySeconds = secondsUntil(gate.retryAtMs, 5);
+      await requeueRunStep(row.id, "mail_reclassify", {
+        delaySeconds,
+        reason: gate.cause,
+      });
+      return { status: "waiting", delaySeconds, detail: gate.cause };
+    }
+  }
+
+  try {
+    const remaining = await withDirectRunExecution(
+      db,
+      row.id,
+      generation,
+      memberRequested,
+      () =>
+        advanceHostedReclassificationRun(db, {
+          runId: row.id,
+          attempt: generation,
+        }),
+    );
+    if (remaining === null) {
+      return { status: "skipped", detail: "claim_lost" };
+    }
+    if (remaining > 0) {
+      await requeueRunStep(row.id, "mail_reclassify", {
+        reason: "next_email",
+      });
+      return { status: "continued", detail: `${remaining}_remaining` };
+    }
+    return { status: "terminal", runStatus: "completed" };
+  } catch (error) {
+    if (isWorkflowInterrupted(error)) {
+      return { status: "skipped", detail: "interrupted" };
+    }
+    const providerDelay = await handleProviderDelayError(
+      error,
+      row.id,
+      "mail_reclassify",
+    );
+    if (providerDelay) return providerDelay;
+    throw error;
+  }
+}
+
+function windowEndDate(
+  mode: "incremental" | "backfill",
+  from: string,
+  to: string,
+): string {
+  return mode === "incremental"
+    ? to
+    : [shiftPlainDate(from, 13), to].sort()[0]!;
+}
+
+function midpointPlainDate(from: string, to: string): string {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  const days = Math.floor((end - start) / MS_PER_DAY);
+  return shiftPlainDate(from, Math.floor(days / 2));
+}
+
+function buildShopSearchRequest(
+  mode: "incremental" | "backfill",
+  page: Pick<ShopSyncCursor, "from" | "to" | "recent" | "cursor">,
+): ShopOrderSearch {
+  const bounded = mode === "backfill" || page.recent;
+  return {
+    filters: {
+      status: mode === "incremental" && !page.recent ? "in_progress" : "all",
+      ...(bounded && { date: { from: page.from, to: page.to } }),
+    },
+    pagination: { limit: 10, ...(page.cursor && { cursor: page.cursor }) },
+  };
+}
+
+function nextShopCursorToken(rawPagination: unknown): string | undefined {
+  const parsed = shopPaginationSchema.safeParse(rawPagination).data;
+  if (!parsed?.has_next_page) return undefined;
+  return parsed.next_cursor ?? parsed.end_cursor ?? parsed.cursor ?? undefined;
+}
+
+async function saveShopCursor(
+  db: Database,
+  runId: RunId,
+  generation: number,
+  cursor: ShopSyncCursor,
+): Promise<void> {
+  await getDb(db)
+    .update(runTable)
+    .set({
+      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int, 'shopCursor', ${JSON.stringify(cursor)}::jsonb)`,
+      heartbeatAt: new Date(),
+    })
+    .where(and(eq(runTable.id, runId), eq(runTable.status, "running")));
+}
+
+async function executeShopSyncStep(
+  db: Database,
+  row: RunRow,
+  generation: number,
+  memberRequested: boolean,
+): Promise<ExecuteRunStepJobResult> {
+  const parsedInput = shopSyncInput.safeParse(row.input).data;
+  if (!parsedInput || !row.ledgerPartyId || !row.actorUserId) {
+    return { status: "skipped", detail: "invalid_shop_sync_input" };
+  }
+  const shopNamespace = getShopAccountNamespace();
+  if (!shopNamespace) {
+    return { status: "skipped", detail: "no_shop_account_binding" };
+  }
+  const account = shopNamespace.getByName(row.ledgerPartyId);
+  const parsedProgress = shopSyncProgressSchema.safeParse(row.progress).data;
+  const page = shopSyncCursorSchema.parse(
+    parsedProgress?.shopCursor ?? {
+      from: parsedInput.from,
+      to: windowEndDate(parsedInput.mode, parsedInput.from, parsedInput.to),
+    },
+  );
+  if (page.done) {
+    await account.cancelPendingFetch(row.id, generation).catch(() => {
+      // SILENT: Best-effort ShopAccountDO pending fetch cleanup on completion.
+    });
+    return { status: "terminal", runStatus: "completed" };
+  }
+
+  const request = buildShopSearchRequest(parsedInput.mode, page);
+  const prefetched: ShopRead<ShopOrders> | null = await retryDoCall(
+    async (): Promise<ShopRead<ShopOrders> | null> =>
+      account.consumePrefetchedOrders(row.id, request, generation),
+    { maxAttempts: 2 },
+  ).catch(() => null);
+  const response: ShopRead<ShopOrders> =
+    prefetched ??
+    (await retryDoCall(
+      async (): Promise<ShopRead<ShopOrders>> =>
+        account.searchOrders(request, {
+          paced: parsedInput.mode === "backfill",
+        }),
+      { maxAttempts: 2 },
+    ));
+
+  const bounded = parsedInput.mode === "backfill" || page.recent === true;
+  const priorCounts = shopWindowCountsSchema.parse(page.counts ?? {});
+
+  if (!response.ok) {
+    if (response.code === "upstream_response_rejected") {
+      if (!bounded) {
+        if (!page.rejectedOnce) {
+          const nextCursor: ShopSyncCursor = { ...page, rejectedOnce: true };
+          await saveShopCursor(db, row.id, generation, nextCursor);
+          const delaySeconds = Math.ceil(
+            SHOP_REJECTED_INCREMENTAL_RETRY_MS / 1_000,
+          );
+          await requeueRunStep(row.id, "shop_sync", {
+            delaySeconds,
+            reason: "shop_rejected_retry",
+          });
+          return { status: "waiting", delaySeconds, detail: response.detail };
+        }
+        const nextCursor: ShopSyncCursor = {
+          from: parsedInput.from,
+          to: parsedInput.to,
+          recent: true,
+        };
+        await saveShopCursor(db, row.id, generation, nextCursor);
+        await requeueRunStep(row.id, "shop_sync", {
+          reason: "shop_fallback_recent",
+        });
+        return { status: "continued", detail: "fallback_recent" };
+      }
+
+      if (page.from < page.to) {
+        const mid = midpointPlainDate(page.from, page.to);
+        const nextCursor: ShopSyncCursor = {
+          ...page,
+          to: mid,
+          cursor: undefined,
+          counts: shopWindowCountsSchema.parse({}),
+          windowOrderIds: [],
+        };
+        await saveShopCursor(db, row.id, generation, nextCursor);
+        await requeueRunStep(row.id, "shop_sync", {
+          reason: "shop_window_bisect",
+        });
+        return { status: "continued", detail: "window_bisect" };
+      }
+
+      const skippedDays = [
+        ...(page.skippedDays ?? []),
+        { day: page.from, detail: response.detail ?? null },
+      ];
+      const nextFrom = shiftPlainDate(page.to, 1);
+      if (nextFrom > parsedInput.to) {
+        await completeShopSyncRun(db, row.id, generation, {
+          skippedDays,
+          provenCoveredThrough: page.lastCoveredTo ?? null,
+        });
+        return { status: "terminal", runStatus: "completed" };
+      }
+      const nextCursor: ShopSyncCursor = {
+        from: nextFrom,
+        to: windowEndDate(parsedInput.mode, nextFrom, parsedInput.to),
+        recent: page.recent,
+        skippedDays,
+        lastCoveredTo: page.lastCoveredTo,
+      };
+      await saveShopCursor(db, row.id, generation, nextCursor);
+      await requeueRunStep(row.id, "shop_sync", { reason: "shop_day_skipped" });
+      return { status: "continued", detail: "day_skipped" };
+    }
+
+    // Rate-limited: delegate prefetch to ShopAccountDO and schedule a backstop job.
+    const yieldExtra =
+      parsedInput.mode === "backfill" ? SHOP_BACKFILL_RATE_LIMIT_YIELD_MS : 0;
+    const rawReadyAt = Date.now() + response.retryAfterMs + yieldExtra;
+    const quietEnd = quietHoursEndAt(rawReadyAt);
+    const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+    const updatedCounts = {
+      ...priorCounts,
+      upstream429Count:
+        priorCounts.upstream429Count +
+        (response.source === "local_gate" ? 0 : 1),
+      localDeferralCount:
+        priorCounts.localDeferralCount +
+        (response.source === "local_gate" ? 1 : 0),
+    };
+    await saveShopCursor(db, row.id, generation, {
+      ...page,
+      counts: updatedCounts,
+    });
+    await retryDoCall(
+      () =>
+        account.schedulePendingFetch({
+          runId: row.id,
+          generation,
+          mode: parsedInput.mode,
+          request,
+          readyAt,
+        }),
+      { maxAttempts: 2 },
+    );
+    const delaySeconds = secondsUntil(readyAt + SHOP_PREFETCH_BACKSTOP_MS, 5);
+    await requeueRunStep(row.id, "shop_sync", {
+      delaySeconds,
+      reason: "shop_rate_limited_backstop",
+    });
+    return {
+      status: "waiting",
+      delaySeconds,
+      detail: response.detail ?? "shop_rate_limited",
+    };
+  }
+
+  const orders = response.data.orders ?? [];
+  const shipments = response.data.shipments ?? [];
+  const mappedRecords = await Promise.all([
+    ...orders.map((raw) => mapShopOrder(raw)),
+    ...shipments.map((raw) => mapShopOrder(raw, true)),
+  ]);
+  const actor = buildActorContext(userId.parse(row.actorUserId), row.channel, {
+    runId: row.id,
+  });
+
+  const nextToken = nextShopCursorToken(response.data.pagination);
+  const counts = {
+    ...priorCounts,
+    pagesFetched: priorCounts.pagesFetched + 1,
+    nativeOrders:
+      priorCounts.nativeOrders +
+      mappedRecords.filter((r) => r.row.source === "shopify").length,
+    emailOrders:
+      priorCounts.emailOrders +
+      mappedRecords.filter((r) => r.row.source === "email").length,
+    standaloneShipments:
+      priorCounts.standaloneShipments +
+      mappedRecords.filter((r) => r.row.source === "shipment").length,
+  };
+  const windowOrderIds = [
+    ...new Set([
+      ...(page.windowOrderIds ?? []),
+      ...mappedRecords.map((r) => r.row.shopOrderId),
+    ]),
+  ];
+
+  let nextCursor: ShopSyncCursor;
+  let writeReceipt = false;
+  let completeRun = false;
+  let provenCoveredThrough: string | null | undefined;
+
+  if (nextToken) {
+    nextCursor = { ...page, cursor: nextToken, counts, windowOrderIds };
+  } else if (!bounded) {
+    nextCursor = {
+      from: parsedInput.from,
+      to: parsedInput.to,
+      recent: true,
+      skippedDays: page.skippedDays,
+      lastCoveredTo: page.lastCoveredTo,
+    };
+  } else {
+    writeReceipt = true;
+    const nextFrom = shiftPlainDate(page.to, 1);
+    const covered = page.to;
+    if (nextFrom > parsedInput.to) {
+      completeRun = true;
+      provenCoveredThrough = covered;
+      nextCursor = {
+        ...page,
+        done: true,
+        cursor: undefined,
+        counts,
+        windowOrderIds,
+        lastCoveredTo: covered,
+      };
+    } else {
+      nextCursor = {
+        from: nextFrom,
+        to: windowEndDate(parsedInput.mode, nextFrom, parsedInput.to),
+        recent: page.recent,
+        skippedDays: page.skippedDays,
+        lastCoveredTo: covered,
+      };
+    }
+  }
+
+  const thumbnailTasks: Array<{
+    purchaseId: PurchaseId;
+    lines: readonly ExtractedPurchaseLine[];
+  }> = [];
+
+  await withDirectRunExecution(db, row.id, generation, memberRequested, () =>
+    withTransactionDatabase(db, async (tx) => {
+      for (const mapped of mappedRecords) {
+        const result = await intakeShopOrder(
+          tx,
+          actor,
+          row.ledgerPartyId!,
+          row.id,
+          mapped,
+        );
+        if (
+          result.purchaseId &&
+          mapped.candidate?.lines.some((line) => line.imageUrl)
+        ) {
+          thumbnailTasks.push({
+            purchaseId: result.purchaseId,
+            lines: mapped.candidate.lines,
+          });
+        }
+      }
+
+      const q = getDb(tx);
+      if (writeReceipt) {
+        let linkedPurchases = 0;
+        if (windowOrderIds.length > 0) {
+          const [linkedRow] = await q
+            .select({
+              count: sql<number>`count(DISTINCT ${shopOrder.linkedPurchaseId})::int`,
+            })
+            .from(shopOrder)
+            .where(
+              and(
+                eq(shopOrder.ledgerPartyId, row.ledgerPartyId!),
+                sql`${shopOrder.shopOrderId} = ANY(${textArrayParam(windowOrderIds)})`,
+                notDeleted(shopOrder),
+              ),
+            );
+          linkedPurchases = Number(linkedRow?.count ?? 0);
+        }
+        await q
+          .insert(shopSyncWindowReceipt)
+          .values({
+            ...counts,
+            linkedPurchases,
+            runId: row.id,
+            ledgerPartyId: row.ledgerPartyId!,
+            mode: parsedInput.mode,
+            windowFrom: householdDateTime(page.from),
+            windowTo: householdDateTime(shiftPlainDate(page.to, 1)),
+          })
+          .onConflictDoNothing();
+      }
+
+      if (completeRun) {
+        await completeShopSyncRun(tx, row.id, generation, {
+          skippedDays: nextCursor.skippedDays ?? [],
+          provenCoveredThrough: provenCoveredThrough ?? null,
+        });
+      } else {
+        await saveShopCursor(tx, row.id, generation, nextCursor);
+      }
+    }),
+  );
+
+  for (const task of thumbnailTasks) {
+    await attachShopOrderLineThumbnails(db, task).catch((error: unknown) => {
+      log.warn("shop_sync_thumbnail_failed", {
+        runId: row.id,
+        purchaseId: task.purchaseId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+
+  if (completeRun) {
+    await account.cancelPendingFetch(row.id, generation).catch(() => {
+      // SILENT: Best-effort ShopAccountDO pending fetch cleanup on completion.
+    });
+    return { status: "terminal", runStatus: "completed" };
+  }
+
+  if (parsedInput.mode === "backfill") {
+    const rawReadyAt = Date.now() + SHOP_BACKFILL_PACE_MS;
+    const quietEnd = quietHoursEndAt(rawReadyAt);
+    const readyAt = quietEnd ? Math.max(rawReadyAt, quietEnd) : rawReadyAt;
+    await retryDoCall(
+      () =>
+        account.schedulePendingFetch({
+          runId: row.id,
+          generation,
+          mode: parsedInput.mode,
+          request: buildShopSearchRequest(parsedInput.mode, nextCursor),
+          readyAt,
+        }),
+      { maxAttempts: 2 },
+    );
+    const delaySeconds = secondsUntil(readyAt + SHOP_PREFETCH_BACKSTOP_MS, 5);
+    await requeueRunStep(row.id, "shop_sync", {
+      delaySeconds,
+      reason: "shop_backfill_pace",
+    });
+    return { status: "waiting", delaySeconds, detail: "shop_backfill_pace" };
+  }
+
+  await requeueRunStep(row.id, "shop_sync", { reason: "next_page" });
+  return { status: "continued", detail: "next_page" };
+}
+
+async function completeShopSyncRun(
+  db: Database,
+  runId: RunId,
+  generation: number,
+  meta: {
+    skippedDays: Array<{ day: string; detail: string | null }>;
+    provenCoveredThrough: string | null;
+  },
+): Promise<void> {
+  const progressPatch = {
+    attempt: generation,
+    partialCoverage: meta.skippedDays.length > 0,
+    ...(meta.skippedDays.length > 0 ? { skippedDays: meta.skippedDays } : {}),
+    provenCoveredThrough: meta.provenCoveredThrough,
+  };
+  const [completed] = await getDb(db)
+    .update(runTable)
+    .set({
+      status: "completed",
+      endedAt: new Date(),
+      progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'shopCursor') || ${JSON.stringify(progressPatch)}::jsonb`,
+    })
+    .where(and(eq(runTable.id, runId), eq(runTable.status, "running")))
+    .returning({
+      id: runTable.id,
+      shortcode: runTable.shortcode,
+      purpose: runTable.purpose,
+      trigger: runTable.trigger,
+    });
+  if (completed) {
+    await changed(db, {
+      table: runTable,
+      entity: "run",
+      ids: [runId],
+      columns: ["status", "endedAt", "progress"],
+    });
+    await checkpointRunWorkProgress(db, completed.shortcode);
+    await recordChange(db, {
+      kind: "source",
+      categories: ["run"],
+      ringFromBackground: isMemberStartedRun(completed),
+    });
+  }
+}
+
+/**
+ * Idempotent direct `BACKGROUND_QUEUE` step executor for all hosted Run purposes.
+ * Executes one bounded step against Postgres and re-enqueues the next `run_step`
+ * message when more work remains, using `CronGateDO` for quiet hours, provider
+ * rate limits, and the 4-slot `mail_import` concurrency lease.
+ */
+export async function executeRunStepJob(
+  db: Database,
+  input: ExecuteRunStepJobInput,
+): Promise<ExecuteRunStepJobResult> {
+  const purpose = hostedRunStepPurposeSchema.parse(input.purpose);
+  const runId = runEntityId.parse(input.runId);
+  const row = await readRun(db, runId);
+  if (!row || row.deletedAt || row.retiredAt) {
+    return { status: "skipped", detail: "run_missing_or_retired" };
+  }
+  if (row.purpose !== purpose) {
+    return { status: "skipped", detail: "purpose_mismatch" };
+  }
+  if (runStatusEnded(row.status)) {
+    return {
+      status: "terminal",
+      runStatus: row.status,
+      detail: "already_terminal",
+    };
+  }
+
+  const memberRequested = isMemberRequestedRun(row);
+  if (!memberRequested) {
+    const quietEnd = quietHoursEndAt(Date.now());
+    if (quietEnd !== null) {
+      const delaySeconds = secondsUntil(quietEnd, 60);
+      await requeueRunStep(runId, purpose, {
+        delaySeconds,
+        reason: "quiet_hours",
+      });
+      return { status: "waiting", delaySeconds, detail: "quiet_hours" };
+    }
+  }
+
+  if (row.status === "paused_auth" && row.failureCode === "execution_limit") {
+    const resumeAt = await pendingFundingResumeAt(db, runId);
+    if (!resumeAt || resumeAt.getTime() <= Date.now()) {
+      await resumeFundingPausedRuns(db);
+      const refreshed = await readRun(db, runId);
+      if (refreshed?.status === "running") {
+        await requeueRunStep(runId, purpose, { reason: "funding_resumed" });
+        return { status: "continued", detail: "funding_resumed" };
+      }
+      return { status: "paused", detail: "funding_paused" };
+    }
+    const delaySeconds = secondsUntil(resumeAt.getTime(), 30);
+    await requeueRunStep(runId, purpose, {
+      delaySeconds,
+      reason: "funding_wait",
+    });
+    return { status: "waiting", delaySeconds, detail: "funding_wait" };
+  }
+
+  const isMailAdmissionWait =
+    purpose === "mail_discovery" &&
+    row.status === "paused" &&
+    row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
+  if (row.status !== "running" && !isMailAdmissionWait) {
+    return { status: "paused", detail: `run_status_${row.status}` };
+  }
+
+  const generation = attemptFromProgress(row.progress);
+  if (
+    row.status === "running" &&
+    progressAttemptSchema.safeParse(row.progress).data?.attempt !==
+      generation &&
+    purpose !== "mail_reclassify"
+  ) {
+    await writeRunningAttemptProgress(db, runId, generation, {
+      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`,
+    });
+  }
+
+  switch (purpose) {
+    case "mail_import":
+    case "photo_inventory":
+      return executeCoordinatorStep(db, row, purpose, memberRequested);
+    case "maintenance":
+    case "sweep":
+      return executeStepLedgerStep(
+        db,
+        row,
+        purpose,
+        generation,
+        memberRequested,
+      );
+    case "mail_discovery":
+      return executeMailDiscoveryStep(db, row, generation, memberRequested);
+    case "mail_reclassify":
+      return executeMailReclassifyStep(db, row, generation, memberRequested);
+    case "shop_sync":
+      return executeShopSyncStep(db, row, generation, memberRequested);
+  }
+}

@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
-import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import {
   and,
@@ -25,8 +24,6 @@ import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { lockWrites, changed } from "~/server/kernel/api";
 import { householdWrite } from "~/server/kernel/gate";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getHouseholdMachineryStub } from "~/server/machinery/client";
 import { stopHostedRunWork } from "~/server/workflows/runs/control";
 
 /** The statuses `Run_one_active_maintenance` allows only one pass to hold. */
@@ -43,39 +40,9 @@ type MaintenanceReapResult = {
 };
 
 /**
- * Hosted Runs whose actor showed life inside the reap window, by its last
- * update or its next scheduled wake. A RunDO parked on a provider wait writes
- * nothing to Neon (Shop's gate backs off for up to 4 hours, then waits out
- * quiet hours), so its `"Run"` row looks stale while the actor is not. Empty
- * when HouseholdMachinery is unavailable, so stale Runs are still reaped.
- */
-async function readLiveHostedRunIds(cutoffMs: number): Promise<RunId[]> {
-  const machinery = getHouseholdMachineryStub();
-  if (!machinery) return [];
-  try {
-    const summaries: ActiveRunSummary[] = await retryDoCall(
-      async (): Promise<ActiveRunSummary[]> =>
-        machinery.listRuns({ includeFinished: false, limit: 200 }),
-      { maxAttempts: 2 },
-    );
-    return summaries.flatMap((summary) => {
-      const lastSignMs = Math.max(
-        Date.parse(summary.updatedAt) || 0,
-        summary.retryAt ? Date.parse(summary.retryAt) || 0 : 0,
-      );
-      const id = runEntityId.safeParse(summary.runId);
-      return lastSignMs >= cutoffMs && id.success ? [id.data] : [];
-    });
-  } catch {
-    // SILENT: Without the actor view the Neon staleness rule alone decides.
-    return [];
-  }
-}
-
-/**
  * Idempotent daily maintenance reaper:
  * (a) fails runs stuck `status = 'running'` with `updatedAt` (and `heartbeatAt`) older than 6 hours (`failureCode: "stale_run_reaped"`),
- *     except hosted Runs in `liveHostedRunIds`, and after commit stops each reaped hosted Run's actor, gate waiters and HouseholdMachinery summary,
+ *     and after commit cleans up parked ShopAccountDO fetches,
  * (b) clears `Email.status = 'researching'` back to `'completed'` (if already linked/imported) or `'unsettled'` when `runId` is null or points to an ended/retired Run older than 2 hours (or just reaped),
  * (c) releases orphaned `waiting` / `source_held` emails whose holding Run already ended.
  */
@@ -118,7 +85,6 @@ async function reapStaleRunsAndOrphanedEmails(
       id: run.id,
       shortcode: run.shortcode,
       purpose: run.purpose,
-      commitSeq: run.commitSeq,
       actorUserId: run.actorUserId,
       ledgerPartyId: run.ledgerPartyId,
     });
@@ -349,9 +315,6 @@ export async function admitMaintenancePass(
   const clientKey = manual
     ? undefined
     : `maintenance:nightly:${admission.householdDate}`;
-  const liveHostedRunIds = await readLiveHostedRunIds(
-    Date.now() - STALE_RUN_REAP_MS,
-  );
   // The gate before the admission lock: ensuring the Run takes it.
   return householdWrite(db, async (tx) => {
     if (clientKey) {
@@ -364,7 +327,7 @@ export async function admitMaintenancePass(
         .where(eq(run.clientKey, clientKey));
       if (already) return already;
     }
-    await reapStaleRunsAndOrphanedEmails(tx, { liveHostedRunIds });
+    await reapStaleRunsAndOrphanedEmails(tx);
     let active = await latestMaintenanceRun(tx, true);
     if (active && !manual && (await endBudgetPausedPass(tx, active.id)))
       active = await latestMaintenanceRun(tx, true);
