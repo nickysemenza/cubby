@@ -16,7 +16,7 @@ package struct OperatorSectionView: View {
     @Environment(AppModel.self) private var appModel
     @State private var model: ReportSlotModel?
     @State private var expanded = false
-    @State private var placedHealth: OperatorHealth?
+    @State private var placedHealth: OperatorSummaryHealth?
     @State private var seenRevision: Int?
 
     package init(entity: EntityKey, row: EntityRow, onChanged: @escaping () -> Void = {}) {
@@ -66,7 +66,7 @@ package struct OperatorSectionView: View {
 
     /// Opens the inspector the first time the server reports trouble, and whenever trouble
     /// returns; a person who folded it again keeps it folded while the health holds.
-    private func place(_ health: OperatorHealth?) {
+    private func place(_ health: OperatorSummaryHealth?) {
         let health = health ?? .ok
         guard health != placedHealth else { return }
         placedHealth = health
@@ -125,7 +125,7 @@ private struct OperatorHealthLine: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var health: OperatorHealth { summary?.health ?? .ok }
+    private var health: OperatorSummaryHealth { summary?.health ?? .ok }
 
     private var label: String {
         switch health {
