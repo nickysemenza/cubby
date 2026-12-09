@@ -1,5 +1,4 @@
 import {
-  backgroundTaskMessageSchema,
   r2EventNotificationSchema,
   type R2EventNotification,
 } from "@cubby/schemas/queue-messages";
@@ -146,7 +145,7 @@ export async function runPlacedQueue(
   });
 }
 
-/** Partition R2 Event Notifications, v4 direct jobs, and legacy kernel permits. */
+/** Partition R2 Event Notifications, v4 direct jobs, and retired legacy messages. */
 function partitionBackgroundMessages(
   messages: BackgroundQueueBatch["messages"],
 ): {
@@ -158,7 +157,7 @@ function partitionBackgroundMessages(
     job: BackgroundJobMessage;
     message: BackgroundQueueBatch["messages"][number];
   }>;
-  permits: BackgroundQueueBatch["messages"];
+  retired: BackgroundQueueBatch["messages"];
 } {
   const r2Events: Array<{
     event: R2EventNotification;
@@ -168,7 +167,7 @@ function partitionBackgroundMessages(
     job: BackgroundJobMessage;
     message: BackgroundQueueBatch["messages"][number];
   }> = [];
-  const permits: BackgroundQueueBatch["messages"][number][] = [];
+  const retired: BackgroundQueueBatch["messages"][number][] = [];
   for (const message of messages) {
     const r2 = r2EventNotificationSchema.safeParse(message.body);
     if (r2.success) {
@@ -180,9 +179,9 @@ function partitionBackgroundMessages(
       v4Jobs.push({ job: v4, message });
       continue;
     }
-    permits.push(message);
+    retired.push(message);
   }
-  return { r2Events, v4Jobs, permits };
+  return { r2Events, v4Jobs, retired };
 }
 
 const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
@@ -195,45 +194,16 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "record_analysis",
 ]);
 
-/** A late automatic permit can be acknowledged before opening Postgres. */
-function isStaleRoutinePermits(
-  messages: BackgroundQueueBatch["messages"],
-): boolean {
-  if (!messages.length || !quietHoursEnd()) return false;
-  return messages.every((message) => {
-    const body = backgroundTaskMessageSchema.safeParse(message.body).data;
-    return (
-      !body ||
-      body.routine === true ||
-      !(
-        body.admitted ||
-        body.ring ||
-        body.emptyTurns ||
-        body.recovery ||
-        body.recoveryBatch ||
-        body.dispatchPasses ||
-        body.drainScopes
-      )
-    );
-  });
-}
-
 async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (batch.queue !== QUEUE_NAMES.background || !batch.messages.length)
     return false;
-  const { r2Events, v4Jobs, permits } = partitionBackgroundMessages(
-    batch.messages,
-  );
+  const { r2Events, v4Jobs } = partitionBackgroundMessages(batch.messages);
   if (r2Events.length > 0) return false;
-  if (v4Jobs.length > 0) {
-    if (!quietHoursEnd()) return false;
-    if (
-      !v4Jobs.every((entry) => QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind))
-    )
-      return false;
-    return permits.length === 0 || isStaleRoutinePermits(permits);
-  }
-  return isStaleRoutinePermits(permits);
+  if (v4Jobs.length === 0) return true;
+  if (!quietHoursEnd()) return false;
+  return v4Jobs.every((entry) =>
+    QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind),
+  );
 }
 
 // A background batch wakes the bounded kernel runner; the kernel rows own
@@ -275,7 +245,8 @@ async function runQueueInvocation(
         const partitioned =
           batch.queue === QUEUE_NAMES.background
             ? partitionBackgroundMessages(batch.messages)
-            : { r2Events: [], v4Jobs: [], permits: batch.messages };
+            : { r2Events: [], v4Jobs: [], retired: [] };
+        for (const retired of partitioned.retired) retired.ack();
         const dbV4Jobs: typeof partitioned.v4Jobs = [];
         if (partitioned.v4Jobs.length > 0) {
           const { handleZeroDbBackgroundJob } =
@@ -295,25 +266,10 @@ async function runQueueInvocation(
             dbV4Jobs.push(entry);
           }
         }
-        const admittedPermits =
-          batch.queue === QUEUE_NAMES.background &&
-          partitioned.permits.length > 0
-            ? await (
-                await import("~/server/workflows/background-tasks/wake-recovery")
-              ).admitRecoveryMessages(partitioned.permits)
-            : partitioned.permits;
-        const activePermits: BackgroundQueueBatch["messages"] =
-          batch.queue === QUEUE_NAMES.background &&
-          isStaleRoutinePermits(admittedPermits)
-            ? (() => {
-                for (const message of admittedPermits) message.ack();
-                return [];
-              })()
-            : admittedPermits;
         if (
+          batch.queue === QUEUE_NAMES.background &&
           !partitioned.r2Events.length &&
-          !dbV4Jobs.length &&
-          !activePermits.length
+          !dbV4Jobs.length
         )
           return;
 
@@ -325,12 +281,10 @@ async function runQueueInvocation(
             route: `queue:${batch.queue}`,
             workload: placed ? "queue.placed" : "queue",
             routine:
-              activePermits.length > 0 &&
+              dbV4Jobs.length > 0 &&
               !partitioned.r2Events.length &&
-              activePermits.every(
-                (message) =>
-                  backgroundTaskMessageSchema.safeParse(message.body).data
-                    ?.routine === true,
+              dbV4Jobs.every((entry) =>
+                QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind),
               ),
           },
           async () => {
@@ -390,33 +344,6 @@ async function runQueueInvocation(
                     await recordDatabaseWrite("kernel");
                   }
                 }
-
-                if (activePermits.length === 0) return;
-
-                // Defer domain consumer evaluation until this transport is selected.
-                const [
-                  { handleBackgroundQueueBatch },
-                  { recordDatabaseWrite },
-                ] = await Promise.all([
-                  import("~/server/workflows/background-tasks/consume"),
-                  import("~/server/db/freshness/client"),
-                ]);
-                await handleBackgroundQueueBatch(
-                  db,
-                  {
-                    ...batch,
-                    queue: QUEUE_NAMES.background,
-                    messages: activePermits,
-                  },
-                  {
-                    captureException: (error) => {
-                      Sentry.captureException(error);
-                    },
-                    afterSuccess: async () => {
-                      await recordDatabaseWrite("kernel");
-                    },
-                  },
-                );
               },
             );
           },
