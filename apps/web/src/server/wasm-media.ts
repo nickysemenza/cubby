@@ -1,6 +1,13 @@
 import * as mediaModule from "@cubby/recipebridge/media";
 
 import { instrumentWasm, type ImmutableWasm } from "~/lib/wasm-runtime";
+import { registerWasmModuleTelemetry } from "~/server/wasm-telemetry";
+
+/** Current linear memory bytes allocated by `cubby-media` (0 before first call). */
+export const getMediaWasmMemoryBytes = registerWasmModuleTelemetry(
+  "media",
+  mediaModule,
+);
 
 const mediaInstance = {
   inspect_image_bytes: mediaModule.inspect_image_bytes,
@@ -8,19 +15,6 @@ const mediaInstance = {
   prepare_model_image: mediaModule.prepare_model_image,
 };
 
-/** Worker-only image codec WASM (`cubby-media`), with memory reclamation on heavy decodes. */
+/** Worker-only image codec WASM (`cubby-media`), lazily instantiated on first call. */
 export const mediaWasm: ImmutableWasm<typeof mediaInstance> =
   instrumentWasm(mediaInstance);
-
-const checkMediaWasmInstantiated: unknown = Reflect.get(
-  mediaModule,
-  "isMediaWasmInstantiated",
-);
-
-/** Whether `cubby-media` currently holds a live `WebAssembly.Instance`. */
-export function isMediaWasmInstantiated(): boolean {
-  if (typeof checkMediaWasmInstantiated === "function") {
-    return Boolean(Reflect.apply(checkMediaWasmInstantiated, undefined, []));
-  }
-  return false;
-}

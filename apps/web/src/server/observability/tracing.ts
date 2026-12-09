@@ -16,6 +16,7 @@ import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { withWasmMetrics } from "~/lib/wasm-metrics";
+import { snapshotWasmMemoryAttributes } from "~/server/wasm-telemetry";
 
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
@@ -135,6 +136,7 @@ export const withInvocationTrace = async <T>(
             "wasm.methods": [...metrics.methods]
               .map(([method, count]) => `${method}:${count}`)
               .join(" "),
+            ...snapshotWasmMemoryAttributes(),
           });
           end();
         });

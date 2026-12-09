@@ -4,11 +4,10 @@
   "private": true,
   "type": "module",
   "sideEffects": [
+    "./workerd-loader.js",
     "./workerd.js",
     "./media-workerd.js",
-    "./media-node.js",
     "./html-workerd.js",
-    "./html-node.js",
     "./recipebridge/recipebridge.js",
     "./media/cubby_media.js",
     "./html/cubby_html.js",
@@ -27,12 +26,12 @@
     "./media": {
       "types": "./media/cubby_media.d.ts",
       "workerd": "./media-workerd.js",
-      "default": "./media-node.js"
+      "default": "./media/cubby_media.js"
     },
     "./html": {
       "types": "./html/cubby_html.d.ts",
       "workerd": "./html-workerd.js",
-      "default": "./html-node.js"
+      "default": "./html/cubby_html.js"
     },
     "./cookbook": {
       "types": "./cookbook/recipebridge_cookbook.d.ts",
