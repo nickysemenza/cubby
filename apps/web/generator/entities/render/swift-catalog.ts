@@ -4,7 +4,7 @@ import {
   fieldDisplayWire,
   type ManifestWire,
 } from "@cubby/schemas/compiler/manifest-wire";
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/shared/text-case";
 import {
   excludedFilterValue,

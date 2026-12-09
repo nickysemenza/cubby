@@ -1,4 +1,4 @@
-import { kernelStage } from "@cubby/schemas/kernel/stage";
+import { recordStage as kernelStage } from "@cubby/schemas/field-provenance";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
 import { resolveDefaultContracts } from "./contracts.ts";
 import {

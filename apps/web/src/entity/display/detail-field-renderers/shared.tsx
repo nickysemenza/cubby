@@ -3,7 +3,7 @@ import {
   type CompiledEntityPresentation,
 } from "@cubby/schemas/entity-definitions/definition";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import { kernelStage } from "@cubby/schemas/kernel/stage";
+import { recordStage as kernelStage } from "@cubby/schemas/field-provenance";
 import { progressValueSchema } from "@cubby/schemas/progress";
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";

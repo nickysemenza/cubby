@@ -56,11 +56,12 @@ export const waitCause = z.enum([
 export type WaitCause = z.infer<typeof waitCause>;
 
 export const recordStage = z.enum([
-  "working",
-  "waiting",
-  "needs_you",
+  "ended",
   "stuck",
-  "settled",
+  "working",
+  "needs_you",
+  "waiting",
+  "done",
 ]);
 export type RecordStage = z.infer<typeof recordStage>;
 

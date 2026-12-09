@@ -1,4 +1,4 @@
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import type { EnumIcon, EnumRole } from "@cubby/shared/enum-palette";
 import { createElement, type ReactNode } from "react";
 

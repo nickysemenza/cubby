@@ -1,3 +1,4 @@
+import { decisionActorKind } from "@cubby/schemas/field-provenance";
 import { financialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
@@ -5,7 +6,6 @@ import {
   type AgentToolArguments,
   type scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
-import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
 import { proposePhotoGroupsInput } from "@cubby/schemas/photo-import-run";
 import {
