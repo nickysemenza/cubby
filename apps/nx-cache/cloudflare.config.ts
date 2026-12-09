@@ -13,7 +13,7 @@ export default defineConfig({
     env: {
       ASSETS: bindings.assets(),
       EVENTS: bindings.analyticsEngineDataset({ name: "cubby_nx_cache" }),
-      ANALYTICS_SQL: bindings.analytics(),
+      ANALYTICS_SQL: bindings.analyticsSql(),
       CACHE: bindings.r2({ name: "cubby-nx-cache" }),
       CACHE_TOKEN: bindings.secret(),
     },
