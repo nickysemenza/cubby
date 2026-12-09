@@ -157,6 +157,18 @@ export async function runProductCoverLookupPage(
   };
 }
 
+/** Runs one bounded product cover lookup page directly without kernel passes (ADR 0036). */
+export async function runDirectProductCoverLookup(
+  db: Database,
+): Promise<ProductCoverLookupPage> {
+  return runProductCoverLookupPage(
+    db,
+    productionPorts(db),
+    async (work) => work(db),
+    { limit: PAGE_SIZE },
+  );
+}
+
 export const productCoverLookupPass = definePass({
   name: PRODUCT_COVER_LOOKUP_PASS,
   // A create's wake while a page runs must queue another page: the running

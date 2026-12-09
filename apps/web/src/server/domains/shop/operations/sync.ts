@@ -178,6 +178,32 @@ export async function startShopSync(
   });
 }
 
+/** Runs one daytime Shop discovery sweep directly without kernel passes (ADR 0036). */
+export async function runDirectShopDiscovery(db: Database): Promise<void> {
+  const namespace = getShopAccountNamespace();
+  if (namespace) {
+    const members = await getDb(db)
+      .select({ party: ledgerParty.id, user: ledgerParty.userId })
+      .from(ledgerParty)
+      .where(
+        and(
+          notDeleted(ledgerParty),
+          eq(ledgerParty.kind, "member"),
+          isNotNull(ledgerParty.userId),
+        ),
+      );
+    for (const member of members) {
+      if (
+        member.user &&
+        (await namespace.getByName(member.party).status()).connected
+      ) {
+        const actor = buildActorContext(member.user, "system");
+        await startShopSync(db, actor, member.party, "incremental", true);
+      }
+    }
+  }
+}
+
 export const shopSyncPass = definePass({
   name: "shop.discovery",
   async run(db, raw, claim) {
