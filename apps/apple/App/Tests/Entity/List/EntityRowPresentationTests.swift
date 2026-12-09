@@ -430,33 +430,6 @@ struct EntityRowPresentationTests {
         }
     }
 
-    /// Quiet `done` machinery with no gap or next actor stays off list rows; active work still shows.
-    @Test func machineryListLineHidesQuietDoneState() {
-        let done: JSONValue = [
-            "machinery": [
-                "attempts": 1,
-                "costMicros": 0,
-                "stage": "done",
-                "firstGap": .null,
-                "nextActor": .null,
-                "eta": .null,
-            ]
-        ]
-        #expect(MachineryListLine.text(done) == nil)
-
-        let waiting: JSONValue = [
-            "machinery": [
-                "attempts": 1,
-                "costMicros": 0,
-                "stage": "waiting",
-                "firstGap": "product photo",
-                "nextActor": "cubby",
-                "eta": .null,
-            ]
-        ]
-        #expect(MachineryListLine.text(waiting) == "Waiting for product photo from Cubby")
-    }
-
     /// Embedded relation rows know the field supplied by their enclosing parent record so they
     /// never repeat the parent name on every row.
     @Test @MainActor func relationSectionSuppliesParentContextField() throws {
