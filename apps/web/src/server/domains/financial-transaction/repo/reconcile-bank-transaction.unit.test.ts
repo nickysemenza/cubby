@@ -1,0 +1,529 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  computeObservationAliasKey,
+  evaluateBankDedup,
+  evaluateBankRecordCurrentGuard,
+  resolveDeterministicBankAccount,
+  validateTwinTransactionMerge,
+  type BankAccountCandidate,
+  type BankDedupCandidate,
+  type BankDedupInput,
+  type BankDedupPeer,
+} from "./reconcile-bank-transaction";
+
+const ACCOUNT_A: BankAccountCandidate = {
+  id: "00000000-0000-4000-8000-000000000101",
+  shortcode: "ACC-AAA01",
+  name: "Pine Bank Sapphire",
+  identity: { kind: "credit_card", network: "visa" },
+  cardNumbers: [
+    {
+      last4: "4421",
+      validFrom: "2024-01-01",
+      validTo: null,
+      notes: null,
+    },
+  ],
+  sourceAliases: [
+    {
+      source: "monarch",
+      alias: "Pine Bank Sapphire (...4421)",
+      externalAccountId: "ext-pine-4421",
+    },
+  ],
+  institutions: ["Pine Bank"],
+};
+
+const ACCOUNT_B: BankAccountCandidate = {
+  id: "00000000-0000-4000-8000-000000000102",
+  shortcode: "ACC-BBB02",
+  name: "Cedar Credit Gold",
+  identity: { kind: "credit_card", network: "amex" },
+  cardNumbers: [
+    {
+      last4: "8812",
+      validFrom: "2024-01-01",
+      validTo: null,
+      notes: null,
+    },
+  ],
+  sourceAliases: [
+    {
+      source: "copilot",
+      alias: "Cedar Gold 8812",
+      externalAccountId: null,
+    },
+  ],
+  institutions: ["Cedar Credit"],
+};
+
+describe("evaluateBankRecordCurrentGuard", () => {
+  const baseRecord = {
+    id: "00000000-0000-4000-8000-000000000201",
+    eventId: "00000000-0000-4000-8000-000000000201",
+    deletedAt: null,
+    disposition: "open",
+    withdrawnAt: null,
+    retiredAt: null,
+    supersededByEventId: null,
+  };
+  const baseOwner = {
+    id: "00000000-0000-4000-8000-000000000201",
+    currentObservationId: "00000000-0000-4000-8000-000000000201",
+    disposition: "open",
+    withdrawnAt: null,
+    retiredAt: null,
+    supersededByEventId: null,
+  };
+
+  it("allows a live, open, current observation row", () => {
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: baseOwner,
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: true });
+  });
+
+  it("allows a revised non-anchor observation when it is the event's currentObservationId", () => {
+    const revisedId = "00000000-0000-4000-8000-000000000202";
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: { ...baseRecord, id: revisedId },
+        owner: { ...baseOwner, currentObservationId: revisedId },
+        effectiveCurrentObservationId: revisedId,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: true });
+  });
+
+  it("skips when record is missing, deleted, withdrawn, retired, superseded, or ignored", () => {
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: null,
+        owner: baseOwner,
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "missing_record" });
+
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: { ...baseRecord, deletedAt: new Date("2026-01-01T00:00:00Z") },
+        owner: baseOwner,
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "deleted" });
+
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: { ...baseOwner, withdrawnAt: new Date("2026-01-02T00:00:00Z") },
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "withdrawn" });
+
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: { ...baseOwner, retiredAt: new Date("2026-01-02T00:00:00Z") },
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "retired" });
+
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: {
+          ...baseOwner,
+          supersededByEventId: "00000000-0000-4000-8000-000000000299",
+        },
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "superseded" });
+
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: baseOwner,
+        effectiveCurrentObservationId: baseRecord.id,
+        effectiveDisposition: "ignored",
+      }),
+    ).toEqual({ current: false, reason: "not_open" });
+  });
+
+  it("skips non-current rows (null currentObservationId or superseded by newer observation)", () => {
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: { ...baseOwner, currentObservationId: null },
+        effectiveCurrentObservationId: null,
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "not_current_observation" });
+
+    expect(
+      evaluateBankRecordCurrentGuard({
+        record: baseRecord,
+        owner: {
+          ...baseOwner,
+          currentObservationId: "00000000-0000-4000-8000-000000000202",
+        },
+        effectiveCurrentObservationId: "00000000-0000-4000-8000-000000000202",
+        effectiveDisposition: "open",
+      }),
+    ).toEqual({ current: false, reason: "not_current_observation" });
+  });
+});
+
+describe("resolveDeterministicBankAccount and computeObservationAliasKey", () => {
+  const accounts = [ACCOUNT_A, ACCOUNT_B];
+
+  it("prefers explicit Decision over existing transaction and source aliases", () => {
+    const result = resolveDeterministicBankAccount({
+      decidedAccountIdOrCode: ACCOUNT_B.shortcode,
+      decisionCleared: false,
+      existingTransactionAccountId: ACCOUNT_A.id,
+      ownerAccountId: ACCOUNT_A.id,
+      statementRow: {
+        source: "monarch",
+        descriptor: "Pine Bank Sapphire (...4421)",
+        providerAccountId: "ext-pine-4421",
+        date: "2026-03-10",
+      },
+      accounts,
+    });
+    expect(result).toEqual({
+      kind: "resolved",
+      account: ACCOUNT_B,
+      source: "decision",
+    });
+  });
+
+  it("resolves via existing FinancialTransaction.accountId before alias fallback", () => {
+    const result = resolveDeterministicBankAccount({
+      decidedAccountIdOrCode: null,
+      decisionCleared: false,
+      existingTransactionAccountId: ACCOUNT_B.id,
+      ownerAccountId: null,
+      statementRow: {
+        source: "monarch",
+        descriptor: "Unrelated Label",
+        providerAccountId: null,
+        date: "2026-03-10",
+      },
+      accounts,
+    });
+    expect(result).toEqual({
+      kind: "resolved",
+      account: ACCOUNT_B,
+      source: "existing_transaction",
+    });
+  });
+
+  it("resolves via FinancialAccount.sourceAliases and card last-4s", () => {
+    const byAlias = resolveDeterministicBankAccount({
+      decidedAccountIdOrCode: null,
+      decisionCleared: false,
+      existingTransactionAccountId: null,
+      ownerAccountId: null,
+      statementRow: {
+        source: "monarch",
+        descriptor: "Renamed Label",
+        providerAccountId: "ext-pine-4421",
+        date: "2026-03-10",
+      },
+      accounts,
+    });
+    expect(byAlias).toEqual({
+      kind: "resolved",
+      account: ACCOUNT_A,
+      source: "account_alias",
+    });
+
+    const byLast4 = resolveDeterministicBankAccount({
+      decidedAccountIdOrCode: null,
+      decisionCleared: false,
+      existingTransactionAccountId: null,
+      ownerAccountId: null,
+      statementRow: {
+        source: "mint",
+        descriptor: "Pine Bank Visa 4421",
+        providerAccountId: null,
+        date: "2026-03-10",
+      },
+      accounts,
+    });
+    expect(byLast4).toEqual({
+      kind: "resolved",
+      account: ACCOUNT_A,
+      source: "card_last_four",
+    });
+  });
+
+  it("returns unmapped only when genuinely unknown and computes deterministic alias keys", () => {
+    const row = {
+      source: "monarch",
+      descriptor: "Brand New Checking 9012",
+      providerAccountId: "ext-new-9012",
+      date: "2026-03-10",
+    };
+    const result = resolveDeterministicBankAccount({
+      decidedAccountIdOrCode: null,
+      decisionCleared: false,
+      existingTransactionAccountId: null,
+      ownerAccountId: null,
+      statementRow: row,
+      accounts,
+    });
+    expect(result).toEqual({ kind: "unmapped", ambiguousCandidates: [] });
+    expect(computeObservationAliasKey(row)).toBe(
+      JSON.stringify(["external", "monarch", "ext-new-9012"]),
+    );
+    expect(
+      computeObservationAliasKey({
+        source: "monarch",
+        descriptor: "  Brand New Checking 9012  ",
+        providerAccountId: null,
+      }),
+    ).toBe(
+      JSON.stringify(["descriptor", "monarch", "brand new checking 9012"]),
+    );
+  });
+});
+
+describe("evaluateBankDedup", () => {
+  const tx1: BankDedupCandidate = {
+    id: "00000000-0000-4000-8000-000000000301",
+    shortcode: "TXN-AAA01",
+    accountId: ACCOUNT_A.id,
+    amount: 2450n,
+    status: "posted",
+    postedDate: "2026-03-10",
+    transactionDate: "2026-03-09",
+    rawDescription: "PINECONE COFFEE #12",
+    merchant: "Pinecone Coffee",
+  };
+  const tx2: BankDedupCandidate = {
+    id: "00000000-0000-4000-8000-000000000302",
+    shortcode: "TXN-BBB02",
+    accountId: ACCOUNT_A.id,
+    amount: 2450n,
+    status: "posted",
+    postedDate: "2026-03-10",
+    transactionDate: "2026-03-10",
+    rawDescription: "OAK BAKERY",
+    merchant: "Oak Bakery",
+  };
+
+  const baseInput = (): BankDedupInput => ({
+    owner: {
+      id: "00000000-0000-4000-8000-000000000401",
+      source: "copilot",
+      identityKind: "provider",
+      reviewState: "ready",
+      disposition: "open",
+    },
+    observation: {
+      statementDate: "2026-03-10",
+      providerAmount: -2450n,
+      rawDescription: "PINECONE COFFEE #12",
+      merchant: "Pinecone Coffee",
+      accountDescriptor: "Pine Bank Sapphire 4421",
+      batchId: "00000000-0000-4000-8000-000000000501",
+    },
+    candidates: [tx1],
+    peers: [],
+    sameSourceTargetIds: new Set(),
+    independentTargetIds: new Set(),
+    acceptedCandidateIds: new Set(),
+    historicalTargetIds: new Set(),
+    legacyProviderPartnerTxId: null,
+    sameDecisionTxIds: new Set(),
+    distinctDecisionTxIds: new Set(),
+  });
+
+  it("auto-attaches proven 1:1 cross-source copy", () => {
+    const monarchPeer: BankDedupPeer = {
+      occurrenceId: "00000000-0000-4000-8000-000000000402",
+      source: "monarch",
+      identityKind: "provider",
+      reviewState: "ready",
+      disposition: "open",
+      statementDate: "2026-03-10",
+      providerAmount: -2450n,
+      rawDescription: "PINECONE COFFEE #12",
+      merchant: "Pinecone Coffee",
+      accountDescriptor: "Pine Bank Sapphire (...4421)",
+      batchId: "00000000-0000-4000-8000-000000000502",
+      transactionId: tx1.id,
+      onSameAccount: true,
+      deferredToProviderId: null,
+    };
+    const input = baseInput();
+    input.peers = [monarchPeer];
+    input.acceptedCandidateIds = new Set([tx1.id]);
+
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: tx1,
+      rule: "one_to_one_copy",
+    });
+  });
+
+  it("auto-attaches #2809 legacy/positioned upgrade to provider partner", () => {
+    const input = baseInput();
+    input.owner.source = "monarch";
+    input.owner.identityKind = "legacy";
+    input.acceptedCandidateIds = new Set([tx1.id]);
+    input.sameSourceTargetIds = new Set([tx1.id]);
+    input.legacyProviderPartnerTxId = tx1.id;
+
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: tx1,
+      rule: "legacy_provider_upgrade",
+    });
+  });
+
+  it("auto-attaches renamed-account same-source positional re-export", () => {
+    const input = baseInput();
+    input.owner.source = "monarch";
+    input.owner.identityKind = "positioned";
+    input.acceptedCandidateIds = new Set([tx1.id]);
+    input.sameSourceTargetIds = new Set([tx1.id]);
+    input.peers = [
+      {
+        occurrenceId: "00000000-0000-4000-8000-000000000403",
+        source: "monarch",
+        identityKind: "positioned",
+        reviewState: "ready",
+        disposition: "open",
+        statementDate: "2026-03-10",
+        providerAmount: -2450n,
+        rawDescription: "PINECONE COFFEE #12",
+        merchant: "Pinecone Coffee",
+        accountDescriptor: "Old Card Name (...4421)",
+        batchId: "00000000-0000-4000-8000-000000000503",
+        transactionId: tx1.id,
+        onSameAccount: true,
+        deferredToProviderId: null,
+      },
+    ];
+
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: tx1,
+      rule: "renamed_account_reexport",
+    });
+  });
+
+  it("auto-attaches exact unowned manual twin matching date and descriptor", () => {
+    const input = baseInput();
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "attach",
+      candidate: tx1,
+      rule: "exact_twin",
+    });
+  });
+
+  it("returns ambiguous on multi-candidate overlap instead of auto-attaching", () => {
+    const input = baseInput();
+    input.candidates = [tx1, tx2];
+    input.observation.rawDescription = "UNKNOWN MERCHANT";
+    input.observation.merchant = null;
+
+    expect(evaluateBankDedup(input)).toEqual({
+      kind: "ambiguous",
+      candidates: [tx1, tx2],
+    });
+  });
+
+  it("creates new when candidates are independent or explicitly distinct", () => {
+    const input = baseInput();
+    input.independentTargetIds = new Set([tx1.id]);
+    expect(evaluateBankDedup(input)).toEqual({ kind: "create_new" });
+
+    const distinctInput = baseInput();
+    distinctInput.distinctDecisionTxIds = new Set([tx1.id]);
+    expect(evaluateBankDedup(distinctInput)).toEqual({ kind: "create_new" });
+  });
+});
+
+describe("validateTwinTransactionMerge (#2655)", () => {
+  const keeper = {
+    id: "00000000-0000-4000-8000-000000000601",
+    accountId: ACCOUNT_A.id,
+    amount: 5500n,
+    kind: "purchase",
+    ledgerTransferId: null,
+    deletedAt: null,
+  };
+  const loser = {
+    id: "00000000-0000-4000-8000-000000000602",
+    accountId: ACCOUNT_A.id,
+    amount: 5500n,
+    kind: "purchase",
+    ledgerTransferId: null,
+    deletedAt: null,
+  };
+
+  it("allows valid twin merge when at most one side holds allocations", () => {
+    expect(
+      validateTwinTransactionMerge({
+        keeper,
+        loser,
+        keeperAllocationCount: 0,
+        loserAllocationCount: 1,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it("rejects self-merge, transfer links, mismatched amounts, and dual allocations", () => {
+    expect(
+      validateTwinTransactionMerge({
+        keeper,
+        loser: keeper,
+        keeperAllocationCount: 0,
+        loserAllocationCount: 0,
+      }),
+    ).toMatchObject({ ok: false, code: "MERGE_SELF_REFERENCE" });
+
+    expect(
+      validateTwinTransactionMerge({
+        keeper,
+        loser: {
+          ...loser,
+          ledgerTransferId: "00000000-0000-4000-8000-000000000701",
+        },
+        keeperAllocationCount: 0,
+        loserAllocationCount: 0,
+      }),
+    ).toMatchObject({ ok: false, code: "CONSTRAINT_VIOLATION" });
+
+    expect(
+      validateTwinTransactionMerge({
+        keeper,
+        loser: { ...loser, amount: 5501n },
+        keeperAllocationCount: 0,
+        loserAllocationCount: 0,
+      }),
+    ).toMatchObject({ ok: false, code: "CONSTRAINT_VIOLATION" });
+
+    expect(
+      validateTwinTransactionMerge({
+        keeper,
+        loser,
+        keeperAllocationCount: 1,
+        loserAllocationCount: 1,
+      }),
+    ).toMatchObject({ ok: false, code: "CONSTRAINT_VIOLATION" });
+  });
+});
