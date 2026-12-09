@@ -1,8 +1,12 @@
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { sha256Hex } from "@cubby/shared/sha256";
+import { createLogger } from "@cubby/worker-tracing";
 import { imageDimensionsFromData } from "image-dimensions";
 
 import { createAppError } from "~/server/errors/app-error";
+import { wasm } from "~/server/wasm";
+
+const log = createLogger("image-integrity");
 
 const dimensionMimeType = (dimensionType: string): string | undefined => {
   switch (dimensionType) {
@@ -68,21 +72,64 @@ const signatureContentType = (bytes: Uint8Array): string | undefined => {
   return isoBaseMediaContentType(bytes);
 };
 
+/** The Rust probe copies its input into WASM; matches `MAX_PROBE_SOURCE`. */
+const MAX_RENDER_PROBE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * `verified`: every pixel row decoded with a visible pixel. `unverified`: only
+ * headers were read (WebP, AVIF, HEIC, or past the Worker decode budget).
+ * `failed`: the bytes cannot deliver their pixels, or every pixel is fully
+ * transparent.
+ */
 export type InspectedImageFile = {
   contentType: string;
   width: number | null;
   height: number | null;
   detectedContentType: string;
   sha256: string;
-  renderStatus: "verified" | "failed";
+  renderStatus: "verified" | "unverified" | "failed";
   storageStatus: "available";
   verifiedAt: Date;
 };
 
-export const inspectImageFile = async (
+export type ImageFileExamination = {
+  file: InspectedImageFile;
+  /** Why the bytes do not render, when `file.renderStatus` is `failed`. */
+  renderFailure: string | null;
+};
+
+const probeRender = (
+  bytes: Uint8Array,
+): {
+  renderStatus: InspectedImageFile["renderStatus"];
+  failure: string | null;
+} => {
+  if (bytes.length > MAX_RENDER_PROBE_BYTES)
+    return { renderStatus: "unverified", failure: null };
+  try {
+    const verdict = wasm.probe_image_render(bytes);
+    return {
+      renderStatus: verdict === "decoded" ? "verified" : "unverified",
+      failure: null,
+    };
+  } catch (error) {
+    // Rust Result::Err(String) is a JS string: the bytes do not render. A trap
+    // or host failure says nothing about the file.
+    if (typeof error === "string")
+      return { renderStatus: "failed", failure: error };
+    log.warn("render-probe-unavailable", { error });
+    return { renderStatus: "unverified", failure: null };
+  }
+};
+
+/**
+ * Identify and rasterize stored bytes without refusing unrenderable ones, so
+ * re-verification can record `failed` against a file already attached.
+ */
+export const examineImageFile = async (
   bytes: Uint8Array,
   declaredContentType: string,
-): Promise<InspectedImageFile> => {
+): Promise<ImageFileExamination> => {
   const declaredType = declaredContentType
     .toLowerCase()
     .split(";", 1)[0]!
@@ -107,15 +154,19 @@ export const inspectImageFile = async (
       `Declared content type ${contentType} conflicts with file bytes (${signature})`,
     );
   if (signature === PDF_CONTENT_TYPE) {
+    // Documents are never drawn as images; their status is the signature.
     return {
-      contentType,
-      width: null,
-      height: null,
-      detectedContentType: signature,
-      sha256: await sha256Hex(bytes),
-      renderStatus: "verified",
-      storageStatus: "available",
-      verifiedAt: new Date(),
+      file: {
+        contentType,
+        width: null,
+        height: null,
+        detectedContentType: signature,
+        sha256: await sha256Hex(bytes),
+        renderStatus: "verified",
+        storageStatus: "available",
+        verifiedAt: new Date(),
+      },
+      renderFailure: null,
     };
   }
   const dimensions = imageDimensionsFromData(bytes);
@@ -127,16 +178,40 @@ export const inspectImageFile = async (
       "IMAGE_ATTACH_FAILED",
       "Image dimensions could not be read",
     );
+  const render = probeRender(bytes);
   return {
-    contentType,
-    width: dimensions.width,
-    height: dimensions.height,
-    detectedContentType,
-    sha256: await sha256Hex(bytes),
-    renderStatus: "verified",
-    storageStatus: "available",
-    verifiedAt: new Date(),
+    file: {
+      contentType,
+      width: dimensions.width,
+      height: dimensions.height,
+      detectedContentType,
+      sha256: await sha256Hex(bytes),
+      renderStatus: render.renderStatus,
+      storageStatus: "available",
+      verifiedAt: new Date(),
+    },
+    renderFailure: render.failure,
   };
+};
+
+/**
+ * The boundary for bytes about to become (or replace) a stored file: refuses
+ * unrenderable images before any storage write or slot replacement.
+ */
+export const inspectImageFile = async (
+  bytes: Uint8Array,
+  declaredContentType: string,
+): Promise<InspectedImageFile> => {
+  const { file, renderFailure } = await examineImageFile(
+    bytes,
+    declaredContentType,
+  );
+  if (renderFailure !== null)
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      `Image bytes do not render: ${renderFailure}`,
+    );
+  return file;
 };
 
 export const filenameForContentType = (

@@ -223,6 +223,20 @@ export const gtin = z
   .pipe(z.string().regex(/^\d{14}$/))
   .describe("Barcode (UPC/EAN/GTIN); stored canonically as GTIN-14");
 
+/**
+ * A barcode as STORED, on read paths only. Rows written before the check-digit
+ * rule (`gtin`) can fail it; reads report them verbatim, so one bad identifier
+ * cannot fail a Product, inventory or location read, and nothing on the read
+ * path rewrites or drops the recorded value. The `productsWithInvalidBarcodes`
+ * problem lists them for a reviewed correction back through `gtin`.
+ */
+export const storedGtin = z
+  .string()
+  .min(1)
+  .describe(
+    "Barcode as stored (canonical GTIN-14 when valid; legacy values may fail the check digit)",
+  );
+
 export const canonicalExternalIdUrl = (value: {
   source: string;
   kind: ExternalIdKind;

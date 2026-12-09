@@ -58,6 +58,8 @@ mod model_image;
 mod needs;
 mod parse;
 mod reconcile;
+#[cfg(feature = "model-images")]
+mod render_probe;
 mod scaling;
 
 #[cfg(feature = "ai-usage")]
@@ -77,6 +79,8 @@ pub use isbn::*;
 pub use model_image::*;
 pub use needs::*;
 pub use parse::*;
+#[cfg(feature = "model-images")]
+pub use render_probe::*;
 pub use scaling::*;
 
 // WASM initialization - called automatically when module loads

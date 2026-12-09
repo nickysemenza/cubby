@@ -137,7 +137,7 @@ const verifyUploadedStagedImage = (
 ): VerifiedStagedImage => {
   if (
     !row.sha256 ||
-    row.renderStatus !== "verified" ||
+    (row.renderStatus !== "verified" && row.renderStatus !== "unverified") ||
     row.storageStatus !== "available"
   ) {
     throw createAppError(
@@ -159,7 +159,7 @@ const verifyUploadedStagedImage = (
       height: row.height,
       detectedContentType: row.contentType,
       sha256: row.sha256,
-      renderStatus: "verified",
+      renderStatus: row.renderStatus,
       storageStatus: "available",
       verifiedAt: new Date(),
     },

@@ -35,6 +35,7 @@ import type {
 } from "@cubby/schemas/product-raw-read";
 import type { ScanAtLocationCode } from "@cubby/schemas/scan";
 import { UNSPECIFIED_MANUFACTURER, getErrorMessage } from "@cubby/shared";
+import { isGtin } from "@cubby/shared/upc";
 import { createLogger } from "@cubby/worker-tracing";
 import { uniq } from "es-toolkit";
 
@@ -704,9 +705,10 @@ export const selectUpcImageBackfill = async (
   const allNoImages = await findProductsWithNoImages(db);
   // The provider is keyed by barcode, so a product without one has nothing to
   // look up. `displayGtin` because the provider indexes the printed encoding,
-  // not the canonical GTIN-14 the identifier row stores.
+  // not the canonical GTIN-14 the identifier row stores. A legacy barcode
+  // failing its check digit would fetch another product's image.
   return allNoImages.flatMap((product) =>
-    product.primaryGtin == null
+    product.primaryGtin == null || !isGtin(product.primaryGtin)
       ? []
       : [
           {

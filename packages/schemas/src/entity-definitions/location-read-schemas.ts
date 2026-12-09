@@ -3,7 +3,7 @@ import { z } from "zod";
 import { timestampedFields } from "../base-entity";
 import { amount } from "../codec";
 import { displayImagesField } from "../display-images";
-import { gtin } from "../external-id";
+import { storedGtin } from "../external-id";
 import { inventoryShortcode, productShortcode } from "../identifier-fields";
 import { locationListRefOut } from "../location-fields";
 import { moneyNullable } from "../money";
@@ -30,7 +30,7 @@ export function locationReadSchemas<S extends z.ZodRawShape>(
   const locationInventoryProductOut = z.object({
     id: productShortcode,
     name: z.string(),
-    primaryGtin: gtin.nullable(),
+    primaryGtin: storedGtin.nullable(),
     fdc_id: fdcId.nullable(),
     brandName: z.string().nullable(),
     model: z.string().nullable(),

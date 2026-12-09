@@ -40,6 +40,7 @@ import {
   findDuplicateProductIdentities,
   findOrphanedProducts,
   findProductIdentifiersOutsideIssuer,
+  findProductsWithInvalidBarcodes,
   findProductsWithUpcGaps,
   findProductsWithoutUnitMappings,
   findToolsUsedOutsideOwnership,
@@ -185,6 +186,9 @@ const runUpcProposals = async (
 export const diagnosticAdapters = {
   "product-identifiers-outside-issuer": listed((db) =>
     findProductIdentifiersOutsideIssuer(db),
+  ),
+  "products-with-invalid-barcodes": listed((db) =>
+    findProductsWithInvalidBarcodes(db),
   ),
   "duplicate-product-identities": listed((db) =>
     findDuplicateProductIdentities(db),

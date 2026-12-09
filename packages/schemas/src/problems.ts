@@ -297,6 +297,16 @@ const productIdentifierOutsideIssuerSchema = z.object({
   kinds: z.array(z.string()),
 });
 
+/** One stored Product barcode that fails its GS1 check digit, verbatim. */
+const productInvalidBarcodeSchema = z.object({
+  id: productShortcode,
+  name: z.string(),
+  source: z.string(),
+  kind: z.string(),
+  barcode: z.string(),
+  isPrimary: z.boolean(),
+});
+
 const invalidFinancialJsonSchema = z.discriminatedUnion("entity", [
   z.object({
     entity: z.literal("financialAccount"),
@@ -397,6 +407,15 @@ export const rawProblemDetectors = {
     "fast",
     "defect",
     productIdentifierOutsideIssuerSchema,
+  ),
+  // Converges to zero: each row clears when a reviewed correction replaces the
+  // stored barcode through the `gtin` write boundary. No auto-fix: the right
+  // digits come only from label or retailer evidence, and recomputing a check
+  // digit would invent an identifier that may belong to another product.
+  productsWithInvalidBarcodes: detector(
+    "fast",
+    "defect",
+    productInvalidBarcodeSchema,
   ),
   invalidFinancialJson: detector("fast", "defect", invalidFinancialJsonSchema),
   // A live row still pointing at a soft-deleted target — see
@@ -741,6 +760,7 @@ export const PROBLEM_DECISION = {
   weightSoldProducts: null,
   duplicateVendors: "merge",
   productIdentifiersOutsideIssuer: null,
+  productsWithInvalidBarcodes: null,
   invalidFinancialJson: null,
   referentialLivenessViolations: null,
   dependencyCycles: "contradiction",
