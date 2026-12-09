@@ -99,7 +99,8 @@ public actor PhotoImportRunUploader {
     private let maximumConcurrentUploads: Int
     private let analysisConcurrency: Int
     /// Injectable so tests can substitute a fast fake instead of running real Vision requests;
-    /// production leaves the default, a plain `LocalPhotoAnalyzer` per photo.
+    /// production leaves the default, a background-lane `LocalPhotoAnalyzer` per photo, which
+    /// yields `PhotoVisionGate.shared` to the review sheet.
     private let analyze: @Sendable (PhotoAnalysisInput) async throws -> PhotoLocalAnalysis
     /// Polled before each analysis dispatch, never mid-flight — a bulk run is a bounded batch, not
     /// a continuous sweep, so this only delays starting the next photo. Defaults to
@@ -143,7 +144,7 @@ public actor PhotoImportRunUploader {
             try await PresignedUpload.putFile($0, to: $1, contentType: $2)
         },
         analyze: @escaping @Sendable (PhotoAnalysisInput) async throws -> PhotoLocalAnalysis = {
-            try await LocalPhotoAnalyzer().analyze($0)
+            try await LocalPhotoAnalyzer(lane: .background).analyze($0)
         }
     ) {
         self.client = client
