@@ -17,6 +17,7 @@ recipe-types.workspace = true
 scraper = "0.29.0"
 serde.workspace = true
 serde_json = "1.0"
+tracing = { version = "0.1.44", features = ["release_max_level_off"] }
 url = "2"
 
 # The JavaScript boundary, all behind `wasm`.
@@ -36,7 +37,7 @@ wasm = [
 ]
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 
 [lints]
 workspace = true

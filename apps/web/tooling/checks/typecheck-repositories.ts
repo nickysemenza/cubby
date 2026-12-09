@@ -60,6 +60,7 @@ export const repositoryOwners = [
   "src/server/wasm.ts",
   "src/server/wasm-media.ts",
   "src/server/wasm-html.ts",
+  "src/server/wasm-telemetry.ts",
   "src/server/lib/product-display.ts",
   "src/server/domains/vendor/repo/vendor-name-match.ts",
   "src/server/domains/vendor/policy/vendor-identity.ts",

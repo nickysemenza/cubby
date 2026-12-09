@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,39 +20,11 @@ function requireWasmToolchain() {
 const ADAPTER_FILES = [
   "packages/wasm/package.json",
   "packages/wasm/.gitignore",
+  "packages/wasm/workerd-loader.js",
   "packages/wasm/workerd.js",
   "packages/wasm/media-workerd.js",
-  "packages/wasm/media-node.js",
   "packages/wasm/html-workerd.js",
-  "packages/wasm/html-node.js",
 ] as const;
-
-function appendResetHelper(jsPath: string) {
-  const source = readFileSync(jsPath, "utf8");
-  for (const needle of [
-    "let wasmModule, wasmInstance, wasm;",
-    "cachedDataViewMemory0 = null;",
-    "cachedUint8ArrayMemory0 = null;",
-  ]) {
-    if (!source.includes(needle)) {
-      throw new Error(
-        `Unexpected wasm-bindgen output in ${jsPath}: missing "${needle}"`,
-      );
-    }
-  }
-  const helper = `
-export function __cubby_reset_instance() {
-  wasm = undefined;
-  wasmInstance = undefined;
-  wasmModule = undefined;
-  cachedDataViewMemory0 = null;
-  cachedUint8ArrayMemory0 = null;
-}
-`;
-  if (!source.includes("export function __cubby_reset_instance()")) {
-    writeFileSync(jsPath, `${source}${helper}`, "utf8");
-  }
-}
 
 export function prepareWasm(mode: string | undefined, runTarget: () => void) {
   // wasm-pack accepts only --release; workspace member profiles are ignored.
@@ -90,50 +62,28 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     requireWasmToolchain();
   if (mode === "--fingerprint") console.log(fingerprint());
   else if (mode === "--build") {
-    for (const [output, source, flags, resetJsFile] of [
+    for (const [output, source, flags] of [
       // Unified core WASM shared by browser and Cloudflare Worker.
-      [
-        "recipebridge",
-        "crates/recipebridge",
-        ["--", "--features", "wasm"],
-        null,
-      ],
-      // Worker-only image codecs (`--target web` gives clean `initSync` +
-      // `__cubby_reset_instance` so `workerd` reclaims linear memory after
-      // heavy decodes or codec traps).
-      [
-        "media",
-        "crates/cubby-media",
-        ["--target", "web", "--", "--features", "wasm"],
-        "cubby_media.js",
-      ],
-      // Worker-only HTML compaction and recipe scraping (`--target web` gives
-      // lazy `initSync` so non-HTML Worker isolates never instantiate html5ever).
-      [
-        "html",
-        "crates/cubby-html",
-        ["--target", "web", "--", "--features", "wasm"],
-        "cubby_html.js",
-      ],
+      ["recipebridge", "crates/recipebridge", ["--", "--features", "wasm"]],
+      // Worker-only image codecs (`cubby-media`).
+      ["media", "crates/cubby-media", ["--", "--features", "wasm"]],
+      // Worker-only HTML compaction and recipe scraping (`cubby-html`).
+      ["html", "crates/cubby-html", ["--", "--features", "wasm"]],
       // Browser cookbook Web Worker only.
-      ["cookbook", "crates/cookbook-wasm", [], null],
+      ["cookbook", "crates/cookbook-wasm", []],
     ] as const) {
-      const outDir = join(ROOT, "packages/wasm", output);
       execFileSync(
         "wasm-pack",
         [
           "build",
           "--no-pack",
           "--out-dir",
-          outDir,
+          join(ROOT, "packages/wasm", output),
           join(ROOT, source),
           ...flags,
         ],
         { cwd: ROOT, stdio: "inherit" },
       );
-      if (resetJsFile) {
-        appendResetHelper(join(outDir, resetJsFile));
-      }
     }
   } else runTarget();
 }

@@ -6,6 +6,14 @@ import { getActiveWasmMetrics, recordWasmMeasurementTo } from "./wasm-metrics";
 /** A synchronous WASM call over one 60fps frame can visibly block the UI. */
 const SLOW_WASM_THRESHOLD_MS = 16;
 
+type WasmTrapReporter = (method: string, error: unknown) => void;
+let trapReporter: WasmTrapReporter | undefined;
+
+/** Register a server-side observer for WebAssembly.RuntimeError traps. */
+export function setWasmTrapReporter(reporter: WasmTrapReporter): void {
+  trapReporter = reporter;
+}
+
 const isStringArgument = <TArgument>(
   arg: TArgument,
 ): arg is Extract<TArgument, string> => typeof arg === "string";
@@ -43,7 +51,7 @@ export function executeWasm<TArgs extends unknown[], TResult>(
   args: TArgs,
 ): TResult | Promise<TResult> {
   const metrics = getActiveWasmMetrics();
-  if (!metrics && !FLAGS.perfOverlay && !FLAGS.wasmSlowWarn) {
+  if (!metrics && !FLAGS.perfOverlay && !FLAGS.wasmSlowWarn && !trapReporter) {
     return method(...args);
   }
 
@@ -86,6 +94,9 @@ export function executeWasm<TArgs extends unknown[], TResult>(
     complete(false, "sync");
     return result;
   } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) {
+      trapReporter?.(name, error);
+    }
     complete(true, "sync");
     throw error;
   }

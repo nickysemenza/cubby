@@ -133,7 +133,11 @@ export function violation(
     if (isDb(from) && toRole) return "upward";
     return;
   }
-  if (/^apps\/web\/src\/server\/wasm(?:-(?:media|html))?(?:\.ts)?$/u.test(to))
+  if (
+    /^apps\/web\/src\/server\/wasm(?:-(?:media|html|telemetry))?(?:\.ts)?$/u.test(
+      to,
+    )
+  )
     return "workerWasm";
   if (typeOnly) return;
   if (
