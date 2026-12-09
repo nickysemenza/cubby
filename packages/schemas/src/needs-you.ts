@@ -19,8 +19,11 @@ const needsYouActionKindSchema = z.enum([
   "dismiss",
 ]);
 
-/** One entity pill shown on a Needs you question card. */
-const needsYouEntityRefSchema = z.strictObject({
+/**
+ * One entity pill shown on a Needs you question card.
+ * @public Names a generated native model (`NeedsYouEntityRef`).
+ */
+export const needsYouEntityRefSchema = z.strictObject({
   entity: shortcodeEntitySchema,
   id: anyShortcodeSchema(shortcodeEntities),
   label: z.string().nullable().optional(),
