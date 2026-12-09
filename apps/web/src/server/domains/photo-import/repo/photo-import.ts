@@ -257,6 +257,8 @@ export async function activateImportImages(
       storageStatus: "available";
       verifiedAt: Date;
     };
+    /** Server-owned copy of the verified bytes; the row moves onto it. */
+    boundKey?: string;
   }[],
   runId?: RunId,
 ): Promise<number> {
@@ -297,6 +299,7 @@ export async function activateImportImages(
             image.verifiedAt,
             (entry) => entry.integrity.verifiedAt,
           ),
+          key: byId(image.key, (entry) => entry.boundKey ?? entry.row.key),
           status: "UPLOADED",
           updatedAt: new Date(),
         })

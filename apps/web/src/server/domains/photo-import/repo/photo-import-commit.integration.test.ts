@@ -214,6 +214,8 @@ describe("photo import transaction", () => {
     const ports = {
       ...productionPhotoImportCommitPorts,
       getObject: async () => new Response(new Uint8Array(16)),
+      upload: async () => {},
+      deleteObject: async () => {},
       inspect: async () => ({
         contentType: "image/png",
         width: 16,
@@ -330,9 +332,17 @@ describe("photo import transaction", () => {
         throw new Error("forced rollback after create and attach");
       },
     };
+    const uploaded: string[] = [];
+    const deleted: string[] = [];
     const ports = {
       ...productionPhotoImportCommitPorts,
       getObject: async () => new Response(new Uint8Array(16)),
+      upload: async ({ key }: { key: string }) => {
+        uploaded.push(key);
+      },
+      deleteObject: async (key: string) => {
+        deleted.push(key);
+      },
       inspect: async () => ({
         contentType: "image/png",
         width: 16,
@@ -366,6 +376,9 @@ describe("photo import transaction", () => {
         .from(image)
         .where(eq(image.id, staged.id)),
     ).toEqual([{ status: "PENDING" }]);
+    // The rollback dropped its server-owned copy; the staged bytes remain.
+    expect(deleted).toEqual(uploaded);
+    expect(deleted).not.toContain(staged.key);
     const result = await commitPhotoImport(
       context,
       input,
@@ -376,10 +389,14 @@ describe("photo import transaction", () => {
     expect(result.createdDestinations).toHaveLength(1);
     expect(
       await getDb(ctx.db)
-        .select({ status: image.status })
+        .select({ status: image.status, key: image.key })
         .from(image)
         .where(eq(image.id, staged.id)),
-    ).toEqual([{ status: "UPLOADED" }]);
+    ).toEqual([{ status: "UPLOADED", key: uploaded[1] }]);
+    // The committed row reads its server-owned copy, never the staged key a
+    // reused presigned PUT could still rewrite; the staged object is retired.
+    expect(uploaded[1]).not.toBe(staged.key);
+    expect(deleted.at(-1)).toBe(staged.key);
     expect(
       await getDb(ctx.db)
         .select({ id: entityAttachment.id })
@@ -552,6 +569,8 @@ describe("photo import transaction", () => {
       {
         ...productionPhotoImportCommitPorts,
         getObject: async () => new Response(new Uint8Array(16)),
+        upload: async () => {},
+        deleteObject: async () => {},
         inspect: async () => ({
           contentType: "image/png",
           width: 16,

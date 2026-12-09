@@ -812,6 +812,8 @@ describe("photo run lifecycle", () => {
     const ports = (sha256: string) => ({
       ...productionPhotoImportCommitPorts,
       getObject: async () => new Response(new Uint8Array(16)),
+      upload: async () => {},
+      deleteObject: async () => {},
       inspect: async () => ({
         contentType: "image/png",
         width: 16,

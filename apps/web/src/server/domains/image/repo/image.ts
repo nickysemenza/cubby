@@ -2873,6 +2873,41 @@ export const createOrReuseAttachedImage = async (
 };
 
 /**
+ * Lock an existing Image a writer is about to give another owner (a gallery
+ * row, a cover): only a live, uploaded, renderable image qualifies, the same
+ * bar {@link attachExistingImageToEntity} applies. A PENDING row is a staged
+ * upload whose bytes were never verified and whose presigned PUT may still
+ * rewrite them; attaching it by id would skip both.
+ */
+export const lockLiveImageForNewOwner = async (
+  tx: DrizzleTransaction,
+  imageId: ImageId,
+  label: string = imageId,
+): Promise<void> => {
+  const [source] = await tx
+    .select({
+      status: image.status,
+      contentType: image.contentType,
+      renderStatus: image.renderStatus,
+      storageStatus: image.storageStatus,
+    })
+    .from(image)
+    .where(and(eq(image.id, imageId), notDeleted(image)))
+    .for("update");
+  if (
+    !source ||
+    source.status !== "UPLOADED" ||
+    !source.contentType.startsWith("image/")
+  ) {
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      `Image ${label} is not a live uploaded image`,
+    );
+  }
+  refuseUnrenderableImage(source, label);
+};
+
+/**
  * Add a shared, already-stored Image to a Product's gallery under the
  * caller's transaction, with the same lock, audit and change capture as an
  * upload. The Image keeps its other owners; nothing here can reap it. Like
@@ -2888,27 +2923,7 @@ export const attachExistingImageToProduct = async (
   await withTransaction(db, async (tx) => {
     const entity = parseEntityRef("product", productId);
     await lockAttachableEntity(tx, entity);
-    const [source] = await tx
-      .select({
-        status: image.status,
-        contentType: image.contentType,
-        renderStatus: image.renderStatus,
-        storageStatus: image.storageStatus,
-      })
-      .from(image)
-      .where(and(eq(image.id, imageId), notDeleted(image)))
-      .for("update");
-    if (
-      !source ||
-      source.status !== "UPLOADED" ||
-      !source.contentType.startsWith("image/")
-    ) {
-      throw createAppError(
-        "IMAGE_ATTACH_FAILED",
-        `Image ${imageId} is not a live uploaded image`,
-      );
-    }
-    refuseUnrenderableImage(source, imageId);
+    await lockLiveImageForNewOwner(tx, imageId);
     const binding = galleryBinding("product");
     await associatePendingImages(
       tx,

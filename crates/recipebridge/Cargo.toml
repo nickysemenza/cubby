@@ -20,7 +20,11 @@ image = { version = "0.25.9", default-features = false, features = [
   "jpeg",
   "png",
   "gif",
+  "webp",
 ], optional = true }
+# Scaled-IDCT JPEG decoding for frames past the full-resolution render-probe
+# budget (`render_probe.rs`); `image`'s zune-jpeg has no DCT scaling.
+jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
 ingredient.workspace = true
 recipe-types.workspace = true
 recipe-scraper.workspace = true
@@ -51,7 +55,13 @@ console_error_panic_hook = { workspace = true, optional = true }
 # `default-features = false` and never `wasm`. Native Rust tests retain the
 # defaults, including the model-image codecs.
 default = ["html", "ai-usage", "model-images"]
-model-images = ["dep:image", "dep:jpeg-encoder", "dep:gif", "dep:png"]
+model-images = [
+  "dep:image",
+  "dep:jpeg-encoder",
+  "dep:gif",
+  "dep:png",
+  "dep:jpeg-decoder",
+]
 html = ["dep:scraper", "dep:url"]
 ai-usage = []
 # The wasm-bindgen exports, Tsify `.d.ts` derives, and wasm init. Upstream

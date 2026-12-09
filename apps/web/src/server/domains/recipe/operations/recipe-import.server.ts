@@ -64,10 +64,13 @@ import {
   importRecipeImageFromUrl,
   productionRecipeImageImportPort,
 } from "~/server/domains/image/repo/image-import";
+import { publishImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata-tasks";
 import {
   attachFileToEntity,
+  bindStagedImageUpload,
+  type BoundImageUpload,
   importImageFromUrl as importStoredImageFromUrl,
-  validateStagedImageUpload,
+  releaseBoundImageUpload,
 } from "~/server/domains/image/repo/image-storage";
 import { resolveIngredientLinesBatch } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import { findOrCreateByUPC } from "~/server/domains/product/repo/write/product-orchestration";
@@ -231,7 +234,7 @@ export async function upsertCookbookWorkflow(
     context.actorContext,
     cookbookRunInput(input.name),
   );
-  let coverImageId = input.coverImageId;
+  let cover: BoundImageUpload | undefined;
   if (input.coverUploadId) {
     const manifest = input.bundleManifest ?? input.rawJson.bundleManifest;
     const asset =
@@ -251,21 +254,37 @@ export async function upsertCookbookWorkflow(
         "CONSTRAINT_VIOLATION",
         "Bundle has no matching cover evidence",
       );
-    coverImageId = await validateStagedImageUpload(
-      context.db,
-      input.coverUploadId,
-      {
-        contentType: input.rawJson.cover?.mime,
-        expectedBytes: asset?.bytes,
-        expectedSha256: asset?.sha256,
-      },
-    );
+    // Bytes are verified once and copied to a server-owned key, so a reused
+    // presigned PUT can no longer change what the cover shows.
+    cover = await bindStagedImageUpload(context.db, input.coverUploadId, {
+      entityKind: "cookbook",
+      folder: "cookbook-cover",
+      contentType: input.rawJson.cover?.mime,
+      expectedBytes: asset?.bytes,
+      expectedSha256: asset?.sha256,
+    });
   }
-  const upserted = await upsertCookbook(
-    context.db,
-    { ...input, coverImageId },
-    actor,
-  );
+  let upserted: Awaited<ReturnType<typeof upsertCookbook>>;
+  try {
+    upserted = await upsertCookbook(context.db, input, actor, cover?.record);
+  } catch (error) {
+    if (cover) await releaseBoundImageUpload(context.db, cover, "failed");
+    throw error;
+  }
+  if (cover) {
+    await releaseBoundImageUpload(
+      context.db,
+      cover,
+      upserted.coverAttached ? "attached" : "unused",
+    );
+    if (upserted.coverAttached)
+      await publishImageMetadataExtraction(
+        context.db,
+        cover.record.pendingImageId,
+        cover.record.contentType,
+        "cookbook.cover",
+      );
+  }
   // Preserve an already-linked Product on re-imports (e.g. a hardcover linked
   // to an EPUB re-upload with a distinct eBook ISBN).
   if (input.isbn && !upserted.productId) {

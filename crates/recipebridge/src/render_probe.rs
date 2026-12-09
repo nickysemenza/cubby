@@ -3,13 +3,16 @@
 //! The verdict is deliberately one-sided: a decoder stricter than browsers
 //! would hide covers that render everywhere, so only bytes that cannot
 //! deliver every pixel row, or whose decoded pixels are all fully transparent,
-//! are unrenderable. Formats and sizes outside the bounded decoders are
-//! `unchecked`, never a pass or a failure.
+//! are unrenderable. Formats and sizes outside the bounded decoders (HEIC,
+//! AVIF, oversized frames) are `unchecked`, never a pass or a failure.
 
 use std::io::Cursor;
 use std::num::NonZeroU64;
 
-use image::{ImageDecoder, ImageError, codecs::jpeg::JpegDecoder};
+use image::{
+    ImageDecoder, ImageError,
+    codecs::{jpeg::JpegDecoder, webp::WebPDecoder},
+};
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
@@ -33,6 +36,14 @@ const MAX_GIF_FRAMES: usize = 64;
 const MAX_JPEG_PIXELS: u64 = 6_000_000;
 const MAX_JPEG_WORKING: u64 = 48 * 1024 * 1024;
 const JPEG_BYTES_PER_PIXEL: u64 = 16;
+/// Past the full-resolution budget a JPEG decodes at 1/8 scale: every block
+/// is still entropy-decoded, only its DC term is transformed. The cap bounds
+/// the Huffman work, like the streamed PNG cap.
+const MAX_SCALED_JPEG_PIXELS: u64 = MAX_STREAMED_PIXELS;
+/// WebP decodes whole frames: the output frame plus the VP8 YUV planes, or
+/// the VP8L ARGB scratch and transforms, stay under this per pixel.
+const MAX_WEBP_WORKING: u64 = MAX_JPEG_WORKING;
+const WEBP_BYTES_PER_PIXEL: u64 = 12;
 
 enum Probe {
     Decoded,
@@ -163,12 +174,120 @@ fn probe_gif(bytes: &[u8]) -> Result<Probe, String> {
     Ok(Probe::Unchecked)
 }
 
-fn probe_jpeg(bytes: &[u8]) -> Result<Probe, String> {
-    let unrenderable = |error: ImageError| match error {
-        // A capability gap in this decoder is not evidence about the file.
+fn probe_webp(bytes: &[u8]) -> Result<Probe, String> {
+    let decoder = match WebPDecoder::new(Cursor::new(bytes)) {
+        Ok(decoder) => decoder,
+        Err(error) => return unrenderable(error),
+    };
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) * WEBP_BYTES_PER_PIXEL > MAX_WEBP_WORKING {
+        return Ok(Probe::Unchecked);
+    }
+    // An animation decodes its first frame composited onto the canvas.
+    let animated = decoder.has_animation();
+    let channels = usize::from(decoder.color_type().channel_count());
+    let size = usize::try_from(decoder.total_bytes()).map_err(|e| e.to_string())?;
+    let mut pixels = vec![0; size];
+    if let Err(error) = decoder.read_image(&mut pixels) {
+        return unrenderable(error);
+    }
+    if visible(&pixels, channels) {
+        Ok(Probe::Decoded)
+    } else if animated {
+        // Later frames may draw; only the first is decoded.
+        Ok(Probe::Unchecked)
+    } else {
+        Err(NO_VISIBLE_PIXEL.into())
+    }
+}
+
+/// A capability gap in a decoder is not evidence about the file.
+fn unrenderable(error: ImageError) -> Result<Probe, String> {
+    match error {
         ImageError::Unsupported(_) | ImageError::Limits(_) => Ok(Probe::Unchecked),
         error => Err(error.to_string()),
+    }
+}
+
+/// DCT coefficients a progressive frame holds until its last scan: two bytes
+/// per sample, padded to whole MCUs, for every component. `None` when the
+/// frame header cannot be found.
+fn jpeg_coefficient_bytes(bytes: &[u8]) -> Option<u64> {
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xFF {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(at + 2)?,
+            *bytes.get(at + 3)?,
+        ]));
+        let segment = bytes.get(at + 4..at + 2 + length)?;
+        // SOF0–SOF15, less DHT (C4), JPG (C8) and DAC (CC).
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let height = u64::from(u16::from_be_bytes([*segment.get(1)?, *segment.get(2)?]));
+            let width = u64::from(u16::from_be_bytes([*segment.get(3)?, *segment.get(4)?]));
+            let count = usize::from(*segment.get(5)?);
+            let factors: Vec<(u64, u64)> = segment
+                .get(6..6 + 3 * count)?
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|[_, factor, _]| (u64::from(factor >> 4), u64::from(factor & 0x0F)))
+                .collect();
+            let h_max = factors.iter().map(|f| f.0).max()?.max(1);
+            let v_max = factors.iter().map(|f| f.1).max()?.max(1);
+            let mcus = width.div_ceil(8 * h_max) * height.div_ceil(8 * v_max);
+            return Some(factors.iter().map(|(h, v)| mcus * h * v * 64 * 2).sum());
+        }
+        at += 2 + length;
+    }
+}
+
+fn probe_scaled_jpeg(bytes: &[u8]) -> Result<Probe, String> {
+    use jpeg_decoder::{CodingProcess, Decoder, Error};
+    let unrenderable = |error: Error| match error {
+        Error::Unsupported(_) | Error::Internal(_) => Ok(Probe::Unchecked),
+        error => Err(error.to_string()),
     };
+    let mut decoder = Decoder::new(Cursor::new(bytes));
+    if let Err(error) = decoder.read_info() {
+        return unrenderable(error);
+    }
+    let info = decoder.info().ok_or("JPEG header has no frame")?;
+    if u64::from(info.width) * u64::from(info.height) > MAX_SCALED_JPEG_PIXELS {
+        return Ok(Probe::Unchecked);
+    }
+    match info.coding_process {
+        CodingProcess::Lossless => return Ok(Probe::Unchecked),
+        // Sequential scans stream MCU rows into scaled planes; progressive
+        // scans keep the whole frame's coefficients until the last scan.
+        CodingProcess::DctProgressive
+            if jpeg_coefficient_bytes(bytes).is_none_or(|b| b > MAX_JPEG_WORKING) =>
+        {
+            return Ok(Probe::Unchecked);
+        }
+        _ => {}
+    }
+    if let Err(error) = decoder.scale(1, 1) {
+        return unrenderable(error);
+    }
+    decoder.set_max_decoding_buffer_size(
+        usize::try_from(MAX_JPEG_WORKING).map_err(|e| e.to_string())?,
+    );
+    match decoder.decode() {
+        // JPEG has no alpha: decoded pixels are visible.
+        Ok(_) => Ok(Probe::Decoded),
+        Err(error) => unrenderable(error),
+    }
+}
+
+fn probe_jpeg(bytes: &[u8]) -> Result<Probe, String> {
     let decoder = match JpegDecoder::new(Cursor::new(bytes)) {
         Ok(decoder) => decoder,
         Err(error) => return unrenderable(error),
@@ -178,7 +297,7 @@ fn probe_jpeg(bytes: &[u8]) -> Result<Probe, String> {
     if u64::from(width) * u64::from(height) > MAX_JPEG_PIXELS
         || padded * JPEG_BYTES_PER_PIXEL > MAX_JPEG_WORKING
     {
-        return Ok(Probe::Unchecked);
+        return probe_scaled_jpeg(bytes);
     }
     let size = usize::try_from(decoder.total_bytes()).map_err(|e| e.to_string())?;
     let mut pixels = vec![0; size];
@@ -190,8 +309,8 @@ fn probe_jpeg(bytes: &[u8]) -> Result<Probe, String> {
 }
 
 /// Rasterize `bytes` within Worker budgets. `Ok("decoded")`: every row decoded
-/// with a visible pixel. `Ok("unchecked")`: the format (WebP, AVIF, HEIC) or
-/// size is outside the bounded decoders. `Err(reason)`: the bytes do not render.
+/// with a visible pixel. `Ok("unchecked")`: the format (AVIF, HEIC) or size is
+/// outside the bounded decoders. `Err(reason)`: the bytes do not render.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn probe_image_render(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_PROBE_SOURCE {
@@ -201,6 +320,7 @@ pub fn probe_image_render(bytes: &[u8]) -> Result<String, String> {
         Ok(image::ImageFormat::Png) => probe_png(bytes),
         Ok(image::ImageFormat::Gif) => probe_gif(bytes),
         Ok(image::ImageFormat::Jpeg) => probe_jpeg(bytes),
+        Ok(image::ImageFormat::WebP) => probe_webp(bytes),
         _ => Ok(Probe::Unchecked),
     };
     probe.map(Probe::tag)
@@ -347,20 +467,104 @@ mod tests {
         assert_eq!(adam7_rows(1, 8), 1 + 1 + 2 + 4);
     }
 
+    /// A 1×1 lossy (VP8) WebP; the encoder in `image` is lossless-only.
+    const LOSSY_WEBP: [u8; 42] = [
+        0x52, 0x49, 0x46, 0x46, 0x22, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x20, 0x16, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00, 0x01, 0x00,
+        0x0e, 0xc0, 0xfe, 0x25, 0xa4, 0x00, 0x03, 0x70, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    fn noisy(width: u32, height: u32) -> RgbImage {
+        RgbImage::from_fn(width, height, |x, y| {
+            Rgb([(x * 7 + y) as u8, (y * 13) as u8, (x ^ y) as u8])
+        })
+    }
+
+    fn progressive_jpeg(image: &RgbImage) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut out, 80);
+        encoder.set_progressive(true);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+        encoder
+            .encode(
+                image.as_raw(),
+                image.width() as u16,
+                image.height() as u16,
+                jpeg_encoder::ColorType::Rgb,
+            )
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn webp_decodes_lossless_and_lossy() {
+        assert_eq!(
+            probe_image_render(&opaque(ImageFormat::WebP)).unwrap(),
+            RENDER_DECODED
+        );
+        assert_eq!(probe_image_render(&LOSSY_WEBP).unwrap(), RENDER_DECODED);
+        let mut partly = RgbaImage::from_pixel(24, 16, Rgba([0, 0, 0, 0]));
+        partly.put_pixel(23, 15, Rgba([0, 0, 0, 1]));
+        let partly = encode(DynamicImage::ImageRgba8(partly), ImageFormat::WebP);
+        assert_eq!(probe_image_render(&partly).unwrap(), RENDER_DECODED);
+    }
+
+    #[test]
+    fn transparent_or_corrupt_webp_does_not_render() {
+        let transparent = encode(
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(24, 16, Rgba([0, 0, 0, 0]))),
+            ImageFormat::WebP,
+        );
+        assert_eq!(
+            probe_image_render(&transparent).unwrap_err(),
+            NO_VISIBLE_PIXEL
+        );
+        let webp = encode(DynamicImage::ImageRgb8(noisy(64, 48)), ImageFormat::WebP);
+        assert!(probe_image_render(&webp[..webp.len() / 2]).is_err());
+        assert!(probe_image_render(&LOSSY_WEBP[..30]).is_err());
+        let mut corrupt = webp.clone();
+        corrupt[24..].fill(0xff);
+        assert!(probe_image_render(&corrupt).is_err());
+    }
+
+    #[test]
+    fn large_jpegs_decode_at_reduced_scale() {
+        // 6.3 MP: past the full-resolution budget.
+        let image = noisy(3000, 2100);
+        let baseline = encode(DynamicImage::ImageRgb8(image.clone()), ImageFormat::Jpeg);
+        assert_eq!(probe_image_render(&baseline).unwrap(), RENDER_DECODED);
+        let progressive = progressive_jpeg(&image);
+        assert_eq!(
+            jpeg_coefficient_bytes(&progressive),
+            // 4:2:0 — four luma blocks and one block per chroma plane per MCU.
+            Some(3000u64.div_ceil(16) * 2100u64.div_ceil(16) * 6 * 64 * 2)
+        );
+        assert_eq!(probe_image_render(&progressive).unwrap(), RENDER_DECODED);
+        // Truncated scan data is not every row.
+        assert!(probe_image_render(&baseline[..baseline.len() / 2]).is_err());
+        assert!(probe_image_render(&progressive[..progressive.len() / 2]).is_err());
+    }
+
     #[test]
     fn unsupported_formats_and_budgets_are_unchecked() {
-        assert_eq!(
-            probe_image_render(b"RIFF\0\0\0\0WEBPVP8 ").unwrap(),
-            RENDER_UNCHECKED
-        );
         assert_eq!(
             probe_image_render(&vec![0; MAX_PROBE_SOURCE + 1]).unwrap(),
             RENDER_UNCHECKED
         );
-        let large = encode(
-            DynamicImage::ImageRgb8(RgbImage::from_pixel(3000, 2100, Rgb([1, 2, 3]))),
-            ImageFormat::Jpeg,
+        // HEIC and AVIF stay header-only.
+        assert_eq!(
+            probe_image_render(b"\0\0\0\x18ftypheic\0\0\0\0heicmif1").unwrap(),
+            RENDER_UNCHECKED
         );
-        assert_eq!(probe_image_render(&large).unwrap(), RENDER_UNCHECKED);
+        assert_eq!(
+            probe_image_render(b"\0\0\0\x18ftypavif\0\0\0\0avifmif1").unwrap(),
+            RENDER_UNCHECKED
+        );
+        // A WebP frame past the working-memory budget.
+        let wide = encode(
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(2100, 2100, Rgb([1, 2, 3]))),
+            ImageFormat::WebP,
+        );
+        assert_eq!(probe_image_render(&wide).unwrap(), RENDER_UNCHECKED);
     }
 }

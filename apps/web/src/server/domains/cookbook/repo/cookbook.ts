@@ -33,6 +33,7 @@ import {
   type ProductId,
   parseEntityId,
   parseShortcodeFor,
+  parseEntityRef,
   type RecipeId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -59,9 +60,14 @@ import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
-import { cookbook, image, product, recipe } from "~/server/db/schema";
+import { cookbook, product, recipe } from "~/server/db/schema";
 import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
 import { cookbookSearch } from "~/server/domains/cookbook/repo/search-read-cookbook";
+import {
+  createOrReuseAttachedImage,
+  lockLiveImageForNewOwner,
+} from "~/server/domains/image/repo/image";
+import type { BoundImageUpload } from "~/server/domains/image/repo/image-storage";
 import {
   deleteRecipesByCookbookTx,
   getCookbookRecipeCoverageRefs,
@@ -116,10 +122,16 @@ export const upsertCookbook = async (
   db: Database,
   input: CookbookUpsertInput,
   actor: ActorContext,
+  /** A staged cover already verified and copied to a server-owned key; it
+   * wins over `input.coverImageId`. */
+  coverUpload?: BoundImageUpload["record"],
 ): Promise<{
   output: { id: CookbookShortcode; name: string };
   entityId: CookbookId;
   productId: ProductId | null;
+  /** Whether this upsert attached the requested cover (a book that already
+   * has one keeps it). */
+  coverAttached: boolean;
 }> => {
   const manifest = input.bundleManifest ?? input.rawJson.bundleManifest;
   const rawJson =
@@ -196,6 +208,7 @@ export const upsertCookbook = async (
     output: { id: CookbookShortcode; name: string };
     entityId: CookbookId;
     productId: ProductId | null;
+    coverAttached: boolean;
   }> =>
     withTransaction(db, async (tx) => {
       // Repeat source checks in the writer, including the name-conflict retry.
@@ -212,7 +225,12 @@ export const upsertCookbook = async (
             existingId,
           )
         : false;
-      const shouldAttachCover = input.coverImageId !== undefined && !hasCover;
+      const directCoverId = coverUpload ? undefined : input.coverImageId;
+      // A direct id meets the attach-existing bar whether or not it lands: a
+      // staged PENDING row, a failed or missing file is refused outright.
+      if (directCoverId) await lockLiveImageForNewOwner(tx, directCoverId);
+      const shouldAttachCover =
+        (coverUpload !== undefined || directCoverId !== undefined) && !hasCover;
       const row = existingId
         ? await updateAndReturn(
             tx,
@@ -222,17 +240,16 @@ export const upsertCookbook = async (
           )
         : await insertWithShortcode(tx, "cookbook", values);
       const id = row.id;
-      if (shouldAttachCover && input.coverImageId) {
-        await replaceSingularAttachment(tx, id, "cover", input.coverImageId);
-      }
-
-      // The cover image is now associated → mark it uploaded (it was PENDING from
-      // the presigned upload, like the recipe/product image flow).
-      if (shouldAttachCover && input.coverImageId) {
-        await tx
-          .update(image)
-          .set({ status: "UPLOADED" })
-          .where(eq(image.id, input.coverImageId));
+      if (shouldAttachCover && coverUpload) {
+        // The attachment pipeline's own promotion: the bound PENDING row
+        // becomes UPLOADED with its verified metadata, then takes the slot.
+        await createOrReuseAttachedImage(
+          databaseForTransaction(tx),
+          coverUpload,
+          parseEntityRef("cookbook", id),
+        );
+      } else if (shouldAttachCover && directCoverId) {
+        await replaceSingularAttachment(tx, id, "cover", directCoverId);
       }
 
       await logAuditEntry(tx, actor, {
@@ -247,6 +264,7 @@ export const upsertCookbook = async (
         },
         entityId: id,
         productId: row.productId,
+        coverAttached: shouldAttachCover,
       };
     });
 

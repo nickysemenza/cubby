@@ -1184,6 +1184,129 @@ describe("image repository — purchase (charge) documents", () => {
     ).toMatchObject([{ role: "cover", imageId: cover.row.id }]);
   });
 
+  it("promotes a bound cookbook cover with its verified metadata", async () => {
+    const bound = async () => {
+      const key = `test/${crypto.randomUUID()}.png`;
+      const pending = await createPendingImageRecord(ctx.db, {
+        key,
+        filename: "cover.png",
+        contentType: "image/png",
+        size: 68,
+      });
+      return {
+        key,
+        filename: "cover.png",
+        contentType: "image/png",
+        size: 68,
+        sha256: "c".repeat(64),
+        width: 1,
+        height: 1,
+        detectedContentType: "image/png",
+        renderStatus: "verified" as const,
+        storageStatus: "available" as const,
+        verifiedAt: new Date(),
+        source: "unknown" as const,
+        pendingImageId: parseEntityId("image", pending.id),
+      };
+    };
+    const input = {
+      name: "Synthetic bound cover",
+      rawJson: makeCookbookExtraction(),
+      sourceLabel: "Synthetic book",
+    };
+    const first = await bound();
+    const book = await upsertCookbook(ctx.db, input, ctx.actor, first);
+    expect(book.coverAttached).toBe(true);
+    expect(
+      await getDb(ctx.db)
+        .select({
+          status: image.status,
+          key: image.key,
+          sha256: image.sha256,
+          width: image.width,
+          renderStatus: image.renderStatus,
+          storageStatus: image.storageStatus,
+        })
+        .from(image)
+        .where(eq(image.id, first.pendingImageId)),
+    ).toEqual([
+      {
+        status: "UPLOADED",
+        key: first.key,
+        sha256: first.sha256,
+        width: 1,
+        renderStatus: "verified",
+        storageStatus: "available",
+      },
+    ]);
+    // A re-import keeps the chosen cover; the caller discards the new copy.
+    const second = await bound();
+    await expect(
+      upsertCookbook(ctx.db, input, ctx.actor, second),
+    ).resolves.toMatchObject({ coverAttached: false });
+    const [unused] = await getDb(ctx.db)
+      .select({ status: image.status })
+      .from(image)
+      .where(eq(image.id, second.pendingImageId));
+    expect(unused?.status).toBe("PENDING");
+  });
+
+  it("refuses a direct cookbook cover id that is staged, failed or gone", async () => {
+    const synthetic = () => ({
+      key: `test/${crypto.randomUUID()}.jpg`,
+      filename: "cover.jpg",
+      contentType: "image/jpeg",
+      size: 1024,
+    });
+    const staged = await createPendingImageRecord(ctx.db, synthetic());
+    const failed = await createUploadedImageRecord(ctx.db, synthetic());
+    await getDb(ctx.db)
+      .update(image)
+      .set({ renderStatus: "failed" })
+      .where(eq(image.id, failed.id));
+    const document = await createUploadedImageRecord(ctx.db, {
+      ...synthetic(),
+      contentType: "application/pdf",
+    });
+    for (const [index, coverImageId] of [
+      staged.id,
+      failed.id,
+      document.id,
+      parseEntityId("image", crypto.randomUUID()),
+    ].entries()) {
+      await expect(
+        upsertCookbook(
+          ctx.db,
+          {
+            name: `Synthetic refused cover ${index}`,
+            rawJson: makeCookbookExtraction(),
+            sourceLabel: "Synthetic book",
+            coverImageId: parseEntityId("image", coverImageId),
+          },
+          ctx.actor,
+        ),
+      ).rejects.toMatchObject({ reason: "IMAGE_ATTACH_FAILED" });
+    }
+    const [stillStaged] = await getDb(ctx.db)
+      .select({ status: image.status })
+      .from(image)
+      .where(eq(image.id, staged.id));
+    expect(stillStaged?.status).toBe("PENDING");
+
+    const live = await createUploadedImageRecord(ctx.db, synthetic());
+    const book = await upsertCookbook(
+      ctx.db,
+      {
+        name: "Synthetic accepted cover",
+        rawJson: makeCookbookExtraction(),
+        sourceLabel: "Synthetic book",
+        coverImageId: parseEntityId("image", live.id),
+      },
+      ctx.actor,
+    );
+    expect(book.coverAttached).toBe(true);
+  });
+
   describe("detachImagesFromEntity", () => {
     const attachToProject = async (projectId: ProjectId, filename: string) =>
       (
