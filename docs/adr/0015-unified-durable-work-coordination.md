@@ -11,6 +11,6 @@ Job carried one lease with a finite attempt budget. Broad `refresh.family` Jobs
 paged through authoritative sources instead of dependency frontiers.
 [ADR 0029](0029-evidence-facts-and-reconcilers.md) replaces Job coordination
 with kernel scopes, Asks and Passes. The current contract lives in
-[Work queue routing](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes).
+[Work queue routing](../guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs).
 
 The full text is in git history.

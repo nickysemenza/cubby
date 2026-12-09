@@ -1,6 +1,6 @@
 # ADR 0029: Records are reconciled from evidence, answers and decisions
 
-Status: Accepted. [Work queue flows](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) own execution and open work.
+Status: Superseded by [ADR 0036](0036-direct-domain-reconciliation-and-machinery-retirement.md). [Work queue flows](../guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs) own execution and open work.
 
 ## Decision
 
@@ -142,7 +142,7 @@ claim protocol, with a deadline, fenced publication and an explicit next
 eligibility or dependency. Runs attribute work and retain outcomes; starting a
 Run does not create another execution queue. Durable Object state accelerates
 execution. PostgreSQL holds the authoritative work and answers required for
-recovery. [Scopes, Asks and Passes](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) owns retries, unknown
+recovery. [CronGate and background jobs](../guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs) owns retries, unknown
 sends, cost, settlement wakes and quiet-hour admission.
 
 `Ask` is a work queue, not history. An `Answer` carries its request identity

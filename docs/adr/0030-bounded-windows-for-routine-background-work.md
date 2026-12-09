@@ -1,6 +1,6 @@
 # ADR 0030 · Quiet hours for automatic work
 
-Status: Accepted. [Work queue routing](../guide/work-queue.md#scopes-asks-run-actors-and-scheduled-passes) owns drain and crawl execution. [ADR 0034](0034-durable-object-run-actors-and-provider-gates.md) moves admission and gate checks onto household machinery and provider gate Durable Objects; the quiet-hours policy below stands.
+Status: Accepted. [Work queue routing](../guide/work-queue.md#crongate-direct-domain-reconciliation-and-background-jobs) owns drain and crawl execution. [ADR 0036](0036-direct-domain-reconciliation-and-machinery-retirement.md) consolidates quiet-hours enforcement and provider gates onto `CronGateDO`; the quiet-hours policy below stands.
 
 ## Decision
 
