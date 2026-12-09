@@ -38,7 +38,7 @@ overrides:
   # apps/web; Renovate bumps both in the same grouped PR.
   "@better-auth/core": 1.7.9
   # Native Cloudflare configuration and Build Output are a single cutover.
-  "@cloudflare/vite-plugin": 2.0.0-beta.v.1
+  "@cloudflare/vite-plugin": 2.0.1
   # GHSA-6qxp-vccf-f47h: bind MCP OAuth credentials to their issuer.
   "@modelcontextprotocol/sdk": ^1.32.1
   # Patched recursive brace parsing used by Nx and transitive minimatch.
@@ -74,7 +74,7 @@ overrides:
   undici@7.29.0: 7.30.0
   vite: ^8.3.4
   webpack: ^5.111.1
-  wrangler: 4.169.1
+  wrangler: 4.172.1
 
 # The global store cannot rely on project-local hoisting, so packages that use
 # an undeclared dependency at runtime or in their types need it declared here.
