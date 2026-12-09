@@ -7,18 +7,8 @@ import { plannedPurchaseWorkDeferral } from "~/server/domains/purchase/repo/work
 import { runWorkSources } from "~/server/domains/run/repo/work-sources";
 import { transactionImportWorkSources } from "~/server/domains/transaction-import/repo/work-sources";
 import { vendorWorkSources } from "~/server/domains/vendor/repo/work-sources";
-import { kernelGapWorkSource } from "~/server/domains/work/repo/record-facts";
-import { pendingSuggestionsWorkSource } from "~/server/domains/work/repo/work-suggestions";
 import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import type { WorkQueueComposition } from "~/server/generic/work-queue/repo/work-queue";
-import { scopeGapRecords, listWorkCauseKeys } from "~/server/kernel/api";
-
-const scopeWorkSource = kernelGapWorkSource(
-  async (memberPartyId, cause, options) => {
-    return scopeGapRecords(memberPartyId, cause, options);
-  },
-  async (db, scope) => listWorkCauseKeys(db, scope.memberPartyId ?? null),
-);
 
 export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
   const diagnostics = diagnosticWorkSources();
@@ -32,8 +22,6 @@ export const workQueueComposition = async (): Promise<WorkQueueComposition> => {
       ...reportedWorkSources,
       ...transactionImportWorkSources,
       transferWorkSource,
-      pendingSuggestionsWorkSource,
-      scopeWorkSource,
       ...diagnostics.sources,
     ],
     deferrals: [plannedPurchaseWorkDeferral()],

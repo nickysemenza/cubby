@@ -34,33 +34,3 @@ export async function publishQualityFixtures(db: Database, kind: ScoredEntity) {
 export async function publishAllQualityFixtures(db: Database) {
   for (const kind of scoredEntities) await publishQualityFixtures(db, kind);
 }
-
-/** A record's stored quality value (ADR 0021), or undefined before publication. */
-export async function storedQuality(
-  db: Database,
-  entityId: string,
-): Promise<
-  | {
-      rulesVersion: number;
-      checks: Record<string, string>;
-    }
-  | undefined
-> {
-  const result = await unwrapDb(db).execute(
-    sql`
-    SELECT jsonb_build_object('rulesVersion', "rulesVersion", 'checks', checks) AS value FROM "QualitySnapshot"
-     WHERE "entityId" = ${entityId}`,
-    "objects",
-  );
-  const [row] = z
-    .array(
-      z.object({
-        value: z.object({
-          rulesVersion: z.number(),
-          checks: z.record(z.string(), z.string()),
-        }),
-      }),
-    )
-    .parse(result);
-  return row?.value;
-}

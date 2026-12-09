@@ -1,6 +1,5 @@
 import type { sourceTransactionRecordRawOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import {
   sourceIdentityResolution,
   type SourceIdentityResolution,
@@ -11,7 +10,6 @@ import {
   type TransactionImportInput,
   type SourceTransactionRecordInput,
 } from "@cubby/schemas/source-transaction-record";
-import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -29,33 +27,20 @@ import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
-  decision,
-  drift,
-  evidenceBinding,
-  recordKey,
-  scopeDirty,
-} from "~/server/db/kernel-schema";
-import {
   financialAccount,
   financialTransaction,
-  expense,
-  purchase,
   sourceTransactionRecord,
   transactionImportRecord,
   auditLog,
   financialEvidenceAlias,
 } from "~/server/db/schema";
-import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
-import { updateLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   sourceObservations,
   sourceObservationsForPage,
   sourceObservationField,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
-import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
-import { systemPrincipal } from "~/server/http/authenticate";
-import { decide, needsYou, reconcileNow } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   deleteThroughKernel,
@@ -76,8 +61,8 @@ import {
 import {
   listSourceTransactionRecords,
   listTransactionImports,
+  resolveOccurrenceAccountForManualAcceptance,
 } from "./source-transaction-record.fixtures";
-import { decideStatement } from "./statement-decisions";
 
 const rowInput = (
   overrides: Partial<SourceTransactionRecordInput> = {},
@@ -149,192 +134,6 @@ describe("statement row ledger", () => {
       inputFor(rows, overrides),
       ctx.actor,
     );
-
-  it("answers a new source account and keeps accepted history when its alias moves", async () => {
-    const alphaParty = await createRepoEntity(ctx, "ledgerParty", {
-      name: "Synthetic Alpha owner",
-      kind: "household",
-    });
-    const betaParty = await createRepoEntity(ctx, "ledgerParty", {
-      name: "Synthetic Beta owner",
-      kind: "member",
-    });
-    const alpha = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic Alpha",
-      ledgerPartyId: alphaParty.output.id,
-    });
-    const beta = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic Beta",
-      ledgerPartyId: betaParty.output.id,
-      sourceAliases: [
-        {
-          source: "monarch",
-          alias: "Synthetic Beta",
-          externalAccountId: "beta-id",
-        },
-      ],
-    });
-    const gamma = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic Gamma",
-      ledgerPartyId: alphaParty.output.id,
-    });
-    const observed = (id: string, provider: string, providerAmount: number) =>
-      providerRow({
-        providerTransactionId: id,
-        providerAccountId: provider,
-        providerAmount,
-        providerData: { id, account_id: provider },
-      });
-    await record(
-      [
-        observed("alpha-first", "alpha-id", -12),
-        observed("alpha-second", "alpha-id", -23),
-        observed("beta-first", "beta-id", -34),
-      ],
-      { fingerprint: "synthetic-standing-group" },
-    );
-    const q = getDb(ctx.db);
-    const occurrences = await q
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
-    const groupIds = occurrences
-      .filter((row) => row.providerIdentity !== "beta-first")
-      .map((row) => row.id);
-    const scopes = occurrences.map(({ id }) => ({
-      kind: "bankEvent",
-      key: id,
-    }));
-    await decide(
-      ctx.db,
-      ctx.actor,
-      occurrences.map(({ id }) => ({
-        channel: "assignment",
-        kind: "set",
-        subject: `bank:${id}`,
-        field: "kind",
-        value: "purchase",
-      })),
-    );
-    expect(await reconcileNow(ctx.db, scopes)).not.toBeNull();
-    const work = await needsYou(ctx.db, { limit: 50 });
-    const group = work.items.find((row) =>
-      row.actions.some((action) => action.field === GROUP_ANSWER_FIELD),
-    );
-    const action = group?.actions.find(
-      (action) =>
-        action.field === GROUP_ANSWER_FIELD &&
-        action.label.includes("Synthetic Alpha"),
-    );
-    if (!group || !action)
-      throw new Error("Expected a synthetic account group answer");
-    expect(group.cluster.count).toBe(2);
-    const result = await machineryHandlers.operations.decide({
-      data: {
-        entity:
-          group.entity === "financialTransaction"
-            ? "financialTransaction"
-            : "sourceTransactionRecord",
-        id: group.shortcode,
-        decisions: [
-          {
-            channel: action.channel,
-            kind: action.kind,
-            subject: action.subject,
-            field: action.field,
-            value: action.value,
-          },
-        ],
-      },
-      request: {
-        principal: systemPrincipal({
-          ...buildKernelContext(ctx.db, ctx.actor.userId),
-          actorContext: ctx.actor,
-        }),
-        headers: new Headers(),
-        signal: new AbortController().signal,
-      },
-    });
-    if (!result.ok) throw new Error(result.error.message);
-    const dirty = async () =>
-      (
-        await q
-          .select({ key: scopeDirty.scopeKey })
-          .from(scopeDirty)
-          .where(eq(scopeDirty.scopeKind, "bankEvent"))
-      )
-        .map(({ key }) => key)
-        .sort();
-    expect(await dirty()).toEqual([...groupIds].sort());
-    await reconcileNow(
-      ctx.db,
-      scopes.filter((scope) => groupIds.some((id) => id === scope.key)),
-    );
-    expect(
-      (await q.select().from(financialTransaction)).filter(
-        (row) => row.accountId === alpha.entityId,
-      ),
-    ).toHaveLength(2);
-    await updateFinancialAccount(
-      ctx.db,
-      beta.output.id,
-      { name: "Synthetic Beta renamed" },
-      ctx.actor,
-    );
-    const betaOccurrence = occurrences.find(
-      (row) => row.providerIdentity === "beta-first",
-    );
-    expect(await dirty()).toEqual([betaOccurrence?.id]);
-    await reconcileNow(
-      ctx.db,
-      scopes.filter((scope) => scope.key === betaOccurrence?.id),
-    );
-    await updateLedgerParty(
-      ctx.db,
-      betaParty.output.id,
-      { name: "Synthetic Beta owner renamed" },
-      ctx.actor,
-    );
-    expect(await dirty()).toEqual([betaOccurrence?.id]);
-    await reconcileNow(
-      ctx.db,
-      scopes.filter((scope) => scope.key === betaOccurrence?.id),
-    );
-    await updateFinancialAccount(
-      ctx.db,
-      alpha.output.id,
-      { sourceAliases: [] },
-      ctx.actor,
-    );
-    await updateFinancialAccount(
-      ctx.db,
-      gamma.output.id,
-      {
-        sourceAliases: [
-          {
-            source: "monarch",
-            alias: "Synthetic card",
-            externalAccountId: "alpha-id",
-          },
-        ],
-      },
-      ctx.actor,
-    );
-    expect(await dirty()).toEqual([]);
-    const transactions = await q.select().from(financialTransaction);
-    expect(
-      transactions
-        .filter((row) => row.accountId === alpha.entityId)
-        .map((row) => String(row.amount))
-        .sort(),
-    ).toEqual(["1200", "2300"]);
-    expect(
-      transactions.filter((row) => row.accountId === beta.entityId),
-    ).toHaveLength(1);
-    expect(
-      await q.select().from(drift).where(eq(drift.scopeKind, "bankEvent")),
-    ).toEqual([]);
-  });
 
   it("records distinct identical physical positions and replays the exact collection without effects", async () => {
     const input = inputFor([rowInput(), rowInput()]);
@@ -1235,50 +1034,6 @@ describe("statement row ledger", () => {
     }
   });
 
-  it("names the competing observations and their successor field on an unordered revision", async () => {
-    await record([providerRow()]);
-    await record(
-      [providerRow({ providerAmount: -100, providerNotes: "Revised fact" })],
-      { fingerprint: "synthetic-revision" },
-    );
-    const [owner] = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
-    expect(owner?.reviewState).toBe("revision_order_unknown");
-    const observations = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .orderBy(sourceTransactionRecord.createdAt);
-    expect(observations).toHaveLength(2);
-    const [held] = await reconcileNow(ctx.db, [
-      { kind: "bankEvent", key: owner!.id },
-    ]);
-    const gap = held?.gaps.find(
-      ({ cause }) =>
-        cause === "bankEvent.source-occurrence-identity-current-observation",
-    );
-    const guidance = [
-      owner!.shortcode,
-      "revision_order_unknown",
-      ...observations.map((row) => row.shortcode),
-      "supersededByRowId",
-    ];
-    for (const part of guidance) expect(gap?.input).toContain(part);
-    const refusal = await decideStatement(
-      ctx.db,
-      ctx.actor,
-      statementDecisionInput.parse({
-        observationId: observations[1]!.shortcode,
-        application: { action: "create" },
-      }),
-    ).then(
-      () => null,
-      (error: unknown) => (error instanceof Error ? error.message : null),
-    );
-    for (const part of guidance) expect(refusal).toContain(part);
-  });
-
   it("accepts only an explicit occurrence handle and returns matching dollar values", async () => {
     await record([rowInput()]);
     const [row] = (await listSourceTransactionRecords(ctx.db, {})).data;
@@ -1291,12 +1046,10 @@ describe("statement row ledger", () => {
         sourceAliases: [],
       })
     ).output;
-    await updateThroughKernel(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
       row.id,
-      { accountId: account.id },
+      account.id,
     );
     await expect(
       createRepoEntity(ctx, "financialTransaction", {
@@ -1368,14 +1121,10 @@ describe("statement row ledger", () => {
       (observation) => observation.id !== row.id,
     );
     if (!racing) throw new Error("Synthetic race observation missing");
-    await updateThroughKernel(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
       racing.id,
-      {
-        accountId: account.id,
-      },
+      account.id,
     );
     const outcomes = await Promise.allSettled([
       createRepoEntity(ctx, "financialTransaction", {
@@ -1836,256 +1585,6 @@ describe("statement row ledger", () => {
       },
       ...crossBatch,
     ]);
-  });
-  it("consolidates reviewed legacy evidence into its provider event and replays the retired reservation", async () => {
-    const legacyInput = inputFor(
-      [
-        rowInput({
-          providerAccountId: "synthetic-account",
-          providerData: { note: "Retained without raw identity proof" },
-        }),
-      ],
-      {
-        fingerprint: "synthetic-consolidate-legacy",
-        observedAt: "2026-06-05T00:00:00Z",
-      },
-    );
-    await recordSourceTransactionRecords(ctx.db, legacyInput, ctx.actor);
-    const [legacy] = (await listSourceTransactionRecords(ctx.db, {})).data;
-    if (!legacy) throw new Error("Synthetic legacy record missing");
-    const account = await createRepoEntity(ctx, "financialAccount", {
-      name: "Synthetic consolidation account",
-    });
-    await updateThroughKernel(
-      ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
-      legacy.id,
-      { accountId: account.output.id },
-    );
-    const money = await createRepoEntity(ctx, "financialTransaction", {
-      accountId: account.output.id,
-      kind: "purchase",
-      status: "posted",
-      postedDate: "2026-05-04",
-      amount: 128.5,
-      sourceRefs: [],
-    });
-    const [legacyOwner] = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
-    if (!legacyOwner) throw new Error("Synthetic legacy owner missing");
-    const acceptedMoney = await getDb(ctx.db)
-      .select()
-      .from(financialTransaction);
-    const acceptedPurchases = await getDb(ctx.db).select().from(purchase);
-    const acceptedExpenses = await getDb(ctx.db).select().from(expense);
-    const [baseline] = await getDb(ctx.db)
-      .insert(evidenceBinding)
-      .values({
-        factKind: "manualEntry",
-        factId: crypto.randomUUID(),
-        basis: "baseline",
-        eventKey: `baseline:empty:bankEvent:${legacyOwner.id}`,
-        scopeKind: "bankEvent",
-        scopeKey: legacyOwner.id,
-      })
-      .returning();
-    if (!baseline) throw new Error("Synthetic accepted baseline missing");
-    await updateThroughKernel(
-      ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
-      legacy.id,
-      {
-        identityResolution: {
-          decision: "accept_existing",
-          expectedDisposition: "open",
-          expectedFactFingerprint: legacy.factFingerprint,
-          expectedOccurrenceVersion: legacyOwner.version,
-          expectedAcceptedTransactionId: null,
-          historicalTransactionIds: [],
-          accountId: account.output.id,
-          transactionId: money.output.id,
-          note: "Reviewed existing synthetic transaction",
-          judgment: { disposition: "open" },
-        },
-      },
-    );
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(recordKey)
-        .where(eq(recordKey.scopeKey, legacyOwner.id)),
-    ).toMatchObject([{ entityId: money.entityId, minted: false }]);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(drift)
-        .where(eq(drift.scopeKey, legacyOwner.id)),
-    ).toEqual([]);
-    expect(
-      await getDb(ctx.db)
-        .select()
-        .from(evidenceBinding)
-        .where(eq(evidenceBinding.factId, baseline.factId)),
-    ).toEqual([baseline]);
-    expect(await getDb(ctx.db).select().from(financialTransaction)).toEqual(
-      acceptedMoney,
-    );
-    expect(await getDb(ctx.db).select().from(purchase)).toEqual(
-      acceptedPurchases,
-    );
-    expect(await getDb(ctx.db).select().from(expense)).toEqual(
-      acceptedExpenses,
-    );
-    await recordSourceTransactionRecords(ctx.db, legacyInput, ctx.actor);
-    await reconcileNow(ctx.db, [{ kind: "bankEvent", key: legacyOwner.id }]);
-    const replayed = await getDb(ctx.db).select().from(financialTransaction);
-    expect(replayed.filter((row) => !row.deletedAt)).toHaveLength(1);
-    expect(replayed.find((row) => !row.deletedAt)?.shortcode).toBe(
-      money.output.id,
-    );
-    await record([providerRow()], {
-      fingerprint: "synthetic-consolidate-provider",
-      observedAt: "2026-06-04T00:00:00Z",
-    });
-    const provider = (await listSourceTransactionRecords(ctx.db, {})).data.find(
-      (row) => row.id !== legacy.id,
-    );
-    if (!provider) throw new Error("Synthetic provider record missing");
-    await updateThroughKernel(
-      ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
-      provider.id,
-      { accountId: account.output.id },
-    );
-    const owners = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
-    const original = owners.find(
-      (owner) => owner.shortcode === legacy.chargeKey,
-    );
-    const target = owners.find(
-      (owner) => owner.shortcode === provider.chargeKey,
-    );
-    if (!original || !target)
-      throw new Error("Synthetic reviewed owners missing");
-    expect(target.reviewState).toBe("ready");
-    const beforeMoney = await getDb(ctx.db).execute(
-      sql`SELECT to_jsonb(money) value FROM "FinancialTransaction" money`,
-      "objects",
-    );
-    const review = {
-      decision: "assign",
-      expectedDisposition: "open",
-      expectedFactFingerprint: legacy.factFingerprint,
-      expectedOccurrenceVersion: original.version,
-      expectedAcceptedTransactionId: money.output.id,
-      historicalTransactionIds: [],
-      accountId: account.output.id,
-      eventId: parseShortcodeFor("sourceTransactionRecord", target.shortcode),
-      expectedTargetVersion: target.version,
-      note: "Reviewed same synthetic bank event",
-      judgment: { disposition: "open" },
-    } satisfies SourceIdentityResolution;
-    await expect(
-      updateThroughKernel(
-        ctx.db,
-        ctx.actor,
-        "sourceTransactionRecord",
-        legacy.id,
-        {
-          identityResolution: {
-            ...review,
-            expectedTargetVersion: target.version + 1,
-          },
-        },
-      ),
-    ).rejects.toThrow(/Consolidate only/);
-    await updateThroughKernel(
-      ctx.db,
-      ctx.actor,
-      "sourceTransactionRecord",
-      legacy.id,
-      { identityResolution: review },
-    );
-    const after = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
-    expect(after.find((owner) => owner.id === target.id)).toMatchObject({
-      currentObservationId: target.currentObservationId,
-      acceptedTransactionId: money.entityId,
-      reviewState: "ready",
-    });
-    expect(after.find((owner) => owner.id === original.id)).toMatchObject({
-      currentObservationId: null,
-      acceptedTransactionId: null,
-      supersededByEventId: target.id,
-      accountId: null,
-      retiredAt: expect.any(Date),
-    });
-    const recordsAfterConsolidate = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord);
-    expect(
-      recordsAfterConsolidate.every((row) => row.eventId === target.id),
-    ).toBe(true);
-    const aliasesBeforeReplay = await getDb(ctx.db)
-      .select()
-      .from(financialEvidenceAlias);
-    expect(aliasesBeforeReplay).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          value: original.shortcode,
-          historicalTransactionId: money.entityId,
-          deletedAt: expect.any(Date),
-        }),
-      ]),
-    );
-    expect(
-      after.find((owner) => owner.id === target.id)?.lastObservedAt,
-    ).toEqual(original.lastObservedAt);
-    const laterReceipt = await record([providerRow()], {
-      fingerprint: "synthetic-consolidate-next",
-      observedAt: "2026-06-06T00:00:00Z",
-    });
-    const laterMembers = await getDb(ctx.db)
-      .select()
-      .from(transactionImportRecord)
-      .where(eq(transactionImportRecord.importId, laterReceipt.batchId!));
-    expect(laterMembers.map((member) => member.statementRowId)).toEqual([
-      target.currentObservationId,
-    ]);
-    const recordsBeforeReplay = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord);
-    await recordSourceTransactionRecords(ctx.db, legacyInput, ctx.actor);
-    expect(await getDb(ctx.db).select().from(sourceTransactionRecord)).toEqual(
-      recordsBeforeReplay,
-    );
-    expect(await getDb(ctx.db).select().from(financialEvidenceAlias)).toEqual(
-      aliasesBeforeReplay,
-    );
-    expect(
-      await getDb(ctx.db).execute(
-        sql`SELECT to_jsonb(money) value FROM "FinancialTransaction" money`,
-        "objects",
-      ),
-    ).toEqual(beforeMoney);
-    await expect(
-      updateThroughKernel(
-        ctx.db,
-        ctx.actor,
-        "sourceTransactionRecord",
-        legacy.id,
-        { identityResolution: review },
-      ),
-    ).rejects.toThrow(/ownership changed|Consolidate only/);
   });
   it("joins an unambiguous same-source re-export and keeps duplicate positions separate", async () => {
     await record([rowInput()], { fingerprint: "synthetic-export-one" });

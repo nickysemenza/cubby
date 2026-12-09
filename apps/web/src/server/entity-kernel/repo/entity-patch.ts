@@ -13,6 +13,7 @@ import { parseShortcodeFor, type ShortcodeFor } from "@cubby/shared";
 import {
   and,
   getTableColumns,
+  getTableName,
   inArray,
   type AnyColumn,
   type InferSelectModel,
@@ -37,14 +38,15 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { acquireMoneyLock, isMoneyEntity } from "~/server/db/money-lock";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { lockWrites, changed } from "~/server/kernel/api";
 
 type PatchTable = PgTable & {
   id: AnyPgColumn<{ data: string; notNull: true }>;
@@ -110,12 +112,8 @@ export async function patchEntityRows<T extends PatchTable>(
     // Widen only the builder's table metadata; the same table instance owns
     // both the patch and RETURNING projection.
     const updateTable: PgTable = table;
-    if (writesColumns)
-      await lockWrites(databaseForTransaction(tx), {
-        table,
-        ids: changes.map(({ row }) => row.id),
-        columns: Object.keys(values),
-      });
+    if (writesColumns && isMoneyEntity(definition.entity))
+      await acquireMoneyLock(tx);
     const updated = writesColumns
       ? await tx
           .update(updateTable)
@@ -148,17 +146,15 @@ export async function patchEntityRows<T extends PatchTable>(
         })),
     );
     if (writesColumns)
-      await changed(databaseForTransaction(tx), {
-        table,
-        ids: [...written],
-        after: rows,
-        columns: Object.keys(values),
+      await requestDerivedForWrite(databaseForTransaction(tx), {
+        table: getTableName(table),
         entity: definition.entity,
-        // The read-index keys a row leaves come from its values before the
-        // write, beside its stored membership.
+        ids: [...written],
+        columns: Object.keys(values),
         before: changes
           .filter(({ row }) => written.has(row.id))
           .map(({ row }) => row),
+        after: rows,
       });
     if (fieldsPlan) {
       const database = databaseForTransaction(tx);
@@ -244,12 +240,9 @@ export async function bulkPatchEntities<
     const fieldsPlan = fieldsPlanOf(spec.entity);
     const { authored, owned } = splitFieldsValues(fieldsPlan, values);
     const database = databaseForTransaction(tx);
-    // Revisions before the row locks below, the order a kernel apply takes.
-    await lockWrites(database, {
-      table,
-      ids,
-      columns: Object.keys(authored),
-    });
+    // Money writes serialize before the row locks below.
+    if (Object.keys(authored).length && isMoneyEntity(spec.entity))
+      await acquireMoneyLock(tx);
     const queryTable: PgTable = table;
     // SAFETY: the explicit projection of the same generic table, whose id and
     // shortcode columns PatchTable/T require.
@@ -277,12 +270,11 @@ export async function bulkPatchEntities<
         Object.hasOwn(authored, key),
     );
     if (fields.length)
-      await changed(database, {
-        table,
+      await requestDerivedForWrite(database, {
+        table: getTableName(table),
+        entity: spec.entity,
         ids,
         columns: fields,
-        entity: spec.entity,
-        before,
       });
     for (const row of before)
       await settleFieldEdits(

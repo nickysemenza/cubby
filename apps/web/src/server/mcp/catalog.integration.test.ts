@@ -5,8 +5,6 @@ import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-trans
 import { eq, sql } from "drizzle-orm";
 import { StatusCodes } from "http-status-codes";
 import { createRepoEntity } from "tooling/factories/repo";
-import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -27,9 +25,6 @@ import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
-import { decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
-import { drainStoredDerived } from "~/server/testing/background-queue";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createImageFixture,
@@ -238,7 +233,7 @@ describe("MCP catalog", () => {
     `,
         "objects",
       ),
-      passes: await backgroundQueue.machinery.listScheduledPasses(),
+      jobs: [...backgroundQueue.messages],
     });
     const before = await snapshot();
     for (const dryRun of [true, false]) {
@@ -462,7 +457,6 @@ describe("MCP catalog", () => {
       .update(runTable)
       .set({
         dispatchEventId: generation,
-        commitSeq: 0,
         status: "running",
         ledgerPartyId: party.id,
       })
@@ -555,9 +549,8 @@ describe("MCP catalog", () => {
         "machinery",
         "decide",
         {
-          entity: "product",
-          id: "PRD-ABCD",
-          decisions: [{ channel: "identity", kind: "same", field: "PRD-BCDE" }],
+          questionId: crypto.randomUUID(),
+          actionId: "same",
         },
       ],
       [
@@ -760,67 +753,6 @@ describe("MCP catalog", () => {
           },
         },
       },
-    });
-  });
-
-  // Regression: the unfiltered queue returned each suggestion's stored record
-  // uuid instead of the record's shortcode.
-  it("names suggestion queue records by shortcode", async () => {
-    const kernel = entityKernelContextSchema.parse(
-      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
-    );
-    const product = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic suggestion product",
-      brandId: await findOrCreateVendor(ctx.db, "Synthetic maker"),
-    });
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "ai_suggest",
-      trigger: "manual",
-      status: "completed",
-    });
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: recordSubject("product", product.id),
-        field: "categoryId",
-        value: null,
-      },
-    ]);
-    await seedFieldSuggestion(
-      ctx.db,
-      {
-        runId,
-        entity: "product",
-        recordId: product.id,
-        field: "categoryId",
-        // A Disagreement: the queue lists what needs a person.
-        currentValue: null,
-        suggestedValue: taxonomyShortcode("food"),
-        confidence: 0.9,
-        model: "typesafe/jev",
-        kind: "correction",
-        status: "pending",
-      },
-      true,
-    );
-    await drainStoredDerived(ctx.db);
-    const queue = await callMcpTool(
-      createMcpServer(),
-      "suggestions_read",
-      { action: "list", input: { entity: "product" } },
-      kernelRequestContext(kernel),
-      { entityKernel: kernel },
-    );
-    expect(queue.isError).not.toBe(true);
-    expect(queue.structuredContent).toMatchObject({
-      items: [
-        {
-          family: "field",
-          record: { entity: "product", id: product.shortcode },
-          evidence: { entity: "product", recordId: product.shortcode },
-        },
-      ],
     });
   });
 });

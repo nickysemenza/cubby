@@ -3,9 +3,9 @@ import type { paymentNoticeMatch } from "@cubby/schemas/mailbox-research";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { decision } from "~/server/db/tables/field-provenance";
 import type { EmailFinancialAssociationRow } from "~/server/domains/email/repo/email-decision-sql";
-import { decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
 
 export async function decideEmailFinancialAssociation(
   db: Database,
@@ -27,14 +27,24 @@ export async function decideEmailFinancialAssociation(
         }
     ),
 ) {
-  await decide(db, actor, [
-    {
+  const field = `financial:${input.evidenceChecksum}:${input.transactionId}`;
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  await repositoryQueries(db)
+    .insert(decision)
+    .values({
       channel: "assignment",
       kind: "set",
-      subject: recordSubject("email", input.emailId),
-      field: `financial:${input.evidenceChecksum}:${input.transactionId}`,
+      subject: `email:${input.emailId}`,
+      slot: field,
+      field,
       value: input,
-      scopes: [{ kind: "emailState", key: input.emailId }],
-    },
-  ]);
+      other: null,
+      actorKind,
+      actorId: actor.agentId ?? actor.userId,
+    });
 }

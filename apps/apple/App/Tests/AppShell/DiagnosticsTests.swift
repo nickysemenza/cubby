@@ -86,15 +86,6 @@ struct DiagnosticsTests {
         #expect(!model.canRetryLastError)
     }
 
-    @Test @MainActor func cancelledMachineryReadStaysSilent() async {
-        let app = AppModel.preview(signedIn: true, protocolClass: CancelledReadProtocol.self)
-        let machinery = MachineryModel()
-        await machinery.load(app, subject: .init(entity: .product, id: "synthetic-product"))
-        #expect(machinery.output == nil)
-        #expect(machinery.error == nil)
-        #expect(app.activeError == nil)
-    }
-
     @Test @MainActor func idBoundDismissAndRetryIgnoreStaleErrors() async throws {
         let model = AppModel.preview(signedIn: true)
         var firstRetries = 0

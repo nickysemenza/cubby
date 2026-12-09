@@ -121,11 +121,6 @@ import {
   lexicalRelevance,
 } from "~/server/generic/search/repo/search-lexical";
 import type { SearchReadPort } from "~/server/generic/search/repo/search-read-port";
-import { machineryCapability } from "~/server/kernel/api";
-import {
-  machineryStageSql,
-  machineryActorSql,
-} from "~/server/kernel/projection";
 import {
   traceListPageWithCount,
   withListReadTracing,
@@ -592,25 +587,13 @@ export function listScaffold<
     ...rollups,
     ...declaredInheritanceSources(entity, table),
   };
-  const entityCapability = listPrepare(async () => machineryCapability(entity));
+  // Kernel scope stages are retired (ADR 0036): no record has one.
   const repositoryDerived: AnyDerivedSql = {
     ...options?.derived,
     ...(options.readSchema.schema.shape.machinery
       ? {
-          machineryStage: entityCapability.value(
-            (capability) =>
-              capability
-                ? machineryStageSql(capability, sql`${table.id}`)
-                : sql`NULL::text`,
-            { projection: "binding" },
-          ),
-          machineryActor: entityCapability.value(
-            (capability) =>
-              capability
-                ? machineryActorSql(capability, sql`${table.id}`)
-                : sql`NULL::text`,
-            { projection: "binding" },
-          ),
+          machineryStage: sql`NULL::text`,
+          machineryActor: sql`NULL::text`,
         }
       : {}),
   };

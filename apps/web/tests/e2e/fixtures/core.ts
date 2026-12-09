@@ -26,8 +26,8 @@ import {
 } from "#web/tooling/factories/build.ts";
 import { buildKernelContext } from "#web/tooling/scenarios/context.ts";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
-import { householdWrite } from "~/server/kernel/gate";
+import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { e2eFaker } from "../support/e2e-helpers";
 
 type CreatedEntity = { id: string };
@@ -174,7 +174,7 @@ export async function createFixtureGraph<Result>(
   ) => Promise<Result>,
 ): Promise<Result> {
   const userId = await fixtureUserId(page);
-  const created = await householdWrite(getFixtureDb(), async (db) => {
+  const created = await withMoneyLock(getFixtureDb(), async (db) => {
     const context = buildKernelContext(db, userId);
     return build(
       (entity, input) =>

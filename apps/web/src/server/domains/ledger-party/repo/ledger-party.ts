@@ -26,6 +26,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   expenseAttribution,
@@ -66,7 +67,6 @@ import {
   policyDelete,
 } from "~/server/generic/removal/repo/dispositions";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 export const ledgerPartyScaffold = listScaffold("ledgerParty", ledgerParty, {
   readSchema: ledgerPartyRepositoryReadSchema,
@@ -225,7 +225,7 @@ export const createLedgerParty = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const id = await withTransaction(db, async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       if (data.kind === "household") {
         const [existing] = await tx
           .select({ id: ledgerParty.id })
@@ -421,7 +421,7 @@ export async function mergeLedgerParties(
   let foodEntryEdgesRepointed = 0;
   let deviceEdgesRepointed = 0;
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const parties = await tx
       .select()
       .from(ledgerParty)

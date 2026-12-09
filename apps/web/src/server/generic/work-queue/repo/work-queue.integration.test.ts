@@ -1,4 +1,3 @@
-import { kernelStage } from "@cubby/schemas/kernel/stage";
 import { testUserId } from "@cubby/schemas/testing";
 import {
   workQueueInput,
@@ -8,27 +7,17 @@ import {
 } from "@cubby/schemas/work-queue";
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { sql } from "drizzle-orm";
-import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
-import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
-import { ask } from "~/server/db/kernel-schema";
 import { writeProductConversionCoverageProjection } from "~/server/domains/product/repo/conversion-coverage";
-import {
-  readKernelDiagnostics,
-  readKernelHealth,
-} from "~/server/domains/work/repo/kernel-diagnostics";
 import { loadWorkDiagnosticFacts } from "~/server/domains/work/repo/work-diagnostic-facts";
 import { diagnosticWorkSources } from "~/server/domains/work/service/work-diagnostics";
 import { resolveFilterTokens } from "~/server/entity-kernel/filter-tokens";
 import { createAppError } from "~/server/errors/app-error";
-import { needsYou } from "~/server/kernel/api";
-import { askBlockedGap } from "~/server/kernel/ask-gap";
 import {
   createIngredientFixture,
   createProductIdentityFixture,
@@ -40,91 +29,6 @@ import { readWorkQueueFixtureWith as readWorkQueueWith } from "~/server/testing/
 
 import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 import { selectWorkCandidates, type WorkSource } from "./work-source";
-
-describe("Work health", () => {
-  const ctx = withTestDb();
-
-  it("preserves the diagnostics verdict without loading failure records", async () => {
-    const now = new Date();
-    const old = new Date(now.getTime() - 6 * 60_000);
-    await getDb(ctx.db)
-      .insert(ask)
-      .values([
-        ...Array.from({ length: 100 }, (_, i) => ({
-          inputHash: `synthetic-health-failure-${i}`,
-          feature: "synthetic-health",
-          promptVersion: "1",
-          producer: "model" as const,
-          input: {},
-          state: "unknown" as const,
-          lastError: "Synthetic private failure detail",
-        })),
-        {
-          inputHash: "synthetic-health-waiting",
-          feature: "mailbox-relevance",
-          promptVersion: "1",
-          producer: "model",
-          input: {},
-          availableAt: old,
-          createdAt: old,
-        },
-        {
-          inputHash: "synthetic-health-answered",
-          feature: "synthetic-health",
-          promptVersion: "1",
-          producer: "model",
-          input: {},
-          state: "answered",
-          answeredAt: old,
-        },
-      ]);
-    // Waiting work counts only while something waits on it.
-    await getDb(ctx.db)
-      .execute(sql`INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey")
-      SELECT id, 'synthetic', 'synthetic:waiting' FROM "Ask"
-      WHERE "inputHash" = 'synthetic-health-waiting'`);
-    const baseline = await withDatabaseOperationMetrics(async (metrics) => {
-      const diagnostics = await readKernelDiagnostics(ctx.db, ctx.actor);
-      return { diagnostics, queries: metrics.queryCount };
-    });
-    const actual = await withDatabaseOperationMetrics(async (metrics) => {
-      const health = await readKernelHealth(ctx.db, now);
-      return { health, queries: metrics.queryCount };
-    });
-    expect(actual).toEqual({
-      health: {
-        readAt: now.toISOString(),
-        lastFinishedAt: baseline.diagnostics.lastFinishedAt,
-        stuckCount: 100,
-        stuckGroups: [
-          {
-            type: "ask",
-            kind: "synthetic-health",
-            reason: "unknown_outcome",
-            count: 100,
-          },
-        ],
-        behind: true,
-      },
-      queries: 1,
-    });
-    expect(baseline.diagnostics.groups).toEqual([
-      {
-        type: "ask",
-        kind: "synthetic-health",
-        reason: "unknown_outcome",
-        count: 100,
-      },
-    ]);
-    expect(baseline.diagnostics.failures).toHaveLength(100);
-    expect(baseline.queries).toBeGreaterThan(actual.queries);
-    const cutoff = new Date(old.getTime() + 5 * 60_000);
-    expect((await readKernelHealth(ctx.db, cutoff)).behind).toBe(false);
-    expect(
-      (await readKernelHealth(ctx.db, new Date(cutoff.getTime() + 1))).behind,
-    ).toBe(true);
-  });
-});
 
 type Row = {
   key: string;
@@ -606,7 +510,6 @@ describe("composed Work queue engine", () => {
       counts: {
         cancellationConservationViolations: 0,
         duplicateSettledMoney: 0,
-        recordKeyLivenessViolations: 0,
       },
     });
   });
@@ -687,79 +590,5 @@ describe("composed Work queue engine", () => {
         ],
       },
     ]);
-    const pendingProject = await createRepoEntity(ctx, "project", {
-      name: "Synthetic source pending project",
-      kind: "household",
-    });
-    for (const record of [
-      {
-        entity: "product",
-        recordId: product.entityId,
-        field: "model",
-        suggestedValue: "Synthetic revised model",
-      },
-      {
-        entity: "project",
-        recordId: pendingProject.entityId,
-        field: "emoji",
-        suggestedValue: "🧰",
-      },
-    ])
-      await seedFieldSuggestion(ctx.db, record);
-    const retryProject = await createRepoEntity(ctx, "project", {
-      name: "Synthetic source uncertain field request",
-      kind: "household",
-    });
-    const retryGap = askBlockedGap(
-      {
-        inputHash: "synthetic-work-unknown-answer",
-        state: "unknown",
-        attempts: 1,
-        maxAttempts: 3,
-        cancelled: false,
-        hosted: false,
-        lastError: null,
-      },
-      "Suggest a project emoji",
-    )!;
-    const retryProjectScope = `project:${retryProject.entityId}`;
-    const pendingProjectScope = `project:${pendingProject.entityId}`;
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, gaps)
-      VALUES ('fields', ${retryProjectScope}, 1, 'synthetic', ${kernelStage.enum.stuck}, ${JSON.stringify([retryGap])}::jsonb)
-      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET gaps = excluded.gaps
-    `);
-    await getDb(ctx.db).execute(sql`
-      UPDATE "ScopeState" SET gaps = gaps || ${JSON.stringify([retryGap])}::jsonb
-      WHERE "scopeKind" = 'fields' AND "scopeKey" = ${pendingProjectScope}
-    `);
-    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
-    await syncWorkItemsForScopes(ctx.db, [
-      { kind: "fields", key: retryProjectScope },
-      { kind: "fields", key: pendingProjectScope },
-    ]);
-    const memberWork = await needsYou(ctx.db, {
-      selected: [{ entity: "project", shortcode: retryProject.output.id }],
-    });
-    expect(memberWork.items).toEqual([]);
-    const pending = async (filters: WorkQueueInput) => {
-      const result = await readComposedQueue(ctx.db, {
-        input: {
-          family: "suggestion",
-          reason: "suggestions:field",
-          query: "Synthetic source",
-          ...filters,
-        },
-        memberPartyId: null,
-        memberOnly: false,
-      });
-      return result.items.map((row) => row.id).sort();
-    };
-    expect(await pending({ entity: "product" })).toEqual([product.id]);
-    expect(await pending({ entityExclude: "project" })).toEqual([product.id]);
-    expect(
-      await pending({ entity: "inventory", entityPresence: "has" }),
-    ).toEqual([product.id, pendingProject.output.id].sort());
-    expect(await pending({ entityPresence: "none" })).toEqual([]);
   });
 });

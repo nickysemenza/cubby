@@ -400,6 +400,7 @@ async function writeChangedAllocations(
           notDeleted(financialTransactionAllocation),
         ),
         actor,
+        { skipConservationCheck: true },
       );
   }
   return inserts;

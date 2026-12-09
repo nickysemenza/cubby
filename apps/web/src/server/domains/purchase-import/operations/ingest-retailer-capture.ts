@@ -20,14 +20,14 @@ import type {
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/shared";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
-import { decision, recordKey } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   appendOrderEvidence,
   orderEventKey,
@@ -40,14 +40,50 @@ import {
   resolveOrThrow,
   resolveRowsOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide } from "~/server/kernel/api";
-import type { DecisionInput } from "~/server/kernel/declare";
-import { wakeAfterCommit } from "~/server/kernel/wake";
 import {
   canonicalJson,
   jsonSnapshot,
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
+
+type CaptureDecisionInput = {
+  channel: "assignment";
+  kind: "set";
+  subject: string;
+  field: string;
+  value: typeof decision.$inferInsert.value;
+  scopes: Array<{ kind: string; key: string }>;
+};
+
+async function insertCaptureDecisions(
+  tx: Database,
+  actor: ActorContext,
+  entries: readonly CaptureDecisionInput[],
+) {
+  if (entries.length === 0) return;
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  const actorId = actor.agentId ?? actor.userId;
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values(
+      entries.map((entry) => ({
+        channel: entry.channel,
+        kind: entry.kind,
+        subject: entry.subject,
+        slot: entry.field,
+        field: entry.field,
+        other: null,
+        value: entry.value,
+        actorKind,
+        actorId,
+      })),
+    );
+}
 
 function buildExtractionOutcome(
   order: RetailerCaptureOrderInput,
@@ -151,8 +187,12 @@ export async function ingestRetailerCapture(
   input: IngestRetailerCaptureInput,
   deps?: {
     appendOrderEvidence?: typeof appendOrderEvidence;
-    decide?: typeof decide;
-    wakeAfterCommit?: typeof wakeAfterCommit;
+    decide?: (
+      tx: Database,
+      actor: ActorContext,
+      decisions: CaptureDecisionInput[],
+    ) => Promise<unknown>;
+    wakeAfterCommit?: (tx: Database) => Promise<void>;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -353,36 +393,7 @@ export async function ingestRetailerCapture(
       })),
     );
 
-    const targetPurchaseIds = [
-      ...new Set(
-        prepared.flatMap((item) =>
-          item.targetPurchaseId ? [item.targetPurchaseId] : [],
-        ),
-      ),
-    ];
-    const targetOwnerRows = targetPurchaseIds.length
-      ? await q
-          .select({
-            entityId: recordKey.entityId,
-            scopeKey: recordKey.scopeKey,
-          })
-          .from(recordKey)
-          .where(
-            and(
-              eq(recordKey.scopeKind, "purchaseEvent"),
-              eq(recordKey.entity, "purchase"),
-              inArray(recordKey.entityId, targetPurchaseIds),
-              isNull(recordKey.rejectedAt),
-              isNull(recordKey.mergedAt),
-            ),
-          )
-      : [];
     const targetOwnersByPurchase = new Map<string, string[]>();
-    for (const row of targetOwnerRows) {
-      const owners = targetOwnersByPurchase.get(row.entityId) ?? [];
-      if (!owners.includes(row.scopeKey)) owners.push(row.scopeKey);
-      targetOwnersByPurchase.set(row.entityId, owners);
-    }
 
     const decisionSubjects = new Set<string>();
     for (let index = 0; index < prepared.length; index++) {
@@ -439,7 +450,7 @@ export async function ingestRetailerCapture(
       return best;
     };
 
-    const decisions: DecisionInput[] = [];
+    const decisions: CaptureDecisionInput[] = [];
     const allQueuedScopes = new Set<string>();
     const items: IngestRetailerCaptureItemOut[] = [];
     let ingestedCount = 0;
@@ -468,12 +479,12 @@ export async function ingestRetailerCapture(
         key,
       }));
 
-      const itemDecisions: DecisionInput[] = [];
+      const itemDecisions: CaptureDecisionInput[] = [];
       const maybeAssign = (
         subject: string,
         checkSubjects: readonly string[],
         field: string,
-        value: DecisionInput["value"],
+        value: CaptureDecisionInput["value"],
       ) => {
         const current = latestDecision(checkSubjects, field);
         if (
@@ -540,11 +551,11 @@ export async function ingestRetailerCapture(
     }
 
     if (decisions.length) {
-      await (deps?.decide ?? decide)(tx, actor, decisions);
+      await (deps?.decide ?? insertCaptureDecisions)(tx, actor, decisions);
     }
 
-    if (ingestedCount > 0 || decisions.length > 0) {
-      await (deps?.wakeAfterCommit ?? wakeAfterCommit)(tx);
+    if ((ingestedCount > 0 || decisions.length > 0) && deps?.wakeAfterCommit) {
+      await deps.wakeAfterCommit(tx);
     }
 
     return {

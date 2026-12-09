@@ -1,5 +1,4 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { entitySchema } from "@cubby/schemas/entity";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -8,10 +7,6 @@ import {
   type ShopOrderId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import {
-  decisionChannel,
-  type KernelGapAction,
-} from "@cubby/schemas/kernel/stage";
 import {
   recordShipmentEvidenceInput,
   retainedShipmentEvidence,
@@ -27,24 +22,15 @@ import {
   type ShipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
-import {
-  and,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  sql,
-} from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email,
   ledgerParty,
@@ -81,7 +67,6 @@ import {
   assessCarrierPacket,
   carrierCaptureEvidence,
   carrierClaimsConflict,
-  carrierFormatEvidence,
   carrierFormatExcludes,
   deliveryFieldCodes,
   loadCarrierHistory,
@@ -107,11 +92,6 @@ import {
 } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { enterHouseholdGate } from "~/server/kernel/gate";
-import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
-import { publishWorkGap } from "~/server/kernel/work-publication";
 import {
   canonicalJson,
   jsonSnapshot,
@@ -119,15 +99,7 @@ import {
 } from "~/server/lib/canonical-json";
 
 import { deduplicateShipmentTrackingReferences } from "./carrier-references";
-import {
-  CARRIER_FIELD,
-  LEGACY_CARRIER_CONFLICT_INPUTS,
-  SHIPMENT_CAPTURE_AMBIGUITY_CAUSE,
-  SHIPMENT_CARRIER_CONFLICT_CAUSE,
-  SHIPMENT_PACKET_SCOPE,
-  SOURCE_BINDING_AMBIGUITY_INPUT,
-} from "./packet-gaps";
-import { shipmentCaptureEvidence } from "./source-evidence";
+import { CARRIER_FIELD, SOURCE_BINDING_AMBIGUITY_INPUT } from "./packet-gaps";
 import { canonicalShipment } from "./timeline";
 
 // Pending preparations retain their literal provenance. This private Email ingress
@@ -212,10 +184,10 @@ const withinIdentityPeriod = (days: readonly (string | null)[]) => {
 const sourcePackageSpelling = (key: string) =>
   key.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "") || key;
 
-// Intake and explicit corrections share this transaction lock: replay cannot race a package merge.
-// The household gate comes first: these writers append evidence under it.
+// Intake and explicit corrections share the money and shipment advisory locks:
+// replay cannot race a package merge.
 export async function lockShipmentWrites(db: Database) {
-  await enterHouseholdGate(db);
+  await acquireMoneyLock(getDb(db));
   await getDb(db).execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0))`,
   );
@@ -540,8 +512,9 @@ export async function retainSourceCapture(
         );
     }
   }
-  await append(db, [
-    evidenceRow(shipmentCaptureEvidence, {
+  await getDb(db)
+    .insert(shipmentSourceCapture)
+    .values({
       sourceKey,
       checksum,
       source,
@@ -549,8 +522,10 @@ export async function retainSourceCapture(
       emailId,
       shopOrderId,
       actorUserId: actor.userId,
-    }),
-  ]);
+    })
+    .onConflictDoNothing({
+      target: [shipmentSourceCapture.sourceKey, shipmentSourceCapture.checksum],
+    });
   const [capture] = await getDb(db)
     .select()
     .from(shipmentSourceCapture)
@@ -972,7 +947,7 @@ async function resolveObservationIdentities(
   return identified;
 }
 
-export function evaluateCarrierCorrection(input: {
+function evaluateCarrierCorrection(input: {
   row: Pick<ShipmentRow, "id" | "carrierId" | "trackingNumber"> | undefined;
   carrierId: ShipmentRow["carrierId"];
   number: string | null;
@@ -1044,7 +1019,7 @@ async function carrierRuled(db: Database, shipmentId: string) {
   const [newest] = z.array(z.object({ kind: z.string() })).parse(
     await getDb(db).execute(
       sql`SELECT d.kind FROM "Decision" d
-          WHERE d.channel = ${decisionChannel.enum.assignment} AND d.subject = ${`shipment:${shipmentId}`}
+          WHERE d.channel = ${"assignment"} AND d.subject = ${`shipment:${shipmentId}`}
             AND d.slot = ${CARRIER_FIELD}
           ORDER BY d.at DESC, d.id DESC LIMIT 1`,
       "objects",
@@ -1054,92 +1029,11 @@ async function carrierRuled(db: Database, shipmentId: string) {
 }
 
 /**
- * The carrier answers a conflict offers: keep the stored carrier, use one
- * that a claim names, or (with none stored) leave it unrecorded. Each is an
- * assignment on the Shipment's `carrierId`, which the Shipment reconciler
- * applies and this intake honors on its next pass.
+ * Retired under ADR 0036: `ScopeState` / `WorkItem` shipment packet gaps are
+ * no longer projected.
  */
-async function carrierConflictActions(
-  db: Database,
-  row: Pick<ShipmentRow, "id" | "carrierId">,
-  claimed: readonly (string | null)[],
-): Promise<KernelGapAction[]> {
-  const subject = `shipment:${row.id}`;
-  const ids = [
-    ...new Set([row.carrierId, ...claimed].filter((id): id is string => !!id)),
-  ];
-  const names = new Map<string, string>(
-    ids.length
-      ? (
-          await getDb(db)
-            .select({ id: vendor.id, name: vendor.name })
-            .from(vendor)
-            .where(
-              and(
-                inArray(
-                  vendor.id,
-                  ids.map((id) => parseEntityId("vendor", id)),
-                ),
-                notDeleted(vendor),
-              ),
-            )
-        ).map((carrier) => [carrier.id, carrier.name])
-      : [],
-  );
-  const actions: KernelGapAction[] = ids.flatMap((id) => {
-    const name = names.get(id);
-    if (!name) return [];
-    return [
-      {
-        channel: "assignment" as const,
-        kind: "set" as const,
-        subject,
-        field: CARRIER_FIELD,
-        value: id,
-        label: id === row.carrierId ? `Keep ${name}` : `Use ${name}`,
-      },
-    ];
-  });
-  if (!row.carrierId)
-    actions.push({
-      channel: "assignment",
-      kind: "none",
-      subject,
-      field: CARRIER_FIELD,
-      label: "Leave the carrier unrecorded",
-    });
-  return actions;
-}
-
-/**
- * Retire every source's carrier-conflict gap on a Shipment whose carrier is
- * settled: by this intake pass, or by a member's or Pi's carrier ruling.
- */
-export async function retireCarrierConflicts(db: Database, shipmentId: string) {
-  const retired = await getDb(db).execute<{ scopeKey: string }>(sql`
-    DELETE FROM "ScopeState"
-    WHERE "scopeKind" = ${SHIPMENT_PACKET_SCOPE} AND rules = 'work-publication'
-      AND starts_with("scopeKey", 'work:shipment-packet:')
-      AND split_part("scopeKey", ':', 5) = ${entitySchema.enum.shipment}
-      AND split_part("scopeKey", ':', 6) = ${shipmentId}
-      AND (
-        gaps @> ${JSON.stringify([{ cause: SHIPMENT_CARRIER_CONFLICT_CAUSE }])}::jsonb
-        OR EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(gaps) AS gap
-          WHERE gap->>'cause' = ${SHIPMENT_CAPTURE_AMBIGUITY_CAUSE}
-            AND gap->>'input' = ANY(${textArrayParam(LEGACY_CARRIER_CONFLICT_INPUTS)})
-        )
-      )
-    RETURNING "scopeKey"`);
-  if (retired.rows.length)
-    await syncWorkItemsForScopes(
-      db,
-      retired.rows.map((row) => ({
-        kind: SHIPMENT_PACKET_SCOPE,
-        key: row.scopeKey,
-      })),
-    );
+async function retireCarrierConflicts(_db: Database, _shipmentId: string) {
+  return;
 }
 
 function evaluatePacketAdmission(input: {
@@ -1782,24 +1676,23 @@ async function admitAndWriteShipment(
           references: references.map((ref) => ref.number),
         })
       : null;
-  const { carrierIssue, correctingCarrier, carrierConflict } =
-    evaluateCarrierCorrection({
-      row,
-      carrierId: carrier.id,
-      number,
-      sourceBindingAmbiguous,
-      explicitConflict: carrierClaimsConflict(suggestion.explicit),
-      historyTruncated: carrierHistory?.truncated ?? false,
-      historyConflict: carrierHistory
-        ? carrierClaimsConflict([
-            ...suggestion.explicit,
-            ...carrierHistory.claims,
-          ])
-        : false,
-      supported: Boolean(suggestion.primary.carrier),
-      candidates: identity.candidates,
-      carrierRuled: row ? await carrierRuled(tdb, row.id) : false,
-    });
+  const { carrierIssue, correctingCarrier } = evaluateCarrierCorrection({
+    row,
+    carrierId: carrier.id,
+    number,
+    sourceBindingAmbiguous,
+    explicitConflict: carrierClaimsConflict(suggestion.explicit),
+    historyTruncated: carrierHistory?.truncated ?? false,
+    historyConflict: carrierHistory
+      ? carrierClaimsConflict([
+          ...suggestion.explicit,
+          ...carrierHistory.claims,
+        ])
+      : false,
+    supported: Boolean(suggestion.primary.carrier),
+    candidates: identity.candidates,
+    carrierRuled: row ? await carrierRuled(tdb, row.id) : false,
+  });
   const currentRowId = row?.id;
   const projection = row
     ? await projectCarrierReferences(tdb, {
@@ -1856,100 +1749,11 @@ async function admitAndWriteShipment(
     correctingCarrier,
     projectedCollision,
   });
-  const scopePrefix = `work:shipment-packet:${await canonicalDigest({ sourceKey, packageKey })}:`;
-  const scopeKind = SHIPMENT_PACKET_SCOPE;
-  const clearOtherScopes = async (current: string | null) => {
-    const deleted = await database.execute<{
-      scopeKey: string;
-    }>(sql`DELETE FROM "ScopeState"
-      WHERE "scopeKind" = ${scopeKind} AND rules = 'work-publication'
-        AND starts_with("scopeKey", ${scopePrefix})
-        AND "scopeKey" IS DISTINCT FROM ${current}
-      RETURNING "scopeKey"`);
-    if (deleted.rows.length) {
-      await syncWorkItemsForScopes(
-        database,
-        deleted.rows.map((row) => ({ kind: scopeKind, key: row.scopeKey })),
-      );
-    }
-  };
   if (ambiguity) {
     state.unresolvedPackages.push({
       sourceShipmentKey: packet.sourceShipmentKey,
       reason: ambiguity,
     });
-    const namedCarrier =
-      suggestion.primary.carrier ??
-      (await resolveCarrierName(tdb, packet.carrierName));
-    const format = number
-      ? carrierFormatEvidence(
-          number,
-          namedCarrier ? [namedCarrier.name, ...namedCarrier.aliases] : [],
-        )
-      : null;
-    const advisory =
-      format?.outcome === "ambiguous_match"
-        ? " The number format matches multiple carriers; use the retained source."
-        : format?.outcome === "unsupported_format" &&
-            format.sources.length &&
-            namedCarrier
-          ? ` This reference is outside the limited published ${namedCarrier.name} format checks; that does not exclude the carrier.`
-          : "";
-    const [member] = ownerId
-      ? [{ id: parseEntityId("ledgerParty", ownerId) }]
-      : await database
-          .select({ id: ledgerParty.id })
-          .from(ledgerParty)
-          .where(
-            and(
-              eq(ledgerParty.userId, actor.userId),
-              eq(ledgerParty.kind, "member"),
-              notDeleted(ledgerParty),
-            ),
-          );
-    if (member) {
-      const ref = row
-        ? `shipment:${row.id}`
-        : capture.emailId
-          ? `email:${capture.emailId}`
-          : actor.runId
-            ? `run:${actor.runId}`
-            : `ledgerParty:${member.id}`;
-      const key = `${scopePrefix}${member.id}:${ref}`;
-      // Only a carrier-identity conflict on a stored Shipment is a decision on
-      // that Shipment; the other questions are answered by the Shipment
-      // evidence tools (associate, merge, reassign), which republish this scope.
-      const carrierActions =
-        row && carrierConflict && ambiguity === carrierIssue
-          ? await carrierConflictActions(tdb, row, [
-              carrier.id,
-              ...suggestion.explicit.map((claim) => claim.carrier?.id ?? null),
-              ...(carrierHistory?.claims ?? []).map(
-                (claim) => claim.carrier?.id ?? null,
-              ),
-            ])
-          : [];
-      await clearOtherScopes(key);
-      await publishWorkGap(
-        tdb,
-        { kind: scopeKind, key },
-        {
-          kind: "decision",
-          input: `${ambiguity}${advisory}`,
-          actor: "agent",
-          workClass: "agent_work",
-          holdKind: null,
-          cause: carrierActions.length
-            ? SHIPMENT_CARRIER_CONFLICT_CAUSE
-            : SHIPMENT_CAPTURE_AMBIGUITY_CAUSE,
-          roster: carrierActions.length ? "candidates" : "stable",
-          since: capture.createdAt.toISOString(),
-          until: null,
-          inputHash: null,
-          actions: carrierActions,
-        },
-      );
-    }
     return;
   }
   if (candidate)
@@ -1976,7 +1780,6 @@ async function admitAndWriteShipment(
       acceptedPurchaseId = purchaseId;
     }
   }
-  await clearOtherScopes(null);
   // This pass checked the Shipment's whole carrier history (or a ruling
   // settles it), so carrier conflicts other sources raised on it are stale.
   if (row) await retireCarrierConflicts(tdb, row.id);

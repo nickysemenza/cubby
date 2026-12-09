@@ -11,10 +11,7 @@ import {
   imageProcessingJob,
   run as runTable,
 } from "~/server/db/schema";
-import {
-  seedImageAnswerCost,
-  seedImageExecutionReceipts,
-} from "~/server/domains/image-processing/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/server/domains/image-processing/repo/image-execution.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import {
   createImageFixture,
@@ -26,6 +23,7 @@ import {
   listRecentAiUsage,
   summarizeAiUsage,
 } from "./ai-usage";
+import { seedImageAnswerCost } from "./image-answer-cost.fixtures";
 
 type ModelCost = NonNullable<AiModelPricing[keyof AiModelPricing]["cost"]>;
 

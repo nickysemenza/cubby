@@ -55,11 +55,7 @@ import {
 import { recipeOutSignature } from "~/lib/recipe-signature";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  unwrapDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -144,7 +140,6 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { changed } from "~/server/kernel/api";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import {
@@ -816,26 +811,6 @@ const createRecipeReturningId = async (
       action: "create",
     });
 
-    await changed(databaseForTransaction(tx), {
-      table: recipe,
-      entity: "recipe",
-      ids: [createdRecipeId],
-      columns: [
-        "name",
-        "sourceType",
-        "sourceUrl",
-        "sourceLabel",
-        "cookbookId",
-        "yield",
-        "servings",
-        "tags",
-        "notes",
-        "isStaple",
-        "forkedFromRecipeId",
-      ],
-      created: true,
-    });
-
     return { id: createdRecipeId, shortcode: createdRecipe.shortcode };
   });
 };
@@ -1058,13 +1033,6 @@ const upsertRecipeMatching = async (
         existingId,
       );
       await replaceRecipeSections(tx, updatedRecipe.id, input.sections);
-      await changed(databaseForTransaction(tx), {
-        table: recipe,
-        entity: "recipe",
-        ids: [updatedRecipe.id],
-        columns: Object.keys(recipeUpdates),
-        created: false,
-      });
       return { id: updatedRecipe.id, shortcode: updatedRecipe.shortcode };
     });
 
@@ -1254,19 +1222,6 @@ export const updateRecipe = defineMutationWriter({
           changes,
         });
       }
-
-      await changed(databaseForTransaction(tx), {
-        table: recipe,
-        entity: "recipe",
-        ids: [id],
-        columns: [
-          ...Object.keys(updates).filter(
-            (key) => key !== "sections" && key !== "pendingImageIds",
-          ),
-          ...(updates.sections ? ["updatedAt"] : []),
-        ],
-        created: false,
-      });
 
       return readOutput(
         {

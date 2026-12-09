@@ -1,4 +1,4 @@
-/** A location description is its manual Decision or the Answer its fields scope used. */
+/** A location description is its manual Decision or the Location's newest description Answer. */
 import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
@@ -18,10 +18,8 @@ export const locationAiDescriptionSql = (
   SELECT d.value #>> '{}' FROM "Decision" d WHERE d.subject=${"location-description/"} || ${locationId}::text
     AND d.channel=${"assignment"} AND d.slot=${"text"} ORDER BY d.at DESC, d.id DESC LIMIT 1)
   ELSE (SELECT coalesce(a.output->'value'->>'description', a.output->>'description')
-  FROM "ScopeState" state
-  CROSS JOIN LATERAL jsonb_array_elements(state.inputs) used
-  JOIN "Answer" a ON a."inputHash" = used->>'inputHash'
-  WHERE state."scopeKind" = ${"fields"} AND state."scopeKey" = ${"location:"} || ${locationId}::text
+  FROM "Answer" a
+  WHERE a."recordKey" = ${"location:"} || ${locationId}::text
     AND a.feature = ${LOCATION_DESCRIPTION_FEATURE_ID}
   ORDER BY a."createdAt" DESC LIMIT 1) END)`;
 

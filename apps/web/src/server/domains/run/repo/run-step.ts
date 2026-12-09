@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type RunId } from "@cubby/schemas/identifiers";
-import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import {
   isMemberStartedRun,
   runPurpose,
@@ -36,14 +35,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
 import { run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
+import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { lockWrites, changed } from "~/server/kernel/api";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import { retryDoCall } from "~/server/lib/do-retry";
 import {
-  getHouseholdMachineryStub,
-  getRunStub,
-} from "~/server/machinery/client";
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -146,17 +144,13 @@ export async function startRunStep(
     if (enforceHostedInputLock) {
       const [lockedRun] = await getDb(tx)
         .select({
-          commitSeq: run.commitSeq,
           input: run.input,
         })
         .from(run)
         .where(eq(run.id, runId))
         .for("update");
       if (!lockedRun) return null;
-      if (
-        lockedRun.commitSeq !== null &&
-        stableJson(lockedRun.input ?? null) !== snapshot.inputJson
-      ) {
+      if (stableJson(lockedRun.input ?? null) !== snapshot.inputJson) {
         return null;
       }
     }
@@ -300,30 +294,6 @@ async function writeRunStepPage(
   return true;
 }
 
-/**
- * Flush an in-flight DO-hosted step cursor and any buffered empty-page count
- * back to Neon `RunStep` (used on cancellation or teardown so a later retry
- * on a fresh `RunDO` resumes from the exact page).
- */
-export async function flushRunStepCursor(
-  db: Database,
-  runId: RunId,
-  key: string,
-  cursor: unknown,
-  pendingPages = 0,
-): Promise<boolean> {
-  const increment = Math.max(0, pendingPages);
-  const changed = await getDb(db)
-    .update(runStep)
-    .set({
-      cursor,
-      ...(increment > 0 && { pages: sql`${runStep.pages} + ${increment}` }),
-    })
-    .where(and(eq(runStep.runId, runId), eq(runStep.key, key)))
-    .returning({ id: runStep.id });
-  return changed.length > 0;
-}
-
 /** Re-admits a failed step: its failures become work again, counts stay history. */
 export async function reopenRunStep(
   db: Database,
@@ -421,14 +391,6 @@ export async function finishStepRunRow(
 ) {
   return withTransactionDatabase(db, async (tx) => {
     const failed = outcome.failedLabels.length > 0;
-    const write = {
-      table: run,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "failureCode"],
-    };
-    // Revisions before the Run row, the order a kernel apply takes.
-    await lockWrites(tx, write);
     const [finished] = await getDb(tx)
       .update(run)
       .set({
@@ -445,7 +407,7 @@ export async function finishStepRunRow(
       )
       .returning({ id: run.id, purpose: run.purpose, trigger: run.trigger });
     if (finished) {
-      await changed(tx, write);
+      await queueRunSummary(tx, runId);
       await recordChange(tx, {
         kind: finished.purpose === "derived_refresh" ? "projection" : "source",
         categories: ["run"],
@@ -475,16 +437,13 @@ const SCHEDULED = sqlEnumConstant(runTrigger, "scheduled");
 const RUNNING = sqlEnumConstant(runStatus, "running");
 const PAUSED_AUTH = sqlEnumConstant(runStatus, "paused_auth");
 
-// A scheduled Sweep that still owes work: unfinished and hosted on RunDO (`commitSeq IS NOT NULL`).
+// A scheduled Sweep that still owes work.
 const hostedScheduledSweep = (
   r: string,
 ) => sql`${sql.identifier(r)}.purpose = ${SWEEP}
   AND ${sql.identifier(r)}.trigger = ${SCHEDULED}
   AND (${sql.identifier(r)}.status = ${RUNNING} OR (${sql.identifier(r)}.status = ${PAUSED_AUTH} AND ${sql.identifier(r)}."failureCode" = ${"execution_limit"}))
-  AND ${notDeleted(r)} AND ${sql.identifier(r)}."retiredAt" IS NULL
-  AND ${sql.identifier(r)}."commitSeq" IS NOT NULL`;
-
-const sweepAttemptSchema = z.object({ attempt: z.number().int().positive() });
+  AND ${notDeleted(r)} AND ${sql.identifier(r)}."retiredAt" IS NULL`;
 
 /**
  * Scheduled Sweeps run one at a time, oldest first: true while an older
@@ -497,7 +456,6 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
       SELECT 1 FROM "Run" own
       JOIN "Run" other ON other.id <> own.id AND ${notDeleted("other")} AND other."retiredAt" IS NULL
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")} AND own."retiredAt" IS NULL
-        AND own."commitSeq" IS NOT NULL
         AND ${hostedScheduledSweep("other")}
         AND (other."createdAt", other.id) < (own."createdAt", own.id)
         AND (own.progress->>${PASS_MEMBER_KEY}) IS NULL
@@ -511,95 +469,26 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
  * need not wait for its recheck.
  */
 export async function wakeNextScheduledSweep(db: Database, finished: RunId) {
-  const candidates = (
-    await getDb(db).execute<{
-      id: RunId;
-      commitSeq: number;
-      actorUserId: string;
-      ledgerPartyId: string | null;
-      input: unknown;
-      progress: unknown;
-    }>(sql`
-      SELECT r.id, r."commitSeq", r."actorUserId", r."ledgerPartyId", r.input, r.progress
+  const [target] = (
+    await getDb(db).execute<{ id: RunId }>(sql`
+      SELECT r.id
       FROM "Run" r
       WHERE r.id <> ${finished}::uuid
         AND ${hostedScheduledSweep("r")}
         AND ((r.progress->>'fundingWaitUntil') IS NULL OR (r.progress->>'fundingWaitUntil')::timestamptz <= now())
-      ORDER BY r."createdAt", r.id LIMIT 25`)
+      ORDER BY r."createdAt", r.id LIMIT 1`)
   ).rows;
-  if (!candidates.length) return;
+  if (!target) return;
 
-  const hostedCandidates = candidates.map((row) => {
-    const generation =
-      sweepAttemptSchema.safeParse(row.progress).data?.attempt ?? 1;
-    const memberRequested =
-      typeof row.progress === "object" &&
-      row.progress !== null &&
-      PASS_MEMBER_KEY in row.progress &&
-      row.progress[PASS_MEMBER_KEY] !== null &&
-      row.progress[PASS_MEMBER_KEY] !== undefined;
-    const parsedInput = sweepRunInput.safeParse(row.input).data;
-    const actorInput: Record<string, unknown> = {
-      kind: "sweep",
-      actorUserId: row.actorUserId,
-      ledgerPartyId: row.ledgerPartyId,
-      families: parsedInput?.families.map((entry) => entry.family) ?? [],
-    };
-    return {
-      id: row.id,
-      generation,
-      memberRequested,
-      commitSeqBase: row.commitSeq,
-      actorInput,
-    };
-  });
   await repositoryAfterCommit(db, async () => {
-    const machinery = getHouseholdMachineryStub();
-    let parkedIds: Set<string> | null = null;
-    if (machinery) {
-      const active: ActiveRunSummary[] | null = await retryDoCall(
-        async (): Promise<ActiveRunSummary[]> =>
-          machinery.listRuns({ includeFinished: false, limit: 200 }),
-        { maxAttempts: 2 },
-      ).catch(() => null);
-      if (active) {
-        parkedIds = new Set(
-          active
-            .filter(
-              (entry) =>
-                entry.waitingCause === "rate_limited" ||
-                entry.waitingCause === "rate_limit" ||
-                entry.waitingCause === "funding",
-            )
-            .map((entry) => entry.runId),
-        );
-      }
-    }
-    const target = hostedCandidates.find(
-      (candidate) => !parkedIds?.has(candidate.id),
-    );
-    if (!target) return;
-    const stub = getRunStub(target.id);
-    if (!stub) return;
-    await retryDoCall(
-      async () => {
-        const state = await stub.wake("sweep_turn");
-        if (state.status === "empty") {
-          await stub.start({
-            runId: target.id,
-            purpose: "sweep",
-            generation: target.generation,
-            trigger: "scheduled",
-            memberRequested: target.memberRequested,
-            commitSeqBase: target.commitSeqBase,
-            neonRowConfirmed: true,
-            input: target.actorInput,
-          });
-        }
-      },
-      { maxAttempts: 2 },
-    ).catch(() => {
-      // SILENT: RunDO backstop alarm covers delivery if DO wake fails transiently.
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "run_step",
+      runId: target.id,
+      purpose: "sweep",
+      reason: "sweep_turn",
+    }).catch(() => {
+      // SILENT: Best-effort sweep handoff; scheduled sweep recheck wakes the next sweep on failure.
     });
   });
 }
@@ -629,7 +518,6 @@ export async function widenQueuedScheduledSweep(
           AND ${notDeleted("r")}
           AND r."retiredAt" IS NULL
           AND r."parentRunId" IS NOT DISTINCT FROM ${parentRunId}::uuid
-          AND r."commitSeq" IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId" = r.id
             AND (s.state <> ${runStepState.enum.queued} OR s.pages > 0))
         ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1

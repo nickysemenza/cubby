@@ -2,8 +2,6 @@ import { entitySummary } from "./generated/entity-summary.gen";
 import { dataCheck, type DataCheck } from "./generated/data-quality-checks.gen";
 import { workQueueGapViews, type WorkQueueRow } from "./work-queue";
 
-export const RESEARCH_EVIDENCE_ACTOR = "source:record evidence";
-
 export const MEMBER_RESEARCH_WAIT = "Left for a member research session";
 
 export const memberCanWork = (row: Pick<WorkQueueRow, "executor" | "reason">) =>

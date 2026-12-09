@@ -13,10 +13,6 @@ import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  isTransaction,
-} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -44,7 +40,6 @@ import {
 } from "~/server/domains/purchase-money/repo/fulfillment-owner-sql";
 import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { changed } from "~/server/kernel/api";
 
 export { purchaseOwnerMatchesPartySql, type PurchaseOwnerMatchMode };
 
@@ -742,28 +737,6 @@ export async function dirtyEmailStatesForFulfillmentLink(
     shopOrderIds,
     shipmentIds,
   });
-  const discovers = emailIds.map((id) => ({
-    kind: "emailState" as const,
-    key: id,
-  }));
-
-  const targetDb = isTransaction(db) ? databaseForTransaction(db) : db;
-
-  if (shopOrderIds.length > 0) {
-    await changed(targetDb, {
-      table: shopOrder,
-      ids: shopOrderIds,
-      columns: ["linkedPurchaseId"],
-      discovers,
-    });
-  } else if (shipmentIds.length > 0 && discovers.length > 0) {
-    await changed(targetDb, {
-      table: shipment,
-      ids: shipmentIds,
-      columns: ["purchaseId"],
-      discovers,
-    });
-  }
 
   return emailIds;
 }
@@ -1059,14 +1032,5 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
 
   if (rows.rows.length === 0) return null;
   const emailIds = rows.rows.map((row) => parseEntityId("email", row.id));
-  await changed(db, {
-    table: email,
-    ids: emailIds,
-    columns: ["trackingKeys"],
-    discovers: emailIds.map((id) => ({
-      kind: "emailState" as const,
-      key: id,
-    })),
-  });
   return rows.rows.length === limit ? emailIds[emailIds.length - 1]! : null;
 }

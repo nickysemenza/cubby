@@ -21,8 +21,6 @@ const SANCTIONED_FILES = new Set<string>([
   "apps/web/src/server/domains/calendar/operations/durable-object.ts",
   "apps/web/src/server/domains/purchase-import/operations/agent-host.ts",
   "apps/web/src/server/domains/shop/operations/durable-object.ts",
-  "apps/web/src/server/machinery/household/durable-object.ts",
-  "apps/web/src/server/machinery/run/durable-object.ts",
 
   // Composition dispatch, optional runtime tracing, and dynamic per-entity loaders
   "apps/web/src/server/workflows/runs/run-purposes.ts",
@@ -34,8 +32,6 @@ const SANCTIONED_FILES = new Set<string>([
 const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
   "apps/web/src/server/db/repository-access.boundary.ts": new Set([
     "~/server/db",
-    "~/server/kernel/gate",
-    "~/server/kernel/household-write",
   ]),
   "apps/web/src/server/http/authenticate.ts": new Set([
     "~/server/mcp/auth",
@@ -58,18 +54,6 @@ const SANCTIONED_TARGETS: Record<string, ReadonlySet<string>> = {
   "apps/web/src/server/mcp/purchase-agent-protocol.ts": new Set([
     "~/server/domains/purchase-import/operations/mail-tool",
   ]),
-  "apps/web/src/server/kernel/api.ts": new Set([
-    "./work",
-    "~/server/machinery/client",
-  ]),
-  "apps/web/src/server/kernel/ports.ts": new Set([
-    "~/server/generated/declared-edges.gen",
-    "~/server/generic/removal/repo/dispositions",
-    "~/server/generated/entity-kernel-bindings.gen",
-    "~/server/generic/merge/repo/core",
-  ]),
-  "apps/web/src/server/kernel/kernel.ts": new Set(["./modules"]),
-  "apps/web/src/server/kernel/production-loader.ts": new Set(["./kernel"]),
   "apps/web/src/server/entity-kernel/scaffold-loader.ts": new Set([
     "./scaffolds",
   ]),

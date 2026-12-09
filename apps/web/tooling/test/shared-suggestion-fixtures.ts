@@ -88,7 +88,7 @@ export async function seedEmailClassificationFeedback(
   });
 }
 
-/** Seed a retained field Answer and the reconciler gap presented to a member. */
+/** Seed a retained field Answer, as a `fields` job stores it (ADR 0036). */
 export async function seedFieldSuggestion(
   db: Database,
   projection: {
@@ -110,9 +110,9 @@ export async function seedFieldSuggestion(
   },
   _served = true,
 ) {
-  const { fieldAsk } = await import("~/server/ai/fields/ask");
-  const { withAsk } = await import("~/server/kernel/api");
-  const { ask, answer } = await import("~/server/db/kernel-schema");
+  const { answer } = await import("~/server/db/tables/field-provenance");
+  const { FIELD_SUGGESTION_FEATURE } =
+    await import("~/server/ai/policy/features");
   const { resolveOrThrow } =
     await import("~/server/generic/shortcode/repo/shortcode-resolver");
   const { fieldReviewPlan } = await import("~/server/ai/fields/repo/plan");
@@ -138,70 +138,24 @@ export async function seedFieldSuggestion(
               }
             : null,
         };
-  const input = {
-    entity: projection.entity,
-    recordId: projection.recordId,
-    field: projection.field,
-    row: { synthetic: randomUUID() },
-    precedents: [],
-  };
-  await withAsk(
-    db,
-    {
-      ...fieldAsk,
-      admit: async () => {},
-      produce: async () => ({
-        output: { proposal, outcome: proposal ? "pick" : "none" },
-        model: projection.model ?? "synthetic",
-        costMicros: projection.costMicros,
-      }),
-    },
-    input,
-    {
-      runId: projection.runId ?? undefined,
-      record: { entity: projection.entity, id: projection.recordId },
-    },
-  );
-  const [row] = await getDb(db)
-    .select({ id: ask.id, inputHash: answer.inputHash })
-    .from(ask)
-    .innerJoin(answer, eq(answer.askId, ask.id))
-    .where(
-      sql`${ask.input}->${"input"}->'row'->>'synthetic'=${input.row.synthetic}`,
-    );
-  if (!row) throw new Error("Synthetic Answer missing");
   const subject = `${projection.entity}:${projection.recordId}`;
-  const used = [{ kind: "answer", inputHash: row.inputHash }];
-  const gaps =
-    proposal && plan
-      ? [
-          {
-            kind: "decision",
-            input: "Review field",
-            actor: "you",
-            since: null,
-            until: null,
-            inputHash: row.inputHash,
-            actions: [
-              {
-                channel: "assignment",
-                kind: "set",
-                subject,
-                field: projection.field,
-                value: proposal.value,
-                label: "Use this value",
-              },
-            ],
-          },
-        ]
-      : [];
-  await getDb(db)
-    .execute(sql`INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, inputs, gaps)
-    VALUES ('fields', ${subject}, 1, 'synthetic', ${"needs_you"}, ${JSON.stringify(used)}::jsonb, ${JSON.stringify(gaps)}::jsonb)
-    ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET inputs="ScopeState".inputs || excluded.inputs, gaps="ScopeState".gaps || excluded.gaps`);
-  await getDb(db).execute(
-    sql`DELETE FROM "ScopeDirty" WHERE "scopeKind"=${"fields"} AND "scopeKey"=${subject}`,
-  );
+  // The field Answer a `fields` job would store (ADR 0036), written directly.
+  const [row] = await getDb(db)
+    .insert(answer)
+    .values({
+      inputHash: `synthetic:${randomUUID()}`,
+      feature: FIELD_SUGGESTION_FEATURE.feature,
+      producer: "model",
+      promptVersion: "synthetic",
+      output: { proposal, outcome: proposal ? "pick" : "none" },
+      model: projection.model ?? "synthetic",
+      costMicros: projection.costMicros,
+      runId: projection.runId ?? null,
+      field: projection.field,
+      recordKey: subject,
+    })
+    .returning({ id: answer.inputHash, inputHash: answer.inputHash });
+  if (!row) throw new Error("Synthetic Answer missing");
   return {
     ...projection,
     id: row.id,

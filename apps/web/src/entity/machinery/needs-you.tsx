@@ -1,240 +1,48 @@
-import { type Entity, entitySchema } from "@cubby/schemas/entity";
-import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
-import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
-import type { NeedsYouPage } from "@cubby/schemas/kernel/work";
+import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import {
-  RecordMachinery,
-  useMachineryActions,
-} from "~/entity/machinery/record-machinery";
-import {
-  mergeReviewFor,
-  ResearchDuplicateMerge,
-} from "~/entity/machinery/research-duplicate-merge";
+import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
+import { useNeedsYouDecision } from "~/entity/machinery/needs-you-triage";
 import { Picker } from "~/entity/picker/picker";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
-import {
-  StaticTable,
-  type StaticTableColumn,
-} from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 const PAGE_SIZE = 50;
 
-type NeedsYouItem = NeedsYouPage["items"][number];
+/** Bulk answers apply to one-record questions only; pairs stay per-pair. */
+const bulkable = (item: NeedsYouQuestionWire) =>
+  item.kind !== "duplicate_or_conflict";
 
-// Discard a draft answer when refreshed evidence changes the displayed question.
-function questionKey(item: NeedsYouItem) {
-  return JSON.stringify([
-    item.shortcode,
-    item.firstGap,
-    item.since,
-    item.actions,
-  ]);
-}
-
-function NeedsYouCluster({
-  entity,
-  item,
-  individual = false,
-  onRefresh,
-}: {
-  entity: Entity;
-  item: NeedsYouItem;
-  individual?: boolean;
-  onRefresh?: () => void;
-}) {
-  const actions = useMachineryActions({ entity, id: item.shortcode });
-  const decision = useMutation(machinery.decide.mutationOptions());
-  const [choice, setChoice] = useState("");
-  const groupActions = item.actions.filter(
-    (action) => action.field === GROUP_ANSWER_FIELD,
-  );
-  const mergeReview = item.actions.flatMap((action) => {
-    const review = mergeReviewFor(action);
-    return review ? [review] : [];
-  })[0];
-  const offered = (
-    individual || item.actions.length <= 2 ? item.actions : groupActions
-  ).filter((action) => !mergeReviewFor(action));
-  // A Drift approval approves one exact proposal: never a whole cluster.
-  const many =
-    !individual &&
-    item.cluster.count > 1 &&
-    !groupActions.length &&
-    !offered.some((action) => action.field === "approval");
-  const inline =
-    !many &&
-    offered.length > 0 &&
-    offered.every((action) => action.field !== "approval");
-  const decided = inline ? decision.isSuccess : actions.decided;
-  const error = inline ? decision.error : actions.error;
-  const Wrapper = individual ? "div" : "li";
-  return (
-    <Wrapper className="py-1">
-      <Row wrap align="center" gap="sm" className="min-h-8 gap-y-1">
-        {!individual ? (
-          <EntityRefLink entity={entity} id={item.shortcode} />
-        ) : null}
-        {!individual && item.descendantCount !== null ? (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            Covers {formatCount(item.descendantCount)}{" "}
-            {item.descendantCount === 1 ? "record" : "records"}
-          </span>
-        ) : !individual && item.cluster.count > 1 ? (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            and {formatCount(item.cluster.count - 1)} more
-          </span>
-        ) : null}
-        {item.stage !== "needs_you" ? (
-          <span className="text-xs text-muted-foreground">
-            {kernelStageLabel(item.stage)}
-          </span>
-        ) : null}
-        {mergeReview && !decided ? (
-          <ResearchDuplicateMerge
-            key={mergeReview.entity}
-            review={mergeReview}
-          />
-        ) : null}
-        {!decided && inline ? (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const action = offered[Number(choice)];
-              if (choice === "" || !action) return;
-              const form = event.currentTarget;
-              decision.mutate(
-                {
-                  entity,
-                  id: item.shortcode,
-                  decisions: [
-                    {
-                      channel: action.channel,
-                      kind: action.kind,
-                      subject: action.subject,
-                      field: action.field,
-                      ...(action.value === undefined
-                        ? {}
-                        : { value: action.value }),
-                    },
-                  ],
-                  basis: {
-                    input: item.firstGap,
-                    since: item.since,
-                    actions: item.actions,
-                  },
-                },
-                {
-                  onSuccess: () => {
-                    form
-                      .closest(individual ? "tr" : "li")
-                      ?.nextElementSibling?.querySelector<HTMLElement>("button")
-                      ?.focus();
-                  },
-                  onError: () => {
-                    setChoice("");
-                    onRefresh?.();
-                  },
-                },
-              );
-            }}
-            className="inline-flex items-center gap-2"
-          >
-            <Picker
-              mode="choose"
-              compact
-              label={`Answer for ${item.shortcode}`}
-              placeholder="Choose an answer"
-              value={choice}
-              onValueChange={(value) => setChoice(value ?? "")}
-              options={offered.map((action, index) => ({
-                value: String(index),
-                label: action.label,
-              }))}
-            />
-            <Button
-              type="submit"
-              size="xs"
-              variant="outline"
-              disabled={choice === "" || decision.isPending}
-            >
-              Apply
-            </Button>
-          </form>
-        ) : !decided &&
-          !many &&
-          offered.some(({ field }) => field === "approval") ? (
-          <span className="text-muted-foreground">
-            Review exact writes under Effect.
-          </span>
-        ) : !decided && !many ? (
-          offered.map((action) => (
-            <Button
-              key={`${action.channel}:${action.kind}:${action.label}`}
-              size="xs"
-              variant="outline"
-              disabled={actions.pending}
-              onClick={() => actions.act(action)}
-            >
-              {action.label}
-            </Button>
-          ))
-        ) : null}
-        <output className="text-xs text-muted-foreground">
-          {decided ? (inline ? "Answered" : actions.notice) : null}
-        </output>
-      </Row>
-      {error ? (
-        <ErrorDisplay
-          error={error}
-          title="this decision"
-          onRetry={
-            inline
-              ? () => {
-                  decision.reset();
-                  onRefresh?.();
-                }
-              : actions.retry
-          }
-        />
-      ) : null}
-      {!individual && item.cluster.count > 1 ? (
-        <Disclosure summary="Review individual records">
-          <Link
-            to="/work"
-            search={{ cluster: item.cluster.key }}
-            className="text-link hover:underline"
-          >
-            Open this review group
-          </Link>
-          <ClusterRecords cluster={item.cluster.key} />
-        </Disclosure>
-      ) : null}
-    </Wrapper>
-  );
-}
-
+/**
+ * One Needs you cluster's open questions, oldest first. Each question answers
+ * on its own card; one-record questions can also be selected and answered
+ * together with an action every selected question offers.
+ */
 export function ClusterRecords({ cluster }: { cluster: string }) {
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<NeedsYouItem[]>([]);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [choice, setChoice] = useState("");
+  const decision = useNeedsYouDecision();
   const bulk = useMutation(machinery.decideCluster.mutationOptions());
   const read = useQuery(
-    machinery.needsYou.queryOptions({ cluster, limit: PAGE_SIZE, offset }),
+    machinery.needsYou.queryOptions({
+      clusterKey: cluster,
+      limit: PAGE_SIZE,
+      offset,
+    }),
   );
+  const reset = () => {
+    setSelected(new Set());
+    setChoice("");
+  };
   if (read.isPending)
     return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
   if (read.isError)
@@ -245,18 +53,22 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
         onRetry={() => void read.refetch()}
       />
     );
-  const entity = entitySchema.safeParse(read.data.items[0]?.entity).data;
-  if (!entity)
+  const items = read.data.items.filter(
+    (item) => !decision.answered.has(item.id),
+  );
+  const count = read.data.groups[0]?.count ?? items.length;
+  if (items.length === 0)
     return (
       <Stack gap="xs">
-        <EmptyState size="inline">No records on this page.</EmptyState>
+        <EmptyState size="inline">
+          Nothing left in this review group.
+        </EmptyState>
         {offset > 0 ? (
           <Button
             size="xs"
             variant="outline"
             onClick={() => {
-              setSelected([]);
-              setChoice("");
+              reset();
               setOffset(0);
             }}
           >
@@ -265,30 +77,14 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
         ) : null}
       </Stack>
     );
-  const chosen = selected;
-  const options =
-    (chosen[0]?.actions.length ?? 0) <= 2
-      ? (chosen[0]?.actions ?? []).filter(
-          (action) =>
-            action.field !== "approval" &&
-            action.field !== GROUP_ANSWER_FIELD &&
-            !mergeReviewFor(action),
-        )
-      : [];
-  const action = choice === "" ? undefined : options[Number(choice)];
-  const compatible =
-    action &&
-    chosen.every(
-      (item) =>
-        item.actions.length <= 2 &&
-        item.actions.some(
-          (candidate) =>
-            candidate.channel === action.channel &&
-            candidate.kind === action.kind &&
-            candidate.field === action.field &&
-            candidate.label === action.label,
-        ),
-    );
+  const chosen = items.filter((item) => selected.has(item.id));
+  // Offer only the answers every selected question shares, by action id.
+  const options = (chosen[0]?.actions ?? []).filter((action) =>
+    chosen.every((item) =>
+      item.actions.some((candidate) => candidate.id === action.id),
+    ),
+  );
+  const action = options.find((option) => option.id === choice);
   return (
     <Stack gap="xs">
       {chosen.length ? (
@@ -296,35 +92,16 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
           className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (choice === "" || !action || !compatible) return;
+            if (!action) return;
             bulk.mutate(
               {
-                cluster,
-                action: {
-                  channel: action.channel,
-                  kind: action.kind,
-                  field: action.field,
-                  label: action.label,
-                },
-                selected: chosen.map((item) => ({
-                  entity,
-                  id: item.shortcode,
-                  basis: {
-                    input: item.firstGap,
-                    since: item.since,
-                    actions: item.actions,
-                  },
-                })),
+                clusterKey: cluster,
+                actionId: action.id,
+                questionIds: chosen.map((item) => item.id),
               },
               {
-                onSuccess: () => {
-                  setSelected([]);
-                  setChoice("");
-                  void read.refetch();
-                },
-                onError: () => {
-                  setSelected([]);
-                  setChoice("");
+                onSettled: () => {
+                  reset();
                   void read.refetch();
                 },
               },
@@ -340,19 +117,17 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             label="Answer selected records"
             placeholder="Choose an answer"
             value={choice}
-            onValueChange={(value) => {
-              setChoice(value ?? "");
-            }}
-            options={options.map((item, index) => ({
-              value: String(index),
-              label: item.label,
+            onValueChange={(value) => setChoice(value ?? "")}
+            options={options.map((option) => ({
+              value: option.id,
+              label: option.label,
             }))}
           />
           <Button
             type="submit"
             size="xs"
             variant="outline"
-            disabled={!compatible || bulk.isPending}
+            disabled={!action || bulk.isPending}
           >
             Apply to selected
           </Button>
@@ -368,93 +143,49 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
           }}
         />
       ) : null}
-      <StaticTable
-        aria-label="Individual decisions"
-        rows={read.data.items}
-        rowKey={(item) => item.shortcode}
-        columns={
-          [
-            {
-              id: "select",
-              header: "Select",
-              cell: (item) => (
-                <Checkbox
-                  aria-label={`Select ${item.shortcode}`}
-                  disabled={item.actions.some(
-                    (action) => action.field === GROUP_ANSWER_FIELD,
-                  )}
-                  checked={selected.some(
-                    (row) => row.shortcode === item.shortcode,
-                  )}
-                  onCheckedChange={(checked) => {
-                    setSelected((previous) =>
-                      checked
-                        ? [...previous, item]
-                        : previous.filter(
-                            (row) => row.shortcode !== item.shortcode,
-                          ),
-                    );
-                    setChoice("");
-                  }}
-                />
-              ),
-            },
-            {
-              id: "record",
-              header: "Record",
-              rowHeader: true,
-              cell: (item) => (
-                <EntityRefLink entity={entity} id={item.shortcode} />
-              ),
-            },
-            {
-              id: "reason",
-              header: "Evidence / reason",
-              cellClassName: "whitespace-normal",
-              cell: (item) => item.firstGap,
-            },
-            {
-              id: "effect",
-              header: "Effect",
-              cellClassName: "whitespace-normal",
-              cell: (item) => (
-                <Disclosure summary="Inspect evidence and effects">
-                  <div className="grid min-w-0 gap-2 text-xs">
-                    <RecordMachinery entity={entity} id={item.shortcode} />
-                  </div>
-                </Disclosure>
-              ),
-            },
-            {
-              id: "answer",
-              header: "Answer",
-              cell: (item) => (
-                <NeedsYouCluster
-                  key={questionKey(item)}
-                  entity={entity}
-                  item={item}
-                  individual
-                  onRefresh={() => void read.refetch()}
-                />
-              ),
-            },
-          ] satisfies StaticTableColumn<NeedsYouItem>[]
-        }
-      />
-      {read.data.count > PAGE_SIZE || offset > 0 ? (
+      <ul aria-label="Individual decisions" className="grid gap-2">
+        {items.map((item) => (
+          <li key={item.id} className="flex min-w-0 items-start gap-2">
+            {bulkable(item) ? (
+              <Checkbox
+                aria-label={`Select ${item.primaryRef.id}`}
+                className="mt-3"
+                checked={selected.has(item.id)}
+                onCheckedChange={(checked) => {
+                  setSelected((previous) => {
+                    const next = new Set(previous);
+                    if (checked) next.add(item.id);
+                    else next.delete(item.id);
+                    return next;
+                  });
+                  setChoice("");
+                }}
+              />
+            ) : null}
+            <div className="min-w-0 flex-1">
+              <NeedsYouCard
+                item={item}
+                showClusterReview={false}
+                pending={decision.pendingKey === item.id}
+                onAnswer={(answer) => decision.apply(item, answer)}
+              />
+            </div>
+          </li>
+        ))}
+      </ul>
+      {count > PAGE_SIZE || offset > 0 ? (
         <Row gap="sm" align="center">
           <span className="text-xs text-muted-foreground">
             Records {formatCount(offset + 1)}–
             {formatCount(offset + read.data.items.length)} of{" "}
-            {formatCount(read.data.count)}
+            {formatCount(count)}
           </span>
           <Button
             size="xs"
             variant="outline"
             disabled={offset === 0}
             onClick={() => {
-              setSelected([]);
-              setChoice("");
+              reset();
               setOffset(Math.max(0, offset - PAGE_SIZE));
             }}
           >
@@ -463,10 +194,9 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
           <Button
             size="xs"
             variant="outline"
-            disabled={offset + read.data.items.length >= read.data.count}
+            disabled={offset + read.data.items.length >= count}
             onClick={() => {
-              setSelected([]);
-              setChoice("");
+              reset();
               setOffset(offset + PAGE_SIZE);
             }}
           >
@@ -477,6 +207,3 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
     </Stack>
   );
 }
-
-export const needsYouSummaryQueryOptions = () =>
-  machinery.needsYou.queryOptions({ summary: true });

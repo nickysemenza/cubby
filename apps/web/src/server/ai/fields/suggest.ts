@@ -71,6 +71,7 @@ import {
   type RawBasis,
   type ResolvedBasis,
 } from "~/server/ai/policy/field-suggest";
+import { insideProduce } from "~/server/ai/produce-ledger";
 import { type AiSelectionUsage, runAiSelection } from "~/server/ai/selection";
 import type { Database } from "~/server/db";
 import { loadFinanceSuggestionContext } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
@@ -87,8 +88,6 @@ import {
   lookupEntityLabels,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { AskAbandonedError, AskUnknownError } from "~/server/kernel/api";
-import { insideProduce } from "~/server/kernel/produce-ledger";
 
 import {
   normalizeSuggestionDraft,
@@ -417,6 +416,12 @@ function skipped(
   };
 }
 
+/** A cached answer whose call went out with no known outcome, or was given up. */
+const UNKNOWN_OUTCOME_ERRORS = new Set([
+  "AskUnknownError",
+  "AskAbandonedError",
+]);
+
 /**
  * A question with no usable answer fails its own target, so its siblings keep
  * theirs. A background producer propagates instead: its Ask records the error
@@ -428,7 +433,7 @@ async function failedDecision(error: UnparsedError): Promise<TargetResolution> {
   const reason =
     error instanceof DecisionChoiceViolationError
       ? "invalid_choice"
-      : error instanceof AskUnknownError || error instanceof AskAbandonedError
+      : error instanceof Error && UNKNOWN_OUTCOME_ERRORS.has(error.name)
         ? "unknown_outcome"
         : null;
   if (!reason) throw error;

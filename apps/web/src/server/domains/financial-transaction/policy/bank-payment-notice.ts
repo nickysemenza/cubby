@@ -5,9 +5,3 @@
  * `BankPaymentNotices` when the kernel module is composed.
  */
 export const paymentNoticePrefix = "work:payment-notice:";
-
-/** What one notice still waits on; `null` when it waits on nothing. */
-export type BankPaymentNoticePlan = {
-  reason: string;
-  until: Date | null;
-} | null;

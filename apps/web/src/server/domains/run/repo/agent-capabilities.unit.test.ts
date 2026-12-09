@@ -8,7 +8,6 @@ it.each([
   ["ai_funding.reset_funding_refusal", {}],
   ["run.lifecycle", { controlAction: "resume" }],
   ["machinery.decide_cluster", { remember: true }],
-  ["machinery.drain_now", {}],
   ["machinery.decide", {}],
   ["purchase_import.mail_resolve", { disposition: { kind: "unrelated" } }],
   ["entity.merge", { entity: "ingredient" }],
@@ -18,13 +17,6 @@ it.each([
   ["nutrition.delete_cookbook", {}],
   ["entity.delete", {}],
   ["entity.bulk_discard", {}],
-  [
-    "machinery.decide",
-    {
-      entity: "financialTransaction",
-      decisions: [{ channel: "identity", kind: "same" }],
-    },
-  ],
 ] satisfies Array<[string, AgentToolArguments]>)(
   "requires the member for %s",
   (action, input) => {

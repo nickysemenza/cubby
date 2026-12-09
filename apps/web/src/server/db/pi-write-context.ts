@@ -44,10 +44,6 @@ export function withPiPublicationCheck<T>(
 export const piPublicationCheck = () =>
   publication.getStore() ?? scope.getStore()?.publication;
 
-export async function recordPiWrites(db: Database, ids: readonly string[]) {
-  if (ids.length) await piPublicationCheck()?.([], [...ids], db);
-}
-
 /** A real conflict between claimed records is settled on the retained Email. */
 export class PiEvidenceHold extends Error {
   constructor(

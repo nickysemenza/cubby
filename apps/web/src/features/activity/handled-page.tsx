@@ -8,16 +8,13 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useState } from "react";
 
 import { AuditLogList } from "~/entity/audit-log/audit-log-list";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
 import { FindSuggestionsDialog } from "~/entity/suggestions/find-suggestions-dialog";
-import { AutomaticChanges } from "~/entity/suggestions/queue/automatic-changes";
-import { PendingSuggestions } from "~/entity/suggestions/queue/pending-suggestions";
-import { ScopeChips } from "~/entity/suggestions/queue/scope-chips";
-import { parseRecordParam } from "~/entity/suggestions/queue/suggestions-search";
 import {
   SweepStatusLine,
   useRunningSweep,
-} from "~/entity/suggestions/queue/sweep-status";
+} from "~/entity/suggestions/sweep-status";
 import { formatInstant } from "~/lib/date-format";
 import { Picker } from "~/ui/forms/picker";
 import { RemoveButton } from "~/ui/forms/remove-button";
@@ -25,7 +22,11 @@ import { Button } from "~/ui/primitives/button";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { type HandledSearch, wayfindingDomain } from "./handled-search";
+import {
+  type HandledSearch,
+  parseRecordParam,
+  wayfindingDomain,
+} from "./handled-search";
 
 const kindsOn = (domain: WayfindingDomain | undefined) =>
   auditEntitySchema.options.filter(
@@ -44,11 +45,7 @@ const WHO_OPTIONS = [
   { value: "cubby", label: "Cubby" },
 ];
 
-/**
- * One receipts log by household day: what people, agents and Cubby changed.
- * An explicit record, family, Run or Sweep scope opens that scope's pending
- * Suggestions instead.
- */
+/** One receipts log by household day: what people, agents and Cubby changed. */
 export function HandledPage({
   search,
   onSearch,
@@ -60,18 +57,14 @@ export function HandledPage({
   const runningSweep = useRunningSweep(!search.sweep);
   const sweep = search.sweep ?? runningSweep;
   const cubbyOnly =
-    search.status === "automatic" ||
-    search.status === "applied_automatically" ||
-    Boolean(search.auditFamily);
-  const scoped =
-    !cubbyOnly &&
-    Boolean(search.record || search.family || search.runId || search.sweep);
-  const recordCode = parseRecordParam(search.record)?.code;
+    search.status === "automatic" || search.status === "applied_automatically";
+  const record = parseRecordParam(search.record);
+  const recordCode = record?.code;
   const domainKinds = search.domain ? kindsOn(search.domain) : undefined;
   return (
     <Page
       variant="list"
-      title={scoped ? "Pending suggestions" : "Handled"}
+      title="Handled"
       layout="full"
       bodyGutter="standard"
       actions={
@@ -89,96 +82,118 @@ export function HandledPage({
       />
       <Stack gap="sm">
         {sweep ? <SweepStatusLine key={sweep} runId={sweep} /> : null}
-        <ScopeChips
-          record={search.record}
-          onClear={() => onSearch({ record: undefined })}
-        />
+        {record ? (
+          <RecordChip
+            entity={record.entity}
+            code={record.code}
+            onClear={() => onSearch({ record: undefined })}
+          />
+        ) : null}
         {search.since ? (
           <SinceChip
             since={search.since}
             onClear={() => onSearch({ since: undefined }, true)}
           />
         ) : null}
-        {scoped ? (
-          <PendingSuggestions key={JSON.stringify(search)} search={search} />
-        ) : (
-          <>
-            <Row gap="sm" align="center" wrap>
+        <Row gap="sm" align="center" wrap>
+          <Picker
+            mode="segmented"
+            label="Changed by"
+            compact
+            options={WHO_OPTIONS}
+            value={cubbyOnly ? "cubby" : "all"}
+            onValueChange={(value) =>
+              onSearch(
+                value === "cubby"
+                  ? { status: "automatic" }
+                  : { status: undefined },
+                true,
+              )
+            }
+          />
+          {cubbyOnly ? null : (
+            <>
               <Picker
-                mode="segmented"
-                label="Changed by"
-                compact
-                options={WHO_OPTIONS}
-                value={cubbyOnly ? "cubby" : "all"}
+                mode="choose"
+                label="Domain"
+                placeholder="All domains"
+                clearable
+                options={DOMAIN_OPTIONS}
+                value={search.domain ?? null}
                 onValueChange={(value) =>
                   onSearch(
-                    value === "cubby"
-                      ? { status: "automatic" }
-                      : { status: undefined, auditFamily: undefined },
+                    {
+                      domain: wayfindingDomain.safeParse(value).data,
+                      entityKind: undefined,
+                    },
                     true,
                   )
                 }
+                className="w-40"
               />
-              {cubbyOnly ? null : (
-                <>
-                  <Picker
-                    mode="choose"
-                    label="Domain"
-                    placeholder="All domains"
-                    clearable
-                    options={DOMAIN_OPTIONS}
-                    value={search.domain ?? null}
-                    onValueChange={(value) =>
-                      onSearch(
-                        {
-                          domain: wayfindingDomain.safeParse(value).data,
-                          entityKind: undefined,
-                        },
-                        true,
-                      )
-                    }
-                    className="w-40"
-                  />
-                  <Picker
-                    mode="choose"
-                    label="Record kind"
-                    placeholder="All records"
-                    clearable
-                    options={kindsOn(search.domain).map((kind) => ({
-                      value: kind,
-                      label: entityRoster[kind].plural,
-                    }))}
-                    value={search.entityKind ?? null}
-                    onValueChange={(value) =>
-                      onSearch(
-                        { entityKind: auditEntitySchema.safeParse(value).data },
-                        true,
-                      )
-                    }
-                    className="w-44"
-                  />
-                </>
-              )}
-            </Row>
-            {cubbyOnly ? (
-              <AutomaticChanges
-                key={search.auditFamily ?? "all"}
-                auditFamily={search.auditFamily}
-                record={recordCode}
+              <Picker
+                mode="choose"
+                label="Record kind"
+                placeholder="All records"
+                clearable
+                options={kindsOn(search.domain).map((kind) => ({
+                  value: kind,
+                  label: entityRoster[kind].plural,
+                }))}
+                value={search.entityKind ?? null}
+                onValueChange={(value) =>
+                  onSearch(
+                    { entityKind: auditEntitySchema.safeParse(value).data },
+                    true,
+                  )
+                }
+                className="w-44"
               />
-            ) : (
-              <AuditLogList
-                key={`${search.domain ?? ""}:${search.entityKind ?? ""}`}
-                showEntityLink
-                entityKind={search.entityKind}
-                entityKinds={search.entityKind ? undefined : domainKinds}
-                entityId={recordCode}
-              />
-            )}
-          </>
+            </>
+          )}
+        </Row>
+        {cubbyOnly ? (
+          <AuditLogList
+            cubbyChanges
+            channel="system"
+            showEntityLink
+            entityId={recordCode}
+          />
+        ) : (
+          <AuditLogList
+            key={`${search.domain ?? ""}:${search.entityKind ?? ""}`}
+            showEntityLink
+            entityKind={search.entityKind}
+            entityKinds={search.entityKind ? undefined : domainKinds}
+            entityId={recordCode}
+          />
         )}
       </Stack>
     </Page>
+  );
+}
+
+/** The record the log is scoped to, removable. */
+function RecordChip({
+  entity,
+  code,
+  onClear,
+}: {
+  entity: NonNullable<ReturnType<typeof parseRecordParam>>["entity"];
+  code: string;
+  onClear: () => void;
+}) {
+  return (
+    <span className="inline-flex w-fit items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 text-xs">
+      <span className="text-muted-foreground">Record</span>
+      <EntityRefLink entity={entity} id={code} />
+      <RemoveButton
+        type="button"
+        aria-label="Clear record scope"
+        onClick={onClear}
+        className="rounded-sm text-muted-foreground"
+      />
+    </span>
   );
 }
 

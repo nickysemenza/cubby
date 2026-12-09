@@ -4,9 +4,9 @@ import { capturedFieldInput } from "@cubby/schemas/ai-evaluation";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { z } from "zod";
 
-import { canonicalJson } from "~/server/kernel/keys";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
-import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
+import { refusedBeforeSending } from "~/server/ai/produce-ledger";
+import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
+import { canonicalJson } from "~/server/lib/canonical-json";
 
 import type { AiFeature } from "./policy/features";
 

@@ -147,7 +147,7 @@ export function useFindSuggestionsAction({
             onStarted={(runId) =>
               void navigate({
                 to: "/work/handled",
-                search: { family: "field", sweep: runId },
+                search: { sweep: runId },
               })
             }
           />

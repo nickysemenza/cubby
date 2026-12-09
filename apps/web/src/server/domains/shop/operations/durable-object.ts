@@ -5,7 +5,8 @@ import { SqlDurableObject } from "~/server/durable-sql-object";
 import {
   gateStatus,
   quietHoursEndAt,
-} from "~/server/machinery/provider-gate/policy";
+} from "~/server/machinery/cron-gate/policy";
+import { BACKGROUND_JOB_MESSAGE_VERSION } from "~/server/worker/background-jobs";
 
 import type {
   ShopOrders,
@@ -373,13 +374,16 @@ export class ShopAccountDurableObject
     runId: string,
     generation: number,
   ): Promise<boolean> {
-    const runNamespace = this.env.RUN;
-    if (!runNamespace) return false;
+    const queue = this.env.BACKGROUND_QUEUE;
+    if (!queue) return false;
     try {
-      const stub = runNamespace.get(runNamespace.idFromName(runId), {
-        locationHint: "wnam",
+      await queue.send({
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "run_step",
+        runId,
+        purpose: "shop_sync",
+        reason: "shop_prefetch",
       });
-      await stub.wake("shop_prefetch", undefined, { generation });
       return true;
     } catch (error) {
       log.error("shop_run_wake_failed", {

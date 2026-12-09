@@ -1,4 +1,1 @@
-export {
-  seedImageAnswerCost,
-  seedImageExecutionReceipts,
-} from "../testing/image-execution.fixtures";
+export { seedImageExecutionReceipts } from "../testing/image-execution.fixtures";

@@ -1,4 +1,3 @@
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import type { EnumIcon, EnumRole } from "@cubby/shared/enum-palette";
 import { cn } from "cn";
 import type { ReactNode } from "react";
@@ -12,6 +11,7 @@ import { BooleanValue, EnumPill } from "~/ui/primitives/enum-pill";
 import JsonRenderer from "~/ui/primitives/json-renderer";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyPopover } from "~/ui/primitives/popover";
+import type { RecordStage } from "~/ui/primitives/record-stage";
 
 export type ScalarDisplayValue =
   | { kind: "empty"; raw: null | undefined }
@@ -20,7 +20,7 @@ export type ScalarDisplayValue =
    * stored value for copy, sort, and filter seeds. */
   | {
       kind: "enum";
-      stage?: KernelStage;
+      stage?: RecordStage;
       raw: string;
       label: string;
       color: string;

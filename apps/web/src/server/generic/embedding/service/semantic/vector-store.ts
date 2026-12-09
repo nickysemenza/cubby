@@ -8,7 +8,7 @@ import { chunk } from "es-toolkit";
 import { z } from "zod";
 
 import { getVectorIndex } from "~/server/cf-env";
-import { WorkRetryableError } from "~/server/kernel/work-errors";
+import { WorkRetryableError } from "~/server/errors/work-errors";
 
 export { entityVectorId } from "~/server/generic/embedding/repo/semantic/hash";
 

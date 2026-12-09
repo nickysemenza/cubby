@@ -58,11 +58,21 @@ export function EntityPill({
     { entityKind: entity, entityId: id },
     emoji ? null : (displayImage ?? undefined),
   );
+  const displayName = parent
+    ? name
+    : titleWithoutQualifier(name, qualifier ?? null);
+  const displayQualifier =
+    parent ??
+    (slots.qualifier &&
+    qualifier &&
+    qualifier.trim().toLowerCase() !== displayName.trim().toLowerCase()
+      ? qualifier
+      : null);
   return (
     <RecordPill
-      name={parent ? name : titleWithoutQualifier(name, qualifier ?? null)}
+      name={displayName}
       type={slots.type ? recordTypeCode(entity) : null}
-      qualifier={parent ?? (slots.qualifier ? qualifier : null)}
+      qualifier={displayQualifier}
       fact={slots.fact ? fact : null}
       state={state}
       replaced={replaced}

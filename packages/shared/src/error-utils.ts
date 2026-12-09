@@ -61,6 +61,8 @@ export const AppErrors = {
   // A machinery decision the record's read does not offer, or an entity without machinery.
   MACHINERY_DECISION_NOT_OFFERED: "BAD_REQUEST",
   RECORD_WORK_STALE: "CONFLICT",
+  // A provider gate key without a known `<provider>:` prefix.
+  PROVIDER_GATE_KEY_INVALID: "BAD_REQUEST",
   // Research for a field Cubby does not fill, from outside a member session, or with an invalid value.
   FIELD_RESEARCH_REFUSED: "BAD_REQUEST",
   OPERATION_METHOD_NOT_ALLOWED: "METHOD_NOT_ALLOWED",

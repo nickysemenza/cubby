@@ -2,7 +2,6 @@ import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { financialAccount } from "~/server/db/schema";
 import {
@@ -47,50 +46,6 @@ const owners = {
     }
   >
 >;
-
-type SourceOwners = Partial<
-  Record<
-    ShortcodeEntity,
-    { source: (id: SQL) => SQL; shared?: (id: SQL) => SQL }
-  >
->;
-
-const sourceOwnersFor = (table: SourceOwners, entity: ShortcodeEntity) =>
-  table[entity];
-
-/** A variable-record source resolves the same authority as a static source. */
-export const workRecordAuthority = (
-  kind: SQL,
-  id: SQL,
-  acceptedOwners?: string,
-) => {
-  const tables = {
-    financialAccount: "FinancialAccount",
-    vendorAccount: "VendorAccount",
-    email: "Email",
-  };
-  const scopedOwners = Object.entries(owners).map(([entity, declaration]) => {
-    const table = Object.entries(tables).find(([key]) => key === entity)?.[1];
-    const scope = declaration.source(id, acceptedOwners);
-    return sql`WHEN ${entity} THEN ${
-      table
-        ? sql`(SELECT ${scope} FROM ${sql.identifier(table)} WHERE ${sql.identifier(table)}.id = ${id} AND ${notDeleted(table)})`
-        : scope
-    }`;
-  });
-  return {
-    owners: sql`CASE ${kind} ${sql.join(scopedOwners, sql` `)} ELSE ARRAY[]::uuid[] END`,
-    shared: sql`CASE WHEN ${kind} = ${"image"} THEN ${workImageIsShared(id)}
-      ELSE NOT (${kind} = ANY(${textArrayParam(Object.keys(owners))})) END`,
-  };
-};
-
-export const workSourceAuthority = (entity: ShortcodeEntity, id: SQL) => {
-  const entry = sourceOwnersFor(owners, entity);
-  return entry
-    ? { owners: entry.source(id), shared: entry.shared?.(id) ?? false }
-    : { owners: sql`ARRAY[]::uuid[]`, shared: true };
-};
 
 export const workTenderOwners = (
   entity: "purchase" | "expense" | "financialAccount" | "financialTransaction",

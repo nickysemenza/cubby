@@ -1,10 +1,10 @@
-import { enterWriteTransaction } from "~/server/kernel/gate";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { buildEntity } from "tooling/factories/build";
 import { createBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
 import { createPurchaseEventRecords } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { moneyToMinor, minorToMoney } from "@cubby/shared";
 import { randomUUID, createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { generateShortcode, type ShortcodeType } from "@cubby/shared";
 import {
@@ -24,7 +24,6 @@ import {
 } from "~/server/db/helpers/core";
 import {
   ledgerParty,
-  recordKey,
   orderMail,
   product,
   inventoryEntry,
@@ -51,10 +50,6 @@ import {
   shipmentSourceCapture,
   shipmentSourcePackage,
 } from "~/server/db/schema";
-import { emailEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
-import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
-import { shipmentPackageEvidence } from "~/server/domains/shipment/repo/shipment-event";
-import { jsonSnapshot } from "~/server/lib/canonical-json";
 import { entityAttachment } from "~/server/db/retained-tables";
 import { writeOutcomeReceipts } from "~/server/domains/purchase-import/service/run-outcome.fixtures";
 import {
@@ -748,13 +743,13 @@ export async function seedPerformanceCorpus(
     ]);
   };
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     // A full corpus exceeds Postgres's bind limit with three binds per row.
     // One JSON input preserves the bulk write and its ordinary FK/unique checks.
     await tx.execute(sql`
       INSERT INTO "Entity" ("id", "kind", "shortcode")
       SELECT "id"::uuid, "kind", "shortcode"
-      FROM jsonb_to_recordset(${JSON.stringify(identities.filter((row) => !["purchase", "expense", "financialTransaction", "shipment", "email"].includes(row.kind)))}::jsonb)
+      FROM jsonb_to_recordset(${JSON.stringify(identities.filter((row) => !["purchase", "expense", "financialTransaction"].includes(row.kind)))}::jsonb)
         AS identities("id" text, "kind" text, "shortcode" text)
     `);
     await tx.insert(vendor).values(suppliers);
@@ -771,23 +766,16 @@ export async function seedPerformanceCorpus(
     const { splitFieldsValues } =
       await import("~/server/ai/fields/repo/field-decisions");
     const { fieldsPlanOf } = await import("~/server/ai/fields/repo/plan");
-    const { append, decide, reconcileNow } =
-      await import("~/server/kernel/api");
-    const { evidenceRow, recordIdentity } =
-      await import("~/server/kernel/declare");
-    const preparedProducts = products.map((row) => ({
-      row,
-      fields: splitFieldsValues(fieldsPlanOf("product"), row),
-    }));
-    await batches(
-      preparedProducts.map(({ fields }) => fields.authored),
-      (rows) => tx.insert(product).values(rows),
-    );
-    await decide(
+    const { appendDecisions } =
+      await import("~/server/ai/fields/repo/append-decisions");
+    await batches(products, (rows) => tx.insert(product).values(rows));
+    await appendDecisions(
       databaseForTransaction(tx),
       context.actorContext,
-      preparedProducts.flatMap(({ row, fields }) =>
-        Object.entries(fields.owned).map(([field, value]) => ({
+      products.flatMap((row) =>
+        Object.entries(
+          splitFieldsValues(fieldsPlanOf("product"), row).owned,
+        ).map(([field, value]) => ({
           channel: "assignment" as const,
           kind: value == null ? ("none" as const) : ("set" as const),
           subject: `product:${row.id}`,
@@ -796,16 +784,6 @@ export async function seedPerformanceCorpus(
         })),
       ),
     );
-    for (let offset = 0; offset < products.length; offset += 50) {
-      const outcomes = await reconcileNow(
-        databaseForTransaction(tx),
-        products
-          .slice(offset, offset + 50)
-          .map((row) => ({ kind: "fields", key: `product:${row.id}` })),
-      );
-      const failed = outcomes.find((outcome) => outcome.status === "failed");
-      if (failed) throw failed.cause ?? new Error(failed.error);
-    }
     await batches(links, (rows) => tx.insert(entityLink).values(rows));
     await batches(inventory, (rows) => tx.insert(inventoryEntry).values(rows));
     // Run-routed Purchases reference their Run.
@@ -819,61 +797,7 @@ export async function seedPerformanceCorpus(
       );
       remapRecords(rows, saved);
     });
-    await batches(parcels, async (rows) => {
-      const headers = rows.map((row) => {
-        if (!row.id) throw new Error("Synthetic parcel identity missing");
-        return { key: `synthetic-volume:${row.id}`, row };
-      });
-      await append(
-        databaseForTransaction(tx),
-        headers.map(({ key, row }) =>
-          evidenceRow(shipmentPackageEvidence, {
-            id: recordIdentity(
-              { kind: "shipment", key },
-              "ShipmentPackageObservation",
-              key,
-            ),
-            scopeKey: key,
-            sourceKey: "manual",
-            packageKey: key,
-            actorUserId: userId,
-            values: jsonSnapshot.parse({
-              name: row.name,
-              purchaseId: row.purchaseId,
-              trackingNumber: row.trackingNumber,
-              purpose: row.purpose,
-            }),
-            manual: true,
-          }),
-        ),
-      );
-      const outcomes = await reconcileNow(
-        databaseForTransaction(tx),
-        headers.map(({ key }) => ({ kind: "shipment", key })),
-      );
-      const failed = outcomes.find((outcome) => outcome.status === "failed");
-      if (failed) throw failed.cause ?? new Error(failed.error);
-      const published = await tx
-        .select({ row: shipment, key: recordKey.scopeKey })
-        .from(recordKey)
-        .innerJoin(shipment, eq(shipment.id, recordKey.entityId))
-        .where(
-          and(
-            eq(recordKey.entity, "shipment"),
-            eq(recordKey.scopeKind, "shipment"),
-            inArray(
-              recordKey.scopeKey,
-              headers.map(({ key }) => key),
-            ),
-          ),
-        );
-      const saved = headers.map(({ key }) => {
-        const found = published.find((entry) => entry.key === key);
-        if (!found) throw new Error("Synthetic parcel was not published");
-        return found.row;
-      });
-      remapRecords(rows, saved);
-    });
+    await batches(parcels, (rows) => tx.insert(shipment).values(rows));
     await tx.insert(shipmentSourceCapture).values(trackingCapture);
     await batches(packages, (rows) =>
       tx.insert(shipmentSourcePackage).values(rows),
@@ -899,38 +823,7 @@ export async function seedPerformanceCorpus(
       tx.insert(entityAttachment).values(rows),
     );
     await batches(mails, (rows) => tx.insert(orderMail).values(rows));
-    await batches(emails, async (rows) => {
-      await append(
-        databaseForTransaction(tx),
-        rows.map((row) => {
-          const {
-            classification: _classification,
-            classificationStage: _stage,
-            classificationReason: _reason,
-            classificationVersion: _version,
-            ...source
-          } = row;
-          return evidenceRow(emailEvidence, source);
-        }),
-      );
-      await append(
-        databaseForTransaction(tx),
-        rows.map((row) => {
-          if (!row.id) throw new Error("Synthetic Email identity missing");
-          if (!row.classification)
-            throw new Error("Synthetic Email classification missing");
-          return evidenceRow(emailPredictionEvidence, {
-            emailId: row.id,
-            checksum: row.checksum,
-            classification: row.classification,
-            stage: row.classificationStage ?? null,
-            reason: row.classificationReason ?? null,
-            classificationVersion: row.classificationVersion ?? null,
-            application: "applied",
-          });
-        }),
-      );
-    });
+    await batches(emails, (rows) => tx.insert(email).values(rows));
     await batches(transactions, async (rows) => {
       const inputs = rows.map((row) => {
         const account = tenders.find((account) => account.id === row.accountId);
@@ -975,14 +868,14 @@ export async function seedPerformanceCorpus(
     await batches(receipts, (rows) =>
       writeOutcomeReceipts(databaseForTransaction(tx), rows),
     );
+    // Email state is reconciled by its owning module (ADR 0036), which
+    // publishes each Email's relationship facts.
+    const { reconcileEmail } =
+      await import("~/server/domains/email/repo/reconcile-email");
+    for (const row of emails)
+      await reconcileEmail(databaseForTransaction(tx), row.id!);
     await batches(audits, (rows) =>
       logAuditEntries(tx, context.actorContext, rows),
-    );
-    await batches(emails, (rows) =>
-      reconcileNow(
-        databaseForTransaction(tx),
-        rows.map((row) => ({ kind: "emailState", key: row.id! })),
-      ),
     );
     // Immediate reads must see the new volume, rather than waiting for autoanalyze.
     await tx.execute(

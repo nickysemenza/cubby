@@ -15,6 +15,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   entityAttachment,
   expense,
@@ -38,7 +39,6 @@ import {
   syncChangedEffectivePrices,
 } from "~/server/domains/product/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/server/domains/product/repo/pricing";
-import { householdWrite, isHouseholdWriteBusy } from "~/server/kernel/api";
 
 /** Foreign, non-manual live Purchases: the only ones a snap can move. */
 const foreignPurchases = (ids: readonly PurchaseId[]) =>
@@ -98,7 +98,7 @@ async function snapForeignPurchasesFx(
       );
     }
 
-    return await householdWrite(db, (database) =>
+    return await withMoneyLock(db, (database) =>
       withTransaction(database, async (tx) => {
         const purchases = await tx
           .select({
@@ -262,9 +262,7 @@ async function snapForeignPurchasesFx(
       }),
     );
   } catch (error) {
-    if (!isHouseholdWriteBusy(error)) {
-      Sentry.captureException(scrubbedError(error));
-    }
+    Sentry.captureException(scrubbedError(error));
     return 0;
   }
 }

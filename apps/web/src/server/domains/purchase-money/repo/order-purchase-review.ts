@@ -43,6 +43,7 @@ import { minorToDollarsSql } from "~/server/db/computed/money";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email as emailTable,
   expense,
@@ -79,7 +80,6 @@ import { sourceObservationIdentityMatches } from "~/server/domains/purchase-mone
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 /** Most existing-order candidates a claim shows of each kind. */
 export const ORDER_REVIEW_CANDIDATES_MAX = 5;
@@ -873,10 +873,7 @@ export async function bookUnconfirmedOrder(
 ): Promise<ShortcodeFor<"purchase"> | null> {
   if (!input.actor.runId)
     throw new Error("A notice Purchase is written under its mail import Run");
-  await enterWriteTransaction(tx, {
-    lane: "money",
-    mode: input.memberRequested ? "member" : "background",
-  });
+  await acquireMoneyLock(tx);
   await lockPartySettlement(tx, input.ledgerPartyId);
   const owner = await purchaseOwnerFor(tx, {
     vendorId: input.vendorId,

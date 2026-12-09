@@ -1,35 +1,11 @@
-import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  isTransaction,
-} from "~/server/db/helpers/core";
-import { vendor } from "~/server/db/schema";
-import { enterHouseholdGate, changed } from "~/server/kernel/api";
-
-const vendorDatabase = (db: Database | DrizzleTransaction) =>
-  isTransaction(db) ? databaseForTransaction(db) : db;
+import type { DrizzleTransaction } from "~/server/db";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 
 /**
- * Take the household write gate before writing a Vendor's names. Reconcilers
- * read Vendors by name and alias, so the write reports its keys; the gate must
- * be the transaction's first lock, and entering refuses a transaction that
- * already holds another one.
+ * Take the money lock before writing a Vendor's names. Purchase
+ * reconciliation matches Vendors by name and alias under the same lock, so a
+ * rename never interleaves with a match (ADR 0036).
  */
-export async function enterVendorNameWrite(db: Database | DrizzleTransaction) {
-  await enterHouseholdGate(vendorDatabase(db));
-}
-
-/** Report a Vendor whose names a writer set, with its row before the write. */
-export async function reportVendorNameWrite(
-  db: Database | DrizzleTransaction,
-  id: string,
-  columns: readonly string[],
-  before?: typeof vendor.$inferSelect,
-) {
-  await changed(vendorDatabase(db), {
-    table: vendor,
-    ids: [id],
-    columns,
-    before: before ? [before] : [],
-  });
+export async function enterVendorNameWrite(tx: DrizzleTransaction) {
+  await acquireMoneyLock(tx);
 }

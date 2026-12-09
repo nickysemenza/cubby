@@ -101,7 +101,12 @@ import {
   type IncomingEdge,
   type IncomingEdgeKey,
 } from "~/server/db/entity-incoming-edges";
-import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  unwrapDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -192,8 +197,6 @@ import {
   type ShortcodeTable,
 } from "~/server/generic/shortcode/repo/shortcode-tables";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { withdrawUnknownAsks } from "~/server/kernel/ask-retry-publication";
-import { householdWrite } from "~/server/kernel/gate";
 
 /** The attachment role already chose gallery storage for this target. */
 const galleryTarget = (entity: AttachableImageEntity): GalleryEntity => {
@@ -1997,20 +2000,6 @@ const deleteImagesTx = async (
 
   const ids = rows.map((row) => row.id);
   await cancelCoverLookupsForDeletedImages(tx, ids);
-  const { rows: retiredAsks } = await tx.execute<{
-    id: string;
-    state: string;
-  }>(sql`
-    UPDATE "Ask" a SET "cancelledAt" = coalesce(a."cancelledAt", now()),
-      "claimToken" = NULL, "claimDeadline" = NULL
-    FROM "ImageProcessingJob" j
-    WHERE j."imageId" = ANY(${uuidArrayParam(ids)})
-      AND j."askId" = a.id AND a."cancelledAt" IS NULL AND a."answeredAt" IS NULL RETURNING a.id, a.state`);
-  await withdrawUnknownAsks(
-    tx,
-    retiredAsks.filter((row) => row.state === "unknown").map(({ id }) => id),
-    true,
-  );
 
   const derivatives = await tx
     .select({ id: imageDerivative.id, key: imageDerivative.key })
@@ -2365,14 +2354,10 @@ export async function withImageVerificationScope<T>(
   work: (database: Database, delegated: boolean) => Promise<T>,
 ) {
   if (!hasPiWriteScope()) return work(db, false);
-  return householdWrite(
-    db,
-    async (tx) => {
-      await checkPiWriteScope(tx);
-      return work(tx, true);
-    },
-    { lane: "catalog" },
-  );
+  return withTransactionDatabase(db, async (tx) => {
+    await checkPiWriteScope(tx);
+    return work(tx, true);
+  });
 }
 
 export const updateImageIntegrity = async (

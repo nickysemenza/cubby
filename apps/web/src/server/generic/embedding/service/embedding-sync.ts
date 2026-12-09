@@ -12,7 +12,11 @@ import {
   selectPendingEmbeddingBatch,
   selectRetiredVectorTombstones,
 } from "~/server/generic/search/repo/search-document";
-import type { Claim, Json, PassResult } from "~/server/kernel/define";
+import type {
+  DirectPageClaim,
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 import {
   productionEmbeddingRefreshPort,
   type EmbeddingRefreshPort,
@@ -31,10 +35,10 @@ const DELETE_BATCH_SIZE = 100;
  */
 export async function syncEmbeddings(
   db: Database,
-  cursor: Json | null,
-  claim?: Claim,
+  cursor: PageJson | null,
+  claim?: DirectPageClaim,
   port: EmbeddingRefreshPort = productionEmbeddingRefreshPort,
-): Promise<PassResult> {
+): Promise<DirectPageResult> {
   if (!port.configured()) return { cursor, done: true };
 
   const config = port.config();

@@ -4,8 +4,6 @@ import {
   financeAnomalies,
   recordTrace,
   traceInput,
-  nocTopology,
-  nocTopologyInput,
   overviewInput,
   sourcesOverview,
   qualityOverview,
@@ -48,17 +46,6 @@ export const observabilityContract = defineContract(
       output: recordTrace,
       description:
         "Trace a record to its source evidence, booking and fulfillment.",
-    }),
-    nocTopology: query({
-      readPolicy: "strong",
-      input: nocTopologyInput,
-      output: nocTopology,
-      description:
-        "Live architecture, evidence flows and runtime health for a window or vendor. Quiet hours serve the retained slice.",
-      cache: {
-        tags: [["machinery"], ["providerGate"]],
-        profile: "live-status",
-      },
     }),
     sourcesOverview: query({
       readPolicy: "strong",

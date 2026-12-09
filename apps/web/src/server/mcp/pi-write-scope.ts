@@ -1,3 +1,7 @@
+import {
+  decisionActorKind,
+  recordScopeKey,
+} from "@cubby/schemas/field-provenance";
 import { financialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
@@ -5,7 +9,6 @@ import {
   type AgentToolArguments,
   type scriptOperationScope,
 } from "@cubby/schemas/import-run-agent";
-import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import { mailReadOut, mailResolveInput } from "@cubby/schemas/mailbox-research";
 import { proposePhotoGroupsInput } from "@cubby/schemas/photo-import-run";
 import {
@@ -67,7 +70,6 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { RunDelegation } from "~/server/http/authenticate";
-import { recordSubject } from "~/server/kernel/keys";
 
 const notAssigned = () =>
   createAppError(
@@ -116,7 +118,6 @@ export async function assertPiWriteScope(
       party: run.ledgerPartyId,
       generation: run.dispatchEventId,
       purpose: run.purpose,
-      commitSeq: run.commitSeq,
     })
     .from(run)
     .where(
@@ -130,7 +131,6 @@ export async function assertPiWriteScope(
     .for("no key update");
   if (
     !owner ||
-    owner.commitSeq === null ||
     (owner.purpose !== "mail_import" && owner.purpose !== "photo_inventory") ||
     !delegation.generation ||
     owner.generation !== delegation.generation
@@ -370,7 +370,7 @@ async function checkMailScope(
           ),
         )
     : [];
-  if (action === "suggestions.research" || action === "machinery.decide") {
+  if (action === "field_authority.research") {
     requireAssigned(!args.run || args.run === owner.shortcode);
     return checkMailRecord(args);
   }
@@ -475,7 +475,7 @@ async function checkPhotoScope(
     );
     return;
   }
-  if (action === "suggestions.research" || action === "machinery.decide") {
+  if (action === "field_authority.research") {
     requireAssigned(
       args.entity === "image" &&
         typeof args.id === "string" &&
@@ -589,7 +589,7 @@ async function checkProductMerge(
       "identity_ambiguity",
       "The claimed Products lack a shared, verified variant identifier. Review the possible duplicate.",
     );
-  const subject = recordSubject("product", retire);
+  const subject = recordScopeKey("product", retire);
   const [choice] = await q
     .select({ id: decision.id })
     .from(decision)

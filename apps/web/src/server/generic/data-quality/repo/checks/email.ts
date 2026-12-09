@@ -1,3 +1,4 @@
+import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { eq, getTableColumns, sql, Subquery } from "drizzle-orm";
 
@@ -14,7 +15,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const EMAIL_QUALITY_RULES_VERSION = 3;
+const EMAIL_QUALITY_RULES_VERSION = 4;
 
 type EmailQualityRecord = Awaited<
   ReturnType<typeof loadEmailQualityRecords>
@@ -31,8 +32,13 @@ export const emailChecks = defineStoredEntityChecks({
   load: loadEmailQualityRecords,
   checks: {
     email_relevance_undecided: when(
-      (r) => !r.historyHeld && !r.linked && !r.completedImport,
-      observed((r) => r.classification !== "uncertain"),
+      (r) => !r.historyHeld,
+      observed(
+        (r) =>
+          r.linked ||
+          r.completedImport ||
+          (r.classification !== null && r.classification !== "uncertain"),
+      ),
     ),
     email_original_missing: when(
       (r) =>
@@ -65,22 +71,28 @@ async function loadEmailQualityRecords(
   // this page's IDs instead of materializing every Run row's TOAST payload.
   // Explicit JSON null is preserved while absent keys and scalar sources do
   // not match the object containment predicate.
+  // Guard the expensive Run/link/attachment/preview probes by classification:
+  // `unrelated` emails already satisfy `email_relevance_undecided` and skip
+  // the other three checks, avoiding ~85-90% of correlated subqueries per batch.
   const scopedEmails = new Subquery(
     sql`
-    SELECT original.*, EXISTS (
-      SELECT 1
-      FROM "Run" import
-      WHERE ${notDeleted("import")}
-        AND import.purpose = ${runPurpose.enum.mail_import}
-        AND import.status = ${runStatus.enum.completed}
-        AND jsonb_typeof(import.input -> 'sources') = 'array'
-        AND import."ledgerPartyId" = original."ledgerPartyId"
-        AND (import.input -> 'sources') @> jsonb_build_array(
-          jsonb_build_object(
-            'orderMailId',
-            coalesce(to_jsonb(original."orderMailId"::text), 'null'::jsonb)
+    SELECT original.*, (
+      original.classification IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
+      AND EXISTS (
+        SELECT 1
+        FROM "Run" import
+        WHERE ${notDeleted("import")}
+          AND import.purpose = ${runPurpose.enum.mail_import}
+          AND import.status = ${runStatus.enum.completed}
+          AND jsonb_typeof(import.input -> 'sources') = 'array'
+          AND import."ledgerPartyId" = original."ledgerPartyId"
+          AND (import.input -> 'sources') @> jsonb_build_array(
+            jsonb_build_object(
+              'orderMailId',
+              coalesce(to_jsonb(original."orderMailId"::text), 'null'::jsonb)
+            )
           )
-        )
+      )
     ) AS "completedImport"
     FROM "Email" original
     WHERE ${notDeleted("original")} AND original.id = ANY(${uuidArrayParam(ids)})
@@ -98,17 +110,29 @@ async function loadEmailQualityRecords(
       orderMailId: email.orderMailId,
       contentClearedAt: email.contentClearedAt,
       hasRetainedText: orderMail.hasRetainedText,
-      hasRetainedAttachment: sql<boolean>`EXISTS (
-      SELECT 1 FROM "OrderMailAttachment" attachment
-      WHERE attachment."orderMailId" = "Email"."orderMailId"
-        AND (attachment."pendingObjectKey" IS NOT NULL OR attachment."imageId" IS NOT NULL)
-    )`,
-      hasCurrentPreview: sql<boolean>`EXISTS (
-      SELECT 1 FROM "EmailCandidateObservation" preview
-      WHERE preview."emailId" = "Email"."id"
-        AND preview.preview->>'checksum' = "Email"."checksum"
-    )`,
-      linked: emailLinkedSql(),
+      hasRetainedAttachment: sql<boolean>`(
+        "Email".classification IN (${mailboxClassification.enum.related}, ${mailboxClassification.enum.uncertain})
+        AND "Email"."orderMailId" IS NOT NULL
+        AND "Email"."contentClearedAt" IS NULL
+        AND coalesce(${orderMail.hasRetainedText}, false) = false
+        AND EXISTS (
+          SELECT 1 FROM "OrderMailAttachment" attachment
+          WHERE attachment."orderMailId" = "Email"."orderMailId"
+            AND (attachment."pendingObjectKey" IS NOT NULL OR attachment."imageId" IS NOT NULL)
+        )
+      )`,
+      hasCurrentPreview: sql<boolean>`(
+        "Email".classification = ${mailboxClassification.enum.related}
+        AND EXISTS (
+          SELECT 1 FROM "EmailCandidateObservation" preview
+          WHERE preview."emailId" = "Email"."id"
+            AND preview.preview->>'checksum' = "Email"."checksum"
+        )
+      )`,
+      linked: sql<boolean>`(
+        "Email".classification IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
+        AND ${emailLinkedSql()}
+      )`,
       completedImport: sql<boolean>`"Email"."completedImport"`,
     })
     .from(scopedEmails)

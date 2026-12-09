@@ -2,6 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { and, eq, isNull, ne } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -478,17 +479,19 @@ describe("member prepare and commit identity fences", () => {
         });
         if (!sender?.includes("@")) {
           const [row] = await getDb(ctx.db)
-            .select({ shortcode: emailTable.shortcode })
+            .select({ id: emailTable.id, checksum: emailTable.checksum })
             .from(emailTable)
             .where(eq(emailTable.orderMailId, mail.id));
-          const { purchaserQuestionActions } =
-            await import("~/server/domains/purchase-import/repo/purchaser-evidence");
-          const { decide } = await import("~/server/kernel/api");
-          const [answer] =
-            (await purchaserQuestionActions(ctx.db, [row!.shortcode])).get(
-              row!.shortcode,
-            ) ?? [];
-          await decide(ctx.db, ctx.actor, [answer!]);
+          // The member answers the purchaser question for unsigned mail.
+          await appendDecisionFixtures(ctx.db, ctx.actor, [
+            {
+              channel: "assignment",
+              kind: "set",
+              subject: `email:${row!.id}`,
+              field: "purchaser",
+              value: { partyId: party.id, checksum: row!.checksum },
+            },
+          ]);
         }
         await memberImport(ctx.db, ctx.actor, {
           key,

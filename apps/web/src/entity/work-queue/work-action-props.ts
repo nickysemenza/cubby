@@ -17,9 +17,8 @@ type WorkActionTargets = {
  * whole population (`group`), which the handler re-reads server-side rather
  * than trusting the loaded rows.
  */
-export type WorkActionTarget<
-  Scope extends WorkAction["scope"] = WorkAction["scope"],
-> = WorkActionTargets[Scope];
+type WorkActionTarget<Scope extends WorkAction["scope"] = WorkAction["scope"]> =
+  WorkActionTargets[Scope];
 
 export interface WorkActionProps<
   Scope extends WorkAction["scope"] = WorkAction["scope"],

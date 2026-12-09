@@ -7,7 +7,7 @@ import Observation
 @MainActor
 @Observable
 final class TodayNeedsYouModel {
-    private(set) var digest: NeedsYouPage?
+    private(set) var digest: NeedsYouListResponse?
     private(set) var error: String?
     private var loading = false
     private let client: CubbyClient

@@ -28,7 +28,7 @@ flowchart LR
     R2[("R2 MEDIA_BUCKET<br/>+ USDA_RELEASES")]
     Vec[("Vectorize<br/>512-dim EmbeddingGemma 2<br/>text + photo vectors")]
     DocsSearch[("env.DOCS_SEARCH<br/>AI Search cubby-documents")]
-    DOs["SQLite Durable Objects<br/>Images, USDA, AI Gateway Egress,<br/>AI Cache, ChatGPT Plan, Freshness, Feeds"]
+    DOs["SQLite Durable Objects<br/>CronGate, Images, USDA, AI Gateway Egress,<br/>AI Cache, ChatGPT Plan, Freshness, Feeds"]
   end
 
   subgraph Platform["Cloudflare platform bindings"]
@@ -123,11 +123,11 @@ flowchart TD
 
 ### Code Mode sandbox (`env.LOADER`)
 
-Hosted Pi executes multi-step read scripts inside an ephemeral V8 isolate loaded via `env.LOADER` with outbound networking disabled (`globalOutbound: null`). Each Run is driven by its `RunDurableObject` (`RUN`) under a `HouseholdMachineryDurableObject` coordinator slot lease, and every call back to Cubby crosses a typed host callback guarded by the coordinator's active claim/generation fence.
+Hosted Pi executes multi-step read scripts inside an ephemeral V8 isolate loaded via `env.LOADER` with outbound networking disabled (`globalOutbound: null`). Each Run is dispatched via `BACKGROUND_QUEUE` `run_step` jobs under a `CronGateDurableObject` (`CRON_GATE`) 4-slot `mail_import` lease, and every call back to Cubby crosses a typed host callback guarded by the Run's active `dispatchEventId` generation fence in Postgres.
 
 ```mermaid
 flowchart LR
-  Pi["PurchaseImportRunAgent DO<br/>(driven by RunDO under<br/>coordinator claim / generation fence)"] -- "env.LOADER.load()<br/>globalOutbound: null<br/>CPU + subrequest + wall caps" --> Iso["Ephemeral Dynamic Worker<br/>runs agent read script"]
+  Pi["PurchaseImportRunAgent DO<br/>(driven by BACKGROUND_QUEUE run_step<br/>under CronGateDO slot + Postgres generation fence)"] -- "env.LOADER.load()<br/>globalOutbound: null<br/>CPU + subrequest + wall caps" --> Iso["Ephemeral Dynamic Worker<br/>runs agent read script"]
   Iso -- "typed callback RPC" --> Fence{"Coordinator claim /<br/>generation fence active?"}
   Fence -- "Yes" --> Tools["Read-only MCP tools<br/>+ public operations"]
   Fence -- "No" --> Abort["Reject call"]

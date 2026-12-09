@@ -163,7 +163,7 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
   {
     scope: "entry",
     label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|kernel-schema|generated\/entity-table-definitions\.gen)\.ts$/,
+    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
   },
   {
     scope: "entry",

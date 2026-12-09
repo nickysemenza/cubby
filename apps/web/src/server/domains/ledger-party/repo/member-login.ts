@@ -10,10 +10,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import {
-  enterRemovalGate,
-  reportRowWrites,
-} from "~/server/generic/removal/repo/kernel-writes";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 export type MemberLoginUser = {
@@ -133,7 +130,6 @@ export async function setMemberLoginParty(
     }
 
     const now = new Date();
-    const written: (typeof ledgerParty.$inferSelect)[] = [];
     for (const party of current) {
       if (party.id === target?.id) continue;
       await tx
@@ -145,7 +141,6 @@ export async function setMemberLoginParty(
             eq(ledgerParty.userId, targetUserId),
           ),
         );
-      written.push(party);
       await logAuditEntry(tx, actor, {
         entityKind: "ledgerParty",
         entityId: party.id,
@@ -159,7 +154,6 @@ export async function setMemberLoginParty(
         .update(ledgerParty)
         .set({ userId: targetUserId, updatedAt: now })
         .where(eq(ledgerParty.id, target.id));
-      written.push(target);
       await logAuditEntry(tx, actor, {
         entityKind: "ledgerParty",
         entityId: target.id,
@@ -167,6 +161,5 @@ export async function setMemberLoginParty(
         changes: { userId: { from: target.userId, to: targetUserId } },
       });
     }
-    await reportRowWrites(tx, ledgerParty, written, ["userId"]);
   });
 }

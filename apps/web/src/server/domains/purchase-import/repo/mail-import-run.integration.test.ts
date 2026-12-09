@@ -9,7 +9,6 @@ import { gatewayFetchThrough } from "@cubby/shared/ai/gateway-request";
 import { pollUntil } from "@cubby/shared/retry";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -32,6 +31,7 @@ import {
 } from "~/server/db/schema";
 import { emailReviewsRead as emailReview } from "~/server/domains/email/repo/email-decision-sql";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { withEmailEvidenceWrite } from "~/server/domains/purchase-import/repo/email-evidence-write-scope";
@@ -50,10 +50,6 @@ import {
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixtures";
-import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
-import { systemPrincipal } from "~/server/http/authenticate";
-import { reconcileNow } from "~/server/kernel/api";
-import { visitIntent } from "~/server/kernel/publication-intent";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -92,7 +88,10 @@ import {
   resumeControlledMailImport,
   setMailImport,
 } from "./mail-import-settings";
-import { MAIL_SOURCE_TRANSFER_OPERATION } from "./mail-run-membership";
+import {
+  MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+  MAIL_SOURCE_TRANSFER_OPERATION,
+} from "./mail-run-membership";
 import { setSenderAttribution } from "./sender-attribution";
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
@@ -101,10 +100,7 @@ describe("mail research admission", () => {
   const ctx = withTestDb();
   const dispatches = async () =>
     (await getDb(ctx.db).select().from(run)).filter(
-      (row) =>
-        row.purpose === "mail_import" &&
-        row.commitSeq !== null &&
-        row.dispatchEventId !== null,
+      (row) => row.purpose === "mail_import" && row.dispatchEventId !== null,
     );
   // The Run's admitted Emails, frozen at their admitted checksums.
   const frozenSources = async (runId: string) => {
@@ -138,259 +134,6 @@ describe("mail research admission", () => {
     return { party, mail };
   }
 
-  it("answers live purchaser groups for older mail once and readmits only their verified originals", async () => {
-    const { party, mail } = await source();
-    const next = await retainedMailFixture(ctx.db, {
-      ledgerPartyId: party.id,
-      mailboxId: mail.mailboxId,
-      messageId: "synthetic-second-direct-receipt",
-      sender: mail.sender,
-      checksum: "b".repeat(64),
-    });
-    const forwarded = await retainedMailFixture(ctx.db, {
-      ledgerPartyId: party.id,
-      mailboxId: mail.mailboxId,
-      messageId: "synthetic-forwarded-receipt",
-      sender: mail.sender,
-      subject: "Fwd: Synthetic receipt",
-      checksum: "c".repeat(64),
-    });
-    const originals = [mail, next, forwarded];
-    await getDb(ctx.db).insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: mail.mailboxId,
-      providerId: "google",
-      userId: ctx.actor.userId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
-    const [holder] = await startMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      messageIds: originals.map(({ id }) => id),
-    });
-    const holderId = parseEntityId("run", holder!.runId);
-    for (const original of originals)
-      await settleMail(ctx.db, {
-        mail: original,
-        importRunId: holderId,
-        status: "unsettled",
-        detail: "Synthetic purchaser question",
-        judgment: {
-          kind: "unresolved",
-          category: "identity_ambiguity",
-          question: "purchaser",
-          reason: "Synthetic purchaser question",
-        },
-      });
-    await getDb(ctx.db)
-      .update(run)
-      .set({
-        status: "needs_review",
-        endedAt: new Date(),
-      })
-      .where(eq(run.id, holderId));
-    const vendor = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic receipt shop",
-      website: "https://shop.example",
-    });
-    const scopes = originals.map(({ emailId }) => ({
-      kind: "emailState",
-      key: emailId,
-    }));
-    const { productionKernel } = await import("~/server/kernel/kernel");
-    const { registry } = await productionKernel();
-    const { emailState } =
-      await import("~/server/domains/email/repo/email-state");
-    const { claimScopeBatch } = await import("~/server/kernel/claim");
-    const { runClaimedScopes } = await import("~/server/kernel/apply");
-    const { repositoryQueries } =
-      await import("~/server/db/repository-access.boundary");
-    const publishDirtiedEmails = async () => {
-      const claims = await claimScopeBatch(
-        repositoryQueries(ctx.db),
-        [emailState],
-        scopes.length,
-        scopes,
-      );
-      expect(claims.length).toBeGreaterThan(0);
-      await runClaimedScopes(ctx.db, registry, emailState, claims, {
-        intent: visitIntent({}),
-        mode: "background",
-      });
-    };
-    await publishDirtiedEmails();
-    const request = {
-      principal: systemPrincipal({
-        ...buildKernelContext(ctx.db, ctx.actor.userId),
-        actorContext: ctx.actor,
-      }),
-      headers: new Headers(),
-      signal: new AbortController().signal,
-    };
-    const read = async () => {
-      const result = await machineryHandlers.operations.needsYou({
-        data: {},
-        request,
-      });
-      if (!result.ok) throw new Error(result.error.message);
-      return result.data;
-    };
-    const before = (await read()).items.filter(
-      (row) =>
-        row.reconciler === "emailState" &&
-        row.holdKind === "identity_ambiguity",
-    );
-    expect(before).toHaveLength(2);
-    const group = before.find(({ actions }) =>
-      actions.some(({ field }) => field === "groupAnswer"),
-    );
-    if (!group) throw new Error("Expected the standing purchaser question");
-    expect(group.cluster.count).toBe(2);
-    const answer = group.actions.find(
-      (action) => action.field === "groupAnswer",
-    )!;
-    const { label: _label, ...decision } = answer;
-    const data = {
-      entity: group.entity,
-      id: group.shortcode,
-      decisions: [decision],
-      basis: {
-        input: group.firstGap,
-        since: group.since,
-        actions: group.actions,
-      },
-    };
-    const delegated = await machineryHandlers.operations.decide({
-      data,
-      request: {
-        ...request,
-        principal: systemPrincipal({
-          ...buildKernelContext(ctx.db, ctx.actor.userId),
-          actorContext: {
-            ...ctx.actor,
-            agentId: "pi:synthetic",
-            runId: (
-              await import("@cubby/schemas/identifiers")
-            ).runEntityId.parse(crypto.randomUUID()),
-          },
-        }),
-      },
-    });
-    expect(delegated).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("household member") },
-    });
-    const result = await machineryHandlers.operations.decide({ data, request });
-    if (!result.ok) throw new Error(result.error.message);
-    const saved = await getDb(ctx.db).select().from(vendorAccount);
-    expect(saved).toContainEqual(
-      expect.objectContaining({
-        vendorId: vendor.entityId,
-        ledgerPartyId: party.id,
-        standingMailPurchaser: true,
-      }),
-    );
-    await publishDirtiedEmails();
-    expect(
-      (await read()).items.filter(
-        (row) =>
-          row.reconciler === "emailState" &&
-          row.holdKind === "identity_ambiguity",
-      ),
-    ).toMatchObject([
-      {
-        actions: expect.arrayContaining([
-          expect.objectContaining({ field: "purchaser" }),
-        ]),
-      },
-    ]);
-    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
-    const installed = await getDb(ctx.db)
-      .select()
-      .from(emailTable)
-      .where(
-        inArray(
-          emailTable.id,
-          originals.map(({ emailId }) => emailId),
-        ),
-      );
-    expect(
-      installed
-        .filter((row) => row.runId !== holderId)
-        .map((row) => row.id)
-        .sort(),
-    ).toEqual([mail.emailId, next.emailId].sort());
-  });
-  it("decides an offered import recovery on a completed Email an ended Run never judged", async () => {
-    const { party, mail } = await source();
-    await getDb(ctx.db).insert(account).values({
-      id: crypto.randomUUID(),
-      accountId: mail.mailboxId,
-      providerId: "google",
-      userId: ctx.actor.userId,
-      updatedAt: new Date(),
-    });
-    await setMailImport(ctx.db, { mailboxId: mail.mailboxId, enabled: true });
-    const [holder] = await startMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      messageIds: [mail.id],
-    });
-    const holderId = parseEntityId("run", holder!.runId);
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "needs_review", endedAt: new Date() })
-      .where(eq(run.id, holderId));
-    const [held] = await getDb(ctx.db)
-      .update(emailTable)
-      .set({ status: "completed" })
-      .where(eq(emailTable.id, mail.emailId))
-      .returning({ shortcode: emailTable.shortcode, runId: emailTable.runId });
-    expect(held?.runId).toBe(holderId);
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
-    const request = {
-      principal: systemPrincipal({
-        ...buildKernelContext(ctx.db, ctx.actor.userId),
-        actorContext: ctx.actor,
-      }),
-      headers: new Headers(),
-      signal: new AbortController().signal,
-    };
-    const read = await machineryHandlers.operations.read({
-      data: { entity: "email", id: held!.shortcode },
-      request,
-    });
-    if (!read.ok) throw new Error(read.error.message);
-    const gap = read.data.machinery?.gaps.items.find(
-      (item) =>
-        item.cause ===
-        "emailState.recover-mail-import-ended-without-email-outcome",
-    );
-    const readmit = gap?.actions.find(({ field }) =>
-      field?.startsWith("importRecovery:"),
-    );
-    if (!gap || !readmit) throw new Error("Expected the offered recovery");
-    const { label: _label, ...decision } = readmit;
-    const result = await machineryHandlers.operations.decide({
-      data: {
-        entity: "email",
-        id: held!.shortcode,
-        decisions: [decision],
-        basis: { input: gap.input, since: gap.since, actions: gap.actions },
-      },
-      request,
-    });
-    if (!result.ok) throw new Error(result.error.message);
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
-    const [released] = await getDb(ctx.db)
-      .select({ runId: emailTable.runId, status: emailTable.status })
-      .from(emailTable)
-      .where(eq(emailTable.id, mail.emailId));
-    expect(released).toEqual({ runId: null, status: "pending" });
-  });
-  // Any ended holder readmits only on a new evidence revision: readmitting
-  // from failed or retired holders without one re-spent coordinators.
   it.each([
     { holder: "needs_review", retired: false },
     { holder: "failed", retired: false },
@@ -573,7 +316,10 @@ describe("mail research admission", () => {
       await getDb(ctx.db)
         .update(emailTable)
         .set({
-          importAttempts: { revision: mail.rawChecksum, count: 3 },
+          importAttempts: {
+            revision: mail.rawChecksum,
+            count: MAIL_IMPORT_ATTEMPTS_PER_REVISION,
+          },
           // A counter is not an Email change the recheck compares.
           updatedAt: sql`${emailTable.updatedAt}`,
         })
@@ -927,6 +673,16 @@ describe("mail research admission", () => {
       });
     for (const item of waiting.slice(0, 4))
       expect(await admitWait(item)).toHaveLength(1);
+    // At most four Mail import Runs are active; finish two so the wait
+    // window, not Run capacity, decides the competing admission below.
+    for (const item of waiting.slice(2, 4)) {
+      const [held] = await getDb(ctx.db)
+        .select({ runId: emailTable.runId })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, item.id));
+      if (!held?.runId) throw new Error("Synthetic wait Run missing");
+      await finish(held.runId);
+    }
     const competing = await Promise.all(waiting.slice(4).map(admitWait));
     expect(competing.flat()).toHaveLength(1);
     // Newer evidence can still open a Run with every preexisting slot occupied.
@@ -958,7 +714,10 @@ describe("mail research admission", () => {
       (row) => row.runId !== holder.row.id,
     );
     expect(reopened).toHaveLength(5);
-    const [link, rewait] = reopened;
+    // The first two admitted waits are still active.
+    const [link, rewait] = waiting
+      .slice(0, 2)
+      .map((item) => reopened.find((row) => row.id === item.id));
     if (!link?.runId || !rewait?.runId)
       throw new Error("Synthetic successor missing");
     const linked = waiting.find(({ id }) => id === link.id);
@@ -1113,12 +872,7 @@ describe("mail research admission", () => {
           .from(emailTable)
           .where(eq(emailTable.orderMailId, mail.id))
       )[0]?.runId;
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: mail.emailId }]);
-    const { needsYou } = await import("~/server/kernel/api");
-    expect(
-      (await needsYou(ctx.db, { memberPartyId: party.id, entities: ["email"] }))
-        .items,
-    ).toEqual([]);
+    await reconcileEmail(ctx.db, mail.emailId);
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     expect(await owner()).toBe(holder.row.id);
 
@@ -1356,7 +1110,6 @@ describe("mail research admission", () => {
     const [oldRun] = await getDb(ctx.db)
       .select({
         dispatchEventId: run.dispatchEventId,
-        commitSeq: run.commitSeq,
       })
       .from(run)
       .where(eq(run.id, queuedId));
@@ -1461,7 +1214,6 @@ describe("mail research admission", () => {
         await getDb(ctx.db)
           .select({
             dispatchEventId: run.dispatchEventId,
-            commitSeq: run.commitSeq,
           })
           .from(run)
           .where(eq(run.id, queuedId))
@@ -2003,6 +1755,12 @@ describe("mail research admission", () => {
         .from(run)
         .where(eq(run.id, firstId));
       if (!firstRow) throw new Error("Synthetic first Run missing");
+      // Start from a fresh admission budget so only the earlier Run's
+      // attempts, not the restart's admission count, decide what stays.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ importAttempts: null })
+        .where(eq(emailTable.runId, firstId));
       const successor = await controlRun(ctx.db, ctx.actor, {
         runPublicId: firstRow.shortcode,
         action: "restart",
@@ -2127,8 +1885,8 @@ describe("mail research admission", () => {
   });
 
   // Each automatic retry re-spends a coordinator: only a transient failure
-  // retries, only unsettled Emails move, and the third attempt is the last.
-  it("retries a transient failure as escalated successors until its third attempt, then leaves its final failure on the Run", async () => {
+  // retries, only unsettled Emails move, and the budget's last attempt ends it.
+  it("retries a transient failure as escalated successors until its last attempt, then leaves its final failure on the Run", async () => {
     const { party, mail } = await source();
     const settled = await retainedMailFixture(ctx.db, {
       ledgerPartyId: party.id,
@@ -2168,7 +1926,11 @@ describe("mail research admission", () => {
         .where(eq(run.predecessorRunId, current));
       return successor;
     };
-    for (let attempt = 1; attempt < 3; attempt++) {
+    for (
+      let attempt = 1;
+      attempt < MAIL_IMPORT_ATTEMPTS_PER_REVISION;
+      attempt++
+    ) {
       const successor = await failTransiently(attempts.at(-1)!);
       expect(successor).toMatchObject({
         cause: "retry",
@@ -2184,7 +1946,7 @@ describe("mail research admission", () => {
     const [final] = await getDb(ctx.db)
       .select({ status: run.status, summary: run.dispatchError })
       .from(run)
-      .where(eq(run.id, attempts[2]!));
+      .where(eq(run.id, attempts.at(-1)!));
     expect(final).toEqual({ status: "failed", summary: detail });
     const [held] = await getDb(ctx.db)
       .select({ runId: emailTable.runId, status: emailTable.status })
@@ -2214,7 +1976,11 @@ describe("mail research admission", () => {
           .where(eq(emailTable.orderMailId, mail.id))
       )[0];
     const attempts: string[] = [];
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (
+      let attempt = 1;
+      attempt <= MAIL_IMPORT_ATTEMPTS_PER_REVISION;
+      attempt++
+    ) {
       expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
       const current = await holder();
       expect(current?.status).toBe("researching");
@@ -2226,15 +1992,21 @@ describe("mail research admission", () => {
       });
     }
     // Out of attempts, it stays with its last Run until new evidence.
-    expect(await holder()).toEqual({ runId: attempts[2], status: "unsettled" });
+    expect(await holder()).toEqual({
+      runId: attempts.at(-1),
+      status: "unsettled",
+    });
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
-    expect(await holder()).toEqual({ runId: attempts[2], status: "unsettled" });
+    expect(await holder()).toEqual({
+      runId: attempts.at(-1),
+      status: "unsettled",
+    });
     expect(
       await getDb(ctx.db)
         .select({ id: run.id })
         .from(run)
         .where(eq(run.purpose, "mail_import")),
-    ).toHaveLength(3);
+    ).toHaveLength(MAIL_IMPORT_ATTEMPTS_PER_REVISION);
   });
 
   it.each([
@@ -2392,7 +2164,7 @@ describe("mail research admission", () => {
         await startMailImport(databaseForTransaction(tx), input);
         expect(
           (await tx.select().from(run)).filter(
-            (row) => row.commitSeq !== null && row.dispatchEventId !== null,
+            (row) => row.dispatchEventId !== null,
           ),
         ).toHaveLength(1);
         throw new Error("Synthetic admission rollback");
@@ -2404,7 +2176,7 @@ describe("mail research admission", () => {
       await startMailImport(databaseForTransaction(tx), input);
       expect(
         (await tx.select().from(run)).filter(
-          (row) => row.commitSeq !== null && row.dispatchEventId !== null,
+          (row) => row.dispatchEventId !== null,
         ),
       ).toHaveLength(1);
     });

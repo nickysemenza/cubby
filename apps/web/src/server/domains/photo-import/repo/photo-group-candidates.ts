@@ -9,6 +9,7 @@ import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import type { Database } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -22,7 +23,6 @@ import {
 } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide } from "~/server/kernel/api";
 
 import {
   loadPhotoAcceptedSourceLines,
@@ -69,7 +69,7 @@ export async function rejectPhotoProductCandidate(
         "image",
         scope.slice("photo-group-image:".length),
       );
-      await decide(txDb, context.actorContext, [
+      await appendDecisions(txDb, context.actorContext, [
         {
           channel: "veto",
           kind: "veto",

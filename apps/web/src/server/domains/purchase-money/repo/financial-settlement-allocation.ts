@@ -6,6 +6,7 @@ import { inArray } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { purchase } from "~/server/db/schema";
 import { updateFinancialTransaction } from "~/server/domains/financial-transaction/repo/financial-transaction";
 import { readAllocations } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
@@ -14,7 +15,6 @@ import { convergeFinancialEvidence } from "~/server/domains/purchase-money/repo/
 import { createAppError } from "~/server/errors/app-error";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite } from "~/server/kernel/api";
 
 /** Conflicts on purchases this proposal newly names, before the write. */
 async function conflictsToAcknowledge(
@@ -68,7 +68,7 @@ export async function applyFinancialSettlementAllocation(
   input: FinancialSettlementAllocationInput,
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (txDb) =>
+  return withMoneyLock(db, async (txDb) =>
     withTransaction(txDb, async (tx) => {
       const id = await resolveOrThrow(
         txDb,

@@ -7,7 +7,6 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryTransactionDatabase } from "~/server/db/repository-access.boundary";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
-import { EMBEDDING_SYNC_PASS } from "~/server/generic/embedding/module";
 import { buildPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import {
   findGroupedSearchHits,
@@ -242,6 +241,10 @@ describe("search source selection", () => {
     queue = captureBackgroundQueue();
   });
   afterEach(() => queue.restore());
+  const embeddingJobs = () =>
+    queue.messages.filter(
+      (message) => "kind" in message && message.kind === "embedding_sync",
+    ).length;
 
   it("prepares a Product search document", async () => {
     const subject = await createProductIdentityFixture(
@@ -297,6 +300,7 @@ describe("search source selection", () => {
     const configured = vi
       .spyOn(productionEmbeddingRefreshPort, "configured")
       .mockReturnValue(true);
+    queue.messages.length = 0;
     try {
       const publish = () =>
         repositoryTransactionDatabase(ctx.db, (tx) =>
@@ -304,10 +308,7 @@ describe("search source selection", () => {
         );
       await publish();
       await publish();
-      const passes = (await queue.machinery.listScheduledPasses()).filter(
-        (entry) => entry.name === EMBEDDING_SYNC_PASS && entry.state !== "idle",
-      );
-      expect(passes).toHaveLength(1);
+      expect(embeddingJobs()).toBe(1);
     } finally {
       configured.mockRestore();
     }
@@ -381,10 +382,7 @@ describe("search source selection", () => {
           { entries, missing: [] },
         ),
       );
-    const passCount = async () =>
-      (await queue.machinery.listScheduledPasses()).filter(
-        (entry) => entry.name === EMBEDDING_SYNC_PASS && entry.state !== "idle",
-      ).length;
+    queue.messages.length = 0;
     try {
       const first = prepared.entries[0]!;
       // Non-semantic metadata edits (typeHint/subtitle) keep embeddingTextHash unchanged.
@@ -398,7 +396,7 @@ describe("search source selection", () => {
       // Semantic body edits change embeddingTextHash so the row becomes pending.
       await publish([{ ...first, body: `${first.body} changed` }]);
       expect(await countUnembeddedSearchDocuments(ctx.db)).toBe(1);
-      expect(await passCount()).toBe(1);
+      expect(embeddingJobs()).toBe(1);
     } finally {
       configured.mockRestore();
     }

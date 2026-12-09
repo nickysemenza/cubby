@@ -57,20 +57,3 @@ export async function readImageWorkRequester(
     memberStarted: Boolean(owner && isMemberStartedRun(owner)),
   };
 }
-
-/** Queued work can outlive its admitting Run. Active work retains its Run's grant and fence. */
-export async function askFundingRun(
-  db: Database,
-  runId: RunId,
-): Promise<RunId | null> {
-  const owner = await readExecutionRun(db, runId);
-  if (
-    owner?.endedAt &&
-    owner.trigger !== "ephemeral" &&
-    owner.failureCode !== "user_cancelled" &&
-    owner.failureCode !== "execution_limit"
-  )
-    return null;
-  assertExecutableRun(owner);
-  return runId;
-}

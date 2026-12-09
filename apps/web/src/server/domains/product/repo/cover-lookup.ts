@@ -24,6 +24,7 @@ import { and, asc, eq, isNotNull, lte, min, sql } from "drizzle-orm";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  repositoryAfterCommit,
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
@@ -40,9 +41,10 @@ import {
 } from "~/server/domains/image/repo/image-storage";
 import { GALLERY_CHANGED_MESSAGE } from "~/server/domains/product/repo/cover-lookup-intent";
 import { loadPrimaryGtins } from "~/server/domains/product/repo/gtin";
-import { scheduleMachineryPass } from "~/server/kernel/api";
-
-export const PRODUCT_COVER_LOOKUP_PASS = "product.cover-lookup";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 /** Automatic attempts per input identity; the last failure stays visible. */
 const PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS = 5;
@@ -162,8 +164,12 @@ export async function requestProductCoverLookup(
     .insert(productCoverLookup)
     .values({ productId, ...request })
     .onConflictDoUpdate({ target: productCoverLookup.productId, set: request });
-  await scheduleMachineryPass(db, PRODUCT_COVER_LOOKUP_PASS, {
-    memberRequested: true,
+  await repositoryAfterCommit(db, async () => {
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "product_cover_lookup",
+      productId,
+    });
   });
   return true;
 }

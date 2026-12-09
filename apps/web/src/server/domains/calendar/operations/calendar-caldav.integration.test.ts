@@ -24,7 +24,6 @@ import type {
 import { readMealById } from "~/server/domains/meal/repo/crud";
 import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
 import { updateTask } from "~/server/domains/task/repo/crud";
-import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 
 import { scheduleCalendarFeedDirty } from "../repo/client";
 import {
@@ -672,13 +671,17 @@ describe("durable calendar dirty-mark fallback", () => {
   afterEach(() => {
     setCfEnv(undefined);
   });
-  it("hands one failed mark to HouseholdMachineryDO without touching Postgres", async () => {
-    const machinery = new HouseholdMachineryFake();
+  it("hands one failed mark to a calendar_invalidate job without touching Postgres", async () => {
     const markDirty = vi.fn().mockRejectedValue(new Error("stub RPC failure"));
+    const sent: unknown[] = [];
     setCfEnv(
       fromPartial<Env>({
         CALENDAR_FEED: { getByName: () => ({ markDirty }) },
-        HOUSEHOLD_MACHINERY: machinery.namespace,
+        BACKGROUND_QUEUE: {
+          sendBatch: async (batch: Iterable<{ body: unknown }>) => {
+            for (const { body } of batch) sent.push(body);
+          },
+        },
       }),
     );
 
@@ -693,17 +696,13 @@ describe("durable calendar dirty-mark fallback", () => {
     await expect(tasks[0]).resolves.toBeUndefined();
     expect(markDirty).toHaveBeenCalledTimes(1);
     await Promise.all(tasks);
-    expect(
-      await machinery.getScheduledPass(
-        "calendar.invalidate",
-        "https://cubby.example",
-      ),
-    ).toMatchObject({
-      name: "calendar.invalidate",
-      key: "https://cubby.example",
-      ephemeral: true,
-      state: "due",
-    });
+    expect(sent).toEqual([
+      expect.objectContaining({
+        kind: "calendar_invalidate",
+        origin: "https://cubby.example",
+        reason: "test.write",
+      }),
+    ]);
   });
 });
 

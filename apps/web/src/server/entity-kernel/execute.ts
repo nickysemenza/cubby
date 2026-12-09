@@ -9,10 +9,8 @@ import { z } from "zod";
 
 import { generatedEntityRelationListResultSchema } from "~/entity/generated/entity-relation-lists.gen";
 import { deleteStoredObjects } from "~/server/clients/s3";
-import {
-  runAfterCommit,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { runAfterCommit } from "~/server/db/helpers/core";
+import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
 import { createAppError } from "~/server/errors/app-error";
 import { generatedEntityResolveCapabilities } from "~/server/generated/entity-kernel-entities.gen";
 import {
@@ -30,7 +28,6 @@ import {
   findRelatedSearchHits,
   findSearchHits,
 } from "~/server/generic/search/service/search.service";
-import { entityGateLane, householdWrite } from "~/server/kernel/gate";
 
 import type { EntityKernelContext } from "./adapter";
 import {
@@ -110,7 +107,7 @@ const executeMerge = async (
       "CONSTRAINT_VIOLATION",
       `entity.merge takes data: { keepId, mergeIds: [...] }. ${z.prettifyError(plan.error)}`,
     );
-  const merged = await householdWrite(context.db, async (db) => {
+  const merged = await withMoneyLock(context.db, async (db) => {
     const writeContext = {
       ...context,
       db,
@@ -220,7 +217,6 @@ export const resolveEntity = async (
     );
   const resolved = command.create
     ? await (async () => {
-        const lane = entityGateLane(entity);
         const runResolve = async (transactionDb: EntityKernelContext["db"]) => {
           const rows = await resolveNames(transactionDb, entity, requests, {
             create: true,
@@ -233,9 +229,7 @@ export const resolveEntity = async (
             });
           return rows;
         };
-        return lane
-          ? householdWrite(ctx.db, runResolve, { lane })
-          : withTransactionDatabase(ctx.db, runResolve);
+        return withEntityWrite(ctx.db, entity, runResolve);
       })()
     : await resolveNames(ctx.db, entity, requests, { create: false });
   return entityResolveResultSchema.parse({

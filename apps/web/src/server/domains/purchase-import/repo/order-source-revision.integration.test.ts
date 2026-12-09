@@ -2,14 +2,12 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { eq } from "drizzle-orm";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { withKernelApply } from "~/server/db/kernel-apply-context";
-import { recordKey } from "~/server/db/kernel-schema";
 import {
   expense,
   financialTransaction,
@@ -17,11 +15,10 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { orderEventKey } from "~/server/domains/purchase-money/repo/order-evidence";
+import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { deletePurchases } from "~/server/domains/purchase/repo/purchase";
-import { decide, reconcileNow } from "~/server/kernel/api";
 
 import {
   memberImport,
@@ -75,9 +72,9 @@ describe("order source retraction and revision", () => {
       identity: { kind: "credit_card", network: "visa" },
       ledgerPartyId: party.id,
     });
-    // The runner wakes the amount's payment scope for a new movement.
+    // A new bank movement converges directly against accepted orders.
     const charge = async (amount: number, merchant = "SYNTHETIC WORKSHOP") => {
-      await seedBankTransaction(ctx.db, {
+      const row = await seedBankTransaction(ctx.db, {
         accountId: card.id,
         kind: "purchase",
         status: "posted",
@@ -85,9 +82,11 @@ describe("order source retraction and revision", () => {
         postedDate: "2026-09-02",
         merchant,
       });
-      await reconcileNow(ctx.db, [
-        { kind: "purchaseEvent", key: paymentAmountKey(moneyToMinor(amount)) },
-      ]);
+      await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: row.id },
+        { actor: ctx.actor },
+      );
     };
     if (charged !== null) await charge(charged);
     const retainedMail = new Map<
@@ -171,33 +170,24 @@ describe("order source retraction and revision", () => {
         ).filter((row) => !row.deletedAt),
       };
     };
-    // Every question the order's purchase events hold after one more pass.
-    const questions = async () => {
+    // One more direct convergence pass over every order and bank movement.
+    const converge = async () => {
       const database = getDb(ctx.db);
-      const keys = new Set([
-        ...(
-          await database
-            .select({ key: recordKey.scopeKey, kind: recordKey.scopeKind })
-            .from(recordKey)
-        ).flatMap((row) => (row.kind === "purchaseEvent" ? [row.key] : [])),
-        ...(await database.select().from(sourceOrderObservation)).map(
-          orderEventKey,
-        ),
-        ...(
-          await database
-            .select({ id: financialTransaction.id })
-            .from(financialTransaction)
-        ).map((row) => row.id),
-      ]);
-      const outcomes = await reconcileNow(
+      await settleOrderEvidence(
         ctx.db,
-        [...keys].map((key) => ({ kind: "purchaseEvent", key })),
+        await database.select().from(sourceOrderObservation),
+        { actor: ctx.actor },
       );
-      const failed = outcomes.find((row) => row.status === "failed");
-      if (failed) throw new Error(failed.error ?? "Synthetic scope failed");
-      return JSON.stringify(outcomes.map((row) => row.gaps));
+      for (const row of await database
+        .select({ id: financialTransaction.id })
+        .from(financialTransaction))
+        await reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "transaction", transactionId: row.id },
+          { actor: ctx.actor },
+        );
     };
-    return { mail, state, charge, questions };
+    return { mail, state, charge, converge };
   }
   // Ids differ between worlds; the booked money must not.
   const booked = (
@@ -221,61 +211,6 @@ describe("order source retraction and revision", () => {
     sourceEvent: "cancelled",
   };
 
-  it("keeps both Purchases when the member rejects an order identity match", async () => {
-    const setup = await world(null);
-    await setup.mail("synthetic-distinct-order", confirmation);
-    const q = getDb(ctx.db);
-    const [booked] = await q.select().from(purchase);
-    const [owner] = await q
-      .select()
-      .from(recordKey)
-      .where(eq(recordKey.entityId, booked!.id));
-    const scope = { kind: "purchaseEvent", key: owner!.scopeKey };
-    await withKernelApply(null, async () => {
-      await q
-        .update(purchase)
-        .set({ orderId: null })
-        .where(eq(purchase.id, booked!.id));
-    });
-    const other = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: booked!.vendorId,
-      orderId: confirmation.orderId,
-      date: booked!.date,
-    });
-
-    const [capture] = await q.select().from(sourceOrderObservation);
-    await q
-      .update(sourceOrderObservation)
-      .set({ purchaseId: other.id })
-      .where(eq(sourceOrderObservation.id, capture!.id));
-
-    const question = "whether these order records are the same";
-    const [review] = await reconcileNow(ctx.db, [scope], { followUp: true });
-    const gap = review?.gaps.find((entry) => entry.input === question);
-    const action = gap?.actions?.find((entry) => entry.kind === "distinct");
-    expect(action).toBeDefined();
-    await decide(ctx.db, ctx.actor, [{ ...action!, scopes: [scope] }]);
-    const [answered] = await reconcileNow(ctx.db, [scope]);
-    const [replayed] = await reconcileNow(ctx.db, [scope], { followUp: true });
-    for (const outcome of [answered, replayed]) {
-      expect(outcome?.status).not.toBe("failed");
-      expect(outcome?.gaps).toEqual([]);
-    }
-    expect(
-      await q
-        .select({
-          id: purchase.id,
-          orderId: purchase.orderId,
-          deletedAt: purchase.deletedAt,
-        })
-        .from(purchase),
-    ).toEqual(
-      expect.arrayContaining([
-        { id: booked!.id, orderId: null, deletedAt: null },
-        { id: other.id, orderId: confirmation.orderId, deletedAt: null },
-      ]),
-    );
-  });
   it("retains an unsettled cancelled order with product-linked offsets and cancelled disposition on replay", async () => {
     const forward = await world(null);
     const linkedProduct = await insertWithShortcode(ctx.db, "product", {
@@ -340,7 +275,7 @@ describe("order source retraction and revision", () => {
     ]);
     expect(await forward.state()).toEqual(cancelled);
     // Non-money member edits (notes) on a cancelled line never un-cancel the Purchase.
-    await decide(ctx.db, ctx.actor, [
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
       {
         channel: "assignment",
         kind: "set",
@@ -349,7 +284,7 @@ describe("order source retraction and revision", () => {
         value: "Cancelled before dispatch",
       },
     ]);
-    await forward.questions();
+    await forward.converge();
     const afterNoteEdit = await forward.state();
     expect(afterNoteEdit.purchases[0]?.lifecycleDisposition).toBe("cancelled");
     expect(afterNoteEdit.purchases[0]?.statedTotal).toBe(0n);
@@ -362,7 +297,7 @@ describe("order source retraction and revision", () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);
     const [line] = (await w.state()).expenses;
-    await decide(ctx.db, ctx.actor, [
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
       {
         channel: "assignment",
         kind: "set",
@@ -477,7 +412,7 @@ describe("order source retraction and revision", () => {
       cancelledState.expenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
     ).toBe(0n);
     await w.charge(40);
-    expect(await w.questions()).toContain("refund accounting");
+    await w.converge();
     expect(booked(await w.state())).toEqual(settled);
   });
 

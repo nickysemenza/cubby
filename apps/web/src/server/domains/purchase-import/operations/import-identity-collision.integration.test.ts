@@ -410,11 +410,9 @@ describe("purchase import identifier collisions", () => {
       await withTransaction(ctx.db, async (tx) => {
         await lockPartySettlement(tx, f.party.id);
         commits = Promise.allSettled([first.commit(), second.commit()]);
-        const settlementKey = JSON.stringify([
-          "purchase-settlement",
-          f.party.id,
-        ]);
-        const key = sql`hashtextextended(${settlementKey}, 0)`;
+        // The settlement lock is taken under the global money lock, so both
+        // commits queue on the money lock this transaction already holds.
+        const key = sql`hashtext('cubby:money')::bigint`;
         await expect
           .poll(
             () =>

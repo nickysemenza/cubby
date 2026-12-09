@@ -4,13 +4,11 @@
   "private": true,
   "files": [
     "brand.css",
-    "catalog.json",
     "tokens.json"
   ],
   "type": "module",
   "exports": {
     "./brand.css": "./brand.css",
-    "./catalog.json": "./catalog.json",
     "./tokens.json": "./tokens.json"
   }
 }

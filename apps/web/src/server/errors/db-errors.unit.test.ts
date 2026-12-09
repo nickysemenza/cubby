@@ -2,9 +2,6 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { DatabaseError } from "pg";
 import { describe, expect, it } from "vitest";
 
-import { isDeterministicPgError } from "~/server/kernel/claim";
-import { classifyWorkFailure } from "~/server/kernel/failure";
-
 import {
   isIntegrityViolation,
   isTransactionTimeout,
@@ -275,12 +272,6 @@ describe("COMMIT-time order identity violation", () => {
     expect(isIntegrityViolation(error)).toBe(true);
     expect(isTransientConnectionError(error)).toBe(false);
     expect(translateDatabaseWriteFailure(error)).toBeNull();
-    // Claimed work parks it instead of backing off and retrying.
-    expect(isDeterministicPgError(error)).toBe(true);
-    expect(classifyWorkFailure(error)).toEqual({ kind: "failed" });
-    expect(classifyWorkFailure(error, { publication: true })).toEqual({
-      kind: "isolated",
-    });
     expect(isIntegrityViolation(failedQuery(new Error("boom")))).toBe(false);
   });
 });

@@ -1,5 +1,3 @@
-import { entitySchema } from "@cubby/schemas/entity";
-import { kernelStage, type KernelGap } from "@cubby/schemas/kernel/stage";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
 import {
   splitExpenseInput,
@@ -11,7 +9,6 @@ import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -22,17 +19,14 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, purchase as purchaseTable } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { awaitingPostingSql } from "~/server/domains/financial-transaction/repo/settlement-grace";
-import { pricedOrderLinesWait } from "~/server/domains/financial-transaction/repo/work-facts";
 import { readRecordWorkQueue } from "~/server/domains/work/service/work-queue-read";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { loadDataQualities as readDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { listWorkCauseKeys, needsYou, reconcileNow } from "~/server/kernel/api";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   publishAllQualityFixtures,
@@ -106,70 +100,6 @@ describe("purchase reconciliation=mismatch filter", () => {
         pageSize: 50,
       })
     ).data.map((row) => row.id);
-
-  it("shows one paperwork evidence wait on the Purchase as order ownership changes", async () => {
-    const purchase = await makePurchase("work-routing", 100, 50);
-    await reconcileNow(ctx.db, [
-      { kind: "purchaseEvent", key: `work:purchase:${purchase.id}` },
-    ]);
-    const waits = async () =>
-      (
-        await needsYou(ctx.db, {
-          actor: "evidence",
-          entities: ["purchase", "expense"],
-          limit: 25,
-        })
-      ).items.filter((item) =>
-        /priced (paperwork|order) lines/u.test(item.firstGap),
-      );
-    expect(await waits()).toMatchObject([
-      {
-        shortcode: purchase.shortcode,
-        firstGap: expect.stringContaining("priced paperwork lines"),
-      },
-    ]);
-
-    expect(await listWorkCauseKeys(ctx.db, null)).toContainEqual({
-      reconciler: "purchaseEvent",
-      gapKind: "evidence",
-    });
-
-    // Model the persisted owning order output, including its existing Expense.
-    await repositoryQueries(ctx.db).execute(sql`
-      INSERT INTO "RecordKey" ("scopeKind", "scopeKey", entity, "naturalKey", "entityId")
-      SELECT 'purchaseEvent', 'order:synthetic-work', ${entitySchema.enum.purchase}, ${"purchase"}, ${purchase.id}::uuid
-      UNION ALL
-      SELECT 'purchaseEvent', 'order:synthetic-work', ${entitySchema.enum.expense}, ${"line"}, id
-      FROM "Expense" WHERE "purchaseId" = ${purchase.id}`);
-    const orderWait = {
-      kind: "evidence",
-      input: pricedOrderLinesWait,
-      workClass: "evidence_wait",
-      holdKind: null,
-      cause: "purchaseEvent.order.priced-order-lines-wait",
-      roster: "stable",
-      actor: "agent",
-      since: null,
-      until: null,
-      actions: [],
-      inputHash: null,
-    } satisfies KernelGap;
-    await repositoryQueries(ctx.db).execute(sql`
-      INSERT INTO "ScopeState" ("scopeKind", "scopeKey", version, rules, stage, "nextActor", "firstGap", gaps)
-      VALUES ('purchaseEvent', 'order:synthetic-work', 1, 'synthetic', ${kernelStage.enum.waiting},
-        ${orderWait.actor}, ${orderWait.input}, ${JSON.stringify([orderWait])}::jsonb)`);
-    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
-    await syncWorkItemsForScopes(ctx.db, [
-      { kind: "purchaseEvent", key: "order:synthetic-work" },
-      { kind: "purchaseEvent", key: `work:purchase:${purchase.id}` },
-    ]);
-    expect(await waits()).toMatchObject([
-      {
-        shortcode: purchase.shortcode,
-        firstGap: expect.stringContaining("priced order lines"),
-      },
-    ]);
-  });
 
   it("lists mismatches, omits other verdicts, and honours recorded exceptions", async () => {
     const mismatch = await makePurchase("mismatch", 100, 50);
@@ -273,7 +203,7 @@ describe("financial Work sources", () => {
       memberOnly: false,
     });
 
-  it("sums live costs including credits and excludes unactionable purchase research", async () => {
+  it("excludes unactionable purchase research", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic Work facts vendor",
     });
@@ -300,7 +230,7 @@ describe("financial Work sources", () => {
       .update(expense)
       .set({ deletedAt: new Date() })
       .where(eq(expense.id, deleted.id));
-    const empty = await createPurchaseEventRecord(ctx.db, "purchase", {
+    await createPurchaseEventRecord(ctx.db, "purchase", {
       vendorId: vendor.id,
       date: "2026-09-01",
     });
@@ -309,32 +239,7 @@ describe("financial Work sources", () => {
       date: "2999-01-01",
     });
     await publishAllQualityFixtures(ctx.db);
-    for (const target of [order, empty])
-      await seedFieldSuggestion(
-        ctx.db,
-        {
-          entity: "purchase",
-          recordId: target.id,
-          field: "notes",
-          currentValue: null,
-          suggestedValue: "Synthetic Work note",
-          confidence: 0.9,
-          model: "typesafe/jev",
-          kind: "addition",
-          status: "pending",
-          createdAt: new Date(),
-        },
-        true,
-      );
     await drainStoredDerived(ctx.db);
-    const suggestions = await read("suggestions:field");
-    expect(suggestions.items).toHaveLength(2);
-    expect(
-      suggestions.items.find((row) => row.id === order.shortcode),
-    ).toMatchObject({ amount: 23, date: "2026-09-01" });
-    expect(
-      suggestions.items.find((row) => row.id === empty.shortcode)?.amount,
-    ).toBeNull();
     const research = await read("purchase_vendor_account");
     expect(research.items).toEqual([]);
     expect(research.meta.totalCount).toBe(0);
@@ -384,14 +289,7 @@ describe("financial Work sources", () => {
           executor: "external",
           amount: -25,
           owners: [expect.objectContaining({ id: member.shortcode })],
-          actions: [
-            {
-              id: "pair-transfer",
-              label: "Pair transfer",
-              scope: "item",
-              target: "guided-flow",
-            },
-          ],
+          actions: [],
         }),
       ]);
       vi.setSystemTime(new Date("2026-10-14T18:00:00Z"));

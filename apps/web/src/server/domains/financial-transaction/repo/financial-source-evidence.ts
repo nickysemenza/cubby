@@ -1,25 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-import { entitySchema } from "@cubby/schemas/entity";
 import type { FinancialTransactionSourceRef } from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
   shortcodeSchema,
   type FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { uniq, uniqBy } from "es-toolkit";
-import { z } from "zod";
 
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -34,9 +22,7 @@ import {
   sourceTransactionRecord,
   financialEvidenceAlias,
   financialTransaction,
-  recordKey,
 } from "~/server/db/retained-tables";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   financialEvidenceAmountMinor,
   lockFinancialEvidenceKeys,
@@ -46,11 +32,6 @@ import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-
-export const refPrefix = "work:transaction-ref:";
-export const observedReferencePrefix = "observed-transaction-reference:";
-export const observedReferenceKey = (source: string, value: string) =>
-  observedReferencePrefix + JSON.stringify([source, value]);
 
 type SourceRef = FinancialTransactionSourceRef;
 const refKey = (ref: SourceRef) => JSON.stringify([ref.source, ref.externalId]);
@@ -103,17 +84,10 @@ const occurrenceCodes = (refs: readonly SourceRef[]) =>
  * its reserved bank key.
  */
 export const financialSourceReferenceRows = sql`(
-  -- includes-deleted: event reservations and accepted history survive source tombstones.
+  -- includes-deleted: accepted history survives source tombstones.
   SELECT occurrence."acceptedTransactionId" AS owner,occurrence.source,occurrence.shortcode AS "externalId"
   FROM "SourceTransactionRecord" occurrence
   WHERE occurrence."acceptedTransactionId" IS NOT NULL
-  UNION ALL
-  SELECT bank."entityId",occurrence.source,occurrence.shortcode
-  FROM "RecordKey" bank JOIN "SourceTransactionRecord" occurrence
-    ON occurrence.id = CASE WHEN pg_input_is_valid(bank."scopeKey", ${"uuid"}) THEN bank."scopeKey"::uuid END
-    AND occurrence.id::text = bank."scopeKey" AND occurrence."acceptedTransactionId" IS NULL
-  WHERE bank."scopeKind" = 'bankEvent' AND bank.entity = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
-    AND bank."rejectedAt" IS NULL AND bank."mergedAt" IS NULL
   UNION
   SELECT alias."historicalTransactionId",alias.source,alias.value FROM "FinancialEvidenceAlias" alias
   WHERE alias."historicalTransactionId" IS NOT NULL AND ${notDeleted("alias")}
@@ -139,16 +113,7 @@ export async function financialSourceRefsFor(
     }>(sql`
       SELECT occurrence."acceptedTransactionId" AS "transactionId", occurrence.source, occurrence.shortcode AS "externalId"
       FROM ${sourceTransactionRecord} occurrence
-      WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})
-      UNION ALL
-      SELECT bank."entityId", occurrence.source, occurrence.shortcode
-      FROM ${recordKey} bank
-      JOIN ${sourceTransactionRecord} occurrence
-        ON occurrence.id = CASE WHEN pg_input_is_valid(bank."scopeKey", ${"uuid"}) THEN bank."scopeKey"::uuid END
-        AND occurrence.id::text = bank."scopeKey" AND occurrence."acceptedTransactionId" IS NULL
-      WHERE bank.entity = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
-        AND bank."entityId" = ANY(${uuidArrayParam(ids)}) AND bank."scopeKind" = 'bankEvent'
-        AND bank."rejectedAt" IS NULL AND bank."mergedAt" IS NULL`)
+      WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})`)
   ).rows.map((row) => ({
     ...row,
     transactionId: parseEntityId("financialTransaction", row.transactionId),
@@ -733,6 +698,14 @@ export async function acceptFreshFinancialSources(
       (owner) => owner.id,
     ).map((owner) => ({ owner, transactionId })),
   );
+  const booked = requestedRows(
+    accepting.map(({ owner, transactionId }) => ({
+      id: owner.id,
+      accepted: transactionId,
+    })),
+    { id: "uuid", accepted: "uuid" },
+    "booked",
+  );
   const admitted = accepting.length
     ? await repositoryQueries(tx)
         .update(sourceTransactionRecord)
@@ -752,7 +725,12 @@ export async function acceptFreshFinancialSources(
               sourceTransactionRecord.id,
               accepting.map(({ owner }) => owner.id),
             ),
-            isNull(sourceTransactionRecord.acceptedTransactionId),
+            or(
+              isNull(sourceTransactionRecord.acceptedTransactionId),
+              // The bank write already booked this occurrence for the same
+              // new transaction inside this lock (`createBankTransactions`).
+              sql`(${sourceTransactionRecord.id}, ${sourceTransactionRecord.acceptedTransactionId}) IN (SELECT ${booked.col("id")}, ${booked.col("accepted")} FROM ${booked.from})`,
+            ),
           ),
         )
         .returning()
@@ -780,61 +758,4 @@ export async function acceptFreshFinancialSources(
     after: admitted,
     aliasIds,
   };
-}
-
-const refGroup = z.object({ source: z.string(), value: z.string() });
-export const transactionRefKeeper = refGroup.extend({
-  claimantIds: z.array(z.uuid()).min(2),
-  keeperId: z.uuid(),
-});
-
-export const transactionRefScope = (source: SQL, value: SQL) =>
-  sql`${refPrefix} || encode(convert_to(jsonb_build_array(${source}, ${value})::text, 'UTF8'), 'hex')`;
-
-/** Observation aliases are retained evidence, including tombstones. */
-export const transactionRefClaimants = (source: SQL, value: SQL) => sql`
-    SELECT DISTINCT ft.id, ft.shortcode
-    FROM "FinancialEvidenceAlias" a
-    JOIN "FinancialTransaction" ft ON ft.id = a."historicalTransactionId" AND ${notDeleted("ft")}
-    WHERE a.source = ${source} AND a.value = ${value} AND a.kind = 'transaction_ref'
-      AND ${notDeleted("a")}
-      -- includes-deleted: retained observation aliases remain evidence.
-      AND NOT EXISTS (
-        SELECT 1 FROM "FinancialEvidenceAlias" o
-        WHERE o.source = a.source AND o.value = a.value AND o."observationId" IS NOT NULL
-      )`;
-
-export async function loadTransactionRefKeeper(
-  tx: RepositoryQueryInput,
-  answer: z.output<typeof transactionRefKeeper>,
-  memberPartyId: string | null,
-): Promise<{ id: string; accessible: boolean; key: string }[]> {
-  const { rows } = await repositoryQueries(tx).execute<{
-    id: string;
-    accessible: boolean;
-    key: string;
-  }>(sql`
-      SELECT c.id, (account."ledgerPartyId" = ${memberPartyId}::uuid) IS TRUE AS accessible,
-        ${transactionRefScope(sql`(${answer.source}::text)`, sql`(${answer.value}::text)`)} AS key
-      FROM (${transactionRefClaimants(sql`${answer.source}`, sql`${answer.value}`)}) c
-      JOIN "FinancialTransaction" ft ON ft.id = c.id
-      LEFT JOIN "FinancialAccount" account ON account.id = ft."accountId" AND ${notDeleted("account")}
-      ORDER BY c.id`);
-  return rows;
-}
-
-export async function retireTransactionRefClaims(
-  tx: RepositoryQueryInput,
-  answer: z.output<typeof transactionRefKeeper>,
-): Promise<{ id: string; transactionId: string }[]> {
-  const { rows } = await repositoryQueries(tx).execute<{
-    id: string;
-    transactionId: string;
-  }>(sql`
-      UPDATE "FinancialEvidenceAlias" a SET "deletedAt" = now()
-      WHERE a.source = ${answer.source} AND a.value = ${answer.value} AND a.kind = 'transaction_ref'
-        AND a."historicalTransactionId" = ANY(${uuidArrayParam(answer.claimantIds)})
-        AND a."historicalTransactionId" <> ${answer.keeperId}::uuid AND ${notDeleted("a")}
-      RETURNING a.id, a."historicalTransactionId" AS "transactionId"`);
-  return rows;
 }

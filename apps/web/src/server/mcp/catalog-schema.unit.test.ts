@@ -603,6 +603,12 @@ describe("MCP catalog schemas", () => {
       "maintenance.classify_image_provenance.afterId",
       // Background Work returns an opaque handle for each work row.
       "machinery_read.background_work.itemId",
+      // A Needs you question has no shortcode; decide takes its row id and
+      // one of its offered action ids, both read from machinery_read.needs_you.
+      "machinery.decide.questionId",
+      "machinery.decide.actionId",
+      "machinery.decide_cluster.actionId",
+      "machinery.decide_cluster.questionIds",
       // run_now takes the same Background Work md5 handle.
       "machinery.run_now.itemId",
       // An Ask row has no public shortcode; activity_read.diagnostics returns
@@ -664,13 +670,8 @@ describe("MCP catalog schemas", () => {
       "purchase_import.set_mail_import.mailboxId",
       "shipments.edit_observation.observationId",
       "shipments.reassign.sourcePackageId",
-      "suggestions_read.automatic_decisions.recordIds",
-      "suggestions_read.list.recordIds",
-      "suggestions.review.items[].operationId",
-      // Preview consumes the same opaque Suggestion review handle as acceptance.
-      "suggestions.review.items[].suggestionId",
-      // A Changes by Cubby row names the same opaque Suggestion handle.
-      "suggestions.field_authority.suggestionId",
+      // A Changes by Cubby row names the field's opaque Answer handle.
+      "field_authority.apply.suggestionId",
     ]);
     const freeTextIds = new Set([
       "orderId",
@@ -861,8 +862,6 @@ describe("MCP catalog publication without services", () => {
         "run_read.run_context",
         "run_read.transcript",
         "search_read.global",
-        "suggestions_read.automatic_decisions",
-        "suggestions_read.list",
       ]),
     );
   });

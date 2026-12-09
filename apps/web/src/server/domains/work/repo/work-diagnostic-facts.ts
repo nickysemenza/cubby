@@ -13,7 +13,6 @@ import { isStatementTimeout } from "~/server/errors/db-errors";
 import {
   findCancellationConservationViolations,
   findDuplicateSettledMoney,
-  findRecordKeyLivenessViolations,
 } from "~/server/generic/problems/repo/detectors-integrity";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import {
@@ -79,15 +78,12 @@ export async function runBoundedDiagnosticRead<T>(
  * database now rather than an hourly snapshot.
  */
 export const loadWorkDiagnosticFacts = async (db: Database) => {
-  const [cancellations, duplicateMoney, recordKeys] = await Promise.all([
+  const [cancellations, duplicateMoney] = await Promise.all([
     runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
       findCancellationConservationViolations(tx).then((rows) => rows.length),
     ),
     runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
       findDuplicateSettledMoney(tx).then((rows) => rows.length),
-    ),
-    runBoundedDiagnosticRead(db, LIVE_DIAGNOSTIC_BUDGET_MS, (tx) =>
-      findRecordKeyLivenessViolations(tx).then((rows) => rows.length),
     ),
   ]);
   const counts: Record<string, number> = {};
@@ -95,8 +91,6 @@ export const loadWorkDiagnosticFacts = async (db: Database) => {
     counts.cancellationConservationViolations = cancellations.value;
   if (!duplicateMoney.timedOut)
     counts.duplicateSettledMoney = duplicateMoney.value;
-  if (!recordKeys.timedOut)
-    counts.recordKeyLivenessViolations = recordKeys.value;
   return {
     id: "",
     counts,

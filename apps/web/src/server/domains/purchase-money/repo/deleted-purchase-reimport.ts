@@ -1,23 +1,21 @@
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
 import type {
   expense as expenseRow,
   sourceOrderObservation,
 } from "~/server/db/retained-tables";
-import { expense, purchase } from "~/server/db/schema";
+import { entityIdentity, expense, purchase } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { orderBookingInput } from "~/server/domains/purchase-money/policy/order-booking";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
-import {
-  recordIdentity,
-  recordSubject,
-  type DecisionInput,
-} from "~/server/kernel/declare";
 
 type SavedExpense = typeof expenseRow.$inferSelect;
+
 const preservedExpense = (row: SavedExpense): string =>
   JSON.stringify(
     Object.fromEntries(
@@ -28,168 +26,238 @@ const preservedExpense = (row: SavedExpense): string =>
     (_field, value) => (typeof value === "bigint" ? value.toString() : value),
   );
 
+export type ReimportDecision = {
+  channel: "assignment" | "rejection";
+  kind: "set" | "reject";
+  subject: string;
+  field?: string;
+  value?: typeof decision.$inferInsert.value;
+};
+
 type Proof = {
   scopeKey: string;
-  purchaseId: string;
+  observationId: string;
+  priorPurchaseId: PurchaseId;
   expenses: { id: SavedExpense["id"]; cost: bigint | null; snapshot: string }[];
 };
 
-/** Runs inside the import commit's member money gate; replaces only the rejected header. */
+const reimportPurchaseValueSchema = z.object({
+  purchaseId: z.string(),
+  observationId: z.string(),
+  priorPurchaseId: z.string(),
+});
+
+function parseReimportPurchaseValue(value: unknown): {
+  purchaseId: PurchaseId;
+  observationId: string;
+  priorPurchaseId: string;
+} | null {
+  const parsed = reimportPurchaseValueSchema.safeParse(value);
+  if (!parsed.success) return null;
+  return {
+    purchaseId: parseEntityId("purchase", parsed.data.purchaseId),
+    observationId: parsed.data.observationId,
+    priorPurchaseId: parsed.data.priorPurchaseId,
+  };
+}
+
+/**
+ * Runs inside the import commit's money lock; records an explicit `reimport`
+ * Decision when an observation's prior accepted Purchase was soft-deleted
+ * (not merged) and captures spending proofs for any detached proven items.
+ */
 export async function prepareDeletedPurchaseReimport(
   db: Database,
   observations: readonly (typeof sourceOrderObservation.$inferSelect)[],
-): Promise<{ decisions: DecisionInput[]; proofs: Proof[] }> {
-  const decisions: DecisionInput[] = [];
+): Promise<{ decisions: ReimportDecision[]; proofs: Proof[] }> {
+  const decisions: ReimportDecision[] = [];
   const proofs: Proof[] = [];
   if (!observations.length) return { decisions, proofs };
   const q = getDb(db);
-  const bindings = await q
+
+  const scopesByObs = new Map<string, string>();
+  const scopeSubjects: string[] = [];
+  for (const obs of observations) {
+    const scopeKey = orderEventKey(obs);
+    scopesByObs.set(obs.id, scopeKey);
+    scopeSubjects.push(`purchaseEvent:${scopeKey}`);
+  }
+
+  const scopeDecisions = await q
     .select()
-    .from(evidenceBinding)
+    .from(decision)
     .where(
       and(
-        eq(evidenceBinding.factKind, "orderObservation"),
-        inArray(
-          evidenceBinding.factId,
-          observations.map((row) => row.id),
-        ),
+        eq(decision.channel, "assignment"),
+        inArray(decision.subject, [...new Set(scopeSubjects)]),
       ),
-    );
-  const scopeOf = (binding: (typeof bindings)[number]) => {
-    const key =
-      binding.basis === "baseline" && binding.scopeKind === "purchaseEvent"
-        ? binding.scopeKey
-        : binding.eventKey;
-    return key.startsWith("bank:") ? key.slice(5) : key;
-  };
-  const scopes = [
-    ...new Set([...bindings.map(scopeOf), ...observations.map(orderEventKey)]),
+    )
+    .orderBy(desc(decision.at), desc(decision.id));
+
+  const reimportOwnersByObs = new Map<string, PurchaseId[]>();
+  const lineRecordByScope = new Map<string, Map<string, string>>();
+  for (const row of scopeDecisions) {
+    if (row.field === "reimport-purchase" && row.kind === "set") {
+      const parsed = parseReimportPurchaseValue(row.value);
+      if (parsed) {
+        const list = reimportOwnersByObs.get(parsed.observationId) ?? [];
+        list.push(parsed.purchaseId);
+        reimportOwnersByObs.set(parsed.observationId, list);
+      }
+    } else if (row.field?.startsWith("line-record:")) {
+      const scopeKey = row.subject.slice("purchaseEvent:".length);
+      let map = lineRecordByScope.get(scopeKey);
+      if (!map) {
+        map = new Map();
+        lineRecordByScope.set(scopeKey, map);
+      }
+      if (
+        !map.has(row.field) &&
+        row.kind === "set" &&
+        typeof row.value === "string"
+      ) {
+        map.set(row.field, row.value);
+      }
+    }
+  }
+
+  const allCandidatePurchaseIds = [
+    ...new Set(
+      observations.flatMap((obs) => [
+        ...(reimportOwnersByObs.get(obs.id) ?? []),
+        ...(obs.purchaseId ? [obs.purchaseId] : []),
+      ]),
+    ),
   ];
-  if (!scopes.length) return { decisions, proofs };
-  const owners = await q
-    .select({ key: recordKey, row: purchase })
-    .from(recordKey)
-    .innerJoin(purchase, eq(purchase.id, recordKey.entityId))
-    .where(
-      and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.entity, "purchase"),
-        inArray(recordKey.scopeKey, scopes),
-        isNull(recordKey.mergedAt),
-        isNotNull(purchase.deletedAt),
-      ),
-    );
-  if (!owners.length) return { decisions, proofs };
-  const items = await q
-    .select({ key: recordKey, row: expense })
-    .from(recordKey)
-    .innerJoin(expense, eq(expense.id, recordKey.entityId))
-    .where(
-      and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.entity, "expense"),
-        inArray(
-          recordKey.scopeKey,
-          owners.map(({ key }) => key.scopeKey),
+  if (!allCandidatePurchaseIds.length) return { decisions, proofs };
+
+  const purchaseRows = await q
+    .select({
+      id: purchase.id,
+      date: purchase.date,
+      deletedAt: purchase.deletedAt,
+      mergedIntoId: entityIdentity.mergedIntoId,
+    })
+    .from(purchase)
+    .leftJoin(entityIdentity, eq(entityIdentity.id, purchase.id))
+    .where(inArray(purchase.id, allCandidatePurchaseIds));
+
+  const mergedTargets = purchaseRows
+    .map((r) => r.mergedIntoId)
+    .filter((id): id is string => id !== null);
+  const mergedLiveSet = new Set<string>();
+  if (mergedTargets.length) {
+    const liveMerged = await q
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(
+        and(
+          inArray(
+            purchase.id,
+            mergedTargets.map((id) => parseEntityId("purchase", id)),
+          ),
+          notDeleted(purchase),
         ),
-        isNull(recordKey.rejectedAt),
-        isNull(recordKey.mergedAt),
-        notDeleted(expense),
+      );
+    for (const row of liveMerged) mergedLiveSet.add(row.id);
+  }
+
+  const purchaseById = new Map(purchaseRows.map((row) => [row.id, row]));
+
+  const allLineExpenseIds = [
+    ...new Set(
+      [...lineRecordByScope.values()].flatMap((m) =>
+        [...m.values()].map((id) => parseEntityId("expense", id)),
       ),
-    );
+    ),
+  ];
+  const liveLineExpenses = allLineExpenseIds.length
+    ? await q
+        .select()
+        .from(expense)
+        .where(and(inArray(expense.id, allLineExpenseIds), notDeleted(expense)))
+    : [];
+  const expenseById = new Map(liveLineExpenses.map((row) => [row.id, row]));
+
   for (const observation of observations) {
-    const bound = [
-      ...new Set(
-        bindings.filter((row) => row.factId === observation.id).map(scopeOf),
-      ),
-    ];
-    const scopeKey =
-      bound.length === 1 ? bound[0]! : orderEventKey(observation);
+    const scopeKey = scopesByObs.get(observation.id)!;
     if (proofs.some((row) => row.scopeKey === scopeKey)) continue;
-    const owner = owners
-      .filter(({ key }) => key.scopeKey === scopeKey)
-      .sort((a, b) => b.key.createdAt.getTime() - a.key.createdAt.getTime())[0];
-    if (!owner) continue;
-    const scope = { kind: "purchaseEvent", key: scopeKey };
-    decisions.push({
-      channel: "rejection",
-      kind: "reject",
-      subject: recordSubject("purchase", owner.row.id),
-      scopes: [scope],
+
+    // Candidate owners newest first (reimport-purchase rows, then original observation.purchaseId).
+    const owners = [
+      ...(reimportOwnersByObs.get(observation.id) ?? []),
+      ...(observation.purchaseId ? [observation.purchaseId] : []),
+    ];
+    if (!owners.length) continue;
+
+    // If any owner (or its merge survivor) is still live, this is a normal replay.
+    const hasLiveOwner = owners.some((id) => {
+      const row = purchaseById.get(id);
+      if (!row) return false;
+      if (row.deletedAt === null) return true;
+      return row.mergedIntoId !== null && mergedLiveSet.has(row.mergedIntoId);
     });
+    if (hasLiveOwner) continue;
+
+    // Pick the newest soft-deleted, non-merged owner.
+    const latestDeleted = owners
+      .map((id) => purchaseById.get(id))
+      .find(
+        (row) => row && row.deletedAt !== null && row.mergedIntoId === null,
+      );
+    if (!latestDeleted) continue;
+
     decisions.push({
       channel: "assignment",
       kind: "set",
       subject: `purchaseEvent:${scopeKey}`,
       field: "reimport",
-      value: { priorPurchaseId: owner.row.id, observationId: observation.id },
-      scopes: [scope],
+      value: {
+        priorPurchaseId: latestDeleted.id,
+        observationId: observation.id,
+      },
     });
-    if (bound.length !== 1 || bound[0] !== scopeKey) continue;
+
     const booking = orderBookingInput(observation, {
-      purchaseDate: owner.row.date,
+      purchaseDate: latestDeleted.date,
       receivedAt: null,
     });
     if (!booking.policy.writesLines || booking.refund) continue;
-    const rows = items.filter(({ key }) => key.scopeKey === scopeKey);
-    const matched = booking.lines.map((line) =>
-      rows.find(
-        ({ key }) =>
-          key.naturalKey ===
-          `line:${line.binding?.stableLineId ?? line.lineIndex}`,
-      ),
-    );
-    // Missing, independently owned, rejected, moved or surplus item identities
-    // need review; an amount/name match cannot authorize replacement spending.
-    if (
-      matched.some(
-        (item) => !item || !item.key.minted || item.row.purchaseId !== null,
-      ) ||
-      new Set(matched.map((item) => item?.row.id)).size !==
-        booking.lines.length ||
-      rows.length !== booking.lines.length
-    )
-      continue;
-    const naturalKey = `reimport:${owner.row.id}`;
-    const purchaseId = recordIdentity(scope, "Purchase", naturalKey);
-    decisions.push({
-      channel: "assignment",
-      kind: "set",
-      subject: `purchaseEvent:${scopeKey}`,
-      field: "record:Purchase:purchase",
-      value: { table: "Purchase", naturalKey, values: {} },
-      scopes: [scope],
+
+    const lineRecords = lineRecordByScope.get(scopeKey);
+    if (!lineRecords?.size) continue;
+
+    const matched = booking.lines.map((line) => {
+      const field = `line-record:${line.binding?.stableLineId ?? line.lineIndex}`;
+      const expId = lineRecords.get(field);
+      return expId
+        ? expenseById.get(parseEntityId("expense", expId))
+        : undefined;
     });
-    const saved: Proof["expenses"] = [];
-    for (const [index, item] of matched.entries()) {
-      if (!item) throw new Error("Proven source item disappeared");
-      const line = booking.lines[index]!;
-      decisions.push(
-        {
-          channel: "assignment",
-          kind: "set",
-          subject: `purchaseEvent:${scopeKey}`,
-          field: `line-record:${line.binding?.stableLineId ?? line.lineIndex}`,
-          value: item.row.id,
-          scopes: [scope],
-        },
-        {
-          channel: "assignment",
-          kind: "set",
-          subject: recordSubject("expense", item.row.id),
-          field: "purchaseId",
-          value: purchaseId,
-          scopes: [scope],
-        },
-      );
-      saved.push({
-        id: item.row.id,
-        cost: item.row.cost,
-        snapshot: preservedExpense(item.row),
-      });
+    const scopeLiveExpenses = [...lineRecords.values()]
+      .map((id) => expenseById.get(parseEntityId("expense", id)))
+      .filter((row): row is SavedExpense => row !== undefined);
+
+    if (
+      matched.some((item) => !item || item.purchaseId !== null) ||
+      new Set(matched.map((item) => item?.id)).size !== booking.lines.length ||
+      scopeLiveExpenses.length !== booking.lines.length
+    ) {
+      continue;
     }
-    proofs.push({ scopeKey, purchaseId, expenses: saved });
+
+    proofs.push({
+      scopeKey,
+      observationId: observation.id,
+      priorPurchaseId: latestDeleted.id,
+      expenses: matched.map((item) => ({
+        id: item!.id,
+        cost: item!.cost,
+        snapshot: preservedExpense(item!),
+      })),
+    });
   }
+
   return { decisions, proofs };
 }
 
@@ -209,25 +277,34 @@ export async function verifyDeletedPurchaseReimport(
         proofs.flatMap((proof) => proof.expenses.map((item) => item.id)),
       ),
     );
-  const owners = await q
+  const reimportRows = await q
     .select()
-    .from(recordKey)
+    .from(decision)
     .where(
       and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.entity, "expense"),
+        eq(decision.channel, "assignment"),
+        eq(decision.field, "reimport-purchase"),
+        eq(decision.kind, "set"),
         inArray(
-          recordKey.scopeKey,
-          proofs.map((proof) => proof.scopeKey),
+          decision.subject,
+          proofs.map((proof) => `purchaseEvent:${proof.scopeKey}`),
         ),
-        isNull(recordKey.rejectedAt),
-        isNull(recordKey.mergedAt),
       ),
-    );
+    )
+    .orderBy(desc(decision.at), desc(decision.id));
+
   for (const proof of proofs) {
+    const replacementDecision = reimportRows
+      .map((r) => parseReimportPurchaseValue(r.value))
+      .find(
+        (v) =>
+          v !== null &&
+          v.observationId === proof.observationId &&
+          v.priorPurchaseId === proof.priorPurchaseId,
+      );
+    const replacementPurchaseId = replacementDecision?.purchaseId ?? null;
     if (
-      owners.filter((row) => row.scopeKey === proof.scopeKey).length !==
-        proof.expenses.length ||
+      !replacementPurchaseId ||
       proof.expenses.some(
         (item) =>
           !rows.some(
@@ -235,13 +312,14 @@ export async function verifyDeletedPurchaseReimport(
               row.id === item.id &&
               row.cost === item.cost &&
               preservedExpense(row) === item.snapshot &&
-              row.purchaseId === proof.purchaseId &&
+              row.purchaseId === replacementPurchaseId &&
               row.deletedAt === null,
           ),
       )
-    )
+    ) {
       throw new Error(
         "Reimport must preserve the proven Expense identities and spending",
       );
+    }
   }
 }

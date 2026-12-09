@@ -19,7 +19,6 @@ import { recordSourceTransactionRecords } from "~/server/domains/transaction-imp
 import * as changes from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { observeDirtyKeys } from "~/server/kernel/dirty";
 
 import { sourceTransactionRecordHandlers } from "./source-transaction-record.server";
 
@@ -222,14 +221,7 @@ describe("finance.record evidence admission", () => {
       ),
     ).resolves.toEqual({ completed: true, runCompleted: true });
   });
-  it("rolls back captured intent with rejected operation admission without an external writer", async () => {
-    const { fromPartial } = await import("@total-typescript/shoehorn");
-    const { setCfEnv } = await import("~/server/cf-env");
-    const { HouseholdMachineryFake } =
-      await import("~/server/testing/household-machinery");
-    const machinery = new HouseholdMachineryFake();
-    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
-    const before = await machinery.listScheduledPasses();
+  it("rolls back captured intent with rejected operation admission", async () => {
     const invalidate = changes.recordChange;
     const capture = vi
       .spyOn(changes, "recordChange")
@@ -256,8 +248,6 @@ describe("finance.record evidence admission", () => {
         ok: false,
         error: { message: "Synthetic capture rejection" },
       });
-      expect(await machinery.listScheduledPasses()).toEqual(before);
-      // The rolled-back capture left no wake behind.
       expect(
         (
           await getDb(ctx.db).execute(
@@ -278,12 +268,11 @@ describe("finance.record evidence admission", () => {
         expenses: 0,
       });
     } finally {
-      setCfEnv(undefined);
       capture.mockRestore();
     }
   });
 
-  it("atomically discovers a bank event and preserves evidence and dirty intent on exact replay", async () => {
+  it("atomically discovers a bank event and preserves evidence on exact replay", async () => {
     const invoke = () =>
       sourceTransactionRecordHandlers.operations.record({
         data: syntheticIntake(),
@@ -303,7 +292,6 @@ describe("finance.record evidence admission", () => {
       (SELECT count(*)::int FROM "TransactionImportRecord") AS memberships,
       (SELECT count(*)::int FROM "SourceTransactionRecord") AS observations,
       (SELECT count(*)::int FROM "SourceTransactionRecord" WHERE id = "eventId" AND "retiredAt" IS NULL) AS occurrences,
-      (SELECT count(*)::int FROM "ScopeDirty" WHERE "scopeKind"='bankEvent') AS bank_scopes,
       (SELECT count(*)::int FROM "Expense") AS expenses`,
         "objects",
       );
@@ -314,22 +302,14 @@ describe("finance.record evidence admission", () => {
         memberships: 1,
         observations: 1,
         occurrences: 1,
-        bank_scopes: 1,
         expenses: 0,
       },
     ]);
-    // An unchanged replay reports no change, so it wakes no reader.
-    const raised: string[] = [];
-    const stop = observeDirtyKeys((keys) => raised.push(...keys));
-    try {
-      expect(await invoke()).toMatchObject({
-        ok: true,
-        data: { inserted: 0, unchanged: 1 },
-      });
-    } finally {
-      stop();
-    }
+    // An unchanged replay reports no change.
+    expect(await invoke()).toMatchObject({
+      ok: true,
+      data: { inserted: 0, unchanged: 1 },
+    });
     expect(await read()).toEqual(before);
-    expect(raised).toEqual([]);
   });
 });

@@ -1,4 +1,3 @@
-export { suggestionContract } from "./suggestion.contract";
 export { shipmentContract } from "./shipment.contract";
 export { chatgptContract } from "./chatgpt.contract";
 export { workQueueContract } from "./work-queue.contract";
@@ -65,7 +64,6 @@ export { relatedDataContract } from "./related-data.contract";
 export { runContract } from "./run.contract";
 export { runDetailContract } from "./run-detail.contract";
 export { searchContract, searchStreamsContract } from "./search.contract";
-export { suggestionsContract } from "./suggestions.contract";
 export { sourceTransactionRecordContract } from "./source-transaction-record.contract";
 export { spendingClassificationContract } from "./spending-classification.contract";
 export { taskContract } from "./task.contract";
@@ -73,6 +71,7 @@ export { upcContract } from "./upc.contract";
 export { usdaFoodContract } from "./usda.contract";
 export { vendorContract } from "./vendor.contract";
 
+export { fieldAuthorityContract } from "./field-authority.contract";
 export { fieldExplanationContract } from "./field-explanation.contract";
 export { machineryContract } from "./machinery.contract";
 

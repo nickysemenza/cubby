@@ -1,4 +1,4 @@
-import { suggestionReviewBatchInput } from "@cubby/schemas/suggestion";
+import { removeMealFoodInput } from "@cubby/schemas/meal";
 import {
   MutationCache,
   QueryClient,
@@ -15,19 +15,24 @@ import { loadWorkflowCommandOptions } from "~/integrations/tanstack-query/workfl
 
 import { useWorkflowCommand } from "./use-workflow-command";
 
+const SYNTHETIC_FOOD = removeMealFoodInput.parse({
+  mealId: "MEL-4K7M",
+  id: "11111111-1111-4111-8111-111111111111",
+});
+
 let restoreDispatch = () => {};
 afterEach(() => restoreDispatch());
 
 // Losing catalog metadata bypasses invalidation; losing scope overlaps Run writes.
 it("serializes scoped operations while publishing their exact bodies and metadata", async () => {
   // Load the real command before timing scope scheduling, independently of cold imports.
-  await loadWorkflowCommandOptions("suggestion.reviewBatch");
+  await loadWorkflowCommandOptions("meal.removeFood");
   const gate = Promise.withResolvers<void>();
   const dispatch = vi.fn(async () => {
     await gate.promise;
     return {
       ok: true as const,
-      data: [{ suggestionId: null, ok: false, error: "Synthetic refusal" }],
+      data: SYNTHETIC_FOOD,
     };
   });
   restoreDispatch = overrideOperationDispatch(dispatch);
@@ -35,7 +40,7 @@ it("serializes scoped operations while publishing their exact bodies and metadat
   const client = new QueryClient({
     mutationCache: new MutationCache({
       onSuccess: (_data, variables, _context, mutation) => {
-        if (mutation.options.meta?.operation === "suggestion.reviewBatch")
+        if (mutation.options.meta?.operation === "meal.removeFood")
           observed(variables);
       },
     }),
@@ -48,28 +53,20 @@ it("serializes scoped operations while publishing their exact bodies and metadat
       ),
     },
   );
-  const body = suggestionReviewBatchInput.parse({
-    items: [
-      {
-        operationId: "synthetic-receipt",
-        suggestionId: "11111111-1111-4111-8111-111111111111",
-        verdict: "dismissed",
-      },
-    ],
-  });
+  const body = SYNTHETIC_FOOD;
   const pending: Promise<unknown>[] = [];
   act(() => {
     pending.push(
       result.current.mutateAsync({
         kind: "operation",
-        operation: "suggestion.reviewBatch",
+        operation: "meal.removeFood",
         body,
       }),
     );
     pending.push(
       result.current.mutateAsync({
         kind: "operation",
-        operation: "suggestion.reviewBatch",
+        operation: "meal.removeFood",
         body,
       }),
     );
@@ -80,8 +77,7 @@ it("serializes scoped operations while publishing their exact bodies and metadat
         .getMutationCache()
         .getAll()
         .filter(
-          (mutation) =>
-            mutation.options.meta?.operation === "suggestion.reviewBatch",
+          (mutation) => mutation.options.meta?.operation === "meal.removeFood",
         ),
     ).toHaveLength(2),
   );
@@ -101,7 +97,7 @@ it("patches before catalog invalidation and finishes while refresh is pending", 
   const events: string[] = [];
   restoreDispatch = overrideOperationDispatch(async () => ({
     ok: true,
-    data: [{ suggestionId: null, ok: false, error: "Synthetic refusal" }],
+    data: SYNTHETIC_FOOD,
   }));
   const { queryClient: client } = getContext();
   const activeKey = ["synthetic-active-review"];
@@ -110,11 +106,11 @@ it("patches before catalog invalidation and finishes while refresh is pending", 
   client.getQueryCache().build(client, {
     queryKey: inactiveKey,
     queryFn: async () => null,
-    meta: { cacheTags: [["suggestions"]] },
+    meta: { cacheTags: [["meal"]] },
   });
   const observer = new QueryObserver(client, {
     queryKey: activeKey,
-    meta: { cacheTags: [["suggestions"]] },
+    meta: { cacheTags: [["meal"]] },
     queryFn: async () => {
       events.push("refresh");
       await gate.promise;
@@ -143,16 +139,8 @@ it("patches before catalog invalidation and finishes while refresh is pending", 
       result.current
         .mutateAsync({
           kind: "operation",
-          operation: "suggestion.reviewBatch",
-          body: {
-            items: [
-              {
-                operationId: "synthetic-refresh",
-                suggestionId: "11111111-1111-4111-8111-111111111111",
-                verdict: "dismissed",
-              },
-            ],
-          },
+          operation: "meal.removeFood",
+          body: SYNTHETIC_FOOD,
         })
         .then(() => {
           settled = true;

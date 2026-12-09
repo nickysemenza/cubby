@@ -113,6 +113,7 @@ import { rankOf } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { mapImages } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
@@ -215,8 +216,6 @@ import {
   resolveLiveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { enterHouseholdGate } from "~/server/kernel/api";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 import { proposeSizeFromTitle } from "~/server/lib/title-unit-size";
 
@@ -1572,7 +1571,6 @@ export async function createProvenProduct(
   proof: ProductCreationProof,
   actor: ActorContext,
 ): Promise<typeof product.$inferSelect> {
-  await enterWriteTransaction(tx, { lane: "catalog", mode: "member" });
   const {
     ingredientId,
     unitMappings,
@@ -2034,9 +2032,8 @@ export async function updateProduct<TOutput>(
 
   try {
     const updatedProduct = await withTransaction(db, async (tx) => {
-      // The kernel's `fields` settlement follows; the household write gate
-      // comes before every record lock, as in a Vendor merge.
-      await enterHouseholdGate(databaseForTransaction(tx));
+      // The money lock comes before every record lock, as in a Vendor merge.
+      await acquireMoneyLock(tx);
       // Vendor merge locks identities before their Products. Match that order
       // even when an edit resubmits the Product's current Brand.
       const resolvedBrandId =

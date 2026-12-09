@@ -4,6 +4,7 @@ import { z } from "zod";
 const runWaitReason = z.enum([
   "quiet_hours",
   "gate_contention",
+  "coordinator_slots_full",
   "configuration",
   "dependency",
   "rendition",

@@ -35,7 +35,10 @@ export type GmailMessage = {
   payload?: GmailMessagePart;
 };
 
-type GmailMessageRef = Pick<GmailMessage, "id" | "threadId" | "historyId">;
+type GmailMessageRef = Pick<
+  GmailMessage,
+  "id" | "threadId" | "historyId" | "labelIds"
+>;
 
 export type GmailHistoryRecord = {
   id: string;

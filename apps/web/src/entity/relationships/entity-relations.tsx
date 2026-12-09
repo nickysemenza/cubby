@@ -138,7 +138,6 @@ export function EntityRelations({
   if (placement === "detail")
     return (
       <Stack gap="md">
-        <RelationshipRecommendations source={root} />
         <GraphExplorer
           key={`${entity}:${sourceId}`}
           root={root}
@@ -440,18 +439,6 @@ function EntityRelationsSession(
   return <EntityRelationsContent {...useEntityRelationsModel(props)} />;
 }
 
-function RelationshipRecommendations({ source }: { source: EntityRef }) {
-  return (
-    <Link
-      to="/work/handled"
-      search={{ record: `${source.entityKind}:${source.entityId}` }}
-      className="text-sm underline underline-offset-2"
-    >
-      Review suggestions for this record
-    </Link>
-  );
-}
-
 function EntityRelationsContent(
   model: ReturnType<typeof useEntityRelationsModel>,
 ) {
@@ -478,7 +465,6 @@ function EntityRelationsContent(
     paths,
     pathIndex,
     setPathIndex,
-    selectedRef,
   } = model;
   const relationshipOptions = useMemo<PickerOption[]>(
     () => [
@@ -492,14 +478,12 @@ function EntityRelationsContent(
   if (loading)
     return (
       <Stack gap="md">
-        <RelationshipRecommendations source={selectedRef} />
         <output>Loading relationships…</output>
       </Stack>
     );
   if (initial.isError)
     return (
       <Stack gap="md">
-        <RelationshipRecommendations source={selectedRef} />
         <ErrorDisplay
           error={initial.error}
           title="relationships"
@@ -509,7 +493,6 @@ function EntityRelationsContent(
     );
   return (
     <Stack gap="md">
-      <RelationshipRecommendations source={selectedRef} />
       {data.nodes.length === 0 && (
         <p role="alert">
           This record is unavailable or has been deleted. Choose another

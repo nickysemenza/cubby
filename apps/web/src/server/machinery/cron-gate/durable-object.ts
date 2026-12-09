@@ -1,0 +1,92 @@
+import type { DurableObjectState } from "@cloudflare/workers-types";
+
+import { SqlDurableObject } from "~/server/durable-sql-object";
+
+import { CronGateDurableObjectImpl } from "./durable-object-impl";
+import type {
+  CronGateAdmission,
+  CronGateJobKey,
+  CronGateProviderKey,
+  CronGateProviderOutcome,
+  CronGateProviderState,
+  CronGateRpc,
+  CronGateSlotResult,
+  CronGateStatus,
+  CronGateTickResult,
+} from "./rpc";
+
+/**
+ * Thin Durable Object shell exported from `cf-server.ts` (ADR 0036).
+ * Replaces HouseholdMachineryDO, RunDO, and ProviderGateDO with quiet-hours
+ * gating, provider rate-limit backoffs, daytime job slots, and slot leases.
+ */
+export class CronGateDurableObject
+  extends SqlDurableObject
+  implements CronGateRpc
+{
+  private readonly impl: CronGateDurableObjectImpl;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.impl = new CronGateDurableObjectImpl(this.ctx.storage.sql);
+  }
+
+  async tick(scheduledTimeMs: number): Promise<CronGateTickResult> {
+    return this.impl.tick(scheduledTimeMs);
+  }
+
+  async checkProviderGate(
+    provider: CronGateProviderKey,
+    options?: { respectQuietHours?: boolean; nowMs?: number },
+  ): Promise<CronGateAdmission> {
+    return this.impl.checkProviderGate(provider, options);
+  }
+
+  async recordProviderOutcome(
+    provider: CronGateProviderKey,
+    outcome: CronGateProviderOutcome,
+    nowMs?: number,
+  ): Promise<CronGateProviderState> {
+    return this.impl.recordProviderOutcome(provider, outcome, nowMs);
+  }
+
+  async clearProviderGate(
+    provider: CronGateProviderKey,
+    nowMs?: number,
+  ): Promise<CronGateProviderState> {
+    return this.impl.clearProviderGate(provider, nowMs);
+  }
+
+  async acquireSlot(
+    pool: string,
+    holderId: string,
+    options?: { maxSlots?: number; leaseMs?: number; nowMs?: number },
+  ): Promise<CronGateSlotResult> {
+    return this.impl.acquireSlot(pool, holderId, options);
+  }
+
+  async releaseSlot(pool: string, holderId: string): Promise<void> {
+    return this.impl.releaseSlot(pool, holderId);
+  }
+
+  async activeSlotCount(pool: string, nowMs?: number): Promise<number> {
+    return this.impl.activeSlotCount(pool, nowMs);
+  }
+
+  async recordJobOutcome(
+    jobKey: CronGateJobKey,
+    outcome: {
+      startedAtMs?: number | null;
+      finishedAtMs?: number | null;
+      status: "ok" | "error" | "running";
+      error?: string | null;
+    },
+    nowMs?: number,
+  ): Promise<void> {
+    return this.impl.recordJobOutcome(jobKey, outcome, nowMs);
+  }
+
+  async status(nowMs?: number): Promise<CronGateStatus> {
+    return this.impl.status(nowMs);
+  }
+}

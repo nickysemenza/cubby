@@ -3,14 +3,17 @@ import type { StoredImageEmbeddedMetadata } from "@cubby/schemas/image";
 import { eq } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { image } from "~/server/db/schema";
 import {
   setImageEmbeddedMetadata,
   type ImageMetadataExtractionRow,
 } from "~/server/domains/image/repo/image";
 import { deriveAndStoreImageCapture } from "~/server/domains/image/repo/image-capture-derivation";
-import type { Publication } from "~/server/kernel/publication";
 
 /**
  * Writes extracted EXIF and re-derives the image's capture fields in one
@@ -32,9 +35,9 @@ export async function applyImageMetadataExtraction(
   });
 }
 
-/** Publish extracted metadata only while this Job and the original bytes remain current. */
+/** Publish extracted metadata only while the original bytes remain current. */
 export async function publishExtractedImageMetadata(
-  fenced: Publication,
+  db: Database,
   imageId: ImageId,
   source: ImageMetadataExtractionRow,
   read: (
@@ -43,7 +46,7 @@ export async function publishExtractedImageMetadata(
   ) => Promise<ImageMetadataExtractionRow | undefined>,
   write: (tx: Database) => Promise<void>,
 ) {
-  await fenced(async (tx) => {
+  await withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
       .select({ id: image.id })
       .from(image)

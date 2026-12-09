@@ -11,10 +11,13 @@ import {
   type ShortcodeEntity,
   shortcodeEntities,
 } from "@cubby/schemas/entity-manifest";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  decisionChannel,
+  decisionKind,
+} from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { sqlEnumConstant } from "~/server/db/sql-enum";

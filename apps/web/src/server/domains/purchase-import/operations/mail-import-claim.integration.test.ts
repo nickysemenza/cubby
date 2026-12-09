@@ -23,6 +23,7 @@ import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -41,6 +42,7 @@ import {
   runOperation,
   shipment,
   purchase,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
@@ -56,10 +58,8 @@ import {
 } from "~/server/domains/purchase-money/repo/order-evidence";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
-import { decide } from "~/server/kernel/api";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
-import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
@@ -171,7 +171,7 @@ describe("Mail import claim", () => {
           }),
         },
       ]);
-      await decide(
+      await appendDecisionFixtures(
         ctx.db,
         ctx.actor,
         observations.map((observation) => ({
@@ -180,10 +180,20 @@ describe("Mail import claim", () => {
           subject: orderEventKey(observation),
           field: "purchaseId",
           value: purchaseId,
-          scopes: [{ kind: "purchaseEvent", key: orderEventKey(observation) }],
         })),
       );
       await settleOrderEvidence(ctx.db, observations);
+      // An accepted observation records the Purchase it settled; this
+      // id-less, line-less export has nothing for the reconciler to book.
+      await getDb(ctx.db)
+        .update(sourceOrderObservation)
+        .set({ purchaseId })
+        .where(
+          inArray(
+            sourceOrderObservation.id,
+            observations.map((row) => row.id),
+          ),
+        );
     };
     return { party, seller, order, retain, itemize };
   }
@@ -998,14 +1008,13 @@ describe("Mail import claim", () => {
       checksum: source.rawChecksum,
       disposition,
     };
-    await decide(ctx.db, ctx.actor, [
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
       {
         channel: "assignment",
         kind: "set",
         subject: `email:${row.id}`,
         field: `outcome:${"b".repeat(64)}`,
         value: disposition,
-        scopes: [{ kind: "emailState", key: row.id }],
       },
     ]);
     // A live Run holds the Email: the member's resolve waits for it.
@@ -1024,15 +1033,6 @@ describe("Mail import claim", () => {
       category: disposition.category,
       reason: disposition.reason,
     });
-    const agentWork = () =>
-      readWorkQueue(ctx.db, {
-        input: { executor: "agent", entity: ["email"] },
-        memberPartyId: party.id,
-        memberOnly: true,
-      });
-    expect((await agentWork()).items.map((item) => item.id)).toContain(
-      row.shortcode,
-    );
     expect((await emailOf(source)).orderMailId).toBe(source.id);
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
     expect(await getDb(ctx.db).select().from(expense)).toHaveLength(0);
@@ -1050,9 +1050,6 @@ describe("Mail import claim", () => {
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
     ).toMatchObject({ outcome: "failed", category: null, reason: null });
-    expect((await agentWork()).items.map((item) => item.id)).toContain(
-      row.shortcode,
-    );
   });
 
   it("does not resolve a completed source unresolved on exhaustion", async () => {

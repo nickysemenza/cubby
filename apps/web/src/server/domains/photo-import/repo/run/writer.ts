@@ -29,9 +29,9 @@ import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
-  getDb,
   databaseForTransaction,
-  runAfterCommit,
+  getDb,
+  withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -69,10 +69,7 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 /**
  * Bookkeeping recorded on `PhotoRunImage.commitReceipt` for an attached (or skipped)
@@ -88,10 +85,11 @@ type LockedTarget = Pick<
   "id" | "imageId" | "state" | "outcome" | "commitReceipt"
 >;
 
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import { fieldPlan } from "~/server/ai/fields/repo/plan";
 import { effectivePhotoGroupConcern } from "~/server/domains/photo-import/repo/photo-correctness";
 import { reconsiderRetainedImportProductsForProductsAfterCommit } from "~/server/domains/purchase-import/repo/retained-product-reconsideration";
-import { decide, changed } from "~/server/kernel/api";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
 
 type ResolvedAttach = {
   code: ImageShortcode;
@@ -459,7 +457,7 @@ async function resolveProduct(
             };
           }),
       );
-      await decide(txDb, actor, decisions);
+      await appendDecisions(txDb, actor, decisions);
       return { id: input.product.existingId, fieldSuggestions: suggestions };
     }
     return { id: input.product.existingId };
@@ -709,7 +707,7 @@ async function completeRunIfDone(
   // drizzle's `.set()` overload inline, not through a separately typed
   // intermediate record.
   if (runCompletes) {
-    const [completed] = await getDb(txDb)
+    await getDb(txDb)
       .update(runTable)
       .set({
         imported: sql`${runTable.imported} + ${importedDelta}`,
@@ -718,28 +716,8 @@ async function completeRunIfDone(
         status: "completed",
         endedAt: now,
       })
-      .where(eq(runTable.id, scope.public.runId))
-      .returning({ commitSeq: runTable.commitSeq });
-    await changed(txDb, {
-      table: runTable,
-      entity: "run",
-      ids: [scope.public.runId],
-      columns: ["status", "endedAt", "failureCode"],
-    });
-    if (completed && completed.commitSeq !== null && hasRunActorBinding()) {
-      const targetRunId = scope.public.runId;
-      await runAfterCommit(txDb, async () => {
-        const stub = getRunStub(targetRunId);
-        if (!stub) return;
-        try {
-          await retryDoCall(() => stub.wake("neon_settled"), {
-            maxAttempts: 2,
-          });
-        } catch {
-          // SILENT: Best-effort wake; the RunDO settles on its next alarm if unreachable.
-        }
-      });
-    }
+      .where(eq(runTable.id, scope.public.runId));
+    await queueRunSummary(txDb, scope.public.runId);
   } else {
     await getDb(txDb)
       .update(runTable)
@@ -941,7 +919,7 @@ export async function commitPhotoGroup(
           !(await committedGroupTargets(db, scope, input.groupKey)).length,
       },
       ({ exactRetry }) =>
-        withHouseholdWrite(db, async (tx) => {
+        withTransaction(db, async (tx) => {
           const result = await doCommit(
             tx,
             servicesFor,

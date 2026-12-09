@@ -14,26 +14,23 @@ import type { RunStepError } from "@cubby/schemas/run-step";
 import { z } from "zod";
 
 import { settleFieldAnswerEffects } from "~/server/ai/fields/repo/answer-effects";
+import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import type { Database } from "~/server/db";
 import { resolveDeviceIdForInstall } from "~/server/domains/device/repo/device-participation";
+import {
+  resolveEntityIdentity,
+  resolveEntityIdentityById,
+} from "~/server/entity-kernel/repo/entity-identity";
 import { buildCrudServices } from "~/server/http/request-context";
 import {
-  runAskSummary,
-  awaitRunAsks,
-  resolveForRead,
-  machinery,
-  householdWrite,
-  reconcileNow,
-  scopeCoolingDown,
-} from "~/server/kernel/api";
-import { PASS_ANSWER_WAKE_FLOOR_MS } from "~/server/kernel/pass-timing";
-import {
-  currentRunExecution,
-  assertWorkflowEffect,
-} from "~/server/workflows/runs/execution";
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
+import { currentRunExecution } from "~/server/workflows/runs/execution";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { ensureRun } from "../repo/ensure-run";
+import { runFieldAnswerCount } from "../repo/run-field-answers";
 import type { StepRunOwner } from "../repo/run-step";
 import type { StepDriversFor } from "./run-step-registry";
 import {
@@ -222,19 +219,19 @@ const fieldRoster: StepDriversFor<"sweep">["field_roster"] = {
   },
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
-  awaitsAnswers: true,
   count: async ({ db, run }) => ({
-    total: (await runAskSummary(db, run.id)).total,
+    total: await runFieldAnswerCount(db, run.id),
     boundary: null,
   }),
   page: async ({ db, run, step }) => {
-    // Linked before the read: an Ask that settles after it wakes this Run actor.
-    await awaitRunAsks(db, run.id);
-    const { completed, failed, skipped, pending } = await runAskSummary(
-      db,
-      run.id,
-    );
+    // The roster queued each record's `fields` job; their Answers are already stored.
+    const completed = await runFieldAnswerCount(db, run.id);
+    const failed = 0;
+    const skipped = 0;
+    const pending = 0;
     let effects:
       | Awaited<
           ReturnType<
@@ -262,15 +259,8 @@ const fieldEvaluate: StepDriversFor<"sweep">["field_evaluate"] = {
       },
       tallies: { answers: completed, pending },
       cursor: settlingMore ? effects?.cursor : null,
-      ...(pending
-        ? {
-            action: `Waiting for ${pending} answers`,
-            waitSeconds: PASS_ANSWER_WAKE_FLOOR_MS / 1000,
-          }
-        : settlingMore
-          ? { action: "Applying field answer effects" }
-          : {}),
-      done: pending === 0 && !settlingMore,
+      ...(settlingMore ? { action: "Applying field answer effects" } : {}),
+      done: !settlingMore,
     };
   },
 };
@@ -308,67 +298,57 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
         }),
       ])
       .parse(step.cursor ?? 0);
-    const viewer = buildActorContext(run.actorUserId, run.channel);
-    const memberSweep = isMemberStartedRun(run) && run.trigger === "manual";
-    const busy = new Error("The selected scope is already claimed");
     const deadline = performance.now() + 10_000;
     const limit = Math.min(checkpoint.index + 8, items.length);
     const seen = new Set(checkpoint.seen);
     const errors: RunStepError[] = [];
     let index = checkpoint.index;
-    let waitSeconds: number | undefined;
-    // Resolve and apply inside the step, with a separate gate for each scope.
-    // Checkpoint partial records and shared scopes without applying a scope twice.
+    // Domain writes reconcile in their own transaction (ADR 0036), so a
+    // record's remaining reconciliation is its `fields` job: queue it once
+    // per record, checkpointing records already queued.
     page: for (; index < limit; index++) {
       const item = items[index]!;
       try {
-        const scopes = await (async () => {
-          if ("kind" in item) return [item];
-          const record = await resolveForRead(db, item.id);
-          if (record?.entity !== item.entity) return [];
-          const read = await machinery(db, viewer, {
-            entity: item.entity,
-            id: record.id,
-          });
-          return read.scopes.filter((scope) => scope.canSweep);
+        const target = await (async () => {
+          if ("kind" in item) {
+            const [entity = "", id = ""] = item.key.split(":");
+            return { entity, id };
+          }
+          const record = UUID.test(item.id)
+            ? await resolveEntityIdentityById(db, item.id)
+            : await resolveEntityIdentity(db, item.id);
+          return record.state === "live" && record.kind === item.entity
+            ? { entity: record.kind, id: record.id }
+            : null;
         })();
-        if (!scopes.length && "id" in item)
+        if (!target) {
           errors.push({
             at: new Date().toISOString(),
-            ref: item.id,
-            message: `No reconciliation scope is available for ${item.id}`,
+            ref: "id" in item ? item.id : `${item.kind}:${item.key}`,
+            message: `No live record is available for ${"id" in item ? item.id : item.key}`,
           });
-        for (const { kind, key } of scopes) {
-          const id = JSON.stringify([kind, key]);
-          if (seen.has(id)) continue;
-          const applied = seen.size - checkpoint.seen.length;
-          if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
-            break page;
-          await householdWrite(db, async (tx) => {
-            const [result] = await reconcileNow(tx, [{ kind, key }], {
-              sweep: memberSweep,
-              revive: memberSweep ? viewer : undefined,
-              runId: run.id,
-            });
-            if (
-              !result ||
-              result.status === "conflict" ||
-              (result.status === "waiting" && !result.gaps.length)
-            ) {
-              if (await scopeCoolingDown(tx, { kind, key })) return;
-              throw busy;
-            }
-            if (result.status === "failed") throw result.cause;
-            await assertWorkflowEffect(tx);
-          });
-          seen.add(id);
+          continue;
         }
-      } catch (error) {
-        if (error === busy) waitSeconds = 2;
-        else if (
-          index === checkpoint.index &&
-          seen.size === checkpoint.seen.length
+        if (
+          ("kind" in item && item.kind !== "fields") ||
+          !fieldsPlanOf(target.entity)
         )
+          continue;
+        const id = JSON.stringify(["fields", `${target.entity}:${target.id}`]);
+        if (seen.has(id)) continue;
+        const applied = seen.size - checkpoint.seen.length;
+        if (applied >= 8 || (applied > 0 && performance.now() >= deadline))
+          break page;
+        await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "field_fill",
+          entity: target.entity,
+          recordId: target.id,
+          runId: run.id,
+        });
+        seen.add(id);
+      } catch (error) {
+        if (index === checkpoint.index && seen.size === checkpoint.seen.length)
           throw error;
         break;
       }
@@ -386,7 +366,6 @@ const reconcileRecords: StepDriversFor<"sweep">["reconcile_records"] = {
       },
       errors,
       done: index >= items.length,
-      ...(waitSeconds && { waitSeconds }),
     };
   },
 };

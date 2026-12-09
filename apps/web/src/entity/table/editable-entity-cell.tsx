@@ -189,13 +189,11 @@ function EditableEntityEditor<TId extends string>({
   // useEditorCommit's pendingRef is the hard guard (CSS pointer-events isn't
   // enforced by keyboard interaction or jsdom).
   const guess = useFieldGuess(suggest);
-  const { isGuess, accept, pinItems } = guess;
+  const { pinItems } = guess;
   const guessRows = useSelectedPickerItems(label, guess.ids, NO_ITEMS);
-  // Picking Cubby's guess accepts it; any other record is an ordinary edit.
   const saveId = useCallback(
-    (next: ComboboxItem<TId> | null) =>
-      isGuess(next?.id) ? accept() : onSave(next?.id ?? null),
-    [isGuess, accept, onSave],
+    (next: ComboboxItem<TId> | null) => onSave(next?.id ?? null),
+    [onSave],
   );
   const { isPending, commit } = useEditorCommit<ComboboxItem<TId> | null>({
     onSave: saveId,

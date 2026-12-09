@@ -35,7 +35,6 @@ import {
   isMaintenanceMode,
   maintenanceResponse,
 } from "~/server/http/maintenance";
-import { withScopeWorkClass } from "~/server/kernel/context";
 import { withInvocationTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
@@ -58,9 +57,9 @@ type HostRuntimeDeps = {
   recordedPlanInference: typeof import("~/server/ai/gateway-egress-client").recordedPlanInference;
   gatewayEnvironment: typeof import("~/server/ai/gateway-env").gatewayEnvironment;
   externalOAuthMember: typeof import("~/server/lib/external-oauth-member").externalOAuthMember;
-  refusedBeforeSending: typeof import("~/server/kernel/produce-ledger").refusedBeforeSending;
-  HostedAnswerPublicationWait: typeof import("~/server/kernel/work-errors").HostedAnswerPublicationWait;
-  WorkDeferredError: typeof import("~/server/kernel/work-errors").WorkDeferredError;
+  refusedBeforeSending: typeof import("~/server/ai/produce-ledger").refusedBeforeSending;
+  HostedAnswerPublicationWait: typeof import("~/server/errors/work-errors").HostedAnswerPublicationWait;
+  WorkDeferredError: typeof import("~/server/errors/work-errors").WorkDeferredError;
 };
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 const retirementLog = createLogger("purchase-agent.retirement");
@@ -390,8 +389,8 @@ class PurchaseImportRunAgentHost
       import("~/server/ai/gateway-egress-client"),
       import("~/server/ai/gateway-env"),
       import("~/server/lib/external-oauth-member"),
-      import("~/server/kernel/produce-ledger"),
-      import("~/server/kernel/work-errors"),
+      import("~/server/ai/produce-ledger"),
+      import("~/server/errors/work-errors"),
     ])
       .then(
         ([
@@ -632,32 +631,25 @@ class PurchaseImportRunAgentHost
     work: () => Promise<T>,
     refused: T,
   ): Promise<T> {
-    return this.admit(
-      () =>
-        withScopeWorkClass(
-          !!claim.drainAdmitted && !!quietHoursEnd(),
-          async () => {
-            if (this.retiring) return refused;
-            const { checkCoordinatorAndFenceDispatch } =
-              await this.loadAgentServices();
-            const { retired } = await checkCoordinatorAndFenceDispatch(
-              this.env,
-              this.ctx,
-              this.runId(),
-              claim.token,
-              claim.generation,
-            );
-            if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
-            if (retired || this.retiring) return refused;
-            await this.ctx.storage.put("cubby_admitted", claim.token);
-            this.claimToken = claim.token;
-            this.claimGeneration = claim.generation;
-            this.turns.stopSendingAt(claim.sendBefore);
-            return work();
-          },
-        ),
-      refused,
-    );
+    return this.admit(async () => {
+      if (this.retiring) return refused;
+      const { checkCoordinatorAndFenceDispatch } =
+        await this.loadAgentServices();
+      const { retired } = await checkCoordinatorAndFenceDispatch(
+        this.env,
+        this.ctx,
+        this.runId(),
+        claim.token,
+        claim.generation,
+      );
+      if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
+      if (retired || this.retiring) return refused;
+      await this.ctx.storage.put("cubby_admitted", claim.token);
+      this.claimToken = claim.token;
+      this.claimGeneration = claim.generation;
+      this.turns.stopSendingAt(claim.sendBefore);
+      return work();
+    }, refused);
   }
 
   async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
@@ -677,10 +669,8 @@ class PurchaseImportRunAgentHost
           const agent = await this.loaded();
           await agent.__unsafe_ensureInitialized();
           if (await this.ctx.storage.get(ABORT_PENDING)) {
-            await withScopeWorkClass(false, () =>
-              agent.fetch(
-                new Request("https://cubby.internal/abort", { method: "POST" }),
-              ),
+            await agent.fetch(
+              new Request("https://cubby.internal/abort", { method: "POST" }),
             );
             await this.ctx.storage.delete(ABORT_PENDING);
           }
@@ -689,17 +679,15 @@ class PurchaseImportRunAgentHost
           });
           for (const [key, body] of prompts) {
             await this.executionFence();
-            const response = await withScopeWorkClass(false, () =>
-              agent.fetch(
-                new Request("https://cubby.internal/", {
-                  method: "POST",
-                  headers: {
-                    "content-type": "application/json",
-                    "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
-                  },
-                  body: JSON.stringify({ body }),
-                }),
-              ),
+            const response = await agent.fetch(
+              new Request("https://cubby.internal/", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-cubby-operation": key.slice(PROMPT_PREFIX.length),
+                },
+                body: JSON.stringify({ body }),
+              }),
             );
             if (!response.ok)
               throw new Error(

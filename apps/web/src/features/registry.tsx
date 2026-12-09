@@ -404,10 +404,6 @@ const detailSlots = {
         })),
       () => false,
     ),
-    suggestions: slot(
-      () => named(import("~/features/run/slots"), "RunSuggestions"),
-      (run) => run.purpose === "sweep",
-    ),
     "photo-batch": slot(
       () =>
         named(
@@ -496,12 +492,6 @@ const openProblemListAction = lazy(() =>
     "OpenProblemListAction",
   ),
 );
-const transferPairAction = lazy(() =>
-  named(
-    import("~/features/finance/transfer-pair-accept"),
-    "TransferPairAction",
-  ),
-);
 const duplicateProductMergeAction = lazy(() =>
   named(
     import("~/features/product/product-problem-actions"),
@@ -530,7 +520,6 @@ const islandedMappingsAction = lazy(() =>
 const workActions: WorkActionTable = {
   sources: {
     "open-list": openProblemListAction,
-    "pair-transfer": transferPairAction,
     "review-order-lines": lazy(() =>
       named(
         import("~/features/purchase/historical-order-review"),

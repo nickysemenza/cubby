@@ -1,5 +1,5 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import { runStatus } from "@cubby/schemas/run-fields";
 import type {
   ScheduledJob,
@@ -254,7 +254,7 @@ function ScheduleFacts({ data }: { data: ScheduledJobs }) {
 }
 
 /** The schedule frame, then every job grouped by cadence. */
-export function ScheduledJobsTable({
+function ScheduledJobsTable({
   data,
   now,
 }: {

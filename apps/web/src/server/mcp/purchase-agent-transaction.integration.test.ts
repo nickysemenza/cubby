@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import { createRecipe } from "~/server/domains/recipe/repo/crud";
@@ -20,7 +21,6 @@ import {
 } from "~/server/errors/db-errors";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
-import { householdWrite } from "~/server/kernel/gate";
 import { inPurchaseAgentTransaction } from "~/server/mcp/purchase-agent-protocol";
 import { drainRecipeRefreshJobs } from "~/server/testing/background-queue";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
@@ -155,7 +155,7 @@ describe("purchase-agent transaction", () => {
             await getDb(holderTx).execute(
               sql`SELECT id FROM "Ingredient" WHERE id = ${ingredient.id} FOR UPDATE`,
             );
-            await householdWrite(ctx.db, async (tx) => {
+            await withMoneyLock(ctx.db, async (tx) => {
               await repositoryQueries(tx).execute(
                 sql`SET LOCAL lock_timeout = '50ms'`,
               );

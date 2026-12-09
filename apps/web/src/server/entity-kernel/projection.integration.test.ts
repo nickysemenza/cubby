@@ -9,11 +9,9 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
 
-import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/derived/repo/snapshot-state";
 import {
   captureBackgroundQueue,
   drainDerivedRefreshFrontier,
-  hasClaimableWork,
 } from "~/server/testing/background-queue";
 let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
 beforeEach(() => {
@@ -79,14 +77,6 @@ describe("entity kernel search projections", () => {
             published.push(...[...messages].map((m) => m.body));
           },
         },
-        HOUSEHOLD_MACHINERY: {
-          idFromName: (name: string) =>
-            name as unknown as ReturnType<
-              Env["HOUSEHOLD_MACHINERY"]["idFromName"]
-            >,
-          get: () => backgroundQueue.machinery,
-          getByName: () => backgroundQueue.machinery,
-        },
       }),
     );
     return published;
@@ -114,9 +104,10 @@ describe("entity kernel search projections", () => {
     expect(
       await getSearchDocumentEmbeddingText(ctx.db, "ingredient", entityId),
     ).toBeNull();
-    // Projection is the scheduled derived pass's work, not the runner's: a
-    // write wakes the runner only for kernel work it left claimable.
-    expect(published.length > 0).toBe(await hasClaimableWork(ctx.db));
+    // Projection is the derived catch-up's work, scheduled after the write commits.
+    expect(published).toContainEqual(
+      expect.objectContaining({ kind: "derived_catch_up" }),
+    );
     await drainDerivedRefreshFrontier(ctx.db);
     const first = await getSearchDocumentEmbeddingText(
       ctx.db,
@@ -132,7 +123,16 @@ describe("entity kernel search projections", () => {
       id: parseShortcodeFor("ingredient", created.item.id),
       data: { name: "Projected turmeric" },
     });
-    expect(published.length > 0).toBe(await hasClaimableWork(ctx.db));
+    expect(published).toContainEqual(
+      expect.objectContaining({
+        kind: "derived_catch_up",
+        cursor: expect.objectContaining({
+          dirtySearchRefs: expect.arrayContaining([
+            { entityKind: "ingredient", entityId },
+          ]),
+        }),
+      }),
+    );
     await drainDerivedRefreshFrontier(ctx.db);
     const second = await getSearchDocumentEmbeddingText(
       ctx.db,
@@ -340,9 +340,7 @@ describe("entity kernel search projections", () => {
         await expect(
           drainDerivedRefreshFrontier(ctx.db),
         ).resolves.toBeUndefined();
-        const failed = await readDerivedRebuildStatus(ctx.db);
-        expect(failed.failures).toBeGreaterThan(0);
-        expect(failed.error).toContain("synthetic projection failure");
+        expect(await typeHints([productId])).toEqual(["Projected covers"]);
       } finally {
         await db.execute(
           sql`DROP TRIGGER reject_projection ON "SearchDocument"`,
@@ -363,7 +361,6 @@ describe("entity kernel search projections", () => {
       );
       await drainDerivedRefreshFrontier(ctx.db);
       expect(await typeHints([productId])).toEqual(["Projected awnings"]);
-      expect((await readDerivedRebuildStatus(ctx.db)).failures).toBe(0);
     });
   });
 });

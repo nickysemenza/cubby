@@ -1,21 +1,19 @@
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
-
-import { photoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence-kind";
 import type { Database } from "~/server/db";
-import { append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { photoInventoryEvidence } from "~/server/db/retained-tables";
 
+type PhotoInventoryObservation = Pick<
+  typeof photoInventoryEvidence.$inferInsert,
+  "locationId" | "fingerprint" | "sourceSnapshot" | "result"
+> & { runId?: string | null };
+
+/** A photo pass reports what it saw once per fingerprint; later passes append their own. */
 export async function appendPhotoInventoryObservation(
   db: Database,
-  input: {
-    locationId: string;
-    runId?: string | null;
-    fingerprint: string;
-    sourceSnapshot: KernelJson;
-    result: KernelJson;
-  },
+  input: PhotoInventoryObservation,
 ): Promise<void> {
-  await append(db, [evidenceRow(photoInventoryObservation, input)], {
-    runId: input.runId,
-  });
+  await repositoryQueries(db)
+    .insert(photoInventoryEvidence)
+    .values({ ...input, runId: input.runId ?? null })
+    .onConflictDoNothing({ target: photoInventoryEvidence.fingerprint });
 }

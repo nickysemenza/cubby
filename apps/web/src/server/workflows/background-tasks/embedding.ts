@@ -1,10 +1,6 @@
 import type { Database } from "~/server/db";
-import {
-  EMBEDDING_SYNC_KEY,
-  EMBEDDING_SYNC_PASS,
-  getSemanticEmbeddingConfig,
-  PHOTO_EMBEDDING_SYNC_PASS,
-} from "~/server/generic/embedding/service/semantic/config";
+import { repositoryAfterCommit } from "~/server/db/repository-access.boundary";
+import { getSemanticEmbeddingConfig } from "~/server/generic/embedding/service/semantic/config";
 import {
   embedTexts,
   semanticEmbeddingsConfigured,
@@ -13,7 +9,10 @@ import {
   productionVectorStore,
   type VectorStorePort,
 } from "~/server/generic/embedding/service/semantic/vector-store";
-import { scheduleMachineryPass } from "~/server/kernel/api";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 export interface EmbeddingRefreshPort {
   readonly configured: () => boolean;
@@ -29,24 +28,36 @@ export const productionEmbeddingRefreshPort: EmbeddingRefreshPort = {
   vectorStore: productionVectorStore,
 };
 
-/** Schedule the singleton `embedding.sync` pass to drain pending documents and tombstones. */
+/** Schedule the direct `embedding_sync` job to drain pending documents and tombstones. */
 export async function scheduleEmbeddingSync(
   db: Database,
-  options?: { memberRequested?: boolean },
+  _options?: { memberRequested?: boolean },
 ): Promise<void> {
-  await scheduleMachineryPass(db, EMBEDDING_SYNC_PASS, {
-    key: EMBEDDING_SYNC_KEY,
-    memberRequested: options?.memberRequested,
-  });
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      await enqueueBackgroundJob({
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "embedding_sync",
+      });
+    },
+    "embedding_sync",
+  );
 }
 
-/** Schedule the singleton `photo-embedding.sync` pass to drain pending photo vectors and tombstones. */
+/** Schedule the direct `photo_embedding_sync` job to drain pending photo vectors and tombstones. */
 export async function schedulePhotoEmbeddingSync(
   db: Database,
-  options?: { memberRequested?: boolean },
+  _options?: { memberRequested?: boolean },
 ): Promise<void> {
-  await scheduleMachineryPass(db, PHOTO_EMBEDDING_SYNC_PASS, {
-    key: EMBEDDING_SYNC_KEY,
-    memberRequested: options?.memberRequested,
-  });
+  await repositoryAfterCommit(
+    db,
+    async () => {
+      await enqueueBackgroundJob({
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "photo_embedding_sync",
+      });
+    },
+    "photo_embedding_sync",
+  );
 }

@@ -6,54 +6,6 @@ import type { ComponentPropsWithoutRef } from "react";
  * Canvas (page) -> Tray (10px grouped hairline container) -> SunroomSheet (8px flat paper card) -> Well (6px inset).
  */
 
-export function Tray({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<"section">) {
-  return (
-    <section
-      data-slot="sunroom-tray"
-      className={cn("sunroom-tray flex min-w-0 flex-col gap-2 p-2", className)}
-      {...props}
-    />
-  );
-}
-
-export function TrayHeader({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<"div">) {
-  return (
-    <div
-      data-slot="sunroom-tray-header"
-      className={cn(
-        "flex min-w-0 items-center justify-between gap-2 px-0.5",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export function TrayTitle({
-  className,
-  children,
-  ...props
-}: ComponentPropsWithoutRef<"h2">) {
-  return (
-    <h2
-      data-slot="sunroom-tray-title"
-      className={cn(
-        "flex min-w-0 items-center gap-2 text-sm font-semibold tracking-[-0.01em] text-foreground-strong",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-    </h2>
-  );
-}
-
 export function SunroomSheet({
   className,
   ...props

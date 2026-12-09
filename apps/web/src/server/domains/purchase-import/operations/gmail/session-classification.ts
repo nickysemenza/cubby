@@ -19,7 +19,6 @@ import {
 } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
 import { newestUnresolvedOutcome } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { ingestGmailMessages } from "~/server/domains/purchase-import/service/gmail/ingest";
-import { uncertainMailAsk } from "~/server/domains/purchase-import/service/gmail/uncertain-mail";
 import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
@@ -28,7 +27,6 @@ import {
 import { sessionReceiptRun } from "~/server/domains/run/repo/session-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { retireObsoleteAsks } from "~/server/kernel/api";
 
 type ClassificationInput = z.output<typeof sessionMailClassificationInput>;
 
@@ -142,14 +140,6 @@ export async function classifySessionMail(
                 AND (${email.status} = ${"unsettled"} OR (${email.status} = ${"pending"} AND EXISTS (${newestUnresolvedOutcome}))))`,
             ),
           );
-        await retireObsoleteAsks(
-          tx,
-          uncertainMailAsk.feature,
-          sql`
-          a.input->'input'->'owner'->>'ledgerPartyId' = ${current.ledgerPartyId}
-          AND a.input->'input'->'owner'->>'mailboxId' = ${current.mailboxId}
-          AND a.input->'input'->'message'->>'messageId' = ${current.messageId}`,
-        );
         await insertOperation(getDb(tx), {
           ...key,
           kind: "member_session_evidence",

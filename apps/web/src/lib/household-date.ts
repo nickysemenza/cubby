@@ -182,23 +182,3 @@ export function nextMailCheck(now = new Date()): Date {
     ? evening
     : householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60);
 }
-
-/** Current daytime household-local hour slot (e.g. `2026-12-05/08`), or null in quiet hours. */
-export function currentDaytimeHourSlot(
-  now = new Date(),
-): { day: string; hour: number; slot: string } | null {
-  if (quietHoursEnd(now) !== null) return null;
-  const day = householdLocalDate(now);
-  const hour = new TZDate(now.getTime(), HOUSEHOLD_TIMEZONE).getHours();
-  return { day, hour, slot: `${day}/${String(hour).padStart(2, "0")}` };
-}
-
-/** Next daytime hourly boundary (07:00–22:00 PT); jumps to 07:00 PT during quiet hours. */
-export function nextDaytimeHourCheck(now = new Date()): Date {
-  const morning = quietHoursEnd(now);
-  if (morning) return morning;
-  const nextHour = new Date(
-    (Math.floor(now.getTime() / 3_600_000) + 1) * 3_600_000,
-  );
-  return quietHoursEnd(nextHour) ?? nextHour;
-}

@@ -49,7 +49,7 @@ export const deduplicateSourceAliases = (
 };
 
 /** The descriptor's last standalone four digits, never the tail of a longer number. */
-export const descriptorLast4 = (descriptor: string) =>
+const descriptorLast4 = (descriptor: string) =>
   descriptor.match(/(?<!\d)(\d{4})(?!.*\d)/)?.[1] ?? null;
 
 const networkFromDescriptor = (descriptor: string) => {

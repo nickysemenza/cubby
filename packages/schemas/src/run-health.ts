@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { kernelWaitCause } from "./kernel/machinery";
-import { kernelStage } from "./kernel/stage";
+import {
+  recordStage as kernelStage,
+  waitCause as kernelWaitCause,
+} from "./field-provenance";
 import { providerGateState } from "./provider-gate";
 
 const timestamp = z.iso.datetime();

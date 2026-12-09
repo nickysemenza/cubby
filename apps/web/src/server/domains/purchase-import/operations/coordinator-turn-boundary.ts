@@ -1,5 +1,5 @@
 import type { CoordinatorPage } from "~/server/domains/purchase-agent/service/environment";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 export class TurnBoundaryReached extends WorkDeferredError {
   constructor() {

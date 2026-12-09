@@ -824,11 +824,6 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     ...sections,
     ...(provenanceSection ? [provenanceSection] : []),
   ];
-  const reviewAnchor = detail.sections.some(
-    (section) => section.id === "suggestions",
-  )
-    ? "pending-suggestions"
-    : "suggestions";
   return (
     <FactsAddProvider onAdd={onEdit}>
       <RecordQualityProvider
@@ -847,12 +842,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
           figures={<RecordGlance entity={entity} record={record} />}
           needs={
             page ? undefined : (
-              <RecordNeedsBar
-                entity={entity}
-                record={record}
-                // A declared section may already own the `suggestions` fragment.
-                reviewAnchor={reviewAnchor}
-              />
+              <RecordNeedsBar entity={entity} record={record} />
             )
           }
           machinery={
@@ -861,7 +851,6 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
               record={record}
               activity={!timeline}
               includeNeeds={page}
-              reviewAnchor={reviewAnchor}
             />
           }
           lifecycle={

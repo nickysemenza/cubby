@@ -201,7 +201,6 @@ private struct DataQualityInspectorRailSpecimen: View {
                         detail: "Match to a USDA FoodData Central record."
                     ),
                 ],
-                pendingProposals: config.worstCase ? 5 : 2,
                 provenance: [
                     InspectorFact(label: "Source", value: "EML-7F2A"),
                     InspectorFact(label: "Updated", value: "2h ago"),
@@ -209,8 +208,7 @@ private struct DataQualityInspectorRailSpecimen: View {
                 ],
                 isLoading: false,
                 error: config.worstCase ? "Last enrichment check timed out (HTTP 504)." : nil,
-                onOpenDossier: { lastAction = "Opened Dossier" },
-                onReviewProposals: { lastAction = "Opened Proposal Review" }
+                onOpenDossier: { lastAction = "Opened Dossier" }
             ) {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     MonogramTile(title: "Olive Oil", domain: .pantry, size: 32)

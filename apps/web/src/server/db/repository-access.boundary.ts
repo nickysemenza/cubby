@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import type {
   PgAsyncDatabase,
@@ -56,20 +57,6 @@ export function repositoryQueries(
   return "rollback" in db ? db : getDb(db);
 }
 
-/**
- * Promote only the root bounded-stale handle (`HYPERDRIVE_CACHED`, read-only)
- * to the strong read/write handle (`HYPERDRIVE`). Scoped transactions and
- * injected test databases keep their own handle unchanged.
- */
-export async function repositoryWritableDatabase(
-  database: Database,
-): Promise<Database> {
-  // Loaded lazily so callers supplying their own Database do not eagerly
-  // initialize the default pool (which requires DATABASE_URL outside Workers).
-  const { boundedStaleDb, db } = await import("~/server/db");
-  return database === boundedStaleDb ? db : database;
-}
-
 /** Open a native transaction or a savepoint on the caller's client. */
 export function repositorySavepoint<T>(
   db: RepositoryQueryInput | Pick<RepositoryQueryClient, "execute">,
@@ -113,21 +100,55 @@ export function repositoryTransactionDatabase<T>(
   return withTransactionDatabase(db, run, config);
 }
 
-/** Keep repository-layer modules off kernel/gate.ts and cf-env.ts. */
+const MONEY_LOCK_KEY = "cubby:money";
+
+const WRITE_LIMITS_MARK = "cubby.write_limits";
+
+/** Row-lock and statement bounds every household write transaction runs under. */
+const HOUSEHOLD_WRITE_LIMITS = {
+  lock_timeout: 2_000,
+  statement_timeout: 20_000,
+  idle_in_transaction_session_timeout: 25_000,
+} as const;
+
+/**
+ * Bound this transaction with `SET LOCAL` semantics unless an outer writer
+ * already did, so a contended row lock refuses busy (`55P03`) and frees the
+ * connection instead of queueing without limit.
+ */
+const householdWriteLimits = (mode: string) => sql`SELECT CASE
+  WHEN coalesce(current_setting(${WRITE_LIMITS_MARK}, true), '') = '' THEN ${sql.join(
+    Object.entries(HOUSEHOLD_WRITE_LIMITS).map(
+      ([name, ms]) => sql`set_config(${name}, ${String(ms)}, true)`,
+    ),
+    sql` || `,
+  )} || set_config(${WRITE_LIMITS_MARK}, ${mode}, true) ELSE '' END`;
+
+/**
+ * Serialize money/mail writes under the transaction-scoped Postgres money
+ * lock, then bound the transaction's row-lock waits by its write mode.
+ */
 export async function repositoryHouseholdWriteDatabase<T>(
   db: Database,
   run: (transactionDb: Database) => Promise<T>,
   mode: "member" | "background" | "queued" = "member",
   lane: "money" | "mail" | "catalog" = "money",
 ): Promise<T> {
-  const { withHouseholdWriteDatabase } =
-    await import("~/server/kernel/household-write");
-  return withHouseholdWriteDatabase(db, run, mode, lane);
+  return withTransactionDatabase(db, async (transactionDb) => {
+    const q = repositoryQueries(transactionDb);
+    if (lane !== "catalog")
+      await q.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+      );
+    await q.execute(householdWriteLimits(mode));
+    return run(transactionDb);
+  });
 }
 
 export async function repositoryAdmitHouseholdGate(
   q: Pick<RepositoryQueryClient, "execute">,
 ): Promise<void> {
-  const { admitHouseholdGate } = await import("~/server/kernel/gate");
-  await admitHouseholdGate(q);
+  await q.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+  );
 }

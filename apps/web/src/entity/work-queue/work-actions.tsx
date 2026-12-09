@@ -1,17 +1,13 @@
 import type { WorkAction, WorkSourceActionId } from "@cubby/schemas/work-queue";
 import { Link } from "@tanstack/react-router";
-import { type ComponentType, type ReactNode, Suspense, useState } from "react";
+import { type ComponentType, type ReactNode, useState } from "react";
 
-import { featureRegistry } from "~/entity/feature-registry";
-import {
-  problemActionHandler,
-  type ProblemActionHandlers,
-} from "~/entity/problems/problem-actions";
+import type { ProblemActionHandlers } from "~/entity/problems/problem-actions";
 import { Button } from "~/ui/primitives/button";
 
-import type { WorkActionProps, WorkActionTarget } from "./work-action-props";
+import type { WorkActionProps } from "./work-action-props";
 
-export type { WorkActionProps, WorkActionTarget } from "./work-action-props";
+export type { WorkActionProps } from "./work-action-props";
 
 /**
  * The client half of every work source's declared actions: a component that
@@ -26,13 +22,6 @@ export type WorkActionTable = {
     Record<WorkSourceActionId, ComponentType<WorkActionProps>>
   >;
 };
-
-const workActionHandler = (
-  table: WorkActionTable,
-  id: string,
-): ComponentType<WorkActionProps> | undefined =>
-  Object.entries(table.sources).find(([candidate]) => candidate === id)?.[1] ??
-  problemActionHandler(table.problems, id);
 
 const stop = (event: { stopPropagation: () => void }) =>
   event.stopPropagation();
@@ -82,30 +71,5 @@ export function WorkActionLink({
     >
       {action.label}
     </Button>
-  );
-}
-
-/** A row's or group header's declared actions that have a handler. */
-export function WorkActions({
-  actions,
-  target,
-}: {
-  actions: readonly WorkAction[];
-  target: WorkActionTarget;
-}) {
-  const table = featureRegistry().workActions;
-  const performed = actions.flatMap((action) => {
-    const Handler = workActionHandler(table, action.id);
-    return Handler ? [{ action, Handler }] : [];
-  });
-  if (performed.length === 0) return null;
-  return (
-    <span className="flex items-center justify-end gap-1">
-      <Suspense fallback={null}>
-        {performed.map(({ action, Handler }) => (
-          <Handler key={action.id} action={action} target={target} />
-        ))}
-      </Suspense>
-    </span>
   );
 }

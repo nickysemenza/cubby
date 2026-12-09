@@ -297,37 +297,6 @@ extension FieldEnvelopePresentation {
     public static let noGapLabel = "Nothing is waiting on this."
     public static let emptyMachineryLabel = "Cubby has recorded no work on this yet."
 
-    public static func approvalNote(_ result: MachineryApproveDriftOutput) -> String {
-        var parts: [String] = []
-        if result.applied > 0 {
-            parts.append("\(result.applied) \(result.applied == 1 ? "change applied" : "changes applied").")
-        }
-        if result.kept > 0 {
-            parts.append("\(result.kept) kept as recorded.")
-        }
-        if result.stale > 0 {
-            parts.append(
-                "\(result.stale) \(result.stale == 1 ? "proposal changed" : "proposals changed"). Review the current difference and approve again."
-            )
-        }
-        if result.busy > 0 {
-            parts.append(
-                "\(result.busy) \(result.busy == 1 ? "record is" : "records are") being worked on. Try approval again."
-            )
-        }
-        if result.missing > 0 {
-            parts.append(
-                "\(result.missing) \(result.missing == 1 ? "record has" : "records have") no current proposal. Refresh the machinery."
-            )
-        }
-        if result.refused > 0 {
-            parts.append(
-                "\(result.refused) \(result.refused == 1 ? "change was not applied and still needs" : "changes were not applied and still need") your review."
-            )
-        }
-        return parts.joined(separator: " ")
-    }
-
     public static func dataQualityLabel(_ status: String) -> String {
         switch status {
         case "complete": "Done"
@@ -384,22 +353,6 @@ extension FieldEnvelopePresentation {
         return [stageLabel(read.stage.rawValue), actor, gap].compactMap { $0 }.joined(separator: " · ")
     }
 
-    public static func stageLine(_ read: Machinery) -> String {
-        let stage = stageLabel(read.stage.rawValue)
-        guard let gap = read.gaps.items.first else { return stage }
-        let actor = gap.actor
-        let base =
-            switch read.stage {
-            case .needsYou where actor == "you": "\(memberHoldLabel) · \(gap.input)"
-            case .waiting: "Waiting for " + sourced(gap.input, actor: actor)
-            case .working: "\(stage) · working for " + sourced(gap.input, actor: actor)
-            default: "\(stage) · waiting for " + sourced(gap.input, actor: actor)
-            }
-        guard actor != "you", let queue = gap.queue else { return base }
-        let position = "\(queue.position) of \(queue.of) in line"
-        return queue.eta.map { "\(base) · \(position) · \(etaLabel(instant($0)))" } ?? "\(base) · \(position)"
-    }
-
     /// "<input> from <actor>", unless the input already names the actor: "Cubby's answer", not
     /// "Cubby's answer from Cubby".
     static func sourced(_ input: String, actor: String?) -> String {
@@ -412,11 +365,6 @@ extension FieldEnvelopePresentation {
         return "\(input) from \(label)"
     }
 
-    public static func gapStatus(_ gap: MachineryGapsItemsItem) -> String {
-        if gap.askState == .value(.unknown) { return "blocked" }
-        return gap.lastError != nil && gap.attempts.map { $0.n >= $0.max } == true ? "failed" : "gap"
-    }
-
     public static func rowStatusLabel(_ status: String) -> String {
         switch status {
         case "used": "Used"
@@ -426,12 +374,6 @@ extension FieldEnvelopePresentation {
         case "failed": "Failed"
         default: "Unsupported status: \(status)"
         }
-    }
-
-    public static func inputRowStatus(_ input: MachineryInputsItemsItem) -> String {
-        if input.status == .decided { return "used" }
-        if let error = input.answer?.rawError, !error.isEmpty, input.answer?.model == nil { return "failed" }
-        return input.status.rawValue
     }
 
     public static func inputKindLabel(_ kind: String) -> String {
@@ -481,18 +423,6 @@ extension FieldEnvelopePresentation {
         return "$" + (formatter.string(from: NSNumber(value: rounded)) ?? "0")
     }
 
-    public static func countLine(_ read: Machinery) -> String {
-        let inputs = read.inputs.items.filter { $0.kind == .evidence || $0.kind == .default }.count
-        let asks = read.inputs.items.filter { $0.kind == .answer }.count
-        let decisions = read.inputs.items.filter { $0.kind == .decision }.count
-        let more = read.inputs.total > read.inputs.shown ? "+" : ""
-        return
-            "\(plural(inputs, "input", "inputs"))\(more) · \(plural(asks, "ask", "asks")) · \(plural(decisions, "decision", "decisions")) · \(costLabel(read.totalCostMicros))"
-    }
-
-    public static func gapSentence(_ gap: MachineryGapsItemsItem) -> String {
-        "Waiting for \(gap.input) from \(actorLabel(gap.actor))."
-    }
     public static func etaLabel(_ formatted: String?) -> String {
         formatted.map { "expected by \($0)" } ?? "ETA unknown"
     }

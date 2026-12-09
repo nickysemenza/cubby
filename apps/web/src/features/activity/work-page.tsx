@@ -1,4 +1,5 @@
-import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
+import type { BackgroundWork } from "@cubby/schemas/background-work";
+import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import type { WorkStatus } from "@cubby/schemas/work-status";
 import { countLabel } from "@cubby/shared/pluralize";
 import { capitalize, sentenceCase } from "@cubby/shared/text-case";
@@ -9,8 +10,12 @@ import { useRef, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel } from "~/entity/entity-identity";
-import { needsYouSummaryQueryOptions } from "~/entity/machinery/needs-you";
-import { RecordMachinery } from "~/entity/machinery/record-machinery";
+import {
+  inlineActions,
+  needsYouSummaryQueryOptions,
+  needsYouTriageQueryOptions,
+  useNeedsYouDecision,
+} from "~/entity/machinery/needs-you-triage";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
@@ -18,7 +23,6 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
-import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { RunningPulse } from "~/ui/machinery/running-pulse";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -27,16 +31,6 @@ import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
-
-import {
-  isMachineryProposal,
-  type NeedsYouItem,
-  needsYouEntity,
-  needsYouQuestion,
-  needsYouTriageQueryOptions,
-  triageOffer,
-  useNeedsYouDecision,
-} from "./needs-you-triage";
 
 const STATUS_INPUT = {};
 const statusQueryOptions = () => ({
@@ -216,19 +210,17 @@ function NeedsYouInbox() {
   const sheetRef = useRef<HTMLDivElement>(null);
 
   const queue = (needs.data?.items ?? []).filter(
-    (item) =>
-      !decision.answered.has(item.cluster.key) &&
-      !skipped.has(item.cluster.key),
+    (item) => !decision.answered.has(item.id) && !skipped.has(item.clusterKey),
   );
-  const found = queue.findIndex((item) => item.cluster.key === selectedKey);
+  const found = queue.findIndex((item) => item.clusterKey === selectedKey);
   // An answered or skipped row hands its place to the next one.
   const index = found === -1 ? Math.min(lastIndex, queue.length - 1) : found;
   const current = index >= 0 ? queue[index] : undefined;
 
-  const select = (next: NeedsYouItem | undefined, focus = false) => {
+  const select = (next: NeedsYouQuestionWire | undefined, focus = false) => {
     if (!next) return;
     const nextIndex = queue.indexOf(next);
-    setSelectedKey(next.cluster.key);
+    setSelectedKey(next.clusterKey);
     setLastIndex(nextIndex);
     if (focus)
       inboxRef.current
@@ -239,13 +231,13 @@ function NeedsYouInbox() {
     select(queue[Math.min(queue.length - 1, Math.max(0, index + step))], true);
   const skip = () => {
     if (!current) return;
-    setSkipped((previous) => new Set(previous).add(current.cluster.key));
+    setSkipped((previous) => new Set(previous).add(current.clusterKey));
     setLastIndex(index);
     setSelectedKey(null);
   };
   const approve = () => {
     if (!current || decision.pendingKey) return;
-    const action = triageOffer(current).actions[0];
+    const action = inlineActions(current)[0];
     if (action) decision.apply(current, action);
   };
   const openRecord = () =>
@@ -276,7 +268,7 @@ function NeedsYouInbox() {
     { scopeRef: inboxRef },
   );
 
-  const total = needs.data?.count;
+  const total = needs.data?.totalCount;
   return (
     <section
       ref={inboxRef}
@@ -339,7 +331,7 @@ function NeedsYouInbox() {
             >
               {queue.map((item, row) => (
                 <QueueRow
-                  key={item.cluster.key}
+                  key={item.clusterKey}
                   item={item}
                   index={row}
                   active={row === index}
@@ -367,7 +359,7 @@ function NeedsYouInbox() {
       <div ref={sheetRef} className="min-w-0 scroll-mt-4">
         {current ? (
           <DecisionSheet
-            key={current.cluster.key}
+            key={current.id}
             item={current}
             now={now}
             decision={decision}
@@ -387,13 +379,12 @@ function QueueRow({
   now,
   onSelect,
 }: {
-  item: NeedsYouItem;
+  item: NeedsYouQuestionWire;
   index: number;
   active: boolean;
   now: number | undefined;
   onSelect: () => void;
 }) {
-  const entity = needsYouEntity(item);
   return (
     <li className="border-b border-hairline-soft last:border-b-0">
       <button
@@ -412,25 +403,25 @@ function QueueRow({
             active && "font-medium text-foreground-strong",
           )}
         >
-          {needsYouQuestion(item)}
+          {item.prompt}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          {entity ? (
-            <span className="min-w-0 truncate">{entityLabel(entity)}</span>
-          ) : null}
-          {item.cluster.count > 1 ? (
+          <span className="min-w-0 truncate">
+            {entityLabel(item.primaryRef.entity)}
+          </span>
+          {item.clusterCount > 1 ? (
             <span className="shrink-0 font-mono tabular-nums">
-              ×{formatCount(item.cluster.count)}
+              ×{formatCount(item.clusterCount)}
             </span>
           ) : null}
           <time
-            dateTime={item.since}
-            title={formatInstant(item.since, "timestampExact")}
+            dateTime={item.createdAt}
+            title={formatInstant(item.createdAt, "timestampExact")}
             className="ml-auto shrink-0 font-mono tabular-nums"
           >
             {now === undefined
-              ? formatInstant(item.since, "monthDay")
-              : formatCompactRelative(item.since, now)}
+              ? formatInstant(item.createdAt, "monthDay")
+              : formatCompactRelative(item.createdAt, now)}
           </time>
         </span>
       </button>
@@ -439,9 +430,9 @@ function QueueRow({
 }
 
 /**
- * The chosen question as one decision. A machinery proposal gets the quiet
- * proposal border and a Suggested badge; an open question is a plain sheet.
- * The first offered answer is the page's one filled action.
+ * The chosen question as one decision. A duplicate or conflict shows both
+ * compared records side by side; the first offered answer is the page's one
+ * filled action.
  */
 function DecisionSheet({
   item,
@@ -450,41 +441,29 @@ function DecisionSheet({
   onSkip,
   onOpenRecord,
 }: {
-  item: NeedsYouItem;
+  item: NeedsYouQuestionWire;
   now: number | undefined;
   decision: ReturnType<typeof useNeedsYouDecision>;
   onSkip: () => void;
   onOpenRecord: () => void;
 }) {
-  const entity = needsYouEntity(item);
-  const offer = triageOffer(item);
-  const answered = decision.answered.has(item.cluster.key);
-  const proposal = isMachineryProposal(item) && !answered;
-  const pending = decision.pendingKey === item.cluster.key;
-  const others = item.cluster.count - 1;
-  const reviewLabel = offer.approval
-    ? "Review exact writes"
-    : offer.many
-      ? `Review all ${formatCount(item.cluster.count)}`
-      : "Open review group";
+  const actions = inlineActions(item);
+  const answered = decision.answered.has(item.id);
+  const pending = decision.pendingKey === item.id;
+  const others = item.clusterCount - 1;
+  const many = item.clusterCount > 1;
   return (
-    <IridescentProposalFrame
-      active={proposal}
+    <SunroomSheet
       aria-labelledby="work-decision-title"
-      innerClassName="flex min-w-0 flex-col gap-3 p-4"
+      className="flex min-w-0 flex-col gap-3 p-4"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {proposal ? (
-          <Badge variant="info" size="sm">
-            Suggested
-          </Badge>
-        ) : null}
         <span>
           Waiting{" "}
-          <time dateTime={item.since} className="font-mono tabular-nums">
+          <time dateTime={item.createdAt} className="font-mono tabular-nums">
             {now === undefined
-              ? formatInstant(item.since, "monthDay")
-              : formatCompactRelative(item.since, now)}
+              ? formatInstant(item.createdAt, "monthDay")
+              : formatCompactRelative(item.createdAt, now)}
           </time>
         </span>
       </div>
@@ -492,29 +471,41 @@ function DecisionSheet({
         id="work-decision-title"
         className="text-base leading-snug font-semibold tracking-[-0.01em] text-foreground-strong"
       >
-        {needsYouQuestion(item)}
+        {item.prompt}
       </h3>
-      {entity || others > 0 ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-          {entity ? (
-            <span data-work-record className="min-w-0">
-              <EntityRefLink entity={entity} id={item.shortcode} />
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+        <span data-work-record className="min-w-0">
+          <EntityRefLink
+            entity={item.primaryRef.entity}
+            id={item.primaryRef.id}
+            name={item.primaryRef.label ?? undefined}
+          />
+        </span>
+        {item.kind === "duplicate_or_conflict" ? (
+          <>
+            <span aria-hidden="true">vs</span>
+            <span className="min-w-0">
+              <EntityRefLink
+                entity={item.secondaryRef.entity}
+                id={item.secondaryRef.id}
+                name={item.secondaryRef.label ?? undefined}
+              />
             </span>
-          ) : null}
-          {others > 0 ? (
-            <span>
-              and {countLabel(others, "similar record", { formatted: true })}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+          </>
+        ) : null}
+        {others > 0 ? (
+          <span>
+            and {countLabel(others, "similar record", { formatted: true })}
+          </span>
+        ) : null}
+      </div>
       {answered ? (
         <output className="text-sm text-positive">Answered.</output>
       ) : (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline-soft pt-3">
-          {offer.actions.map((action, index) => (
+          {actions.map((action, index) => (
             <Button
-              key={`${action.channel}:${action.kind}:${action.label}`}
+              key={action.id}
               size="sm"
               variant={index === 0 ? "default" : "outline"}
               disabled={pending}
@@ -529,16 +520,16 @@ function DecisionSheet({
               {pending && index === 0 ? "Applying…" : action.label}
             </Button>
           ))}
-          {offer.actions.length === 0 || offer.many ? (
+          {actions.length === 0 || many ? (
             <Button
               size="sm"
-              variant={offer.actions.length === 0 ? "default" : "outline"}
+              variant={actions.length === 0 ? "default" : "outline"}
               nativeButton={false}
-              render={
-                <Link to="/work" search={{ cluster: item.cluster.key }} />
-              }
+              render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
             >
-              {reviewLabel}
+              {many
+                ? `Review all ${formatCount(item.clusterCount)}`
+                : "Open review group"}
             </Button>
           ) : null}
           <Button
@@ -550,30 +541,18 @@ function DecisionSheet({
             <Kbd>S</Kbd>
             Skip
           </Button>
-          {entity ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-keyshortcuts="E"
-              onClick={onOpenRecord}
-            >
-              <Kbd>E</Kbd>
-              Open record
-            </Button>
-          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-keyshortcuts="E"
+            onClick={onOpenRecord}
+          >
+            <Kbd>E</Kbd>
+            Open record
+          </Button>
         </div>
       )}
-      {entity && offer.approval && !answered ? (
-        // Drift approvals preview their exact writes and approve through
-        // `machinery.previewDrift` → `machinery.approveDrift` in the record's
-        // machinery panel.
-        <Disclosure summary="Review the exact writes and approve">
-          <div className="grid min-w-0 gap-2 text-xs">
-            <RecordMachinery entity={entity} id={item.shortcode} />
-          </div>
-        </Disclosure>
-      ) : null}
-    </IridescentProposalFrame>
+    </SunroomSheet>
   );
 }
 

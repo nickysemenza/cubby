@@ -33,6 +33,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run as runTable, ledgerParty, user } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
@@ -40,8 +41,15 @@ import {
   insertWithShortcode,
   type ShortcodeGeneratorPort,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import { isRunActorHostedPurpose } from "~/server/machinery/client";
+import {
+  hostedRunStepPurposeSchema,
+  type HostedRunStepPurpose,
+} from "~/server/worker/background-jobs";
+
+const isHostedRunStepPurpose = (
+  purpose: string,
+): purpose is HostedRunStepPurpose =>
+  hostedRunStepPurposeSchema.safeParse(purpose).success;
 import {
   buildRunActorInput,
   startOrResumeRunActor,
@@ -137,7 +145,7 @@ export async function ensureRun(
     !completed &&
     input.execution !== false &&
     isExecutedRunPurpose(input.purpose) &&
-    isRunActorHostedPurpose(input.purpose);
+    isHostedRunStepPurpose(input.purpose);
   const cause =
     input.cause ?? (trigger === "scheduled" ? "scheduled" : "member_request");
   const memberRequested =
@@ -191,7 +199,6 @@ export async function ensureRun(
     parentRunId: input.parentRunId ?? null,
     cause,
     attempt: 1,
-    commitSeq: useRunActor ? 0 : null,
     trigger,
     status: completed ? runStatus.enum.completed : runStatus.enum.running,
     startedAt: now,
@@ -220,13 +227,13 @@ export async function ensureRun(
         ).row;
     if (
       useRunActor &&
-      isRunActorHostedPurpose(input.purpose) &&
+      isHostedRunStepPurpose(input.purpose) &&
       row.status === runStatus.enum.running
     ) {
       const actorPurpose = input.purpose;
       const actorInput = buildRunActorInput(row);
       const actorTrigger = toRunActorTrigger(row.trigger);
-      const commitSeqBase = row.commitSeq ?? 0;
+      const commitSeqBase = 0;
       const storedGeneration = readProgressAttempt(row.progress);
       await runAfterCommit(tx, async () => {
         await startOrResumeRunActor({

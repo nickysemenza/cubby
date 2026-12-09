@@ -10,7 +10,7 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { SIM_PRODUCT_NAME } from "./simulator-product-fixture";
-import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
+import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
 
 export async function seedSimulatorPhotoActor(pool: Pool, userId: string) {
   const existing = await pool.query(

@@ -26,7 +26,10 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { admitBackgroundAlerts } from "~/server/generic/push/repo/admission";
 import type { RemovalAuditEntry } from "~/server/generic/removal/repo/core";
 import { jsonCursor } from "~/server/lib/json-cursor";
-import { wakeAt } from "~/server/workflows/background-tasks/wake-transport";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 /** Fence preflight reads against newer writes under the household gate. */
 export async function assertRecordWorkUnchanged(
@@ -280,12 +283,12 @@ export async function logAuditEntry(
       ) &&
       (await admitBackgroundAlerts(db, [inserted.id]))
     )
-      await runAfterCommit(db, (committed) =>
-        wakeAt(new Date(Date.now() + 120_000), {
-          source: "push.results",
-          db: committed,
-        }),
-      );
+      await runAfterCommit(db, async () => {
+        await enqueueBackgroundJob(
+          { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
+          { delaySeconds: 120 },
+        );
+      });
     await recordChange(db, {
       kind: "source",
       categories: [entry.entityKind, "auditLog"],
@@ -371,12 +374,12 @@ export async function logAuditEntries(
       inserted.map((row) => row.id),
     ))
   )
-    await runAfterCommit(db, (committed) =>
-      wakeAt(new Date(Date.now() + 120_000), {
-        source: "push.results",
-        db: committed,
-      }),
-    );
+    await runAfterCommit(db, async () => {
+      await enqueueBackgroundJob(
+        { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
+        { delaySeconds: 120 },
+      );
+    });
   if (inHttpRequest()) {
     const changes: DatabaseChanges = { auditLog: null };
     for (const row of inserted)

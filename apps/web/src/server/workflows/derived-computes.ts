@@ -8,8 +8,13 @@ import {
   searchableEntities,
   isEmbeddableEntity,
 } from "@cubby/schemas/search";
+import { sql } from "drizzle-orm";
 
 import { USDAClient } from "~/server/clients/usda";
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expenseDerivedComputes } from "~/server/domains/expense/repo/derived";
 import { inventoryDerivedComputes } from "~/server/domains/inventory/repo/derived";
 import { locationDerivedComputes } from "~/server/domains/location/repo/derived";
@@ -41,8 +46,29 @@ import {
 } from "~/server/workflows/background-tasks/embedding";
 
 /**
+ * What an embedding sync reads from these records' search documents: each
+ * live document's embedding text hash (and, for photos, its source hash).
+ */
+const embeddingState = async (
+  db: Database,
+  entity: SearchableEntity,
+  ids: readonly string[],
+): Promise<string> => {
+  const { rows } = await getDb(db).execute<{ state: string | null }>(sql`
+    SELECT string_agg(
+      d."entityId"::text || ':' || coalesce(d."embeddingTextHash", '') || ':' ||
+        ${entity === "image" ? sql`d."sourceHash"` : sql`''`},
+      ',' ORDER BY d."entityId") AS state
+    FROM "SearchDocument" d
+    WHERE d."entityKind" = ${entity}
+      AND d."entityId" = ANY(${uuidArrayParam(ids)})
+      AND ${notDeleted("d")}`);
+  return rows[0]?.state ?? "";
+};
+
+/**
  * A record's search document: rebuilt from current sources and, for semantic
- * entities, schedules the singleton `embedding.sync` pass after publication.
+ * entities, schedules `embedding_sync` once publication changed what it embeds.
  */
 const searchSink = (entity: SearchableEntity) =>
   derivedSink({
@@ -60,11 +86,15 @@ const searchSink = (entity: SearchableEntity) =>
         ),
         missing: prepared.missing.filter((ref) => keep.has(ref.entityId)),
       };
-      await publishPreparedSearchDocuments(tx, current);
-      if (
+      const scheduling =
         productionEmbeddingRefreshPort.configured() &&
-        (current.entries.length > 0 || current.missing.length > 0)
-      ) {
+        isEmbeddableEntity(entity) &&
+        (current.entries.length > 0 || current.missing.length > 0);
+      const before = scheduling ? await embeddingState(tx, entity, ids) : "";
+      await publishPreparedSearchDocuments(tx, current);
+      // An unchanged re-publication (every snapshot cycle) leaves nothing new
+      // to embed, so it schedules no sync job.
+      if (scheduling && (await embeddingState(tx, entity, ids)) !== before) {
         if (isEmbeddableEntity(entity)) {
           await scheduleEmbeddingSync(tx);
         }

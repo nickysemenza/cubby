@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/execution";
 
 import type { UnparsedError } from "~/lib/error-utils";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 const cooperative = new AsyncLocalStorage<boolean>();
 

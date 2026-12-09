@@ -37,7 +37,7 @@ describe("operation call", () => {
       expect(document.cookie).toBe("cubby.last_write=synthetic-signed-marker");
 
       const write = beginOperationCall({
-        operation: "suggestion.review",
+        operation: "fieldAuthority.apply",
         kind: "mutation",
         input: {},
       });

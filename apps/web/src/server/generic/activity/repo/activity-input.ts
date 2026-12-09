@@ -11,7 +11,6 @@ import {
 import { image } from "~/server/db/schema";
 import { appendExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipt-write";
 import { latestImageExecutionReceipt } from "~/server/domains/image-processing/repo/execution-receipts";
-import { releaseParkedProbes } from "~/server/kernel/claim";
 
 export async function recordImageDescriptionInput(
   db: Database,
@@ -64,8 +63,6 @@ export async function recordImageDescriptionInput(
         },
       },
     });
-    if (input.renditionKey && input.renditionHash)
-      await releaseParkedProbes(db, ["rendition"], input.sourceHash);
   }
 }
 

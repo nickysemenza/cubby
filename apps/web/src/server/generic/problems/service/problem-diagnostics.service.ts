@@ -31,7 +31,6 @@ import {
   findDependencyCycles,
   findDuplicateIssuerOrderIds,
   findDuplicateSettledMoney,
-  findRecordKeyLivenessViolations,
   findReferentialLivenessViolations,
   findShipmentFulfillmentAnomalies,
 } from "~/server/generic/problems/repo/detectors-integrity";
@@ -227,9 +226,6 @@ export const diagnosticAdapters = {
     }),
   },
   "duplicate-settled-money": listed((db) => findDuplicateSettledMoney(db)),
-  "record-key-liveness-violations": listed((db) =>
-    findRecordKeyLivenessViolations(db),
-  ),
   "duplicate-issuer-order-ids": listed((db) => findDuplicateIssuerOrderIds(db)),
   "shipment-fulfillment-anomalies": listed((db) =>
     findShipmentFulfillmentAnomalies(db),

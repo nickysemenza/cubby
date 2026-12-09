@@ -1,11 +1,6 @@
 import { suggestionChildHandle } from "./suggestion-reference";
 import { aiCallCostFields, aiCostSummaryFields } from "./ai-cost";
-import {
-  HIGH_CONFIDENCE_PROBABILITY,
-  aiProvenance,
-  suggestionAcceptanceReceipt,
-  suggestionSupersessionReceipt,
-} from "./ai-evaluation";
+import { HIGH_CONFIDENCE_PROBABILITY } from "./ai-evaluation";
 import { vendorSpendingProfile } from "./spending-classification";
 import type {
   FinanceReviewEntity,
@@ -22,7 +17,6 @@ import {
 import { fieldEnvelope, withFieldEnvelopes } from "./field-envelope";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
-import { anyShortcodeSchema } from "./identifier-fields";
 import {
   runShortcode,
   imageShortcode,
@@ -503,42 +497,6 @@ export const suggestionStatus = z.enum([
   "rejected",
   "superseded",
 ]);
-const [firstShortcodeEntity, ...otherShortcodeEntities] = shortcodeEntities;
-if (!firstShortcodeEntity) throw new Error("No entity has a shortcode");
-/** A stored suggestion names its record by that kind's public shortcode. */
-const suggestionRecordId = anyShortcodeSchema([
-  firstShortcodeEntity,
-  ...otherShortcodeEntities,
-]);
-export const suggestionReviewRowSchema = z.object({
-  suggestionId: suggestionChildHandle,
-  provenance: aiProvenance.nullable().optional(),
-  acceptanceReceipt: suggestionAcceptanceReceipt
-    .omit({ runId: true })
-    .extend({ runId: runShortcode.nullable() })
-    .nullable()
-    .optional(),
-  supersessionReceipt: suggestionSupersessionReceipt
-    .omit({ evaluationId: true })
-    .nullable()
-    .optional(),
-  id: suggestionChildHandle,
-  /** The sweep or page Run that produced it, opened from its provenance. */
-  runId: runShortcode.nullable(),
-  entity: z.enum(shortcodeEntities),
-  recordId: suggestionRecordId,
-  field: z.string(),
-  currentValue: z.json().nullable(),
-  suggestedValue: z.json(),
-  confidence: z.number(),
-  model: z.string(),
-  kind: z.enum(["correction", "addition"]),
-  status: suggestionStatus,
-  runnerUpValue: z.json().nullable(),
-  runnerUpConfidence: z.number().nullable(),
-  correctValue: z.json().nullable(),
-  createdAt: z.string(),
-});
 
 /**
  * `ai.decisionCatalog`: one row per manifest suggest field plus every
@@ -582,15 +540,6 @@ const decisionCatalogRowSchema = z.object({
   /** A stored placeholder Cubby treats as empty, such as an enum's undecided default. */
   undecided: z.string().optional(),
   prompt: z.object({ subject: z.string(), input: z.json() }),
-  /** Stored Suggestion outcomes; null for decisions that store none. */
-  counts: z
-    .object({
-      pending: z.number().int().nonnegative(),
-      applied: z.number().int().nonnegative(),
-      rejected: z.number().int().nonnegative(),
-      superseded: z.number().int().nonnegative(),
-    })
-    .nullable(),
 });
 export const decisionCatalogOut = z.array(decisionCatalogRowSchema);
 export type DecisionCatalogRow = z.infer<typeof decisionCatalogRowSchema>;

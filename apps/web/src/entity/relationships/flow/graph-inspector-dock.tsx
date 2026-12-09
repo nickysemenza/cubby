@@ -20,7 +20,7 @@ import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -47,7 +47,6 @@ import { Input } from "~/ui/primitives/input";
 import { Separator } from "~/ui/primitives/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -109,7 +108,6 @@ export interface GraphInspectorDockProps {
   onAskMap?: (question: string) => GraphSubgraphAnswer | void;
   askResult?: GraphSubgraphAnswer | null;
   onClearAskSpotlight?: () => void;
-  suggestionsSlot?: ReactNode;
   activeTab?: GraphInspectorTab;
   onTabChange?: (tab: GraphInspectorTab) => void;
   className?: string;
@@ -746,12 +744,10 @@ function AskTab({
   onAskMap,
   controlledResult,
   onClearAskSpotlight,
-  suggestionsSlot,
 }: {
   onAskMap?: (question: string) => GraphSubgraphAnswer | void;
   controlledResult?: GraphSubgraphAnswer | null;
   onClearAskSpotlight?: () => void;
-  suggestionsSlot?: ReactNode;
 }) {
   const [prompt, setPrompt] = useState("");
   const [localResult, setLocalResult] = useState<GraphSubgraphAnswer | null>(
@@ -873,15 +869,6 @@ function AskTab({
           </output>
         ) : null}
       </section>
-
-      {suggestionsSlot ? (
-        <>
-          <Separator />
-          <Disclosure summary="Review suggestions" defaultOpen={false}>
-            <div className="pt-2">{suggestionsSlot}</div>
-          </Disclosure>
-        </>
-      ) : null}
     </Stack>
   );
 }
@@ -919,7 +906,6 @@ export function GraphInspectorDock({
   onAskMap,
   askResult,
   onClearAskSpotlight,
-  suggestionsSlot,
   activeTab,
   onTabChange,
   className,
@@ -1005,7 +991,6 @@ export function GraphInspectorDock({
               onAskMap={onAskMap}
               controlledResult={askResult}
               onClearAskSpotlight={onClearAskSpotlight}
-              suggestionsSlot={suggestionsSlot}
             />
           </TabsContent>
         </div>

@@ -57,10 +57,10 @@ import {
   type ExplicitDistinctFrom,
   type LineIdentityDecision,
 } from "~/server/domains/purchase-money/repo/writer-decisions";
+import { resolveEntityIdentityById } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { resolveForRead } from "~/server/kernel/api";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import {
@@ -767,6 +767,28 @@ function hasGoodsEvidence(line: ExtractedPurchaseLine) {
   return Boolean(line.sku || line.productUrl || line.imageUrl);
 }
 
+async function resolveReusedOriginalProduct(
+  tx: DrizzleTransaction,
+  originalId: string | null | undefined,
+  distinctFrom: readonly ExplicitDistinctFrom[],
+): Promise<ProductId | null> {
+  if (!originalId) return null;
+  const originalProduct = await resolveEntityIdentityById(tx, originalId);
+  if (
+    (originalProduct.state !== "live" &&
+      originalProduct.state !== "redirected") ||
+    originalProduct.kind !== "product"
+  )
+    return null;
+  const resolvedId =
+    originalProduct.state === "live"
+      ? originalProduct.id
+      : originalProduct.canonicalId;
+  return distinctFrom.some((row) => row.productId === resolvedId)
+    ? null
+    : parseEntityId("product", resolvedId);
+}
+
 /** Prepared member choices use the same identity locks and identifier learning as reviewed source repair. */
 export async function resolvePreparedImportProducts(
   db: Database,
@@ -884,14 +906,11 @@ export async function resolvePreparedImportProducts(
               (row) => row.lineIndex === choice.lineIndex,
             )?.productId
           : null;
-      const originalProduct = originalId
-        ? await resolveForRead(databaseForTransaction(tx), originalId)
-        : null;
-      const reused =
-        originalProduct?.entity === "product" &&
-        !distinctFrom.some((row) => row.productId === originalProduct.id)
-          ? parseEntityId("product", originalProduct.id)
-          : null;
+      const reused = await resolveReusedOriginalProduct(
+        tx,
+        originalId,
+        distinctFrom,
+      );
       if (resolution.kind === "new" && !createAllowed && !reused) continue;
       if (reused && originalId)
         originalProducts.set(

@@ -7,12 +7,12 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { changed, lockWrites } from "~/server/kernel/api";
 import {
   assertWorkflowEffect,
   currentRunExecution,
 } from "~/server/workflows/runs/execution";
 
+import { queueRunSummary } from "./run-summary-job";
 import { checkpointRunWorkProgress } from "./work-progress";
 export type RunRow = typeof run.$inferSelect;
 type RunUpdate = PgUpdateSetSource<typeof run>;
@@ -43,12 +43,6 @@ export async function writeRunningAttemptProgress(
     execution.generation !== attempt
   )
     throw new Error("Run checkpoint requires its current execution claim");
-  const checkpoint = {
-    table: run,
-    entity: "run",
-    ids: [runId],
-    columns: Object.keys(set),
-  };
   const write = async (target: Database) => {
     const written = await getDb(target)
       .update(run)
@@ -61,8 +55,8 @@ export async function writeRunningAttemptProgress(
         trigger: run.trigger,
       });
     if (written[0]) {
-      await changed(target, checkpoint);
       await checkpointRunWorkProgress(target, written[0].shortcode);
+      if (set.endedAt) await queueRunSummary(target, runId);
     }
     if (
       written[0] &&
@@ -78,9 +72,6 @@ export async function writeRunningAttemptProgress(
     return written.length > 0;
   };
   return withTransactionDatabase(db, async (tx) => {
-    // The gate, then the Run row, then the Pass row: the order a Run cancel
-    // and a lifecycle transition take them.
-    await lockWrites(tx, checkpoint);
     // Under READ COMMITTED an UPDATE that waits on the Run row rechecks only that
     // row, not its NOT EXISTS subquery. Taking the lock first gives the guarded
     // UPDATE a fresh snapshot that sees work discovery committed under the lock.

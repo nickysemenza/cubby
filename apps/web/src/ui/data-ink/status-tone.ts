@@ -1,4 +1,3 @@
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import {
   costTypeSchema,
   projectStatusSchema,
@@ -15,13 +14,14 @@ import { z } from "zod";
 
 import { STAGE_PRESENTATION } from "~/ui/domain/state-badge";
 import type { BadgeVariant } from "~/ui/primitives/badge";
+import type { RecordStage } from "~/ui/primitives/record-stage";
 
 /**
  * A badge tone per stage, read off `StateBadge`'s stage table: the filled
  * exception stages keep their colour (needs you is the needs blue, stuck
  * destructive); every other stage is a quiet secondary badge.
  */
-const stageBadge = (stage: KernelStage): BadgeVariant =>
+const stageBadge = (stage: RecordStage): BadgeVariant =>
   STAGE_PRESENTATION[stage].fill === null
     ? "secondary"
     : stage === "stuck"

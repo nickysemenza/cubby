@@ -32,7 +32,6 @@ export const statementDecisionOut = z.object({
 });
 export type StatementDecisionOut = z.infer<typeof statementDecisionOut>;
 
-export const STATEMENT_HISTORY_PASS = "statement.classify-history";
 const historyDates = {
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),

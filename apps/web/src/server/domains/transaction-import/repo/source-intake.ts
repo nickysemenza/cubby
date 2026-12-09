@@ -6,8 +6,8 @@ import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { planSourceIntake } from "~/server/domains/transaction-import/policy/source-intake-plan";
-import { householdWrite } from "~/server/kernel/api";
 
 import {
   verifySessionStatement,
@@ -25,7 +25,7 @@ export async function recordSourceTransactionRecords(
   actor: ActorContext,
 ) {
   const prepared = await prepareRows(input);
-  const result = await householdWrite(db, async (database) =>
+  const result = await withMoneyLock(db, async (database) =>
     withTransaction(database, async (tx) => {
       const transaction = databaseForTransaction(tx);
       const session = await verifySessionStatement(transaction, actor, input);

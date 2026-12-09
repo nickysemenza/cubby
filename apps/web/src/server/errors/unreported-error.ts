@@ -5,7 +5,7 @@ import {
   WorkDeferredError,
   WorkRetryableError,
   WorkSupersededError,
-} from "~/server/kernel/work-errors";
+} from "~/server/errors/work-errors";
 
 import { isExpectedAppError } from "./app-error";
 

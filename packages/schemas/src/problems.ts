@@ -472,30 +472,6 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
-  // Active RecordKeys targeting missing/deleted rows, or retired bank keys
-  // still left as the sole key for a live open occurrence.
-  recordKeyLivenessViolations: detector(
-    "fast",
-    "defect",
-    z.object({
-      kind: z.enum(["active_key_dead_target", "retired_key_active_binding"]),
-      scopeKind: z.string().min(1),
-      scopeKey: z.string().min(1),
-      entity: z.string().min(1),
-      naturalKey: z.string().min(1),
-      entityId: z.string().uuid(),
-      /** The target's shortcode; null when the row no longer exists. */
-      entityHandle: z
-        .union([
-          purchaseShortcode,
-          expenseShortcode,
-          financialTransactionShortcode,
-          vendorShortcode,
-        ])
-        .nullable(),
-      description: z.string().min(1),
-    }),
-  ),
   // Issuer-scoped order-ID duplicates detected regardless of date or amount.
   duplicateIssuerOrderIds: detector(
     "fast",
@@ -767,7 +743,6 @@ export const PROBLEM_DECISION = {
   // The statement file is the member's own; an agent cannot re-import it.
   incompleteTransactionImports: "personal",
   duplicateSettledMoney: null,
-  recordKeyLivenessViolations: null,
   duplicateIssuerOrderIds: "merge",
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,

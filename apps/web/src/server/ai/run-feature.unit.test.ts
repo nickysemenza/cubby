@@ -22,9 +22,10 @@ import type { GatewayCallOptions } from "~/server/ai/gateway";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import * as cfEnv from "~/server/cf-env";
 import { createDatabase } from "~/server/db/database-runtime";
-import { withWorkContext } from "~/server/kernel/context";
-import { classifyWorkFailure } from "~/server/kernel/failure";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import {
+  WorkDeferredError,
+  withWorkContext,
+} from "~/server/errors/work-errors";
 
 import {
   PURCHASE_IMPORT_REPAIR_FEATURE,
@@ -549,8 +550,10 @@ describe("runStructuredFeature", () => {
           ports,
         ),
       ).rejects.toSatisfy((error: unknown) => {
-        const failure = classifyWorkFailure(error);
-        return failure.kind === "deferred" && failure.reason === "device";
+        let cause = error;
+        while (cause instanceof Error && !(cause instanceof WorkDeferredError))
+          cause = cause.cause;
+        return cause instanceof WorkDeferredError && cause.reason === "device";
       });
       expect(calls).toEqual([]);
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -827,8 +830,8 @@ it("budgets oversized embedding inputs before provider submission", async () => 
 // A queued Ask runs from its stored parameters, including an overridden tier.
 describe("queued model request", () => {
   it("validates replayed Answers and limits semantic repair to one distinct Ask", async () => {
-    const api = await import("~/server/kernel/api");
-    const answer = vi.spyOn(api, "withAsk");
+    const direct = await import("~/server/ai/direct-answer");
+    const answer = vi.spyOn(direct, "withDirectAnswer");
     const bad = { value: { score: 0 }, model: FAST_MODEL };
     const good = { value: { score: 1 }, model: FAST_MODEL };
     const feature = {
@@ -899,9 +902,9 @@ describe("queued model request", () => {
     );
     expect(unchanged.questions).toEqual([first]);
     const { WorkEvidenceObsoleteError } =
-      await import("~/server/kernel/work-errors");
+      await import("~/server/errors/work-errors");
     const { runProduce, markTransmitted } =
-      await import("~/server/kernel/produce-ledger");
+      await import("~/server/ai/produce-ledger");
     const refuseChanged = () =>
       withAiInputs(
         false,
@@ -959,10 +962,8 @@ describe("queued model request", () => {
           db,
           runId: null,
           attributedRunId: null,
-          signal: new AbortController().signal,
           ask: {
             id: crypto.randomUUID(),
-            inputHash: "synthetic-replay",
             promptVersion: "synthetic-captured-prompt",
           },
         },

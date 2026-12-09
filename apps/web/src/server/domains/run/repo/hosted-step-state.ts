@@ -2,14 +2,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ExecutionWaitReason } from "@cubby/schemas/execution";
 
-export interface HostedStepPauseState {
+interface HostedStepPauseState {
   stepKey: string;
   reason: string;
   untilMs: number | null;
   waitReason?: ExecutionWaitReason;
 }
 
-export interface HostedStepCursorEntry {
+interface HostedStepCursorEntry {
   cursor: unknown;
   pendingPages: number;
   dirty: boolean;

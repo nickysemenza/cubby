@@ -86,15 +86,8 @@ import {
   HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
   mailSourceIdentityBlocked,
 } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import {
-  appendEmailIdentity,
-  mailOriginalEvidence,
-} from "~/server/domains/purchase-money/repo/order-evidence";
+import { appendEmailIdentity } from "~/server/domains/purchase-money/repo/order-evidence";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { append, changed, enterHouseholdGate } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { enterWriteTransaction } from "~/server/kernel/gate";
-import { isHouseholdWriteBusy } from "~/server/kernel/gate";
 
 import { deferClassificationRefresh } from "./admitted-source";
 import {
@@ -296,7 +289,6 @@ export async function saveEmail(
     orderMailId: input.orderMailId,
   };
   return publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row, created } = await appendEmailIdentity(
       databaseForTransaction(tx),
       {
@@ -384,7 +376,6 @@ export async function markEmailRemoved(
   },
 ) {
   await publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row } = await appendEmailIdentity(databaseForTransaction(tx), {
       where: messageWhere(input),
       values: () => ({
@@ -427,7 +418,6 @@ export async function saveMailboxMetadata(
     messageId: input.mail.messageId,
   };
   return publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     const { row, created } = await appendEmailIdentity(
       databaseForTransaction(tx),
       {
@@ -443,13 +433,18 @@ export async function saveMailboxMetadata(
             subject: input.mail.headers.subject?.trim() || null,
             receivedAt: dateFromInternalDate(input.mail.internalDate),
             threadId: input.mail.threadId ?? null,
+            labelIds: [...input.mail.labelIds],
             status: "pending",
           }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
       },
     );
     // Keep the first observed headers, including absent headers, on re-fetch.
     const fields = mailboxMetadataFields(input, row);
+    const labelsChanged =
+      fields.labelIds.length !== (row.labelIds?.length ?? -1) ||
+      fields.labelIds.some((label, index) => label !== row.labelIds?.[index]);
     const changed =
+      labelsChanged ||
       (
         ["orderMailId", "historyId", "executionPolicy", "searchOrigin"] as const
       ).some((key) => fields[key] !== row[key]) ||
@@ -475,6 +470,7 @@ function mailboxMetadataFields(
   return {
     orderMailId: row.orderMailId,
     historyId: input.mail.historyId ?? row.historyId,
+    labelIds: [...input.mail.labelIds],
     executionPolicy: input.executionPolicy,
     searchOrigin: input.memberSearch
       ? ("member_search" as const)
@@ -508,7 +504,6 @@ export async function clearUnrelatedOriginal(
   contentStorage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
   return publicationTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
     // Lock Email before OrderMail to match upsertOrderMail and avoid ABBA deadlocks.
     const [email] = await tx
       .select({ id: emailTable.id })
@@ -589,11 +584,6 @@ export async function clearUnrelatedOriginal(
         }),
       );
     }
-    await changed(databaseForTransaction(tx), {
-      table: orderMail,
-      ids: [original.id],
-      columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
-    });
     await tx
       .update(emailTable)
       .set({ contentClearedAt: new Date() })
@@ -840,11 +830,6 @@ export async function disposeUnrelatedOriginalsPage(
         if (!protectedOriginal) cleared += 1;
         lastCompletedId = message.id;
       } catch (error) {
-        if (isHouseholdWriteBusy(error)) {
-          gateBusy = true;
-          moreEmails = true;
-          break;
-        }
         failures.push(error);
         lastCompletedId = message.id;
       }
@@ -930,7 +915,6 @@ export async function disposeExpiredSearchOriginalsPage(
         continue;
       }
       const disposed = await withTransactionDatabase(db, async (tx) => {
-        await enterHouseholdGate(tx, "member", undefined, "mail");
         // Mail reads and controls lock Run before Email. A changed assignment is
         // preserved for the next pass instead of acquiring another Run out of order.
         if (candidate.runId)
@@ -973,10 +957,6 @@ export async function disposeExpiredSearchOriginalsPage(
       if (disposed) cleared += 1;
       lastCompletedId = candidate.id;
     } catch (error) {
-      if (isHouseholdWriteBusy(error)) {
-        gateBusy = true;
-        break;
-      }
       failures.push(error);
       lastCompletedId = candidate.id;
     }
@@ -1082,6 +1062,7 @@ export async function prepareOrderMailContent(
     bodyText: input.mail.bodyText,
     bodyHtml: input.mail.bodyHtml,
     headers: input.mail.headers,
+    labelIds: [...input.mail.labelIds],
   });
   const orderMailId = crypto.randomUUID();
   const attemptId = crypto.randomUUID();
@@ -1141,7 +1122,6 @@ export const upsertOrderMail = async (
   }
   try {
     return await publicationTransaction(db, async (tx) => {
-      await enterWriteTransaction(tx, { lane: "mail", mode: "member" });
       const [email] = await tx
         .select({
           id: emailTable.id,
@@ -1220,15 +1200,11 @@ export const upsertOrderMail = async (
           })
           .where(eq(orderMail.id, existing.id));
         await finalizeMailContentUpload(tx, staged.key);
-        await changed(databaseForTransaction(tx), {
-          table: orderMail,
-          ids: [existing.id],
-          columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
-        });
       } else {
         id = staged.orderMailId;
-        const facts = await append(databaseForTransaction(tx), [
-          evidenceRow(mailOriginalEvidence, {
+        const inserted = await tx
+          .insert(orderMail)
+          .values({
             id,
             ledgerPartyId: ownerId,
             rawChecksum,
@@ -1236,9 +1212,9 @@ export const upsertOrderMail = async (
             hasRetainedText: staged.hasRetainedText,
             hasRetainedBody: staged.hasRetainedBody,
             headers: staged.headers,
-          }),
-        ]);
-        if (!facts.some((fact) => fact.id === id))
+          })
+          .returning({ id: orderMail.id });
+        if (!inserted.some((fact) => fact.id === id))
           throw new GmailPersistenceError("Gmail mail upsert returned no id");
         await finalizeMailContentUpload(tx, staged.key);
         await assertMailSourceIdentityReady(tx, {
@@ -1257,11 +1233,6 @@ export const upsertOrderMail = async (
           ledgerPartyId: ownerId,
           mailboxId: email.mailboxId,
           messageId: email.messageId,
-        });
-        await changed(databaseForTransaction(tx), {
-          table: emailTable,
-          ids: [email.id],
-          columns: ["orderMailId"],
         });
       }
       await recordChange(tx, { kind: "source", categories: ["email"] });
@@ -1536,13 +1507,6 @@ export const persistGmailEvents = async (
   if (input.events.length === 0) return { saved: 0, dropped: 0 };
   const ledgerPartyId = parseEntityId("ledgerParty", input.ledgerPartyId);
   return withTransaction(db, async (tx) => {
-    // New events raise kernel keys: the gate is this transaction's first lock.
-    await enterHouseholdGate(
-      databaseForTransaction(tx),
-      "member",
-      undefined,
-      "mail",
-    );
     const known = new Map(
       (
         await tx
@@ -1583,27 +1547,13 @@ export const persistGmailEvents = async (
         : [];
     });
     // An already recorded event, including a repeat within this page, counts
-    // as saved; only rows this statement inserted are emitted. Chunks keep a
-    // large history page under the bind-parameter limit.
-    const inserted: string[] = [];
+    // as saved. Chunks keep a large history page under the bind-parameter limit.
     for (let offset = 0; offset < rows.length; offset += EVENT_INSERT_CHUNK)
-      inserted.push(
-        ...(
-          await tx
-            .insert(orderMailEvent)
-            .values(rows.slice(offset, offset + EVENT_INSERT_CHUNK))
-            .onConflictDoNothing()
-            .returning({ id: orderMailEvent.id })
-        ).map((row) => row.id),
-      );
+      await tx
+        .insert(orderMailEvent)
+        .values(rows.slice(offset, offset + EVENT_INSERT_CHUNK))
+        .onConflictDoNothing();
     const saved = rows.length;
-    // A new event joins its original's read-index membership.
-    if (inserted.length)
-      await changed(databaseForTransaction(tx), {
-        table: orderMailEvent,
-        ids: inserted,
-        columns: [],
-      });
     if (saved)
       await recordChange(tx, { kind: "source", categories: ["email"] });
     return { saved, dropped: input.events.length - saved };

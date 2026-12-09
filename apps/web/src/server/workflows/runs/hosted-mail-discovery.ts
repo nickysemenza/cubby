@@ -1,10 +1,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 
 import type { Database } from "~/server/db";
-import {
-  advanceMailDiscoveryPage,
-  continueMailDiscovery,
-} from "~/server/domains/purchase-import/operations/gmail/discovery";
+import { advanceMailDiscoveryPage } from "~/server/domains/purchase-import/operations/gmail/discovery";
 
 export function advanceHostedMailDiscoveryPage(
   db: Database,
@@ -13,11 +10,4 @@ export function advanceHostedMailDiscoveryPage(
   options?: { signal?: AbortSignal },
 ) {
   return advanceMailDiscoveryPage(db, params, cursor, options);
-}
-
-export function continueHostedMailDiscovery(
-  db: Database,
-  params: { runId: RunId; attempt: number; purpose: "mail_discovery" },
-) {
-  return continueMailDiscovery(db, params);
 }

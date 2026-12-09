@@ -1,11 +1,7 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { RunId } from "@cubby/schemas/identifiers";
-import {
-  parseEntityId,
-  runEntityId,
-  type ProductId,
-} from "@cubby/schemas/identifiers";
+import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import {
   reviewImportEvidenceInput,
   reviewImportEvidenceOut,
@@ -33,8 +29,9 @@ import {
 } from "drizzle-orm";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
   expense,
@@ -64,7 +61,6 @@ import { assertClassificationPolicies } from "~/server/domains/spending-category
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
   assertAllocationInvariance,
@@ -523,7 +519,7 @@ export async function reviewImportEvidence(
 ) {
   const input = reviewImportEvidenceInput.parse(rawInput);
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     await lockFindingSettlement(tx, input.id, actor);
     const [finding] = await tx
       .select({
@@ -654,69 +650,13 @@ export async function reviewImportEvidence(
   });
 }
 
-/**
- * Resolve any OPEN "arrived" findings on a Purchase once receiving has caught
- * up, without ever moving inventory itself (that stays interactive — see
- * `applyFix`'s refusal of `receive_purchase` above).
- *
- * Partial-receipt rule: a Purchase can have several product-bearing Expense
- * lines (one per shipment/item), and a member may receive them one at a time.
- * The finding stays open until every receivable Product on a live line — one
- * that is stock-tracked or undecided (ADR 0013) — has at least one live
- * InventoryEntry, so receiving line 1 of 2 does not silently close out line 2.
- * Untracked Products are never received and never hold it open; when every
- * product line has become untracked there is nothing left to receive and it
- * resolves. A Purchase with no product line at all leaves it open rather than
- * resolving vacuously. This is checked fresh on every call rather than cached,
- * so it stays correct regardless of how many partial receives happened first.
- */
-/** Record satisfied arrivals for Purchases with a line for this Product. */
-async function settleArrivedFindingsForProduct(
-  db: Database,
-  productId: ProductId,
-  actor: ActorContext,
-) {
-  const purchases = await getDb(db)
-    .selectDistinct({ id: importReviewColumns.entityId })
-    .from(runFinding)
-    .innerJoin(
-      expense,
-      and(
-        eq(expense.purchaseId, runFinding.entityId),
-        eq(expense.productId, productId),
-        notDeleted(expense),
-      ),
-    )
-    .where(eq(runFinding.arrivalSatisfied, true));
-  for (const { id } of purchases)
-    await resolveArrivedFindingsForPurchase(db, { purchaseId: id }, actor);
-}
-
-/**
- * Applied field Answers that can settle these findings, keyed by
- * `entity.field`. A Product's category can make it not stock-tracked
- * (ADR 0013), which settles an import's open arrival finding; the check runs
- * fresh, so an unchanged category is a no-op.
- */
-export const findingFieldAnswerEffects = {
-  "product.categoryId": (db, recordId, actor) =>
-    settleArrivedFindingsForProduct(
-      db,
-      parseEntityId("product", recordId),
-      actor,
-    ),
-} satisfies Record<
-  string,
-  (db: Database, recordId: string, actor: ActorContext) => Promise<void>
->;
-
 export async function resolveArrivedFindingsForPurchase(
   db: Database,
   input: { purchaseId: string },
   actor: ActorContext,
 ): Promise<{ resolved: number }> {
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const satisfied = await tx
       .select({ id: runFinding.id })
       .from(runFinding)

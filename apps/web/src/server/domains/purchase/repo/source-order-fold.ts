@@ -8,24 +8,25 @@ import {
 } from "@cubby/schemas/identifiers";
 import { sourceOrderMergeReceipt } from "@cubby/schemas/purchase";
 import { tradeSchema } from "@cubby/schemas/task-fields";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
-import { recordKey } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import { auditLog, email, expense, purchase } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   rejectPurchaseEventWhere,
   updatePurchaseEventWhere,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { purchaseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { loadExpenseAllocations } from "~/server/domains/household-contribution/repo/allocation";
 import {
   duplicateSourceOrderReplay,
@@ -34,10 +35,7 @@ import {
   type Line,
 } from "~/server/domains/purchase-money/policy/duplicate-source-order";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
-import {
-  orderEventKey,
-  orderPaymentKeys,
-} from "~/server/domains/purchase-money/policy/payment-keys";
+import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   acceptedOrders,
   acceptedOrdersBoundTo,
@@ -49,15 +47,17 @@ import {
   readFoldLines,
   readFoldLineShares,
 } from "~/server/domains/purchase/repo/booking-fold-lines";
+import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
-import {
-  decide,
-  householdWrite,
-  merge,
-  resolveForRead,
-} from "~/server/kernel/api";
-import { recordSubject, type DecisionInput } from "~/server/kernel/declare";
+
+type DirectDecisionRow = {
+  channel: "assignment" | "identity";
+  kind: "set" | "same";
+  subject: string;
+  field: string;
+  value?: typeof decision.$inferInsert.value;
+};
 
 async function readLines(
   database: Database,
@@ -129,9 +129,30 @@ export async function mergeDuplicateOrderSources(
   survivorCode: ShortcodeFor<"purchase">,
   duplicateCode: ShortcodeFor<"purchase">,
   actor: ActorContext,
+  foldCharge: (
+    tx: Parameters<Parameters<typeof withTransaction>[1]>[0],
+    donorId: PurchaseId,
+    keeperId: PurchaseId,
+    actor: ActorContext,
+  ) => Promise<unknown>,
 ) {
-  return householdWrite(db, async (database) => {
-    const first = await resolveForRead(database, survivorCode);
+  return withMoneyLock(db, async (database) => {
+    const resolvedFirst = await resolveEntityIdentity(database, survivorCode);
+    const first =
+      resolvedFirst.state === "live"
+        ? {
+            entity: resolvedFirst.kind,
+            id: resolvedFirst.id,
+            shortcode: resolvedFirst.shortcode,
+          }
+        : resolvedFirst.state === "redirected" &&
+            resolvedFirst.canonicalDeletedAt === null
+          ? {
+              entity: resolvedFirst.kind,
+              id: resolvedFirst.canonicalId,
+              shortcode: resolvedFirst.canonicalShortcode,
+            }
+          : null;
     if (first?.entity !== "purchase")
       throw new Error("Review two live Purchases");
     const q = repositoryQueries(database);
@@ -184,7 +205,43 @@ export async function mergeDuplicateOrderSources(
       duplicateId,
       true,
     );
-    await decide(database, actor, plan.decisions);
+    if (plan.decisions.length) {
+      const actorKind =
+        actor.channel === "system"
+          ? ("system" as const)
+          : actor.agentId
+            ? ("agent" as const)
+            : ("member" as const);
+      await q.insert(decision).values(
+        plan.decisions.map((item) => {
+          if (item.channel === "identity") {
+            const [subject, other] = [item.subject, item.field].sort();
+            return {
+              channel: "identity" as const,
+              kind: "same" as const,
+              subject: subject!,
+              slot: other!,
+              field: null,
+              value: null,
+              other: other!,
+              actorKind,
+              actorId: actor.agentId ?? actor.userId,
+            };
+          }
+          return {
+            channel: "assignment" as const,
+            kind: "set" as const,
+            subject: item.subject,
+            slot: item.field,
+            field: item.field,
+            value: item.value ?? null,
+            other: null,
+            actorKind,
+            actorId: actor.agentId ?? actor.userId,
+          };
+        }),
+      );
+    }
     for (const { to, carry } of plan.pairs) {
       if (!Object.keys(carry).length) continue;
       await updatePurchaseEventWhere(
@@ -217,16 +274,9 @@ export async function mergeDuplicateOrderSources(
       ),
       actor,
     );
-    const result = await merge(database, {
-      target: purchaseRecords,
-      a: survivorId,
-      b: duplicateId,
-      basis: "decision",
-      keepId: survivorId,
-      actor,
-    });
-    if (!result.merged)
-      throw new Error(`The orders cannot merge: ${result.reason}`);
+    await withTransaction(database, (tx) =>
+      foldCharge(tx, duplicateId, survivorId, actor),
+    );
     await verifyDuplicateSourceOrder(database, plan, actor);
     return sourceOrderMergeReceipt.parse({
       status: "applied",
@@ -336,27 +386,12 @@ export async function planDuplicateSourceOrder(
       "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
       paired.error ?? "The duplicate lines do not match the survivor",
     );
-  const records = await q
-    .select()
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.entity, "purchase"),
-        isNull(recordKey.mergedAt),
-        inArray(recordKey.entityId, [survivorId, duplicateId]),
-      ),
-    );
-  const scopes = records.map((row) => ({
-    kind: row.scopeKind,
-    key: row.scopeKey,
-  }));
-  const decisions: DecisionInput[] = [
+  const decisions: DirectDecisionRow[] = [
     {
       channel: "identity",
       kind: "same",
-      subject: recordSubject("purchase", survivorId),
-      field: recordSubject("purchase", duplicateId),
-      scopes,
+      subject: `purchase:${survivorId}`,
+      field: `purchase:${duplicateId}`,
     },
   ];
   const lineOwners = await readOrderLineOwners(
@@ -372,25 +407,13 @@ export async function planDuplicateSourceOrder(
     toCode: string;
   }[] = [];
   for (const capture of duplicateSources) {
-    const sourceScope = {
-      kind: "purchaseEvent",
-      key: orderEventKey(capture),
-    };
-    const affected = [
-      ...scopes,
-      sourceScope,
-      ...orderPaymentKeys(capture).map((key) => ({
-        kind: "purchaseEvent",
-        key,
-      })),
-    ];
+    const sourceScopeKey = orderEventKey(capture);
     decisions.push({
       channel: "assignment",
       kind: "set",
-      subject: sourceScope.key,
+      subject: sourceScopeKey,
       field: "purchaseId",
       value: survivorId,
-      scopes: affected,
     });
     for (const binding of capture.productBindings) {
       const expenseId = lineOwners.rows.find(
@@ -412,36 +435,24 @@ export async function planDuplicateSourceOrder(
         fromCode: pair.from.shortcode,
         toCode: pair.to.shortcode,
       });
-      for (const scope of [
-        ...scopes.filter((row) =>
-          records.some(
-            (owner) =>
-              owner.entityId === survivorId && owner.scopeKey === row.key,
-          ),
-        ),
-        sourceScope,
-      ]) {
-        decisions.push(
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: `purchaseEvent:${scope.key}`,
-            field: `line-record:${binding.stableLineId ?? binding.lineIndex}`,
-            value: pair.to.id,
-            scopes: affected,
-          },
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: `purchaseEvent:${scope.key}`,
-            field: `line:${binding.stableLineId ?? binding.lineIndex}`,
-            value: pair.to.productId
-              ? { kind: "existing", productId: pair.to.productId }
-              : { kind: "expense_only" },
-            scopes: affected,
-          },
-        );
-      }
+      decisions.push(
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${sourceScopeKey}`,
+          field: `line-record:${binding.stableLineId ?? binding.lineIndex}`,
+          value: pair.to.id,
+        },
+        {
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${sourceScopeKey}`,
+          field: `line:${binding.stableLineId ?? binding.lineIndex}`,
+          value: pair.to.productId
+            ? { kind: "existing", productId: pair.to.productId }
+            : { kind: "expense_only" },
+        },
+      );
     }
   }
   return {

@@ -73,8 +73,6 @@ package struct EntityRowView: View {
         let trailingValue: EntityRowPresentation.Fact?
         let date: EntityRowPresentation.Fact?
         let needsData: Bool
-        /// Active machinery line, or nil when machinery is absent or in its quiet Done state.
-        let machineryText: String?
         /// The declared `presentation.state` and `progress`, drawn on their own line.
         let state: RecordState?
         let progress: ProgressValue?
@@ -163,7 +161,6 @@ package struct EntityRowView: View {
             },
             rail: rail, trailingValue: trailingValue, date: date,
             needsData: EntityRowPresentation.needsData(in: row),
-            machineryText: MachineryListLine.text(row.raw),
             state: descriptor.recordState(in: row.raw), progress: descriptor.recordProgress(in: row.raw),
             provenanceFields: provenanceFields)
     }
@@ -212,12 +209,7 @@ package struct EntityRowView: View {
                 }
             }
         } supplement: {
-            if let machineryText = layout.machineryText {
-                Text(machineryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if layout.state != nil || layout.progress != nil {
+            if layout.state != nil || layout.progress != nil {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let state = layout.state { StatusPill(state: state) }
                     if let progress = layout.progress {
@@ -233,7 +225,7 @@ package struct EntityRowView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            accessibilityText(for: layout) + (layout.machineryText.map { ", " + $0 } ?? "")
+            accessibilityText(for: layout)
                 + (FieldValueStatus.isUpdating(in: row.raw)
                     ? ", " + FieldEnvelopePresentation.staleLabel : ""))
     }

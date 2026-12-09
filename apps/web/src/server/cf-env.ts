@@ -260,10 +260,7 @@ export const getAiResponseCacheNamespace = () =>
   currentEnv()?.AI_RESPONSE_CACHE;
 export const getShopAccountNamespace = () => currentEnv()?.SHOP_ACCOUNT;
 export const getChatGptPlanNamespace = () => currentEnv()?.CHATGPT_PLAN;
-export const getHouseholdMachineryNamespace = () =>
-  currentEnv()?.HOUSEHOLD_MACHINERY;
-export const getProviderGateNamespace = () => currentEnv()?.PROVIDER_GATE;
-export const getRunNamespace = () => currentEnv()?.RUN;
+export const getCronGateNamespace = () => currentEnv()?.CRON_GATE;
 
 export const getAiGatewayEgress = (gatewayId: string) =>
   currentEnv()?.AI_GATEWAY_EGRESS?.getByName(gatewayId);
@@ -351,9 +348,7 @@ export const getRuntimeInfo = (
       telemetryQueue: Boolean(env?.TELEMETRY_QUEUE),
       telemetry: Boolean(env?.TELEMETRY),
       shopAccount: Boolean(env?.SHOP_ACCOUNT),
-      householdMachinery: Boolean(env?.HOUSEHOLD_MACHINERY),
-      providerGate: Boolean(env?.PROVIDER_GATE),
-      runActor: Boolean(env?.RUN),
+      cronGate: Boolean(env?.CRON_GATE),
       usdaRelease: Boolean(env?.USDA_RELEASE),
       mediaBucket: Boolean(env?.MEDIA_BUCKET),
       images: Boolean(env?.IMAGES),

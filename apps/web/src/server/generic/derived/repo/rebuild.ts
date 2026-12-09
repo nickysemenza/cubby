@@ -1,6 +1,8 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
-import type { SearchableEntity } from "@cubby/schemas/search";
+import {
+  searchableEntitySchema,
+  type SearchableEntity,
+} from "@cubby/schemas/search";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -23,34 +25,40 @@ import {
   type DerivedComputed,
 } from "~/server/generic/derived/repo/compute";
 import {
-  catchUpCursor,
-  DERIVED_CATCH_UP_KEY,
   DERIVED_CATCH_UP_PASS,
-  DERIVED_SNAPSHOT_KEY,
   DERIVED_SNAPSHOT_PASS,
-  snapshotCursor,
   type DirtySearchRef,
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import {
-  ClaimLapsedError,
-  withBackgroundStatementTimeout,
-} from "~/server/kernel/claim";
-import {
-  checkpointMachineryPassRpc,
-  getScheduledMachineryPassRpc,
-  scheduleMachineryPassRpc,
-} from "~/server/machinery/client";
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
-/** Preserve finished-cycle history fields when starting or restarting a snapshot cycle. */
-export function nextCycleCursor(cursor: SnapshotCursor): KernelJson {
-  return {
-    history: cursor.history,
-    durationsMs: cursor.durationsMs,
-    cleanAt: cursor.cleanAt,
-    failures: cursor.failures,
-  };
+const BACKGROUND_STATEMENT_TIMEOUT_MS = 60_000;
+
+/**
+ * Run a background read inside a transaction whose `statement_timeout` is
+ * capped locally without loosening a tighter outer limit, so an owner role
+ * with no timeout cannot pin an origin slot for minutes.
+ */
+function withBackgroundStatementTimeout<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return repositoryTransactionDatabase(db, async (tx) => {
+    await getDb(tx).execute(sql`
+      SELECT set_config(
+        'statement_timeout',
+        least(
+          (SELECT nullif(setting::int, 0) FROM pg_settings WHERE name = 'statement_timeout'),
+          ${BACKGROUND_STATEMENT_TIMEOUT_MS}
+        )::text,
+        true
+      )`);
+    return work(tx);
+  });
 }
 
 /**
@@ -278,13 +286,9 @@ export async function publishRebuiltValues(
   throw new Error(`Missing writable snapshot: ${declaration.target}`);
 }
 
-/** Whether the singleton bulk pass is still owed. */
-export async function rebuildActive(_db?: Database): Promise<boolean> {
-  const entry = await getScheduledMachineryPassRpc(
-    DERIVED_SNAPSHOT_PASS,
-    DERIVED_SNAPSHOT_KEY,
-  );
-  return entry !== null && entry.state !== "idle";
+/** Direct queue jobs do not maintain a singleton DO pass state. */
+async function rebuildActive(_db?: Database): Promise<boolean> {
+  return false;
 }
 
 /** A daytime check requests a fresh cycle after any resumed cycle. Repairs promote the current cycle. */
@@ -344,47 +348,28 @@ export async function requestDerivedCatchUp(
       },
     ],
     flush: async (_committedDb, items) => {
-      const memberRequested = items.some((item) => item.memberRequested);
       const requestedDirty = mergeDirtySearchRefs(
         ...items.map((item) => item.dirtySearchRefs),
       );
-      const existing = await getScheduledMachineryPassRpc(
-        DERIVED_CATCH_UP_PASS,
-        DERIVED_CATCH_UP_KEY,
-      );
-      if (
-        !memberRequested &&
-        requestedDirty.length === 0 &&
-        existing &&
-        existing.state !== "idle" &&
-        (existing.restartPending ||
-          (existing.state === "due" && !existing.routine))
-      ) {
+      if (requestedDirty.length > 0) {
+        scheduled = await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "derived_catch_up",
+          cursor: {
+            phase: "recipe_totals",
+            afterRecipeId: null,
+            kindIndex: 0,
+            skippedIds: [],
+            dirtySearchRefs: requestedDirty,
+            processed: 0,
+          },
+        });
         return;
       }
-      const existingCursorDirty =
-        existing && existing.state !== "idle" && existing.state !== "running"
-          ? catchUpCursor(existing.cursor).dirtySearchRefs
-          : [];
-      const existingRestartDirty =
-        existing && existing.restartPending
-          ? catchUpCursor(existing.restartCursor).dirtySearchRefs
-          : [];
-      const mergedDirty = mergeDirtySearchRefs(
-        existingCursorDirty,
-        existingRestartDirty,
-        requestedDirty,
-      );
-      const result = await scheduleMachineryPassRpc({
-        name: DERIVED_CATCH_UP_PASS,
-        key: DERIVED_CATCH_UP_KEY,
-        cursor: mergedDirty.length > 0 ? { dirtySearchRefs: mergedDirty } : {},
-        routine: false,
-        memberRequested,
-        activeStart: mergedDirty.length > 0 ? "restart-now" : "restart",
-        priority: 0,
+      scheduled = await enqueueBackgroundJob({
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "derived_catch_up",
       });
-      scheduled = result?.scheduled ?? false;
     },
   });
   return scheduled;
@@ -393,12 +378,11 @@ export async function requestDerivedCatchUp(
 let rebuildInputs: Map<string, Set<string> | null> | undefined;
 
 /** Only declared inputs of a bulk computation can owe a new snapshot. */
-export async function requestSnapshotForWrite(
+async function requestSnapshotForWrite(
   db: Database,
   table: string,
   columns: readonly string[],
   created: boolean,
-  _onQueued?: (tx: RepositoryQueryInput) => Promise<void>,
 ) {
   if (!rebuildInputs) {
     rebuildInputs = new Map();
@@ -422,45 +406,80 @@ export async function requestSnapshotForWrite(
   await enqueueRebuild(db, { force: false }, true);
 }
 
+const RECIPE_TOTAL_TABLES = new Set([
+  "Recipe",
+  "RecipeSection",
+  "RecipeSectionIngredient",
+]);
+
+type WrittenRow = Readonly<Record<string, unknown>> & { id: unknown };
+
+/**
+ * What an ordinary entity writer just wrote, inside its transaction: a write
+ * to a declared rebuild input owes a derived snapshot, and a searchable or
+ * recipe-total write owes a catch-up. Both are scheduled after commit.
+ */
+export async function requestDerivedForWrite(
+  db: Database,
+  write: {
+    table: string;
+    entity: string;
+    ids: readonly string[];
+    columns: readonly string[];
+    created?: boolean;
+    before?: readonly WrittenRow[];
+    after?: readonly WrittenRow[];
+  },
+): Promise<void> {
+  if (!write.ids.length || !(write.created || write.columns.length)) return;
+  const before = new Map(
+    (write.before ?? []).map((row) => [String(row.id), row]),
+  );
+  const after = write.after ?? [];
+  const columns =
+    after.length === write.ids.length && before.size === write.ids.length
+      ? write.columns.filter((column) =>
+          after.some((row) => {
+            const old = before.get(String(row.id));
+            return (
+              !old ||
+              !(column in old) ||
+              !(column in row) ||
+              !Object.is(old[column], row[column])
+            );
+          }),
+        )
+      : write.columns;
+  if (!write.created && !columns.length) return;
+  await requestSnapshotForWrite(db, write.table, columns, !!write.created);
+  const searchable = searchableEntitySchema.safeParse(write.entity);
+  if (!searchable.success && !RECIPE_TOTAL_TABLES.has(write.table)) return;
+  await requestDerivedCatchUp(db, {
+    dirtySearchRefs:
+      searchable.success && !write.created && write.ids.length <= 20
+        ? write.ids.map((entityId) => ({
+            entityKind: searchable.data,
+            entityId,
+          }))
+        : undefined,
+  });
+}
+
 async function enqueueRebuild(
   db: Database,
   options: { force?: boolean; runId?: string },
-  coalesce = false,
+  _coalesce = false,
 ): Promise<boolean> {
   const force = options.force ?? true;
   let scheduled = false;
   await repositoryAfterCommit(
     db,
     async () => {
-      const existing = await getScheduledMachineryPassRpc(
-        DERIVED_SNAPSHOT_PASS,
-        DERIVED_SNAPSHOT_KEY,
-      );
-      if (coalesce && existing && existing.state !== "idle") {
-        const started = snapshotCursor(existing.cursor).startedAt !== null;
-        if (
-          existing.restartPending ||
-          (!started &&
-            existing.state !== "running" &&
-            existing.state !== "failed")
-        ) {
-          return;
-        }
-      }
-      const freshCursor: KernelJson =
-        existing && existing.state === "idle"
-          ? nextCycleCursor(snapshotCursor(existing.cursor))
-          : {};
-      const result = await scheduleMachineryPassRpc({
-        name: DERIVED_SNAPSHOT_PASS,
-        key: DERIVED_SNAPSHOT_KEY,
-        cursor: freshCursor,
-        routine: !force,
-        memberRequested: force,
-        activeStart: "restart",
-        priority: 10,
+      scheduled = await enqueueBackgroundJob({
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "derived_snapshot",
+        reason: force ? "manual" : "write",
       });
-      scheduled = result?.scheduled ?? false;
     },
     DERIVED_SNAPSHOT_PASS,
   );
@@ -468,48 +487,22 @@ async function enqueueRebuild(
 }
 
 /**
- * Save preparation attempts under the live Pass so isolate deaths remain
- * resumable. Checkpoints directly to HouseholdMachineryDO under the live claim token.
+ * Verify the caller's live claim fence before continuing derived snapshot work.
  */
 export async function recordSnapshotCursor(
   db: Database,
   claim: { fence(tx: Database): Promise<void>; token?: string },
-  cursor: SnapshotCursor,
+  _cursor: SnapshotCursor,
 ): Promise<void> {
   await claim.fence(db);
-  if (!claim.token) return;
-  const result = await checkpointMachineryPassRpc({
-    name: DERIVED_SNAPSHOT_PASS,
-    key: DERIVED_SNAPSHOT_KEY,
-    token: claim.token,
-    cursor,
-  });
-  if (result && !result.ok) throw new ClaimLapsedError();
 }
 
-/** Keep the just-finished cycle's coverage when HouseholdMachineryDO installs a pending restart. */
+/** Compatibility no-op now that derived snapshots run directly off `BACKGROUND_QUEUE`. */
 export async function carrySnapshotHistoryIntoRestart(
-  db: Database,
-  cursor: SnapshotCursor,
+  _db: Database,
+  _cursor: SnapshotCursor,
 ): Promise<void> {
-  await repositoryAfterCommit(
-    db,
-    async () => {
-      const entry = await getScheduledMachineryPassRpc(
-        DERIVED_SNAPSHOT_PASS,
-        DERIVED_SNAPSHOT_KEY,
-      );
-      if (!entry || !entry.restartPending || !entry.claimToken) return;
-      await checkpointMachineryPassRpc({
-        name: DERIVED_SNAPSHOT_PASS,
-        key: DERIVED_SNAPSHOT_KEY,
-        token: entry.claimToken,
-        cursor: entry.cursor,
-        restartCursorOverride: nextCycleCursor(cursor),
-      });
-    },
-    `${DERIVED_SNAPSHOT_PASS}:carry-history`,
-  );
+  // No-op: HouseholdMachineryDO pass restarts are retired.
 }
 
 /** Enumerate stale recipes (`totalsComputedAt IS NULL OR totals IS NULL`) via partial index. */

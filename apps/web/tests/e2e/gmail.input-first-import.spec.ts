@@ -152,7 +152,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     baseUrl: `${provider.url}/gmail/v1/`,
   });
   const discovered = await client.listMessages({
-    query: "-in:spam -in:trash",
+    query: "-in:spam -in:trash -in:sent -in:drafts",
   });
   expect(discovered.messages?.map((message) => message.id)).toContain(
     messageId,

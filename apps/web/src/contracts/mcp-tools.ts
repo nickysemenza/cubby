@@ -67,8 +67,6 @@ import {
 } from "~/contracts/usda.contract";
 import { workContract } from "~/contracts/work.contract";
 
-import { suggestionContract } from "./suggestion.contract";
-
 const usdaFoodLookupOut = z.object({ food: usdaFoodMcpOut });
 const usdaFood = (output: {
   food: Parameters<typeof slimUsdaFood>[0] | null;
@@ -196,11 +194,11 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   machinery_read: {
     description:
-      "Read the household work schedule, grouped backlog and next eligible targets, or inspect a record’s gaps, Answers, Decisions and owed Asks.",
+      "Read the household pulse, background work, scheduled jobs and open Needs you questions.",
   },
   machinery: {
     description:
-      "Record the Decisions offered by a record's gaps or approve its exact drift proposal.",
+      "Answer open Needs you questions with one of their offered actions, or run one ready background work item now.",
   },
   activity: { description: "What changed recently, and what needs fixing." },
   ai: {
@@ -225,6 +223,10 @@ export const MCP_TOOL_DESCRIPTIONS = {
   entity_read: {
     description:
       "Read household entities: get one, list or search a kind, preview a create or a link change without writing, read an attachable relation or one-hop connections, and resolve Product names or external ids and Vendor names or aliases. Project, budget, tool and spend rollups, the task backlog (actionable tasks, summary, maintenance history) and the inventory receiving context are read here too. Every action is read-only. Ingredient usuallyOnHand means assumed planning availability; recorded inventory remains separate. Recipe availability includes planning coverage and incomplete-quantity warnings. Consult entities://catalog only when the schema leaves a supported entity/action unclear.",
+  },
+  field_authority: {
+    description:
+      "Who decides a field Cubby fills: keep a value Cubby set, clear it so Cubby tries again, or release yours; a Member session records researched values here. Reads are field_authority_read.",
   },
   field_explanation: {
     description:
@@ -281,10 +283,6 @@ export const MCP_TOOL_DESCRIPTIONS = {
   spending_classification_write: {
     description:
       "Preview and apply reviewed spending-classification changes atomically.",
-  },
-  suggestions: {
-    description:
-      "Read and review proposed household changes. Review decisions remain explicit member actions.",
   },
 } as const;
 
@@ -429,9 +427,6 @@ export const MCP_ACTION_OVERRIDES = {
     sourceTransactionRecordContract.ops.drift,
     { page: { items: "candidates" } },
   ),
-  "suggestion.review": mcpActionOverride(suggestionContract.ops.review, {
-    batch: { resultDetail: "full", reference: (item) => item.suggestionId },
-  }),
   "image.attachExisting": mcpActionOverride(imageContract.ops.attachExisting, {
     telemetryEntity: (input) => parseShortcode(input.targetId)?.type,
   }),

@@ -13,6 +13,7 @@ import {
   amountToColumns,
   parseInventoryAmount,
 } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { getRelationalDb } from "~/server/db/relational";
 import {
@@ -37,7 +38,6 @@ import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import { inventoryAuditRow, inventoryAuditUpdate } from "./helpers";
 import {
@@ -50,7 +50,7 @@ const withOwnershipConfirmation = async <Result>(
   confirm: (tx: DrizzleTransaction) => Promise<Result>,
 ): Promise<Result> =>
   withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     return confirm(tx);
   });
 

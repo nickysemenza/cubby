@@ -60,7 +60,7 @@ const diagnostics = {
   stages: [{ name: "sql", durationMs: 10 }],
 };
 
-it("filters inspected results in inventory and toggles row and inspector provenance together", async () => {
+it("filters inspected results in inventory and toggles search timings", async () => {
   const client = new QueryClient();
   client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
     groups: [product, recipe],
@@ -105,13 +105,8 @@ it("filters inspected results in inventory and toggles row and inspector provena
     expect(
       screen.getByRole("complementary", { name: "Sample wrench preview" }),
     ).toBeVisible();
-    expect(screen.queryByLabelText("Search provenance")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Timings" }));
     expect(screen.getByLabelText("Search timings")).toBeVisible();
-    expect(screen.getByLabelText("Search provenance")).toHaveTextContent(
-      "Title prefix match",
-    );
-    expect(screen.getAllByText("T3")).toHaveLength(2);
   } finally {
     ui.unmount();
     scroll.mockRestore();

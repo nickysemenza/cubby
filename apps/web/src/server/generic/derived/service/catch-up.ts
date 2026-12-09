@@ -1,4 +1,3 @@
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import {
   isEmbeddableEntity,
   searchableEntitySchema,
@@ -22,7 +21,11 @@ import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
-import type { Claim, PassResult } from "~/server/kernel/declare";
+import type {
+  DirectPageClaim,
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 import {
   productionEmbeddingRefreshPort,
   scheduleEmbeddingSync,
@@ -41,9 +44,9 @@ const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 export async function catchUpDerivedPage(
   db: Database,
   computes: DerivedComputes,
-  raw: KernelJson | null,
-  _claim: Claim,
-): Promise<PassResult> {
+  raw: PageJson | null,
+  _claim: DirectPageClaim,
+): Promise<DirectPageResult> {
   const cursor = catchUpCursor(raw);
 
   if (cursor.dirtySearchRefs.length > 0) {

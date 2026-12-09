@@ -1,4 +1,3 @@
-import { entityIdSchema } from "./identifier-fields";
 import { z } from "zod";
 
 /** Stored marker distinguishing a member stop from other retained cancellations. */
@@ -21,54 +20,6 @@ export const aiProvenance = z.object({
   model: z.string().nullable(),
 });
 export type AiProvenance = z.infer<typeof aiProvenance>;
-export const suggestionAcceptanceReceipt = z.object({
-  mode: z.enum(["automatic", "member"]),
-  runId: entityIdSchema("run").nullable(),
-  auditIds: z.array(z.uuid()),
-  acceptedAt: z.iso.datetime(),
-  /** Authoritative evidence after application; absent on retained legacy receipts. */
-  appliedInputFingerprint: z.string().optional(),
-  /** Mutable projection bookkeeping for an agreeing reevaluation; historical Feedback is unchanged. */
-  evaluatedInput: z
-    .object({ fingerprint: z.string(), provenance: aiProvenance })
-    .optional(),
-  reason: z.enum([
-    "confident_assignment",
-    // Historical application receipts describe the policy actually applied.
-    "confident_addition",
-    "member_acceptance",
-    "member_correction",
-  ]),
-  confidence: z.number().nullable(),
-  threshold: z.number().nullable(),
-});
-export const suggestionSupersessionReceipt = z.object({
-  reason: z.enum([
-    "replacement",
-    "input_changed",
-    "target_changed",
-    "no_proposal",
-  ]),
-  evaluationId: z.uuid().nullable(),
-  at: z.iso.datetime(),
-});
-
-/**
- * Why field automation evaluated a field, carried from scheduling to the
- * published Suggestion so Changes by Cubby can group by it. `ref` names a
- * policy pass's activation revision; it never carries a raw identifier.
- */
-export const fieldAutomationCause = z.object({
-  kind: z.enum([
-    "new_record",
-    "import",
-    "evidence_changed",
-    "correction",
-    "policy_revision",
-    "released",
-  ]),
-  ref: z.string().optional(),
-});
 
 export const aiRefreshManifest = z.record(
   z.string(),

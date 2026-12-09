@@ -1,5 +1,8 @@
 import type { EntityFieldModel } from "./entity-fields";
-import type { KernelActor, KernelStage } from "./kernel/stage";
+import type {
+  RecordActor as KernelActor,
+  RecordStage as KernelStage,
+} from "./field-provenance";
 import { z } from "zod";
 import {
   fieldDecisionOf,
@@ -484,17 +487,4 @@ export function dataQualityLabel(status: string): string {
     default:
       return `Unsupported quality: ${status}`;
   }
-}
-
-/** Twin of Swift FieldEnvelopePresentation.gapStatus. */
-export function machineryGapStatus(gap: {
-  askState?: string | null;
-  lastError: { class: string; raw: string } | null;
-  attempts: { n: number; max: number } | null;
-}): MachineryRowStatus {
-  return gap.askState === "unknown"
-    ? "blocked"
-    : gap.lastError && gap.attempts && gap.attempts.n >= gap.attempts.max
-      ? "failed"
-      : "gap";
 }

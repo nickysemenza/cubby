@@ -1,7 +1,5 @@
 import {
   dataCheckExemptible,
-  dataCheckMessage,
-  dataExceptionReasonLabel,
   type DataCheck,
   type DataQualityStatus,
   dataCheckEntity,
@@ -15,7 +13,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { type SQL, sql } from "drizzle-orm";
+import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { textArrayParam } from "~/server/db/helpers/array-param";
@@ -23,19 +21,21 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { historyHeldEmailSql } from "~/server/domains/email/repo/email-sql";
 import {
   researchDuplicateReason,
   researchDistinctReason,
   researchWaitReasons,
 } from "~/server/generic/data-quality/repo/exception-reasons";
 import type { ScoredTable } from "~/server/generic/data-quality/repo/registry";
-import {
-  livePublishedPair,
-  RESEARCH_DUPLICATE_SCOPE,
-} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
-import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
+import {
+  heldHistoryChecks,
+  storedCheckStateSql,
+  storedGapCountSql,
+  visibleQualityChecksSql,
+} from "./stored-sql";
 
 /**
  * Every builder here returns ONE parenthesized group. Callers embed these
@@ -47,6 +47,23 @@ import { storedCheckStateSql, storedGapCountSql } from "./stored-sql";
  * Research checks are read from their current evidence.
  */
 const group = (inner: SQL): SQL => sql`(${inner})`;
+
+/** The `NeedsYouQuestion.clusterKey` of an open Product or Vendor duplicate pair. */
+export const RESEARCH_DUPLICATE_CLUSTER = "researchDuplicate";
+
+/** Both records of an open research duplicate pair are still live and unmerged. */
+const liveQuestionRecord = (entity: SQL, id: SQL) => sql`EXISTS (
+  SELECT FROM "Entity" e WHERE e.id = ${id} AND e.kind = ${entity}
+    AND ${notDeleted("e")} AND e."mergedIntoId" IS NULL)`;
+
+/** An open, live research duplicate `NeedsYouQuestion` names this record. */
+export const openResearchDuplicateSql = (entity: SQL, id: SQL) => sql`EXISTS (
+  SELECT FROM "NeedsYouQuestion" held
+  WHERE held.status = ${"open"} AND held."clusterKey" = ${RESEARCH_DUPLICATE_CLUSTER}
+    AND held."primaryEntity" = ${entity}
+    AND ${id} IN (held."primaryEntityId", held."secondaryEntityId")
+    AND ${liveQuestionRecord(sql`held."primaryEntity"`, sql`held."primaryEntityId"`)}
+    AND ${liveQuestionRecord(sql`held."secondaryEntity"`, sql`held."secondaryEntityId"`)})`;
 
 const changedAuditFields = (fields: SQL) => sql`EXISTS (
   SELECT FROM jsonb_each(change.changes) AS field(key, value)
@@ -114,13 +131,7 @@ export const currentQualityException = () => {
           WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > ${updatedAt}
             AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
     ) WHEN ${dataExceptionRecord.reason} = ${researchDuplicateReason}
-        THEN EXISTS (SELECT FROM "ScopeState" held
-          WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND held."mergedIntoKey" IS NULL
-            AND (held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
-              jsonb_build_object('subject', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text))))
-              OR held.gaps @> jsonb_build_array(jsonb_build_object('actions', jsonb_build_array(
-                jsonb_build_object('field', ${outer(dataExceptionRecord.entityKind)} || ':' || ${outer(dataExceptionRecord.entityId)}::text)))))
-            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})
+        THEN ${openResearchDuplicateSql(outer(dataExceptionRecord.entityKind), outer(dataExceptionRecord.entityId))}
         WHEN ${dataExceptionRecord.reason} IN
         (${researchWaitReasons[0]}, ${researchWaitReasons[1]}) THEN NOT (
           EXISTS (SELECT FROM "AuditLog" change
@@ -179,31 +190,6 @@ export function liveQualityGap(
   );
 }
 
-/** Catalog evidence waits are projected from the same live check and waiver. */
-export function catalogResearchWaits() {
-  const checks = (["product", "vendor"] as const).map((entity) => {
-    const entry = storedEntryFor(entity);
-    const t = entry.table;
-    const predicates = Object.entries(entry.liveChecks?.(t) ?? {}).map(
-      ([check, expression]) =>
-        sql`WHEN ${check} THEN (${expression}) = ${state("gap")}`,
-    );
-    return sql`SELECT ${entity}::text || ':' || ${t.id}::text AS "scopeKey",
-      ${dataExceptionRecord.updatedAt} AS at,
-      concat(labels.reasons->>${dataExceptionRecord.reason}, '. Reopens on new evidence for this record. ', labels.checks->>${dataExceptionRecord.check}) AS reason
-      FROM ${dataExceptionRecord}
-      JOIN ${t} ON ${t.id} = ${dataExceptionRecord.entityId}
-      CROSS JOIN (SELECT ${JSON.stringify(dataExceptionReasonLabel)}::jsonb AS reasons,
-        ${JSON.stringify(dataCheckMessage)}::jsonb AS checks) labels
-      WHERE ${dataExceptionRecord.entityKind} = ${entity} AND ${notDeleted(t)}
-        AND ${dataExceptionRecord.reason} = ANY(${textArrayParam(researchWaitReasons)})
-        AND CASE ${dataExceptionRecord.check} ${sql.join(predicates, sql` `)} ELSE false END
-        AND ${currentQualityException()}`;
-  });
-  // Keep the table's name for the correlated evidence predicate.
-  return sql.join(checks, sql` UNION ALL `);
-}
-
 function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
   if (!dataCheckExemptible[check]) return sql`false`;
   return sql`EXISTS (
@@ -215,16 +201,39 @@ function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
   )`;
 }
 
+/**
+ * Semi-join against the published gap snapshot so PostgreSQL can drive gap
+ * filters and Problem counts from `QualitySnapshot_gap_checks_gin_idx`
+ * instead of scanning every row of the owning table.
+ */
+const storedGapCondition = (
+  entity: ScoredEntity,
+  check: DataCheck,
+  t: ScoredTable,
+): SQL => {
+  const probe = JSON.stringify({ [check]: entityQualityCheckState.enum.gap });
+  const rawGap = sql`EXISTS (
+    SELECT 1 FROM "QualitySnapshot" dq
+    WHERE dq.kind = ${entity}
+      AND dq."entityId" = ${t.id}
+      AND jsonb_path_exists(dq.checks, '$.* ? (@ == "gap")')
+      AND dq.checks @> ${probe}::jsonb
+  )`;
+  if (entity === "email" && heldHistoryChecks.some((held) => held === check)) {
+    return group(
+      sql`${rawGap} AND NOT ${historyHeldEmailSql(getTableName(t))}`,
+    );
+  }
+  return group(rawGap);
+};
+
 /** Prefer the catalog Research check; other checks use their published state. */
 export const gapCondition = (
   entity: ScoredEntity,
   check: DataCheck,
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL =>
-  liveQualityGap(entity, check, t) ??
-  group(
-    sql`coalesce(${storedCheckStateSql(entity, check, t)} = ${state("gap")}, false)`,
-  );
+  liveQualityGap(entity, check, t) ?? storedGapCondition(entity, check, t);
 
 const orGroup = (conditions: readonly SQL[]): SQL =>
   conditions.length === 0
@@ -272,20 +281,33 @@ export const gapCountSql = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => storedGapCountSql(entity, t);
 
-/** Authoritative pill tone; a defect cannot be inferred from a gap count. */
+/**
+ * Authoritative pill tone; a defect cannot be inferred from a gap count.
+ * Reads `QualitySnapshot` once per row via a single correlated PK lookup
+ * instead of probing once per check per CASE clause.
+ */
 export const statusSql = (
   entity: ScoredEntity,
   t: ScoredTable = storedEntryFor(entity).table,
-): SQL =>
-  statusFromStates(
+): SQL => {
+  const visibleChecks = visibleQualityChecksSql(entity, t, sql`dq.checks`);
+  const statusExpr = statusFromStates(
     checksOf(entity).map((check) => ({
       assessed: dataCheckAssessed[check],
       defect: isDefectDataCheck(check),
-      state: sql`CASE ${storedCheckStateSql(entity, check, t)}
+      state: sql`CASE v.checks->>${check}
       WHEN ${state("pass")} THEN ${code("satisfied")} WHEN ${state("gap")} THEN ${code("gap")}
       WHEN ${state("waived")} THEN ${code("excepted")} ELSE ${code("not_applicable")} END`,
     })),
   );
+  return group(sql`COALESCE(
+    (SELECT ${statusExpr}
+     FROM "QualitySnapshot" dq,
+     LATERAL (SELECT ${visibleChecks} AS checks) v
+     WHERE dq."entityId" = ${t.id} AND dq.kind = ${entity}),
+    ${sqlEnumConstant(dataQualityStatus, "not_assessed")}
+  )`);
+};
 
 /** The `dataStatus` filter: the same status expression the row displays. */
 export const statusCondition = (
@@ -304,10 +326,12 @@ export const relatedGapCondition = (
   const link = storedEntryFor(entity).related?.[target];
   if (!link || link.detailOnly)
     throw new Error(`${entity} does not roll up ${target} list quality.`);
+  const probe = JSON.stringify({ [check]: entityQualityCheckState.enum.gap });
   return group(sql`EXISTS (
     SELECT 1 FROM (${link.pairs((ownerId) => sql`${ownerId} = ${t.id}`)}) pairs
     JOIN "QualitySnapshot" dq ON dq."entityId" = pairs."relatedId" AND dq.kind = ${target}
-    WHERE dq.checks->>${check} = ${state("gap")}
+    WHERE jsonb_path_exists(dq.checks, '$.* ? (@ == "gap")')
+      AND dq.checks @> ${probe}::jsonb
   )`);
 };
 
@@ -352,7 +376,13 @@ export const dataQualityFilterPredicates = <Filters extends object>(
   const statuses = (picked: readonly DataQualityStatus[]) =>
     picked.length === 0
       ? []
-      : [orGroup(picked.map((status) => statusCondition(entity, status, t)))];
+      : picked.length === 1
+        ? [statusCondition(entity, picked[0]!, t)]
+        : [
+            group(
+              sql`${statusSql(entity, t)} = ANY(${textArrayParam(picked)})`,
+            ),
+          ];
   const own = dataChecksByEntity[entity];
   const related = relatedDataQualityEntities[entity].map(
     (target) => dataChecksByEntity[target],

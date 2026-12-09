@@ -1,7 +1,4 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { userId } from "@cubby/schemas/identifiers";
-import { recordGapsPage } from "@cubby/schemas/kernel/work";
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -9,19 +6,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { readResearchBasis } from "~/server/ai/fields/research-record";
-import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  evidenceBinding,
-  recordKey,
-  scopeState,
-} from "~/server/db/kernel-schema";
-import { sourceOrderObservation } from "~/server/db/schema";
-import { createExpense } from "~/server/domains/expense/repo/crud";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import { updateProduct } from "~/server/domains/product/repo/crud";
 import { expireStaleRuns } from "~/server/domains/purchase-import/operations/run-review";
-import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   completeMemberSessionAssignment,
   readMemberSession,
@@ -29,11 +17,9 @@ import {
 } from "~/server/domains/run/repo/member-session";
 import { memberRecordStillOwed } from "~/server/domains/work/service/member-record-work";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
-import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
-import { decide, reconcileNow } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { callMcpTool, listMcpTools } from "~/server/testing/mcp-test-utils";
@@ -42,7 +28,6 @@ import {
   createInventoryFixture,
   createLocationFixture,
   createProductIdentityFixture,
-  makeExpenseInput,
   makeLocationInput,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
@@ -183,11 +168,11 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
       const writeHttp = async () =>
         z
           .object({ ok: z.literal(true), data: z.unknown() })
-          .parse(await callHttp("suggestion.research", input)).data;
+          .parse(await callHttp("fieldAuthority.research", input)).data;
       const writeMcp = async () => {
         const result = await callMcpTool(
           createMcpServer(),
-          "suggestions",
+          "field_authority",
           { action: "research", input },
           session,
         );
@@ -313,343 +298,4 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
     );
     expect(publishedSnapshot?.id).toBe(product.entityId);
   });
-
-  const assertPurchaseEventVisibility = async (
-    keyKind: "order key" | "transaction key",
-  ) => {
-    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
-      kind: "member",
-      name: "Synthetic purchase claim member",
-      userId: ctx.actor.userId,
-    });
-    const otherUserId = userId.parse(crypto.randomUUID());
-    await getDb(ctx.db)
-      .insert(user)
-      .values({
-        id: otherUserId,
-        name: "Synthetic other purchase member",
-        email: `other-purchase-${otherUserId}@example.test`,
-        emailVerified: true,
-      });
-    await insertWithShortcode(ctx.db, "ledgerParty", {
-      kind: "member",
-      name: "Synthetic other purchase party",
-      userId: otherUserId,
-    });
-    const vendor = await createRepoIdentity(ctx, "vendor", {
-      name: "Synthetic online retailer",
-      orderEvidence: "online_account",
-    });
-    const order = await createRepoIdentity(ctx, "purchase", {
-      vendorId: vendor.output.id,
-      date: "2026-04-12",
-      orderId: "SYN-CLAIM-1001",
-    });
-    const lump = await createExpense(
-      ctx.db,
-      makeExpenseInput({
-        name: "Synthetic lump aggregate",
-        purchaseId: order.output.id,
-        cost: 25,
-        lineBasis: "allocation",
-      }),
-      ctx.actor,
-    );
-    const extraction = importExtractionOutcome.parse({
-      status: "ready",
-      candidate: {
-        orderId: "SYN-CLAIM-1001",
-        orderedAt: "2026-04-12",
-        merchant: "Synthetic online retailer",
-        currency: "USD",
-        printedGrandTotal: 25,
-        lines: [
-          {
-            title: "Synthetic retailer item",
-            quantity: 1,
-            amount: 25,
-            lineKind: "principal",
-          },
-        ],
-        payments: [],
-      },
-    });
-    const orderKey = orderEventKey({
-      ledgerPartyId: member.id,
-      vendorId: vendor.entityId,
-      orderKey: `vendor:${vendor.entityId}/order/syn-claim-1001`,
-      sourceKind: "vendor_export",
-      sourceExternalKey: "synthetic-order-claim-1001",
-      sourceClaimId: null,
-      extraction,
-    });
-    const scopeKey = keyKind === "order key" ? orderKey : crypto.randomUUID();
-    const [observation] = await getDb(ctx.db)
-      .insert(sourceOrderObservation)
-      .values({
-        ledgerPartyId: member.id,
-        vendorId: vendor.entityId,
-        purchaseId: order.entityId,
-        orderKey: `vendor:${vendor.entityId}/order/syn-claim-1001`,
-        sourceKind: "vendor_export",
-        sourceExternalKey: "synthetic-order-claim-1001",
-        checksum: "a".repeat(64),
-        contentFingerprint: "synthetic-fingerprint-claim-1001",
-        extraction,
-        productBindings: [
-          {
-            lineIndex: 0,
-            productId: null,
-            stableLineId: "line-0",
-            createProduct: true,
-          },
-        ],
-      })
-      .returning({ id: sourceOrderObservation.id });
-    if (!observation) throw new Error("Synthetic order observation missing");
-    await getDb(ctx.db)
-      .insert(recordKey)
-      .values([
-        {
-          scopeKind: "purchaseEvent",
-          scopeKey,
-          entity: "purchase",
-          naturalKey: "purchase",
-          entityId: order.entityId,
-        },
-        {
-          scopeKind: "purchaseEvent",
-          scopeKey,
-          entity: "expense",
-          naturalKey: "order-total",
-          entityId: lump.entityId,
-        },
-      ]);
-    await getDb(ctx.db)
-      .update(sourceOrderObservation)
-      .set({
-        factKeys: sql`array_append(${sourceOrderObservation.factKeys}, ${`purchaseEvent:${scopeKey}`})`,
-      })
-      .where(sql`${sourceOrderObservation.id} = ${observation.id}`);
-    await getDb(ctx.db)
-      .insert(evidenceBinding)
-      .values({
-        scopeKind: "purchaseEvent",
-        scopeKey: `payment:${observation.id}`,
-        factKind: "orderObservation",
-        factId: observation.id,
-        eventKey: scopeKey,
-        basis: "proven",
-      });
-
-    await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: scopeKey }]);
-
-    const request = requireActor(
-      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
-    );
-    const otherRequest = requireActor(
-      createTestRequestContext(ctx.db, { auth: { userId: otherUserId } }),
-    );
-
-    const readResult = await callMcpTool(
-      createMcpServer(),
-      "machinery_read",
-      {
-        action: "gaps",
-        input: {
-          entity: ["purchase"],
-          order: "oldest",
-          cause: "kernel-gap/purchaseEvent/decision/agent_work",
-          resultDetail: "full",
-        },
-      },
-      request,
-      {},
-    );
-    expect(readResult.isError).not.toBe(true);
-    expect(
-      recordGapsPage
-        .parse(readResult.structuredContent)
-        .items.map((item) => item.shortcode),
-    ).toContain(order.output.id);
-
-    // Other member cannot see this private Purchase's gaps.
-    const otherGaps = await callMcpTool(
-      createMcpServer(),
-      "machinery_read",
-      {
-        action: "gaps",
-        input: {
-          entity: ["purchase"],
-          order: "oldest",
-          cause: "kernel-gap/purchaseEvent/decision/agent_work",
-          resultDetail: "full",
-        },
-      },
-      otherRequest,
-      {},
-    );
-    expect(
-      recordGapsPage
-        .parse(otherGaps.structuredContent)
-        .items.map((item) => item.shortcode),
-    ).not.toContain(order.output.id);
-
-    // Optional batch Run tracks the order, rejects premature completion, and completes once settled.
-    const startResult = await callMcpTool(
-      createMcpServer(),
-      "run",
-      {
-        action: "member_session_start",
-        input: { records: [order.output.id] },
-      },
-      request,
-      {},
-    );
-    expect(startResult.isError).not.toBe(true);
-    const started = z
-      .object({ run: z.string(), records: z.array(z.string()) })
-      .parse(startResult.structuredContent);
-    expect(started.records).toEqual([order.output.id]);
-
-    const prematureComplete = await callMcpTool(
-      createMcpServer(),
-      "run",
-      {
-        action: "member_session_complete",
-        input: { run: started.run, record: order.output.id },
-      },
-      request,
-      {},
-    );
-    expect(prematureComplete.isError).toBe(true);
-
-    // A Product with only product_display_image or product_image gaps has no owed research work.
-    const brand = await createRepoIdentity(ctx, "vendor", {
-      name: "Synthetic display-image brand",
-    });
-    const category = await createRepoIdentity(ctx, "productCategory", {
-      name: "Synthetic display-image category",
-    });
-    const displayImageOnly = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({
-        name: "Synthetic display-image-only product",
-        brandId: brand.output.id,
-        model: "SYN-IMG-ONLY",
-        categoryId: category.output.id,
-      }),
-      ctx.actor,
-    );
-    const shelf = await createLocationFixture(
-      ctx.db,
-      makeLocationInput({ name: "Synthetic image-only shelf" }),
-      ctx.actor,
-    );
-    await createInventoryFixture(
-      ctx.db,
-      {
-        productId: displayImageOnly.id,
-        locationId: shelf.id,
-        amount: { value: 1, unit: "each" },
-        placement: "stock",
-      },
-      ctx.actor,
-    );
-    const productQuality = (
-      await loadDataQualities(
-        ctx.db,
-        "product",
-        [displayImageOnly.entityId],
-        "live",
-      )
-    ).get(displayImageOnly.entityId);
-    expect(productQuality?.gaps.map((gap) => gap.check)).toEqual(
-      expect.arrayContaining(["product_image", "product_display_image"]),
-    );
-    expect(
-      await memberRecordStillOwed(ctx.db, {
-        actor: ctx.actor,
-        id: displayImageOnly.id,
-        memberPartyId: member.id,
-      }),
-    ).toBe(false);
-
-    // Resolving the accepted line's Product identity clears the purchaseEvent gap and allows session completion.
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `purchaseEvent:${scopeKey}`,
-        field: "line:line-0",
-        value: { kind: "existing", productId: displayImageOnly.entityId },
-        scopes: [{ kind: "purchaseEvent", key: scopeKey }],
-      },
-    ]);
-    await reconcileNow(ctx.db, [{ kind: "purchaseEvent", key: scopeKey }]);
-    const completeResult = await callMcpTool(
-      createMcpServer(),
-      "run",
-      {
-        action: "member_session_complete",
-        input: { run: started.run, record: order.output.id },
-      },
-      request,
-      {},
-    );
-    expect(completeResult.isError).not.toBe(true);
-    expect(completeResult.structuredContent).toEqual({
-      completed: true,
-      runCompleted: true,
-    });
-
-    // Actionless fields agent_work gap surfaces without executableAgentOnly filtering.
-    const fieldsOrder = await createRepoIdentity(ctx, "purchase", {
-      vendorId: vendor.output.id,
-      date: "2026-04-14",
-    });
-    await getDb(ctx.db)
-      .insert(scopeState)
-      .values({
-        scopeKind: "fields",
-        scopeKey: `purchase:${fieldsOrder.entityId}`,
-        version: 1,
-        rules: "synthetic-empty-fields",
-        stage: "waiting",
-        gaps: [
-          {
-            kind: "decision",
-            input: "Optional field without offered action",
-            actor: "agent",
-            workClass: "agent_work",
-            holdKind: null,
-            cause: "fixture.empty-fields",
-            roster: "stable",
-            since: "2026-04-14T12:00:00.000Z",
-            until: null,
-            inputHash: null,
-            actions: [],
-          },
-        ],
-      });
-    const { syncWorkItemsForScopes } = await import("~/server/kernel/api");
-    await syncWorkItemsForScopes(ctx.db, [
-      { kind: "fields", key: `purchase:${fieldsOrder.entityId}` },
-    ]);
-    expect(
-      await memberRecordStillOwed(ctx.db, {
-        actor: ctx.actor,
-        id: fieldsOrder.output.id,
-        memberPartyId: member.id,
-      }),
-    ).toBe(true);
-  };
-
-  it.each(["order key", "transaction key"] as const)(
-    "surfaces purchaseEvent agent_work with a %s while preserving authority and quality guards",
-    async (keyKind) => {
-      expect.hasAssertions();
-      await assertPurchaseEventVisibility(keyKind);
-    },
-  );
 });

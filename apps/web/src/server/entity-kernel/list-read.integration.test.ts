@@ -7,8 +7,6 @@ import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
-import { ask, askScope } from "~/server/db/kernel-schema";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import { setInventoryOwnership } from "~/server/domains/inventory/repo/ownership-mutations";
 import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
@@ -110,42 +108,13 @@ describe("complete list composition", () => {
         status,
         endedAt,
       });
-    const [older, recent, failed, active, waitingOnAsk] = await Promise.all([
+    const [older, recent, failed, active] = await Promise.all([
       seed("completed", old),
       seed("completed", new Date()),
       seed("failed", old),
       seed("running", null),
-      seed("completed", old),
     ]);
-    const [stuck] = await getDb(ctx.db)
-      .insert(ask)
-      .values({
-        inputHash: "synthetic-stuck-run-ask",
-        feature: "synthetic.run",
-        producer: "model",
-        promptVersion: "synthetic",
-        input: {},
-        state: "unknown",
-      })
-      .returning({ id: ask.id });
-    await getDb(ctx.db)
-      .insert(askScope)
-      .values([
-        {
-          askId: stuck!.id,
-          runId: waitingOnAsk.id,
-          scopeKind: "run",
-          scopeKey: waitingOnAsk.id,
-        },
-        {
-          askId: stuck!.id,
-          runId: older.id,
-          scopeKind: "run",
-          scopeKey: older.id,
-          cancelledAt: old,
-        },
-      ]);
-    const all = [older, recent, failed, active, waitingOnAsk];
+    const all = [older, recent, failed, active];
     const page = await (
       await listOperations("run")
     ).listFields(
@@ -160,9 +129,9 @@ describe("complete list composition", () => {
       ["id"],
     );
     expect(page.items.map((row) => row.id).sort()).toEqual(
-      [recent, failed, active, waitingOnAsk].map((row) => row.shortcode).sort(),
+      [recent, failed, active].map((row) => row.shortcode).sort(),
     );
-    expect(page.meta.totalCount).toBe(4);
+    expect(page.meta.totalCount).toBe(3);
   });
   it("returns a canonical keeper after a Vendor merge", async () => {
     const keeper = await insertWithShortcode(ctx.db, "vendor", {

@@ -14,12 +14,9 @@ package struct EntityDetailView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
     @Environment(\.dismiss) private var dismiss
-    @State private var machinery = MachineryModel()
-    @State private var machinerySubject: EntityRef?
     @State private var model: GenericEntityDetailModel?
     @State private var relationSections: [RelationSectionModel] = []
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
-    @State private var suggestions: DetailSuggestionsModel?
     @State private var quality: DetailQualityModel?
     @State private var photoCapture: PhotoCaptureModel?
     @State private var editing = false
@@ -33,9 +30,6 @@ package struct EntityDetailView: View {
     /// The last mutation revision this screen has seen. A pop back to this screen re-runs every
     /// `.task(id:)`; only a revision newer than this one, naming this entity, refetches.
     @State private var handledMutationRevision: Int?
-    /// Bumped only by a mutation that names this entity, so unrelated writes leave machinery be.
-    @State private var machineryRevision = 0
-    @State private var loadedMachinery: MachineryTarget?
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     #if os(iOS)
@@ -80,30 +74,10 @@ package struct EntityDetailView: View {
         sheets(on: lifecycle(on: titled, model: model))
     }
 
-    private struct MachineryTarget: Equatable {
-        let subject: EntityRef
-        let revision: Int
-    }
-
-    private var machineryTarget: MachineryTarget? {
-        guard model?.row != nil, key.hasRecordMachinery else { return nil }
-        return MachineryTarget(subject: .init(entity: key, id: id), revision: machineryRevision)
-    }
-
     /// Extracted so `body` stays under the project's 200ms type-check budget: the load/refresh
     /// `.task`s, pull-to-refresh, and the Handoff `.userActivity`.
     private func lifecycle<V: View>(on view: V, model: GenericEntityDetailModel?) -> some View {
         view
-            .task(id: machineryTarget) {
-                guard let target = machineryTarget, loadedMachinery != target || machinery.output == nil
-                else { return }
-                if machinerySubject != target.subject {
-                    machinery = MachineryModel()
-                    machinerySubject = target.subject
-                }
-                await machinery.load(appModel, subject: target.subject)
-                if !Task.isCancelled { loadedMachinery = target }
-            }
             .task(id: id) { await setup() }
             .task(id: appModel.entityMutationRevision) {
                 let revision = appModel.entityMutationRevision
@@ -112,7 +86,6 @@ package struct EntityDetailView: View {
                     appModel.entityMutationKeys.contains(key),
                     model?.phase == .loaded
                 else { return }
-                machineryRevision += 1
                 await refresh()
             }
             .refreshControl {
@@ -345,7 +318,7 @@ package struct EntityDetailView: View {
                         .padding(CubbyTokens.Space.md)
                 }
                 EntityDetailContent(
-                    descriptor: descriptor, row: row, requestedID: id, machinery: machinery,
+                    descriptor: descriptor, row: row, requestedID: id,
                     relationSections: relationSections,
                     connectedRecords: connectedRecords,
                     quality: quality,
@@ -353,7 +326,6 @@ package struct EntityDetailView: View {
                     onAction: perform,
                     actionsBusy: actions?.isBusy ?? false
                 )
-                .environment(\.detailSuggestions, suggestions)
             }
         } else if let model {
             switch model.phase {
@@ -411,17 +383,11 @@ package struct EntityDetailView: View {
             connectedRecords = ConnectedRecordsPreviewModel(
                 source: EntityRef(entity: key, id: survivorID), client: appModel.client)
         }
-        if suggestions == nil, DetailSuggestionsModel.applies(to: descriptor) {
-            suggestions = DetailSuggestionsModel(
-                entity: key, recordID: survivorID, client: appModel.client,
-                onChanged: { [appModel, key] in appModel.recordEntityMutation(keys: [key]) })
-        }
         if quality == nil, DetailQualityModel.applies(to: descriptor) {
             quality = DetailQualityModel(
                 subject: EntityRef(entity: key, id: survivorID), client: appModel.client)
         }
         await connectedRecords?.loadInitial()
-        await suggestions?.load()
         await quality?.load(row: row)
         if !Task.isCancelled { setUpID = id }
     }
@@ -442,7 +408,6 @@ package struct EntityDetailView: View {
             await section.loadConnectionEvidence()
         }
         await connectedRecords?.refresh()
-        await suggestions?.load()
         if let row = model.row { await quality?.load(row: row) }
     }
 
@@ -511,7 +476,6 @@ struct EntityDetailContent: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var requestedID: String? = nil
-    let machinery: MachineryModel
     var relationSections: [RelationSectionModel] = []
     var connectedRecords: ConnectedRecordsPreviewModel? = nil
     var quality: DetailQualityModel? = nil
@@ -525,7 +489,6 @@ struct EntityDetailContent: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.developerOverlays) private var developerOverlays
-    @Environment(\.detailSuggestions) private var suggestions
     @Environment(\.detailRefreshToken) private var detailRefreshToken
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -663,8 +626,7 @@ struct EntityDetailContent: View {
     @ViewBuilder private var heroSections: some View {
         Section {
             EntityHeroView(
-                descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID,
-                machinery: machinery
+                descriptor: descriptor, row: row, showsNeeds: false, requestedID: requestedID
             ) { EmptyView() }
             .detailCanvasRow()
             if !actionsFollowGlance { actionBar }
@@ -691,12 +653,9 @@ struct EntityDetailContent: View {
         if actionsFollowGlance {
             Section { actionBar }
         }
-        if DetailNeedsRow.waits(
-            descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
-        {
+        if DetailNeedsRow.waits(descriptor: descriptor, row: row, quality: quality) {
             Section {
-                DetailNeedsRow(
-                    descriptor: descriptor, row: row, suggestions: suggestions, quality: quality)
+                DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
             }
             .sunroomRowOnPhone()
         }

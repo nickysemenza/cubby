@@ -8,7 +8,7 @@ import {
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { decision as storedDecision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -16,14 +16,14 @@ import {
   orderMailEvent,
   purchase,
 } from "~/server/db/retained-tables";
+import { decision as storedDecision } from "~/server/db/tables/field-provenance";
 import {
   emailLinkDecisionsReadForDecision,
   emailLinkDecisionsReadForEmail,
 } from "~/server/domains/email/repo/email-decision-sql";
 import type { emailLinkProjection } from "~/server/domains/email/repo/email-link-decision";
 import { emailLinkGroup } from "~/server/domains/email/repo/email-purchase-links";
-import { decide, householdWrite, reconcileNow } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 
 type Decision = typeof emailLinkProjection.$inferSelect;
 
@@ -42,7 +42,7 @@ export async function publishEmailLinkDecision(
   authority: "member" | "automatic" = "member",
   expected?: { decisionId: string; emailId: string },
 ): Promise<Decision> {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const q = getDb(database);
     const subjects = await q
       .select({
@@ -135,7 +135,7 @@ export async function publishEmailLinkDecision(
       )
         throw new Error("A member decision protects this Email link");
     }
-    const root = recordSubject("email", subject.emailId);
+    const root = `email:${subject.emailId}`;
     const value = {
       ...input,
       emailId: subject.emailId,
@@ -154,7 +154,6 @@ export async function publishEmailLinkDecision(
         .map((link) => link.id),
     );
     const field = `link:${input.purchaseId}:${eventId}`;
-    const scopes = [{ kind: "emailState", key: subject.emailId }];
     const actor = buildActorContext(
       userId.parse(input.decidedByUserId),
       authority === "member" ? "web" : "system",
@@ -179,14 +178,24 @@ export async function publishEmailLinkDecision(
         eventGroup
         ? eventGroup
         : null;
-    const [ref] = await decide(database, actor, [
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const actorId = actor.agentId ?? actor.userId;
+    const rowsToInsert = [
       {
-        channel: "assignment",
-        kind: "set",
+        channel: "assignment" as const,
+        kind: "set" as const,
         subject: root,
+        slot: field,
         field,
         value,
-        scopes,
+        other: null,
+        actorKind,
+        actorId,
       },
       ...(group
         ? [
@@ -194,12 +203,18 @@ export async function publishEmailLinkDecision(
               channel: "assignment" as const,
               kind: "set" as const,
               subject: group,
+              slot:
+                input.decision === "linked"
+                  ? "purchaseId"
+                  : `distinct:${input.purchaseId}`,
               field:
                 input.decision === "linked"
                   ? "purchaseId"
                   : `distinct:${input.purchaseId}`,
               value,
-              scopes,
+              other: null,
+              actorKind,
+              actorId,
             },
           ]
         : []),
@@ -211,11 +226,19 @@ export async function publishEmailLinkDecision(
           channel: "assignment" as const,
           kind: "none" as const,
           subject: previous.subject,
+          slot: previous.field,
           field: previous.field,
           value: { ...value, purchaseId: previous.field.split(":")[1]! },
-          scopes,
+          other: null,
+          actorKind,
+          actorId,
         })),
-    ]);
+    ];
+    const [ref] = await q
+      .insert(storedDecision)
+      .values(rowsToInsert)
+      .returning({ id: storedDecision.id });
+    await reconcileEmail(database, subject.emailId);
     const [row] = await q.select().from(links).where(eq(links.id, ref!.id));
     if (!row) throw new Error("Email link decision returned no row");
     return row;
@@ -231,7 +254,7 @@ export async function retractAutomaticEmailLinks(
     decidedByUserId: string;
   },
 ): Promise<EmailId[]> {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const q = getDb(database);
     const [owner] = await q
       .select({
@@ -275,25 +298,27 @@ export async function retractAutomaticEmailLinks(
       throw new Error(
         "Email link decisions changed; refresh before correcting",
       );
-    const scopes = [{ kind: "emailState", key: input.emailId }];
+    const actor = buildActorContext(
+      userId.parse(input.decidedByUserId),
+      "system",
+    );
     const clears = fields.map(({ subject, field }) => ({
       channel: "assignment" as const,
       kind: "none" as const,
       subject,
+      slot: field,
       field,
       value: {
         emailId: input.emailId,
         purchaseId: field.split(":")[1]!,
         eventId: field.split(":")[2]!,
       },
-      scopes,
+      other: null,
+      actorKind: "system" as const,
+      actorId: actor.agentId ?? actor.userId,
     }));
-    await decide(
-      database,
-      buildActorContext(userId.parse(input.decidedByUserId), "system"),
-      clears,
-    );
-    await reconcileNow(database, scopes);
+    await q.insert(storedDecision).values(clears);
+    await reconcileEmail(database, input.emailId);
     return [input.emailId];
   });
 }

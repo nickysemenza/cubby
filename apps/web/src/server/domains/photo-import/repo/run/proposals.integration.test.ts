@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   aiAnalysis,
   image,
@@ -21,6 +21,7 @@ import {
   product,
   vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { mergeLedgerParties } from "~/server/domains/ledger-party/repo/ledger-party";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
@@ -28,7 +29,6 @@ import { kernelCtx } from "~/server/domains/run/service/suggestion-sweep.fixture
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { buildCrudServices } from "~/server/http/request-context";
-import { householdWrite } from "~/server/kernel/gate";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 import {
   createImageFixture,
@@ -299,7 +299,7 @@ describe("photo group proposals", () => {
       }
       let saveOutcome: Promise<unknown> | undefined;
       try {
-        await householdWrite(ctx.db, async (holder) => {
+        await withMoneyLock(ctx.db, async (holder) => {
           await getDb(holder)
             .select({ id: vendor.id })
             .from(vendor)

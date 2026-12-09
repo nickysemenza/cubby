@@ -68,16 +68,6 @@ import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log"
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { retireResearchDuplicates } from "~/server/generic/data-quality/repo/exceptions";
 import { softDeleteEntitySearchArtifactsTx } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
-import {
-  reportChangedRows,
-  reportIdentityWrites,
-} from "~/server/generic/removal/repo/kernel-writes";
-import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
-import {
-  retireRemovedFieldKeys,
-  settleRemovedRecordKeys,
-} from "~/server/kernel/api";
-import type { ColumnValues } from "~/server/kernel/define";
 
 import { assertNoOrdinaryReferences } from "./ordinary-reference-guard";
 
@@ -173,27 +163,17 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
     audit: { into: AuditEntryInput[] } | { actor: ActorContext };
     counts?: CascadeCounts;
     /**
-     * The entity's own rows as they were before the caller removed them. A
-     * reconciler may read them by row or read index, so they report the
-     * columns the removal changed (every column of a hard-deleted row). The
-     * caller entered the household write gate before its first row lock.
+     * @deprecated Kernel change reporting is retired (ADR 0036); merge drops
+     * this with `server/kernel/` in Commit 7.
      */
-    removed: readonly ColumnValues[];
+    removed?: readonly object[];
   },
 ): Promise<void> => {
   const { entity, ids, audit } = args;
   if (ids.length === 0) return;
 
   await assertNoOrdinaryReferences(tx, entity, ids);
-  await reportChangedRows(tx, SHORTCODE_TABLE[entity], args.removed);
-  await reportIdentityWrites(tx, await tombstoneEntityIdentities(tx, ids));
-  // A `fields` scope keeps its keys on every visit; a removed record's key
-  // retires here, or it would stay active on a dead row.
-  await retireRemovedFieldKeys(databaseForTransaction(tx), entity, ids);
-  // Every other scope's key on a removed record follows a merge survivor or
-  // is rejected, or it would stay active on a dead row the scope never
-  // re-derives.
-  await settleRemovedRecordKeys(databaseForTransaction(tx), entity, ids);
+  await tombstoneEntityIdentities(tx, ids);
   if (entity === "product" || entity === "vendor")
     await retireResearchDuplicates(databaseForTransaction(tx), entity, ids);
   if (isSearchable(entity)) {

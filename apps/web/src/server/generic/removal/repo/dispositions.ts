@@ -51,11 +51,9 @@ import {
   INCOMING_EDGES,
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
-import {
-  withTransactionOn,
-  databaseForTransaction,
-} from "~/server/db/helpers/core";
+import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { entityAttachment, photoRunImage } from "~/server/db/schema";
 import { mergePhotoRunImages } from "~/server/domains/run/repo/run-target-merge";
 import { countByTarget, impact } from "~/server/entity-kernel/repo/impact";
@@ -78,14 +76,8 @@ import {
   SHORTCODE_TABLE,
   type ShortcodeTable,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { columnOwner, repointOwnedReference } from "~/server/kernel/api";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
-import {
-  enterRemovalGate,
-  reportingWrite,
-  reportRowWrites,
-} from "./kernel-writes";
+import { enterRemovalGate } from "./kernel-writes";
 
 type Policy = Readonly<Record<string, OperationDisposition>>;
 type Tx = DrizzleTransaction;
@@ -108,10 +100,6 @@ export interface DeleteHooks<E extends RemovableEntity> {
   /** The root's own removal; child effects are always per edge. */
   removal?: "soft" | "hard";
 }
-
-const ownsReference = async (edge: EdgePhysical) => {
-  return (await columnOwner(edge.table, edge.property)) !== null;
-};
 
 type EdgePhysical = {
   key: string;
@@ -267,22 +255,10 @@ const detach = async (
           .from(edge.table)
           .where(where)
       : [];
-  if (await ownsReference(edge)) {
-    await repointOwnedReference(databaseForTransaction(tx), {
-      table: edge.table,
-      column: edge.property,
-      fromIds: ids,
-      toId: null,
-      where,
-    });
-  } else {
-    const before = await tx.select().from(edge.table).where(where);
-    await tx
-      .update(edge.table)
-      .set({ [edge.property]: null })
-      .where(where);
-    await reportRowWrites(tx, edge.table, before, [edge.property]);
-  }
+  await tx
+    .update(edge.table)
+    .set({ [edge.property]: null })
+    .where(where);
   if (source && detached.length > 0)
     await logAuditEntries(
       tx,
@@ -394,7 +370,7 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
 ): Promise<PolicyDeleteResult<E>> => {
   const { entity, policy, shortcodes, actor, removal = "soft" } = args;
   return withTransactionOn(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const requested = [
       ...new Set(
         args.ids ?? (await resolveAllOrThrow(tx, entity, shortcodes ?? [])),
@@ -497,7 +473,7 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
     >;
   },
 ): Promise<Record<string, number>> => {
-  // Repointed rows are reported to the kernel; the gate precedes their locks.
+  // The money lock precedes the repointed rows' locks.
   await enterRemovalGate(tx);
   const edges = physicalEdges(args.entity, args.policy, args.order);
   await assertNotBlocked(
@@ -508,20 +484,10 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
     "merge",
   );
   const repointed: Record<string, number> = {};
-  // An override, link repoint or slot fold writes rows of its edge's table
-  // that point at any merged record, the survivor's included, and may fold,
-  // move, insert or remove them. Each reports every row it changed.
-  const reporting = <T>(edge: EdgePhysical, write: () => Promise<T>) =>
-    reportingWrite(
-      tx,
-      edge.table,
-      and(inArray(edge.column, [args.keepId, ...args.loserIds]), edge.scope),
-      write,
-    );
   for (const edge of edges) {
     const override = args.overrides?.[edge.key];
     if (override) {
-      await reporting(edge, () => override(tx, args.loserIds));
+      await override(tx, args.loserIds);
       continue;
     }
     if (edge.disposition.effect === "block") continue;
@@ -533,13 +499,11 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       (edge.disposition.effect === "repoint" ||
         edge.disposition.effect === "move-dedupe")
     ) {
-      const moved = await reporting(edge, () =>
-        repointLinkEnd(tx, {
-          ...link,
-          keepId: args.keepId,
-          loserIds: args.loserIds,
-        }),
-      );
+      const moved = await repointLinkEnd(tx, {
+        ...link,
+        keepId: args.keepId,
+        loserIds: args.loserIds,
+      });
       repointed[edge.key] = moved.moved;
       continue;
     }
@@ -549,12 +513,10 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       );
     // Fold exact task slots before repointing their subject.
     if (edge.table === photoRunImage) {
-      await reporting(edge, () =>
-        mergePhotoRunImages(
-          tx,
-          parseEntityId("image", args.keepId),
-          args.loserIds.map((id) => parseEntityId("image", id)),
-        ),
+      await mergePhotoRunImages(
+        tx,
+        parseEntityId("image", args.keepId),
+        args.loserIds.map((id) => parseEntityId("image", id)),
       );
       continue;
     }
@@ -562,27 +524,12 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       inArray(edge.column, [...args.loserIds]),
       args.liveOnly ? liveWhere(edge) : undefined,
     );
-    if (await ownsReference(edge)) {
-      repointed[edge.key] = await repointOwnedReference(
-        databaseForTransaction(tx),
-        {
-          table: edge.table,
-          column: edge.property,
-          fromIds: args.loserIds,
-          toId: args.keepId,
-          where,
-        },
-      );
-    } else {
-      const before = await tx.select().from(edge.table).where(where);
-      const rows = await tx
-        .update(edge.table)
-        .set({ [edge.property]: args.keepId })
-        .where(where)
-        .returning();
-      await reportRowWrites(tx, edge.table, before, [edge.property]);
-      repointed[edge.key] = rows.length;
-    }
+    const rows = await tx
+      .update(edge.table)
+      .set({ [edge.property]: args.keepId })
+      .where(where)
+      .returning();
+    repointed[edge.key] = rows.length;
   }
   return repointed;
 };

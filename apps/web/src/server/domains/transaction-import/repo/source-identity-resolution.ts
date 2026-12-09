@@ -8,10 +8,10 @@ import { eq } from "drizzle-orm";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { planSourceIdentity } from "~/server/domains/transaction-import/policy/source-identity-plan";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
   lockAndLoadSourceIdentity,
@@ -27,10 +27,7 @@ export async function resolveSourceIdentity(
   actor: ActorContext,
 ): Promise<{ source: string; chargeKey: string }> {
   if (input.decision === "accept_existing")
-    await enterWriteTransaction(repositoryQueries(tx), {
-      lane: "money",
-      mode: "member",
-    });
+    await acquireMoneyLock(repositoryQueries(tx));
   const loaded = await lockAndLoadSourceIdentity(tx, observationId, input);
   const aliases = await loadSourceIdentityAliases(tx, loaded);
   const plan = planSourceIdentity(input, actor, loaded, aliases, new Date());

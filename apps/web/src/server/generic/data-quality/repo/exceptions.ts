@@ -23,17 +23,18 @@ import type { z } from "zod";
 
 import type { dataQualityContract } from "~/contracts/data-quality.contract";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { canonicalUuids, uuidArrayParam } from "~/server/db/helpers/query";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord, email, entityIdentity } from "~/server/db/schema";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
+import { upsertNeedsYouQuestion } from "~/server/domains/needs-you/repo/needs-you";
 import { verifyMemberSessionRun } from "~/server/domains/run/repo/member-session";
 import {
   insertOperation,
@@ -57,25 +58,26 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, reconcileNow } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
-import { enterHouseholdGate } from "~/server/kernel/gate";
-import { syncWorkItemsForScopes } from "~/server/kernel/work-item-projection";
-import {
-  publishWorkGap,
-  researchDuplicateScope,
-  RESEARCH_DUPLICATE_SCOPE,
-  livePublishedPair,
-} from "~/server/kernel/work-publication";
 
 import { storedEntryFor } from "./entry";
 import { loadDataQualities } from "./hydrate";
-import { checksOf, currentQualityException } from "./sql";
+import {
+  checksOf,
+  currentQualityException,
+  openResearchDuplicateSql,
+  RESEARCH_DUPLICATE_CLUSTER,
+} from "./sql";
 import {
   evaluateLiveQuality,
   prepareQualityPublications,
   publishQualitySnapshots,
 } from "./stored";
+
+const recordSubject = (entity: string, id: string) => `${entity}:${id}`;
+
+/** One open question per unordered Product or Vendor pair. */
+const researchDuplicateKey = (subject: string, other: string) =>
+  `${RESEARCH_DUPLICATE_CLUSTER}:${[subject, other].sort().join("|")}`;
 
 const researchRunId = async (db: Database, actor: ActorContext, run?: string) =>
   run
@@ -177,7 +179,7 @@ const mutateException = async (
 
   await withTransaction(db, async (tx) => {
     if (moneyCheck || researchWait || researchCheck || runId)
-      await enterHouseholdGate(tx);
+      await acquireMoneyLock(tx);
     const source = databaseForTransaction(tx);
     const assignedAt = await verifyOptionalResearchRun(source, actor, runId);
     // Lock the record so concurrent waiver edits serialize on it.
@@ -342,12 +344,6 @@ const mutateException = async (
       sql`UPDATE ${table} SET "updatedAt" = ${now} WHERE ${table.id} = ${id}`,
     );
     await recordChange(tx, { kind: "source", categories: [entityKind] });
-    if (moneyCheck)
-      await reconcileNow(
-        databaseForTransaction(tx),
-        [{ kind: "purchaseEvent", key: `work:purchase:${id}` }],
-        { revive: actor },
-      );
     const changes = computeChanges(
       { dataExceptions: current },
       { dataExceptions: next },
@@ -451,7 +447,7 @@ export async function reportResearchDuplicate(
       "RECORD_WORK_STALE",
       "A duplicate report needs the evidence read time (checkedAt) or a Run.",
     );
-  return householdWrite(db, async (tx) => {
+  return withMoneyLock(db, async (tx) => {
     const id = await resolveLiveShortcode(tx, input.record, kind);
     const candidate = await resolveLiveShortcode(tx, input.candidate, kind);
     if (!id || !candidate || id === candidate) throw refuse();
@@ -475,7 +471,7 @@ export async function reportResearchDuplicate(
       !(await publishResearchPair(tx, kind, id, candidate, input.note, actor))
     )
       return { offered: false };
-    const scope = researchDuplicateScope(
+    const pairKey = researchDuplicateKey(
       recordSubject(kind, id),
       recordSubject(kind, candidate),
     );
@@ -486,7 +482,7 @@ export async function reportResearchDuplicate(
           runId,
           operationId,
           kind: "member_session_evidence",
-          inputFingerprint: scope.key,
+          inputFingerprint: pairKey,
           state: "completed",
           result: {
             target: { entityKind: kind, entityId: id, state: "completed" },
@@ -572,7 +568,6 @@ async function publishResearchPair(
   }
   const subject = recordSubject(kind, id);
   const other = recordSubject(kind, candidate);
-  const scope = researchDuplicateScope(subject, other);
   const pairQuality = await prepareQualityPublications(tx, kind, [
     id,
     candidate,
@@ -594,42 +589,39 @@ async function publishResearchPair(
     (a, b) =>
       (openGaps.get(a.id) ?? Infinity) - (openGaps.get(b.id) ?? Infinity),
   );
-  const records = pair.flatMap((row) => (row.shortcode ? [row.shortcode] : []));
-  if (records.length !== 2) return false;
-  await publishWorkGap(tx, scope, {
-    kind: "decision",
-    actor: "you",
-    workClass: "member_hold",
-    holdKind: "duplicate",
-    cause: "researchDuplicate.review",
-    roster: "stable",
-    ...(brandOnly && { cohort: "brand_collision" }),
-    input: `Review a possible duplicate. ${note}`,
-    since: null,
-    until: null,
-    inputHash: null,
+  const [first, second] = pair;
+  if (!first?.shortcode || !second?.shortcode) return false;
+  const records = [first.shortcode, second.shortcode];
+  await upsertNeedsYouQuestion(tx, {
+    dedupeKey: researchDuplicateKey(subject, other),
+    kind: "duplicate_or_conflict",
+    clusterKey: RESEARCH_DUPLICATE_CLUSTER,
+    prompt: `Review a possible duplicate. ${note}`,
+    primaryEntity: kind,
+    primaryEntityId: first.id,
+    primaryShortcode: first.shortcode,
+    secondaryEntity: kind,
+    secondaryEntityId: second.id,
+    secondaryShortcode: second.shortcode,
     actions: [
       {
-        channel: "identity",
-        kind: "same",
-        subject,
-        field: other,
-        value: {
-          researchMerge: {
-            entity: kind,
-            records,
-          },
-        },
+        id: "merge",
         label: "Review merge",
+        kind: "merge_same",
+        payload: { researchMerge: { entity: kind, records } },
       },
       {
-        channel: "identity",
-        kind: "distinct",
-        subject,
-        field: other,
+        id: "distinct",
         label: "Keep the records separate",
+        kind: "keep_distinct",
+        payload: {},
       },
     ],
+    metadata: {
+      subject,
+      other,
+      ...(brandOnly && { cohort: "brand_collision" }),
+    },
   });
   const pending = [...researchChecks].filter(
     (check) =>
@@ -690,42 +682,16 @@ async function publishResearchPair(
   return true;
 }
 
-export async function resolveResearchDuplicate(
-  tx: Database,
-  kind: "product" | "vendor",
-  subject: string,
-  other: string,
-) {
-  const scope = researchDuplicateScope(subject, other);
-  if (kind === "product") {
-    const { rows } = await repositoryQueries(tx).execute<{
-      subject: string;
-    }>(sql`
-      SELECT gaps #>> '{0,actions,0,subject}' AS subject FROM "ScopeState"
-      WHERE "scopeKind" = ${scope.kind} AND "scopeKey" = ${scope.key}
-        AND gaps #>> '{0,cohort}' = 'brand_collision'`);
-    if (rows[0]) {
-      const id = rows[0].subject.slice("product:".length);
-      const peer = (rows[0].subject === subject ? other : subject).slice(
-        "product:".length,
-      );
-      const answer = await currentPairDecision(tx, kind, id, peer);
-      if (answer?.kind === "distinct")
-        await storeDistinctBrand(tx, id, answer.id);
-    }
-  }
-  await removeResearchDuplicates(tx, kind, sql`"scopeKey" = ${scope.key}`);
-}
-
 export async function retireResearchDuplicates(
   tx: Database,
   kind: "product" | "vendor",
   ids: readonly string[],
 ) {
+  const records = canonicalUuids(ids);
   await removeResearchDuplicates(
     tx,
     kind,
-    sql`EXISTS (SELECT FROM unnest(string_to_array("scopeKey", '|')) AS record(subject) WHERE record.subject = ANY(${textArrayParam(ids.map((id) => recordSubject(kind, id)))}))`,
+    sql`("primaryEntityId" = ANY(${uuidArrayParam(records)}) OR "secondaryEntityId" = ANY(${uuidArrayParam(records)}))`,
   );
 }
 
@@ -735,28 +701,17 @@ async function removeResearchDuplicates(
   match: ReturnType<typeof sql>,
 ) {
   const query = repositoryQueries(tx);
-  const owned = await query.execute<{ scopeKey: string; ids: string[] }>(sql`
-    DELETE FROM "ScopeState"
-    WHERE "scopeKind" = ${RESEARCH_DUPLICATE_SCOPE} AND ${match} AND rules = 'work-publication'
-    RETURNING "scopeKey", ARRAY[split_part(gaps #>> '{0,actions,0,subject}', ':', 2),
-      split_part(gaps #>> '{0,actions,0,field}', ':', 2)] AS ids`);
-  if (owned.rows.length) {
-    await syncWorkItemsForScopes(
-      query,
-      owned.rows.map((row) => ({
-        kind: RESEARCH_DUPLICATE_SCOPE,
-        key: row.scopeKey,
-      })),
-    );
-  }
+  const owned = await query.execute<{ ids: string[] }>(sql`
+    UPDATE "NeedsYouQuestion" SET status = ${"dismissed"}, "updatedAt" = now()
+    WHERE "clusterKey" = ${RESEARCH_DUPLICATE_CLUSTER} AND "primaryEntity" = ${kind}
+      AND status = ${"open"} AND ${match}
+    RETURNING ARRAY["primaryEntityId"::text, "secondaryEntityId"::text] AS ids`);
   const ids = [...new Set(owned.rows.flatMap((row) => row.ids))];
   if (ids.length) {
     await query.execute(sql`DELETE FROM "DataException" d
       WHERE d."entityId" = ANY(${uuidArrayParam(canonicalUuids(ids))}) AND d."entityKind" = ${kind}
-        AND d.reason = ${researchDuplicateReason} AND NOT EXISTS (
-          SELECT FROM "ScopeState" held WHERE held."scopeKind" = ${RESEARCH_DUPLICATE_SCOPE}
-            AND (${kind} || ':' || d."entityId"::text) = ANY(string_to_array(held."scopeKey", '|'))
-            AND ${livePublishedPair(sql`held."scopeKind"`, sql`held."scopeKey"`)})`);
+        AND d.reason = ${researchDuplicateReason}
+        AND NOT ${openResearchDuplicateSql(sql`d."entityKind"`, sql`d."entityId"`)}`);
     await publishQualitySnapshots(tx, {
       kind,
       ids,

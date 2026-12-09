@@ -1,39 +1,11 @@
 /**
- * The repository boundary for reconciler-owned columns (ADR 0029 section 2):
- * only the kernel's apply step writes a column a registered reconciler owns.
- * Every statement on every traced pool passes `guardOwnedWrites` before it
- * runs, so the refusal covers builder writes, raw SQL and helpers alike. The
- * owned set comes from the reconcilers registered in `kernel/modules.ts`, so
- * it switches on per domain as each module is added.
+ * The repository boundary for immutable evidence observations (ADR 0036).
+ * Direct transactional domain modules write domain tables under `withMoneyLock`,
+ * so the ADR 0029 reconciler-owned-column lock is retired while insert-only
+ * guards on evidence observation tables remain enforced.
  */
-import { loadProductionKernel } from "~/server/kernel/production-loader";
 
-import { inKernelApply } from "./kernel-apply-context";
-
-export type OwnedColumn = {
-  schema: string | null;
-  table: string;
-  column: string;
-  scope: string;
-};
-
-/** `schema.table` (or `table`) → column → owning scope kind. */
-const owned = new Map<string, Map<string, string>>();
-
-const tableId = (schema: string | null, table: string) =>
-  schema ? `${schema}.${table}` : table;
-
-/** Add a registry's owned columns; called when a kernel is built. */
-export function registerOwnedColumns(columns: readonly OwnedColumn[]): void {
-  for (const entry of columns) {
-    const id = tableId(entry.schema, entry.table);
-    const byColumn = owned.get(id) ?? new Map<string, string>();
-    byColumn.set(entry.column, entry.scope);
-    owned.set(id, byColumn);
-  }
-}
-
-export class OwnedColumnWriteError extends Error {
+class OwnedColumnWriteError extends Error {
   override name = "OwnedColumnWriteError";
 }
 
@@ -42,6 +14,9 @@ type Token =
   | { kind: "punct"; value: string }
   | { kind: "param"; index: number }
   | { kind: "other" };
+
+const tableId = (schema: string | null, table: string) =>
+  schema ? `${schema}.${table}` : table;
 
 /** Identifiers, keywords and punctuation; literals and comments are skipped. */
 function tokenize(sql: string): Token[] {
@@ -167,62 +142,8 @@ function assigned(tokens: Token[], start: number): string[] {
   return columns;
 }
 
-/**
- * Whether one inserted value writes its column: `DEFAULT`, `NULL` or a bound
- * null leaves it unset (an ORM insert lists every column).
- */
-function insertsValue(
-  expression: readonly Token[],
-  params: readonly unknown[],
-): boolean {
-  if (
-    expression.length === 1 &&
-    (isKeyword(expression[0], "default") || isKeyword(expression[0], "null"))
-  )
-    return false;
-  const bound = expression.filter((token) => token.kind === "param");
-  const literal = expression.some(
-    (token) =>
-      token.kind === "other" ||
-      (token.kind === "word" && !token.quoted && !isCast(token)),
-  );
-  if (bound.length === 1 && !literal) {
-    const token = bound[0]!;
-    return (
-      token.kind === "param" &&
-      params[token.index] !== null &&
-      params[token.index] !== undefined
-    );
-  }
-  return true;
-}
-/** Type names after `::` are casts, not values. */
-const CAST_WORDS = new Set([
-  "text",
-  "uuid",
-  "jsonb",
-  "json",
-  "timestamp",
-  "date",
-  "integer",
-  "bigint",
-  "numeric",
-  "boolean",
-  "double",
-  "precision",
-  "int",
-  "real",
-]);
-const isCast = (token: Token) =>
-  token.kind === "word" && CAST_WORDS.has(token.value.toLowerCase());
-
-/** Columns a statement writes per table: `*` for an insert with no column list. */
-// oxlint-disable-next-line complexity -- SQL update, insert and conflict clauses share token depth and table attribution.
-function writtenColumns(
-  sql: string,
-  params: readonly unknown[] = [],
-  observationsOnly = false,
-): Map<string, Set<string>> {
+/** Columns updated by `UPDATE` or `INSERT ... ON CONFLICT DO UPDATE SET`. */
+function updatedObservationColumns(sql: string): Map<string, Set<string>> {
   const tokens = tokenize(sql);
   const written = new Map<string, Set<string>>();
   const add = (table: string, columns: readonly string[]) => {
@@ -232,7 +153,6 @@ function writtenColumns(
   };
   for (let index = 0; index < tokens.length; index++) {
     if (
-      observationsOnly &&
       isKeyword(tokens[index], "insert") &&
       isKeyword(tokens[index + 1], "into")
     ) {
@@ -266,100 +186,22 @@ function writtenColumns(
       if (isKeyword(tokens[at], "as")) at++;
       if (tokens[at]?.kind === "word" && !isKeyword(tokens[at], "set")) at++;
       if (isKeyword(tokens[at], "set")) add(ref.id, assigned(tokens, at + 1));
-    } else if (
-      !observationsOnly &&
-      isKeyword(tokens[index], "insert") &&
-      isKeyword(tokens[index + 1], "into")
-    ) {
-      const ref = tableRef(tokens, index + 2);
-      if (!ref) continue;
-      let at = ref.next;
-      if (isKeyword(tokens[at], "as")) at += 2;
-      if (!isPunct(tokens[at], "(")) {
-        add(ref.id, ["*"]);
-        continue;
-      }
-      const columns: string[] = [];
-      for (at++; at < tokens.length && !isPunct(tokens[at], ")"); at++) {
-        const name = identifier(tokens[at]!);
-        if (name) columns.push(name);
-      }
-      if (isKeyword(tokens[at + 1], "values")) {
-        // A column is written when any row gives it a value.
-        const set = new Set<string>();
-        for (at += 2; isPunct(tokens[at], "(");) {
-          let depth = 0;
-          let expression: Token[] = [];
-          let position = 0;
-          for (at++; at < tokens.length; at++) {
-            const token = tokens[at]!;
-            if (depth === 0 && (isPunct(token, ",") || isPunct(token, ")"))) {
-              if (insertsValue(expression, params) && columns[position])
-                set.add(columns[position]!);
-              position++;
-              expression = [];
-              if (isPunct(token, ")")) break;
-              continue;
-            }
-            if (isPunct(token, "(")) depth++;
-            else if (isPunct(token, ")")) depth--;
-            expression.push(token);
-          }
-          at++;
-          if (isPunct(tokens[at], ",")) at++;
-        }
-        at--;
-        add(ref.id, [...set]);
-      } else add(ref.id, columns);
-      // `ON CONFLICT … DO UPDATE SET` writes too.
-      let depth = 0;
-      for (at++; at < tokens.length; at++) {
-        if (isPunct(tokens[at], "(")) depth++;
-        else if (isPunct(tokens[at], ")")) {
-          if (depth === 0) break;
-          depth--;
-        } else if (depth === 0 && isPunct(tokens[at], ";")) break;
-        else if (
-          depth === 0 &&
-          isKeyword(tokens[at], "do") &&
-          isKeyword(tokens[at + 1], "update") &&
-          isKeyword(tokens[at + 2], "set")
-        ) {
-          add(ref.id, assigned(tokens, at + 3));
-          break;
-        }
-      }
     }
   }
   return written;
 }
 
-/** Owned columns a statement writes, as `table.column → scope`. */
-function ownedWrites(sql: string, params: readonly unknown[]): string[] {
-  if (!owned.size || !/\b(?:update|insert)\b/iu.test(sql)) return [];
-  const hits: string[] = [];
-  for (const [table, columns] of writtenColumns(sql, params)) {
-    const byColumn =
-      owned.get(table) ?? owned.get(table.replace(/^public\./u, ""));
-    if (!byColumn) continue;
-    for (const [column, scope] of byColumn)
-      if (columns.has("*") || columns.has(column))
-        hits.push(`${table}.${column} (${scope})`);
-  }
-  return hits;
-}
-
 /**
- * Refuse a statement that writes a reconciler-owned column outside the
- * kernel's apply step. The first write in an isolate loads the production
- * module list, whose registry registers its owned columns.
+ * Refuse statements that mutate insert-only evidence observation columns.
+ * Direct domain writes to `Purchase`, `Expense`, `FinancialTransaction`,
+ * `LedgerTransfer`, `Shipment`, and `Email` state columns are allowed (ADR 0036).
  */
 export async function guardOwnedWrites(
   sql: string,
-  params: readonly unknown[] = [],
+  _params: readonly unknown[] = [],
 ): Promise<void> {
   if (!/\b(?:update|insert)\b/iu.test(sql)) return;
-  for (const [table, columns] of writtenColumns(sql, params, true)) {
+  for (const [table, columns] of updatedObservationColumns(sql)) {
     const observations = EVIDENCE_OBSERVATIONS.get(
       table.replace(/^public\./u, ""),
     );
@@ -367,8 +209,6 @@ export async function guardOwnedWrites(
       observations &&
       [...columns].some(
         (column) =>
-          // The kernel re-keys an observation's stored `factKeys` index in
-          // place (ADR 0029); the observation itself stays insert-only.
           column !== "factKeys" &&
           (observations === "*" || observations.includes(column)),
       )
@@ -377,19 +217,11 @@ export async function guardOwnedWrites(
         `Evidence observations are insert-only: ${table}. Append a corrected observation instead.`,
       );
   }
-  if (inKernelApply()) return;
-  await loadProductionKernel();
-  const hits = ownedWrites(sql, params);
-  if (hits.length)
-    throw new OwnedColumnWriteError(
-      `Only the kernel's apply step writes reconciler-owned columns: ${hits.join(", ")}. Append evidence or record a decision instead.`,
-    );
 }
 
 /** Observation columns; attribution, acceptance, processing and lifecycle remain state. */
 const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
   Object.entries({
-    ManualEntry: "*",
     Answer: [
       "inputHash",
       "feature",

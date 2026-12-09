@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 
 import { Page } from "~/entity/page/page";
 import { BackgroundWorkPage } from "~/features/activity/background-work-page";
-import { WorkQueuePage } from "~/features/work-queue/work-queue-page";
 import type {
   PipelinesPane,
   WorkQueueSearch,
@@ -11,20 +10,17 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Picker } from "~/ui/forms/picker";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { QueueSchedulerPage } from "./queue-scheduler-page";
 import { ScheduledJobsSection } from "./scheduled-jobs";
 import { HealthLine, StuckWork } from "./stuck-work";
 
 const PANES = [
   { value: "overview", label: "Overview" },
-  { value: "scheduler", label: "Scheduler" },
   { value: "background", label: "Background" },
-  { value: "queue", label: "Queue" },
 ] as const satisfies readonly { value: PipelinesPane; label: string }[];
 
 /**
- * Pipelines: the kernel pulse, every scheduled job and stuck work; open
- * background work by state; and the live work queue.
+ * Pipelines: the pulse, every scheduled job and stuck work; and open
+ * background work by state.
  */
 export function PipelinesPage({
   search,
@@ -50,12 +46,6 @@ export function PipelinesPage({
       }}
     />
   );
-  if (pane === "queue")
-    return <WorkQueuePage search={search} paneSwitcher={switcher} />;
-  if (pane === "scheduler")
-    return (
-      <QueueSchedulerPage paneSwitcher={switcher} renderedAt={renderedAt} />
-    );
   if (pane === "background")
     return <BackgroundWorkPage paneSwitcher={switcher} />;
   return <PipelinesOverview switcher={switcher} renderedAt={renderedAt} />;

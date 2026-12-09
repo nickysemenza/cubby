@@ -103,7 +103,6 @@ export const declaredListReadProjection: ListReadProjection = (
     "id",
     metadata.summary.titleField,
     "displayCover",
-    "pendingSuggestionCount",
     "machinery",
   ]);
   const readable = new Set<string>([

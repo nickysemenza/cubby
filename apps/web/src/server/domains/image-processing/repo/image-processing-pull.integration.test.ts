@@ -4,12 +4,11 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { IMAGE_PROCESSING_PROTOCOL_VERSION } from "@cubby/schemas/image-processing";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
-import { ask } from "~/server/db/kernel-schema";
 import {
   image,
   imageProcessingEvent,
@@ -242,9 +241,6 @@ describe("background companion leases", () => {
   it("concurrent batches never hand the same attempt or job to two devices", async () => {
     for (let index = 0; index < 12; index++)
       await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
-    const deviceAsks = () =>
-      getDb(ctx.db).select().from(ask).where(eq(ask.feature, "image.device"));
-    expect(await deviceAsks()).toHaveLength(0);
     const batches = await Promise.all([batchPull(8), batchPull(8)]);
     const commands = batches.flatMap((batch) => batch.commands);
     expect(batches.map((batch) => batch.commands.length).sort()).toEqual([
@@ -252,9 +248,17 @@ describe("background companion leases", () => {
     ]);
     expect(new Set(commands.map((command) => command.jobId)).size).toBe(12);
     expect(new Set(commands.map((command) => command.attemptId)).size).toBe(12);
-    const asks = await deviceAsks();
-    expect(asks).toHaveLength(12);
-    expect(asks.every((row) => row.claimToken && !row.cancelledAt)).toBe(true);
+    const leased = await getDb(ctx.db)
+      .select()
+      .from(imageProcessingJob)
+      .where(
+        inArray(
+          imageProcessingJob.id,
+          commands.map((command) => command.jobId),
+        ),
+      );
+    expect(leased).toHaveLength(12);
+    expect(leased.every((row) => row.attemptId && row.leaseUntil)).toBe(true);
   });
 
   it("defaults an old client's pull to one command", async () => {
@@ -399,8 +403,9 @@ describe("background companion leases", () => {
     // Another device's work comes first for the device that let this go.
     const other = await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION);
     expect((await claim())?.id).toBe(other);
+    // The released job comes back under a fresh attempt.
     const second = await claim();
-    expect(second?.id).not.toBe(jobId);
+    expect(second?.id).toBe(jobId);
     expect(second?.attemptId).not.toBe(first.attemptId);
     expect(
       (await completeImageProcessingJob(ctx.db, failure(first))).adopted,
@@ -450,11 +455,7 @@ describe("background companion leases", () => {
       parseEntityId("device", crypto.randomUUID()),
     );
     if (!replacement) throw new Error("Expected replacement lease");
-    const [reclaimed] = await getDb(ctx.db)
-      .select({ id: imageProcessingJob.id })
-      .from(imageProcessingJob)
-      .where(eq(imageProcessingJob.askId, replacement.id));
-    expect(reclaimed?.id).toBe(jobId);
+    expect(replacement.id).toBe(jobId);
     expect(await renewAssignedImageProcessingLease(ctx.db, input)).toEqual({
       ok: false,
       reason: "lease_lost",

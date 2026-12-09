@@ -23,6 +23,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable } from "~/server/db/schema";
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import {
   lockMailAttachmentUpload,
   discardMailAttachmentUpload,
@@ -42,9 +43,9 @@ import {
   type GmailNormalizedMessage,
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { hasExcludedGmailLabel } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
-import { reconcileNow } from "~/server/kernel/api";
 
 import {
   deferClassificationRefresh,
@@ -134,11 +135,7 @@ async function observedRead<T>(
   }
 }
 function validateCorrectionOriginal(normalized: GmailNormalizedMessage) {
-  if (
-    normalized.mail.labelIds.some(
-      (label) => label === "SPAM" || label === "TRASH",
-    )
-  )
+  if (hasExcludedGmailLabel(normalized.mail.labelIds))
     throw excludedGmailOriginal("The Email correction original");
   const body = [normalized.mail.bodyText ?? "", normalized.mail.bodyHtml ?? ""];
   if (
@@ -521,9 +518,7 @@ export async function publishPreparedEmailRelevanceCorrection(
     },
     eq(emailTable.id, current.id),
   );
-  await reconcileNow(db, [{ kind: "emailState", key: current.id }], {
-    revive: actor,
-  });
+  await reconcileEmail(db, current.id);
   return correctEmailRelevanceOut.parse({
     id: input.id,
     checksum: current.checksum,

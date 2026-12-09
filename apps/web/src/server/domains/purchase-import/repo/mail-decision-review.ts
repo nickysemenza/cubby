@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
   emailClassificationObservation,
@@ -23,6 +24,7 @@ import {
   orderMail,
   runOperation,
 } from "~/server/db/schema";
+import { decision as decisionTable } from "~/server/db/tables/field-provenance";
 import {
   emailLinkDecisionHistoryReadForDecision,
   emailLinkDecisionsReadForDecision,
@@ -50,8 +52,6 @@ import {
   storedMailOutcome,
 } from "~/server/domains/purchase-money/repo/mail-outcome";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
 
 type Review = z.infer<typeof reviewEmailEvidenceInput>;
 
@@ -311,16 +311,24 @@ async function applyReview(
         originalId: subject.originalId,
       },
     );
-    await decide(db, context.actorContext, [
-      {
+    await repositoryQueries(db)
+      .insert(decisionTable)
+      .values({
         channel: "assignment",
         kind: "set",
-        subject: recordSubject("email", handle.emailId!),
+        subject: `email:${handle.emailId!}`,
+        slot: `review-status:${handle.id}`,
         field: `review-status:${handle.id}`,
+        other: null,
         value: "applied",
-        scopes: [{ kind: "emailState", key: handle.emailId! }],
-      },
-    ]);
+        actorKind:
+          context.actorContext.channel === "system"
+            ? "system"
+            : context.actorContext.agentId
+              ? "agent"
+              : "member",
+        actorId: context.actorContext.agentId ?? context.actorContext.userId,
+      });
   } else {
     const [resolved] = await getDb(db)
       .select({ id: emailReviewsRead.id })
@@ -521,16 +529,25 @@ export async function reviewEmailEvidence(
           ["applied", "superseded"].includes(current.status)
         )
           return current?.status ?? "historical";
-        await decide(transactionDb, context.actorContext, [
-          {
+        await repositoryQueries(transactionDb)
+          .insert(decisionTable)
+          .values({
             channel: "assignment",
             kind: "set",
-            subject: recordSubject("email", handle.emailId!),
+            subject: `email:${handle.emailId!}`,
+            slot: `review-status:${handle.id}`,
             field: `review-status:${handle.id}`,
+            other: null,
             value: next,
-            scopes: [{ kind: "emailState", key: handle.emailId! }],
-          },
-        ]);
+            actorKind:
+              context.actorContext.channel === "system"
+                ? "system"
+                : context.actorContext.agentId
+                  ? "agent"
+                  : "member",
+            actorId:
+              context.actorContext.agentId ?? context.actorContext.userId,
+          });
         return next;
       }),
     emailScope,

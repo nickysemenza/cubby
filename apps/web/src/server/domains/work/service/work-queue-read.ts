@@ -1,15 +1,7 @@
 import type { Database } from "~/server/db";
-import {
-  readRecordWorkQueueWith,
-  readWorkCausesWith,
-} from "~/server/generic/work-queue/repo/work-queue";
+import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 
 import { workQueueComposition } from "./work-queue-composition";
-
-export const readWorkCauses = async (
-  db: Database,
-  read: Parameters<typeof readWorkCausesWith>[2],
-) => readWorkCausesWith(db, await workQueueComposition(), read);
 
 /** One record's rows of the same sources and routing, evaluated live. */
 export const readRecordWorkQueue = async (

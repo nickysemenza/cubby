@@ -22,6 +22,7 @@ import {
   run,
 } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { emailReviewReport } from "~/server/domains/email/repo/report-email";
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -32,7 +33,6 @@ import {
   startAgentRunFixture,
 } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { reconcileNow } from "~/server/kernel/api";
 import {
   createProductFixture,
   makeProductInput,
@@ -259,21 +259,16 @@ describe("Email review report", () => {
         decidedByUserId: ctx.actor.userId,
       });
     }
-    const outcomes = await reconcileNow(
-      ctx.db,
-      [
-        selected,
-        attachment,
-        lifecycle,
-        dismissed,
-        context,
-        collision,
-        foreign,
-      ].map(({ email }) => ({ kind: "emailState", key: email.id })),
-    );
-    expect(outcomes.filter((outcome) => outcome.status === "failed")).toEqual(
-      [],
-    );
+    for (const { email } of [
+      selected,
+      attachment,
+      lifecycle,
+      dismissed,
+      context,
+      collision,
+      foreign,
+    ])
+      await reconcileEmail(ctx.db, email.id);
     const report = async (id: string) =>
       (
         await buildEntityReport(

@@ -2,12 +2,9 @@ import { emailProvider } from "@cubby/schemas/email-fields";
 import { entityRefKey } from "@cubby/schemas/entity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
 import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
-import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
-import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import {
   shipmentEventKind,
   shipmentTimeBasis,
@@ -17,31 +14,26 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { aiCostEvidenceSchema } from "@cubby/shared/ai/pricing";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { openAskWorkWhere } from "~/server/db/kernel-schema";
 import { purchaseAssociatedEmailsSql } from "~/server/domains/email/repo/email-sql";
 import {
   reportRows,
   reportRow,
 } from "~/server/domains/observability/repo/query";
 import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lifecycle";
-import {
-  hostedRunLive,
-  runStalledSql,
-} from "~/server/domains/run/repo/run-rollup";
+import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
+import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
-import { askStuckSql } from "~/server/kernel/ask-rejection";
-import { isoText } from "~/server/kernel/sql-time";
-import { passWork } from "~/server/kernel/work-state";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getHouseholdMachineryStub } from "~/server/machinery/client";
-import type { ScheduledPassEntry } from "~/server/machinery/household/rpc";
+import {
+  getCronGateStub,
+  readCronGateStatus,
+} from "~/server/machinery/cron-gate/client";
 
 const shape = householdPulseData.shape;
 const stamp = z.iso.datetime().nullable();
@@ -53,31 +45,25 @@ const facts = z.object({
   paidAiWeekCents: z.int(),
   activeRuns: z.int(),
   stalledRuns: z.int(),
-  stalledLiveCandidates: z.array(z.string()),
-  retryingCount: z.int(),
+  retryingRuns: z.int(),
   photo: z.string().nullable(),
 });
-async function readMachineryRetryingState(): Promise<{
-  passes: ScheduledPassEntry[];
-  runs: ActiveRunSummary[];
-}> {
-  const stub = getHouseholdMachineryStub();
-  if (!stub) return { passes: [], runs: [] };
+
+/** A `timestamp` as ISO text with `Z`; raw driver strings carry no zone. */
+const isoText = (expression: SQL): SQL =>
+  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+async function blockedProviderCount(nowMs: number): Promise<number> {
   try {
-    const [passes, runs] = await Promise.all([
-      retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
-        maxAttempts: 2,
-      }),
-      retryDoCall<ActiveRunSummary[]>(
-        () => stub.listRuns({ includeFinished: false, limit: 200 }),
-        {
-          maxAttempts: 2,
-        },
-      ),
-    ]);
-    return { passes, runs };
+    const gate = await readCronGateStatus(getCronGateStub());
+    return (gate?.gates ?? []).filter(
+      (entry) =>
+        entry.status !== "open" &&
+        entry.blockedUntilMs !== null &&
+        entry.blockedUntilMs > nowMs,
+    ).length;
   } catch {
-    return { passes: [], runs: [] };
+    return 0;
   }
 }
 
@@ -87,36 +73,16 @@ export async function pulseFacts(
   now: Date,
 ) {
   const billing = aiCostEvidenceSchema.shape.billingReason.enum;
-  const [row, machinery] = await Promise.all([
+  const memberRun = sql`("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid)`;
+  const [{ retryingRuns, ...row }, blockedProviders] = await Promise.all([
     reportRow(
       db,
       facts,
-      sql`WITH active_runs AS MATERIALIZED (
-      SELECT id, purpose, status, "failureCode", routine, "heartbeatAt", "updatedAt"
+      // A running Run is stalled on its own heartbeat; no Ask holds it.
+      sql`WITH runs AS (
+      SELECT ${runStalledSql({ now, hasStuckAsk: sql<boolean>`false`, hasActiveNonStuckAsk: sql<boolean>`false` })} AS stalled
       FROM "Run"
-      WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running}
-        AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid)
-      ),
-      run_ask_flags AS MATERIALIZED (
-      SELECT s."runId",
-        coalesce(bool_or(${askStuckSql(sql`a`)}), false) AS "hasStuckAsk",
-        coalesce(bool_or(NOT ${askStuckSql(sql`a`)}), false) AS "hasActiveNonStuckAsk"
-      FROM active_runs r
-      JOIN "AskScope" s ON s."runId" = r.id AND s."cancelledAt" IS NULL
-      JOIN "Ask" a ON a.id = s."askId"
-        AND ${openAskWorkWhere(sql`a.state`, sql`a."cancelledAt"`)}
-      GROUP BY s."runId"
-      ),
-      runs AS (
-      SELECT "Run".id::text AS id,
-        ${runStalledSql({
-          now,
-          hasStuckAsk: sql<boolean>`coalesce(f."hasStuckAsk", false)`,
-          hasActiveNonStuckAsk: sql<boolean>`coalesce(f."hasActiveNonStuckAsk", false)`,
-        })} AS stalled,
-        coalesce(f."hasStuckAsk", false) AS "stuckAsk"
-      FROM active_runs "Run"
-      LEFT JOIN run_ask_flags f ON f."runId" = "Run".id
+      WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running} AND ${memberRun}
       )
       SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
       (SELECT ${isoText(sql`max("createdAt")`)} FROM "Email" e WHERE ${notDeleted("e")} AND provider=${emailProvider.enum.inbound} AND "ledgerPartyId"=${member}::uuid) AS inbound,
@@ -126,56 +92,14 @@ export async function pulseFacts(
        WHERE "createdAt">=${now.toISOString()}::timestamp-interval '7 days' AND "createdAt"<=${now.toISOString()}::timestamp
        AND coalesce("costEvidence"->>'billingReason','') NOT IN (${billing.subscriber_credit},${billing.plan},${billing.included},${billing.cache},${billing.local})) AS "paidAiWeekCents",
       (SELECT count(*)::int FROM runs) AS "activeRuns",(SELECT count(*)::int FROM runs WHERE stalled) AS "stalledRuns",
-      (SELECT coalesce(array_agg(id),'{}') FROM runs WHERE stalled AND NOT "stuckAsk") AS "stalledLiveCandidates",
-      0::int AS "retryingCount",
-      (SELECT shortcode FROM "Run" r WHERE ${notDeleted("r")} AND purpose=${runPurpose.enum.photo_inventory} AND "retiredAt" IS NULL AND ("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid) ORDER BY "updatedAt" DESC,shortcode LIMIT 1) AS photo`,
+      (SELECT count(*)::int FROM "Run" r WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL AND r.status=${runStatus.enum.paused} AND ${memberRun}
+        AND NOT coalesce(${parkedMailDiscoveryPredicate({ purpose: sql`r.purpose`, status: sql`r.status`, failureCode: sql`r."failureCode"` })}, false)) AS "retryingRuns",
+      (SELECT shortcode FROM "Run" r WHERE ${notDeleted("r")} AND purpose=${runPurpose.enum.photo_inventory} AND "retiredAt" IS NULL AND ${memberRun} ORDER BY "updatedAt" DESC,shortcode LIMIT 1) AS photo`,
     ),
-    readMachineryRetryingState(),
+    blockedProviderCount(now.getTime()),
   ]);
 
-  const retryingPasses = machinery.passes.filter(passWork.retrying).length;
-  const retryingRunIds = machinery.runs
-    .filter(
-      (entry) =>
-        entry.finishedAt === null &&
-        entry.status === "waiting" &&
-        !entry.yieldedToDaylight &&
-        entry.waitingCause !== kernelWaitCause.enum.quiet_hours &&
-        (entry.retryAt !== null ||
-          entry.waitingCause === kernelWaitCause.enum.provider_capacity ||
-          entry.waitingCause === kernelWaitCause.enum.rate_limit ||
-          entry.waitingCause === kernelWaitCause.enum.rate_limited ||
-          entry.waitingCause === kernelWaitCause.enum.gate_contention),
-    )
-    .map((entry) => entry.runId);
-  // A summary the Run's actor never settled outlives the Run it describes.
-  const retryingRuns = retryingRunIds.length
-    ? (
-        await reportRow(
-          db,
-          z.object({ count: z.int() }),
-          sql`SELECT count(*)::int AS count FROM "Run" r
-            WHERE r.id = ANY(${textArrayParam(retryingRunIds)}::uuid[])
-              AND ${notDeleted("r")} AND r."retiredAt" IS NULL
-              AND NOT (r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)}))`,
-        )
-      ).count
-    : 0;
-
-  // Match readRunRollups: an actor that is explicitly waiting or freshly
-  // running clears a stale Neon heartbeat unless a stuck Ask holds the Run.
-  const liveRuns = new Map(machinery.runs.map((entry) => [entry.runId, entry]));
-  const { stalledLiveCandidates, ...rest } = row;
-  const clearedStalled = stalledLiveCandidates.filter((id) => {
-    const live = liveRuns.get(id);
-    return live !== undefined && hostedRunLive(live, now);
-  }).length;
-
-  return {
-    ...rest,
-    stalledRuns: rest.stalledRuns - clearedStalled,
-    retryingCount: retryingPasses + retryingRuns,
-  };
+  return { ...row, retryingCount: retryingRuns + blockedProviders };
 }
 export function readVitals(db: Database, now: Date) {
   const day = sql`${householdLocalDate(now)}::date`;

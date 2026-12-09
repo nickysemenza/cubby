@@ -98,10 +98,6 @@ enum DetailSlotRegistry {
             return runReportSlot(.runImportDebugLog, row)
         case .runAiUsage:
             return runReportSlot(.runAiUsage, row, imports: false)
-        case .runSuggestions:
-            return runReportSlot(.runSuggestions, row, imports: false)
-        case .runDecisions:
-            return runReportSlot(.runDecisions, row, imports: false)
         case .runDiagnostics:
             return runReportSlot(.runDiagnostics, row, imports: false)
         case .runChanges:

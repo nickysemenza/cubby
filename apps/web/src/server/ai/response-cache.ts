@@ -10,8 +10,7 @@ import { z } from "zod";
 import type { UnparsedError } from "~/lib/error-utils";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import { getAiResponseCacheNamespace } from "~/server/cf-env";
-import { inWorkContext } from "~/server/kernel/context";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { inWorkContext, WorkDeferredError } from "~/server/errors/work-errors";
 import {
   call,
   leased,
@@ -434,11 +433,10 @@ export async function withAiResponseCache<T>(args: {
         // wave. A sibling's completion is finite and needs no lease polling.
         const owned = args.batch?.batch.waitForOwned(key);
         if (owned) yield* Effect.promise(() => owned);
-        // A job page republishes its cursor instead of polling another invocation.
         else if (inWorkContext())
           return yield* Effect.fail(
             new Deferral(
-              "Another request is computing this AI answer; no duplicate model call was placed.",
+              "Another request is computing this AI answer; deferring job page.",
             ),
           );
         else yield* Effect.sleep(250);
@@ -565,22 +563,3 @@ async function releaseClaim(store: CacheStore, key: string, token: string) {
       log.error("claim release failed", { error });
     });
 }
-
-/**
- * The single in-flight claim for a kernel Ask (ADR 0029 section 8), keyed by
- * its `inputHash` on the same shards. A completed entry is a replay copy of
- * the `Answer` row and can be rebuilt from it.
- */
-export const askResponseClaims = {
-  claim: async (inputHash: string): Promise<CacheClaim> =>
-    cacheStore(inputHash).readOrClaim(inputHash, false),
-  renew: async (inputHash: string, token: string): Promise<boolean> =>
-    cacheStore(inputHash).renew(inputHash, token),
-  publish: async (
-    inputHash: string,
-    token: string,
-    value: string,
-  ): Promise<boolean> => cacheStore(inputHash).publish(inputHash, token, value),
-  release: async (inputHash: string, token: string): Promise<void> =>
-    cacheStore(inputHash).release(inputHash, token),
-};

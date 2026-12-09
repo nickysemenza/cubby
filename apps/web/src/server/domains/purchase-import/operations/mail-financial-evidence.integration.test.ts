@@ -26,7 +26,6 @@ import * as runFeature from "~/server/ai/run-feature";
 import { getDb } from "~/server/db/helpers/core";
 import {
   aiUsage,
-  ask,
   auditLog,
   decision,
   email as emailTable,
@@ -443,7 +442,6 @@ describe("financial-only Email evidence", () => {
       operations: await db.select().from(runOperation).orderBy(runOperation.id),
       audit: await db.select().from(auditLog).orderBy(auditLog.id),
       decisions: await db.select().from(decision).orderBy(decision.id),
-      asks: await db.select().from(ask).orderBy(ask.id),
       usage: await db.select().from(aiUsage).orderBy(aiUsage.id),
       vendorSenders: await db
         .select({
@@ -637,27 +635,6 @@ describe("financial-only Email evidence", () => {
       expect(await associations()).toEqual([]);
     },
   );
-
-  it("wakes the admitted notice when the funding debit posts", async () => {
-    const { resolve, preview, fundingPayment, input, session } =
-      await paymentWorld({ fundingMatches: 0 });
-    await expect(preview()).rejects.toMatchObject({
-      reason: "MAIL_REQUEST_REFUSED",
-      message: expect.stringMatching(/funding debit/),
-    });
-    expect((await resolve()).status).toBe("unsettled");
-    const debit = await fundingPayment();
-    const { runProductionKernel } = await import("~/server/kernel/api");
-    await runProductionKernel(ctx.db, { budgetMs: 5000 });
-    expect(
-      (await readMail(ctx.db, input, session)).financialAssociations,
-    ).toHaveLength(1);
-    const [binding] = await getDb(ctx.db)
-      .select({ value: decision.value })
-      .from(decision)
-      .where(like(decision.field, "financial:%"));
-    expect(binding?.value).toMatchObject({ fundingTransactionId: debit.id });
-  });
 
   it.each([
     ["card-side reversal", { amount: 4000n }, /negative inflow/],

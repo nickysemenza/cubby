@@ -96,9 +96,7 @@ export const runtimeInfoSchema = z.object({
     telemetryQueue: z.boolean(),
     telemetry: z.boolean(),
     shopAccount: z.boolean(),
-    householdMachinery: z.boolean().default(false),
-    providerGate: z.boolean().default(false),
-    runActor: z.boolean().default(false),
+    cronGate: z.boolean().default(false),
     usdaRelease: z.boolean(),
     mediaBucket: z.boolean(),
     images: z.boolean(),
@@ -123,10 +121,7 @@ export type RepairImageDimensionsInput = z.infer<
 >;
 
 const mcpDurableSqlBindingSchema = z.enum([
-  "HOUSEHOLD_MACHINERY",
-  "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
-  "RUN",
   "SHOP_ACCOUNT",
 ]);
 

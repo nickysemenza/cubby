@@ -8,12 +8,6 @@ import Testing
 
 @Suite("Entity row presentation")
 struct EntityRowPresentationTests {
-    @Test func headerNeverChoosesAmongPaidRecoveryDecisions() {
-        #expect(RecordMachineryHeader.inlineAction([String]()) == nil)
-        #expect(RecordMachineryHeader.inlineAction(["Only action"]) == "Only action")
-        #expect(RecordMachineryHeader.inlineAction(["Ask again (may charge again)", "Keep unknown"]) == nil)
-    }
-
     private func field(_ value: JSONValue) -> JSONValue {
         [
             "current": ["assignment": .null, "controls": ["kind": "readonly", "reason": "computed"]],
@@ -434,33 +428,6 @@ struct EntityRowPresentationTests {
                 .first { $0.id == "dataQuality" }
             #expect(fact?.value == "Unavailable")
         }
-    }
-
-    /// Quiet `done` machinery with no gap or next actor stays off list rows; active work still shows.
-    @Test func machineryListLineHidesQuietDoneState() {
-        let done: JSONValue = [
-            "machinery": [
-                "attempts": 1,
-                "costMicros": 0,
-                "stage": "done",
-                "firstGap": .null,
-                "nextActor": .null,
-                "eta": .null,
-            ]
-        ]
-        #expect(MachineryListLine.text(done) == nil)
-
-        let waiting: JSONValue = [
-            "machinery": [
-                "attempts": 1,
-                "costMicros": 0,
-                "stage": "waiting",
-                "firstGap": "product photo",
-                "nextActor": "cubby",
-                "eta": .null,
-            ]
-        ]
-        #expect(MachineryListLine.text(waiting) == "Waiting for product photo from Cubby")
     }
 
     /// Embedded relation rows know the field supplied by their enclosing parent record so they

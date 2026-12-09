@@ -42,6 +42,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   cookbook,
@@ -101,7 +102,6 @@ import {
 } from "~/server/generic/merge/repo/core";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import { ensureSlotPrimaries } from "./update-helpers";
 
@@ -1283,7 +1283,7 @@ export const mergeProducts = async (
   });
 
   return await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     // Lock every row first so a concurrent merge or delete can't interleave and
     // leave a unique index deciding the outcome.
     await lockAndValidateForDelete(

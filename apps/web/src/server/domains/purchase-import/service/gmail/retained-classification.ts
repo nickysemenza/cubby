@@ -4,27 +4,28 @@ import {
   retainedMailClassificationWait,
 } from "@cubby/schemas/mailbox-research";
 
+import {
+  answerInputHashOf,
+  buildAnswerEnvelope,
+} from "~/server/ai/repo/model-answer";
 import type { Database } from "~/server/db";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/reclassify-state";
 import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
-import {
-  AskAbandonedError,
-  AskExhaustedError,
-  withAsk,
-  reconcileNow,
-} from "~/server/kernel/api";
-import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
-import { WorkEvidenceObsoleteError } from "~/server/kernel/work-errors";
+import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
 
 import { publishGmailEvidence } from "../../repo/gmail/admitted-source";
 import {
   recordEmailClassificationApplication,
   recordEmailClassificationObservation,
 } from "../../repo/gmail/observations";
-import { uncertainMailAsk } from "./uncertain-mail";
+import {
+  runUncertainMailClassification,
+  uncertainMailAsk,
+} from "./uncertain-mail";
 
-/** Apply the Ask's durable verdict to its exact retained revision. */
+/** Apply the direct Answer verdict to its exact retained revision. */
 export async function classifyRetainedEmail(
   db: Database,
   owner: RunRow,
@@ -48,27 +49,21 @@ export async function classifyRetainedEmail(
     owner: { ledgerPartyId: email.ledgerPartyId, mailboxId: email.mailboxId },
     message: { messageId: email.messageId, checksum: email.checksum },
   };
-  const inputHash = await inputHashOf(askEnvelope(uncertainMailAsk, question));
+  const inputHash = await answerInputHashOf(
+    buildAnswerEnvelope(uncertainMailAsk, question),
+  );
   const saved = await readRetainedClassificationQuestion(db, email, inputHash);
   if (!saved) return result("frozen");
-  let exhausted = false;
   if (saved.output == null && !saved.sentWithoutAnswer) {
     if (answerOnly || !saved.mayRequest) return result("frozen");
     try {
-      await withAsk(db, uncertainMailAsk, question, {
+      await runUncertainMailClassification(db, question, {
         runId: owner.id,
         record: { entity: "email", id: email.id },
-        retryUnsent: true,
-        waitForUnknown: true,
       });
     } catch (error) {
-      if (
-        error instanceof AskAbandonedError ||
-        error instanceof WorkEvidenceObsoleteError
-      )
-        return result("frozen");
-      if (!(error instanceof AskExhaustedError)) throw error;
-      exhausted = true;
+      if (error instanceof WorkEvidenceObsoleteError) return result("frozen");
+      throw error;
     }
   }
   const outcome = await publishGmailEvidence(
@@ -96,9 +91,7 @@ export async function classifyRetainedEmail(
           : uncertainMailAsk.output.parse(live.output);
       const wait = live.sentWithoutAnswer
         ? retainedMailClassificationWait.sent
-        : exhausted
-          ? retainedMailClassificationWait.exhausted
-          : undefined;
+        : undefined;
       const classification =
         answer?.disposition === "classified" ? answer.relevance : "uncertain";
       const reason =
@@ -137,7 +130,7 @@ export async function classifyRetainedEmail(
     },
   );
   if (outcome && outcome.outcome !== "frozen") {
-    await reconcileNow(db, [{ kind: "emailState", key: email.id }]);
+    await reconcileEmail(db, email.id);
   }
   return outcome ?? result("frozen");
 }

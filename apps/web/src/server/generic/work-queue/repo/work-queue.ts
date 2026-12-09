@@ -9,7 +9,6 @@ import {
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseEntityId, type LedgerPartyId } from "@cubby/schemas/identifiers";
-import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
 import type { ProjectAttentionReport } from "@cubby/schemas/project";
@@ -572,11 +571,14 @@ function admitCause(source: WorkSource, input: CauseInput, scope: WorkScope) {
 
 /** A row without a kernel cause takes its class from its executor. */
 const executorWorkClass = {
-  automatic: gapWorkClass.enum.evidence_wait,
-  agent: gapWorkClass.enum.agent_work,
-  human: gapWorkClass.enum.member_hold,
-  external: gapWorkClass.enum.evidence_wait,
-} as const satisfies Record<WorkExecutor, z.infer<typeof gapWorkClass>>;
+  automatic: "evidence_wait",
+  agent: "agent_work",
+  human: "member_hold",
+  external: "evidence_wait",
+} as const satisfies Record<
+  WorkExecutor,
+  "member_hold" | "evidence_wait" | "agent_work"
+>;
 const causeWorkClass = sql`coalesce(cause->>'workClass', CASE executor
   WHEN ${workExecutor.enum.agent} THEN ${executorWorkClass.agent}
   WHEN ${workExecutor.enum.human} THEN ${executorWorkClass.human}
@@ -744,8 +746,7 @@ const summaryOrder = (source: WorkSource) => {
     source.entity === "project"
   )
     return 4;
-  if (source.id === "pending-suggestions" || source.entity === "image")
-    return 3;
+  if (source.entity === "image") return 3;
   if (source.family === "problem") return 2;
   return 1;
 };
@@ -1143,7 +1144,7 @@ async function hydrateCausePage(
   return items;
 }
 
-export const emptyCauseRead = (): WorkCauseQueueOutput => ({
+const emptyCauseRead = (): WorkCauseQueueOutput => ({
   causes: [],
   items: [],
   reasons: [],

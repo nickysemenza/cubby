@@ -1,4 +1,4 @@
-import type { KernelStage } from "./kernel/stage";
+import type { RecordStage as KernelStage } from "./field-provenance";
 import { z } from "zod";
 import {
   entityIdSchema,
@@ -131,6 +131,7 @@ export type EmailPurchaseDecisionValue = "linked" | "dismissed" | "distinct";
  * - `waiting`: unresolved, and Cubby re-runs it by itself (`automatic`).
  * - `needs_research`: unresolved; an agent researches it (`agent`).
  * - `needs_member`: unresolved; only the member can decide (`human`).
+ * - `unresolved_exhausted`: unresolved after reaching the max retry cap without new evidence; settles out of the agent retry backlog until new evidence arrives.
  * - `unrelated`: the import judged it not a purchase.
  * - `not_imported`: no Run holds it and no outcome or source exists.
  */
@@ -140,6 +141,7 @@ export const emailImportOutcome = z.enum([
   "waiting",
   "needs_research",
   "needs_member",
+  "unresolved_exhausted",
   "importing",
   "failed",
   "unrelated",
@@ -152,6 +154,7 @@ export const EMAIL_IMPORT_OUTCOME_DETAIL_LABEL = {
   waiting: "Waiting",
   needs_research: "Needs research",
   needs_member: "Needs you",
+  unresolved_exhausted: "Unresolved (max attempts)",
   importing: "Importing",
   failed: "Import failed",
   unrelated: "Unrelated",
@@ -165,6 +168,7 @@ export const EMAIL_IMPORT_OUTCOME_STAGE = {
   waiting: "waiting",
   needs_research: "waiting",
   needs_member: "needs_you",
+  unresolved_exhausted: "ended",
   importing: "working",
   failed: "stuck",
   unrelated: "ended",
@@ -178,6 +182,7 @@ export const EMAIL_IMPORT_OUTCOME_LABEL = {
   waiting: "Waiting",
   needs_research: "Waiting",
   needs_member: "Needs you",
+  unresolved_exhausted: "Ended",
   importing: "Working",
   failed: "Stuck",
   unrelated: "Ended",

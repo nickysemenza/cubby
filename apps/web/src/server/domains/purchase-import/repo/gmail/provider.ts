@@ -7,10 +7,13 @@ import {
   GmailApiError,
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
-import { inWorkContext } from "~/server/kernel/context";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 import { localGoogleProviderOrigin } from "~/server/lib/local-google-provider-origin";
-import { getProviderGateStub } from "~/server/machinery/client";
+import {
+  checkCronProviderGate,
+  getCronGateStub,
+  recordCronProviderOutcome,
+} from "~/server/machinery/cron-gate/client";
 
 import { createBetterAuthGmailAccountStore } from "./persistence";
 import { createGmailProviderFactory } from "./tokens";
@@ -58,24 +61,20 @@ export async function gmailProviderForUser(
   })(userId);
   const gateKey = `gmail:${userId}`;
   const guarded = async <T>(request: () => Promise<T>): Promise<T> => {
-    const gate = getProviderGateStub(gateKey);
-    const [enforcedIso, gateState] = gate
-      ? await Promise.all([
-          gate.enforcedRetryAt().catch(() => null),
-          gate.gateState().catch(() => null),
-        ])
-      : [null, null];
-    const until =
-      enforcedIso && Date.parse(enforcedIso) > Date.now()
-        ? new Date(enforcedIso)
-        : null;
-    if (until) {
+    const stub = getCronGateStub();
+    const admission = stub
+      ? await checkCronProviderGate(stub, gateKey).catch(() => ({
+          admitted: true as const,
+        }))
+      : { admitted: true as const };
+    if (!admission.admitted && admission.retryAtMs > Date.now()) {
+      const until = new Date(admission.retryAtMs);
       const error = new GmailApiError({
         status: 429,
         message: "Gmail provider is waiting for shared capacity",
         retryAt: until.getTime(),
       });
-      if (!inWorkContext()) throw error;
+      if (options.readOnly) throw error;
       const deferred = new WorkDeferredError(
         error.message,
         until,
@@ -86,30 +85,23 @@ export async function gmailProviderForUser(
     }
     try {
       const response = await request();
-      if (
-        gate &&
-        gateState &&
-        (gateState.status !== "open" ||
-          gateState.streak > 0 ||
-          gateState.lastErrorDetail !== null)
-      ) {
-        await gate.reportOutcome({ outcome: "ok" }).catch(() => undefined);
+      if (stub && !options.readOnly) {
+        await recordCronProviderOutcome(stub, gateKey, { kind: "ok" }).catch(
+          () => undefined,
+        );
       }
       return response;
     } catch (error) {
       if (!(error instanceof GmailApiError) || error.retryAt === undefined)
         throw error;
       const next = new Date(error.retryAt);
-      if (!options.readOnly && gate) {
-        await gate
-          .reportOutcome({
-            outcome: "rate_limited",
-            retryAfterMs: Math.max(0, next.getTime() - Date.now()),
-            detail: error.message,
-          })
-          .catch(() => undefined);
+      if (!options.readOnly && stub) {
+        await recordCronProviderOutcome(stub, gateKey, {
+          kind: "rate_limited",
+          retryAfterMs: Math.max(0, next.getTime() - Date.now()),
+        }).catch(() => undefined);
       }
-      if (!inWorkContext()) throw error;
+      if (options.readOnly) throw error;
       const deferred = new WorkDeferredError(error.message, next, "rate_limit");
       deferred.cause = error;
       throw deferred;

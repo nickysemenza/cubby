@@ -295,9 +295,10 @@ describe("Worker event composition", () => {
           id: "msg-synthetic-1",
           attempts: 2,
           body: {
-            version: BACKGROUND_TASK_MESSAGE_VERSION,
-            queueType: "background",
-            admitted: true,
+            version: 4,
+            kind: "run_step",
+            runId: "00000000-0000-4000-8000-000000000001",
+            purpose: "mail_import",
           },
           ack,
           retry,

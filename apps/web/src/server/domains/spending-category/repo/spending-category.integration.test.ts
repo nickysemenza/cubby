@@ -290,19 +290,8 @@ describe("spending category merge", () => {
     const pet = await category("Synthetic pet");
     const child = await category("Synthetic pet toys");
     await merge(pets.shortcode, [pet.shortcode]);
+    // Raw inserts bypass the domain writers, so nothing repoints them.
     const late = await referencesTo(pet.id);
-    // Reconciled money references resolve an absorbed category to its survivor.
-    for (const [table, row] of [
-      [expense, late.line],
-      [purchase, late.order],
-      [financialTransaction, late.transaction],
-    ] as const) {
-      const [saved] = await unwrapDb(ctx.db)
-        .select({ category: table.spendingCategoryId })
-        .from(table)
-        .where(eq(table.id, row.id));
-      expect(saved?.category).toBe(pets.id);
-    }
     await unwrapDb(ctx.db)
       .update(spendingCategory)
       .set({ parentId: pet.id })
@@ -315,6 +304,9 @@ describe("spending category merge", () => {
         ["Vendor.defaultSpendingCategoryId", late.shop.id],
         ["ProductCategory.spendingCategoryId", late.mapping.id],
         ["SpendingCategory.parentId", child.id],
+        ["Expense.spendingCategoryId", late.line.id],
+        ["Purchase.spendingCategoryId", late.order.id],
+        ["FinancialTransaction.spendingCategoryId", late.transaction.id],
       ]),
     );
   });

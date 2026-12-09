@@ -21,7 +21,6 @@ import { createExpense } from "~/server/domains/expense/repo/crud";
 import { createProductCategory } from "~/server/domains/product-category/repo/product-category";
 import { purchaseScaffold } from "~/server/domains/purchase/repo/purchase";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
-import { readRecordGaps } from "~/server/domains/work/service/record-gaps";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
@@ -175,17 +174,6 @@ describe("data quality: list filters, sort and hydration agree", () => {
       },
       ctx.actor,
     );
-    const waits = async () =>
-      (
-        await readRecordGaps(ctx.db, null, {
-          entity: ["vendor"],
-          order: "oldest",
-          limit: 10,
-          workClass: "evidence_wait",
-          cause: "kernel-gap/quality/evidence/evidence_wait",
-        })
-      ).items.filter(({ shortcode }) => shortcode === local.output.id);
-    expect(await waits()).toHaveLength(1);
 
     // Leave the previous snapshots and exceptions in place.
     await unwrapDb(ctx.db)
@@ -196,7 +184,6 @@ describe("data quality: list filters, sort and hydration agree", () => {
       .update(product)
       .set({ deletedAt: new Date() })
       .where(eq(product.id, branded.entityId));
-    expect(await waits()).toEqual([]);
     const live = await loadPublishedQuality(ctx.db, "vendor", [
       local.entityId,
       brand.entityId,

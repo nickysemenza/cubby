@@ -8,7 +8,7 @@ import type {
 } from "@cubby/schemas/mailbox-research";
 import { MAIL_CLASSIFIER_UNAVAILABLE_REASON } from "@cubby/schemas/mailbox-research";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
-import { and, eq, gt, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -72,10 +72,25 @@ export const retainedMailClassificationPending = () => sql`
       AND original."ledgerPartyId" = ${email.ledgerPartyId} AND original."hasRetainedText")
 `;
 
+const MAX_CLASSIFICATION_RETRY_ATTEMPTS = 2;
+
 /** A saved verdict can apply to held history. A new question cannot reopen it. */
 export const retainedMailClassificationAwaitingAnswer = () => sql`
   NOT ${historyHeldEmailSql()}
-  AND (${email.classification} IS NULL OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON})
+  AND (
+    ${email.classification} IS NULL
+    OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON}
+    OR (
+      starts_with(coalesce(${email.classificationReason}, ''), ${"Isolated classification exception: "})
+      AND (
+        SELECT count(*)::int
+        FROM "EmailClassificationObservation" obs
+        WHERE obs."emailId" = ${email.id}
+          AND obs.checksum = ${email.checksum}
+          AND obs.stage = ${"model"}
+      ) < ${MAX_CLASSIFICATION_RETRY_ATTEMPTS}
+    )
+  )
 `;
 
 function ownsMailbox(actor: ActorContext) {
@@ -119,25 +134,44 @@ export async function mailClassificationQueue(
   input: z.output<typeof mailClassificationQueueInput>,
 ): Promise<z.output<typeof mailClassificationQueueOut>> {
   // Bound the expensive eligibility checks even if every candidate is held
-  // or already has accepted evidence. The cursor advances across those rows.
+  // or already has accepted evidence. The cursor advances across those rows
+  // in newest-received order so recent receipts never starve behind old mail.
   const query = getDb(db);
+  let cursorWhere: SQL | undefined;
+  if (input.cursor) {
+    const [cursorRow] = await query
+      .select({
+        receivedAt: email.receivedAt,
+        shortcode: email.shortcode,
+      })
+      .from(email)
+      .where(eq(email.shortcode, input.cursor))
+      .limit(1);
+    if (cursorRow) {
+      cursorWhere =
+        cursorRow.receivedAt !== null
+          ? sql`(${email.receivedAt} < ${cursorRow.receivedAt}
+              OR ${email.receivedAt} IS NULL
+              OR (${email.receivedAt} = ${cursorRow.receivedAt} AND ${email.shortcode} < ${cursorRow.shortcode}))`
+          : sql`(${email.receivedAt} IS NULL AND ${email.shortcode} < ${cursorRow.shortcode})`;
+    } else {
+      cursorWhere = sql`${email.shortcode} < ${input.cursor}`;
+    }
+  }
   const candidates = query
     .select({
       id: email.id,
       shortcode: email.shortcode,
+      receivedAt: email.receivedAt,
       mailboxId: email.mailboxId,
       messageId: email.messageId,
       classification: email.classification,
     })
     .from(email)
     .where(
-      and(
-        ownsMailbox(actor),
-        pendingClassificationCandidate(),
-        input.cursor ? gt(email.shortcode, input.cursor) : undefined,
-      ),
+      and(ownsMailbox(actor), pendingClassificationCandidate(), cursorWhere),
     )
-    .orderBy(email.shortcode)
+    .orderBy(sql`${email.receivedAt} DESC NULLS LAST`, desc(email.shortcode))
     .limit(input.pageSize + 1);
   const page = await query.execute<{
     id: string;
@@ -150,7 +184,7 @@ export async function mailClassificationQueue(
     SELECT candidates.shortcode AS id, candidates."mailboxId", candidates."messageId", candidates.classification,
       (${classificationAssignable()}) AS assignable
     FROM candidates JOIN ${email} ON ${email.id}=candidates.id
-    ORDER BY candidates.shortcode`);
+    ORDER BY candidates."receivedAt" DESC NULLS LAST, candidates.shortcode DESC`);
   const rows = page.rows;
   return {
     items: rows

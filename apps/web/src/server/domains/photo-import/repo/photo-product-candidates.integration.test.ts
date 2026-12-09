@@ -1,6 +1,6 @@
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { nullableWholeCentToMinor } from "@cubby/shared";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -8,7 +8,6 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { decideProductVariantComparisons } from "~/server/ai/semantic-decisions";
 import { getDb } from "~/server/db/helpers/core";
-import { evidenceBinding } from "~/server/db/kernel-schema";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
@@ -394,22 +393,6 @@ describe("photo product candidates", () => {
         (row) => !row.acceptedSourceLines?.length,
       ),
     ).toBe(true);
-    await getDb(ctx.db)
-      .delete(evidenceBinding)
-      .where(
-        and(
-          eq(evidenceBinding.factKind, "orderObservation"),
-          eq(evidenceBinding.factId, association.id),
-        ),
-      );
-    const [unknown] = await findPhotoProductCandidates(
-      ctx.db,
-      input,
-      ctx.actor,
-    );
-    expect(
-      unknown?.purchaseLines?.every((row) => !row.acceptedSourceLines?.length),
-    ).toBe(true);
   });
 
   it("keeps accepted photo line selectors discoverable across Purchase and Vendor merges without rewriting original evidence", async () => {
@@ -523,8 +506,9 @@ describe("photo product candidates", () => {
       ...originalEvidence,
       factKeys: expect.any(Array),
     });
+    // Settlement records the original owner; the merge redirect resolves it.
     expect(unchanged).toMatchObject({
-      purchaseId: null,
+      purchaseId: originalPurchase.id,
       vendorId: originalVendor.id,
     });
     const [current] = await getDb(ctx.db)

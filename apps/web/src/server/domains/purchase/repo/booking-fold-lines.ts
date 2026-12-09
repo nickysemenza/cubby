@@ -1,13 +1,8 @@
 import { type ExpenseId, type PurchaseId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { groupBy, isEqual } from "es-toolkit";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  decision,
-  evidenceBinding,
-  recordKey,
-} from "~/server/db/kernel-schema";
 import type { RepositoryQueryClient } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -19,6 +14,7 @@ import {
   entityAttachment,
   ledgerSourceClaim,
 } from "~/server/db/retained-tables";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   recordedAttributionMargins,
   replacementAttributions,
@@ -220,33 +216,6 @@ export async function readBookingLineFacts(
     FROM ${acceptedOrderLinesBoundToSql((id) => inArray(id, purchaseIds))} accepted
     WHERE ${inArray(sql`accepted."expenseId"`, expenseIds)}
   `);
-  // A scope can publish a receipt line whose stable identity is absent from the
-  // current display projection. Retiring it could let a revised receipt re-key it.
-  const sourceLines = await db
-    .selectDistinct({ id: recordKey.entityId })
-    .from(recordKey)
-    .innerJoin(
-      evidenceBinding,
-      and(
-        eq(evidenceBinding.factKind, "orderObservation"),
-        or(
-          and(
-            eq(evidenceBinding.scopeKind, recordKey.scopeKind),
-            eq(evidenceBinding.scopeKey, recordKey.scopeKey),
-          ),
-          eq(evidenceBinding.eventKey, recordKey.scopeKey),
-        ),
-      ),
-    )
-    .where(
-      and(
-        eq(recordKey.entity, "expense"),
-        inArray(recordKey.entityId, expenseIds),
-        isNull(recordKey.rejectedAt),
-        isNull(recordKey.mergedAt),
-        sql`${recordKey.naturalKey} NOT LIKE 'manual:%' AND ${recordKey.naturalKey} NOT LIKE 'supplemental:%'`,
-      ),
-    );
   const attachments = await db
     .select({ id: entityAttachment.entityId })
     .from(entityAttachment)
@@ -256,18 +225,6 @@ export async function readBookingLineFacts(
         notDeleted(entityAttachment),
       ),
     );
-  const owners = await db
-    .select({ id: recordKey.entityId })
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.entity, "expense"),
-        inArray(recordKey.entityId, expenseIds),
-        isNull(recordKey.rejectedAt),
-        isNull(recordKey.mergedAt),
-      ),
-    );
-  const owned = new Set(owners.map(({ id }) => id));
   const blockers: Record<string, string[]> = {};
   const block = (rows: readonly { id: string | null }[], reason: string) => {
     for (const { id } of rows)
@@ -277,13 +234,9 @@ export async function readBookingLineFacts(
     claims,
     "has a ledger source claim that could be revived on a new Expense",
   );
-  block([...acceptedLines.rows, ...sourceLines], receiptLineBlocker);
+  block(acceptedLines.rows, receiptLineBlocker);
   block(bindings, "has a legacy receipt link that needs reconciliation");
   block(attachments, "has linked attachments that cannot be carried");
-  block(
-    expenseIds.filter((id) => !owned.has(id)).map((id) => ({ id })),
-    "has no live purchase-event owner",
-  );
   const active = decisions.filter((row) => row.kind !== "release");
   const linked = active.flatMap((row) =>
     row.channel === "identity"

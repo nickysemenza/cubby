@@ -16,9 +16,9 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
-import { decision } from "~/server/db/kernel-schema";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import { email } from "~/server/db/retained-tables";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   emailReviewsRead,
   emailReviewsForIntentSql,

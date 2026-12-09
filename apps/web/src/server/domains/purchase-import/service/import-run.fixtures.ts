@@ -9,7 +9,7 @@ import {
   importWriterInput,
   type RunTrigger,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
@@ -20,8 +20,6 @@ import {
   email,
   orderMail,
   purchase as purchaseTable,
-  recordKey,
-  evidenceBinding,
   entityExternalId,
   externalSource,
   importSourceClaim,
@@ -330,17 +328,7 @@ export async function retainAcceptedSourceFixture(
     .select()
     .from(email)
     .where(eq(email.orderMailId, originalId));
-  const [owner] = await getDb(db)
-    .select()
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.entity, "purchase"),
-        eq(recordKey.entityId, accepted.purchaseId),
-        isNull(recordKey.mergedAt),
-      ),
-    );
-  if (!root || !message || !owner)
+  if (!root || !message)
     throw new Error("Synthetic accepted source owner missing");
   const { appendOrderEvidence } =
     await import("~/server/domains/purchase-money/repo/order-evidence");
@@ -372,18 +360,8 @@ export async function retainAcceptedSourceFixture(
     },
   ]);
   if (!fact) throw new Error("Synthetic accepted capture missing");
-  await getDb(db)
-    .insert(evidenceBinding)
-    .values({
-      factKind: "orderObservation",
-      factId: fact.id,
-      basis: "baseline",
-      eventKey: owner.scopeKey,
-      scopeKind: owner.scopeKind,
-      scopeKey: owner.scopeKey,
-    })
-    .onConflictDoNothing();
-  const { reconcileNow } = await import("~/server/kernel/api");
-  await reconcileNow(db, [{ kind: "emailState", key: message.id }]);
+  const { reconcileEmail } =
+    await import("~/server/domains/email/repo/reconcile-email");
+  await reconcileEmail(db, message.id);
   return fact;
 }

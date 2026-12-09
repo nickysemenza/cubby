@@ -3,21 +3,15 @@ import {
   financialTransactionCreateInput,
   financialTransactionUpdateData,
 } from "@cubby/schemas/financial-transaction";
-import type {
-  FinancialTransactionShortcode,
-  LedgerPartyId,
-} from "@cubby/schemas/identifiers";
+import type { FinancialTransactionShortcode } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
-import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { getDb } from "~/server/db/helpers/core";
-import { withKernelApply } from "~/server/db/kernel-apply-context";
-import { financialTransactionAllocation } from "~/server/db/schema";
 import {
   deletePurchases,
   mergePurchases,
@@ -27,14 +21,7 @@ import {
   findOrCreateVendor,
   readVendorById,
 } from "~/server/domains/vendor/repo/vendor";
-import {
-  readRecordWorkQueue,
-  readWorkCauses,
-} from "~/server/domains/work/service/work-queue-read";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { reconcileNow } from "~/server/kernel/api";
-import { rowKey } from "~/server/kernel/declare";
-import { markKeys } from "~/server/kernel/testing/mark-keys.fixtures";
 
 import { allocationIntegrityDefectSql } from "./financial-allocation-integrity";
 import {
@@ -359,10 +346,6 @@ describe("settlement allocations — write path", () => {
       kind: "member",
       name: "Synthetic private owner",
     });
-    const other = await createRepoEntity(ctx, "ledgerParty", {
-      kind: "member",
-      name: "Synthetic other member",
-    });
     const account = await mkAccount("Synthetic private card", owner.output.id);
     // Sequential: concurrent findOrCreateVendor calls can create two vendors.
     const a = await mkPurchase();
@@ -383,74 +366,6 @@ describe("settlement allocations — write path", () => {
     const after = await allocationsOf(txn.id);
     expect(after?.purchaseId).toBe(b.id);
     expect(await defects()).toEqual([]);
-    const transactionId = await resolveOrThrow(
-      ctx.db,
-      "financialTransaction",
-      txn.id,
-    );
-    // A legacy split can predate the guarded writer.
-    await withKernelApply(null, async () => {
-      await getDb(ctx.db)
-        .update(financialTransactionAllocation)
-        .set({ amountMinor: -1000n })
-        .where(eq(financialTransactionAllocation.transactionId, transactionId));
-    });
-    await markKeys(
-      ctx.db,
-      [rowKey("FinancialTransaction", transactionId)],
-      "synthetic legacy split",
-    );
-    const scope = {
-      kind: "bankEvent",
-      key: `work:financialTransaction:${transactionId}`,
-    };
-    await reconcileNow(ctx.db, [scope]);
-    const work = async (partyId: LedgerPartyId) =>
-      (
-        await readRecordWorkQueue(ctx.db, {
-          id: txn.id,
-          memberPartyId: partyId,
-          memberOnly: true,
-        })
-      ).items.filter(
-        (row) => row.key === `financialTransactionAllocationDefects:${txn.id}`,
-      );
-    expect(await work(owner.entityId)).toHaveLength(1);
-    const cause =
-      "financialTransactionAllocationDefects/bankEvent/decision/agent_work";
-    const causeRead = {
-      input: {
-        executor: "agent",
-        order: "oldest",
-        reason: ["financialTransactionAllocationDefects"],
-        limit: 25,
-      },
-      memberPartyId: owner.entityId,
-      memberOnly: true,
-      recordsOnly: true,
-    } satisfies Parameters<typeof readWorkCauses>[1];
-    const budget = { statements: 6, parameters: 100 };
-    const summary = await expectStatementBudget(
-      () => readWorkCauses(ctx.db, causeRead),
-      budget,
-    );
-    expect(summary.causes.find((item) => item.key === cause)?.count).toBe(1);
-    const causePage = await expectStatementBudget(
-      () =>
-        readWorkCauses(ctx.db, {
-          ...causeRead,
-          input: { ...causeRead.input, cause },
-        }),
-      budget,
-    );
-    expect(causePage.items.map((row) => row.id)).toEqual([txn.id]);
-    expect(await work(other.entityId)).toEqual([]);
-    expect((await allocationsOf(txn.id))?.amount).toBe(txn.amount);
-    await update(txn.id, {
-      allocations: [{ purchaseId: b.id, amount: -16.76 }],
-    });
-    await reconcileNow(ctx.db, [scope]);
-    expect(await work(owner.entityId)).toEqual([]);
   });
 
   it("moves a non-colliding slice onto the survivor", async () => {

@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
-import { GROUP_ANSWER_FIELD } from "@cubby/schemas/kernel/stage";
 import type { CubbyMcpToolAction } from "@cubby/schemas/mcp-tools";
 import { z } from "zod";
 
@@ -23,12 +22,10 @@ const memberControls = new Set<string>([
   "purchase_import.email_import",
   "purchase_import.email_reclassify",
   "purchase_import.email_preview_rerun",
-  "machinery.approve_drift",
+  "machinery.decide",
   "machinery.decide_cluster",
-  "machinery.drain_now",
   "purchase_import.email_purchase_decide",
-  "suggestions.review",
-  "suggestions.field_authority",
+  "field_authority.apply",
   "run.choose_existing",
   "run.approve_groups",
   "run.commit_group",
@@ -68,26 +65,11 @@ function memberControlRequired() {
 
 const disposesOriginal = z.object({ kind: z.literal("unrelated") });
 
-const fieldAnswers = z
-  .array(
-    z.object({
-      channel: z.literal("assignment"),
-      kind: z.literal("set"),
-      field: z
-        .string()
-        .min(1)
-        .refine((field) => field !== GROUP_ANSWER_FIELD),
-    }),
-  )
-  .min(1);
-
 export function assertPiControl(action: string, args: AgentToolArguments) {
   if (
     memberControls.has(action) ||
     (action === "purchase_import.mail_resolve" &&
       disposesOriginal.safeParse(args.disposition).success) ||
-    (action === "machinery.decide" &&
-      !fieldAnswers.safeParse(args.decisions).success) ||
     (action === "entity.merge" && args.entity === "ingredient") ||
     (action === "run.lifecycle" && args.controlAction !== "cancel")
   )

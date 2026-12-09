@@ -50,6 +50,7 @@ import {
   findPgError,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
+import { WorkSupersededError } from "~/server/errors/work-errors";
 import {
   delegatedMcpPrincipal,
   delegatedRunHolds,
@@ -60,12 +61,7 @@ import {
   requireActor,
 } from "~/server/http/request-context";
 import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
-import { ClaimLapsedError } from "~/server/kernel/claim";
-import { retryWriteAdmission } from "~/server/kernel/gate";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
-import { retryDoCall } from "~/server/lib/do-retry";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
-import { getRunStub } from "~/server/machinery/client";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { unauthorizedResponse } from "~/server/mcp/auth";
 import {
@@ -90,6 +86,11 @@ import { stopRunForReview, reconcileSettledRun } from "./run-review";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
+
+/** Thrown when a coordinator dispatch fence observes a superseded or retired Run. */
+export class ClaimLapsedError extends WorkSupersededError {
+  override name = "ClaimLapsedError";
+}
 
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -190,55 +191,41 @@ export function wakeWaitingDispatch(
   options: { memberRequested?: boolean } = {},
 ): Promise<void> {
   return withHostDatabase(env, ctx, async (db) => {
-    const stub = getRunStub(rawRunId);
-    if (!stub) return;
     const current = await readRun(db, runEntityId.parse(rawRunId));
-    if (!current || current.commitSeq === null) return;
+    if (
+      !current ||
+      current.status !== "running" ||
+      current.deletedAt ||
+      current.retiredAt
+    ) {
+      return;
+    }
+    const parsedPurpose = agentImportRunPurpose.safeParse(current.purpose);
+    if (!parsedPurpose.success) return;
     const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
-    await retryDoCall(
-      async () => {
-        const state = await stub.wake(reason);
-        if (
-          state.status === "empty" &&
-          current.status === "running" &&
-          !current.deletedAt &&
-          !current.retiredAt
-        ) {
-          const parsedPurpose = agentImportRunPurpose.safeParse(
-            current.purpose,
-          );
-          if (parsedPurpose.success) {
-            const initialEvent =
-              current.coordinatorStartedAt === null &&
-              current.dispatchEventId !== null
-                ? purchaseAgentEvent.parse({
-                    version: 1,
-                    runId: current.id,
-                    purpose: parsedPurpose.data,
-                    eventId: current.dispatchEventId,
-                    generation: current.dispatchEventId,
-                    type: "start_or_resume",
-                  })
-                : undefined;
-            await startOrResumeRunActor({
-              runId: current.id,
-              purpose: parsedPurpose.data,
-              generation: current.attempt ?? 1,
-              trigger: toRunActorTrigger(current.trigger),
-              memberRequested: Boolean(options.memberRequested),
-              actorInput: buildRunActorInput(current),
-              commitSeqBase: current.commitSeq ?? 0,
-              ...(initialEvent ? { event: initialEvent } : {}),
-              preferStart: true,
-              reason,
-            });
-          }
-        } else if (options.memberRequested) {
-          await stub.promote();
-        }
-      },
-      { maxAttempts: 2 },
-    );
+    const initialEvent =
+      current.coordinatorStartedAt === null && current.dispatchEventId !== null
+        ? purchaseAgentEvent.parse({
+            version: 1,
+            runId: current.id,
+            purpose: parsedPurpose.data,
+            eventId: current.dispatchEventId,
+            generation: current.dispatchEventId,
+            type: "start_or_resume",
+          })
+        : undefined;
+    await startOrResumeRunActor({
+      runId: current.id,
+      purpose: parsedPurpose.data,
+      generation: current.attempt ?? 1,
+      trigger: toRunActorTrigger(current.trigger),
+      memberRequested: Boolean(options.memberRequested),
+      actorInput: buildRunActorInput(current),
+      commitSeqBase: 0,
+      ...(initialEvent ? { event: initialEvent } : {}),
+      preferStart: true,
+      reason,
+    });
   });
 }
 
@@ -262,8 +249,7 @@ async function checkCoordinatorAndFenceOnDb(
     SELECT
       (r."retiredAt" IS NOT NULL) AS retired,
       (
-        r."commitSeq" IS NOT NULL
-        AND r.status = ${runStatus.enum.running}
+        r.status = ${runStatus.enum.running}
         AND ${notDeleted("r")}
         AND r."retiredAt" IS NULL
         AND ${
@@ -515,7 +501,6 @@ export function runServicesFor(
           throw new Error("Purchase Agent authorization is required");
         }
         const passToken = claimToken?.();
-        if (auth.commitSeq === null) return unauthorizedResponse();
         const generation = stampedGeneration(body, auth.dispatchEventId);
         if (
           auth.status !== "running" ||
@@ -667,18 +652,16 @@ export function runServicesFor(
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
-          async () =>
-            retryWriteAdmission(async () =>
-              stopRunForReview(db, {
-                runId,
-                operationId: payload.operationId,
-                kind:
-                  payload.reason === "navigation_ambiguity"
-                    ? "expected_order_not_found"
-                    : "other",
-                summary: payload.detail ?? payload.reason.replaceAll("_", " "),
-              }),
-            ),
+          () =>
+            stopRunForReview(db, {
+              runId,
+              operationId: payload.operationId,
+              kind:
+                payload.reason === "navigation_ambiguity"
+                  ? "expected_order_not_found"
+                  : "other",
+              summary: payload.detail ?? payload.reason.replaceAll("_", " "),
+            }),
         ),
       );
     },
@@ -701,9 +684,7 @@ export function runServicesFor(
         runId,
         receivedEventIds: new Set(parsed.receivedEventIds),
       };
-      return retryWriteAdmission(() =>
-        withDatabase(async (db) => reconcileSettledRun(db, payload)),
-      );
+      return withDatabase(async (db) => reconcileSettledRun(db, payload));
     },
   };
 }

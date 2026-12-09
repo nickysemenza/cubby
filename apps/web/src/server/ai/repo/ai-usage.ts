@@ -461,7 +461,7 @@ export async function listAiUsageForRun(
   // one contribution when both lineage paths reach the same call.
   const attributed = sql`${aiUsage.id} IN (
     WITH scoped_jobs AS (
-      SELECT j.id, j.kind FROM "ImageProcessingJob" j
+      SELECT j.id, j.kind, j."askId" FROM "ImageProcessingJob" j
       WHERE j."runId" = ANY(${uuidArrayParam(runIds)}) AND ${notDeleted("j")}
     )
     SELECT u.id FROM "AiUsage" u
@@ -471,8 +471,7 @@ export async function listAiUsageForRun(
       ON u."jobKind" = j.kind AND u."jobId" = j.id::text
     UNION
     SELECT u.id FROM scoped_jobs j
-      JOIN "Ask" owed ON owed.input->${"input"}->>${"receiptId"}=j.id::text
-      JOIN "Answer" a ON a."askId"=owed.id
+      JOIN "Answer" a ON a."askId" = ANY(ARRAY[j."askId", j.id])
       JOIN "AiUsage" u ON u."jobKind"='image_processing_attempt' AND u."jobId"=a."claimToken"::text
   )`;
   const externalCoverage = sql`EXISTS (SELECT 1 FROM "Run" r
@@ -491,10 +490,26 @@ export async function listAiUsageForRun(
   const answerCost = (standard: boolean) => sql<
     number | null
   >`CASE WHEN ${aiUsage.jobKind} IN ('image_processing_attempt',${imageProcessingJobKind.enum.describe_image},${imageProcessingJobKind.enum.identify_image},${imageProcessingJobKind.enum.subject_lift}) THEN (
-    SELECT CASE WHEN ${aiUsage.id}=(SELECT u.id FROM "AiUsage" u WHERE u."jobId"=a."claimToken"::text OR (a.raw::jsonb->>'includesJobCost'='true' AND u."jobId"=owed.input->${"input"}->>${"receiptId"}) ORDER BY u."createdAt" DESC,u.id DESC LIMIT 1)
+    SELECT CASE WHEN ${aiUsage.id}=(
+      SELECT u.id FROM "AiUsage" u
+      WHERE u."jobId"=a."claimToken"::text
+        OR (a.raw::jsonb->>'includesJobCost'='true' AND EXISTS (
+          SELECT 1 FROM "ImageProcessingJob" j
+          WHERE j.id::text = u."jobId" AND a."askId" = ANY(ARRAY[j."askId", j.id]) AND ${notDeleted("j")}
+        ))
+      ORDER BY u."createdAt" DESC, u.id DESC LIMIT 1
+    )
       THEN ${standard ? sql`coalesce((a.raw::jsonb->>'standardCostMicros')::double precision,a."costMicros"::double precision)/1000000` : sql`a."costMicros"::double precision/1000000`} ELSE 0 END
-    FROM "Answer" a JOIN "Ask" owed ON owed.id=a."askId"
-    WHERE a.feature IN ('image.cloud', 'image.device', 'image.process', 'image.process.lift') AND (a."claimToken"::text=${aiUsage.jobId} OR (a.raw::jsonb->>'includesJobCost'='true' AND owed.input->${"input"}->>${"receiptId"}=${aiUsage.jobId})) LIMIT 1
+    FROM "Answer" a
+    WHERE a.feature IN ('image.cloud', 'image.device', 'image.process', 'image.process.lift')
+      AND (
+        a."claimToken"::text=${aiUsage.jobId}
+        OR (a.raw::jsonb->>'includesJobCost'='true' AND EXISTS (
+          SELECT 1 FROM "ImageProcessingJob" j
+          WHERE j.id::text = ${aiUsage.jobId} AND a."askId" = ANY(ARRAY[j."askId", j.id]) AND ${notDeleted("j")}
+        ))
+      )
+    LIMIT 1
   ) ELSE ${standard ? aiUsage.standardCost : aiUsage.chargedCost} END`;
   const charged = answerCost(false),
     standard = answerCost(true);

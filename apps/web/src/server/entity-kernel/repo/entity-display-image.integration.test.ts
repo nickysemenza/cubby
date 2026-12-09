@@ -5,6 +5,7 @@ import { rawLocationList } from "@cubby/schemas/location-raw-read";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -13,6 +14,7 @@ import { declaredListReadProjection } from "~/entity/entity-list/list-read-deman
 import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.location.gen";
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { recordScopeKey as recordSubject } from "~/server/ai/fields/repo/provenance-keys";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getDb } from "~/server/db/helpers/core";
 import { mapImages } from "~/server/db/helpers/transform";
@@ -51,7 +53,10 @@ import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { listSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { createFinancialEvidenceFixture } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -69,8 +74,6 @@ import {
   selectedListProjection,
 } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createIngredientFixture,
@@ -134,16 +137,10 @@ describe("entity display image resolver", () => {
       (row) => row.id === record.shortcode,
     );
     if (!evidence) throw new Error("Synthetic source projection missing");
-    await updateSourceTransactionRecords(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      {
-        selector: {
-          source: evidence.source,
-          externalIds: [evidence.externalId],
-        },
-        data: { accountId: account.output.id },
-      },
-      ctx.actor,
+      evidence.id,
+      account.output.id,
     );
     const transaction = await createRepoEntity(ctx, "financialTransaction", {
       accountId: account.output.id,
@@ -317,7 +314,7 @@ describe("entity display image resolver", () => {
       ctx.actor,
     );
     const history = await getDb(ctx.db).select().from(financialTransaction);
-    await decide(
+    await appendDecisionFixtures(
       ctx.db,
       ctx.actor,
       history.map((transaction) => ({

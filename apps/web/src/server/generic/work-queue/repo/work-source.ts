@@ -1,6 +1,5 @@
 import type { DataCheck, DataQuality } from "@cubby/schemas/data-quality";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import type { gapCause } from "@cubby/schemas/kernel/stage";
 import type {
   WorkAction,
   WorkExecutor,
@@ -9,7 +8,6 @@ import type {
   WorkQueueInput,
 } from "@cubby/schemas/work-queue";
 import { SQL, sql, type SQLWrapper } from "drizzle-orm";
-import type { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -19,6 +17,13 @@ import { getDb } from "~/server/db/helpers/core";
  * and pages see only admitted rows and a record read never plans the whole
  * queue.
  */
+
+/** The producer and gap kind a work cause groups by. */
+type WorkCauseIdentity = {
+  reconciler: string;
+  gapKind: "evidence" | "answer" | "decision" | "time" | "unsupported";
+};
+
 export interface WorkScope {
   readonly summarize?: boolean;
   readonly cause?: {
@@ -109,16 +114,11 @@ export interface WorkSource {
   readonly admittedReasonsOnly?: boolean;
   /** Names the published inputs when a source reports missingInputs. */
   readonly inputLabel?: string;
-  readonly causeIdentity?: Pick<
-    z.infer<typeof gapCause>,
-    "reconciler" | "gapKind"
-  >;
+  readonly causeIdentity?: WorkCauseIdentity;
   readonly listCauses?: (
     db: Database,
     scope: WorkScope,
-  ) => Promise<
-    readonly Pick<z.infer<typeof gapCause>, "reconciler" | "gapKind">[]
-  >;
+  ) => Promise<readonly WorkCauseIdentity[]>;
   readonly candidates: (
     db: Database,
     scope: WorkScope,

@@ -1,6 +1,6 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { decisionChannel } from "@cubby/schemas/field-provenance";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { relationshipQueryDefinition } from "@cubby/schemas/relationship-query-definitions";
 import { sql, type SQL } from "drizzle-orm";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";

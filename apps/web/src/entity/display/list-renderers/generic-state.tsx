@@ -4,7 +4,10 @@ import {
   optionPhase,
 } from "@cubby/schemas/entity-definitions/definition";
 import { runWaitingOn } from "@cubby/schemas/execution";
-import { kernelStage, type KernelStage } from "@cubby/schemas/kernel/stage";
+import {
+  recordStage as kernelStage,
+  type RecordStage as KernelStage,
+} from "@cubby/schemas/field-provenance";
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 

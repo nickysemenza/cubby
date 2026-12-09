@@ -40,8 +40,8 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { run } from "~/server/db/schema";
 import { runWaitSql } from "~/server/domains/run/repo/run-health";
+import { runPageStartedAt } from "~/server/domains/run/repo/run-page";
 import { readRunProgressTargets } from "~/server/domains/run/repo/run-targets";
-import { passPageStartedAt } from "~/server/kernel/context";
 
 import { listRunSteps, isTerminalStep, type RunStepRow } from "./run-step";
 
@@ -479,7 +479,7 @@ export async function getRunWorkProgress(
           `${counts.at.endsWith("Z") || /[+-]\d\d:\d\d$/u.test(counts.at) ? counts.at : `${counts.at}Z`}`,
         )
       : (owner.endedAt ?? owner.updatedAt);
-  const pageStart = passPageStartedAt();
+  const pageStart = runPageStartedAt();
   const samples = sampleRunWork(previous, items, {
     activeMs:
       pageStart !== undefined && sampledAt.getTime() >= pageStart

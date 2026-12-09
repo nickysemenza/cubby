@@ -5,7 +5,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { KernelAuditProvenance } from "@cubby/schemas/kernel/machinery";
+import type { AuditProvenance as KernelAuditProvenance } from "@cubby/schemas/field-provenance";
 
 type ApplyScope = { kind: string; key: string };
 
@@ -33,11 +33,6 @@ export const withKernelApply = <T>(
     },
     work,
   );
-
-export const inKernelApply = () => kernelApply.getStore() !== undefined;
-
-/** The scopes the running apply publishes; their own writes never dirty them. */
-export const kernelApplyScopes = () => kernelApply.getStore()?.scopes ?? [];
 
 /** The running apply's provenance, for the audit rows it writes. */
 export const kernelApplyProvenance = (entity?: string, id?: string) => {

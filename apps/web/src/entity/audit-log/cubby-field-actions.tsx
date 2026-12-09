@@ -4,7 +4,7 @@ import { fieldAuthorityActionInput } from "@cubby/schemas/field-authority";
 import { suggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
 import { useMutation } from "@tanstack/react-query";
 
-import { suggestion } from "~/integrations/tanstack-query/generated/domains/suggestion.gen";
+import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -14,7 +14,7 @@ export function CubbyFieldActions({
 }: {
   entry: AuditLogListOut["entries"][number];
 }) {
-  const write = useMutation(suggestion.fieldAuthority.mutationOptions());
+  const write = useMutation(fieldAuthority.apply.mutationOptions());
   const entity = fieldAuthorityActionInput.shape.entity.safeParse(
     entry.entityKind,
   );

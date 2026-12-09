@@ -21,12 +21,11 @@ import {
   type ProvenanceTierRing,
 } from "@cubby/schemas/field-explanation";
 import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
-import { countLabel } from "@cubby/shared/pluralize";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { unwrapDb } from "~/server/db/helpers/core";
-import { decision, recordKey } from "~/server/db/kernel-schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { loadExpenseProvenance } from "~/server/domains/expense/repo/provenance";
 import { loadInventoryProvenance } from "~/server/domains/inventory/repo/provenance";
 import { loadProductProvenance } from "~/server/domains/product/repo/provenance";
@@ -454,26 +453,8 @@ export async function loadEntityProvenanceGraph(
   }
 
   const client = unwrapDb(context.db);
-  const [imageChain, recordKeys, recentDecisions] = await Promise.all([
+  const [imageChain, recentDecisions] = await Promise.all([
     explainImageChain(context, subject),
-    client
-      .select({
-        scopeKind: recordKey.scopeKind,
-        scopeKey: recordKey.scopeKey,
-        naturalKey: recordKey.naturalKey,
-        createdAt: recordKey.createdAt,
-      })
-      .from(recordKey)
-      .where(
-        and(
-          eq(recordKey.entity, input.entity),
-          eq(recordKey.entityId, internalId),
-          isNull(recordKey.mergedAt),
-          isNull(recordKey.rejectedAt),
-        ),
-      )
-      .orderBy(desc(recordKey.createdAt))
-      .limit(12),
     client
       .select({
         id: decision.id,
@@ -523,37 +504,6 @@ export async function loadEntityProvenanceGraph(
     buildCoverFactRow(imageChain, subject),
     ...domain.facts,
   ];
-
-  if (recordKeys.length > 0) {
-    facts.push(
-      makeFactRow({
-        id: "record-identity",
-        label: "Ingestion scope keys",
-        effectiveValue: countLabel(recordKeys.length, "active scope"),
-        whyField: null,
-        candidates: recordKeys.slice(0, 4).map((rk, index) => {
-          const rkSeed = `${rk.scopeKind}:${rk.scopeKey}:${rk.naturalKey}`;
-          const layerKey: ProvenanceLayerKey =
-            rk.scopeKind === "purchaseEvent"
-              ? "order"
-              : rk.scopeKind === "statement" || rk.scopeKind === "bank"
-                ? "bank"
-                : "policy";
-          return makeCandidate({
-            idSeed: `${canonicalShortcode}:rk:${rkSeed}`,
-            layerKey,
-            sourceLabel: `Scope · ${rk.scopeKind}`,
-            value: opaqueRef("rk", rkSeed),
-            status: index === 0 ? "won" : "fallback",
-            reason: "Active canonical RecordKey binding",
-            entityRef: subject,
-            evidenceRef: opaqueRef("rk", rkSeed),
-            observedAt: rk.createdAt.toISOString(),
-          });
-        }),
-      }),
-    );
-  }
 
   const { summary, layers, sources } = summarizeGraph(
     facts,

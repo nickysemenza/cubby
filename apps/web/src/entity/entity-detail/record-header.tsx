@@ -7,7 +7,10 @@ import {
 import { displayItem } from "@cubby/schemas/entity-definitions/label-field";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { runWaitingOn, type RunWaitingOn } from "@cubby/schemas/execution";
-import { kernelStage, type KernelStage } from "@cubby/schemas/kernel/stage";
+import {
+  recordStage as kernelStage,
+  type RecordStage as KernelStage,
+} from "@cubby/schemas/field-provenance";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";

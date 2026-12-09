@@ -19,7 +19,6 @@ import type {
   AiStructuredFeature,
 } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
-import { defineAsk } from "~/server/kernel/declare";
 
 import { readAiFundingStatus } from "./funding";
 import { storedDecisionImage } from "./model-media";
@@ -62,7 +61,7 @@ export const modelRequest = z.object({
     }),
   ),
 });
-export const modelInput = z.discriminatedUnion("kind", [
+const modelInput = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("structured"),
     request: modelRequest,
@@ -89,7 +88,7 @@ export const modelInput = z.discriminatedUnion("kind", [
       .optional(),
   }),
 ]);
-export const modelOutput = z.object({
+const modelOutput = z.object({
   value: z.json(),
   model: z.string().nullable(),
 });
@@ -154,29 +153,30 @@ export const modelAskDeclarations = [
   RUN_SUMMARY_FEATURE,
 ].filter(isModelAskFeature);
 
-const modelAskSpecs = modelAskDeclarations.map((feature) =>
-  defineAsk({
-    feature: modelAskFeatureName(feature),
-    producer: "model",
-    hosted: isHistoryFeature(feature),
-    promptVersion: feature.promptVersion,
-    input: modelInput,
-    output: modelOutput,
-    policy: {
-      tier: feature.tier,
-      outputRevision:
-        "schema" in feature
-          ? JSON.stringify(z.toJSONSchema(feature.schema))
-          : "decision-choice.v1",
-    },
-    label: feature.feature,
-    includedRoute: (input) =>
-      input.kind === "choice" && providerFor(input.model) === "cloudflare"
-        ? "workers_ai"
-        : null,
-    admit: (db) => admitModel(db, feature.tier, isHistoryFeature(feature)),
-  }),
-);
+const modelAskSpecs = modelAskDeclarations.map((feature) => ({
+  type: "ask" as const,
+  maxAttempts: 5,
+  feature: modelAskFeatureName(feature),
+  producer: "model" as const,
+  hosted: isHistoryFeature(feature),
+  promptVersion: feature.promptVersion,
+  input: modelInput,
+  output: modelOutput,
+  policy: {
+    tier: feature.tier,
+    outputRevision:
+      "schema" in feature
+        ? JSON.stringify(z.toJSONSchema(feature.schema))
+        : "decision-choice.v1",
+  },
+  label: feature.feature,
+  includedRoute: (input: ModelInput) =>
+    input.kind === "choice" && providerFor(input.model) === "cloudflare"
+      ? ("workers_ai" as const)
+      : null,
+  admit: (db: Database) =>
+    admitModel(db, feature.tier, isHistoryFeature(feature)),
+}));
 
 export function modelAskSpecFor(
   feature: AiFeature &

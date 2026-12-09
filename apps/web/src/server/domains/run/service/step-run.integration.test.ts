@@ -1,11 +1,10 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { RunStepDeclaration } from "@cubby/schemas/run-fields";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -18,7 +17,10 @@ import {
   runStep,
 } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { withTestRunExecution } from "~/server/testing/background-queue";
+import {
+  captureBackgroundQueue,
+  withTestRunExecution,
+} from "~/server/testing/background-queue";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { writeRunningAttemptProgress as writeRunningAttemptProgressImplementation } from "../repo/ai-work-state";
@@ -142,7 +144,7 @@ describe("step-ledger Runs", () => {
   const readRun = async (id: RunId) =>
     (await getDb(ctx.db).select().from(run).where(eq(run.id, id)))[0];
 
-  it("checkpoints several scopes from a member Reconciliation Sweep in one page", async () => {
+  it("checkpoints several records from a member Reconciliation Sweep in one page", async () => {
     const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic Sweep account",
       identity: { kind: "bank_account", accountType: "checking" },
@@ -158,17 +160,6 @@ describe("step-ledger Runs", () => {
     const transactions = await getDb(ctx.db)
       .select({ id: financialTransaction.shortcode })
       .from(financialTransaction);
-    const kernel = await import("~/server/kernel/api");
-    const record = await kernel.resolveForRead(ctx.db, transactions[0]!.id);
-    if (!record) throw new Error("Missing synthetic Sweep target");
-    const { scopes } = await kernel.machinery(ctx.db, ctx.actor, record);
-    const scope = scopes.find((item) => item.canSweep);
-    if (!scope) throw new Error("Missing synthetic Sweep scope");
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "ScopeDirty" ("scopeKind", "scopeKey", lane, reason, attempts, "availableAt")
-      VALUES (${scope.kind}, ${scope.key}, ${"money"}, 'synthetic exhaustion', 5, now() + interval '1 hour')
-      ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET attempts = 5, "availableAt" = excluded."availableAt"
-    `);
     const id = await startSweep(ctx.db, ctx.actor, {
       trigger: "manual",
       families: [
@@ -193,25 +184,7 @@ describe("step-ledger Runs", () => {
   });
 
   it("lets a later scheduled Sweep pass a funding wait and wakes it when the older finishes", async () => {
-    const wakes: { runId: string; reason: string }[] = [];
-    const runStubFor = (name: string) =>
-      fromPartial({
-        wake: vi.fn(async (reason: string) => {
-          wakes.push({ runId: name, reason });
-          return { status: "running" };
-        }),
-      });
-    setCfEnv(
-      fromPartial<Env>({
-        RUN: {
-          idFromName: (name: string) =>
-            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
-          get: (id: ReturnType<Env["RUN"]["idFromName"]>) =>
-            runStubFor(String(id)),
-          getByName: (name: string) => runStubFor(name),
-        },
-      }),
-    );
+    const queue = captureBackgroundQueue();
     const older = await ensureRun(ctx.db, ctx.actor, {
       purpose: "sweep",
       trigger: "scheduled",
@@ -224,10 +197,7 @@ describe("step-ledger Runs", () => {
     });
     const db = getDb(ctx.db);
     await db.execute(
-      sql`UPDATE "Run" SET "commitSeq" = 0, "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
-    );
-    await db.execute(
-      sql`UPDATE "Run" SET "commitSeq" = 0 WHERE id=${newer}::uuid`,
+      sql`UPDATE "Run" SET "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
     );
     expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
     const futureFunding = new Date(Date.now() + 3_600_000).toISOString();
@@ -240,7 +210,13 @@ describe("step-ledger Runs", () => {
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, older));
     await wakeNextScheduledSweep(ctx.db, older);
-    expect(wakes).toEqual([{ runId: newer, reason: "sweep_turn" }]);
+    expect(queue.messages).toEqual([
+      expect.objectContaining({
+        kind: "run_step",
+        runId: newer,
+        reason: "sweep_turn",
+      }),
+    ]);
   });
 
   it("retains a capacity deadline across a successor instead of re-admitting early", async () => {
@@ -1084,73 +1060,6 @@ describe("step-ledger Runs", () => {
     expect(finalRow?.state).toBe("done");
     expect(finalRow?.cursor).toBe("p5");
     expect(finalRow?.pages).toBe(5);
-  });
-
-  it("matches runWork ask counts in one statement via runAskSummary", async () => {
-    const { withDatabaseOperationMetrics } =
-      await import("~/server/db/db-observability");
-    const { repositoryQueries } =
-      await import("~/server/db/repository-access.boundary");
-    const { runAskSummary, runWork } = await import("~/server/kernel/api");
-    const { id } = await startRun();
-    const q = repositoryQueries(ctx.db);
-    const rejectedError = JSON.stringify({
-      causes: [{ name: "ProviderRejectedError", status: 400 }],
-    });
-    const producer = "model";
-    const answered = "answered";
-    const queued = "queued";
-    const unknown = "unknown";
-    const unknownError = "synthetic ambiguous outcome";
-    const exhaustedError = "synthetic exhausted error";
-    // Insert one Ask in each classification: answered, abandoned, stuck (unknown),
-    // stuck (exhausted), rejected (ended), and queued (pending).
-    await q.execute(sql`
-      WITH inserted AS (
-        INSERT INTO "Ask" ("inputHash", feature, producer, "promptVersion", input, state, attempts, "maxAttempts", "cancelledAt", "lastError")
-        VALUES
-          ('syn-summary-answered-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${answered}, 1, 3, NULL, NULL),
-          ('syn-summary-abandoned-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 0, 3, now(), NULL),
-          ('syn-summary-unknown-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${unknown}, 1, 3, NULL, ${unknownError}),
-          ('syn-summary-exhausted-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 3, 3, NULL, ${exhaustedError}),
-          ('syn-summary-rejected-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 3, 3, NULL, ${rejectedError}),
-          ('syn-summary-pending-' || ${id}, 'fields.extract', ${producer}, '1', '{}'::jsonb, ${queued}, 0, 3, NULL, NULL)
-        RETURNING id
-      )
-      INSERT INTO "AskScope" ("askId", "scopeKind", "scopeKey", "runId")
-      SELECT id, 'fields', 'run:' || ${id}, ${id}::uuid FROM inserted`);
-
-    const full = await runWork(ctx.db, id);
-    const expected = {
-      total: full.asks.length,
-      completed: full.asks.filter((ask) => ask.state === "answered").length,
-      failed: full.asks.filter(
-        (ask) =>
-          ask.stage === "stuck" ||
-          (ask.stage === "ended" && ask.state !== "abandoned"),
-      ).length,
-      skipped: full.asks.filter((ask) => ask.state === "abandoned").length,
-    };
-    const measured = await withDatabaseOperationMetrics(async (metrics) => {
-      const summary = await runAskSummary(ctx.db, id);
-      return { summary, queries: metrics.queryCount };
-    });
-    expect(measured.queries).toBe(1);
-    expect(measured.summary).toEqual({
-      ...expected,
-      pending:
-        expected.total -
-        expected.completed -
-        expected.failed -
-        expected.skipped,
-    });
-    expect(measured.summary).toEqual({
-      total: 6,
-      completed: 1,
-      failed: 3,
-      skipped: 1,
-      pending: 1,
-    });
   });
 
   it("looks up reclassification receipts by exact key without scanning the Run", async () => {

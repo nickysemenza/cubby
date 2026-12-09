@@ -8,17 +8,17 @@ import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
-import { unwrapDb, databaseForTransaction } from "~/server/db/helpers/core";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   sourceTransactionRecord,
   transactionImport,
   transactionImportRecord,
   financialEvidenceAlias,
 } from "~/server/db/schema";
-import { observedReferenceKey } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
 import {
   resolveRawDescription,
   type Identity,
@@ -43,15 +43,13 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { enterHouseholdGate } from "~/server/kernel/gate";
+import {
+  insertManyWithShortcode,
+  insertWithShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-utils";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import { evidenceAuditEntries } from "./intake-audit";
-import { dirtySourceOccurrences } from "./source-event-dirty";
-import { statementEvidence } from "./statement-evidence";
 
 const consolidatedProof = z.object({ kind: z.literal("consolidated") });
 
@@ -181,25 +179,9 @@ async function appendIntake(
     typeof sourceTransactionRecord.$inferInsert,
     "shortcode"
   >[],
-  changedKeys: readonly string[],
 ) {
-  const query = unwrapDb(tx);
-  const facts = observations.length
-    ? await append(
-        databaseForTransaction(tx),
-        observations.map((row) => evidenceRow(statementEvidence, row)),
-        { changedKeys },
-      )
-    : [];
-  const ids = facts
-    .filter((fact) => fact.kind === statementEvidence.kind)
-    .map((fact) => fact.id);
-  return observations.length
-    ? await query
-        .select()
-        .from(sourceTransactionRecord)
-        .where(sql`${sourceTransactionRecord.id} = ANY(${uuidArrayParam(ids)})`)
-    : [];
+  if (!observations.length) return [];
+  return insertManyWithShortcode(tx, "sourceTransactionRecord", observations);
 }
 
 /** Intake changes evidence/head state only. Unknown revision order never changes accepted money. */
@@ -210,7 +192,7 @@ export async function lockAndLoadSourceIntake(
 ): Promise<SourceIntakeLoaded> {
   const query = unwrapDb(tx);
   const { source } = input.import;
-  await enterHouseholdGate(tx);
+  await acquireMoneyLock(tx);
   const [existingBatch] = await query
     .select()
     .from(transactionImport)
@@ -349,7 +331,7 @@ export async function lockAndLoadSourceIntake(
       aliasOwnerIds.includes(owner.id) ||
       memberOwnerIds.includes(owner.id),
   );
-  await enterHouseholdGate(tx);
+  await acquireMoneyLock(tx);
   const targetIds = [
     ...new Set(
       relevant.flatMap((owner) =>
@@ -529,15 +511,7 @@ export async function applySourceIntake(
             };
           },
         );
-        createdObservations = await appendIntake(
-          tx,
-          rowsToInsert,
-          write.rows.flatMap(({ values, aliases }) =>
-            [aliases.externalId, aliases.legacyExternalId].map((value) =>
-              observedReferenceKey(values.source, value),
-            ),
-          ),
-        );
+        createdObservations = await appendIntake(tx, rowsToInsert);
         for (const created of createdObservations) {
           if (created.id === created.eventId && created.identityKind)
             mintedOwners.set(identityKey(storedIdentity(created)), created);
@@ -602,15 +576,6 @@ export async function applySourceIntake(
           .from(requestedChanges.from)
           .where(eq(sourceTransactionRecord.id, sql`change.id`))
           .returning();
-        await dirtySourceOccurrences(
-          tx,
-          write.changes
-            .filter(
-              ({ owner, head }) =>
-                !("minted" in owner) && (!head || "id" in head),
-            )
-            .map(({ owner }) => ownerId(owner)),
-        );
         break;
       }
       case "upsert_memberships": {
@@ -685,10 +650,6 @@ export async function applySourceIntake(
             [write.owner],
             updated,
           ),
-        );
-        await dirtySourceOccurrences(
-          tx,
-          updated.map((row) => row.id),
         );
         break;
       }

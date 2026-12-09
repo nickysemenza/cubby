@@ -1,5 +1,5 @@
 import { runTargetStateOptions } from "@cubby/schemas/compiler/activity-fields";
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import type { RunTargetState } from "@cubby/schemas/purchase-import";
 
 // SAFETY: the schema roster declares every RunTargetState exactly once.

@@ -1,5 +1,4 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { entitySchema } from "@cubby/schemas/entity";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import {
   sourceOccurrenceIdentityKind,
@@ -78,9 +77,7 @@ export async function verifySessionStatement(
       AND (o."accountId"=a.id OR (o."accountId" IS NULL AND EXISTS (
         SELECT 1 FROM jsonb_array_elements(a."sourceAliases") alias
         WHERE alias->>'source'=${source} AND alias->>'externalAccountId'=${row.providerAccountId})))
-      AND (o."acceptedTransactionId"=f.id OR (o."acceptedTransactionId" IS NULL AND EXISTS (
-        SELECT 1 FROM "RecordKey" k WHERE k."scopeKind"='bankEvent' AND k."scopeKey"=o.id::text
-          AND k.entity=${entitySchema.enum.financialTransaction} AND k."entityId"=f.id AND k."mergedAt" IS NULL AND k."rejectedAt" IS NULL)))
+      AND o."acceptedTransactionId" = f.id
   `);
   const [match, rival] = rows;
   if (!match || rival)

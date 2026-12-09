@@ -141,24 +141,21 @@ struct NativeCodecTests {
     }
 
     @Test func optionalNullableRoundTripPreservesAllThreeStates() throws {
-        let base: JSONValue = [
-            "operationId": "synthetic-operation", "verdict": "correct",
-            "suggestionId": "SUG-1001/field/name",
-        ]
-        let absent: SuggestionReviewInput = try base.decoded()
-        #expect(absent.reason == .absent)
-        #expect(try JSONValue(encoding: absent)["reason"] == nil)
+        let base: JSONValue = ["title": "Synthetic line", "amount": .null, "lineKind": "principal"]
+        let absent: ExtractedPurchaseLine = try base.decoded()
+        #expect(absent.size == .absent)
+        #expect(try JSONValue(encoding: absent)["size"] == nil)
 
         var null = try #require(base.objectValue)
-        null["reason"] = .null
-        let cleared: SuggestionReviewInput = try JSONValue.object(null).decoded()
-        #expect(cleared.reason == .value(nil))
-        #expect(try JSONValue(encoding: cleared)["reason"] == .null)
+        null["size"] = .null
+        let cleared: ExtractedPurchaseLine = try JSONValue.object(null).decoded()
+        #expect(cleared.size == .value(nil))
+        #expect(try JSONValue(encoding: cleared)["size"] == .null)
 
-        null["reason"] = "Synthetic explanation"
-        let value: SuggestionReviewInput = try JSONValue.object(null).decoded()
-        #expect(value.reason == .value("Synthetic explanation"))
-        #expect(try JSONValue(encoding: value)["reason"] == "Synthetic explanation")
+        null["size"] = "Synthetic size"
+        let value: ExtractedPurchaseLine = try JSONValue.object(null).decoded()
+        #expect(value.size == .value("Synthetic size"))
+        #expect(try JSONValue(encoding: value)["size"] == "Synthetic size")
     }
 
     @Test func nullableNamedAliasPreservesOmittedNullAndValue() throws {
@@ -181,9 +178,11 @@ struct NativeCodecTests {
     }
 
     @Test func optionalNonNullableRejectsExplicitNull() {
-        let input: JSONValue = ["operationId": "synthetic-operation", "verdict": "accept", "intent": .null]
+        let input: JSONValue = [
+            "title": "Synthetic line", "amount": .null, "lineKind": "principal", "sku": .null,
+        ]
         #expect(throws: DecodingError.self) {
-            let _: SuggestionReviewInput = try input.decoded()
+            let _: ExtractedPurchaseLine = try input.decoded()
         }
     }
 
@@ -235,8 +234,8 @@ struct NativeCodecTests {
 
     @Test func malformedKnownBooleanTaggedVariantIsADecodingFailure() {
         #expect(throws: DecodingError.self) {
-            let _: SuggestionReviewBatchOut = try JSONValue.array([
-                ["ok": false, "error": "Synthetic failure"]
+            let _: RenewCompanionImageProcessingOutput = try JSONValue.object([
+                "ok": false, "error": "Synthetic failure",
             ]).decoded()
         }
     }

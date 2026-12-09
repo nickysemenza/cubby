@@ -131,6 +131,7 @@ const IMPORT_OUTCOME_PRESENTATION = {
     color: "warning",
     glyph: { phosphor: "WarningCircle", sfSymbol: "exclamationmark.circle" },
   },
+  unresolved_exhausted: { color: "neutral-status" },
   importing: { color: "info" },
   failed: { color: "destructive" },
   unrelated: { color: "neutral-status" },
@@ -1006,6 +1007,8 @@ export const { definition, readSchemas } = defineEntityModel({
           export: "EmailImportAttempts",
         },
       },
+      // Gmail label IDs observed at sync (e.g. INBOX, SENT, DRAFT, SPAM, TRASH).
+      { key: "labelIds", kind: "text-array" },
     ],
     relations: {
       content: { one: "orderMail", field: "orderMailId", references: "id" },
@@ -1023,6 +1026,15 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         name: "Email_pending_relevance_shortcode_idx",
         on: ["shortcode"],
+        where:
+          "{deletedAt} IS NULL AND ({classification} IS NULL OR {classification} = 'uncertain')",
+      },
+      {
+        name: "Email_pending_relevance_receivedAt_idx",
+        on: [
+          { column: "receivedAt", desc: true },
+          { column: "shortcode", desc: true },
+        ],
         where:
           "{deletedAt} IS NULL AND ({classification} IS NULL OR {classification} = 'uncertain')",
       },

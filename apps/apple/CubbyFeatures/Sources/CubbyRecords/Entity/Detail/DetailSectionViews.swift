@@ -17,27 +17,21 @@ struct EntityHeroView<Actions: View>: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppModel.self) private var app
-    let machinery: MachineryModel?
-    @State private var localMachinery = MachineryModel()
-    @State private var localSubject: EntityRef?
     @State private var showingPhoto = false
     @State private var showingImageChain = false
 
-    private var displayedMachinery: MachineryModel { machinery ?? localMachinery }
     private var presentation: EntityPresentation { descriptor.presentation }
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
-    private var machinerySubject: EntityRef { .init(entity: descriptor.key, id: requestedID ?? row.id) }
     let showsTitle: Bool
     let showsNeeds: Bool
 
     init(
         descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil, showsNeeds: Bool = true,
-        requestedID: String? = nil, machinery: MachineryModel? = nil, @ViewBuilder actions: () -> Actions
+        requestedID: String? = nil, @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
-        self.machinery = machinery
         self.showsTitle = showsTitle ?? true
         self.showsNeeds = showsNeeds
         self.actions = actions()
@@ -93,21 +87,9 @@ struct EntityHeroView<Actions: View>: View {
             }
             let facts = RecordHeaderFacts(descriptor: descriptor, row: row, showsNeeds: showsNeeds)
             if facts.hasContent { facts }
-            if descriptor.key.hasRecordMachinery {
-                RecordMachineryHeader(model: displayedMachinery, subject: imageSubject)
-            }
             actions
         }
         .environment(\.logoPlate, descriptor.key.showsLogo)
-        .task(id: machinerySubject) {
-            guard machinery == nil, descriptor.key.hasRecordMachinery else { return }
-            if localSubject != machinerySubject {
-                localMachinery = MachineryModel()
-                localSubject = machinerySubject
-            }
-            guard localMachinery.output == nil else { return }
-            await localMachinery.load(app, subject: machinerySubject)
-        }
         .onChange(of: imageSubject) { _, _ in showingImageChain = false }
         .popover(isPresented: $showingImageChain) {
             NavigationStack {
@@ -181,7 +163,7 @@ struct EntityHeroView<Actions: View>: View {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                     if let currentMarker { CurrentDeviceBadge(label: currentMarker) }
                     if let kind { StatusPill(kind: kind) }
-                    if displayedMachinery.read == nil, let state { StatusPill(state: state, size: .header) }
+                    if let state { StatusPill(state: state, size: .header) }
                 }
                 .padding(.vertical, 2)
             }
@@ -430,7 +412,6 @@ struct FieldsSectionView: View {
     var summary = false
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
-    @Environment(\.detailSuggestions) private var suggestions
     @State private var resolutionReview: ResolutionActionRequest?
     @State private var inlineSession: InlineEditSession?
 
@@ -507,7 +488,6 @@ struct FieldsSectionView: View {
                     FieldValueStatus(raw: row.raw, field: field)
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
-                suggestionMarker(field)
             }
             .frame(minHeight: isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
             .modifier(inlineEntry(field))
@@ -552,13 +532,6 @@ struct FieldsSectionView: View {
     /// A save that outlives its row finishes late; it must not close another field's editor.
     private func finishEditing(_ session: InlineEditSession) {
         if inlineSession === session { inlineSession = nil }
-    }
-
-    @ViewBuilder
-    private func suggestionMarker(_ field: FieldDescriptor) -> some View {
-        if !summary, let suggestions, let pending = suggestions.pending(for: field) {
-            FieldSuggestionMarker(suggestion: pending, field: field, model: suggestions)
-        }
     }
 
     private var listRowMinimumHeight: CGFloat {

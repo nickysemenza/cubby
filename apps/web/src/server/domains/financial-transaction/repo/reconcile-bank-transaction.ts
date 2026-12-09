@@ -1,0 +1,2233 @@
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import {
+  financialTransactionKind,
+  type FinancialTransactionKind,
+} from "@cubby/schemas/financial-transaction";
+import {
+  parseEntityId,
+  type FinancialTransactionId,
+  type SourceTransactionRecordId,
+} from "@cubby/schemas/identifiers";
+import {
+  sourceOccurrenceIdentityKind,
+  sourceOccurrenceReviewState,
+} from "@cubby/schemas/source-occurrence-fields";
+import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { generateShortcode } from "@cubby/shared";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
+import { groupBy } from "es-toolkit";
+import { z } from "zod";
+
+import { shiftPlainDate } from "~/lib/household-date";
+import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import {
+  repositoryQueries,
+  repositoryTransaction,
+} from "~/server/db/repository-access.boundary";
+import { entityIdentity } from "~/server/db/retained-tables";
+import {
+  expense,
+  financialAccount,
+  financialTransaction,
+  financialTransactionAllocation,
+  ledgerParty,
+  searchDocument,
+  sourceTransactionRecord,
+  transactionImport,
+  vendor,
+} from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
+import {
+  POSTING_WINDOW_DAYS,
+  withinPostingDateWindow,
+} from "~/server/domains/financial-transaction/policy/settlement-window";
+import {
+  canonicalDescriptor,
+  deduplicateSourceAliases,
+  descriptionAlias,
+  externalAlias,
+  matchStatementAccount,
+  type StatementAccountCandidate,
+} from "~/server/domains/financial-transaction/policy/statement-account";
+import {
+  crossSourceCopyGroup,
+  matchesCopyDateAndDescriptor,
+  matchesExactTwin,
+  renamedAccountCopyGroup,
+  renamedCopyStandIns,
+  type RenamedCopy,
+  type StatementCopy,
+} from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
+import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
+import { matchTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
+import {
+  dismissNeedsYouForRecord,
+  upsertNeedsYouQuestion,
+} from "~/server/domains/needs-you/repo/needs-you";
+import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import { resolveRawDescription } from "~/server/domains/transaction-import/policy/source-intake-plan";
+import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
+import {
+  statementEffectiveMovement,
+  statementLoanInput,
+} from "~/server/domains/transaction-import/policy/statement-effective-movement";
+import {
+  decideStatementKind,
+  ownAccountNamed,
+  statementTransactionKind,
+  type OwnAccount,
+} from "~/server/domains/transaction-import/policy/statement-transaction-kind";
+import { independentBankEvents } from "~/server/domains/transaction-import/repo/statement-evidence";
+import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
+import { createAppError } from "~/server/errors/app-error";
+import {
+  computeChanges,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
+
+const uuidSchema = z.uuid();
+const SPENDING_DOWNSTREAM_KINDS = new Set<FinancialTransactionKind>([
+  "purchase",
+  "fee",
+  "refund",
+]);
+
+export type BankAttachmentRule =
+  | "member_decision"
+  | "one_to_one_copy"
+  | "legacy_provider_upgrade"
+  | "renamed_account_reexport"
+  | "historical_evidence_alias"
+  | "exact_twin";
+
+export type ReconcileBankTransactionOptions = {
+  actor?: ActorContext;
+  /** Optional model/caller classification hint when statement category is generic. */
+  kindHint?: FinancialTransactionKind | null;
+  /** Optional counterparty hint ("person" | "business"). */
+  counterpartyHint?: "person" | "business" | null;
+  /** Skip downstream `matchTransferPair` / `reconcilePurchaseOrder` convergence. */
+  skipDownstream?: boolean;
+};
+
+export type ReconcileBankTransactionResult =
+  | {
+      kind: "skipped";
+      reason:
+        | "not_current"
+        | "rejected"
+        | "review_state_not_ready"
+        | "accepted_transaction_inactive"
+        | "zero_amount";
+    }
+  | {
+      kind: "needs_account";
+      sourceRecordId: string;
+      clusterKey: string;
+      aliasKey: string | null;
+    }
+  | {
+      kind: "needs_review";
+      sourceRecordId: string;
+      reason: string;
+    }
+  | {
+      kind: "ambiguous_duplicate";
+      sourceRecordId: string;
+      candidateIds: string[];
+    }
+  | {
+      kind: "attached";
+      sourceRecordId: string;
+      transactionId: string;
+      transactionShortcode: string;
+      rule: BankAttachmentRule;
+    }
+  | {
+      kind: "created";
+      sourceRecordId: string;
+      transactionId: string;
+      transactionShortcode: string;
+      transactionKind: FinancialTransactionKind;
+    }
+  | {
+      kind: "updated";
+      sourceRecordId: string;
+      transactionId: string;
+      transactionShortcode: string;
+      changed: boolean;
+    };
+
+export type MergeTwinFinancialTransactionsResult = {
+  merged: true;
+  keepId: FinancialTransactionId;
+  keepShortcode: string;
+  loserId: FinancialTransactionId;
+  loserShortcode: string;
+  repointedAllocations: number;
+  repointedSourceRecords: number;
+  repointedExpenses: number;
+};
+
+export type StatementAccountRow = {
+  source: string;
+  descriptor: string;
+  providerAccountId: string | null;
+  date: string | null;
+};
+
+/**
+ * Stable cluster/alias key for a statement account observation.
+ * Matches `standingFactKey("statementAccountAlias", ...)` without kernel dependencies.
+ */
+export function computeObservationAliasKey(row: {
+  source: string;
+  descriptor: string;
+  providerAccountId: string | null;
+}): string | null {
+  if (row.providerAccountId) {
+    return externalAlias(row.source, row.providerAccountId);
+  }
+  if (row.descriptor.trim().length > 0) {
+    return descriptionAlias(row.source, row.descriptor);
+  }
+  return null;
+}
+
+export type BankRecordGuardRecord = {
+  id: string;
+  eventId: string;
+  deletedAt: Date | null;
+  disposition: string;
+  withdrawnAt: Date | null;
+  retiredAt: Date | null;
+  supersededByEventId: string | null;
+};
+
+export type BankRecordGuardOwner = {
+  id: string;
+  currentObservationId: string | null;
+  disposition: string;
+  withdrawnAt: Date | null;
+  retiredAt: Date | null;
+  supersededByEventId: string | null;
+};
+
+/**
+ * Strict current-row guard for `SourceTransactionRecord` (ADR 0036).
+ * Prevents non-current observations (`current = false`), deleted/withdrawn/retired/
+ * superseded rows, and ignored rows from ever opening `"the financial account"` holds.
+ */
+export function evaluateBankRecordCurrentGuard(input: {
+  record: BankRecordGuardRecord | null;
+  owner: BankRecordGuardOwner | null;
+  effectiveCurrentObservationId: string | null;
+  effectiveDisposition: string;
+}): { current: true } | { current: false; reason: string } {
+  const { record, owner, effectiveCurrentObservationId, effectiveDisposition } =
+    input;
+  if (!record || !owner) {
+    return { current: false, reason: "missing_record" };
+  }
+  if (record.deletedAt !== null) {
+    return { current: false, reason: "deleted" };
+  }
+  if (record.withdrawnAt !== null || owner.withdrawnAt !== null) {
+    return { current: false, reason: "withdrawn" };
+  }
+  if (record.retiredAt !== null || owner.retiredAt !== null) {
+    return { current: false, reason: "retired" };
+  }
+  if (
+    record.supersededByEventId !== null ||
+    owner.supersededByEventId !== null
+  ) {
+    return { current: false, reason: "superseded" };
+  }
+  if (
+    record.disposition !== "open" ||
+    owner.disposition !== "open" ||
+    effectiveDisposition !== "open"
+  ) {
+    return { current: false, reason: "not_open" };
+  }
+  if (
+    effectiveCurrentObservationId === null ||
+    record.id !== effectiveCurrentObservationId
+  ) {
+    return { current: false, reason: "not_current_observation" };
+  }
+  return { current: true };
+}
+
+export type BankAccountCandidate = StatementAccountCandidate & {
+  id: string;
+  shortcode: string;
+  name: string;
+};
+
+/**
+ * Deterministic account resolution order:
+ * 1. Latest `Decision` `assignment:accountId`
+ * 2. Existing live `FinancialTransaction.accountId`
+ * 3. `matchStatementAccount()` alias match (`account_alias`)
+ * 4. Stored `SourceTransactionRecord.accountId`
+ * 5. `matchStatementAccount()` card last-4 match (`card_last_four`)
+ */
+export function resolveDeterministicBankAccount<
+  A extends BankAccountCandidate,
+>(input: {
+  decidedAccountIdOrCode: string | null;
+  decisionCleared: boolean;
+  existingTransactionAccountId: string | null;
+  ownerAccountId: string | null;
+  statementRow: StatementAccountRow;
+  accounts: readonly A[];
+}):
+  | {
+      kind: "resolved";
+      account: A;
+      source:
+        | "decision"
+        | "existing_transaction"
+        | "account_alias"
+        | "owner_account"
+        | "card_last_four";
+    }
+  | { kind: "unmapped"; ambiguousCandidates: A[] } {
+  if (input.decisionCleared) {
+    return { kind: "unmapped", ambiguousCandidates: [] };
+  }
+  if (input.decidedAccountIdOrCode !== null) {
+    const decided = input.accounts.find(
+      (a) =>
+        a.id === input.decidedAccountIdOrCode ||
+        a.shortcode === input.decidedAccountIdOrCode,
+    );
+    if (decided) {
+      return { kind: "resolved", account: decided, source: "decision" };
+    }
+    return { kind: "unmapped", ambiguousCandidates: [] };
+  }
+  if (input.existingTransactionAccountId !== null) {
+    const existing = input.accounts.find(
+      (a) => a.id === input.existingTransactionAccountId,
+    );
+    if (existing) {
+      return {
+        kind: "resolved",
+        account: existing,
+        source: "existing_transaction",
+      };
+    }
+  }
+
+  const normalizedAccounts = input.accounts.map((account) => ({
+    ...account,
+    sourceAliases: deduplicateSourceAliases(account.sourceAliases),
+  }));
+  const match = matchStatementAccount(input.statementRow, normalizedAccounts);
+  const resolveOriginal = (matched: A) =>
+    input.accounts.find((a) => a.id === matched.id) ?? matched;
+
+  if (match.kind === "matched" && match.rule === "account_alias") {
+    return {
+      kind: "resolved",
+      account: resolveOriginal(match.account),
+      source: "account_alias",
+    };
+  }
+  if (input.ownerAccountId !== null) {
+    const stored = input.accounts.find((a) => a.id === input.ownerAccountId);
+    if (stored) {
+      return { kind: "resolved", account: stored, source: "owner_account" };
+    }
+  }
+  if (match.kind === "matched") {
+    return {
+      kind: "resolved",
+      account: resolveOriginal(match.account),
+      source: "card_last_four",
+    };
+  }
+  return {
+    kind: "unmapped",
+    ambiguousCandidates:
+      match.kind === "ambiguous" ? match.candidates.map(resolveOriginal) : [],
+  };
+}
+
+export type BankDedupCandidate = {
+  id: string;
+  shortcode: string;
+  accountId: string;
+  amount: bigint;
+  status: string;
+  postedDate: string | null;
+  transactionDate: string | null;
+  rawDescription: string | null;
+  merchant: string | null;
+};
+
+export type BankDedupPeer = {
+  occurrenceId: string;
+  source: string;
+  identityKind: string | null;
+  reviewState: string;
+  disposition: string;
+  statementDate: string;
+  providerAmount: bigint;
+  rawDescription: string | null;
+  merchant: string | null;
+  accountDescriptor: string | null;
+  batchId: string;
+  transactionId: string | null;
+  onSameAccount: boolean;
+  deferredToProviderId: string | null;
+};
+
+export type BankDedupInput = {
+  owner: {
+    id: string;
+    source: string;
+    identityKind: string | null;
+    reviewState: string;
+    disposition: string;
+  };
+  observation: {
+    statementDate: string;
+    providerAmount: bigint;
+    rawDescription: string | null;
+    merchant: string | null;
+    accountDescriptor: string | null;
+    batchId: string;
+  };
+  candidates: readonly BankDedupCandidate[];
+  peers: readonly BankDedupPeer[];
+  sameSourceTargetIds: ReadonlySet<string>;
+  independentTargetIds: ReadonlySet<string>;
+  acceptedCandidateIds: ReadonlySet<string>;
+  historicalTargetIds: ReadonlySet<string>;
+  legacyProviderPartnerTxId: string | null;
+  sameDecisionTxIds: ReadonlySet<string>;
+  distinctDecisionTxIds: ReadonlySet<string>;
+};
+
+function perSourcePeersValid(
+  list: readonly BankDedupPeer[],
+  targetId: string,
+): boolean {
+  const bySource = groupBy(list, (p) => p.source);
+  return Object.values(bySource).every((group) => {
+    const unbookedInSource = group.filter((p) => !p.transactionId);
+    if (unbookedInSource.length === 0) {
+      return group.every((p) => p.transactionId === targetId);
+    }
+    return group.length === 1;
+  });
+}
+
+function asStatementCopy(
+  peer: BankDedupPeer,
+): StatementCopy & { accountDescriptor: string | null; bookable: boolean } {
+  return {
+    occurrenceId: peer.occurrenceId,
+    source: peer.source,
+    identityKind: peer.identityKind,
+    accepted: peer.transactionId !== null,
+    statementDate: peer.statementDate,
+    providerAmount: peer.providerAmount,
+    rawDescription: peer.rawDescription,
+    merchant: peer.merchant,
+    transactionId: peer.transactionId,
+    accountDescriptor: peer.accountDescriptor,
+    bookable:
+      peer.reviewState === "ready" &&
+      peer.disposition === "open" &&
+      !peer.deferredToProviderId &&
+      peer.onSameAccount,
+  };
+}
+
+/**
+ * Pure bank statement deduplication and `#2809` legacy/positioned upgrade
+ * evaluator reusing `crossSourceCopyGroup`, `renamedAccountCopyGroup`,
+ * `renamedCopyStandIns`, `matchesCopyDateAndDescriptor`, and `matchesExactTwin`.
+ *
+ * Returns `{ kind: "attach" }` ONLY for proven 1:1 copies/upgrades,
+ * `{ kind: "ambiguous" }` for genuine multi-candidate or unproven overlaps,
+ * and `{ kind: "create_new" }` when no candidate conflicts.
+ */
+export function evaluateBankDedup(
+  input: BankDedupInput,
+):
+  | { kind: "attach"; candidate: BankDedupCandidate; rule: BankAttachmentRule }
+  | { kind: "ambiguous"; candidates: BankDedupCandidate[] }
+  | { kind: "create_new" } {
+  const { owner, observation } = input;
+  const open = input.candidates.filter(
+    (row) =>
+      row.status !== "void" &&
+      !input.distinctDecisionTxIds.has(row.id) &&
+      !input.independentTargetIds.has(row.id),
+  );
+  if (open.length === 0) return { kind: "create_new" };
+
+  // 1. Explicit member "same" decision.
+  const memberSame = open.filter((row) => input.sameDecisionTxIds.has(row.id));
+  if (memberSame.length === 1) {
+    return {
+      kind: "attach",
+      candidate: memberSame[0]!,
+      rule: "member_decision",
+    };
+  }
+  if (memberSame.length > 1) {
+    return { kind: "ambiguous", candidates: memberSame };
+  }
+
+  const selfRenamed: RenamedCopy = {
+    occurrenceId: owner.id,
+    source: owner.source,
+    identityKind: owner.identityKind,
+    accepted: false,
+    statementDate: observation.statementDate,
+    providerAmount: observation.providerAmount,
+    rawDescription: observation.rawDescription,
+    merchant: observation.merchant,
+    transactionId: null,
+    accountDescriptor: observation.accountDescriptor,
+    bookable: owner.disposition === "open" && owner.reviewState === "ready",
+  };
+  const renamedRows: RenamedCopy[] = input.peers.map(asStatementCopy);
+  const renamedGroup = renamedAccountCopyGroup(selfRenamed, renamedRows);
+  const renamedTargets = [
+    ...new Set(
+      (renamedGroup ?? []).flatMap((m) =>
+        m.transactionId ? [m.transactionId] : [],
+      ),
+    ),
+  ];
+  const standIns = renamedCopyStandIns([selfRenamed, ...renamedRows]);
+  const activePeers = input.peers.filter(
+    (p) => !p.deferredToProviderId && !standIns.has(p.occurrenceId),
+  );
+
+  // 2. Cross-source 1:1 copy group proof.
+  const copyGroup = crossSourceCopyGroup(
+    selfRenamed,
+    activePeers
+      .filter(
+        (p) =>
+          p.reviewState === "ready" &&
+          p.disposition === "open" &&
+          p.providerAmount === observation.providerAmount &&
+          p.onSameAccount,
+      )
+      .map(asStatementCopy),
+  );
+  const copyTargets = [
+    ...new Set(
+      (copyGroup ?? []).flatMap((m) =>
+        m.transactionId ? [m.transactionId] : [],
+      ),
+    ),
+  ];
+  const copyTarget = copyTargets.length === 1 ? copyTargets[0]! : null;
+
+  const isCopy = (row: BankDedupCandidate): boolean =>
+    !input.sameSourceTargetIds.has(row.id) &&
+    matchesCopyDateAndDescriptor(observation, row) &&
+    (row.id === copyTarget ||
+      (activePeers.some(
+        (p) => p.transactionId === row.id && p.source !== owner.source,
+      ) &&
+        activePeers.every(
+          (p) =>
+            p.reviewState === "ready" &&
+            p.providerAmount === observation.providerAmount &&
+            (p.transactionId === null || p.transactionId === row.id) &&
+            p.source !== owner.source,
+        ) &&
+        perSourcePeersValid(activePeers, row.id)));
+
+  if (open.length === 1 && isCopy(open[0]!)) {
+    return { kind: "attach", candidate: open[0]!, rule: "one_to_one_copy" };
+  }
+  const copied = open.find((row) => row.id === copyTarget && isCopy(row));
+  if (copied) {
+    return { kind: "attach", candidate: copied, rule: "one_to_one_copy" };
+  }
+
+  // 3. `#2809` legacy/positioned <-> provider unique v1 alias upgrade.
+  if (input.legacyProviderPartnerTxId) {
+    const partnerTarget = open.find(
+      (row) => row.id === input.legacyProviderPartnerTxId,
+    );
+    if (partnerTarget) {
+      return {
+        kind: "attach",
+        candidate: partnerTarget,
+        rule: "legacy_provider_upgrade",
+      };
+    }
+  }
+
+  // 4. Same-source renamed-account re-export proof.
+  const isRenamedAccountReexport = (row: BankDedupCandidate): boolean => {
+    if (renamedTargets.length === 1 && renamedTargets[0] === row.id) {
+      return true;
+    }
+    if (
+      (owner.identityKind !== "legacy" &&
+        owner.identityKind !== "positioned") ||
+      owner.reviewState !== "ready" ||
+      owner.disposition !== "open"
+    ) {
+      return false;
+    }
+    const ownNorm = canonicalDescriptor(observation.rawDescription ?? "");
+    if (!ownNorm.length) return false;
+    const sameDaySameSource = input.peers.filter(
+      (p) =>
+        p.source === owner.source &&
+        p.statementDate === observation.statementDate &&
+        p.providerAmount === observation.providerAmount,
+    );
+    if (sameDaySameSource.length !== 1) return false;
+    const [peer] = sameDaySameSource;
+    return (
+      !!peer &&
+      peer.transactionId === row.id &&
+      peer.reviewState === "ready" &&
+      peer.disposition === "open" &&
+      peer.batchId !== observation.batchId &&
+      peer.accountDescriptor !== observation.accountDescriptor &&
+      canonicalDescriptor(peer.rawDescription ?? "") === ownNorm
+    );
+  };
+
+  const renamed = open.filter(isRenamedAccountReexport);
+  if (
+    renamed.length === 1 &&
+    (open.length === 1 || renamedTargets.includes(renamed[0]!.id))
+  ) {
+    return {
+      kind: "attach",
+      candidate: renamed[0]!,
+      rule: "renamed_account_reexport",
+    };
+  }
+
+  // 5. Unique direct historical FinancialEvidenceAlias match.
+  if (input.historicalTargetIds.size === 1 && owner.reviewState === "ready") {
+    const [historicalId] = input.historicalTargetIds;
+    if (historicalId && !input.sameSourceTargetIds.has(historicalId)) {
+      const historical = open.find((row) => row.id === historicalId);
+      if (historical) {
+        return {
+          kind: "attach",
+          candidate: historical,
+          rule: "historical_evidence_alias",
+        };
+      }
+    }
+  }
+
+  // 6. Exact twin (manual/legacy unowned transaction matching exact date & descriptor).
+  const twins = open.filter((row) => matchesExactTwin(observation, row));
+  if (twins.length === 1) {
+    const twin = twins[0]!;
+    const claimed =
+      input.acceptedCandidateIds.has(twin.id) ||
+      input.sameSourceTargetIds.has(twin.id) ||
+      input.peers.some((p) => p.transactionId === twin.id);
+    const copyIds = new Set((copyGroup ?? []).map((m) => m.occurrenceId));
+    const contestedByPeer = activePeers.some(
+      (p) =>
+        !p.transactionId &&
+        !copyIds.has(p.occurrenceId) &&
+        p.providerAmount === observation.providerAmount &&
+        matchesExactTwin(p, twin),
+    );
+    if (!claimed && !contestedByPeer) {
+      return { kind: "attach", candidate: twin, rule: "exact_twin" };
+    }
+  }
+
+  // Remaining open candidates could not be proven 1:1 -> ask member via NeedsYouQuestion.
+  return { kind: "ambiguous", candidates: open };
+}
+
+export type TwinMergeValidationInput = {
+  keeper: {
+    id: string;
+    accountId: string;
+    amount: bigint;
+    kind: string;
+    ledgerTransferId: string | null;
+    deletedAt: Date | null;
+  };
+  loser: {
+    id: string;
+    accountId: string;
+    amount: bigint;
+    kind: string;
+    ledgerTransferId: string | null;
+    deletedAt: Date | null;
+  };
+  keeperAllocationCount: number;
+  loserAllocationCount: number;
+};
+
+/**
+ * Pure validation for `#2655` direct twin FinancialTransaction merge.
+ * Requires two distinct live transactions on the same account with identical
+ * movement and kind, outside any LedgerTransfer, and at most one side holding
+ * live spending allocations.
+ */
+export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
+  | { ok: true }
+  | {
+      ok: false;
+      code: "MERGE_SELF_REFERENCE" | "CONSTRAINT_VIOLATION";
+      message: string;
+    } {
+  const { keeper, loser } = input;
+  if (keeper.id === loser.id) {
+    return {
+      ok: false,
+      code: "MERGE_SELF_REFERENCE",
+      message: "Cannot merge a financial transaction into itself.",
+    };
+  }
+  if (keeper.deletedAt !== null || loser.deletedAt !== null) {
+    return {
+      ok: false,
+      code: "CONSTRAINT_VIOLATION",
+      message: "Both financial transactions must be live to merge.",
+    };
+  }
+  if (keeper.ledgerTransferId !== null || loser.ledgerTransferId !== null) {
+    return {
+      ok: false,
+      code: "CONSTRAINT_VIOLATION",
+      message:
+        "Cannot merge transactions linked to a transfer pair; unlink the transfer first.",
+    };
+  }
+  if (
+    keeper.accountId !== loser.accountId ||
+    keeper.amount !== loser.amount ||
+    keeper.kind !== loser.kind
+  ) {
+    return {
+      ok: false,
+      code: "CONSTRAINT_VIOLATION",
+      message:
+        "Twin transaction merge requires the same account, movement amount, and kind.",
+    };
+  }
+  if (input.keeperAllocationCount > 0 && input.loserAllocationCount > 0) {
+    return {
+      ok: false,
+      code: "CONSTRAINT_VIOLATION",
+      message:
+        "Both transactions already hold spending allocations; reconcile them before merging.",
+    };
+  }
+  return { ok: true };
+}
+
+type EnrichedAccount = typeof financialAccount.$inferSelect & {
+  ledgerParty: typeof ledgerParty.$inferSelect | null;
+  vendorName: string | null;
+  vendorAliases: string[] | null;
+  institutions: string[];
+};
+
+async function loadLiveEnrichedAccounts(
+  tx: Database,
+): Promise<EnrichedAccount[]> {
+  const q = repositoryQueries(tx);
+  const accounts = await q
+    .select()
+    .from(financialAccount)
+    .where(notDeleted(financialAccount));
+
+  const vendorIds = [
+    ...new Set(
+      accounts
+        .map((a) => a.providerVendorId)
+        .filter((id): id is NonNullable<typeof id> => id !== null),
+    ),
+  ];
+  const partyIds = [
+    ...new Set(
+      accounts
+        .map((a) => a.ledgerPartyId)
+        .filter((id): id is NonNullable<typeof id> => id !== null),
+    ),
+  ];
+  const [vendors, parties] = await Promise.all([
+    vendorIds.length > 0
+      ? q
+          .select()
+          .from(vendor)
+          .where(and(inArray(vendor.id, vendorIds), notDeleted(vendor)))
+      : Promise.resolve([]),
+    partyIds.length > 0
+      ? q
+          .select()
+          .from(ledgerParty)
+          .where(
+            and(inArray(ledgerParty.id, partyIds), notDeleted(ledgerParty)),
+          )
+      : Promise.resolve([]),
+  ]);
+  const vendorById = new Map(vendors.map((v) => [v.id, v]));
+  const partyById = new Map(parties.map((p) => [p.id, p]));
+
+  return accounts.map((row) => {
+    const issuer = row.providerVendorId
+      ? (vendorById.get(row.providerVendorId) ?? null)
+      : null;
+    return {
+      ...row,
+      ledgerParty: row.ledgerPartyId
+        ? (partyById.get(row.ledgerPartyId) ?? null)
+        : null,
+      vendorName: row.identity.kind === "loan" ? (issuer?.name ?? null) : null,
+      vendorAliases:
+        row.identity.kind === "loan" ? (issuer?.aliases ?? null) : null,
+      institutions: issuer ? [issuer.name, ...issuer.aliases] : [],
+    };
+  });
+}
+
+function latestDecision(
+  rows: readonly (typeof decision.$inferSelect)[],
+  channel: string,
+  slot: string,
+): typeof decision.$inferSelect | undefined {
+  return rows.find((d) => d.channel === channel && d.slot === slot);
+}
+
+async function loadLegacyProviderPartnerTxId(
+  tx: Database,
+  owner: typeof sourceTransactionRecord.$inferSelect,
+): Promise<string | null> {
+  const isLegacy =
+    owner.identityKind === sourceOccurrenceIdentityKind.enum.legacy ||
+    owner.identityKind === sourceOccurrenceIdentityKind.enum.positioned;
+  const isProvider =
+    owner.identityKind === sourceOccurrenceIdentityKind.enum.provider;
+  if (!isLegacy && !isProvider) return null;
+
+  const q = repositoryQueries(tx);
+  const { rows } = await q.execute<{
+    partnerId: string;
+    partnerTxId: string | null;
+  }>(sql`
+    WITH scope_obs AS (
+      SELECT r.id AS "observationId"
+      FROM "SourceTransactionRecord" r
+      WHERE r."eventId" = ${owner.id}::uuid
+        AND ${notDeleted("r")}
+    ),
+    v1_keys AS (
+      SELECT DISTINCT a.source, a.value
+      FROM "FinancialEvidenceAlias" a
+      WHERE (
+        a."eventId" = ${owner.id}::uuid
+        OR a."observationId" IN (SELECT "observationId" FROM scope_obs)
+      )
+        AND ${notDeleted("a")}
+        AND a.value LIKE 'v1:%'
+    ),
+    v1_members AS (
+      SELECT DISTINCT
+        k.source,
+        k.value,
+        m.id AS "occurrenceId",
+        m."identityKind",
+        m."reviewState",
+        m."acceptedTransactionId",
+        m_head."amountMinor"
+      FROM v1_keys k
+      JOIN "FinancialEvidenceAlias" a
+        ON a.source = k.source
+       AND a.value = k.value
+       AND ${notDeleted("a")}
+      LEFT JOIN "SourceTransactionRecord" r
+        ON r.id = a."observationId"
+       AND ${notDeleted("r")}
+      -- includes-deleted: anchor event lifecycle uses retiredAt
+      JOIN "SourceTransactionRecord" m
+        ON m.id = COALESCE(a."eventId", r."eventId")
+       AND m.id = m."eventId"
+       AND m.source = k.source
+       AND m."retiredAt" IS NULL
+       AND m."withdrawnAt" IS NULL
+       AND m."supersededByEventId" IS NULL
+       AND m.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, "open")}
+      JOIN "SourceTransactionRecord" m_head
+        ON m_head.id = m."currentObservationId"
+       AND ${notDeleted("m_head")}
+    ),
+    strict_pairs AS (
+      SELECT
+        min(CASE WHEN "occurrenceId" <> ${owner.id}::uuid THEN "occurrenceId"::text END) AS "partnerId",
+        min(CASE WHEN "occurrenceId" <> ${owner.id}::uuid THEN "acceptedTransactionId"::text END) AS "partnerTxId"
+      FROM v1_members
+      GROUP BY source, value
+      HAVING count(*) = 2
+         AND count(*) FILTER (WHERE "occurrenceId" = ${owner.id}::uuid AND "reviewState" = ${sqlEnumConstant(sourceOccurrenceReviewState, "ready")}) = 1
+         AND count(*) FILTER (WHERE "identityKind" IN (${sqlEnumConstant(sourceOccurrenceIdentityKind, "legacy")}, ${sqlEnumConstant(sourceOccurrenceIdentityKind, "positioned")}) AND "reviewState" = ${sqlEnumConstant(sourceOccurrenceReviewState, "ready")}) = 1
+         AND count(*) FILTER (WHERE "identityKind" = ${sqlEnumConstant(sourceOccurrenceIdentityKind, "provider")} AND "reviewState" = ${sqlEnumConstant(sourceOccurrenceReviewState, "ready")}) = 1
+         AND count(DISTINCT "amountMinor") = 1
+    )
+    SELECT DISTINCT "partnerId", "partnerTxId"
+    FROM strict_pairs
+    WHERE "partnerId" IS NOT NULL
+  `);
+
+  if (rows.length !== 1) return null;
+  return rows[0]?.partnerTxId ?? null;
+}
+
+async function loadHistoricalAliasTargets(
+  tx: Database,
+  ownerId: SourceTransactionRecordId,
+): Promise<Set<string>> {
+  const q = repositoryQueries(tx);
+  const { rows } = await q.execute<{ transactionId: string }>(sql`
+    WITH scope_obs AS (
+      SELECT r.id AS "observationId"
+      FROM "SourceTransactionRecord" r
+      WHERE r."eventId" = ${ownerId}::uuid
+        AND ${notDeleted("r")}
+    ),
+    evidence AS (
+      SELECT a.source, a.value
+      FROM "FinancialEvidenceAlias" a
+      WHERE a."eventId" = ${ownerId}::uuid
+        AND ${notDeleted("a")}
+      UNION
+      SELECT a.source, a.value
+      FROM scope_obs s
+      JOIN "FinancialEvidenceAlias" a ON a."observationId" = s."observationId"
+      WHERE ${notDeleted("a")}
+    )
+    SELECT DISTINCT b."historicalTransactionId"::text AS "transactionId"
+    FROM evidence e
+    JOIN "FinancialEvidenceAlias" b
+      ON b.source = e.source
+     AND b.value = e.value
+     AND b.kind = ${"transaction_ref"}
+     AND b."historicalTransactionId" IS NOT NULL
+     AND ${notDeleted("b")}
+    JOIN "FinancialTransaction" ft
+      ON ft.id = b."historicalTransactionId"
+     AND ${notDeleted("ft")}
+  `);
+  return new Set(rows.map((r) => r.transactionId));
+}
+
+async function loadMerchantHistoryKind(
+  tx: Database,
+  merchant: string | null,
+  amountMinor: bigint,
+  excludeTransactionId: string | null,
+): Promise<FinancialTransactionKind | "mixed" | null> {
+  if (!merchant || !merchant.trim()) return null;
+  const targetKey = statementMerchantKey(merchant);
+  if (!targetKey) return null;
+  const q = repositoryQueries(tx);
+  const rows = await q
+    .select({
+      id: financialTransaction.id,
+      kind: financialTransaction.kind,
+      amount: financialTransaction.amount,
+      merchant: financialTransaction.merchant,
+    })
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        ne(financialTransaction.status, "void"),
+        sql`${financialTransaction.merchant} IS NOT NULL`,
+      ),
+    )
+    .limit(500);
+
+  const direction = amountMinor > 0n ? 1 : amountMinor < 0n ? -1 : 0;
+  const kinds = new Set<FinancialTransactionKind>();
+  for (const row of rows) {
+    if (excludeTransactionId && row.id === excludeTransactionId) continue;
+    if (!row.merchant || statementMerchantKey(row.merchant) !== targetKey) {
+      continue;
+    }
+    const rowDir = row.amount > 0n ? 1 : row.amount < 0n ? -1 : 0;
+    if (direction !== 0 && rowDir !== 0 && rowDir !== direction) continue;
+    kinds.add(row.kind);
+  }
+  if (kinds.size === 0) return null;
+  if (kinds.size > 1) return "mixed";
+  return [...kinds][0]!;
+}
+
+async function runDownstreamConvergence(
+  tx: Database,
+  ft: { id: FinancialTransactionId; kind: FinancialTransactionKind },
+  actor: ActorContext,
+  skipDownstream?: boolean,
+): Promise<void> {
+  if (skipDownstream) return;
+  if (isTransferPairKind(ft.kind)) {
+    await matchTransferPair(tx, ft.id, { actor });
+  } else if (SPENDING_DOWNSTREAM_KINDS.has(ft.kind)) {
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: ft.id },
+      { actor },
+    );
+  }
+}
+
+function buildStatementRow(
+  observation: typeof sourceTransactionRecord.$inferSelect,
+): StatementAccountRow {
+  return {
+    source: observation.source,
+    descriptor: observation.accountDescriptor,
+    providerAccountId: statementProviderAccountId(
+      observation.source,
+      observation.providerAccountId,
+      observation.providerData,
+    ),
+    date: observation.statementDate,
+  };
+}
+
+async function openUnmappedAccountQuestion(
+  tx: Database,
+  input: {
+    record: typeof sourceTransactionRecord.$inferSelect;
+    owner: typeof sourceTransactionRecord.$inferSelect;
+    row: StatementAccountRow;
+    accounts: readonly EnrichedAccount[];
+    ambiguousCandidates: readonly EnrichedAccount[];
+  },
+): Promise<ReconcileBankTransactionResult> {
+  const { record, owner, row, accounts, ambiguousCandidates } = input;
+  const aliasKey = computeObservationAliasKey(row);
+  const clusterKey = aliasKey
+    ? `unmapped-account:${aliasKey}`
+    : `unmapped-account:record:${record.id}`;
+  const offeredIds = new Set(ambiguousCandidates.map((a) => a.id));
+  const orderedAccounts = [
+    ...ambiguousCandidates,
+    ...[...accounts]
+      .filter((a) => !offeredIds.has(a.id))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  ];
+  const descriptorLabel = record.accountDescriptor.trim();
+  const prompt = descriptorLabel
+    ? `Which financial account is "${descriptorLabel}" (${record.source})?`
+    : `Which financial account does this ${record.source} statement record belong to?`;
+
+  await upsertNeedsYouQuestion(tx, {
+    dedupeKey: `unmapped_account:sourceTransactionRecord:${record.id}`,
+    kind: "unmapped_account",
+    clusterKey,
+    prompt,
+    primaryEntity: "sourceTransactionRecord",
+    primaryEntityId: record.id,
+    primaryShortcode: record.shortcode,
+    actions: orderedAccounts.map((acc) => ({
+      id: `map_account:${acc.id}`,
+      label: aliasKey
+        ? `Use ${acc.name} for this source account`
+        : `Use ${acc.name}`,
+      kind: "map_account",
+      payload: {
+        accountId: acc.id,
+        accountShortcode: acc.shortcode,
+        source: record.source,
+        accountDescriptor: record.accountDescriptor,
+        descriptor: record.accountDescriptor,
+        providerAccountId: row.providerAccountId,
+        aliasKey,
+        standing: Boolean(aliasKey),
+      },
+    })),
+    metadata: {
+      source: record.source,
+      accountDescriptor: record.accountDescriptor,
+      providerAccountId: row.providerAccountId,
+      aliasKey,
+      eventId: owner.id,
+    },
+  });
+  return {
+    kind: "needs_account",
+    sourceRecordId: record.id,
+    clusterKey,
+    aliasKey,
+  };
+}
+
+async function refreshAcceptedBankTransaction(
+  tx: Database,
+  input: {
+    record: typeof sourceTransactionRecord.$inferSelect;
+    acceptedTx: typeof financialTransaction.$inferSelect;
+    resolvedAccount: EnrichedAccount;
+    observationDescription: string;
+    dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
+    decisions: readonly (typeof decision.$inferSelect)[];
+    actor: ActorContext;
+    skipDownstream?: boolean;
+  },
+): Promise<ReconcileBankTransactionResult> {
+  const {
+    record,
+    acceptedTx,
+    resolvedAccount,
+    observationDescription,
+    dateKind,
+    decisions,
+    actor,
+    skipDownstream,
+  } = input;
+  const q = repositoryQueries(tx);
+  const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
+  const nextStatus = record.providerStatus ?? acceptedTx.status;
+  const nextPostedDate =
+    dateKind === "posted" ? record.statementDate : acceptedTx.postedDate;
+  const nextTransactionDate =
+    dateKind === "transaction"
+      ? record.statementDate
+      : acceptedTx.transactionDate;
+  const kindDecision = latestDecision(decisions, "assignment", "kind");
+  const parsedKindDecision =
+    kindDecision?.kind === "set"
+      ? financialTransactionKind.safeParse(kindDecision.value)
+      : null;
+  const nextKind = parsedKindDecision?.success
+    ? parsedKindDecision.data
+    : acceptedTx.kind;
+
+  const patchValues = {
+    accountId: nextAccountId,
+    kind: nextKind,
+    status: nextStatus,
+    transactionDate: nextTransactionDate,
+    postedDate: nextPostedDate,
+    merchant: acceptedTx.merchant ?? record.merchant ?? null,
+    rawDescription:
+      acceptedTx.rawDescription ?? (observationDescription || null),
+    sourceCategory: acceptedTx.sourceCategory ?? record.sourceCategory ?? null,
+  };
+  const changes = computeChanges(acceptedTx, patchValues, [
+    "accountId",
+    "kind",
+    "status",
+    "transactionDate",
+    "postedDate",
+    "merchant",
+    "rawDescription",
+    "sourceCategory",
+  ]);
+
+  if (changes) {
+    await q
+      .update(financialTransaction)
+      .set({ ...patchValues, updatedAt: new Date() })
+      .where(eq(financialTransaction.id, acceptedTx.id));
+    await logAuditEntry(tx, actor, {
+      entityKind: "financialTransaction",
+      entityId: acceptedTx.id,
+      action: "update",
+      changes,
+    });
+  }
+  await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id);
+  await runDownstreamConvergence(
+    tx,
+    { id: acceptedTx.id, kind: nextKind },
+    actor,
+    skipDownstream,
+  );
+  return {
+    kind: "updated",
+    sourceRecordId: record.id,
+    transactionId: acceptedTx.id,
+    transactionShortcode: acceptedTx.shortcode,
+    changed: Boolean(changes),
+  };
+}
+
+async function loadBankDedupContext(
+  tx: Database,
+  input: {
+    owner: typeof sourceTransactionRecord.$inferSelect;
+    observation: typeof sourceTransactionRecord.$inferSelect;
+    resolvedAccount: EnrichedAccount;
+    effectiveAmount: bigint;
+    accounts: readonly EnrichedAccount[];
+    decisions: readonly (typeof decision.$inferSelect)[];
+  },
+): Promise<BankDedupInput> {
+  const {
+    owner,
+    observation,
+    resolvedAccount,
+    effectiveAmount,
+    accounts,
+    decisions,
+  } = input;
+  const q = repositoryQueries(tx);
+  const minDate = shiftPlainDate(
+    observation.statementDate,
+    -POSTING_WINDOW_DAYS,
+  );
+  const maxDate = shiftPlainDate(
+    observation.statementDate,
+    POSTING_WINDOW_DAYS,
+  );
+  const candidateTxs = await q
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        eq(financialTransaction.accountId, resolvedAccount.id),
+        eq(financialTransaction.amount, effectiveAmount),
+        ne(financialTransaction.status, "void"),
+        or(
+          and(
+            gte(financialTransaction.transactionDate, minDate),
+            lte(financialTransaction.transactionDate, maxDate),
+          ),
+          and(
+            gte(financialTransaction.postedDate, minDate),
+            lte(financialTransaction.postedDate, maxDate),
+          ),
+        ),
+      ),
+    );
+
+  const windowCandidates = candidateTxs.filter((row) => {
+    const d = row.transactionDate ?? row.postedDate;
+    return d !== null && withinPostingDateWindow(observation.statementDate, d);
+  });
+
+  const candidateIds = windowCandidates.map((c) => c.id);
+  const [
+    acceptingOwners,
+    nearbyObs,
+    legacyProviderPartnerTxId,
+    historicalTargetIds,
+  ] = await Promise.all([
+    candidateIds.length > 0
+      ? // includes-deleted: anchor event lifecycle uses retiredAt.
+        q
+          .select()
+          .from(sourceTransactionRecord)
+          .where(
+            and(
+              inArray(
+                sourceTransactionRecord.acceptedTransactionId,
+                candidateIds,
+              ),
+              eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+              isNull(sourceTransactionRecord.retiredAt),
+            ),
+          )
+      : Promise.resolve([]),
+    q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          notDeleted(sourceTransactionRecord),
+          ne(sourceTransactionRecord.eventId, owner.id),
+          or(
+            eq(
+              sourceTransactionRecord.providerAmount,
+              observation.providerAmount,
+            ),
+            eq(
+              sourceTransactionRecord.providerAmount,
+              -observation.providerAmount,
+            ),
+          ),
+          gte(sourceTransactionRecord.statementDate, minDate),
+          lte(sourceTransactionRecord.statementDate, maxDate),
+        ),
+      ),
+    loadLegacyProviderPartnerTxId(tx, owner),
+    candidateIds.length > 0
+      ? loadHistoricalAliasTargets(tx, owner.id)
+      : Promise.resolve(new Set<string>()),
+  ]);
+
+  const acceptingHeadIds = acceptingOwners
+    .map((o) => o.currentObservationId)
+    .filter((id): id is SourceTransactionRecordId => id !== null);
+  const nearbyOwnerIds = [...new Set(nearbyObs.map((r) => r.eventId))];
+
+  const [acceptingHeads, nearbyOwners] = await Promise.all([
+    acceptingHeadIds.length > 0
+      ? q
+          .select()
+          .from(sourceTransactionRecord)
+          .where(
+            and(
+              inArray(sourceTransactionRecord.id, acceptingHeadIds),
+              notDeleted(sourceTransactionRecord),
+            ),
+          )
+      : Promise.resolve([]),
+    nearbyOwnerIds.length > 0
+      ? // includes-deleted: anchor event lifecycle uses retiredAt.
+        q
+          .select()
+          .from(sourceTransactionRecord)
+          .where(
+            and(
+              inArray(sourceTransactionRecord.id, nearbyOwnerIds),
+              eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+              isNull(sourceTransactionRecord.retiredAt),
+              isNull(sourceTransactionRecord.withdrawnAt),
+              isNull(sourceTransactionRecord.supersededByEventId),
+              ne(sourceTransactionRecord.disposition, "ignored"),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const acceptingHeadById = new Map(acceptingHeads.map((h) => [h.id, h]));
+  const nearbyOwnerById = new Map(nearbyOwners.map((o) => [o.id, o]));
+
+  const sameSourceTargetIds = new Set<string>();
+  const independentTargetIds = new Set<string>();
+  const acceptedCandidateIds = new Set<string>();
+
+  for (const accOwner of acceptingOwners) {
+    if (!accOwner.acceptedTransactionId) continue;
+    acceptedCandidateIds.add(accOwner.acceptedTransactionId);
+    if (
+      accOwner.source === owner.source &&
+      !accOwner.withdrawnAt &&
+      !accOwner.supersededByEventId
+    ) {
+      sameSourceTargetIds.add(accOwner.acceptedTransactionId);
+    }
+    if (
+      !accOwner.withdrawnAt &&
+      !accOwner.supersededByEventId &&
+      !accOwner.replacementObservationId &&
+      accOwner.disposition === "open" &&
+      accOwner.reviewState === "ready" &&
+      independentBankEvents(
+        { event: owner, head: observation },
+        {
+          event: accOwner,
+          head: accOwner.currentObservationId
+            ? acceptingHeadById.get(accOwner.currentObservationId)
+            : undefined,
+        },
+      )
+    ) {
+      independentTargetIds.add(accOwner.acceptedTransactionId);
+    }
+  }
+
+  const peers: BankDedupPeer[] = [];
+  for (const peerObs of nearbyObs) {
+    const peerOwner = nearbyOwnerById.get(peerObs.eventId);
+    if (!peerOwner || peerOwner.currentObservationId !== peerObs.id) continue;
+    const peerMatch = matchStatementAccount(
+      buildStatementRow(peerObs),
+      accounts,
+    );
+    const onSameAccount =
+      peerOwner.accountId === resolvedAccount.id ||
+      (peerMatch.kind === "matched" &&
+        peerMatch.account.id === resolvedAccount.id) ||
+      (peerOwner.acceptedTransactionId !== null &&
+        candidateIds.includes(peerOwner.acceptedTransactionId));
+    peers.push({
+      occurrenceId: peerOwner.id,
+      source: peerOwner.source,
+      identityKind: peerOwner.identityKind,
+      reviewState: peerOwner.reviewState,
+      disposition: peerOwner.disposition,
+      statementDate: peerObs.statementDate,
+      providerAmount: peerObs.providerAmount,
+      rawDescription: peerObs.rawDescription,
+      merchant: peerObs.merchant,
+      accountDescriptor: peerObs.accountDescriptor,
+      batchId: peerObs.batchId,
+      transactionId: peerOwner.acceptedTransactionId,
+      onSameAccount,
+      deferredToProviderId: null,
+    });
+  }
+
+  const sameDecisionTxIds = new Set<string>();
+  const distinctDecisionTxIds = new Set<string>();
+  const seenIdentityTargets = new Set<string>();
+  for (const rowDecision of decisions) {
+    if (rowDecision.channel !== "identity") continue;
+    const peer = rowDecision.field?.startsWith("financialTransaction:")
+      ? rowDecision.field
+      : rowDecision.other?.startsWith("financialTransaction:")
+        ? rowDecision.other
+        : rowDecision.subject.startsWith("financialTransaction:")
+          ? rowDecision.subject
+          : null;
+    if (!peer) continue;
+    const targetId = peer.slice("financialTransaction:".length);
+    if (seenIdentityTargets.has(targetId)) continue;
+    seenIdentityTargets.add(targetId);
+    if (rowDecision.kind === "same") sameDecisionTxIds.add(targetId);
+    else if (rowDecision.kind === "distinct") {
+      distinctDecisionTxIds.add(targetId);
+    }
+  }
+
+  return {
+    owner: {
+      id: owner.id,
+      source: owner.source,
+      identityKind: owner.identityKind,
+      reviewState: owner.reviewState,
+      disposition: owner.disposition,
+    },
+    observation: {
+      statementDate: observation.statementDate,
+      providerAmount: observation.providerAmount,
+      rawDescription: observation.rawDescription,
+      merchant: observation.merchant,
+      accountDescriptor: observation.accountDescriptor,
+      batchId: observation.batchId,
+    },
+    candidates: windowCandidates.map((c) => ({
+      id: c.id,
+      shortcode: c.shortcode,
+      accountId: c.accountId,
+      amount: c.amount,
+      status: c.status,
+      postedDate: c.postedDate,
+      transactionDate: c.transactionDate,
+      rawDescription: c.rawDescription,
+      merchant: c.merchant,
+    })),
+    peers,
+    sameSourceTargetIds,
+    independentTargetIds,
+    acceptedCandidateIds,
+    historicalTargetIds,
+    legacyProviderPartnerTxId,
+    sameDecisionTxIds,
+    distinctDecisionTxIds,
+  };
+}
+
+async function attachOrCreateBankTransaction(
+  tx: Database,
+  input: {
+    record: typeof sourceTransactionRecord.$inferSelect;
+    owner: typeof sourceTransactionRecord.$inferSelect;
+    resolvedAccount: EnrichedAccount;
+    accounts: readonly EnrichedAccount[];
+    observationDescription: string;
+    effectiveAmount: bigint;
+    dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
+    decisions: readonly (typeof decision.$inferSelect)[];
+    options?: ReconcileBankTransactionOptions;
+    actor: ActorContext;
+  },
+): Promise<ReconcileBankTransactionResult> {
+  const {
+    record,
+    owner,
+    resolvedAccount,
+    accounts,
+    observationDescription,
+    effectiveAmount,
+    dateKind,
+    decisions,
+    options,
+    actor,
+  } = input;
+  const q = repositoryQueries(tx);
+  const dedupContext = await loadBankDedupContext(tx, {
+    owner,
+    observation: record,
+    resolvedAccount,
+    effectiveAmount,
+    accounts,
+    decisions,
+  });
+  const dedup = evaluateBankDedup(dedupContext);
+
+  if (dedup.kind === "attach") {
+    const targetTxId = parseEntityId(
+      "financialTransaction",
+      dedup.candidate.id,
+    );
+    const nextOwnerAccountId = owner.accountId ?? resolvedAccount.id;
+    await q
+      .update(sourceTransactionRecord)
+      .set({
+        acceptedTransactionId: targetTxId,
+        accountId: nextOwnerAccountId,
+        updatedAt: new Date(),
+      })
+      .where(eq(sourceTransactionRecord.id, owner.id));
+
+    await Promise.all([
+      logAuditEntry(tx, actor, {
+        entityKind: "sourceTransactionRecord",
+        entityId: owner.id,
+        action: "update",
+        changes: {
+          acceptedTransactionId: { from: null, to: targetTxId },
+          attachmentRule: { from: null, to: dedup.rule },
+          ...(owner.accountId === null
+            ? { accountId: { from: null, to: nextOwnerAccountId } }
+            : {}),
+        },
+      }),
+      dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id),
+      ...(owner.id !== record.id
+        ? [dismissNeedsYouForRecord(tx, "sourceTransactionRecord", owner.id)]
+        : []),
+    ]);
+
+    const [attachedTx] = await q
+      .select({
+        id: financialTransaction.id,
+        kind: financialTransaction.kind,
+      })
+      .from(financialTransaction)
+      .where(
+        and(
+          eq(financialTransaction.id, targetTxId),
+          notDeleted(financialTransaction),
+        ),
+      )
+      .limit(1);
+    if (attachedTx) {
+      await runDownstreamConvergence(
+        tx,
+        attachedTx,
+        actor,
+        options?.skipDownstream,
+      );
+    }
+
+    return {
+      kind: "attached",
+      sourceRecordId: record.id,
+      transactionId: targetTxId,
+      transactionShortcode: dedup.candidate.shortcode,
+      rule: dedup.rule,
+    };
+  }
+
+  if (dedup.kind === "ambiguous") {
+    for (const candidate of dedup.candidates) {
+      await upsertNeedsYouQuestion(tx, {
+        dedupeKey: `duplicate:bank:${record.id}:${candidate.id}`,
+        kind: "duplicate_or_conflict",
+        clusterKey: `bank-duplicate:${record.id}`,
+        prompt:
+          "Is this statement record the same transaction as the existing bank transaction?",
+        primaryEntity: "sourceTransactionRecord",
+        primaryEntityId: record.id,
+        primaryShortcode: record.shortcode,
+        secondaryEntity: "financialTransaction",
+        secondaryEntityId: candidate.id,
+        secondaryShortcode: candidate.shortcode,
+        memberPartyId: resolvedAccount.ledgerPartyId ?? null,
+        actions: [
+          {
+            id: `same:${candidate.id}`,
+            label: `Same transaction (${candidate.shortcode})`,
+            kind: "merge_same",
+            payload: {
+              sourceRecordId: record.id,
+              eventId: owner.id,
+              transactionId: candidate.id,
+            },
+          },
+          {
+            id: `distinct:${candidate.id}`,
+            label: `Different transactions (${candidate.shortcode})`,
+            kind: "keep_distinct",
+            payload: {
+              sourceRecordId: record.id,
+              eventId: owner.id,
+              transactionId: candidate.id,
+            },
+          },
+        ],
+      });
+    }
+    return {
+      kind: "ambiguous_duplicate",
+      sourceRecordId: record.id,
+      candidateIds: dedup.candidates.map((c) => c.id),
+    };
+  }
+
+  // Derive kind via pure statement-kind policy and create FinancialTransaction.
+  const kindDecision = latestDecision(decisions, "assignment", "kind");
+  const explicitKind =
+    kindDecision?.kind === "set"
+      ? financialTransactionKind.safeParse(kindDecision.value)
+      : null;
+
+  let derivedKind: FinancialTransactionKind;
+  if (explicitKind?.success) {
+    derivedKind = explicitKind.data;
+  } else {
+    const ruleResult = statementTransactionKind({
+      amountMinor: effectiveAmount,
+      sourceCategory: record.sourceCategory,
+      rawDescription: observationDescription,
+      accountKind: resolvedAccount.identity.kind,
+    });
+    const ownAccounts: OwnAccount[] = accounts.map((acc) => ({
+      id: acc.id,
+      kind: acc.identity.kind,
+      names: [
+        acc.name,
+        acc.vendorName ?? "",
+        ...(acc.vendorAliases ?? []),
+        ...acc.sourceAliases.map((a) => a.alias),
+      ],
+      ledgerPartyId: acc.ledgerPartyId,
+    }));
+    const selfOwn = ownAccounts.find((a) => a.id === resolvedAccount.id);
+    const transferMove = selfOwn
+      ? ownAccountNamed(
+          `${observationDescription} ${record.merchant ?? ""}`,
+          selfOwn,
+          ownAccounts,
+        )
+      : null;
+    const historyKind = await loadMerchantHistoryKind(
+      tx,
+      record.merchant,
+      effectiveAmount,
+      null,
+    );
+    const kindOutcome = decideStatementKind({
+      amountMinor: effectiveAmount,
+      votes: {
+        rule: ruleResult.kindSource === "rule" ? ruleResult.kind : null,
+        label: options?.kindHint ?? null,
+        history: historyKind,
+      },
+      counterparty: {
+        label: options?.counterpartyHint ?? null,
+        history: null,
+        storedValue: resolvedAccount.identity.kind === "stored_value",
+      },
+      transfer: transferMove,
+      descriptor: {
+        rawDescription: observationDescription,
+        merchant: record.merchant,
+      },
+    });
+    derivedKind = kindOutcome.kind;
+  }
+
+  const transactionDate = dateKind === "posted" ? null : record.statementDate;
+  const postedDate = dateKind === "posted" ? record.statementDate : null;
+  const createdTx = await repositoryTransaction(tx, async (innerTx) =>
+    insertPayloadWithIdentity(
+      innerTx,
+      financialTransaction,
+      "financialTransaction",
+      {
+        shortcode: generateShortcode("financialTransaction"),
+        accountId: resolvedAccount.id,
+        kind: derivedKind,
+        status: record.providerStatus ?? "observed",
+        amount: effectiveAmount,
+        transactionDate,
+        postedDate,
+        merchant: record.merchant ?? null,
+        rawDescription: observationDescription || null,
+        sourceCategory: record.sourceCategory ?? null,
+        notes: null,
+        spendingCategoryId: null,
+        itemizationExpectation: null,
+      },
+    ),
+  );
+
+  const nextOwnerAccountId = owner.accountId ?? resolvedAccount.id;
+  await q
+    .update(sourceTransactionRecord)
+    .set({
+      acceptedTransactionId: createdTx.id,
+      accountId: nextOwnerAccountId,
+      updatedAt: new Date(),
+    })
+    .where(eq(sourceTransactionRecord.id, owner.id));
+
+  await Promise.all([
+    logAuditEntry(tx, actor, {
+      entityKind: "financialTransaction",
+      entityId: createdTx.id,
+      action: "create",
+      changes: computeChanges(
+        {},
+        {
+          accountId: createdTx.accountId,
+          kind: createdTx.kind,
+          status: createdTx.status,
+          amount: createdTx.amount.toString(),
+          transactionDate: createdTx.transactionDate,
+          postedDate: createdTx.postedDate,
+          merchant: createdTx.merchant,
+        },
+        [
+          "accountId",
+          "kind",
+          "status",
+          "amount",
+          "transactionDate",
+          "postedDate",
+          "merchant",
+        ],
+      ),
+    }),
+    logAuditEntry(tx, actor, {
+      entityKind: "sourceTransactionRecord",
+      entityId: owner.id,
+      action: "update",
+      changes: {
+        acceptedTransactionId: { from: null, to: createdTx.id },
+        ...(owner.accountId === null
+          ? { accountId: { from: null, to: nextOwnerAccountId } }
+          : {}),
+      },
+    }),
+    dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id),
+    ...(owner.id !== record.id
+      ? [dismissNeedsYouForRecord(tx, "sourceTransactionRecord", owner.id)]
+      : []),
+  ]);
+
+  await runDownstreamConvergence(
+    tx,
+    { id: createdTx.id, kind: createdTx.kind },
+    actor,
+    options?.skipDownstream,
+  );
+
+  return {
+    kind: "created",
+    sourceRecordId: record.id,
+    transactionId: createdTx.id,
+    transactionShortcode: createdTx.shortcode,
+    transactionKind: createdTx.kind,
+  };
+}
+
+/**
+ * Direct transactional replacement for `bankEvent` reconciler (ADR 0036).
+ *
+ * Serialized under `withMoneyLock`:
+ * 1. Enforces strict current-row guard (dismisses stale holds on non-current rows).
+ * 2. Resolves `FinancialAccount` deterministically (Decision -> existing tx ->
+ *    `matchStatementAccount()` aliases / card last-4s), opening `NeedsYouQuestion`
+ *    (`unmapped_account`) only for genuinely unmapped accounts.
+ * 3. Deduplicates cross-source copies, renamed-account re-exports, exact twins,
+ *    and `#2809` legacy/positioned-to-provider upgrades; opens a 2-record
+ *    `duplicate_or_conflict` question only on genuine ambiguity.
+ * 4. Derives `kind` and upserts `FinancialTransaction`, links
+ *    `SourceTransactionRecord.acceptedTransactionId`, logs `AuditLog`, and
+ *    converges downstream (`matchTransferPair` or `reconcilePurchaseOrder`).
+ */
+export async function reconcileBankTransaction(
+  db: Database,
+  sourceRecordId: string,
+  options?: ReconcileBankTransactionOptions,
+): Promise<ReconcileBankTransactionResult> {
+  const actor = options?.actor ?? systemActor();
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const recordId = parseEntityId("sourceTransactionRecord", sourceRecordId);
+
+    // includes-deleted: strict current-row guard inspects deletedAt to dismiss stale holds.
+    const [record] = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, recordId))
+      .limit(1);
+
+    if (!record) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "not_current" };
+    }
+
+    // includes-deleted: anchor event lifecycle uses retiredAt.
+    const [owner] =
+      record.id === record.eventId
+        ? [record]
+        : await q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(eq(sourceTransactionRecord.id, record.eventId))
+            .limit(1);
+
+    if (!owner) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "not_current" };
+    }
+
+    const decisionSubjects = [
+      `bank:${owner.id}`,
+      `sourceTransactionRecord:${owner.id}`,
+      ...(record.id !== owner.id
+        ? [`sourceTransactionRecord:${record.id}`]
+        : []),
+      ...(owner.acceptedTransactionId
+        ? [`financialTransaction:${owner.acceptedTransactionId}`]
+        : []),
+    ];
+    const decisions = await q
+      .select()
+      .from(decision)
+      .where(
+        or(
+          inArray(decision.subject, decisionSubjects),
+          and(
+            eq(decision.channel, "identity"),
+            inArray(decision.other, decisionSubjects),
+          ),
+        ),
+      )
+      .orderBy(desc(decision.at), desc(decision.id));
+
+    const currentObsChoice = latestDecision(
+      decisions,
+      "assignment",
+      "currentObservationId",
+    );
+    const parsedOverrideObsId =
+      currentObsChoice?.kind === "set" &&
+      typeof currentObsChoice.value === "string" &&
+      uuidSchema.safeParse(currentObsChoice.value).success
+        ? currentObsChoice.value
+        : null;
+    const effectiveCurrentObservationId =
+      parsedOverrideObsId ?? owner.currentObservationId;
+
+    const dispositionChoice = latestDecision(
+      decisions,
+      "assignment",
+      "disposition",
+    );
+    const effectiveDisposition =
+      dispositionChoice?.kind === "set" &&
+      typeof dispositionChoice.value === "string"
+        ? dispositionChoice.value
+        : owner.disposition;
+
+    const guard = evaluateBankRecordCurrentGuard({
+      record,
+      owner,
+      effectiveCurrentObservationId,
+      effectiveDisposition,
+    });
+    if (!guard.current) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "not_current" };
+    }
+
+    if (
+      decisions.some((d) => d.channel === "rejection" && d.kind === "reject")
+    ) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "rejected" };
+    }
+
+    if (owner.reviewState !== "ready") {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "review_state_not_ready" };
+    }
+
+    // includes-deleted: detect tombstoned accepted transactions so we never recreate money.
+    const [acceptedTx] = owner.acceptedTransactionId
+      ? await q
+          .select()
+          .from(financialTransaction)
+          .where(eq(financialTransaction.id, owner.acceptedTransactionId))
+          .limit(1)
+      : [];
+
+    if (
+      owner.acceptedTransactionId &&
+      (!acceptedTx ||
+        acceptedTx.deletedAt !== null ||
+        acceptedTx.status === "void")
+    ) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "accepted_transaction_inactive" };
+    }
+
+    const accounts = await loadLiveEnrichedAccounts(tx);
+    const row = buildStatementRow(record);
+    const accountDecision = latestDecision(
+      decisions,
+      "assignment",
+      "accountId",
+    );
+    const accountResolution = resolveDeterministicBankAccount({
+      decidedAccountIdOrCode:
+        accountDecision?.kind === "set" &&
+        typeof accountDecision.value === "string"
+          ? accountDecision.value
+          : null,
+      decisionCleared: accountDecision?.kind === "none",
+      existingTransactionAccountId: acceptedTx?.accountId ?? null,
+      ownerAccountId: owner.accountId,
+      statementRow: row,
+      accounts,
+    });
+
+    if (accountResolution.kind === "unmapped") {
+      return openUnmappedAccountQuestion(tx, {
+        record,
+        owner,
+        row,
+        accounts,
+        ambiguousCandidates: accountResolution.ambiguousCandidates,
+      });
+    }
+
+    const resolvedAccount = accountResolution.account;
+    const observationDescription = resolveRawDescription(record);
+    const eventObservations = await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          eq(sourceTransactionRecord.eventId, owner.id),
+          notDeleted(sourceTransactionRecord),
+        ),
+      );
+    const movement = statementEffectiveMovement({
+      providerAmountMinor: record.providerAmount,
+      description: observationDescription,
+      merchant: record.merchant,
+      sourceCategory: record.sourceCategory,
+      loan: statementLoanInput(
+        {
+          source: record.source,
+          account: record.accountDescriptor,
+          providerAccountId: row.providerAccountId,
+        },
+        resolvedAccount,
+        accounts,
+        eventObservations,
+      ),
+    });
+    if (movement.reviewReason) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return {
+        kind: "needs_review",
+        sourceRecordId: record.id,
+        reason: movement.reviewReason,
+      };
+    }
+
+    const effectiveAmount = movement.effectiveAmountMinor;
+    if (effectiveAmount === 0n) {
+      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      return { kind: "skipped", reason: "zero_amount" };
+    }
+
+    const [batch] = await q
+      .select({ dateKind: transactionImport.dateKind })
+      .from(transactionImport)
+      .where(
+        and(
+          eq(transactionImport.id, record.batchId),
+          notDeleted(transactionImport),
+        ),
+      )
+      .limit(1);
+    const dateKind = batch?.dateKind ?? "unknown";
+
+    if (acceptedTx) {
+      return refreshAcceptedBankTransaction(tx, {
+        record,
+        acceptedTx,
+        resolvedAccount,
+        observationDescription,
+        dateKind,
+        decisions,
+        actor,
+        skipDownstream: options?.skipDownstream,
+      });
+    }
+
+    return attachOrCreateBankTransaction(tx, {
+      record,
+      owner,
+      resolvedAccount,
+      accounts,
+      observationDescription,
+      effectiveAmount,
+      dateKind,
+      decisions,
+      options,
+      actor,
+    });
+  });
+}
+
+/**
+ * Direct twin-transaction merge (`#2655`, ADR 0036) under `withMoneyLock`.
+ * Re-points `FinancialTransactionAllocation`, `SourceTransactionRecord`, and
+ * `Expense.bookingTransactionCode` from loser -> keeper, soft-deletes the loser
+ * and records an `Entity.mergedIntoId` redirect, and writes `AuditLog` entries
+ * for undo without Assessment or kernel ceremony.
+ */
+export async function mergeTwinFinancialTransactions(
+  db: Database,
+  keepId: string,
+  loserId: string,
+  actor: ActorContext = systemActor(),
+): Promise<MergeTwinFinancialTransactionsResult> {
+  const keepEntityId = parseEntityId("financialTransaction", keepId);
+  const loserEntityId = parseEntityId("financialTransaction", loserId);
+  if (keepEntityId === loserEntityId) {
+    throw createAppError(
+      "MERGE_SELF_REFERENCE",
+      "Cannot merge a financial transaction into itself.",
+    );
+  }
+
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    // includes-deleted: explicit live check reports missing vs deleted cleanly.
+    const rows = await q
+      .select()
+      .from(financialTransaction)
+      .where(inArray(financialTransaction.id, [keepEntityId, loserEntityId]));
+
+    const keeper = rows.find((r) => r.id === keepEntityId);
+    const loser = rows.find((r) => r.id === loserEntityId);
+    if (!keeper || !loser) {
+      throw createAppError(
+        "REFERENCED_RECORD_MISSING",
+        "One or both financial transactions were not found.",
+      );
+    }
+
+    const allocations = await q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            keepEntityId,
+            loserEntityId,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    const keeperAllocs = allocations.filter(
+      (a) => a.transactionId === keepEntityId,
+    );
+    const loserAllocs = allocations.filter(
+      (a) => a.transactionId === loserEntityId,
+    );
+
+    const validation = validateTwinTransactionMerge({
+      keeper,
+      loser,
+      keeperAllocationCount: keeperAllocs.length,
+      loserAllocationCount: loserAllocs.length,
+    });
+    if (!validation.ok) {
+      throw createAppError(validation.code, validation.message);
+    }
+
+    const now = new Date();
+
+    // 1. Re-point live FinancialTransactionAllocation rows loser -> keeper.
+    const movedAllocs =
+      loserAllocs.length > 0
+        ? await q
+            .update(financialTransactionAllocation)
+            .set({ transactionId: keepEntityId, updatedAt: now })
+            .where(
+              and(
+                eq(financialTransactionAllocation.transactionId, loserEntityId),
+                notDeleted(financialTransactionAllocation),
+              ),
+            )
+            .returning({ id: financialTransactionAllocation.id })
+        : [];
+
+    // 2. Re-point Expense.bookingTransactionCode loser.shortcode -> keeper.shortcode.
+    const movedExpenses = await q
+      .update(expense)
+      .set({ bookingTransactionCode: keeper.shortcode, updatedAt: now })
+      .where(
+        and(
+          eq(expense.bookingTransactionCode, loser.shortcode),
+          notDeleted(expense),
+        ),
+      )
+      .returning({ id: expense.id });
+
+    // 3. Re-point SourceTransactionRecord.acceptedTransactionId loser -> keeper.
+    const movedSources = await q
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: keepEntityId, updatedAt: now })
+      .where(eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId))
+      .returning({ id: sourceTransactionRecord.id });
+
+    // 4. Fill missing non-destructive metadata on keeper from loser.
+    const enrichedKeeper = {
+      transactionDate: keeper.transactionDate ?? loser.transactionDate,
+      postedDate: keeper.postedDate ?? loser.postedDate,
+      merchant: keeper.merchant ?? loser.merchant,
+      rawDescription: keeper.rawDescription ?? loser.rawDescription,
+      sourceCategory: keeper.sourceCategory ?? loser.sourceCategory,
+    };
+    const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
+      "transactionDate",
+      "postedDate",
+      "merchant",
+      "rawDescription",
+      "sourceCategory",
+    ]);
+    if (keeperEnrichChanges) {
+      await q
+        .update(financialTransaction)
+        .set({ ...enrichedKeeper, updatedAt: now })
+        .where(eq(financialTransaction.id, keepEntityId));
+    }
+
+    // 5. Soft-delete loser + set Entity.mergedIntoId redirect (with path compression).
+    await q
+      .update(financialTransaction)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(eq(financialTransaction.id, loserEntityId));
+
+    await q
+      .update(entityIdentity)
+      .set({
+        mergedIntoId: keepEntityId,
+        deletedAt: sql`coalesce(${entityIdentity.deletedAt}, ${now})`,
+      })
+      .where(
+        or(
+          eq(entityIdentity.id, loserEntityId),
+          eq(entityIdentity.mergedIntoId, loserEntityId),
+        ),
+      );
+
+    await q
+      .update(searchDocument)
+      .set({ deletedAt: now })
+      .where(
+        and(
+          eq(searchDocument.entityKind, "financialTransaction"),
+          eq(searchDocument.entityId, loserEntityId),
+          notDeleted(searchDocument),
+        ),
+      );
+
+    // 6. Dismiss stale NeedsYouQuestion rows and write AuditLog undo trail.
+    await Promise.all([
+      dismissNeedsYouForRecord(tx, "financialTransaction", loserEntityId),
+      logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: keepEntityId,
+        action: "update",
+        changes: {
+          ...keeperEnrichChanges,
+          mergedFrom: { from: null, to: loserEntityId },
+          repointedAllocations: { from: 0, to: movedAllocs.length },
+          repointedSourceRecords: { from: 0, to: movedSources.length },
+        },
+      }),
+      logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: loserEntityId,
+        action: "update",
+        changes: {
+          mergedIntoId: { from: null, to: keepEntityId },
+          deletedAt: { from: null, to: now.toISOString() },
+        },
+      }),
+      ...movedSources.map((src) =>
+        logAuditEntry(tx, actor, {
+          entityKind: "sourceTransactionRecord",
+          entityId: src.id,
+          action: "update",
+          changes: {
+            acceptedTransactionId: { from: loserEntityId, to: keepEntityId },
+          },
+        }),
+      ),
+      ...movedExpenses.map((exp) =>
+        logAuditEntry(tx, actor, {
+          entityKind: "expense",
+          entityId: exp.id,
+          action: "update",
+          changes: {
+            bookingTransactionCode: {
+              from: loser.shortcode,
+              to: keeper.shortcode,
+            },
+          },
+        }),
+      ),
+    ]);
+
+    return {
+      merged: true,
+      keepId: keepEntityId,
+      keepShortcode: keeper.shortcode,
+      loserId: loserEntityId,
+      loserShortcode: loser.shortcode,
+      repointedAllocations: movedAllocs.length,
+      repointedSourceRecords: movedSources.length,
+      repointedExpenses: movedExpenses.length,
+    };
+  });
+}

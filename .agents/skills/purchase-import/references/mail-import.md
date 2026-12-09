@@ -73,8 +73,8 @@ recovery when Code Mode is unavailable.
      `transient_failure` wait automatically; `source_held` names its
      `waitingOn` the same way, since a wait that names nothing never reopens.
    - `invalid_extraction`, `attempt_limit` and `unknown` route to manual agent
-     research in `machinery_read.gaps`. A member selects those records for a
-     Member session.
+     research: list those Emails with `entity_read` and resolve them by hand. A
+     member selects those records for a Member session.
      `disposition` is always an object, never a bare word:
      `{"kind":"unresolved","category":"missing_evidence","reason":"what is missing","waitingOn":{"kind":"order","orderId":"…","vendorId":"VEN-…"}}`.
      The claim's `known` holds the lookups an Email usually starts with:

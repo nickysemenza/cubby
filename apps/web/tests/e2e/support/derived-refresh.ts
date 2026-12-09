@@ -1,5 +1,5 @@
 import type { Database } from "~/server/db";
-import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
+import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
 
 /** Local browser runtimes settle the frontier without the scheduled dispatcher. */
 export async function withDerivedRefresh<T>(

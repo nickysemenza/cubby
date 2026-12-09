@@ -1,4 +1,4 @@
-import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
+import type { BackgroundWork } from "@cubby/schemas/background-work";
 import { useState } from "react";
 
 import { formatCount } from "~/lib/number-format";

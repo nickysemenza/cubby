@@ -245,10 +245,10 @@ export function MailImportSettings() {
           <NeedsYouLink />
           <Link
             to="/system/pipelines"
-            search={{ pane: "queue" }}
+            search={{ pane: "background" }}
             className="text-xs underline underline-offset-2"
           >
-            Work queue
+            Background work
           </Link>
         </Row>
       ) : null}

@@ -3,20 +3,8 @@ export {
   qualitySnapshotCohort,
 } from "./observability-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
-export {
-  answer,
-  ask,
-  askScope,
-  decision,
-  drift,
-  evidenceBinding,
-  manualEntry,
-  recordKey,
-  scopeDirty,
-  scopeState,
-  statementHistorySelection,
-  workItem,
-} from "./kernel-schema";
+export { answer, decision } from "./tables/field-provenance";
+export { needsYouQuestion } from "./tables/needs-you";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {
   aiAnalysisEntityKind,
@@ -33,6 +21,10 @@ import {
 import { entitySchema, type Entity } from "@cubby/schemas/entity-core";
 import type { EntityLinkKind } from "@cubby/schemas/entity-link-catalog";
 import type {
+  AuditProvenance,
+  ProvenanceJson,
+} from "@cubby/schemas/field-provenance";
+import type {
   EntityId,
   DeviceId,
   ExpenseId,
@@ -41,10 +33,6 @@ import type {
   UserId,
 } from "@cubby/schemas/identifiers";
 import { productImagePurpose } from "@cubby/schemas/image-summary";
-import type {
-  KernelAuditProvenance,
-  KernelJson,
-} from "@cubby/schemas/kernel/machinery";
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import { purchaseDocumentKindValues } from "@cubby/schemas/purchase-fields";
@@ -574,7 +562,7 @@ export const mailHandlingReceipt = pgTable(
       .notNull()
       .references(() => email.id),
     key: text("key").notNull().unique("MailHandlingReceipt_key_key"),
-    receipt: jsonb("receipt").notNull().$type<KernelJson>(),
+    receipt: jsonb("receipt").notNull().$type<ProvenanceJson>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table) => [
@@ -596,8 +584,8 @@ export const photoInventoryEvidence = pgTable("PhotoInventoryEvidence", {
   fingerprint: text("fingerprint")
     .notNull()
     .unique("PhotoInventoryEvidence_fingerprint_key"),
-  sourceSnapshot: jsonb("sourceSnapshot").notNull().$type<KernelJson>(),
-  result: jsonb("result").notNull().$type<KernelJson>(),
+  sourceSnapshot: jsonb("sourceSnapshot").notNull().$type<ProvenanceJson>(),
+  result: jsonb("result").notNull().$type<ProvenanceJson>(),
   createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
 });
 
@@ -838,8 +826,8 @@ export const auditLog = pgTable(
         name: "AuditLog_runId_Run_id_fk",
         onDelete: "set null",
       }),
-    /** A kernel apply's scope, reconciler version and inputs; null for any other write. */
-    provenance: jsonb("provenance").$type<KernelAuditProvenance>(),
+    /** Provenance for Cubby's automatic field fills; null for member/manual writes. */
+    provenance: jsonb("provenance").$type<AuditProvenance>(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table) => [

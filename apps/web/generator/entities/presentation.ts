@@ -42,7 +42,6 @@ const RESERVED_SECTION_IDS = new Set<string>([
   "record-facts",
   "record-notes",
   "similar",
-  "pending-suggestions",
   ...DETAIL_BAND_ANCHORS,
 ]);
 

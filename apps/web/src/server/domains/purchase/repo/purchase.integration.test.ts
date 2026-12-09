@@ -22,10 +22,10 @@ import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   auditLog,
-  recordKey,
   entityAttachment,
   expense,
   image,
@@ -46,7 +46,6 @@ import { executeEntity } from "~/server/entity-kernel/execute";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 import {
   makeExpenseInput,
   createProductFixture,
@@ -495,7 +494,7 @@ describe("purchase repository — mergePurchases", () => {
     const locked = Promise.withResolvers<number>();
     const release = Promise.withResolvers<void>();
     const editing = getDb(ctx.db).transaction(async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       await tx
         .select({ id: purchase.id })
         .from(purchase)
@@ -894,19 +893,6 @@ describe("purchase repository — deletion cascades", () => {
     });
 
     await deletePurchases(ctx.db, [chargeId], ctx.actor);
-    const owners = await getDb(ctx.db)
-      .select()
-      .from(recordKey)
-      .where(eq(recordKey.entityId, chargeUuid));
-    expect(owners).toEqual([
-      expect.objectContaining({ rejectedAt: expect.any(Date) }),
-    ]);
-    const { reconcileNow } = await import("~/server/kernel/api");
-    const outcomes = await reconcileNow(
-      ctx.db,
-      owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
-    );
-    expect(outcomes.every((outcome) => !outcome.error)).toBe(true);
     expect(
       (
         await getDb(ctx.db)

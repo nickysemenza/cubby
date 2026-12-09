@@ -13,12 +13,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database } from "~/server/db";
-import {
-  databaseForTransaction,
-  getDb,
-  runAfterCommit,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   photoGroupProposal,
   photoRunImage,
@@ -32,8 +27,6 @@ import {
 import { loadPhotoRun } from "~/server/domains/photo-import/repo/run/run-state";
 import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-auth";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub } from "~/server/machinery/client";
 
 import {
   AGENT_CONNECTION_REQUIRED,
@@ -266,15 +259,6 @@ export async function admitPhotoRunBatch(
               ),
             ),
           );
-        await runAfterCommit(databaseForTransaction(tx), async () => {
-          const stub = getRunStub(run.id);
-          if (!stub) return;
-          await retryDoCall(() => stub.pause("batch_reopened"), {
-            maxAttempts: 2,
-          }).catch(() => {
-            // SILENT: Best-effort pause; clearing dispatchEventId already fences any live turn.
-          });
-        });
       },
     };
   });

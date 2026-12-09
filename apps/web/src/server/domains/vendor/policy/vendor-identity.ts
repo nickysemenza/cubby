@@ -58,25 +58,3 @@ export function vendorNameResolution<Row extends VendorKeyRow>(
   }
   return { kind: "ambiguous", candidates };
 }
-
-export function distinctVendorPairs(
-  rows: readonly {
-    id: string;
-    at: Date;
-    subject: string;
-    other: string | null;
-    kind: string;
-  }[],
-) {
-  const keys = new Map<string, string>();
-  for (const row of [...rows].sort(
-    (a, b) => b.at.getTime() - a.at.getTime() || b.id.localeCompare(a.id),
-  )) {
-    if (!row.other) continue;
-    const key = `${row.subject}|${row.other}`;
-    if (!keys.has(key)) keys.set(key, row.kind);
-  }
-  return new Set(
-    [...keys].filter(([, kind]) => kind === "distinct").map(([key]) => key),
-  );
-}

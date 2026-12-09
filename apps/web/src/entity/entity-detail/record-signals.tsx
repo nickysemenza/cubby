@@ -6,14 +6,13 @@ import {
   type DetailSummarySlot,
 } from "@cubby/schemas/entity-detail-summary";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
-import { countLabel } from "@cubby/shared/pluralize";
 import {
   type QueryClient,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, type ReactNode, Suspense } from "react";
+import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { detailFieldRenderersFor } from "~/entity/display/detail-field-renderers";
@@ -21,21 +20,17 @@ import { renderDetailFieldValue } from "~/entity/display/entity-display";
 import { readRecordState } from "~/entity/display/list-renderers/generic-state";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import { useMachinery } from "~/entity/machinery/record-machinery";
-import { entityMetadata } from "~/entity/metadata";
-import { recordSuggestionPage } from "~/entity/suggestions/queue/record-scope";
 import {
-  RecordWorkQueueRow,
-  useRecordWorkQueue,
-} from "~/entity/work-queue/record-work-queue";
+  RecordNeedsYouQuestion,
+  useRecordNeedsYou,
+} from "~/entity/machinery/record-needs-you";
+import { entityMetadata } from "~/entity/metadata";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
-import { suggestions } from "~/integrations/tanstack-query/generated/domains/suggestions.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { StateMark, StageGlyph, StateBadge } from "~/ui/domain/state-badge";
-import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {
   Popover,
@@ -51,12 +46,6 @@ import { detailSlotsFor } from "./detail-slots";
 import { SummarySlotBody } from "./detail-summary";
 import { QualityIssueLink, useQualityAssessment } from "./record-quality";
 import { connectionsPreviewOptions } from "./record-relations";
-
-const RecordProposals = lazy(() =>
-  import("~/entity/suggestions/queue/record-proposals").then((module) => ({
-    default: module.RecordProposals,
-  })),
-);
 
 type Field = EntityFieldModel["fields"][number];
 type SlotOf<Kind extends DetailSummarySlot["kind"]> = Extract<
@@ -91,15 +80,13 @@ export function declaredNeedsOf<E extends GenericDetailEntity>(
 
 /**
  * What waits on the member: the declared `side.needs` items (else the record's
- * Work queue rows), its pending Suggestions, then the failing quality checks no
- * queue row already names.
+ * open Needs you questions), then the failing quality checks.
  */
 export function useNeedsYou<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
 ) {
   const queryClient = useQueryClient();
-  const hydrated = useHydrated();
   const { detail }: CompiledEntityPresentation = entityMetadata(
     queryClient,
     entity,
@@ -110,38 +97,16 @@ export function useNeedsYou<E extends GenericDetailEntity>(
   // failure they are what the failure left, so they take its mark.
   const itemsFailed =
     readRecordState(queryClient, entity, record)?.failed === true;
-  const machinery = useMachinery({ entity, id: record.id });
-  const queue = useRecordWorkQueue(record.id, declared === undefined);
-  const rows =
-    declared === undefined
-      ? queue.rows.filter(
-          (row) =>
-            !machinery.data?.machinery?.gaps.items.some(
-              (gap) => gap.input === row.reason,
-            ),
-        )
-      : [];
-  // The first page `RecordProposals` reads, so the two share one request.
-  const proposals = useQuery({
-    ...suggestions.list.queryOptions(recordSuggestionPage(record.id)),
-    enabled: hydrated,
-  });
-  const pending =
-    proposals.data?.meta.totalCount ?? proposals.data?.items.length ?? 0;
-  const named = new Set(
-    rows.flatMap((row) => row.gaps.map((gap): string => gap.check)),
-  );
+  const queue = useRecordNeedsYou(record.id, declared === undefined);
+  const rows = declared === undefined ? queue.questions : [];
   const assessment = useQualityAssessment();
-  const quality = (assessment?.attention ?? []).filter(
-    (check) => !named.has(check.check),
-  );
+  const quality = assessment?.attention ?? [];
   return {
     items,
     itemsFailed,
     rows,
-    suggestions: pending,
     quality,
-    count: items.length + rows.length + (pending > 0 ? 1 : 0) + quality.length,
+    count: items.length + rows.length + quality.length,
     error: declared === undefined ? queue.error : null,
   };
 }
@@ -694,18 +659,14 @@ function NeedsItem({
 /**
  * The record's Needs you bar: one row of numbered items (the 1-9 keys reach
  * them), each with its own action or a link to its owning field or section.
- * Pending Suggestions are one item; their review, with the queue's own
- * actions, opens under the row. Absent when nothing waits.
+ * Absent when nothing waits.
  */
 export function RecordNeedsBar<E extends GenericDetailEntity>({
   entity,
   record,
-  reviewAnchor = "suggestions",
 }: {
   entity: E;
   record: DetailRecordOf<E>;
-  /** The fragment the pending suggestions answer to. */
-  reviewAnchor?: string;
 }) {
   const needs = useNeedsYou(entity, record);
   const assessment = useQualityAssessment();
@@ -715,7 +676,7 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
   const anchorOf = (check: (typeof needs.quality)[number]) =>
     placed.has(check) ? undefined : assessment?.anchor(check);
   const queued = needs.items.length + needs.rows.length;
-  const offset = queued + (needs.suggestions > 0 ? 1 : 0);
+  const offset = queued;
   return (
     <Panel
       tone="record"
@@ -772,20 +733,13 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
           })}
           {needs.rows.map((row, index) => (
             <NeedsItem
-              key={row.key}
+              key={row.id}
               index={needs.items.length + index}
               mark={needsMark(false)}
             >
-              <RecordWorkQueueRow row={row} inline />
+              <RecordNeedsYouQuestion item={row} recordId={record.id} />
             </NeedsItem>
           ))}
-          {needs.suggestions > 0 ? (
-            <NeedsItem index={queued} mark={needsMark(false)}>
-              <a href={`#${reviewAnchor}`} className="min-w-0">
-                {countLabel(needs.suggestions, "Suggestion")} to review
-              </a>
-            </NeedsItem>
-          ) : null}
           {needs.quality.map((check, index) => (
             <NeedsItem
               key={check.check}
@@ -814,21 +768,6 @@ export function RecordNeedsBar<E extends GenericDetailEntity>({
           ))}
         </ol>
       </div>
-      {needs.suggestions > 0 ? (
-        <div
-          id={reviewAnchor}
-          tabIndex={-1}
-          className="mt-2 scroll-mt-[calc(var(--app-chrome-top)+3rem)] border-t border-hairline-soft pt-2 outline-none"
-        >
-          {/* Pending Suggestions are unconfirmed machinery proposals: the
-              iridescent hairline marks them until each is decided. */}
-          <IridescentProposalFrame showLabel innerClassName="p-2">
-            <Suspense fallback={<Skeleton className="h-10 w-full" />}>
-              <RecordProposals key={record.id} id={record.id} />
-            </Suspense>
-          </IridescentProposalFrame>
-        </div>
-      ) : null}
     </Panel>
   );
 }

@@ -28,6 +28,7 @@ import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray } from "drizzle-orm";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -36,7 +37,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import * as s3 from "~/server/clients/s3";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   importSourceClaim,
   sourceOrderObservation,
@@ -57,6 +58,7 @@ import {
   inventoryEntry,
   runOperation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import {
   assertMemberDistinctForImport,
@@ -65,7 +67,6 @@ import {
   purchaseLinkQuestionActions,
   readPurchaseLinkResolutionHistory,
 } from "~/server/domains/email/repo/email-purchase-decision";
-import { readEmailImportHold } from "~/server/domains/email/service/import-hold";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
   createPurchaseEventRecord,
@@ -88,16 +89,12 @@ import {
   completeMemberSessionAssignment,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
-import { decide } from "~/server/kernel/api";
-import { HouseholdWriteBusyError } from "~/server/kernel/gate";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
-import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
 import type { OrderMailAttachmentStorage } from "../repo/gmail/attachment-storage";
 import * as gmail from "../repo/gmail/provider";
 import type { GmailProvider } from "../repo/gmail/types";
-import * as ingestModule from "../service/gmail/ingest";
 import * as routing from "../service/gmail/triage-model";
 import { readMail, resolveMail, searchMail } from "./mail-tool";
 import {
@@ -155,7 +152,7 @@ describe("public mail tool", () => {
         }),
       },
     ]);
-    await decide(
+    await appendDecisionFixtures(
       ctx.db,
       ctx.actor,
       observations.map((observation) => ({
@@ -164,7 +161,6 @@ describe("public mail tool", () => {
         subject: orderEventKey(observation),
         field: "purchaseId",
         value: input.purchaseId,
-        scopes: [{ kind: "purchaseEvent", key: orderEventKey(observation) }],
       })),
     );
     await settleOrderEvidence(ctx.db, observations);
@@ -1095,20 +1091,14 @@ describe("public mail tool", () => {
       .from(purchase)
       .where(eq(purchase.shortcode, deleted));
     if (!predecessor) throw new Error("Synthetic predecessor missing");
-    const { householdWrite, reconcileNow } =
-      await import("~/server/kernel/api");
-    const { orderEventKey } =
-      await import("~/server/domains/purchase-money/policy/payment-keys");
     const { removePurchases } =
       await import("~/server/domains/purchase/repo/purchase");
     // Persisted predecessor deletions ran the policy without recording rejection.
-    await householdWrite(ctx.db, (database) =>
+    await withMoneyLock(ctx.db, (database) =>
       removePurchases(database, [predecessor.id], ctx.actor),
     );
 
-    await reconcileNow(ctx.db, [
-      { kind: "purchaseEvent", key: orderEventKey(beforeRemoval) },
-    ]);
+    await settleOrderEvidence(ctx.db, [beforeRemoval], { actor: ctx.actor });
     expect(
       await getDb(ctx.db)
         .select({ deletedAt: purchase.deletedAt })
@@ -1144,13 +1134,6 @@ describe("public mail tool", () => {
     // The identical extraction imports again beside the deleted history.
     const replacement = await importOrder("deleted-import-second");
     expect(replacement).not.toBe(deleted);
-    const { recordKey } = await import("~/server/db/kernel-schema");
-    expect(
-      await getDb(ctx.db)
-        .select({ rejectedAt: recordKey.rejectedAt })
-        .from(recordKey)
-        .where(eq(recordKey.entityId, predecessor.id)),
-    ).toEqual([{ rejectedAt: expect.any(Date) }]);
     expect(await readSpending()).toEqual(spending);
     expect(await importOrder("deleted-import-replay")).toBe(replacement);
     expect(await readSpending()).toEqual(spending);
@@ -1180,13 +1163,7 @@ describe("public mail tool", () => {
       beforeRemoval,
     ]);
     await deletePurchases(ctx.db, [replacement], ctx.actor);
-    const scope = { kind: "purchaseEvent", key: orderEventKey(beforeRemoval) };
-    const background = await reconcileNow(ctx.db, [scope]);
-    expect(
-      background
-        .flatMap((row) => row.gaps)
-        .some((gap) => gap.kind === "decision"),
-    ).toBe(false);
+    await settleOrderEvidence(ctx.db, [beforeRemoval], { actor: ctx.actor });
     const again = await importOrder("deleted-import-third");
     expect([deleted, replacement]).not.toContain(again);
     expect(await readSpending()).toEqual(spending);
@@ -1212,13 +1189,6 @@ describe("public mail tool", () => {
       "conflict",
     );
     expect(await getDb(ctx.db).select().from(expense)).toEqual(moved);
-    const { scopeState } = await import("~/server/db/kernel-schema");
-    expect(
-      await getDb(ctx.db)
-        .select({ stage: scopeState.stage, error: scopeState.error })
-        .from(scopeState)
-        .where(eq(scopeState.scopeKey, scope.key)),
-    ).toEqual([{ stage: "waiting", error: null }]);
   });
 
   describe("search", () => {
@@ -1533,25 +1503,6 @@ describe("public mail tool", () => {
           }),
         ]),
       );
-      expect(
-        await readEmailImportHold(ctx.db, party.id, identity.shortcode),
-      ).toMatchObject({
-        input: "Which Purchase did this order confirm, or is it distinct?",
-        actions: actions.get(identity.shortcode),
-      });
-      expect(
-        (
-          await readWorkQueue(ctx.db, {
-            input: {
-              executor: "agent",
-              entity: ["email"],
-              reason: ["kernel:agent-work"],
-            },
-            memberPartyId: party.id,
-            memberOnly: true,
-          })
-        ).items,
-      ).not.toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       await expect(
         assertMemberDistinctForImport(ctx.db, {
           emailId: source.emailId,
@@ -1709,22 +1660,6 @@ describe("public mail tool", () => {
           checksum: source.rawChecksum,
         }),
       ).resolves.toBeUndefined();
-      expect(
-        await readEmailImportHold(ctx.db, party.id, identity.shortcode),
-      ).toBeNull();
-      expect(
-        (
-          await readWorkQueue(ctx.db, {
-            input: {
-              executor: "agent",
-              entity: ["email"],
-              reason: ["kernel:agent-work"],
-            },
-            memberPartyId: party.id,
-            memberOnly: true,
-          })
-        ).items,
-      ).toContainEqual(expect.objectContaining({ id: identity.shortcode }));
       const changeActions = await purchaseLinkQuestionActions(ctx.db, [
         identity.shortcode,
       ]);
@@ -1923,24 +1858,14 @@ describe("public mail tool", () => {
       expect(await cursors()).toEqual([]);
     });
 
-    it("names the Run holding a match and skips only a message that lost a contention race", async () => {
+    it("names the Run holding a match", async () => {
       const f = await fixture();
-      const ingest = ingestModule.ingestGmailMessages;
-      const contended = vi
-        .spyOn(ingestModule, "ingestGmailMessages")
-        .mockImplementation(async (db, provider, input) => {
-          // The evidence write timed out behind the household gate.
-          if (input.messageIds.includes("synthetic-trash"))
-            throw new HouseholdWriteBusyError();
-          return ingest(db, provider, input);
-        });
       const first = await searchMail(ctx.db, f.input, f.actor);
       expect(first).toMatchObject({
         status: "ok",
-        retryableMessageIds: ["synthetic-trash"],
+        retryableMessageIds: [],
         messages: [{ messageId: "synthetic-first", heldBy: null }],
       });
-      contended.mockRestore();
       const [holder] = await getDb(ctx.db)
         .select({ shortcode: run.shortcode, status: run.status })
         .from(run)
@@ -2029,7 +1954,6 @@ describe("public mail tool", () => {
         .from(run)
         .where(eq(run.purpose, "mail_reclassify"));
       expect(classifiers).toHaveLength(2);
-      expect(classifiers.every((item) => item.commitSeq !== null)).toBe(true);
       await searchMail(ctx.db, f.input, ctx.actor);
       expect(
         await getDb(ctx.db)

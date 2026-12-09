@@ -1,26 +1,20 @@
 import {
   parseEntityId,
-  parseShortcodeFor,
-  type EmailId,
   type LedgerPartyId,
   type PurchaseId,
   type ShipmentId,
-  type ShopOrderId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 
-import { emailState } from "~/server/domains/email/repo/email-state";
 import {
   extractShopPayloadOrderId,
   purchaseOwnerMatchesParty,
   purchaseOwnerMatchesPartySql,
   selectShopOrderBridgePurchase,
 } from "~/server/domains/purchase-money/repo/fulfillment-graph";
-import type { Pure } from "~/server/kernel/declare";
 
 const pgDialect = new PgDialect();
 
@@ -55,14 +49,6 @@ const SHIPMENT_1: ShipmentId = parseEntityId(
 const SHIPMENT_2: ShipmentId = parseEntityId(
   "shipment",
   "00000000-0000-4000-8000-000000000202",
-);
-const EMAIL_1: EmailId = parseEntityId(
-  "email",
-  "00000000-0000-4000-8000-000000000301",
-);
-const SHOP_ORDER_1: ShopOrderId = parseEntityId(
-  "shopOrder",
-  "00000000-0000-4000-8000-000000000401",
 );
 
 describe("purchaseOwnerMatchesParty / purchaseOwnerMatchesPartySql", () => {
@@ -272,150 +258,5 @@ describe("extractShopPayloadOrderId", () => {
     expect(extractShopPayloadOrderId({ order_number: 88219 })).toBe("88219");
     expect(extractShopPayloadOrderId({ merchant_order_id: "   " })).toBeNull();
     expect(extractShopPayloadOrderId(null)).toBeNull();
-  });
-});
-
-describe("emailState reconciliation with shipment-bridged links", () => {
-  const runEmailState = (overrides: {
-    purchaserOverrideId?: LedgerPartyId | null;
-    links?: Parameters<typeof emailState.reconcile>[0]["links"];
-    suggestions?: Parameters<typeof emailState.reconcile>[0]["suggestions"];
-  }) => {
-    const patches: Array<{
-      target: unknown;
-      id: string;
-      values: Record<string, unknown>;
-    }> = [];
-    const gaps: string[] = [];
-    const pure = fromPartial<Pure>({
-      assignments: () => new Map(),
-      existingBindings: () => [],
-      decision: () => null,
-      reference: (_entity: unknown, ref: string) => ref,
-      patch: (target: unknown, id: string, values: Record<string, unknown>) => {
-        patches.push({ target, id, values });
-      },
-      gap: {
-        agent: (input: string) => gaps.push(`agent:${input}`),
-        evidence: (input: string) => gaps.push(`evidence:${input}`),
-        hold: (input: string) => gaps.push(`hold:${input}`),
-        answer: (input: string) => gaps.push(`answer:${input}`),
-      },
-      done: () => fromPartial({}),
-    });
-
-    const now = new Date("2026-06-15T12:00:00Z");
-    emailState.reconcile(
-      fromPartial({
-        key: EMAIL_1,
-        row: {
-          id: EMAIL_1,
-          shortcode: parseShortcodeFor("email", "EML-SYN2"),
-          checksum: "a".repeat(64),
-          status: "unsettled",
-          classification: "related",
-          classificationStage: "rule",
-          classificationReason: null,
-          classificationVersion: null,
-          ledgerPartyId: PARTY_A,
-          orderMailId: null,
-          runId: null,
-          executionPolicy: "import",
-          importAttempts: null,
-          createdAt: now,
-          deletedAt: null,
-        },
-        predictions: [],
-        observations: [],
-        events: [],
-        purchases: [
-          {
-            id: PURCHASE_1,
-            shortcode: parseShortcodeFor("purchase", "PUR-SYN2"),
-            vendorId: VENDOR_1,
-            orderId: "SYN-ORDER-1",
-            vendorAccountId: null,
-            purchaserOverrideId: overrides.purchaserOverrideId ?? null,
-            statedTotal: 2500n,
-            date: "2026-06-14",
-            deletedAt: null,
-          },
-        ],
-        accounts: [],
-        owners: [],
-        bindings: [],
-        links: overrides.links ?? [],
-        groups: new Map(),
-        standingLinks: [],
-        suggestions: overrides.suggestions ?? [],
-        shipmentLinks: [
-          {
-            emailId: EMAIL_1,
-            purchaseId: PURCHASE_1,
-            shipmentId: SHIPMENT_1,
-            shopOrderId: SHOP_ORDER_1,
-          },
-        ],
-        snapshot: undefined,
-        importQuestion: undefined,
-        at: now,
-        operations: [],
-        runs: [],
-      }),
-      pure,
-    );
-
-    const snapshotPatch = patches.find((p) => "relationshipFacts" in p.values);
-    return { snapshotPatch, gaps };
-  };
-
-  it("converges an unsettled shipping email to linked with zero gaps via shipmentLinks", () => {
-    const { snapshotPatch, gaps } = runEmailState({
-      suggestions: [
-        {
-          emailId: EMAIL_1,
-          purchaseId: PURCHASE_1,
-          eventId: "00000000-0000-4000-8000-000000000901",
-          automatic: false,
-        },
-      ],
-    });
-    expect(gaps).toEqual([]);
-    expect(snapshotPatch?.values.relationshipFacts).toMatchObject({
-      linked: true,
-      linkState: "linked",
-      outcome: { outcome: "linked" },
-    });
-  });
-
-  it("refuses shipmentLinks when Purchase purchaserOverrideId belongs to another member", () => {
-    const { snapshotPatch } = runEmailState({
-      purchaserOverrideId: PARTY_B,
-    });
-    expect(snapshotPatch?.values.relationshipFacts).toMatchObject({
-      linked: false,
-      linkState: "none",
-    });
-  });
-
-  it("never overrides an explicit member distinct decision with shipmentLinks", () => {
-    const { snapshotPatch } = runEmailState({
-      links: [
-        fromPartial({
-          id: "00000000-0000-4000-8000-000000000999",
-          eventId: "00000000-0000-4000-8000-000000000901",
-          emailId: EMAIL_1,
-          purchaseId: PURCHASE_1,
-          decision: "distinct",
-          evidenceChecksum: "a".repeat(64),
-          proposedBy: "member",
-          active: true,
-        }),
-      ],
-    });
-    expect(snapshotPatch?.values.relationshipFacts).toMatchObject({
-      linked: false,
-      linkState: "distinct",
-    });
   });
 });

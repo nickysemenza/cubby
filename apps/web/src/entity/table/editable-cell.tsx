@@ -585,15 +585,10 @@ function EditableSelectEditor({
   onCommit: (value: string | null) => void;
 }) {
   const guess = useFieldGuess(suggest);
-  const { isGuess, accept, pinOptions } = guess;
+  const { pinOptions } = guess;
   const pinned = useMemo(() => pinOptions(options), [pinOptions, options]);
-  // Picking Cubby's guess accepts it; any other value is an ordinary edit.
-  const save = useCallback(
-    (next: string | null) => (isGuess(next) ? accept() : onSave(next)),
-    [isGuess, accept, onSave],
-  );
   const { isPending, commit } = useEditorCommit<string | null>({
-    onSave: save,
+    onSave,
     onCommit,
     onCancel,
   });

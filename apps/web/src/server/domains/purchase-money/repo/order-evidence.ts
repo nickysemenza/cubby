@@ -9,52 +9,35 @@ import { and, eq, or, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db/database";
-import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
   image,
-  orderMail,
   sourceOrderObservation,
   purchasePaymentEvidence,
 } from "~/server/db/schema";
-import {
-  emailEvidence,
-  mailOwnerUserIdSql,
-} from "~/server/domains/email/repo/email-evidence";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
-import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import {
   BLANK_CAPTURE_MAX_BYTES,
   captureContent,
 } from "~/server/domains/image/policy/blank-capture";
 import {
-  orderEventKey,
-  orderPaymentKeys,
+  orderObservationFactKeys,
   sameOrderOriginal,
-  orderIdentityTokens,
 } from "~/server/domains/purchase-money/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
 import { sourceObservationIdentitySql } from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { createAppError } from "~/server/errors/app-error";
-import { append } from "~/server/kernel/api";
-import {
-  defineEvidence,
-  evidenceRow,
-  rowKey,
-  type ScopeReads,
-} from "~/server/kernel/declare";
-import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   canonicalJson,
   jsonSnapshot,
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
-export {
-  emailEvidence,
-  mailOwnerUserIdSql,
-} from "~/server/domains/email/repo/email-evidence";
+
+export { mailOwnerUserIdSql } from "~/server/domains/email/repo/email-evidence";
 export {
   orderEventKey,
   orderPaymentKeys,
@@ -81,12 +64,18 @@ export async function appendEmailIdentity(
     classificationVersion,
     ...identity
   } = values;
-  const facts = await append(db, [
-    evidenceRow(emailEvidence, { ...identity, id }),
-  ]);
+  let inserted = false;
+  try {
+    await insertWithShortcode(db, "email", { ...identity, id });
+    inserted = true;
+  } catch (error) {
+    // Re-read below on concurrent unique insert.
+    const [raced] = await q.select().from(email).where(options.where).limit(1);
+    if (!raced) throw error;
+  }
   const [row] = await q.select().from(email).where(options.where).limit(1);
   if (!row) throw new Error("Appended Email identity is missing");
-  if (facts.some((fact) => fact.id === id) && classification !== undefined) {
+  if (inserted && classification !== undefined) {
     const [projected] = await updateEmailStateWhere(
       db,
       {
@@ -99,150 +88,15 @@ export async function appendEmailIdentity(
     );
     return { row: projected ?? row, created: true };
   }
-  return { row, created: facts.some((fact) => fact.id === id) };
+  return { row, created: inserted };
 }
 
-export const mailOriginalEvidence = defineEvidence({
-  kind: "mailOriginal",
-  table: orderMail,
-  content: ({
-    ledgerPartyId,
-    vendorId,
-    rawChecksum,
-    contentObjectKey,
-    hasRetainedText,
-    hasRetainedBody,
-  }) => ({
-    ledgerPartyId,
-    vendorId,
-    rawChecksum,
-    contentObjectKey,
-    hasRetainedText,
-    hasRetainedBody,
-  }),
-  keys: (row) => [
-    rowKey("OrderMail", row.id),
-    `mail:checksum:${row.rawChecksum}`,
-  ],
-  discovers: () => [],
-  ownership: {
-    key: sql`${orderMail.ledgerPartyId}`,
-    userId: mailOwnerUserIdSql(sql`${orderMail.ledgerPartyId}`),
-  },
-});
+export const orderEvidence = {
+  kind: "orderObservation" as const,
+};
 
 export const orderClaimPurchaseKey = (claim: string, purchase: string) =>
   `order-claim-purchase:${claim}:${purchase}`;
-
-/** Follow Vendor identity for routing without changing the original capture. */
-export async function withOrderVendors<T extends { vendorId: string }>(
-  reads: ScopeReads,
-  orders: readonly T[],
-): Promise<(T & { orderVendorId: string })[]> {
-  const vendors = new Map<string, typeof entityIdentity.$inferSelect>();
-  let ids = [...new Set(orders.map(({ vendorId }) => vendorId))];
-  while (ids.length) {
-    const rows = await reads.rows(entityIdentity, ids);
-    for (const [id, row] of rows) vendors.set(id, row);
-    ids = [
-      ...new Set(
-        [...rows.values()].flatMap(({ mergedIntoId }) =>
-          mergedIntoId && !vendors.has(mergedIntoId) ? [mergedIntoId] : [],
-        ),
-      ),
-    ];
-  }
-  return orders.map((order) => {
-    let vendorId = order.vendorId;
-    const seen = new Set([vendorId]);
-    for (;;) {
-      const next = vendors.get(vendorId)?.mergedIntoId;
-      if (!next || vendors.get(next)?.kind !== "vendor" || seen.has(next))
-        break;
-      seen.add(next);
-      vendorId = next;
-    }
-    return { ...order, orderVendorId: vendorId };
-  });
-}
-
-/** The accepted extraction is the order fact; the raw original is only its source. */
-export const orderEvidence = defineEvidence({
-  kind: "orderObservation",
-  table: sourceOrderObservation,
-  content: ({
-    orderKey,
-    ledgerPartyId,
-    sourceKind,
-    purchaseId,
-    vendorId,
-    extraction,
-    productBindings,
-    primaryDocumentImageId,
-    screenshotImageId,
-  }) =>
-    jsonSnapshot.parse({
-      orderKey,
-      ledgerPartyId,
-      sourceKind,
-      purchaseId,
-      vendorId,
-      extraction,
-      productBindings,
-      primaryDocument: Boolean(primaryDocumentImageId),
-      screenshot: Boolean(screenshotImageId),
-    }),
-  keys: (row) => [
-    rowKey("SourceOrderObservation", row.id),
-    orderEventKey(row),
-    ...orderIdentityTokens(row.extraction.candidate)
-      .filter((token) => token !== row.orderScopeKey)
-      .map((token) => `order-identity:${row.vendorId}:${token}`),
-    ...(row.sourceClaimId && row.purchaseId
-      ? [orderClaimPurchaseKey(row.sourceClaimId, row.purchaseId)]
-      : []),
-    ...(row.emailId ? [rowKey("Email", row.emailId)] : []),
-    ...orderPaymentKeys(row),
-  ],
-  discovers: (row) => [
-    { kind: "purchaseEvent", key: orderEventKey(row) },
-    ...orderPaymentKeys(row).map((key) => ({ kind: "purchaseEvent", key })),
-    ...(row.emailId ? [{ kind: "emailState", key: row.emailId }] : []),
-  ],
-  ownership: {
-    key: sql`${sourceOrderObservation.ledgerPartyId}`,
-    userId: mailOwnerUserIdSql(sql`${sourceOrderObservation.ledgerPartyId}`),
-  },
-});
-
-export const retainedPaymentEvidence = defineEvidence({
-  kind: "retainedPayment",
-  table: purchasePaymentEvidence,
-  content: ({
-    purchaseId,
-    evidenceIndex,
-    amountMinor,
-    chargedAt,
-    cardLastFour,
-    tender,
-    description,
-  }) => ({
-    purchaseId,
-    evidenceIndex,
-    amountMinor: amountMinor.toString(),
-    chargedAt: chargedAt?.toISOString() ?? null,
-    cardLastFour,
-    tender,
-    description,
-  }),
-  keys: (row) => [
-    rowKey("PurchasePaymentEvidence", row.id),
-    paymentAmountKey(row.amountMinor),
-  ],
-  discovers: (row) => [
-    { kind: "purchaseEvent", key: paymentAmountKey(row.amountMinor) },
-  ],
-});
 
 type OrderEvidenceInput = {
   input: Omit<RetainedImportWriterInput, "runId"> & {
@@ -263,7 +117,7 @@ export async function appendOrderEvidence(
   inputs: readonly OrderEvidenceInput[],
 ) {
   if (!inputs.length) return [];
-  return withHouseholdWriteDatabase(db, (tx) =>
+  return withMoneyLock(db, (tx) =>
     appendOrderEvidenceInTransaction(tx, inputs),
   );
 }
@@ -284,8 +138,6 @@ async function appendOrderEvidenceInTransaction(
         index,
       ) => {
         const { extraction } = orders[index]!;
-        // Preparation handles belong to one request. Source line identities must
-        // survive a replay with different handles and preserve duplicate lines.
         const lineHashes = await Promise.all(
           (extraction.candidate?.lines ?? []).map((line) =>
             sha256CanonicalJson(jsonSnapshot.parse(line)),
@@ -317,7 +169,7 @@ async function appendOrderEvidenceInTransaction(
             screenshotImageId: input.screenshotImageId,
           }),
         );
-        return evidenceRow(orderEvidence, {
+        const observation = {
           ...retainedSubject,
           ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
           vendorId: parseEntityId("vendor", input.vendorId),
@@ -335,7 +187,14 @@ async function appendOrderEvidenceInTransaction(
           screenshotImageId: input.screenshotImageId,
           contentFingerprint,
           createdAt: new Date(),
-        });
+        };
+        return {
+          ...observation,
+          factKeys: orderObservationFactKeys({
+            ...observation,
+            sourceClaimId: observation.sourceClaimId ?? null,
+          }),
+        } satisfies typeof sourceOrderObservation.$inferInsert;
       },
     ),
   );
@@ -351,15 +210,13 @@ async function appendOrderEvidenceInTransaction(
       )
       .orderBy(sourceOrderObservation.createdAt, sourceOrderObservation.id);
   const unboundInputs = new Set(
-    rows
-      .filter(
-        (_, index) => inputs[index]!.input.productResolutions === undefined,
-      )
-      .map((row) => row.values),
+    rows.filter(
+      (_, index) => inputs[index]!.input.productResolutions === undefined,
+    ),
   );
   const matches = (
     row: typeof sourceOrderObservation.$inferSelect,
-    values: (typeof rows)[number]["values"],
+    values: (typeof rows)[number],
   ) =>
     row.ledgerPartyId === values.ledgerPartyId &&
     row.vendorId === values.vendorId &&
@@ -376,25 +233,25 @@ async function appendOrderEvidenceInTransaction(
         row.primaryDocumentImageId === values.primaryDocumentImageId &&
         row.screenshotImageId === values.screenshotImageId));
   const previous = await readCandidates();
-  // Retained claim ownership is not another source observation. Reuse the
-  // exact immutable fact before append, including after a Vendor merge.
   const appended = rows.filter(
-    ({ values }) => !previous.some((row) => matches(row, values)),
+    (values) => !previous.some((row) => matches(row, values)),
   );
-  // Only new facts are checked: an accepted fact replays as it was recorded.
   await refuseBlankPrimaryDocuments(
     db,
-    appended.flatMap(({ values }) =>
+    appended.flatMap((values) =>
       typeof values.primaryDocumentImageId === "string"
         ? [values.primaryDocumentImageId]
         : [],
     ),
   );
-  await append(db, appended);
+  if (appended.length) {
+    await repositoryQueries(db)
+      .insert(sourceOrderObservation)
+      .values(appended)
+      .onConflictDoNothing();
+  }
   const candidates = await readCandidates();
-  // A later repair of the same source and order is distinct accepted evidence;
-  // callers must receive exactly the immutable facts they just supplied.
-  const observations = rows.map(({ values }) => {
+  const observations = rows.map((values) => {
     const observation = candidates.find((row) => matches(row, values));
     if (!observation) throw new Error("Accepted extraction is missing");
     return observation;
@@ -412,12 +269,6 @@ const readCaptureBytes = async (key: string) => {
   return readResponseWithLimit(response, BLANK_CAPTURE_MAX_BYTES);
 };
 
-/**
- * A browser capture can retain only an empty page. It is not the order's
- * document, so it never counts as one: the capture stays retained with its
- * history and the caller learns which document is missing. A usable
- * replacement passes the same check before it counts.
- */
 async function refuseBlankPrimaryDocuments(
   db: Database,
   imageIds: readonly string[],
@@ -450,8 +301,7 @@ async function refuseBlankPrimaryDocuments(
         capture.contentType,
       );
     } catch {
-      // SILENT: an unreadable original keeps its prior standing; storage
-      // verification owns missing bytes, and this check only demotes blanks.
+      // SILENT: unreadable image bytes fall through without blocking order capture.
       continue;
     }
     if (content === "blank")
@@ -525,50 +375,53 @@ export async function appendOrderPayments(
     original: (typeof observations)[number];
     evidenceIndex: number;
   }[] = [];
-  await append(
-    db,
-    observations.flatMap((observation) =>
-      observation.extraction.candidate?.currency !== "USD"
-        ? []
-        : (observation.extraction.candidate?.payments ?? []).flatMap(
-            (payment, evidenceIndex) => {
-              if (
-                plannedPayments.some(
-                  (held) =>
-                    held.evidenceIndex === evidenceIndex &&
-                    sameOrderOriginal(held.original, observation),
-                ) ||
-                originalPayments.some(
-                  (held) =>
-                    sameOrderOriginal(held.original, observation) &&
-                    held.payment.evidenceIndex === evidenceIndex &&
-                    held.payment.amountMinor === moneyToMinor(payment.amount) &&
-                    (held.payment.chargedAt?.getTime() ?? null) ===
-                      (payment.chargedAt
-                        ? new Date(payment.chargedAt).getTime()
-                        : null) &&
-                    held.payment.cardLastFour ===
-                      (payment.cardLastFour ?? null) &&
-                    held.payment.tender === (payment.tender ?? "unknown"),
-                )
+  const rowsToInsert = observations.flatMap((observation) =>
+    observation.extraction.candidate?.currency !== "USD"
+      ? []
+      : (observation.extraction.candidate?.payments ?? []).flatMap(
+          (payment, evidenceIndex) => {
+            if (
+              plannedPayments.some(
+                (held) =>
+                  held.evidenceIndex === evidenceIndex &&
+                  sameOrderOriginal(held.original, observation),
+              ) ||
+              originalPayments.some(
+                (held) =>
+                  sameOrderOriginal(held.original, observation) &&
+                  held.payment.evidenceIndex === evidenceIndex &&
+                  held.payment.amountMinor === moneyToMinor(payment.amount) &&
+                  (held.payment.chargedAt?.getTime() ?? null) ===
+                    (payment.chargedAt
+                      ? new Date(payment.chargedAt).getTime()
+                      : null) &&
+                  held.payment.cardLastFour ===
+                    (payment.cardLastFour ?? null) &&
+                  held.payment.tender === (payment.tender ?? "unknown"),
               )
-                return [];
-              plannedPayments.push({ original: observation, evidenceIndex });
-              return [
-                evidenceRow(retainedPaymentEvidence, {
-                  orderObservationId: observation.id,
-                  amountMinor: moneyToMinor(payment.amount),
-                  chargedAt: payment.chargedAt
-                    ? new Date(payment.chargedAt)
-                    : null,
-                  cardLastFour: payment.cardLastFour ?? null,
-                  tender: payment.tender ?? "unknown",
-                  description: payment.description ?? null,
-                  evidenceIndex,
-                }),
-              ];
-            },
-          ),
-    ),
+            )
+              return [];
+            plannedPayments.push({ original: observation, evidenceIndex });
+            return [
+              {
+                orderObservationId: observation.id,
+                amountMinor: moneyToMinor(payment.amount),
+                chargedAt: payment.chargedAt
+                  ? new Date(payment.chargedAt)
+                  : null,
+                cardLastFour: payment.cardLastFour ?? null,
+                tender: payment.tender ?? "unknown",
+                description: payment.description ?? null,
+                evidenceIndex,
+              } satisfies typeof purchasePaymentEvidence.$inferInsert,
+            ];
+          },
+        ),
   );
+  if (rowsToInsert.length) {
+    await repositoryQueries(db)
+      .insert(purchasePaymentEvidence)
+      .values(rowsToInsert)
+      .onConflictDoNothing();
+  }
 }

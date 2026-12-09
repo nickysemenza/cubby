@@ -19,7 +19,7 @@ import type { CompanionWorkKind } from "~/server/domains/image-processing/operat
 import { callCompanionDoorbell } from "~/server/domains/image-processing/repo/companion-doorbell";
 import {
   claimImageProcessingJob,
-  failCurrentImageAsk,
+  failImageProcessingJob,
   finalizeCompanionImageLeases,
   lockDevicePulls,
   releaseImageProcessingLease,
@@ -546,7 +546,7 @@ export async function claimCompanionImageCommands(
       try {
         const command = await prepareCompanionImageCommand(claimed);
         if ((await readImageWorkRequester(tx, claimed.runId)).cancelled) {
-          await failCurrentImageAsk(
+          await failImageProcessingJob(
             tx,
             claimed.id,
             "requester_cancelled",

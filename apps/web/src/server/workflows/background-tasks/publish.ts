@@ -13,14 +13,16 @@ import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
-import { scheduleMachineryPass } from "~/server/kernel/api";
-import { scheduleMachineryPassRpc } from "~/server/machinery/client";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
-import { MAILBOX_DISCOVERY_PASS, PURCHASE_DISCOVERY_PASS } from "../pass-names";
 import { scheduleEmbeddingSync, schedulePhotoEmbeddingSync } from "./embedding";
-import type { PublishOptions } from "./wake-transport";
 
-export type { PublishOptions } from "./wake-transport";
+export interface PublishOptions {
+  readonly source: string;
+}
 
 /** Persist using the caller's transaction; the transport carries only a wake. */
 export async function publishBackgroundTasks(
@@ -54,34 +56,51 @@ export async function publishBackgroundTasks(
     for (const task of parsed) {
       if (task.kind === "entity-embedding.refresh") continue;
       if (task.kind === "maintenance.purchase-discovery") {
-        if (await scheduleMachineryPass(tx, PURCHASE_DISCOVERY_PASS))
-          await scheduleMachineryPass(tx, MAILBOX_DISCOVERY_PASS);
+        await repositoryAfterCommit(
+          tx,
+          async () => {
+            await enqueueBackgroundJob({
+              version: BACKGROUND_JOB_MESSAGE_VERSION,
+              kind: "scheduled_job",
+              jobKey: "purchase-discovery",
+            });
+            await enqueueBackgroundJob({
+              version: BACKGROUND_JOB_MESSAGE_VERSION,
+              kind: "scheduled_job",
+              jobKey: "mailbox-discovery",
+            });
+          },
+          "maintenance.purchase-discovery",
+        );
         continue;
       }
       if (task.kind === "calendar-feed.mark-dirty") {
         await repositoryAfterCommit(
           tx,
           async () => {
-            await scheduleMachineryPassRpc({
-              name: "calendar.invalidate",
-              key: task.origin,
-              cursor: { origin: task.origin, reason: task.reason },
-              routine: false,
-              ephemeral: true,
+            await enqueueBackgroundJob({
+              version: BACKGROUND_JOB_MESSAGE_VERSION,
+              kind: "calendar_invalidate",
+              origin: task.origin,
+              reason: task.reason,
             });
           },
           "calendar.invalidate",
         );
         continue;
       }
-      await scheduleMachineryPass(tx, "location.inventory", {
-        key: task.locationId,
-        memberRequested: true,
-        cursor: {
-          locationId: task.locationId,
-          ...(task.runId ? { runId: task.runId } : {}),
+      await repositoryAfterCommit(
+        tx,
+        async () => {
+          await enqueueBackgroundJob({
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "location_inventory",
+            locationId: task.locationId,
+            ...(task.runId ? { runId: task.runId } : {}),
+          });
         },
-      });
+        `location.inventory:${task.locationId}`,
+      );
     }
   });
   void options;

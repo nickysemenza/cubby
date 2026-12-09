@@ -27,10 +27,6 @@ import {
   recordDiscoveryEmailReceipt,
   recordDiscoveryEmailReceiptsBatch,
 } from "~/server/domains/email/repo/discovery-email-audit";
-import {
-  emailEvidence,
-  emailPredictionEvidence,
-} from "~/server/domains/email/repo/email-evidence";
 import { readRetainedMailIdentity } from "~/server/domains/mail/repo/retained-mail";
 import {
   assertEmailEvidenceScope,
@@ -45,8 +41,7 @@ import {
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 import { assertExecutableRun } from "~/server/domains/run/repo/execution-context";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { append } from "~/server/kernel/api";
-import { evidenceRow, recordIdentity } from "~/server/kernel/declare";
+import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 /** Refresh does not transfer, repair or readmit an assigned import source. */
 async function classificationRefreshDisposition(
@@ -368,6 +363,7 @@ export type HistoryAcquisitionBatchItem = {
   receivedAt: Date | null;
   threadId: string | null;
   historyId: string | null;
+  labelIds: readonly string[];
   classification: "unrelated" | "uncertain";
   stage: "rule";
   reason: string;
@@ -473,23 +469,17 @@ export async function publishHistoryAcquisitionBatch(
         conflict: null,
         provenance: item.provenance,
       };
-      const observationId = recordIdentity(
-        { kind: "emailState", key: emailId },
-        "EmailClassificationObservation",
-        JSON.stringify({
-          previousId: null,
-          ...obsPayload,
-          publication: item.publication,
-        }),
-      );
+      const observationId = crypto.randomUUID();
       return { item, emailId, observationId, obsPayload };
     });
-    await append(txDb, [
-      ...prepared.map(({ item, emailId }) =>
-        evidenceRow(emailEvidence, {
+    if (prepared.length) {
+      await insertManyWithShortcode(
+        tx,
+        "email",
+        prepared.map(({ item, emailId }) => ({
           id: emailId,
           ledgerPartyId: partyId,
-          provider: "gmail",
+          provider: "gmail" as const,
           mailboxId: input.mailboxId,
           messageId: item.messageId,
           checksum: item.checksum,
@@ -498,21 +488,32 @@ export async function publishHistoryAcquisitionBatch(
           receivedAt: item.receivedAt,
           threadId: item.threadId,
           historyId: item.historyId,
+          labelIds: [...item.labelIds],
           executionPolicy: input.executionPolicy,
-          searchOrigin: "discovery",
-          status: item.classification === "unrelated" ? "completed" : "pending",
-        }),
-      ),
-      ...prepared.map(({ item, observationId, obsPayload }) =>
-        evidenceRow(emailPredictionEvidence, {
-          ...obsPayload,
-          id: observationId,
-          publication: item.publication,
-          application: "applied",
-          createdAt: now,
-        }),
-      ),
-    ]);
+          searchOrigin: "discovery" as const,
+          classification: item.classification,
+          classificationStage: item.stage,
+          classificationReason: item.reason,
+          classificationVersion: item.classificationVersion,
+          status:
+            item.classification === "unrelated"
+              ? ("completed" as const)
+              : ("pending" as const),
+        })),
+      );
+      await tx
+        .insert(emailClassificationObservation)
+        .values(
+          prepared.map(({ item, observationId, obsPayload }) => ({
+            ...obsPayload,
+            id: observationId,
+            publication: item.publication,
+            application: "applied" as const,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing();
+    }
     if (requester?.purpose === "mail_discovery") {
       const insertedRows = await tx
         .select({

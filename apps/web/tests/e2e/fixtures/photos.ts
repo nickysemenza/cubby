@@ -9,7 +9,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { Page } from "@playwright/test";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { ask } from "~/server/db/kernel-schema";
 import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
 import * as schema from "~/server/db/schema";
 import {
@@ -432,7 +431,7 @@ export async function seedPhotoGroupReviewRun(
   ]);
 
   // This fixture opens review after cloud description has settled.
-  const settled = await getDb(db)
+  await getDb(db)
     .update(schema.imageProcessingJob)
     .set({ state: "ready", completedAt: new Date() })
     .where(
@@ -445,14 +444,7 @@ export async function seedPhotoGroupReviewRun(
         eq(schema.imageProcessingJob.kind, "describe_image"),
         isNull(schema.imageProcessingJob.supersededAt),
       ),
-    )
-    .returning({ askId: schema.imageProcessingJob.askId });
-  const askIds = settled.flatMap(({ askId }) => (askId ? [askId] : []));
-  if (askIds.length)
-    await getDb(db)
-      .update(ask)
-      .set({ cancelledAt: new Date() })
-      .where(inArray(ask.id, askIds));
+    );
 
   const run = await startPhotoInventoryRun(db, { actorUserId: userId });
 

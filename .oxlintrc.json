@@ -190,7 +190,6 @@
       "files": ["apps/web/src/server/**/*.ts", "packages/*/src/**/*.ts"],
       "excludeFiles": ["**/*.test.ts"],
       "rules": {
-        "cubby/require-live-record-key-filter": "error",
         "cubby/require-soft-delete-filter": "error",
         "cubby/no-raw-deleted-at-predicate": "error"
       }
@@ -200,13 +199,6 @@
       "excludeFiles": ["**/*.test.ts", "**/*.fixtures.ts"],
       "rules": {
         "cubby/no-plain-error-refusal": "error"
-      }
-    },
-    {
-      "files": ["apps/web/src/server/**/*-mutations.ts"],
-      "excludeFiles": ["**/*.test.ts"],
-      "rules": {
-        "cubby/no-unchecked-reconcile-now": "error"
       }
     },
     {
@@ -344,7 +336,7 @@
         "packages/schemas/src/group-keys.ts",
         "packages/schemas/src/data-quality-facets.ts",
         "packages/schemas/src/data-quality-shape.ts",
-        "packages/schemas/src/kernel/stage.ts",
+        "packages/schemas/src/field-provenance.ts",
         "packages/schemas/src/expense-line-kind.ts",
         "packages/schemas/src/external-id.ts",
         "packages/schemas/src/entity-collection.ts",

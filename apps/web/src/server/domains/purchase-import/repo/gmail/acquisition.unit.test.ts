@@ -85,7 +85,7 @@ describe("durable Gmail page acquisition", () => {
     );
     expect(calls).toEqual([
       "baseline",
-      "({forge from:platform.example}) -in:spam -in:trash",
+      "({forge from:platform.example}) -in:spam -in:trash -in:sent -in:drafts",
     ]);
     expect(page.messageIds).toEqual(["archived"]);
     expect(page.nextCoverage.broad).toEqual({
@@ -289,7 +289,7 @@ describe("durable Gmail page acquisition", () => {
     );
     expect(scan.messageIds).toEqual(["archived"]);
     expect(listMessages).toHaveBeenCalledWith({
-      query: "(forge) -in:spam -in:trash",
+      query: "(forge) -in:spam -in:trash -in:sent -in:drafts",
       maxResults: 25,
       pageToken: "scoped-page",
     });
@@ -389,27 +389,5 @@ describe("durable Gmail page acquisition", () => {
       return creditScopedPage(rebased, 1, new Date(0));
     };
     expect(checkpoint(frozen)).toEqual(checkpoint(page));
-  });
-
-  it("paces broad mail pages dynamically by pending ScopeDirty backlog", async () => {
-    const { computeBroadMailDelayMs } =
-      await import("~/server/workflows/runs/broad-mail-pacing");
-    expect(computeBroadMailDelayMs(0)).toBe(1_000);
-    expect(computeBroadMailDelayMs(31)).toBe(1_000);
-    expect(computeBroadMailDelayMs(32)).toBe(5_000);
-    expect(computeBroadMailDelayMs(128)).toBe(15_000);
-    expect(computeBroadMailDelayMs(512)).toBe(60_000);
-  });
-
-  it("assigns lane-scoped write gates only to money and mail entities", async () => {
-    const { entityGateLane } = await import("~/server/kernel/gate");
-    expect(entityGateLane("purchase")).toBe("money");
-    expect(entityGateLane("expense")).toBe("money");
-    expect(entityGateLane("financialTransaction")).toBe("money");
-    expect(entityGateLane("email")).toBe("mail");
-    expect(entityGateLane("product")).toBeNull();
-    expect(entityGateLane("recipe")).toBeNull();
-    expect(entityGateLane("task")).toBeNull();
-    expect(entityGateLane("location")).toBeNull();
   });
 });

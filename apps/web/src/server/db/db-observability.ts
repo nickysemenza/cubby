@@ -53,12 +53,6 @@ type StoredDatabaseOperationMetrics = DatabaseOperationMetrics & {
 
 const databasePhase = new AsyncLocalStorage<string>();
 
-/** Phase attribution shares the existing operation collectors and records no SQL values. */
-export const withDatabaseOperationPhase = <T>(
-  phase: string,
-  work: () => Promise<T>,
-): Promise<T> => databasePhase.run(phase, work);
-
 const operationMetricsStore = new AsyncLocalStorage<
   StoredDatabaseOperationMetrics[]
 >();

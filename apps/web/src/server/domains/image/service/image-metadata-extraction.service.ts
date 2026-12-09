@@ -4,10 +4,6 @@ import type { StoredImageEmbeddedMetadata } from "@cubby/schemas/image";
 import { getS3ObjectRange } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
 import {
-  imageMetadataAsk,
-  imageObservationEvidence,
-} from "~/server/domains/image-processing/module";
-import {
   getImageMetadataExtractionRow,
   markImageMetadataOutcome,
   type ImageMetadataExtractionRow,
@@ -20,11 +16,6 @@ import {
   extractImageMetadata,
   type ImageEmbeddedMetadata,
 } from "~/server/domains/image/service/image-metadata";
-import { withAsk, append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { askEnvelope, inputHashOf } from "~/server/kernel/envelope";
-import { publishTransaction } from "~/server/kernel/publication";
-import type { Publication } from "~/server/kernel/publication";
 
 /** A container's leading bytes hold every tag this parser reads; never worth
  * fetching more than a few MiB even for a multi-hundred-megabyte original. */
@@ -83,51 +74,12 @@ export async function extractAndStoreImageMetadata(
   db: Database,
   imageId: ImageId,
   ports: ExtractImageMetadataPorts = productionExtractImageMetadataPorts,
-  /** The executing Job's fence; member and maintenance callers own no Job. */
-  fenced: Publication = publishTransaction(db),
 ): Promise<"succeeded" | "skipped" | { missing: string }> {
   const row = await ports.getRow(db, imageId);
   if (!row) return "skipped";
-  const input = {
-    imageId,
-    key: row.key,
-    contentType: row.contentType,
-    sourceRevision: row.sourceRevision,
-  };
-  const result = await withAsk(
-    db,
-    {
-      ...imageMetadataAsk,
-      produce: async () => ({
-        output: await produceImageMetadata(input, ports),
-      }),
-    },
-    input,
-    {
-      record: { entity: "image", id: imageId },
-      pass: { name: "image.metadata", key: `${imageId}:${row.key}` },
-    },
-  );
-  const inputHash = await inputHashOf(askEnvelope(imageMetadataAsk, input));
+  const result = await produceImageMetadata(row, ports);
   const publish = (write: (tx: Database) => Promise<void>) =>
-    publishExtractedImageMetadata(
-      fenced,
-      imageId,
-      row,
-      ports.getRow,
-      async (tx) => {
-        await append(tx, [
-          evidenceRow(imageObservationEvidence, {
-            entityKind: "image",
-            entityId: imageId,
-            inputHash,
-            kind: "embedded-metadata",
-            value: result,
-          }),
-        ]);
-        await write(tx);
-      },
-    );
+    publishExtractedImageMetadata(db, imageId, row, ports.getRow, write);
   if (result.missing) {
     const missing = `R2 object not found: ${row.key} (404)`;
     await publish(async (tx) => {
@@ -140,14 +92,14 @@ export async function extractAndStoreImageMetadata(
 }
 
 /** The producer sees only the declared immutable original identity. */
-export async function produceImageMetadata(
+async function produceImageMetadata(
   input: { key: string; contentType: string },
   ports: Pick<
     ExtractImageMetadataPorts,
     "getBytes" | "extract"
   > = productionExtractImageMetadataPorts,
 ): Promise<{ missing: boolean; metadata: StoredImageEmbeddedMetadata | null }> {
-  // Keep bounded storage retries inside one Ask; repeated admission observes its backoff.
+  // Bounded storage retries; a caller re-runs a failed extraction later.
   for (let attempt = 1; ; attempt++) {
     try {
       const bytes = await ports.getBytes(input.key, MAX_METADATA_FETCH_BYTES);

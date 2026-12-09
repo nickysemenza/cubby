@@ -1,5 +1,4 @@
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
-import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
   fieldDecisionOf,
   fieldValueOf,
@@ -28,7 +27,6 @@ import {
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { isInspectableFieldProvenance } from "~/entity/fields/field-provenance";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
-import { ProposalCount } from "~/entity/suggestions/proposal-counts";
 import {
   DEFAULT_DENSE_CELL,
   DenseCellContext,
@@ -88,11 +86,6 @@ type DataCell<TItem extends RowData> = ReturnType<
 const insideScrollingTable = (element: Element) =>
   element.closest("[data-table-scrolling]") !== null;
 
-/** Every entity's title field: only these cells can carry a proposal count. */
-const titleFields: ReadonlySet<string> = new Set(
-  Object.values(entityRoster).map((entry) => entry.titleField),
-);
-
 type ExplainColumn = (
   row: unknown,
   parsed: ParsedShortcode | null,
@@ -104,7 +97,6 @@ type EntityColumn = {
   touchCell: DesktopFrameCell;
   inspectableProvenance: EntityFieldProvenance | null;
   explain: ExplainColumn;
-  isTitleField: boolean;
 };
 
 /** Entity lookups per cached column; a shared layout cache resolves once. */
@@ -125,7 +117,6 @@ function entityColumn(column: CachedColumnRenderMeta): EntityColumn {
         column.explanation,
         column.columnId,
       ),
-      isTitleField: titleFields.has(column.columnId),
     };
     entityColumns.set(column, resolved);
   }
@@ -210,7 +201,6 @@ function renderDesktopCell<TItem extends RowData>(
     touchCell,
     inspectableProvenance,
     explain,
-    isTitleField,
   } = entityColumn(column);
   const denseCell = column.needsDenseCellProvider
     ? coarsePointer
@@ -296,13 +286,7 @@ function renderDesktopCell<TItem extends RowData>(
             )}
       </span>
     );
-    body = isTitleField ? (
-      <ProposalCount record={record} field={cell.column.id}>
-        {framed}
-      </ProposalCount>
-    ) : (
-      framed
-    );
+    body = framed;
   }
   return (
     <td

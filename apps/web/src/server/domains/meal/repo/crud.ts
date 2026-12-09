@@ -22,11 +22,7 @@ import { mealRepositoryReadSchema } from "~/entity/generated/entity-schema-bindi
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associatePendingImages,
   galleryBinding,
@@ -60,7 +56,6 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { changed } from "~/server/kernel/api";
 
 import { loadMealFoodEntriesByMealIds, mapMealFoodEntryRow } from "./food";
 import {
@@ -383,13 +378,6 @@ export const createMealWithEntityId = defineMutationWriter({
         entityId: created.id,
         action: "create",
       });
-      await changed(databaseForTransaction(tx), {
-        table: meal,
-        entity: "meal",
-        ids: [created.id],
-        columns: Object.keys(mealValues),
-        created: true,
-      });
       return created.id;
     });
     return readOutput({ entityId: id });
@@ -445,13 +433,6 @@ export const updateMeal = defineMutationWriter({
         entityKind: "meal",
         entityId: id,
         action: "update",
-      });
-      await changed(databaseForTransaction(tx), {
-        table: meal,
-        entity: "meal",
-        ids: [id],
-        columns: Object.keys(mealPatch),
-        created: false,
       });
     });
     return readOutput({ entityId: id, detachedImageKeys });

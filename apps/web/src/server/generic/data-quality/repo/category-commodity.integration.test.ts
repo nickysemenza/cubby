@@ -1,20 +1,16 @@
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { setCfEnv } from "~/server/cf-env";
 import {
   createProductCategory,
   readProductCategory,
   updateProductCategory,
 } from "~/server/domains/product-category/repo/product-category";
 import {
-  DERIVED_SNAPSHOT_KEY,
-  DERIVED_SNAPSHOT_PASS,
-} from "~/server/generic/derived/repo/snapshot-state";
-import { drainStoredDerived } from "~/server/testing/background-queue";
-import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
+  captureBackgroundQueue,
+  drainStoredDerived,
+} from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -24,16 +20,15 @@ import { loadDataQualities } from "./hydrate";
 
 // Failure modes: a commodity category leaves its own or a descendant
 // category's Products charged brand research; a child's explicit
-// opt-out is ignored; a category flag write never wakes the snapshot Pass.
+// opt-out is ignored; a category flag write never enqueues the snapshot job.
 describe("commodity Product Categories", () => {
   const ctx = withTestDb();
-  let machinery: HouseholdMachineryFake;
+  let queue: ReturnType<typeof captureBackgroundQueue>;
   beforeEach(() => {
-    machinery = new HouseholdMachineryFake();
-    setCfEnv(fromPartial<Env>({ HOUSEHOLD_MACHINERY: machinery.namespace }));
+    queue = captureBackgroundQueue();
   });
   afterEach(() => {
-    setCfEnv(undefined);
+    queue.restore();
   });
 
   const createCategory = (
@@ -83,8 +78,8 @@ describe("commodity Product Categories", () => {
     for (const checks of await gaps())
       expect(checks).toContain("product_brand");
 
-    // The category write alone schedules the derived snapshot Pass.
-    machinery.passes.clear();
+    // The category write alone enqueues the derived snapshot job.
+    queue.messages.length = 0;
     await updateProductCategory(
       ctx.db,
       root.output.id,
@@ -92,8 +87,8 @@ describe("commodity Product Categories", () => {
       ctx.actor,
     );
     expect(
-      machinery.passes.has(
-        `${DERIVED_SNAPSHOT_PASS}\u0000${DERIVED_SNAPSHOT_KEY}`,
+      queue.messages.some(
+        (message) => "kind" in message && message.kind === "derived_snapshot",
       ),
     ).toBe(true);
     expect(

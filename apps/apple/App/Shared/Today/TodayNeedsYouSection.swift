@@ -5,8 +5,7 @@ import SwiftUI
 
 struct TodayNeedsYouRows: View {
     /// `rows` sit in a grouped section (Mac Today); `cards` draw each cluster as its own flat sheet
-    /// on the canvas (iPhone and iPad Today), where a decision cluster's sheet wears the quiet
-    /// proposal edge and tint.
+    /// on the canvas (iPhone and iPad Today).
     enum Style { case rows, cards }
 
     let model: TodayNeedsYouModel
@@ -15,31 +14,31 @@ struct TodayNeedsYouRows: View {
 
     var body: some View {
         if let digest = model.digest {
-            ForEach(digest.groups ?? [], id: \.key) { group in
-                // One grouped action card per cluster. A decision gap is an unconfirmed machinery
-                // proposal, the only thing that wears the proposal border.
-                let isProposal = group.gapKind == .decision
+            ForEach(digest.groups, id: \.clusterKey) { group in
+                // One grouped action card per cluster. A duplicate or conflict names both compared
+                // records; Review opens the cluster in Work (`/work?cluster=`).
+                let primary = group.sample.primaryRef
+                let secondary = group.sample.secondaryRef
                 Button {
-                    destination = ReviewDestination(cluster: group.key)
+                    destination = ReviewDestination(cluster: group.clusterKey)
                 } label: {
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        if let entity = EntityKey(rawValue: group.entity) {
+                        if let entity = primary.flatMap({ EntityKey(rawValue: $0.entity.rawValue) }) {
                             DomainMark(entity, style: .symbol, size: 15, hued: true)
                                 .cubbyIconSlot()
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            // Several clusters share a gap ("Needs a photo"); the entity tells them apart.
-                            Text(Self.sentenceCase(group.firstGap))
+                            Text(group.sample.prompt ?? "Needs your answer")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(CubbyTokens.foreground)
-                            if let entity = EntityKey(rawValue: group.entity) {
+                            if let primary {
                                 Text(
-                                    isProposal
-                                        ? "\(EntityCatalog[entity].plural) · Suggested"
-                                        : EntityCatalog[entity].plural
+                                    [primary.id, secondary?.id].compactMap { $0 }
+                                        .joined(separator: " vs ")
                                 )
-                                .font(.caption)
+                                .font(.caption.monospaced())
                                 .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
                             }
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
@@ -52,20 +51,20 @@ struct TodayNeedsYouRows: View {
                         } else {
                             LiveCountBadge(count: group.count, attention: true)
                         }
-                        Text(isProposal ? "Review" : "Open")
+                        Text("Review")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.interaction)
                     }
-                    .modifier(ClusterFrame(style: style, isProposal: isProposal))
+                    .modifier(ClusterFrame(style: style, isProposal: false))
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("today.needsYou.\(group.key)")
+                .accessibilityIdentifier("today.needsYou.\(group.clusterKey)")
             }
-            if digest.count == 0 {
+            if digest.totalCount == 0 {
                 Text("Nothing needs you.").foregroundStyle(.secondary)
                     .modifier(ClusterFrame(style: style, isProposal: false))
             }
-            Button(digest.count == 0 ? "Open Work" : "Open Work · \(digest.count.formatted())") {
+            Button(digest.totalCount == 0 ? "Open Work" : "Open Work · \(digest.totalCount.formatted())") {
                 destination = ReviewDestination(cluster: nil)
             }
             .buttonStyle(.plain)
@@ -87,12 +86,6 @@ struct TodayNeedsYouRows: View {
         if let error = model.error {
             InlineLoadFailure(message: error) { await model.refresh() }
         }
-    }
-
-    /// Gap labels arrive as written by each reconciler; rows read in sentence case.
-    static func sentenceCase(_ text: String) -> String {
-        guard let first = text.first else { return text }
-        return first.uppercased() + text.dropFirst()
     }
 
     /// A cluster's frame. Rows draw the proposal edge on a well-radius inset inside the section's

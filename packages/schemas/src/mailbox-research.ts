@@ -361,6 +361,7 @@ export const retainedMailContent = z.object({
   bodyText: z.string().nullable(),
   bodyHtml: z.string().nullable(),
   headers: z.record(z.string(), z.string()).optional(),
+  labelIds: z.array(z.string()).optional(),
 });
 export type RetainedMailContent = z.infer<typeof retainedMailContent>;
 

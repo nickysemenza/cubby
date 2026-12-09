@@ -4,23 +4,27 @@ import {
   requestDerivedRebuild,
 } from "~/server/generic/derived/repo/rebuild";
 import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/derived/repo/snapshot-state";
-import { scheduleMachineryPass } from "~/server/kernel/api";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 /**
  * Explicit search repair schedules immediate catalog-lane catch-up for missing
  * search documents and stale recipe totals, joins the full derived sweep, and
- * wakes `embedding.sync` immediately so unembedded vectors backfill right away.
+ * enqueues `embedding_sync` + `photo_embedding_sync` jobs directly so unembedded
+ * vectors backfill right away.
  */
 export async function scheduleSearchRepair(db: Database): Promise<void> {
   await requestDerivedCatchUp(db, { memberRequested: true });
   await requestDerivedRebuild(db);
-  await scheduleMachineryPass(db, "embedding.sync", {
-    key: "default",
-    memberRequested: true,
+  await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "embedding_sync",
   });
-  await scheduleMachineryPass(db, "photo-embedding.sync", {
-    key: "default",
-    memberRequested: true,
+  await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "photo_embedding_sync",
   });
 }
 export async function readSearchRepairProgress(db: Database) {

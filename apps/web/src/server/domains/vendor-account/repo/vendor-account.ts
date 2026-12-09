@@ -21,11 +21,7 @@ import {
 } from "~/entity/generated/entity-schema-bindings.vendorAccount.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
-import {
-  databaseForTransaction,
-  unwrapDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, purchase, run, vendorAccount } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -48,7 +44,6 @@ import { finalizeMerge } from "~/server/generic/merge/repo/core";
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { changed } from "~/server/kernel/api";
 
 const completedRun = sqlEnumConstant(runStatus, runStatus.enum.completed);
 
@@ -94,12 +89,6 @@ export async function foldVendorAccountsInto(
         .update(vendorAccount)
         .set({ vendorId: args.keepVendorId })
         .where(eq(vendorAccount.id, account.id));
-      await changed(databaseForTransaction(tx), {
-        table: vendorAccount,
-        ids: [account.id],
-        columns: ["vendorId"],
-        before: [account],
-      });
       await logAuditEntry(tx, args.actor, {
         entityKind: "vendorAccount",
         entityId: account.id,

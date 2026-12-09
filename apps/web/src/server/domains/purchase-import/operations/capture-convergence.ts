@@ -1,4 +1,3 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
@@ -14,12 +13,11 @@ import type {
   CaptureConvergenceItemOut,
   CaptureConvergenceOut,
 } from "@cubby/schemas/retailer-capture";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
-import { recordKey, scopeDirty, workItem } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -227,11 +225,6 @@ export async function readCaptureConvergenceReceipt(
     };
   }
 
-  const eventKeys = uniq(latest.map((row) => orderEventKey(row)));
-  const purchaseEntity = sqlEnumConstant(
-    entitySchema,
-    entitySchema.enum.purchase,
-  );
   const vendorRole = sqlEnumConstant(
     expenseEconomicRoleSchema,
     expenseEconomicRoleSchema.enum.vendor,
@@ -241,69 +234,15 @@ export async function readCaptureConvergenceReceipt(
     expenseLineBasisSchema.enum.item_line,
   );
 
-  const [ownerKeys, dirtyScopes, scopeGaps] = await Promise.all([
-    q
-      .select({
-        scopeKey: recordKey.scopeKey,
-        entityId: recordKey.entityId,
-      })
-      .from(recordKey)
-      .where(
-        and(
-          eq(recordKey.scopeKind, "purchaseEvent"),
-          eq(recordKey.entity, "purchase"),
-          inArray(recordKey.scopeKey, eventKeys),
-          isNull(recordKey.rejectedAt),
-          isNull(recordKey.mergedAt),
-        ),
-      ),
-    q
-      .select({ scopeKey: scopeDirty.scopeKey })
-      .from(scopeDirty)
-      .where(
-        and(
-          eq(scopeDirty.scopeKind, "purchaseEvent"),
-          inArray(scopeDirty.scopeKey, eventKeys),
-        ),
-      ),
-    q
-      .select({
-        scopeKey: workItem.scopeKey,
-        gapKind: workItem.gapKind,
-      })
-      .from(workItem)
-      .where(
-        and(
-          eq(workItem.scopeKind, "purchaseEvent"),
-          inArray(workItem.scopeKey, eventKeys),
-        ),
-      ),
-  ]);
-
   const purchaseIdByScope = new Map<string, PurchaseId>();
-  for (const row of ownerKeys) {
-    if (!purchaseIdByScope.has(row.scopeKey)) {
-      // SAFETY: filtered by `entity = 'purchase'`.
-      purchaseIdByScope.set(row.scopeKey, row.entityId as PurchaseId);
-    }
-  }
-  const dirtyScopeSet = new Set(dirtyScopes.map((row) => row.scopeKey));
+  const dirtyScopeSet = new Set<string>();
   const gapsByScope = new Map<string, string[]>();
-  for (const row of scopeGaps) {
-    const list = gapsByScope.get(row.scopeKey) ?? [];
-    list.push(row.gapKind);
-    gapsByScope.set(row.scopeKey, list);
-  }
 
   const materializedPurchaseIds = uniq(
-    latest.flatMap((row) => {
-      const resolved =
-        purchaseIdByScope.get(orderEventKey(row)) ?? row.purchaseId;
-      return resolved ? [resolved] : [];
-    }),
+    latest.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
   );
 
-  const [purchaseRows, expenseRows, allocationRows, purchaseGaps] =
+  const [purchaseRows, expenseRows, allocationRows] =
     materializedPurchaseIds.length > 0
       ? await Promise.all([
           q
@@ -352,21 +291,8 @@ export async function readCaptureConvergenceReceipt(
               ),
             )
             .groupBy(financialTransactionAllocation.purchaseId),
-          q
-            .select({
-              entityId: workItem.entityId,
-              gapKind: workItem.gapKind,
-            })
-            .from(workItem)
-            .where(
-              and(
-                eq(workItem.scopeKind, "purchaseEvent"),
-                sql`${workItem.entity} = ${purchaseEntity}`,
-                inArray(workItem.entityId, materializedPurchaseIds),
-              ),
-            ),
         ])
-      : [[], [], [], []];
+      : [[], [], []];
 
   const purchaseById = new Map(purchaseRows.map((row) => [row.id, row]));
   const expensesByPurchase = new Map(
@@ -380,11 +306,6 @@ export async function readCaptureConvergenceReceipt(
     allocationRows.map((row) => [row.purchaseId, BigInt(row.settledMinor)]),
   );
   const gapsByPurchase = new Map<string, string[]>();
-  for (const row of purchaseGaps) {
-    const list = gapsByPurchase.get(row.entityId) ?? [];
-    list.push(row.gapKind);
-    gapsByPurchase.set(row.entityId, list);
-  }
 
   let pendingReconcile = 0;
   let materialized = 0;

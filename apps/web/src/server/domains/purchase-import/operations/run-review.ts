@@ -30,12 +30,10 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
-  runAfterCommit,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { outer } from "~/server/db/helpers/related";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   photoGroupProposal,
   run as runTable,
@@ -55,11 +53,6 @@ import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { enterHouseholdGate, changed } from "~/server/kernel/api";
-import { isHouseholdWriteBusy } from "~/server/kernel/gate";
-import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 import {
   completeSettledMailRun,
@@ -135,13 +128,6 @@ async function reconcileSettledRunOnce(
     scope.public.purpose === "mail_import"
   ) {
     await withTransaction(db, async (tx) => {
-      // The gate before the Run row lock; releasing its Emails dirties them.
-      await enterHouseholdGate(
-        databaseForTransaction(tx),
-        "member",
-        undefined,
-        "mail",
-      );
       const [current] = await tx
         .select({
           status: runTable.status,
@@ -272,13 +258,6 @@ async function reconcileSettledRunOnce(
   // ended early.
   if (scope.public.purpose === "mail_import") {
     const settled = await withTransaction(db, async (tx) => {
-      // The gate before the Run row lock; completing the Run dirties it.
-      await enterHouseholdGate(
-        databaseForTransaction(tx),
-        "member",
-        undefined,
-        "mail",
-      );
       const [locked] = await tx
         .select({
           status: runTable.status,
@@ -377,17 +356,6 @@ export type ExpireStaleRunsCursor = {
   id: string;
 };
 
-async function wakeSettledRunActor(runId: RunId): Promise<void> {
-  if (!hasRunActorBinding()) return;
-  const stub = getRunStub(runId);
-  if (!stub) return;
-  await retryDoCall(() => stub.wake("neon_settled"), {
-    maxAttempts: 2,
-  }).catch(() => {
-    // SILENT: Best-effort wake so RunDO tears down promptly; its alarm also observes Neon settlement.
-  });
-}
-
 /**
  * Bounded page of stale-Run expiry. Activity is the newest of the Run row, its
  * operations and progress reports. Agent settlement retains its Mail/photo
@@ -415,7 +383,6 @@ export async function expireStaleRunsPage(
       purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
-      commitSeq: runTable.commitSeq,
       updatedAt: sql<string>`${runTable.updatedAt}::text`,
     })
     .from(runTable)
@@ -453,25 +420,14 @@ export async function expireStaleRunsPage(
           detail: "No coordinator activity for two hours",
         });
         reconciled = result.reconciled;
-        if (reconciled && run.commitSeq !== null && hasRunActorBinding()) {
-          await runAfterCommit(db, () => wakeSettledRunActor(run.id));
-        }
       } else {
         reconciled = await withTransactionDatabase(
           db,
           async (transactionDb) => {
-            // The gate before the Run row lock; failing the Run dirties it.
-            await enterHouseholdGate(
-              transactionDb,
-              "member",
-              undefined,
-              "mail",
-            );
             const database = getDb(transactionDb);
             const [locked] = await database
               .select({
                 generation: runTable.dispatchEventId,
-                commitSeq: runTable.commitSeq,
               })
               .from(runTable)
               .where(eq(runTable.id, run.id))
@@ -492,11 +448,6 @@ export async function expireStaleRunsPage(
             });
             if (failed) {
               await failOperationsForRun(database, run.id, detail);
-              if (locked.commitSeq !== null && hasRunActorBinding()) {
-                await runAfterCommit(transactionDb, () =>
-                  wakeSettledRunActor(run.id),
-                );
-              }
             }
             return failed;
           },
@@ -505,10 +456,6 @@ export async function expireStaleRunsPage(
       if (reconciled) expired += 1;
       lastCompleted = { updatedAt: run.updatedAt, id: run.id };
     } catch (error) {
-      if (isHouseholdWriteBusy(error)) {
-        gateBusy = true;
-        break;
-      }
       failures.push({
         runId: run.id,
         error: error instanceof Error ? error.message : String(error),
@@ -582,12 +529,6 @@ async function stopRunForReviewOnce(
   }
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {
-    // The gate before the Run row lock; releasing its Emails dirties them.
-    await openHouseholdWriteTransaction(
-      repositoryQueries(databaseForTransaction(tx)),
-      "member",
-      "mail",
-    );
     const [current] = await tx
       .select({
         generation: runTable.dispatchEventId,
@@ -644,13 +585,6 @@ async function stopRunForReviewOnce(
     if (stopped) {
       await requestHostedTurnRetirement(databaseForTransaction(tx));
       await recordChange(tx, { kind: "source", categories: ["run"] });
-      // An Email kept on the stopped Run reads its outcome from the Run's status.
-      await changed(databaseForTransaction(tx), {
-        table: runTable,
-        entity: "run",
-        ids: [runId],
-        columns: ["status", "endedAt"],
-      });
     }
     // A Run without a roster (erased, or a legacy/manual Mail import) has no
     // Email to return, and stopping it for review must never fail on parsing one.

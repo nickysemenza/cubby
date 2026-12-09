@@ -7,7 +7,6 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { decision, scopeDirty } from "~/server/db/kernel-schema";
 import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
 import {
   email,
@@ -15,6 +14,7 @@ import {
   financialTransactionAllocation,
   expense,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { emailLinkDecisionsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
 import { decideEmailPurchase } from "~/server/domains/email/repo/email-purchase-decision";
@@ -24,17 +24,13 @@ import {
   emailLinkStateSql,
   cachedEmailLinkedSql,
 } from "~/server/domains/email/repo/email-purchase-links";
-import { emailPredictionEvidence } from "~/server/domains/email/repo/email-state";
-import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
-import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
 import {
   mergePurchases,
   deletePurchases,
 } from "~/server/domains/purchase/repo/purchase";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { append, decide, reconcileNow } from "~/server/kernel/api";
-import { evidenceRow, recordSubject } from "~/server/kernel/declare";
 
 describe("Email Purchase link decisions", () => {
   const ctx = withTestDb();
@@ -81,7 +77,7 @@ describe("Email Purchase link decisions", () => {
     return { party, vendor, purchase, event, mail, checksum, original };
   }
   async function facts(id: string) {
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: id }]);
+    await reconcileEmail(ctx.db, id);
     const [row] = await getDb(ctx.db)
       .select()
       .from(emailReadSnapshot)
@@ -164,7 +160,7 @@ describe("Email Purchase link decisions", () => {
         id: "12345678-1234-f234-1234-123456789abc",
         at: new Date(stored.at.getTime() + 1),
       });
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: f.mail.id }]);
+    await reconcileEmail(ctx.db, f.mail.id);
     expect((await facts(f.mail.id)).facts).toContainEqual(
       expect.objectContaining({
         decisionId: "12345678-1234-f234-1234-123456789abc",
@@ -339,10 +335,7 @@ describe("Email Purchase link decisions", () => {
       .set({ orderMailId: f.original.id })
       .where(eq(email.id, holder!.id));
     for (const keys of [[holder!.id], [f.mail.id, holder!.id]]) {
-      await reconcileNow(
-        ctx.db,
-        keys.map((key) => ({ kind: "emailState", key })),
-      );
+      for (const key of keys) await reconcileEmail(ctx.db, key);
       const [row] = await getDb(ctx.db)
         .select()
         .from(emailReadSnapshot)
@@ -357,118 +350,6 @@ describe("Email Purchase link decisions", () => {
         },
       ]);
     }
-  });
-  it("dirties only the Email whose own inputs changed", async () => {
-    const f = await fixture();
-    const other = await syntheticRetainedMail(ctx.db, {
-      ledgerPartyId: f.party.id,
-      vendorId: f.vendor.id,
-      mailboxId: "synthetic-mailbox",
-      messageId: "synthetic-second-message",
-      threadId: "synthetic-second-thread",
-      sender: "orders@example.test",
-      subject: "Synthetic second order",
-      receivedAt: new Date("2026-10-02T12:00:00Z"),
-      rawChecksum: "d".repeat(64),
-      content: { bodyText: "Synthetic second", bodyHtml: null, snippet: null },
-    });
-    const [second] = await getDb(ctx.db)
-      .select()
-      .from(email)
-      .where(eq(email.orderMailId, other.id));
-    if (!second) throw new Error("Missing second synthetic Email");
-    const keys: string[] = [f.mail.id, second.id];
-    const dirty = async () =>
-      (
-        await getDb(ctx.db)
-          .select({ key: scopeDirty.scopeKey })
-          .from(scopeDirty)
-          .where(eq(scopeDirty.scopeKind, "emailState"))
-      )
-        .map((row) => row.key)
-        .filter((key) => keys.includes(key));
-    await reconcileNow(
-      ctx.db,
-      keys.map((key) => ({ kind: "emailState", key })),
-    );
-    expect(await dirty()).toEqual([]);
-    await append(ctx.db, [
-      evidenceRow(emailPredictionEvidence, {
-        emailId: second.id,
-        checksum: second.checksum,
-        classification: "unrelated",
-        stage: "rule",
-        reason: "Synthetic newsletter",
-        classificationVersion: "synthetic-v2",
-        application: "applied",
-      }),
-    ]);
-    expect(await dirty()).toEqual([second.id]);
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: second.id }]);
-    const [published] = await getDb(ctx.db)
-      .select({ classification: email.classification })
-      .from(email)
-      .where(eq(email.id, second.id));
-    expect(published?.classification).toBe("unrelated");
-    expect(await dirty()).toEqual([]);
-
-    // Another Email's link decision on this Email's order event changes the
-    // suggestions this Email respects.
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: recordSubject("email", second.id),
-        field: `link:${f.purchase.id}:${f.event.id}`,
-        value: {
-          decision: "dismissed",
-          eventId: f.event.id,
-          originalId: f.original.id,
-          evidenceChecksum: f.checksum,
-        },
-      },
-    ]);
-    expect((await dirty()).sort()).toEqual([f.mail.id, second.id].sort());
-    await reconcileNow(
-      ctx.db,
-      keys.map((key) => ({ kind: "emailState", key })),
-    );
-    // An independent event uses its own link slot.
-    const [replacement] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: other.id,
-        event: "placed",
-        orderId: "SYNTHETIC-ORDER",
-        sourceKey: "synthetic-replacement-event",
-      })
-      .returning();
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: recordSubject("email", second.id),
-        field: `link:${f.purchase.id}:${replacement!.id}`,
-        value: {
-          decision: "dismissed",
-          eventId: replacement!.id,
-          originalId: other.id,
-          evidenceChecksum: second.checksum,
-        },
-      },
-    ]);
-    expect((await dirty()).sort()).toEqual([f.mail.id, second.id].sort());
-    await reconcileNow(
-      ctx.db,
-      keys.map((key) => ({ kind: "emailState", key })),
-    );
-    // A Run assignment changes the Run an import outcome reads.
-    await emitEmailRunAssignment(ctx.db, [f.mail.id]);
-    expect(await dirty()).toEqual([f.mail.id]);
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: f.mail.id }]);
-    // Unlinking the owner's login changes who owns the Email.
-    await setMemberLoginParty(ctx.db, ctx.actor.userId, null, ctx.actor);
-    expect((await dirty()).sort()).toEqual([f.mail.id, second.id].sort());
   });
   it("replays the same link publication without another decision", async () => {
     const f = await fixture();
@@ -519,32 +400,6 @@ describe("Email Purchase link decisions", () => {
         .map((row) => row.purchaseId)
         .sort(),
     ).toEqual([f.purchase.id, second.id].sort());
-    // The Decision writer stores uuid subjects and link fields canonically.
-    const [ref] = await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `email:${f.mail.id.toUpperCase()}`,
-        field: `link:${second.id.toUpperCase()}:${event!.id.toUpperCase()}`,
-        value: {
-          ...input,
-          eventId: event!.id,
-          purchaseId: second.id,
-          originalId: f.original.id,
-        },
-      },
-    ]);
-    expect(
-      await getDb(ctx.db)
-        .select({ subject: decision.subject, field: decision.field })
-        .from(decision)
-        .where(eq(decision.id, ref!.id)),
-    ).toEqual([
-      {
-        subject: `email:${f.mail.id}`,
-        field: `link:${second.id}:${event!.id}`,
-      },
-    ]);
     await getDb(ctx.db)
       .update(email)
       .set({ deletedAt: new Date() })

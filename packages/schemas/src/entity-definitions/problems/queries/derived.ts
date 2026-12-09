@@ -238,30 +238,6 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
-    key: "recordKeyLivenessViolations",
-    problemClass: PROBLEM_CLASS.recordKeyLivenessViolations,
-    executionLane: "fast",
-    continuation: {
-      kind: "none",
-      reason: "Each result is a RecordKey ownership liveness violation.",
-    },
-    freshness: { kind: "live" },
-    title: "RecordKey liveness violations",
-    description:
-      "Active RecordKey owners pointing to missing or deleted targets, or retired bank keys still referenced without an active survivor.",
-    emptyMessage:
-      "All audited RecordKey ownership links are live and consistent.",
-    source: {
-      kind: "derived",
-      diagnostic: "record-key-liveness-violations",
-      grain: "edge",
-      operations: [
-        { label: "Check active RecordKeys against live entity rows" },
-        { label: "Check retired bank keys against live open occurrences" },
-      ],
-    },
-  }),
-  defineProblem({
     key: "duplicateIssuerOrderIds",
     problemClass: PROBLEM_CLASS.duplicateIssuerOrderIds,
     executionLane: "fast",

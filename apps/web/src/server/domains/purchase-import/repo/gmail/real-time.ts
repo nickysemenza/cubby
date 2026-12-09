@@ -24,6 +24,7 @@ import {
   type GmailAttachmentPayload,
   type GmailOrderMailAttachment,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { hasExcludedGmailLabel } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -215,11 +216,7 @@ export async function readEmailOriginalTransient(
   if (message.id !== input.messageId)
     throw new Error("Gmail original response message identity changed.");
   const normalized = normalizeMessage(input.mailboxId, message);
-  if (
-    normalized.mail.labelIds.some(
-      (label) => label === "SPAM" || label === "TRASH",
-    )
-  )
+  if (hasExcludedGmailLabel(normalized.mail.labelIds))
     throw excludedGmailOriginal("This Gmail original");
   const requested = input.attachmentId
     ? normalized.attachments.find(

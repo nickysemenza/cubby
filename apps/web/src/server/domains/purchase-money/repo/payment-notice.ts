@@ -12,64 +12,28 @@ import {
   userId,
   type EmailId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
-import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
-import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
-import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  email,
-  financialAccount,
-  financialTransaction,
-  ledgerParty,
-  ledgerTransfer,
-  runOperation,
-} from "~/server/db/retained-tables";
+import { email } from "~/server/db/retained-tables";
+import { decision } from "~/server/db/tables/field-provenance";
 import { emailFinancialAssociationsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/email-financial-decisions";
 import { writeUnreconciledEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
-import {
-  paymentNoticePrefix,
-  type BankPaymentNoticePlan,
-} from "~/server/domains/financial-transaction/policy/bank-payment-notice";
-import type { BankPaymentNotices } from "~/server/domains/financial-transaction/repo/bank-event";
-import {
-  amountDayValue,
-  transactionCandidates,
-} from "~/server/domains/financial-transaction/repo/money-read-indexes";
+import { paymentNoticePrefix } from "~/server/domains/financial-transaction/policy/bank-payment-notice";
 import { readMailFinancialSource } from "~/server/domains/purchase-money/repo/mail-financial-event";
 import {
   mailOutcomeSnapshotFor,
   writeMailOutcomeReceipt,
 } from "~/server/domains/purchase-money/repo/mail-outcome";
 import { provePaymentNotice } from "~/server/domains/purchase-money/repo/payment-notice-proof";
-import { purchaserSender } from "~/server/domains/purchase-money/repo/purchaser-read-indexes";
 import { paymentNoticeIssuerVendors } from "~/server/domains/purchase-money/repo/sender-vendors";
-import { decide, changed } from "~/server/kernel/api";
-import {
-  defineReadIndex,
-  recordSubject,
-  type Pure,
-  type ScopeReads,
-} from "~/server/kernel/declare";
-import { decisionKey } from "~/server/kernel/keys";
 
-export const paymentNoticeCohort = "bankPaymentNotice";
 const noticeField = "bankPaymentNotice";
-
-const noticeAccountsByIssuer = defineReadIndex(financialAccount, {
-  name: "financialAccount.noticeIssuer",
-  values: (row) =>
-    !row.deletedAt && row.providerVendorId ? [row.providerVendorId] : [],
-  where: (ids) =>
-    sql`${financialAccount.providerVendorId} = ANY(${columnArrayParam(ids)}) AND ${notDeleted(financialAccount)}`,
-});
 
 const admissionSchema = z.object({
   checksum: z.string(),
@@ -86,10 +50,6 @@ const admissionSchema = z.object({
 
 type Admission = z.infer<typeof admissionSchema>;
 
-const scopeFor = (emailId: string) => ({
-  kind: "bankEvent",
-  key: paymentNoticePrefix + emailId,
-});
 const emailFor = (key: string) =>
   parseEntityId("email", key.slice(paymentNoticePrefix.length));
 
@@ -100,11 +60,19 @@ export async function admitBankPaymentNotice(
   input: Omit<Admission, "userId" | "agentId" | "channel">,
   handoff: { reason: string; workKey: string } | null,
 ) {
-  await decide(db, actor, [
-    {
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  await repositoryQueries(db)
+    .insert(decision)
+    .values({
       channel: "assignment",
       kind: "set",
-      subject: recordSubject("email", emailId),
+      subject: `email:${emailId}`,
+      slot: noticeField,
       field: noticeField,
       value: admissionSchema.parse({
         ...input,
@@ -112,9 +80,10 @@ export async function admitBankPaymentNotice(
         agentId: actor.agentId ?? null,
         channel: actor.channel,
       }),
-      scopes: [scopeFor(emailId)],
-    },
-  ]);
+      other: null,
+      actorKind,
+      actorId: actor.agentId ?? actor.userId,
+    });
 
   if (!handoff) return;
   await withTransaction(db, async (tx) => {
@@ -146,7 +115,7 @@ export async function admitBankPaymentNotice(
 
 function admissionWhere(id: EmailId) {
   return and(
-    eq(decision.subject, recordSubject("email", id)),
+    eq(decision.subject, `email:${id}`),
     eq(decision.channel, "assignment"),
     eq(decision.slot, noticeField),
   )!;
@@ -193,10 +162,7 @@ async function checkNotice(db: Database, id: EmailId, admission: Admission) {
     })
     .from(decision)
     .where(
-      and(
-        eq(decision.subject, recordSubject("email", id)),
-        ne(decision.slot, noticeField),
-      ),
+      and(eq(decision.subject, `email:${id}`), ne(decision.slot, noticeField)),
     )
     .orderBy(
       decision.channel,
@@ -232,112 +198,7 @@ async function checkNotice(db: Database, id: EmailId, admission: Admission) {
   return { source, result };
 }
 
-type NoticePlan = BankPaymentNoticePlan;
-
-async function loadBankPaymentNotice(
-  scoped: ScopeReads,
-  key: string,
-): Promise<NoticePlan> {
-  const id = emailFor(key);
-  const [emails, admissions] = await Promise.all([
-    scoped.rows(email, [id]),
-    scoped.select(
-      decision,
-      [decisionKey(recordSubject("email", id))],
-      admissionWhere(id),
-    ),
-  ]);
-  const admission = readAdmission(admissions);
-  const row = emails.get(id);
-  if (
-    !row ||
-    !admission ||
-    row.checksum !== admission.checksum ||
-    row.deletedAt
-  )
-    return null;
-  const day = admission.event.occurredOn;
-  if (!day)
-    return { reason: "A payment date with its year is required.", until: null };
-  const amountDayKeys = Array.from({ length: 4 }, (_, offset) =>
-    amountDayValue(
-      BigInt(admission.event.amount.minor),
-      shiftPlainDate(day, offset),
-    ),
-  );
-  const movements = await scoped.lookup(
-    financialTransaction,
-    transactionCandidates,
-    amountDayKeys,
-  );
-  await scoped.rows(
-    ledgerTransfer,
-    movements.flatMap(({ ledgerTransferId }) =>
-      ledgerTransferId ? [ledgerTransferId] : [],
-    ),
-  );
-  const sender = senderAddress(row.sender);
-  const domain = sender ? distinctSenderDomain(sender) : null;
-  const issuers = await scoped.prepare(
-    [
-      {
-        index: purchaserSender,
-        values: [sender, domain].filter((value) => value !== null),
-      },
-    ],
-    (db) => paymentNoticeIssuerVendors(db, row.sender),
-  );
-  const accounts = await scoped.lookup(
-    financialAccount,
-    noticeAccountsByIssuer,
-    issuers.map(({ id }) => id),
-  );
-  const movementAccounts = await scoped.rows(
-    financialAccount,
-    movements.map(({ accountId }) => accountId),
-  );
-  await scoped.rows(
-    ledgerParty,
-    [...accounts, ...movementAccounts.values()].flatMap(({ ledgerPartyId }) =>
-      ledgerPartyId ? [ledgerPartyId] : [],
-    ),
-  );
-  const checked = await scoped.prepare([], (db) =>
-    checkNotice(db, id, admission),
-  );
-  if (!checked || checked.result.status === "matched") return null;
-  const reason = checked.result.reason;
-  if (checked.result.status !== "waiting") return { reason, until: null };
-  const until = householdDateTime(shiftPlainDate(day, 4));
-  return until.getTime() > Date.now()
-    ? { reason, until }
-    : {
-        reason: `Payment notice still needs ${reason} after its posting window.`,
-        until: null,
-      };
-}
-
-function declareBankPaymentNotice(key: string, plan: NoticePlan, c: Pure) {
-  if (plan) {
-    const options = {
-      cohort: paymentNoticeCohort,
-      relatedSubjects: [recordSubject("email", emailFor(key))],
-    };
-    if (plan.until)
-      c.gap.time(plan.reason, plan.until, {
-        cause: "bankEvent.notice.reason",
-        ...options,
-      });
-    else
-      c.gap.agent(plan.reason, {
-        cause: "bankEvent.notice.reason",
-        ...options,
-      });
-  }
-  return c.done();
-}
-
-/** Publish from the bank apply transaction, after fencing the loaded inputs. */
+/** Publish a proven bank payment notice directly. */
 export async function publishBankPaymentNotice(db: Database, key: string) {
   const id = emailFor(key);
   const q = repositoryQueries(db);
@@ -379,7 +240,6 @@ export async function publishBankPaymentNotice(db: Database, key: string) {
       ),
     );
   });
-  const scope = { kind: "emailState", key: id };
   const receiptOwner = admission.memberSessionReceipt
     ? admission.receiptRunId
     : (admission.importRunId ?? admission.receiptRunId);
@@ -392,7 +252,7 @@ export async function publishBankPaymentNotice(db: Database, key: string) {
       judgment: { kind: "linked", event: "financial", purchases: [] },
       createdAt: now,
     });
-    const receiptId = await writeMailOutcomeReceipt(db, {
+    await writeMailOutcomeReceipt(db, {
       runId,
       emailId: id,
       checksum: admission.checksum,
@@ -402,44 +262,32 @@ export async function publishBankPaymentNotice(db: Database, key: string) {
       now,
       mailOutcome,
     });
-    if (receiptId)
-      await changed(db, {
-        table: runOperation,
-        ids: [receiptId],
-        columns: ["result", "completedAt"],
-        discovers: [scope],
-      });
   }
   const field = `outcome:${admission.checksum}`;
   const [prior] = await q
     .select({ kind: decision.kind, actorKind: decision.actorKind })
     .from(decision)
-    .where(
-      and(
-        eq(decision.subject, recordSubject("email", id)),
-        eq(decision.slot, field),
-      ),
-    )
+    .where(and(eq(decision.subject, `email:${id}`), eq(decision.slot, field)))
     .orderBy(desc(decision.at), desc(decision.id))
     .limit(1);
   if (prior?.kind === "set" && prior.actorKind !== "member") {
-    await decide(db, actor, [
-      {
-        channel: "assignment",
-        kind: "release",
-        subject: recordSubject("email", id),
-        field,
-        scopes: [scope],
-      },
-    ]);
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    await q.insert(decision).values({
+      channel: "assignment",
+      kind: "release",
+      subject: `email:${id}`,
+      slot: field,
+      field,
+      value: null,
+      other: null,
+      actorKind,
+      actorId: actor.agentId ?? actor.userId,
+    });
   }
   return null;
 }
-
-/** The bank ledger's view of mail payment notices, composed into `bankEvent`. */
-export const bankPaymentNotices: BankPaymentNotices = {
-  accountIndexes: [noticeAccountsByIssuer],
-  vendorIndexes: [purchaserSender],
-  load: loadBankPaymentNotice,
-  declare: declareBankPaymentNotice,
-};

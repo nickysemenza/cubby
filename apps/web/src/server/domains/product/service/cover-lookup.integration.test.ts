@@ -43,11 +43,9 @@ import { createProductWriteActions } from "~/server/domains/product/repo/write/p
 import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { kernelSliceDeadline } from "~/server/kernel/context";
 import { makeProductInput } from "~/server/testing/repo.fixtures";
 
 import {
-  productCoverLookupPass,
   type ProductCoverLookupPorts,
   runProductCoverLookupPage,
 } from "./cover-lookup";
@@ -249,10 +247,6 @@ describe("product.cover-lookup", () => {
     expect(seams.lookups).toEqual(["036000291452"]);
   });
 
-  it("restarts a running Pass when a create wakes it", () => {
-    expect(productCoverLookupPass.activeStart).toBe("restart-now");
-  });
-
   it("claims one request at a time and leaves the rest unspent past the slice deadline", async () => {
     const products = [
       await scanCreate("012000161155"),
@@ -260,10 +254,11 @@ describe("product.cover-lookup", () => {
     ];
     const seams = new CatalogSeams();
 
-    // An already-expired slice still works the first request, then stops.
-    const page = await kernelSliceDeadline.run(Date.now() - 1, () =>
-      runPage(seams),
-    );
+    // An already-expired deadline still works the first request, then stops.
+    const page = await runProductCoverLookupPage(ctx.db, seams.ports, fenced, {
+      limit: 3,
+      expired: () => true,
+    });
     expect(page).toMatchObject({
       claimed: 1,
       failures: [],

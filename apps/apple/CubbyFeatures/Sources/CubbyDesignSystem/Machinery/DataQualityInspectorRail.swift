@@ -26,8 +26,7 @@ package struct InspectorFact: Identifiable, Hashable {
 }
 
 /// The validation and action rail beside a selected record: the live quality meter, the
-/// `Gaps` cards, pending `Suggested` proposals (quiet proposal border, unconfirmed), and a provenance
-/// summary. It is presentation only: the caller loads the record and supplies every value, so the
+/// `Gaps` cards, and a provenance summary. It is presentation only: the caller loads the record and supplies every value, so the
 /// same rail fills the Mac `.inspector` and a Dossier column.
 package struct DataQualityInspectorRail<Header: View>: View {
     package typealias Gap = InspectorGap
@@ -38,29 +37,25 @@ package struct DataQualityInspectorRail<Header: View>: View {
     /// The status word ("Needs data", "Complete").
     package let statusLabel: String?
     package let gaps: [Gap]
-    package var pendingProposals: Int = 0
     package var provenance: [Fact] = []
     package var isLoading = false
     package var error: String? = nil
     package var onOpenDossier: (() -> Void)? = nil
-    package var onReviewProposals: (() -> Void)? = nil
     private let header: Header
 
     package init(
-        score: Double?, statusLabel: String?, gaps: [Gap], pendingProposals: Int = 0,
+        score: Double?, statusLabel: String?, gaps: [Gap],
         provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
-        onOpenDossier: (() -> Void)? = nil, onReviewProposals: (() -> Void)? = nil,
+        onOpenDossier: (() -> Void)? = nil,
         @ViewBuilder header: () -> Header
     ) {
         self.score = score
         self.statusLabel = statusLabel
         self.gaps = gaps
-        self.pendingProposals = pendingProposals
         self.provenance = provenance
         self.isLoading = isLoading
         self.error = error
         self.onOpenDossier = onOpenDossier
-        self.onReviewProposals = onReviewProposals
         self.header = header()
     }
 
@@ -69,7 +64,6 @@ package struct DataQualityInspectorRail<Header: View>: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                 header
                 qualityCard
-                if pendingProposals > 0 { proposalsCard }
                 gapsTray
                 if !provenance.isEmpty { provenanceTray }
                 if let onOpenDossier {
@@ -121,22 +115,6 @@ package struct DataQualityInspectorRail<Header: View>: View {
         return CubbyTokens.urgency
     }
 
-    private var proposalsCard: some View {
-        // A flat proposal panel: the quiet proposal tint and 1pt edge replace a sheet's own fill.
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Text("Suggested").cubbyEyebrow()
-            Text("\(pendingProposals) \(pendingProposals == 1 ? "proposal" : "proposals") to confirm")
-                .font(.subheadline.weight(.semibold))
-            if let onReviewProposals {
-                Button("Review", action: onReviewProposals)
-                    .buttonStyle(.cubbyQuiet)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(CubbyTokens.Space.md)
-        .iridescentProposal()
-    }
-
     private var gapsTray: some View {
         TrayContainer("Gaps", symbol: "checklist") {
             if gaps.isEmpty {
@@ -180,13 +158,13 @@ package struct DataQualityInspectorRail<Header: View>: View {
 
 package extension DataQualityInspectorRail where Header == EmptyView {
     init(
-        score: Double?, statusLabel: String?, gaps: [Gap], pendingProposals: Int = 0,
+        score: Double?, statusLabel: String?, gaps: [Gap],
         provenance: [Fact] = [], isLoading: Bool = false, error: String? = nil,
-        onOpenDossier: (() -> Void)? = nil, onReviewProposals: (() -> Void)? = nil
+        onOpenDossier: (() -> Void)? = nil
     ) {
         self.init(
-            score: score, statusLabel: statusLabel, gaps: gaps, pendingProposals: pendingProposals,
+            score: score, statusLabel: statusLabel, gaps: gaps,
             provenance: provenance, isLoading: isLoading, error: error, onOpenDossier: onOpenDossier,
-            onReviewProposals: onReviewProposals, header: { EmptyView() })
+            header: { EmptyView() })
     }
 }

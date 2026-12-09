@@ -8,11 +8,8 @@ import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
-    cluster: z
-      .string()
-      .regex(/^[a-f0-9]{32}$/)
-      .optional()
-      .catch(undefined),
+    /** A Needs you cluster key to review question by question. */
+    cluster: z.string().min(1).max(512).optional().catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
   }),

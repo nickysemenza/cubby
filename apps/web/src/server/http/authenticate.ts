@@ -697,7 +697,6 @@ export const authenticate = createAuthenticator({
       scope.public.status !== "running" ||
       scope.deletedAt !== null ||
       scope.retiredAt !== null ||
-      scope.commitSeq === null ||
       !delegation.generation ||
       scope.public.dispatchEventId !== delegation.generation ||
       !delegatedRunHolds(scope, actorUserId, party)

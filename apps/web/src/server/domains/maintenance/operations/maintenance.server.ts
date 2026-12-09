@@ -1,4 +1,8 @@
 import type { DoSqlOut } from "@cubby/schemas/maintenance";
+import {
+  providerGateProvider,
+  type ProviderGateState,
+} from "@cubby/schemas/provider-gate";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { maintenanceContract } from "~/contracts/maintenance.contract";
@@ -12,9 +16,13 @@ import {
 } from "~/server/domains/maintenance/service/maintenance.service";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
+import { createAppError } from "~/server/errors/app-error";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
-import { wakeAfterCommit } from "~/server/kernel/wake";
-import { clearProviderGate } from "~/server/machinery/provider-gate/read-all";
+import {
+  clearCronProviderGate,
+  getCronGateStub,
+} from "~/server/machinery/cron-gate/client";
+import type { CronGateProviderState } from "~/server/machinery/cron-gate/rpc";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const maintenanceHandlers = implementOperationDomain(
@@ -24,11 +32,7 @@ export const maintenanceHandlers = implementOperationDomain(
       launchMaintenanceRun(context.db, context.actorContext, "manual"),
     status: (context) => readMaintenanceStatus(context.db),
     runtime: async () => getRuntimeInfo(),
-    rebuildDerived: async (context) => {
-      const receipt = await requestDerivedRebuild(context.db);
-      await wakeAfterCommit(context.db);
-      return receipt;
-    },
+    rebuildDerived: (context) => requestDerivedRebuild(context.db),
     repairImageDimensions: (context, input) =>
       repairImageDimensions(context.db, input),
     classifyImageProvenance: (context, input) =>
@@ -65,10 +69,47 @@ export const maintenanceHandlers = implementOperationDomain(
     },
     clearProviderGate: async (context, input) => {
       requireMemberControl(context.actorContext);
-      return clearProviderGate(context.db, input.gateKey);
+      const provider = providerGateProvider.safeParse(
+        input.gateKey.split(":", 1)[0],
+      );
+      if (!provider.success)
+        throw createAppError(
+          "PROVIDER_GATE_KEY_INVALID",
+          `Invalid provider gate key "${input.gateKey}"; expected <provider>:<scope>.`,
+        );
+      const state = await clearCronProviderGate(
+        getCronGateStub(),
+        input.gateKey,
+      );
+      return providerGateStateOf(input.gateKey, provider.data, state);
     },
   },
 );
+
+/** Projects a cleared `CronGateDO` provider row onto the contract's gate state. */
+function providerGateStateOf(
+  gateKey: string,
+  provider: ProviderGateState["provider"],
+  state: CronGateProviderState | null,
+): ProviderGateState {
+  return {
+    gateKey,
+    provider,
+    label: gateKey,
+    connected: true,
+    status: state?.status ?? "open",
+    blockedUntil:
+      state?.blockedUntilMs == null
+        ? null
+        : new Date(state.blockedUntilMs).toISOString(),
+    streak: state?.streak ?? 0,
+    upstream429Count: state?.upstream429Count ?? 0,
+    localDeferralCount: 0,
+    lastErrorDetail: null,
+    waitingRunCount: 0,
+    updatedAt: state ? new Date(state.updatedAtMs).toISOString() : null,
+  };
+}
 
 const doSqlLog = createLogger("maintenance.do-sql");
 
@@ -76,28 +117,11 @@ function validateMcpDoName(
   binding: DoSqlOut["binding"],
   name: string,
 ): string | null {
-  if (binding === "HOUSEHOLD_MACHINERY" && name !== "household") {
-    return 'HOUSEHOLD_MACHINERY expects name "household".';
-  }
-  if (
-    binding === "PROVIDER_GATE" &&
-    !/^(?:shop|gmail|ai|caldav):[A-Za-z0-9_-]{1,120}$/u.test(name)
-  ) {
-    return "PROVIDER_GATE expects name formatted as <provider>:<scopeKey>.";
-  }
   if (
     binding === "PURCHASE_IMPORT_RUN" &&
     !/^import-run:[A-Za-z0-9_-]{1,120}$/u.test(name)
   ) {
     return "PURCHASE_IMPORT_RUN expects name formatted as import-run:<runId>.";
-  }
-  if (
-    binding === "RUN" &&
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
-      name,
-    )
-  ) {
-    return "RUN expects a Run UUID as name.";
   }
   return null;
 }

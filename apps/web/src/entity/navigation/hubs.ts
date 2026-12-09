@@ -5,7 +5,6 @@ import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
 import { ChartPieSliceIcon } from "@phosphor-icons/react/dist/csr/ChartPieSlice";
 import { CpuIcon } from "@phosphor-icons/react/dist/csr/Cpu";
 import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
-import { GaugeIcon } from "@phosphor-icons/react/dist/csr/Gauge";
 import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
@@ -14,7 +13,6 @@ import { ReceiptIcon } from "@phosphor-icons/react/dist/csr/Receipt";
 import { ScalesIcon } from "@phosphor-icons/react/dist/csr/Scales";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import { ShoppingCartIcon } from "@phosphor-icons/react/dist/csr/ShoppingCart";
-import { SwatchesIcon } from "@phosphor-icons/react/dist/csr/Swatches";
 import { TrayArrowDownIcon } from "@phosphor-icons/react/dist/csr/TrayArrowDown";
 import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { UsersThreeIcon } from "@phosphor-icons/react/dist/csr/UsersThree";
@@ -207,7 +205,6 @@ export const HUBS: readonly Hub[] = [
     label: "System",
     prefix: "/system",
     tabs: [
-      { to: "/system", label: "Overview", name: "System", icon: GaugeIcon },
       {
         to: "/system/sources",
         label: "Sources",
@@ -233,13 +230,6 @@ export const HUBS: readonly Hub[] = [
         label: "Schema",
         name: "Schema",
         icon: TreeStructureIcon,
-      },
-      {
-        to: "/system/ui",
-        label: "UI",
-        name: "Design system",
-        icon: SwatchesIcon,
-        aliases: ["UI kitchen sink", "Sunroom components"],
       },
     ],
   },

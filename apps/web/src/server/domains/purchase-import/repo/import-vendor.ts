@@ -24,10 +24,7 @@ import {
   findOrCreateVendor,
   vendorIdentityMatches,
 } from "~/server/domains/vendor/repo/vendor";
-import {
-  enterVendorNameWrite,
-  reportVendorNameWrite,
-} from "~/server/domains/vendor/repo/vendor-name-write";
+import { enterVendorNameWrite } from "~/server/domains/vendor/repo/vendor-name-write";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -187,7 +184,6 @@ async function learnSenderAlias(
         notes: sql`concat_ws(E'\n\n', nullif(${vendor.notes}, ''), ${research}::text)`,
       })
       .where(eq(vendor.id, owner.id));
-    await reportVendorNameWrite(tx, owner.id, ["aliases", "notes"], before);
     await logAuditEntry(tx, actor, {
       entityKind: "vendor",
       entityId: owner.id,

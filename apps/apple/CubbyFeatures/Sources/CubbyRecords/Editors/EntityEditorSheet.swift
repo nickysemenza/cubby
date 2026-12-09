@@ -34,12 +34,10 @@ package struct EntityEditorSheet: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @State private var model: GenericEntityEditModel?
-    @State private var suggestions: FieldSuggestionReviewModel?
     @State private var initializedIdentity: EditorIdentity?
     @State private var selections: [PhotoSelectionItem] = []
     @State private var pickedTitles: [String: String] = [:]
     @State private var uploadStatus: String?
-    @State private var suggestionFeedbackError: String?
     @State private var resolutionNotice: String?
     @State private var isUploading = false
     @State private var draftDismissal = DraftDismissalState()
@@ -149,7 +147,6 @@ package struct EntityEditorSheet: View {
         }
         .onDisappear {
             saveTask?.cancel()
-            suggestions?.invalidate()
         }
         .task(id: editorIdentity) { await setup() }
     }
@@ -169,7 +166,7 @@ package struct EntityEditorSheet: View {
     }
 
     private var isSaving: Bool {
-        isUploading || (model?.isSaving ?? false) || (suggestions?.isApplying ?? false)
+        isUploading || (model?.isSaving ?? false)
     }
 
     private var isDirty: Bool {
@@ -218,11 +215,6 @@ package struct EntityEditorSheet: View {
 
     private func formContent(_ model: GenericEntityEditModel) -> some View {
         Form {
-            if let suggestionFeedbackError {
-                Text(suggestionFeedbackError)
-                    .foregroundStyle(CubbyTokens.destructive)
-                    .accessibilityIdentifier("editor.suggestions.feedback-error")
-            }
             if let context {
                 Section { Text(context.description).foregroundStyle(.secondary) }
             }
@@ -267,15 +259,6 @@ package struct EntityEditorSheet: View {
                                 .id(field.key)
                         }
                     }
-                }
-            }
-            if let suggestions, !suggestions.fields.isEmpty {
-                EntityFieldSuggestionSection(review: suggestions, pickedTitles: pickedTitles) {
-                    _, value, label in
-                    if let id = value.stringValue, let label { pickedTitles[id] = label }
-                    appModel.recordEntityMutation(keys: [
-                        key, .financialTransaction, .purchase, .expense, .product,
-                    ])
                 }
             }
             if descriptor.acceptsImages {
@@ -354,11 +337,7 @@ package struct EntityEditorSheet: View {
     }
 
     private func setup() async {
-        if initializedIdentity == editorIdentity, let model {
-            suggestions = suggestionReview(for: model)
-            return
-        }
-        suggestions?.invalidate()
+        if initializedIdentity == editorIdentity, model != nil { return }
         initializedIdentity = editorIdentity
         selections = []
         allowsDismissal = false
@@ -392,16 +371,6 @@ package struct EntityEditorSheet: View {
         }
         loaded.stage(stagedValues)
         seedPickedTitles(loaded)
-        suggestions?.invalidate()
-        suggestions = suggestionReview(for: loaded)
-    }
-
-    private func suggestionReview(for model: GenericEntityEditModel) -> FieldSuggestionReviewModel {
-        let client = appModel.client
-        return FieldSuggestionReviewModel(
-            editor: model, fetch: { try await client.suggestFields($0) },
-            saveCategory: { try await client.applyFinanceCategorySuggestion($0) },
-            reviewSuggestion: { try await client.reviewSuggestion($0) })
     }
 
     /// Names the server projected beside reference ids (`<stem>Name` / `<stem>.name`), so an
@@ -444,15 +413,6 @@ package struct EntityEditorSheet: View {
         var keys: Set<EntityKey> = [key]
         for relation in descriptor.relations { keys.insert(relation.target) }
         appModel.recordEntityMutation(keys: keys)
-        do {
-            try await suggestions?.recordSavedApplications(recordId: id)
-            suggestionFeedbackError = nil
-        } catch {
-            suggestionFeedbackError =
-                "Saved, but suggestion feedback could not be recorded: \(error.localizedDescription)"
-            Diagnostics.report(error, context: "editor.suggestion-feedback")
-            return
-        }
         onSaved(id)
         guard !Task.isCancelled else { return }
         allowsDismissal = true

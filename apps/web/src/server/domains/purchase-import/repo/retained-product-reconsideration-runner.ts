@@ -10,11 +10,6 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import {
-  decisionActorKind,
-  decisionChannel,
-  decisionKind,
-} from "@cubby/schemas/kernel/stage";
-import {
   extractedPurchaseLine,
   type CommitAcceptedSourceOrderReconciliationInput,
   type ExtractedPurchaseLine,
@@ -30,6 +25,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityExternalId,
@@ -46,8 +42,6 @@ import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-
 import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
-import { householdWrite } from "~/server/kernel/api";
-import { loadProductionKernel } from "~/server/kernel/production-loader";
 
 const log = createLogger("retained-product-reconsideration");
 
@@ -67,10 +61,7 @@ export function registerRetainedProductReconsiderationCommit(
   registeredCommitAcceptedReconciliation = commit;
 }
 
-async function resolveCommitAcceptedReconciliation(): Promise<CommitAcceptedSourceOrderReconciliationFn> {
-  if (!registeredCommitAcceptedReconciliation) {
-    await loadProductionKernel();
-  }
+function resolveCommitAcceptedReconciliation(): CommitAcceptedSourceOrderReconciliationFn {
   if (!registeredCommitAcceptedReconciliation) {
     throw new Error(
       "Retained product reconsideration commit handler is not registered.",
@@ -553,23 +544,18 @@ async function loadCandidateUnboundLines(
       AND expense."productId" IS NULL
       AND ${notDeleted("expense")}
       AND ${expenseProductExpectedSql("expense")}
-    JOIN "RecordKey" purchase_owner ON purchase_owner."entityId"=line."purchaseId"
-      AND purchase_owner.entity=${entitySchema.enum.purchase}
-      AND purchase_owner."scopeKind"='purchaseEvent'
-      AND purchase_owner."mergedAt" IS NULL
-      AND purchase_owner."rejectedAt" IS NULL
     LEFT JOIN "ExternalSource" issuer ON issuer."vendorId"=observation."vendorId" AND issuer.issuer = true
     JOIN LATERAL (
       SELECT d."actorKind", d.kind, d.value FROM "Decision" d
-      WHERE d.channel=${decisionChannel.enum.assignment}
-        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
+      WHERE d.channel=${"assignment"}
+        AND (d.subject='purchase:'||line."purchaseId"::text OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
         AND d.field='line:'||line."lineKey"
       ORDER BY d.at DESC, d.id DESC LIMIT 1
     ) choice ON choice."actorKind" IN (
-        ${decisionActorKind.enum.system},
-        ${decisionActorKind.enum.agent}
+        ${"system"},
+        ${"agent"}
       )
-      AND choice.kind=${decisionKind.enum.set}
+      AND choice.kind=${"set"}
       AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
     WHERE line."productId" IS NULL
       AND ${lineExpr}->>'lineKind'=${expenseLineKindSchema.enum.principal}
@@ -583,9 +569,9 @@ async function loadCandidateUnboundLines(
       AND NOT EXISTS (
         SELECT 1 FROM "Decision" held
         WHERE held.subject='expense:'||expense.id::text
-          AND held.channel=${decisionChannel.enum.assignment}
+          AND held.channel=${"assignment"}
           AND held.field='productId'
-          AND held."actorKind"=${decisionActorKind.enum.member}
+          AND held."actorKind"=${"member"}
       )
   `);
   return z.array(unboundAcceptedLine).parse(rows);
@@ -735,7 +721,7 @@ export async function reconsiderRetainedImportProductsForProducts(
   let boundCount = 0;
   let linkedCopyCount = 0;
 
-  await householdWrite(db, async (database) => {
+  await withMoneyLock(db, async (database) => {
     const targetProfiles = await loadTargetProductProfiles(database, uniqueIds);
     if (targetProfiles.length === 0) return;
     const lines = await loadCandidateUnboundLines(
@@ -877,22 +863,19 @@ async function affectedLinesForLearnedSkus(
     JOIN "Expense" expense ON expense.id=line."expenseId" AND expense."purchaseId"=line."purchaseId"
       AND expense."productId" IS NULL AND ${notDeleted("expense")}
       AND ${expenseProductExpectedSql("expense")}
-    JOIN "RecordKey" purchase_owner ON purchase_owner."entityId"=line."purchaseId"
-      AND purchase_owner.entity=${entitySchema.enum.purchase} AND purchase_owner."scopeKind"='purchaseEvent'
-      AND purchase_owner."mergedAt" IS NULL AND purchase_owner."rejectedAt" IS NULL
     JOIN identifiers item ON item."vendorId"=observation."vendorId"
       AND item."externalId"=line.extraction->'candidate'->'lines'->line."lineIndex"->>'sku'
     JOIN LATERAL (
       SELECT d."actorKind",d.kind,d.value FROM "Decision" d
-      WHERE d.channel=${decisionChannel.enum.assignment}
-        AND (d.subject='purchaseEvent:'||purchase_owner."scopeKey" OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
+      WHERE d.channel=${"assignment"}
+        AND (d.subject='purchase:'||line."purchaseId"::text OR d.subject IN ${orderScopeSubjectsOfObservationSql(sql`observation.id`)})
         AND d.field='line:'||line."lineKey"
       ORDER BY d.at DESC,d.id DESC LIMIT 1
     ) choice ON choice."actorKind" IN (
-        ${decisionActorKind.enum.system},
-        ${decisionActorKind.enum.agent}
+        ${"system"},
+        ${"agent"}
       )
-      AND choice.kind=${decisionKind.enum.set}
+      AND choice.kind=${"set"}
       AND choice.value->>'kind'=${"unresolved" satisfies z.infer<typeof preparedProductResolution>["kind"]}
     WHERE line."productId" IS NULL
       AND line.extraction->'candidate'->'lines'->line."lineIndex"->>'lineKind'=${expenseLineKindSchema.enum.principal}
@@ -905,8 +888,8 @@ async function affectedLinesForLearnedSkus(
       )
       AND NOT EXISTS (
         SELECT 1 FROM "Decision" held
-        WHERE held.subject='expense:'||expense.id::text AND held.channel=${decisionChannel.enum.assignment}
-          AND held.field='productId' AND held."actorKind"=${decisionActorKind.enum.member}
+        WHERE held.subject='expense:'||expense.id::text AND held.channel=${"assignment"}
+          AND held.field='productId' AND held."actorKind"=${"member"}
       )
   `);
   return z.array(affectedSkuLine).parse(rows);
@@ -924,7 +907,7 @@ async function reconsiderRetainedImportProducts(
   const commitAcceptedSourceOrderReconciliation =
     await resolveCommitAcceptedReconciliation();
 
-  await householdWrite(db, async (database) => {
+  await withMoneyLock(db, async (database) => {
     const candidates = (
       await affectedLinesForLearnedSkus(database, actor, targets)
     ).map((line) => ({

@@ -10,14 +10,15 @@ import {
   retainedClassificationKeyPrefix,
   selectRetainedClassificationTargets,
 } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
-import type { PassPageTransaction } from "~/server/kernel/api";
 
 import { uncertainMailFeature } from "./uncertain-mail-decision";
+
+type PageTransaction = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 
 /** A frozen daily roster uses the ordinary Reclassify Pass and Ask recovery. */
 export async function admitRetainedMailClassification(
   db: Database,
-  transaction: PassPageTransaction,
+  transaction: PageTransaction,
 ) {
   if (quietHoursEnd()) return;
   const day = householdLocalDate();

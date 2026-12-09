@@ -29,15 +29,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { fundingWaitUntilSql } from "~/server/domains/run/repo/run-execution";
 import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub } from "~/server/machinery/client";
-import type { RunActorState } from "~/server/machinery/run/rpc";
 import {
-  buildRunActorInput,
-  startOrResumeRunActor,
-  toRunActorTrigger,
-} from "~/server/workflows/runs/run-actor";
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 import { runPurposePaused } from "~/server/workflows/runs/run-purposes";
 
 export {
@@ -146,63 +141,19 @@ export async function releaseFundingPausedDiscovery(db: Database, now: Date) {
     .where(fundingPausedDiscovery(db, now))
     .returning({
       id: run.id,
-      purpose: run.purpose,
-      trigger: run.trigger,
-      cause: run.cause,
-      commitSeq: run.commitSeq,
-      actorUserId: run.actorUserId,
-      ledgerPartyId: run.ledgerPartyId,
-      input: run.input,
-      progress: run.progress,
     });
   if (released.length > 0) {
     await runAfterCommit(db, async () => {
       await Promise.allSettled(
-        released.map(async (row) => {
-          const stub = getRunStub(row.id);
-          if (!stub) return;
-          const state = await retryDoCall(
-            async (): Promise<RunActorState> => stub.wake("funding_ready"),
-            {
-              maxAttempts: 2,
-            },
-          );
-          if (state.status === "empty") {
-            const progressObj =
-              typeof row.progress === "object" && row.progress !== null
-                ? row.progress
-                : null;
-            const attemptRaw =
-              progressObj && "attempt" in progressObj
-                ? progressObj.attempt
-                : undefined;
-            const generation =
-              typeof attemptRaw === "number" &&
-              Number.isInteger(attemptRaw) &&
-              attemptRaw > 0
-                ? attemptRaw
-                : 1;
-            const memberProgress =
-              progressObj !== null &&
-              PASS_MEMBER_KEY in progressObj &&
-              progressObj[PASS_MEMBER_KEY] != null;
-            const memberRequested =
-              row.cause === "member_request" ||
-              row.trigger === "manual" ||
-              row.trigger === "foreground" ||
-              memberProgress;
-            await startOrResumeRunActor({
-              runId: row.id,
-              purpose: "mail_discovery",
-              generation,
-              trigger: toRunActorTrigger(row.trigger),
-              memberRequested,
-              commitSeqBase: row.commitSeq ?? 0,
-              actorInput: buildRunActorInput(row),
-              reason: "funding_ready",
-            });
-          }
-        }),
+        released.map((row) =>
+          enqueueBackgroundJob({
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "run_step",
+            runId: row.id,
+            purpose: "mail_discovery",
+            reason: "funding_ready",
+          }),
+        ),
       );
     });
   }
@@ -234,7 +185,6 @@ export async function pauseForFunding(
       SET progress = coalesce(r.progress, '{}'::jsonb) || jsonb_build_object('fundingWaitUntil', ${error.until.toISOString()}::text),
           "updatedAt" = now()
       WHERE r.id = ${runId}::uuid
-        AND r."commitSeq" IS NOT NULL
         AND r.purpose <> ${runPurpose.enum.mail_reclassify}
         AND r.status = ${runStatus.enum.paused_auth}
         AND r."failureCode" = ${"execution_limit"}

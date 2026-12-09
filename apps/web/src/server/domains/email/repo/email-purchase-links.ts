@@ -92,7 +92,7 @@ const STATE = emailLinkState.enum;
 const PROPOSER = emailLinkProposer.enum;
 
 /** A suggestion must fall within this many household days of the Email. */
-export const SUGGESTION_WINDOW_DAYS = 45;
+const SUGGESTION_WINDOW_DAYS = 45;
 
 /**
  * The Purchases (live or not; callers filter) whose order id equals the
@@ -186,7 +186,7 @@ const emailPurchaseEvidenceSql = (
 `;
 
 /** Undecided order matches share one source policy with the stored Email projection. */
-export const emailSuggestedEvidenceSql = (
+const emailSuggestedEvidenceSql = (
   accountOwnerScope: "respect" | "ignore" = "respect",
   purchaseIds?: SQL,
   linkDecisions = correlatedEmailLinkDecisionsSql,

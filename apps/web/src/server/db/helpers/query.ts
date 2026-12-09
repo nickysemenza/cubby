@@ -85,6 +85,10 @@ export const householdDaySqlText = (timestamp: string): string =>
 export const householdDaySql = (column: AnyColumn | SQL): SQL =>
   sql`((${column} AT TIME ZONE 'UTC') AT TIME ZONE ${sql.raw(`'${HOUSEHOLD_TIMEZONE}'`)})::date`;
 
+/** Formats a UTC `timestamp` expression as an ISO-8601 instant string. */
+export const isoTimestampSql = (expression: SQL): SQL =>
+  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
 const LAST_PLAIN_DATE = "9999-12-31";
 
 /**
@@ -518,23 +522,6 @@ const CANONICAL_UUID =
  */
 export const canonicalUuids = (values: readonly string[]): string[] =>
   values.filter((value) => CANONICAL_UUID.test(value));
-
-/** Match mixed storage IDs and public codes through their respective indexes. */
-export const idOrShortcodeIn = (
-  table: { id: AnyColumn; shortcode: AnyColumn },
-  values: readonly string[],
-): SQL => {
-  const ids = canonicalUuids(values);
-  const codes = values.filter((value) => !CANONICAL_UUID.test(value));
-  return (
-    or(
-      ids.length ? sql`${table.id} = ANY(${uuidArrayParam(ids)})` : undefined,
-      codes.length
-        ? sql`${table.shortcode} = ANY(${textArrayParam(codes)})`
-        : undefined,
-    ) ?? sql`false`
-  );
-};
 
 /**
  * Equality against one value or any of a set — the server half of a

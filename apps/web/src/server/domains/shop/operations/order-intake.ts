@@ -24,7 +24,6 @@ import {
   eq,
   exists,
   gt,
-  inArray,
   isNotNull,
   isNull,
   notExists,
@@ -37,7 +36,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { recordKey } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   shopOrder,
   entityExternalId,
@@ -70,9 +69,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { HouseholdWriteBusyError, householdWrite } from "~/server/kernel/api";
-import { passPageLimit } from "~/server/kernel/context";
-import type { Claim } from "~/server/kernel/declare";
+import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
 import type { MappedShopOrder } from "../policy/order";
 import { shopShipmentCaptures } from "../policy/shipments";
@@ -439,60 +436,15 @@ async function healUnlinkedShopLines(
     .filter(({ line }) => line.lineKind === "principal" && Boolean(line.sku));
   if (!indexedLines.length) return;
 
-  // Prefer stable RecordKey line identity (`line:<shopShortcode>:<index>`) so
-  // equal-price/same-title variants never attach to the wrong Expense.
-  const keyRows = await q
-    .select({
-      entityId: recordKey.entityId,
-      naturalKey: recordKey.naturalKey,
-    })
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.entity, "expense"),
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
-        inArray(
-          recordKey.entityId,
-          unlinked.map((row) => row.id),
-        ),
-      ),
-    );
-  const stableIdByExpense = new Map<string, string>();
-  for (const row of keyRows) {
-    if (row.naturalKey.startsWith("line:")) {
-      stableIdByExpense.set(row.entityId, row.naturalKey.slice("line:".length));
-    }
-  }
-
-  const usedLineIndices = new Set<number>();
-  const pairedExpenseIds = new Set<string>();
   const paired: Array<{
     expenseRow: (typeof unlinked)[number];
     line: (typeof indexedLines)[number]["line"];
   }> = [];
 
-  for (const expenseRow of unlinked) {
-    const stableId = stableIdByExpense.get(expenseRow.id);
-    if (!stableId) continue;
-    const match = indexedLines.find(
-      (entry) =>
-        !usedLineIndices.has(entry.index) && entry.stableId === stableId,
-    );
-    if (!match) continue;
-    usedLineIndices.add(match.index);
-    pairedExpenseIds.add(expenseRow.id);
-    paired.push({ expenseRow, line: match.line });
-  }
-
-  // Fallback for legacy Expenses without stable line keys: require both a known
-  // cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
-  const remainingExpenses = unlinked.filter(
-    (row) => !pairedExpenseIds.has(row.id) && row.cost !== null,
-  );
+  // Require both a known cost and a strictly unique 1-to-1 `(normalizedTitle, minorCost)` match.
+  const remainingExpenses = unlinked.filter((row) => row.cost !== null);
   const remainingLines = indexedLines.filter(
-    (entry) => !usedLineIndices.has(entry.index) && entry.line.amount !== null,
+    (entry) => entry.line.amount !== null,
   );
   if (remainingExpenses.length && remainingLines.length) {
     const expenseGroups = new Map<string, (typeof unlinked)[number][]>();
@@ -588,7 +540,7 @@ export function intakeShopOrder(
 ) {
   if (actor.runId && actor.runId !== runId)
     throw new Error("The Shop sync Run differs from the calling Run.");
-  return householdWrite(db, async (tx) => {
+  return withMoneyLock(db, async (tx) => {
     const q = getDb(tx);
     const { row, candidate } = mapped;
     const [previous] = await q
@@ -892,9 +844,9 @@ async function resolveRelinkPurchaseForShopOrder(
 export async function relinkUnlinkedShopOrdersPage(
   db: Database,
   after: ShopOrderId | null,
-  claim?: Pick<Claim, "deadline">,
+  claim?: Pick<DirectPageClaim, "deadline">,
 ): Promise<ShopOrderId | null> {
-  const size = passPageLimit(25);
+  const size = 25;
   const page = await getDb(db)
     .select({
       id: shopOrder.id,
@@ -956,59 +908,41 @@ export async function relinkUnlinkedShopOrdersPage(
       lastProcessedId = order.id;
       continue;
     }
-    try {
-      await householdWrite(
-        db,
-        async (tx) => {
-          const q = getDb(tx);
-          const [current] = await q
-            .select({ id: shopOrder.id })
-            .from(shopOrder)
-            .where(
-              and(
-                eq(shopOrder.id, order.id),
-                notDeleted(shopOrder),
-                isNull(shopOrder.linkedPurchaseId),
-              ),
-            )
-            .limit(1);
-          if (!current) return;
+    await withMoneyLock(db, async (tx) => {
+      const q = getDb(tx);
+      const [current] = await q
+        .select({ id: shopOrder.id })
+        .from(shopOrder)
+        .where(
+          and(
+            eq(shopOrder.id, order.id),
+            notDeleted(shopOrder),
+            isNull(shopOrder.linkedPurchaseId),
+          ),
+        )
+        .limit(1);
+      if (!current) return;
 
-          const { purchaseId: resolvedPurchaseId, retainAliases } =
-            await resolveRelinkPurchaseForShopOrder(
-              tx,
-              order,
-              candidateAliases,
-            );
-          if (!resolvedPurchaseId) return;
-          if (retainAliases) {
-            await retainOrderAliases(tx, resolvedPurchaseId, candidateAliases);
-          }
-          const updated = await q
-            .update(shopOrder)
-            .set({ linkedPurchaseId: resolvedPurchaseId })
-            .where(
-              and(
-                eq(shopOrder.id, order.id),
-                isNull(shopOrder.linkedPurchaseId),
-              ),
-            )
-            .returning({ id: shopOrder.id });
-          if (updated.length > 0) {
-            await dirtyEmailStatesForFulfillmentLink(tx, {
-              shopOrderIds: [order.id],
-            });
-          }
-          await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
-        },
-        { mode: "background" },
-      );
-    } catch (error) {
-      if (error instanceof HouseholdWriteBusyError) {
-        return lastProcessedId ?? after;
+      const { purchaseId: resolvedPurchaseId, retainAliases } =
+        await resolveRelinkPurchaseForShopOrder(tx, order, candidateAliases);
+      if (!resolvedPurchaseId) return;
+      if (retainAliases) {
+        await retainOrderAliases(tx, resolvedPurchaseId, candidateAliases);
       }
-      throw error;
-    }
+      const updated = await q
+        .update(shopOrder)
+        .set({ linkedPurchaseId: resolvedPurchaseId })
+        .where(
+          and(eq(shopOrder.id, order.id), isNull(shopOrder.linkedPurchaseId)),
+        )
+        .returning({ id: shopOrder.id });
+      if (updated.length > 0) {
+        await dirtyEmailStatesForFulfillmentLink(tx, {
+          shopOrderIds: [order.id],
+        });
+      }
+      await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+    });
     lastProcessedId = order.id;
   }
   return page.length === size ? page.at(-1)!.id : null;

@@ -4,7 +4,6 @@ import { and, asc, eq, exists, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
-import { seedFieldSuggestion } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -27,7 +26,6 @@ import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
-import { loadSuggestionRowCounts } from "~/server/generic/suggestions/repo/suggestion-row-counts";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import {
   createProductFixture,
@@ -178,23 +176,6 @@ describe("list selection and relation loading", () => {
       page.data.map((row) => row.id),
     );
     expect(qualities.size).toBe(1);
-    const listed = page.data[0];
-    if (!listed) throw new Error("Missing synthetic task");
-    await seedFieldSuggestion(ctx.db, {
-      entity: "task",
-      recordId: listed.id,
-      field: "name",
-      suggestedValue: "Synthetic guess",
-      confidence: 0.1,
-      model: "synthetic",
-      kind: "addition",
-      status: "pending",
-    });
-    expect(
-      (await loadSuggestionRowCounts(ctx.db, "task", [listed.id])).get(
-        listed.id,
-      ),
-    ).toBe(1);
   });
 
   it("keeps quality aliases and exact totals when loading an ordered page", async () => {

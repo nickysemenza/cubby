@@ -18,8 +18,8 @@ import {
   markTransmitted,
   recordProviderResponse,
   refusedBeforeSending,
-} from "~/server/kernel/produce-ledger";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+} from "~/server/ai/produce-ledger";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { fundingResumeAt } from "./budget-window";
 import type { ChatGptCallOptions } from "./chatgpt/client";

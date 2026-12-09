@@ -15,7 +15,7 @@ import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
-import { evidenceBinding, recordKey } from "~/server/db/kernel-schema";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   entityAttachment,
   importSourceProduct,
@@ -28,9 +28,8 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { recordImportedShipmentEvidence } from "~/server/domains/purchase-import/repo/shipment-intake";
-import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
+import { orderObservationFactKeys } from "~/server/domains/purchase-money/policy/payment-keys";
 import { resolveOrderScopeKeys } from "~/server/domains/purchase-money/repo/order-aliases";
-import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   type LiveSourceOrder,
   readImportSourceClaimFamily,
@@ -41,9 +40,6 @@ import {
   sourceObservationIdentitySql,
 } from "~/server/domains/purchase-money/repo/source-observation-identity";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-import { append } from "~/server/kernel/api";
-import { evidenceRow } from "~/server/kernel/declare";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import { reconciliationFingerprint } from "./reconciliation-fingerprint";
 import {
@@ -60,41 +56,13 @@ export async function sourceObservationOwnsPurchase(
   observation: typeof sourceOrderObservation.$inferSelect,
   purchaseId: typeof purchase.$inferSelect.id,
 ): Promise<boolean> {
-  if (observation.purchaseId)
-    return sourceObservationIdentityMatches(
-      tx,
-      "purchase",
-      observation.purchaseId,
-      purchaseId,
-    );
-  const bindings = await tx
-    .select({ key: evidenceBinding.eventKey })
-    .from(evidenceBinding)
-    .where(
-      and(
-        eq(evidenceBinding.factKind, "orderObservation"),
-        eq(evidenceBinding.factId, observation.id),
-      ),
-    );
-  const [owner] = await tx
-    .select({ id: recordKey.entityId })
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.entity, "purchase"),
-        eq(recordKey.entityId, purchaseId),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
-        inArray(recordKey.scopeKey, [
-          ...new Set([
-            orderEventKey(observation),
-            ...bindings.map((row) => row.key),
-          ]),
-        ]),
-      ),
-    );
-  return !!owner;
+  if (!observation.purchaseId) return false;
+  return sourceObservationIdentityMatches(
+    tx,
+    "purchase",
+    observation.purchaseId,
+    purchaseId,
+  );
 }
 
 export async function recordSourceOrderObservation(
@@ -202,18 +170,21 @@ export async function recordSourceOrderObservation(
   const db = databaseForTransaction(tx);
   const [orderScopeKey] = await resolveOrderScopeKeys(db, [values]);
   const observationId = crypto.randomUUID();
-  await append(db, [
-    evidenceRow(orderEvidence, {
+  const [created] = await tx
+    .insert(sourceOrderObservation)
+    .values({
       ...values,
       orderScopeKey,
+      factKeys: orderObservationFactKeys({
+        ...values,
+        orderScopeKey,
+        sourceClaimId: values.sourceClaimId ?? null,
+      }),
       id: observationId,
       createdAt: new Date(),
-    }),
-  ]);
-  const [created] = await tx
-    .select()
-    .from(sourceOrderObservation)
-    .where(eq(sourceOrderObservation.id, observationId));
+    })
+    .onConflictDoNothing()
+    .returning();
   if (!created)
     throw new Error(
       "Source observation identity changed; review its ownership.",
@@ -226,7 +197,7 @@ export async function promoteHistoricalAcceptedObservation(
   tx: DrizzleTransaction,
   sourceOrderId: string,
 ) {
-  await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  await acquireMoneyLock(tx);
   const [initial] = await tx
     .select()
     .from(importSourceOrder)

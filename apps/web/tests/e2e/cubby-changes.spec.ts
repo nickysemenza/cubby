@@ -1,0 +1,104 @@
+import { applyFieldAnswerFixture } from "~/server/ai/fields/fields.fixtures";
+import { eq } from "drizzle-orm";
+import { getDb } from "~/server/db/helpers/core";
+import { decision, product as productTable } from "~/server/db/schema";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import {
+  createEntityFixture,
+  createEvidenceHarnessContext,
+} from "./fixtures/core";
+import { gotoAuthenticatedPage, uniqueName } from "./support/e2e-helpers";
+import { expect, test } from "./support/e2e-test";
+
+// Kernel field applies retain their exact scope, rule version and inputs in the audit feed.
+test("Changes by Cubby lists a reconciled field and its provenance", async ({
+  page,
+}, testInfo) => {
+  const { db } = await createEvidenceHarnessContext(page);
+  const categoryName = uniqueName(testInfo, "Synthetic category");
+  const category = await createEntityFixture(page, "productCategory", {
+    name: categoryName,
+  });
+  const productName = uniqueName(testInfo, "Synthetic drill");
+  const item = await createEntityFixture(page, "product", {
+    name: productName,
+  });
+  const itemId = await resolveOrThrow(db, "product", item.id);
+  await applyFieldAnswerFixture(db, {
+    entity: "product",
+    recordId: itemId,
+    field: "categoryId",
+    value: await resolveOrThrow(db, "productCategory", category.id),
+  });
+  expect(
+    (
+      await getDb(db)
+        .select({ categoryId: productTable.categoryId })
+        .from(productTable)
+        .where(eq(productTable.id, itemId))
+    )[0]?.categoryId,
+  ).toBe(await resolveOrThrow(db, "productCategory", category.id));
+  await gotoAuthenticatedPage(
+    page,
+    `/work/handled?status=automatic&record=product:${item.id}`,
+  );
+  const feed = page.getByRole("list", {
+    name: "Activity",
+    exact: true,
+  });
+  await expect(feed.getByRole("link", { name: productName })).toBeVisible();
+  await feed
+    .getByRole("button", { name: "How Cubby changed this", exact: true })
+    .first()
+    .click();
+  await expect(feed).toContainText("fields");
+  await expect(feed).toContainText("version");
+  await feed.getByRole("button", { name: "Keep", exact: true }).first().click();
+  await expect(feed).toContainText("Decision recorded.");
+  const kept = await getDb(db)
+    .select()
+    .from(decision)
+    .where(eq(decision.subject, `product:${itemId}`));
+  expect(kept).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        channel: "assignment",
+        kind: "set",
+        field: "categoryId",
+      }),
+    ]),
+  );
+  const rejected = await createEntityFixture(page, "product", {
+    name: uniqueName(testInfo, "Synthetic incorrect category"),
+  });
+  const rejectedId = await resolveOrThrow(db, "product", rejected.id);
+  await applyFieldAnswerFixture(db, {
+    entity: "product",
+    recordId: rejectedId,
+    field: "categoryId",
+    value: await resolveOrThrow(db, "productCategory", category.id),
+  });
+  await gotoAuthenticatedPage(
+    page,
+    `/work/handled?status=automatic&record=product:${rejected.id}`,
+  );
+  await feed
+    .getByRole("button", { name: "Wrong, clear it", exact: true })
+    .click();
+  await expect(feed).toContainText("Decision recorded.");
+  expect(
+    (
+      await getDb(db)
+        .select({ categoryId: productTable.categoryId })
+        .from(productTable)
+        .where(eq(productTable.id, rejectedId))
+    )[0]?.categoryId,
+  ).toBeNull();
+  expect(
+    await getDb(db)
+      .select({ channel: decision.channel, kind: decision.kind })
+      .from(decision)
+      .where(eq(decision.subject, `product:${rejectedId}`)),
+  ).toContainEqual({ channel: "veto", kind: "veto" });
+});

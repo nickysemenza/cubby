@@ -4,12 +4,11 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { BookmarkIcon } from "@phosphor-icons/react/dist/csr/Bookmark";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
-import { ListChecksIcon } from "@phosphor-icons/react/dist/csr/ListChecks";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
@@ -185,7 +184,7 @@ const isListEntity = (entity: Entity | undefined): entity is ListEntity =>
   listEntities.some((candidate) => candidate === entity);
 
 /** One tab under a list title: a view preset and its server count. */
-export interface ViewTab {
+interface ViewTab {
   key: string;
   label: string;
   count: number | undefined;
@@ -197,7 +196,7 @@ export interface ViewTab {
 }
 
 /** View presets as line tabs under a list title, each with its count. */
-export function ViewTabs({
+function ViewTabs({
   tabs,
   label = "Saved views",
   onRequestCounts,
@@ -402,32 +401,20 @@ function SavedViewsMenuItems({
       {views.map((view) => {
         const active = isViewActive(view, columnFilters, sorting);
         return (
-          <Fragment key={view.id}>
-            <DropdownMenuItem onClick={() => applyView(view, appliers)}>
-              <CheckIcon
-                className={active ? "size-3.5" : "size-3.5 text-transparent"}
-              />
-              <Stack gap="tight">
-                <span>{view.label}</span>
-                <span className="text-xs text-muted-foreground">
-                  {view.description}
-                </span>
-              </Stack>
-            </DropdownMenuItem>
-            {view.id === "research-queue" && (
-              <DropdownMenuItem
-                render={
-                  <Link
-                    to="/system/pipelines"
-                    search={{ pane: "queue", view: "research" }}
-                  />
-                }
-              >
-                <ListChecksIcon className="size-3.5" />
-                <span>Work queue</span>
-              </DropdownMenuItem>
-            )}
-          </Fragment>
+          <DropdownMenuItem
+            key={view.id}
+            onClick={() => applyView(view, appliers)}
+          >
+            <CheckIcon
+              className={active ? "size-3.5" : "size-3.5 text-transparent"}
+            />
+            <Stack gap="tight">
+              <span>{view.label}</span>
+              <span className="text-xs text-muted-foreground">
+                {view.description}
+              </span>
+            </Stack>
+          </DropdownMenuItem>
         );
       })}
     </DropdownMenuGroup>

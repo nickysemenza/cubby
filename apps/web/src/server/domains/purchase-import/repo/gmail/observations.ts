@@ -19,7 +19,10 @@ import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { databaseForTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   emailCandidateObservation,
@@ -27,19 +30,13 @@ import {
   email as emailTable,
   run,
 } from "~/server/db/schema";
-import { emailPredictionEvidence } from "~/server/domains/email/repo/email-evidence";
+import { decision } from "~/server/db/tables/field-provenance";
 import { appendEmailReview } from "~/server/domains/email/repo/email-review-write";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { prepareEmailEvidenceCandidates } from "~/server/domains/purchase-import/repo/gmail/evidence-candidates";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { append, decide, changed, reconcileNow } from "~/server/kernel/api";
-import {
-  evidenceRow,
-  recordIdentity,
-  recordSubject,
-} from "~/server/kernel/declare";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import {
   deferEmailStateReconcile,
@@ -50,9 +47,9 @@ import {
 const withMailWrite = <T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
-) => withHouseholdWrite(db, work, "member", "mail");
+) => withTransaction(db, work);
 
-/** {@link withHouseholdWrite} on the mail lane, joining an enclosing Gmail publication instead. */
+/** Runs on a transaction, joining an enclosing Gmail publication instead. */
 const publicationHouseholdWrite = <T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
@@ -109,14 +106,11 @@ export async function snapshotStoredEmailPrediction(
       Math.max(Date.now(), (history[0]?.createdAt.getTime() ?? 0) + 1),
     ),
   };
-  const id = recordIdentity(
-    { kind: "emailState", key: email.id },
-    "EmailClassificationObservation",
-    JSON.stringify({ ...values, createdAt: undefined }),
-  );
-  await append(databaseForTransaction(tx), [
-    evidenceRow(emailPredictionEvidence, { ...values, id }),
-  ]);
+  const id = crypto.randomUUID();
+  await tx
+    .insert(emailClassificationObservation)
+    .values({ ...values, id })
+    .onConflictDoNothing();
   const [snapshot] = await tx
     .select()
     .from(emailClassificationObservation)
@@ -262,17 +256,10 @@ export async function recordEmailClassificationObservation(
       : parsed.runId
         ? "automatic"
         : "unknown";
-    const id = recordIdentity(
-      { kind: "emailState", key: email.id },
-      "EmailClassificationObservation",
-      JSON.stringify({
-        previousId: previous?.id ?? null,
-        ...parsed,
-        publication: suppliedEvidence,
-      }),
-    );
-    await append(databaseForTransaction(tx), [
-      evidenceRow(emailPredictionEvidence, {
+    const id = crypto.randomUUID();
+    await tx
+      .insert(emailClassificationObservation)
+      .values({
         ...parsed,
         id,
         publication: suppliedEvidence,
@@ -283,16 +270,20 @@ export async function recordEmailClassificationObservation(
         createdAt: new Date(
           Math.max(Date.now(), (previous?.createdAt.getTime() ?? 0) + 1),
         ),
-      }),
-    ]);
+      })
+      .onConflictDoNothing();
     const [observation] = await tx
       .select()
       .from(emailClassificationObservation)
       .where(eq(emailClassificationObservation.id, id));
-    if (parsed.stage === "resolution" && actor && !actor.runId)
-      await decide(
-        databaseForTransaction(tx),
-        actor,
+    if (parsed.stage === "resolution" && actor && !actor.runId) {
+      const actorKind =
+        actor.channel === "system"
+          ? ("system" as const)
+          : actor.agentId
+            ? ("agent" as const)
+            : ("member" as const);
+      await tx.insert(decision).values(
         Object.entries({
           classification: parsed.classification,
           classificationReason: parsed.reason,
@@ -300,12 +291,16 @@ export async function recordEmailClassificationObservation(
         }).map(([field, value]) => ({
           channel: "assignment" as const,
           kind: "set" as const,
-          subject: recordSubject("email", email.id),
+          subject: `email:${email.id}`,
+          slot: field,
           field,
           value,
-          scopes: [{ kind: "emailState", key: email.id }],
+          other: null,
+          actorKind,
+          actorId: actor.agentId ?? actor.userId,
         })),
       );
+    }
     if (!observation)
       throw new Error(
         "Email classification observation insert returned no row",
@@ -374,26 +369,14 @@ export async function recordEmailClassificationApplication(
               .limit(1)
           ).map((row) => row.emailId);
       if (!emailIds.length) return;
-      const scopes = rows.map((row) => ({
-        kind: "emailState",
-        key: row.emailId,
-      }));
       const database = databaseForTransaction(tx);
-      if (rows.length)
-        await changed(database, {
-          table: emailClassificationObservation,
-          ids: [predictionId],
-          columns: ["application"],
-          discovers: scopes,
-          after: rows,
-        });
       const shouldReconcile =
         options.reconcile !== false && !deferEmailStateReconcile(db, emailIds);
-      if (shouldReconcile)
-        await reconcileNow(
-          database,
-          emailIds.map((key) => ({ kind: "emailState", key })),
-        );
+      if (shouldReconcile) {
+        for (const id of emailIds) {
+          await reconcileEmail(database, id);
+        }
+      }
     },
     withMailWrite,
   );

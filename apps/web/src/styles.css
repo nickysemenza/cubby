@@ -228,7 +228,7 @@
   Sunroom Hybrid (Botanica) — Semantic Runtime Variables
   All palette values flow from @cubby/design-tokens/brand.css. Roles resolve on
   every [data-theme] subtree as well as :root, so a nested Light or Warm Dark
-  pane (the /system/ui side-by-side view) renders its own scheme authentically.
+  pane renders its own scheme authentically.
 */
 :root,
 [data-theme] {

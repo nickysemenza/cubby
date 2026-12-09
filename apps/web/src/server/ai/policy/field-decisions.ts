@@ -30,7 +30,7 @@ import {
   type ResolvedBasis,
 } from "./field-suggest";
 
-export type CatalogRow = Omit<DecisionCatalogRow, "counts">;
+export type CatalogRow = DecisionCatalogRow;
 type Option = DecisionCatalogRow["options"][number];
 
 const suggestControlSchema = z

@@ -17,7 +17,7 @@ import {
 } from "@cubby/schemas/run-step";
 
 import type { Database } from "~/server/db";
-import { measurePage } from "~/server/kernel/page-work";
+import { measurePage } from "~/server/domains/run/repo/page-work";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import { cancelRunAiWork } from "~/server/workflows/runs/control";
 import {

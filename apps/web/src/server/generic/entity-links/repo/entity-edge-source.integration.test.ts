@@ -14,9 +14,11 @@ import {
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createOrReuseAttachedImage } from "~/server/domains/image/repo/image";
 import { mergeProducts } from "~/server/domains/product/repo/merge";
-import { updateSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { recordSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record";
-import { listSourceTransactionRecords } from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
+import {
+  listSourceTransactionRecords,
+  resolveOccurrenceAccountForManualAcceptance,
+} from "~/server/domains/transaction-import/repo/source-transaction-record.fixtures";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { previewEntityMerge } from "~/server/generic/merge/repo/merge-preview";
 import {
@@ -250,16 +252,10 @@ describe("entity edge source", () => {
           })),
         })
       ).output;
-    await updateSourceTransactionRecords(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      {
-        selector: {
-          source: original.source,
-          externalIds: [original.externalId],
-        },
-        data: { accountId: account.id },
-      },
-      ctx.actor,
+      original.id,
+      account.id,
     );
     const first = await transaction([original.chargeKey]);
     await observe("synthetic-edge-v2", "synthetic-charge", 2);
@@ -275,16 +271,10 @@ describe("entity edge source", () => {
     ).data.find((row) => row.chargeKey !== original.chargeKey);
     if (!unrelated)
       throw new Error("Synthetic unrelated source record was not recorded");
-    await updateSourceTransactionRecords(
+    await resolveOccurrenceAccountForManualAcceptance(
       ctx.db,
-      {
-        selector: {
-          source: unrelated.source,
-          externalIds: [unrelated.externalId],
-        },
-        data: { accountId: account.id },
-      },
-      ctx.actor,
+      unrelated.id,
+      account.id,
     );
     await transaction([unrelated.chargeKey]);
 

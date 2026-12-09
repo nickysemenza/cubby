@@ -302,6 +302,7 @@ export type EntityTableColumn = Readonly<{
   key: string;
   kind:
     | "text"
+    | "text-array"
     | "identifier"
     | "integer"
     | "timestamp"

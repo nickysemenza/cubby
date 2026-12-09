@@ -6,8 +6,6 @@ import type {
   ReportCommand,
   ReportBlock,
 } from "@cubby/schemas/entity-report";
-import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
-import type { RunWork } from "@cubby/schemas/kernel/work";
 import {
   countRunTargets,
   runTargetState,
@@ -20,7 +18,6 @@ import {
   formatRunWorkEstimate,
   runWorkEstimate,
 } from "@cubby/schemas/run-work-progress";
-import type { SuggestionCountsOut } from "@cubby/schemas/suggestion-list";
 import { TRADE_LABELS, tradeValues } from "@cubby/schemas/task-fields";
 import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
@@ -1259,64 +1256,55 @@ export function runLogBlocks(log: {
   ];
 }
 
-/** A sweep Run's stored Suggestion outcomes across families; review happens on web or over MCP. */
-export function suggestionBlocks(counts: SuggestionCountsOut): ReportBlock[] {
-  const total = (key: "pending" | "applied" | "rejected" | "superseded") =>
-    counts.families.reduce((sum, row) => sum + row[key], 0);
-  const figure = (label: string, value: number) => ({
-    label,
-    value,
-    format: "count" as const,
-  });
-  return [
-    {
-      kind: "stats",
-      figures: [
-        figure("Pending", total("pending")),
-        figure("Accepted", total("applied")),
-        figure("Rejected", total("rejected")),
-        figure("Superseded", total("superseded")),
-      ],
-    },
-  ];
-}
+/** A Run's steps and durable operations, read from `RunStep` and `RunOperation`. */
+export type RunWork = {
+  steps: readonly {
+    key: string;
+    label: string;
+    state: string;
+    pausedReason: string | null;
+    lastError: string | null;
+  }[];
+  operations: readonly {
+    operationId: string;
+    kind: string;
+    state: string;
+    error: string | null;
+  }[];
+};
 
-/** A Run's kernel scopes, producer requests and resumable Passes. */
+/** A Run's steps and durable operations, with their states and last errors. */
 export function runDiagnosticsBlocks(work: RunWork): ReportBlock[] {
   return [
     {
       kind: "table",
-      title: "Kernel work",
-      columns: ["Work", "Stage", "Detail"],
+      title: "Run work",
+      columns: ["Work", "State", "Detail"],
       rows: [
-        // Stages, wait causes and states are stored keys; the table reads
-        // them as words (`scheduled` → Scheduled), never raw codes.
-        ...work.scopes.map((row) => ({
-          id: `scope:${row.kind}:${row.key}`,
-          cells: [row.label, kernelStageLabel(row.stage), row.firstGap ?? ""],
-        })),
-        ...work.asks.map((row) => ({
-          id: row.inputHash,
+        // States are stored keys; the table reads them as words
+        // (`waiting` → Waiting), never raw codes.
+        ...work.steps.map((row) => ({
+          id: `step:${row.key}`,
           cells: [
             row.label,
-            kernelStageLabel(row.stage),
-            sentenceCase(row.waitCause ?? row.state),
-          ],
-        })),
-        ...work.passes.map((row) => ({
-          id: `${row.name}:${row.key}`,
-          cells: [
-            row.name,
-            kernelStageLabel(row.stage),
+            sentenceCase(row.state),
             row.lastError
               ? sanitizeRunErrorText(row.lastError)
-              : row.waitCause
-                ? sentenceCase(row.waitCause)
+              : row.pausedReason
+                ? sentenceCase(row.pausedReason)
                 : "",
           ],
         })),
+        ...work.operations.map((row) => ({
+          id: `operation:${row.operationId}`,
+          cells: [
+            sentenceCase(row.kind),
+            sentenceCase(row.state),
+            row.error ? sanitizeRunErrorText(row.error) : "",
+          ],
+        })),
       ],
-      empty: "No kernel work is recorded for this Run.",
+      empty: "No work is recorded for this Run.",
     },
   ];
 }
@@ -1509,9 +1497,7 @@ export type RunReportSlot =
   | "run.live-progress"
   | "run.import-debug-log"
   | "run.ai-usage"
-  | "run.suggestions"
   | "run.results"
-  | "run.decisions"
   | "run.diagnostics"
   | "run.changes";
 

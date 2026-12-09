@@ -11,9 +11,30 @@ import type { MailboxScopedQuery } from "@cubby/schemas/mailbox-research";
 
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 
-/** Candidate retrieval never includes Spam or Trash, in previews or discovery. */
+/** Gmail system labels excluded from purchase-mail sync (keep incoming INBOX forwards). */
+const EXCLUDED_GMAIL_LABELS = new Set(["SPAM", "TRASH", "SENT", "DRAFT"]);
+
+/** Outbound/draft Gmail labels skipped outright at sync without creating junk Email rows. */
+const SENT_OR_DRAFT_GMAIL_LABELS = new Set(["SENT", "DRAFT"]);
+
+export function hasExcludedGmailLabel(
+  labelIds: readonly string[] | null | undefined,
+): boolean {
+  return Boolean(labelIds?.some((label) => EXCLUDED_GMAIL_LABELS.has(label)));
+}
+
+export function isSentOrDraftGmailLabel(
+  labelIds: readonly string[] | null | undefined,
+): boolean {
+  return Boolean(
+    labelIds?.some((label) => SENT_OR_DRAFT_GMAIL_LABELS.has(label)),
+  );
+}
+
+/** Candidate retrieval never includes Spam, Trash, Sent, or Drafts (incoming INBOX forwards stay eligible). */
 export function eligibleMailSearchQuery(query: string): string {
-  return query ? `(${query}) -in:spam -in:trash` : "-in:spam -in:trash";
+  const exclusions = "-in:spam -in:trash -in:sent -in:drafts";
+  return query ? `(${query}) ${exclusions}` : exclusions;
 }
 
 /** Preview and import use the same inclusive household days, including DST. */

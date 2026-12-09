@@ -5,7 +5,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { HOUSEHOLD_PROJECT_SHORTCODE } from "@cubby/schemas/project-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, isNull, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { seedPerformanceCorpus } from "tooling/scenarios/performance";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
@@ -20,14 +20,15 @@ import { entityStoredDerivedDeclarations } from "~/server/db/derived-declaration
 import { storedSourceSql } from "~/server/db/derived-source-sql";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  email,
   entityAttachment,
-  scopeState,
   image,
   ledgerParty,
   product,
   project,
 } from "~/server/db/schema";
 import { upsertCookbook } from "~/server/domains/cookbook/repo/cookbook";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { createImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/domains/image-processing/repo/processor-policy";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
@@ -37,10 +38,8 @@ import {
   type DerivedAdapter,
   derivedSink,
 } from "~/server/generic/derived/repo/compute";
-import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/derived/repo/snapshot-state";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
-import { reconcileNow } from "~/server/kernel/api";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductFixture,
@@ -221,25 +220,14 @@ describe("deterministic cache rebuild", () => {
   it("rebuilds every declared cache family idempotently from retained inputs", async () => {
     await seedCorpus();
     const adapters = Object.fromEntries(computes);
-    const ownerDurationsMs: number[] = [];
     const drain = async () => {
-      const ownedKinds = [
-        ...new Set(
-          entityStoredDerivedDeclarations().flatMap((entry) =>
-            entry.reconciler ? [entry.reconciler] : [],
-          ),
-        ),
-      ];
-      const owned = await getDb(ctx.db)
-        .select({ kind: scopeState.scopeKind, key: scopeState.scopeKey })
-        .from(scopeState)
-        .where(inArray(scopeState.scopeKind, ownedKinds));
-      const started = Date.now();
-      const outcomes = await reconcileNow(ctx.db, owned);
-      ownerDurationsMs.push(Date.now() - started);
-      expect(outcomes.filter((outcome) => outcome.status === "failed")).toEqual(
-        [],
-      );
+      // Reconciler-owned values (`email.relationshipFacts`) are published by
+      // their owning module, not the snapshot pass (ADR 0036).
+      const emails = await getDb(ctx.db)
+        .select({ id: email.id })
+        .from(email)
+        .where(isNull(email.deletedAt));
+      for (const row of emails) await reconcileEmail(ctx.db, row.id);
       for (let page = 0; page < 1_000; page++) {
         if (!(await runSnapshotPage(ctx.db, adapters, { force: page === 0 })))
           return;
@@ -358,15 +346,5 @@ describe("deterministic cache rebuild", () => {
     );
     await drain();
     expect(await snapshot()).toEqual(incremental);
-    const status = await readDerivedRebuildStatus(ctx.db);
-    expect(status.durationsMs).toHaveLength(3);
-    process.stdout.write(
-      JSON.stringify({
-        measurement: "synthetic deterministic full rebuild",
-        durationsMs: status.durationsMs,
-        ownerDurationsMs,
-        targetMs: 900_000,
-      }) + "\n",
-    );
   }, 30_000);
 });

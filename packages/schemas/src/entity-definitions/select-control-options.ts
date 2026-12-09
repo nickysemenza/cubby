@@ -123,7 +123,7 @@ type Presentation = {
   /** The state phase; unset derives it from `closed` (`optionPhase`). */
   phase?: import("./definition").EntityPhase;
   /** The stage word a state option draws as. */
-  stage?: import("../kernel/stage").KernelStage;
+  stage?: import("../field-provenance").RecordStage;
 };
 /**
  * Marks `value` as the roster's quiet option. Controls carry it; filter presets share the

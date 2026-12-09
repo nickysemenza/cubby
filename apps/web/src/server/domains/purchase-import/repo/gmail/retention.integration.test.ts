@@ -295,22 +295,11 @@ describe("explicit member-search cache expiry", () => {
         searchExpiresAt: new Date("2026-10-09T12:00:00Z"),
         updatedAt: now,
         status: "unsettled",
+        classificationReason: "Synthetic unresolved disposition",
       })
       .where(eq(emailTable.messageId, "expired-search"))
       .returning();
     if (!expiredEmail) throw new Error("Synthetic expired Email missing");
-    const { decide, reconcileNow } = await import("~/server/kernel/api");
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `email:${expiredEmail.id}`,
-        field: "classificationReason",
-        value: "Synthetic unresolved disposition",
-        scopes: [{ kind: "emailState", key: expiredEmail.id }],
-      },
-    ]);
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: expiredEmail.id }]);
     // An expiry timestamp alone never makes discovery a member-search cache.
     await getDb(ctx.db)
       .update(emailTable)
@@ -373,20 +362,9 @@ describe("explicit member-search cache expiry", () => {
         })
       )[0]?.content.bodyText,
     ).toBe("Synthetic search body");
-    await decide(ctx.db, ctx.actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `email:${expiredEmail.id}`,
-        field: "classification",
-        value: "related",
-        scopes: [{ kind: "emailState", key: expiredEmail.id }],
-      },
-    ]);
-    await reconcileNow(ctx.db, [{ kind: "emailState", key: expiredEmail.id }]);
     const [frozen] = await getDb(ctx.db)
       .update(emailTable)
-      .set({ runId: claimRun, status: "completed" })
+      .set({ classification: "related", runId: claimRun, status: "completed" })
       .where(eq(emailTable.id, expiredEmail.id))
       .returning();
     const acquisition = {

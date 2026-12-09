@@ -29,7 +29,7 @@ import { RunDebugDrawer } from "./run-debug-drawer";
 import { RUN_DEBUG_ID, RunHealthHeader } from "./run-health-header";
 import { useSecondClock } from "./run-health-model";
 import { useRun } from "./run-lineage";
-import { RunPhaseWaterfall, useRunMachinery } from "./run-phase-waterfall";
+import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { runHealthPollInterval } from "./run-polling";
 import {
   type BreakdownGroup,
@@ -304,7 +304,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
 /** The Suggestions the Run published in its current family, with evidence. */
 export function RunDecisions({ record }: { record: RunOut }) {
-  const { polling, decisions, presenter, rows, family, families, setFamily } =
+  const { decisions, presenter, rows, family, families, setFamily } =
     useRunDetail(record);
   const [facet, setFacet] = useRunFacet(record.id);
   useSectionCount(presenter ? decisions.data?.total : undefined);
@@ -344,8 +344,6 @@ export function RunDecisions({ record }: { record: RunOut }) {
       ) : (
         <DecisionLedger
           key={family}
-          runId={record.id}
-          poll={polling}
           rows={rows}
           total={decisions.data.total}
           presenter={presenter}
@@ -359,14 +357,13 @@ export function RunDecisions({ record }: { record: RunOut }) {
 
 /**
  * The Run's Work section, first on every Run purpose: the shared health
- * header, the phase and machinery waterfall, and the raw debug drawer. Every
+ * header, the phase waterfall, and the raw debug drawer. Every
  * read here refreshes on the health verdict's cadence.
  */
 export function RunDiagnostics({ record }: { record: RunOut }) {
   const runQuery = useRun(record.id);
   const health = runQuery.data?.health;
   const polling = () => runHealthPollInterval(health);
-  const machinery = useRunMachinery(record.id, health);
   // The record carries the active-work estimate; keep it as fresh as health.
   const detail = useQuery({
     ...entityDetailFor("run").queryOptions(record.id),
@@ -399,7 +396,6 @@ export function RunDiagnostics({ record }: { record: RunOut }) {
     <div className="grid min-w-0 gap-3">
       <RunHealthHeader
         run={run}
-        machinery={machinery.data}
         workPhase={
           fieldValueOf((detail.data ?? record).fields.workProgress)?.current ??
           null
@@ -408,18 +404,10 @@ export function RunDiagnostics({ record }: { record: RunOut }) {
       />
       <RunPhaseWaterfall
         health={run.health}
-        machinery={machinery.data}
         overview={overview}
         waitUntil={run.health.waitingOn?.until ?? null}
         now={now}
       />
-      {machinery.isError ? (
-        <ErrorDisplay
-          error={machinery.error}
-          title="this Run's machinery"
-          onRetry={() => void machinery.refetch()}
-        />
-      ) : null}
       <RunDebugDrawer health={run.health} id={RUN_DEBUG_ID} />
     </div>
   );

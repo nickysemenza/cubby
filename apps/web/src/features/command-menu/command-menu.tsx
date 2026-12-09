@@ -5,7 +5,6 @@ import type {
 } from "@cubby/schemas/search";
 import { type ParsedShortcode, parseShortcode } from "@cubby/shared";
 import { EqualsIcon } from "@phosphor-icons/react/dist/csr/Equals";
-import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { GearIcon } from "@phosphor-icons/react/dist/csr/Gear";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
@@ -33,7 +32,6 @@ import {
 import { SearchServiceNotice } from "~/features/search/search-service-notice";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
-import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 import { Badge } from "~/ui/primitives/badge";
 import {
   CommandDialog,
@@ -61,10 +59,6 @@ import {
 } from "../../entity/presentation/search-utils";
 import { installFeatures } from "../registry";
 import { productFamilySummary } from "../search/product-family";
-import {
-  SearchScoreChips,
-  SearchDiagnosticsCompactBar,
-} from "../search/search-diagnostics";
 import {
   buildVisibleSearchScopes,
   searchScopeCounts,
@@ -178,7 +172,6 @@ export function GlobalCommandMenu({
     React.useState<EntityEditDialogRequest | null>(null);
   const navigate = useNavigate();
   const { isDevtoolsVisible } = useDebug();
-  const { on: machineryOn } = useMachineryLens();
 
   React.useEffect(() => {
     if (open) recordCommandMenuOpened();
@@ -196,7 +189,6 @@ export function GlobalCommandMenu({
     error,
     retry,
     countsByKind,
-    laneMetrics,
   } = useGlobalSearch(
     // A `/command` is composer input, never search text.
     !searchScope && search.trimStart().startsWith("/") ? "" : search,
@@ -569,7 +561,6 @@ export function GlobalCommandMenu({
                 <SearchResultsList
                   error={error}
                   hasResults={hasResults}
-                  machineryOn={machineryOn}
                   isDevtoolsVisible={isDevtoolsVisible}
                   isLoading={isLoading}
                   onSelectResult={goToSearchResult}
@@ -586,7 +577,6 @@ export function GlobalCommandMenu({
                       <UnifiedSearchRow
                         key={`related-${group.key}`}
                         group={group}
-                        machineryOn={machineryOn}
                         isDevtoolsVisible={isDevtoolsVisible}
                         onSelect={goToSearchResult}
                       />
@@ -671,11 +661,6 @@ export function GlobalCommandMenu({
 
                 <MatchingPages pages={pages} onGoToPage={goToPage} />
 
-                <MachineryLensCommand
-                  search={search}
-                  onDone={() => setOpen(false)}
-                />
-
                 <DefaultCommandMenu
                   onFill={fillSearch}
                   recentPages={recentPages}
@@ -698,12 +683,6 @@ export function GlobalCommandMenu({
               ) : null}
             </div>
 
-            {hasSearch && machineryOn && (
-              <SearchDiagnosticsCompactBar
-                lanes={laneMetrics}
-                countsByKind={countsByKind}
-              />
-            )}
             <div className="flex items-center justify-between gap-3 border-t border-border bg-well/20 px-3 py-1.5 text-2xs text-muted-foreground">
               {hasSearch ? (
                 <button
@@ -862,7 +841,6 @@ function SearchResultsList({
   error,
   hasResults,
   isDevtoolsVisible,
-  machineryOn,
   isLoading,
   onSelectResult,
   results,
@@ -872,7 +850,6 @@ function SearchResultsList({
   error: unknown;
   hasResults: boolean;
   isDevtoolsVisible: boolean;
-  machineryOn: boolean;
   isLoading: boolean;
   onSelectResult: (item: SearchDestination) => void;
   results: SearchResultGroup[] | undefined;
@@ -902,7 +879,6 @@ function SearchResultsList({
         <UnifiedSearchRow
           key={group.key}
           group={group}
-          machineryOn={machineryOn}
           isDevtoolsVisible={isDevtoolsVisible}
           onSelect={onSelectResult}
         />
@@ -918,12 +894,10 @@ function SearchResultsList({
 function UnifiedSearchRow({
   group,
   isDevtoolsVisible,
-  machineryOn,
   onSelect,
 }: {
   group: SearchResultGroup;
   isDevtoolsVisible: boolean;
-  machineryOn: boolean;
   onSelect: (item: SearchDestination) => void;
 }) {
   const item = group.primary;
@@ -968,8 +942,7 @@ function UnifiedSearchRow({
             <MatchSnippet snippet={snippet} />
           </div>
         )}
-        {machineryOn && <SearchScoreChips group={group} />}
-        {machineryOn || isDevtoolsVisible ? (
+        {isDevtoolsVisible ? (
           <div
             className="truncate text-2xs text-muted-foreground"
             title={matchHit.matchReason}
@@ -981,41 +954,6 @@ function UnifiedSearchRow({
       <SearchFacts item={item} compact />
       <SearchShortcode item={item} className="md:hidden" />
     </CommandItem>
-  );
-}
-
-const LENS_WORDS = ["machinery", "lens", "shortcodes", "perf", "developer"];
-
-/**
- * The Machinery lens switch: with no search, or when the search starts one
- * of its words. ⌘⇧. toggles the same switch.
- */
-function MachineryLensCommand({
-  search,
-  onDone,
-}: {
-  search: string;
-  onDone: () => void;
-}) {
-  const { on, toggle } = useMachineryLens();
-  const query = search.trim().toLowerCase();
-  if (query && !LENS_WORDS.some((word) => word.startsWith(query))) return null;
-  return (
-    <CommandGroup heading="Developer">
-      <CommandItem
-        value="machinery lens"
-        onSelect={() => {
-          toggle();
-          onDone();
-        }}
-      >
-        <EyeIcon className="size-4" />
-        <span>{on ? "Turn off Machinery lens" : "Turn on Machinery lens"}</span>
-        <span className="ms-auto font-mono text-xs text-muted-foreground">
-          ⌘⇧.
-        </span>
-      </CommandItem>
-    </CommandGroup>
   );
 }
 

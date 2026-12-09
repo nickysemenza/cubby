@@ -29,7 +29,8 @@ import {
   assertImageLeaseHeld,
   claimImageProcessingJob,
   completeImageProcessingJob,
-  failCurrentImageAsk,
+  failImageProcessingJob,
+  listDueCloudImageJobs,
   recordCloudImageProviderRequest,
   withImageProcessingTransaction,
 } from "~/server/domains/image-processing/repo/image-processing";
@@ -39,30 +40,21 @@ import {
 } from "~/server/domains/image-processing/repo/image-processing-history";
 import { getVerifiedImageRendition } from "~/server/domains/image/repo/image-identification";
 import { readImageWorkRequester } from "~/server/domains/run/repo/execution-context";
-import { AskUnknownError, markExternalAskSent } from "~/server/kernel/api";
 import {
   WorkDeferredError,
   WorkPausedError,
   WorkSupersededError,
-} from "~/server/kernel/work-errors";
+} from "~/server/errors/work-errors";
 import { withExecutionFence } from "~/server/workflows/runs/execution";
 
 import { completeCloudImageDescription } from "./cloud-description";
 import { completeCloudImageIdentification } from "./cloud-identification";
 import { cloudFailureRetryable, safeImageProcessingError } from "./safe-error";
 
-type RunnerClaim = {
-  id: string;
-  token: string;
-  deadline: Date;
-  attempts?: number;
-  wakeVersion?: number;
-};
 type CloudImageDispatchOptions = {
   describe?: Parameters<typeof completeCloudImageDescription>[2];
-  runnerClaim?: RunnerClaim;
+  /** Recover only this lapsed attempt. */
   attemptId?: string;
-  expectedAskId?: string;
   onClaimed?: (claim: {
     id: ImageJobId;
     attemptId: string;
@@ -71,7 +63,6 @@ type CloudImageDispatchOptions = {
 };
 
 const CLOUD_IMAGE_LEASE_MS = 90_000;
-const RETRY_DELAYS_MS = [15_000, 60_000, 240_000] as const;
 
 const cloudExecutor = (name: string) => ({
   kind: "cloud" as const,
@@ -95,6 +86,11 @@ async function descriptionFunding(db: Database): Promise<InferenceFunding> {
   );
 }
 
+/**
+ * Claim one cloud `ImageProcessingJob` by its own lease and run it. A job
+ * that is not due, already leased, obsolete or over the cloud lease cap is
+ * left for a later wakeup and reports `skipped`.
+ */
 export async function dispatchImageProcessingWakeup(
   db: Database,
   jobId: ImageJobId,
@@ -104,20 +100,9 @@ export async function dispatchImageProcessingWakeup(
     jobId,
     kinds: ["identify_image", "describe_image"],
     leaseMs: CLOUD_IMAGE_LEASE_MS,
-    expectedAskId: options.runnerClaim?.id ?? options.expectedAskId,
-    runnerClaim: options.runnerClaim,
     attemptId: options.attemptId,
   });
-  if (!claimed) {
-    if (options.runnerClaim)
-      await failCurrentImageAsk(
-        db,
-        options.runnerClaim.id,
-        "source_obsolete",
-        options.runnerClaim.token,
-      );
-    return "skipped";
-  }
+  if (!claimed) return "skipped";
   await options.onClaimed?.(claimed);
   const attempt = { jobId: claimed.id, attemptId: claimed.attemptId };
   const requester = async () => readImageWorkRequester(db, claimed.runId);
@@ -135,39 +120,14 @@ export async function dispatchImageProcessingWakeup(
       // Record the per-attempt-token request marker atomically with the send
       // fence before any provider call leaves, keyed directly by receiptId so
       // a token change on the job can never lose the marker.
-      // When `markExternalAskSent` settles an unavailable pinned route to
-      // `unknown` and throws `AskUnknownError`, let that transaction commit
-      // without writing a provider-request marker, then rethrow.
-      const unavailableRoute = await withImageProcessingTransaction(
-        db,
-        async (tx): Promise<AskUnknownError | null> => {
-          if (claimed.kind === "describe_image" && workersAi) {
-            await assertImageLeaseHeld(tx, claimed);
-          } else {
-            try {
-              await markExternalAskSent(
-                tx,
-                { id: claimed.id, token: claimed.attemptId },
-                claimed.kind === "identify_image"
-                  ? "workers_ai"
-                  : funding === "paid"
-                    ? null
-                    : funding,
-              );
-            } catch (error) {
-              if (error instanceof AskUnknownError) return error;
-              throw error;
-            }
-          }
-          await recordCloudImageProviderRequest(tx, {
-            receiptId: claimed.receiptId,
-            attemptId: claimed.attemptId,
-            provider: meta?.provider,
-          });
-          return null;
-        },
-      );
-      if (unavailableRoute) throw unavailableRoute;
+      await withImageProcessingTransaction(db, async (tx) => {
+        await assertImageLeaseHeld(tx, claimed);
+        await recordCloudImageProviderRequest(tx, {
+          receiptId: claimed.receiptId,
+          attemptId: claimed.attemptId,
+          provider: meta?.provider,
+        });
+      });
       if (claimed.kind === "describe_image" && !workersAi) {
         meteredSent = true;
       }
@@ -177,7 +137,7 @@ export async function dispatchImageProcessingWakeup(
     try {
       const owner = await requester();
       if (owner.cancelled) {
-        await failCurrentImageAsk(
+        await failImageProcessingJob(
           db,
           claimed.id,
           "requester_cancelled",
@@ -238,13 +198,6 @@ export async function dispatchImageProcessingWakeup(
         ? "completed"
         : "skipped";
     } catch (error) {
-      if (
-        findErrorCause(
-          error,
-          (cause): cause is AskUnknownError => cause instanceof AskUnknownError,
-        )
-      )
-        return "deferred";
       const fundingWait = findErrorCause(
         error,
         (cause): cause is WorkDeferredError =>
@@ -290,7 +243,7 @@ export async function dispatchImageProcessingWakeup(
         error instanceof WorkSupersededError ||
         (await requester()).cancelled
       ) {
-        await failCurrentImageAsk(
+        await failImageProcessingJob(
           db,
           claimed.id,
           "requester_cancelled",
@@ -320,7 +273,6 @@ export async function dispatchImageProcessingWakeup(
             : new Date(Date.now() + (rateLimitDelay ?? 0)));
         await deferImageProcessingJob(db, {
           ...attempt,
-          wakeVersion: claimed.askWakeVersion,
           reason: diagnostic,
           until,
           waitReason:
@@ -333,22 +285,9 @@ export async function dispatchImageProcessingWakeup(
         });
         return "deferred";
       }
-      const previousFailures = options.runnerClaim?.attempts ?? 0;
-      const retryDelay = RETRY_DELAYS_MS[previousFailures];
       const retryable =
         !(error instanceof UnsupportedImageError) &&
         cloudFailureRetryable(error);
-      if (retryable && retryDelay !== undefined && options.runnerClaim) {
-        await deferImageProcessingJob(db, {
-          ...attempt,
-          wakeVersion: claimed.askWakeVersion,
-          reason: diagnostic,
-          spendAttempt: true,
-          until: new Date(Date.now() + retryDelay),
-          waitReason: "provider_capacity",
-        });
-        return "failed";
-      }
       await completeImageProcessingJob(db, {
         result: {
           ...attempt,
@@ -356,7 +295,7 @@ export async function dispatchImageProcessingWakeup(
           outcome: {
             kind: claimed.kind,
             status: "failed",
-            retryable: !options.runnerClaim && retryable,
+            retryable,
             reason: diagnostic,
           },
         },
@@ -364,6 +303,21 @@ export async function dispatchImageProcessingWakeup(
       return "failed";
     }
   });
+}
+
+/**
+ * Run up to `limit` due cloud jobs one at a time, each under its own lease.
+ * The queue consumer that replaces the kernel image Ask runner calls this.
+ */
+export async function dispatchDueCloudImageJobs(
+  db: Database,
+  limit: number,
+): Promise<number> {
+  let ran = 0;
+  for (const jobId of await listDueCloudImageJobs(db, limit))
+    if ((await dispatchImageProcessingWakeup(db, jobId)) !== "skipped")
+      ran += 1;
+  return ran;
 }
 
 class UnsupportedImageError extends Error {}

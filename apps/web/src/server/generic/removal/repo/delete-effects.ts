@@ -11,9 +11,9 @@ import {
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
 import { getDb } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { countByTarget } from "~/server/entity-kernel/repo/impact";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite } from "~/server/kernel/gate";
 
 /** Effects that leave a successful delete with no changed incoming rows. */
 const UNCHANGED_ON_SUCCESS = new Set<OperationDisposition["effect"]>([
@@ -94,7 +94,7 @@ export async function executeDeleteWithEffects<
       ),
     );
 
-  return householdWrite(db, async (transactionDb) => {
+  return withMoneyLock(db, async (transactionDb) => {
     const ids = await resolveAllOrThrow(transactionDb, entity, shortcodes);
     const before = await snapshot(transactionDb, ids);
     const result = await execute(transactionDb);

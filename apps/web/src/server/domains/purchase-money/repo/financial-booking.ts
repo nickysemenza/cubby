@@ -26,7 +26,7 @@ import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
-import { decision } from "~/server/db/kernel-schema";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
@@ -40,6 +40,7 @@ import {
   spendingCategory,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
 import { readExpenseAttributionParties } from "~/server/domains/expense/repo/expense-attribution";
 import {
   expenseSpendingCategoryResolutionSql,
@@ -53,10 +54,15 @@ import {
   financialAccountPurchaser,
 } from "~/server/domains/financial-account/policy/purchaser";
 import { loadAccountPurchaserProofs } from "~/server/domains/financial-account/repo/purchaser";
+import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import { bookingAction as decideBookingAction } from "~/server/domains/financial-transaction/policy/booking-action";
 import { digestValue } from "~/server/domains/financial-transaction/policy/booking-fingerprint";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import { readSettlementBooking } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
+import {
+  createPurchaseEventRecord,
+  createPurchaseEventRecords,
+} from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
@@ -69,7 +75,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, decide, reconcileNow } from "~/server/kernel/api";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const reimbursementRole = sqlEnumConstant(
@@ -1102,13 +1107,12 @@ export async function commitFinancialBooking(
   review: FinancialBookingPreview,
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (database) => {
+  return withMoneyLock(db, async (database) => {
     const id = await resolveOrThrow(
       database,
       "financialTransaction",
       review.transactionId,
     );
-    const scope = { kind: "purchaseEvent", key: id };
     const [held] = await getDb(database)
       .select()
       .from(decision)
@@ -1135,6 +1139,13 @@ export async function commitFinancialBooking(
       return constraintViolation(
         "Booking changed after review; preview it again",
       );
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const actorId = actor.agentId ?? actor.userId;
     const choices = Object.entries({
       ...financialBookingInput.parse({
         ...review,
@@ -1148,32 +1159,131 @@ export async function commitFinancialBooking(
         channel: "assignment" as const,
         kind: value === null ? ("none" as const) : ("set" as const),
         subject: `purchaseEvent:${id}`,
+        slot: field,
         field,
         value: jsonSnapshot.parse(value),
-        scopes: [scope],
+        other: null,
+        actorKind,
+        actorId,
       }));
-    await decide(database, actor, choices);
-    const targetId = review.purchaseId
+    if (choices.length) {
+      await getDb(database).insert(decision).values(choices);
+    }
+    const [ft] = await getDb(database)
+      .select()
+      .from(financialTransaction)
+      .where(
+        and(eq(financialTransaction.id, id), notDeleted(financialTransaction)),
+      )
+      .limit(1);
+    if (!ft) {
+      return constraintViolation("The selected transaction is no longer live.");
+    }
+    let purchaseUuid = review.purchaseId
       ? await resolveOrThrow(database, "purchase", review.purchaseId)
       : null;
-    const orders = targetId
-      ? await getDb(database)
-          .select()
-          .from(acceptedOrdersBoundTo((id) => eq(id, targetId)))
-      : [];
-    if (orders.length) await settleOrderEvidence(database, orders);
-    const outcomes = await reconcileNow(database, [scope], { revive: actor });
+    if (purchaseUuid) {
+      const orders = await getDb(database)
+        .select()
+        .from(acceptedOrdersBoundTo((boundId) => eq(boundId, purchaseUuid!)));
+      if (orders.length) await settleOrderEvidence(database, orders, { actor });
+    } else {
+      if (!review.vendorId) {
+        return constraintViolation(
+          "Select a Vendor before creating a Purchase.",
+        );
+      }
+      const [vendorUuid, purchaserUuid] = await Promise.all([
+        resolveOrThrow(database, "vendor", review.vendorId),
+        review.purchaserId
+          ? resolveOrThrow(database, "ledgerParty", review.purchaserId)
+          : Promise.resolve(null),
+      ]);
+      const createdPurchase = await createPurchaseEventRecord(
+        database,
+        "purchase",
+        {
+          vendorId: vendorUuid,
+          defaultTrade: review.trade,
+          date: review.date,
+          displayLabel: review.name,
+          purchaserOverrideId: purchaserUuid,
+          spendingCategoryId: null,
+        },
+        actor,
+      );
+      purchaseUuid = createdPurchase.id;
+    }
+    const violation = allocationSetViolation({
+      transactionAmountMinor: ft.amount,
+      kind: ft.kind,
+      next: [{ purchaseId: purchaseUuid, amountMinor: ft.amount }],
+    });
+    if (violation) return constraintViolation(violation);
+    await createPurchaseEventRecord(
+      database,
+      "FinancialTransactionAllocation",
+      {
+        transactionId: ft.id,
+        purchaseId: purchaseUuid,
+        amountMinor: ft.amount,
+        confirmsMerchant: review.confirmsMerchant ?? true,
+      },
+      actor,
+    );
+    if (review.action === "create_aggregate") {
+      const categoryUuid = review.categoryOverride
+        ? await resolveOrThrow(
+            database,
+            "spendingCategory",
+            review.categoryOverride,
+          )
+        : null;
+      const createdExpense = await createPurchaseEventRecord(
+        database,
+        "expense",
+        {
+          purchaseId: purchaseUuid,
+          name: review.name,
+          cost: ft.amount,
+          date: review.date,
+          lineKind: "principal",
+          lineBasis: "allocation",
+          economicRole: review.economicRole,
+          costType: review.costType,
+          trade: review.trade,
+          bookingTransactionCode: ft.shortcode,
+          spendingCategoryId: categoryUuid,
+        },
+        actor,
+      );
+      if (review.beneficiaries?.length) {
+        const partyIds = await resolveOptional(
+          database,
+          "ledgerParty",
+          review.beneficiaries.map((share) => share.partyId),
+        );
+        await createPurchaseEventRecords(
+          database,
+          "ExpenseAttribution",
+          review.beneficiaries.map((share, index) => ({
+            expenseId: createdExpense.id,
+            role: "beneficiary" as const,
+            partyId: partyIds[index] ?? null,
+            weight: share.weight,
+          })),
+          actor,
+        );
+      }
+    }
     const saved = await readSettlementBooking(
       database,
       id,
       review.transactionId,
     );
-    if (!saved)
-      return constraintViolation(
-        outcomes
-          .flatMap((row) => row.error ?? row.gaps.map((gap) => gap.input))
-          .join("; ") || "Booking is waiting for evidence",
-      );
+    if (!saved) {
+      return constraintViolation("Booking is waiting for evidence");
+    }
     await getDb(database)
       .update(financialTransaction)
       .set({

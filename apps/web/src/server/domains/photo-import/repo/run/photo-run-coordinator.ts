@@ -20,7 +20,6 @@ import {
   scheduleCoordinatorExecution,
 } from "~/server/domains/run/repo/run-control";
 import { createAppError } from "~/server/errors/app-error";
-import { hasRunActorBinding } from "~/server/machinery/client";
 
 /** A current Apple or cloud result can release the description barrier. */
 export const photoDescriptionReadySql = (
@@ -113,15 +112,11 @@ async function armPhotoCoordinator(
 ) {
   return withTransaction(db, async (tx) => {
     const eventId = crypto.randomUUID();
-    const useRunActor = hasRunActorBinding();
     const [started] = await tx
       .update(runTable)
       .set({
         dispatchEventId: eventId,
         dispatchError: null,
-        ...(useRunActor
-          ? { commitSeq: sql`coalesce(${runTable.commitSeq}, 0)` }
-          : {}),
         updatedAt: new Date(),
       })
       .where(
@@ -139,7 +134,6 @@ async function armPhotoCoordinator(
         id: runTable.id,
         publicId: runTable.shortcode,
         trigger: runTable.trigger,
-        commitSeq: runTable.commitSeq,
       });
     if (started) {
       await scheduleCoordinatorExecution(databaseForTransaction(tx), {
@@ -148,7 +142,6 @@ async function armPhotoCoordinator(
         eventId,
         trigger: started.trigger,
         memberRequested: true,
-        commitSeqBase: started.commitSeq,
       });
     }
     return started

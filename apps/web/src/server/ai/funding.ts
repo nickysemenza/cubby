@@ -11,9 +11,7 @@ import {
 import { readFundingWaits } from "./funding-wait";
 
 export {
-  planPauseRefusal,
   readAiFundingSources,
-  readChatGptPlanAvailability,
   readOpenAiCreditRefusal,
   resetFundingRefusal,
   type FundingStatusPorts,

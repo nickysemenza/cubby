@@ -41,7 +41,7 @@ import {
   type ImageShortcode,
   imageId as imageIdSchema,
 } from "@cubby/schemas/identifiers";
-import { and, getTableColumns, inArray, or, type SQL } from "drizzle-orm";
+import { and, inArray, or, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
@@ -64,13 +64,8 @@ import {
   SHORTCODE_TABLE,
   type ShortcodeTable,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import type { ColumnValues } from "~/server/kernel/define";
 
-import {
-  enterRemovalGate,
-  reportIdentityWrites,
-  reportRowWrites,
-} from "./kernel-writes";
+import { enterRemovalGate } from "./kernel-writes";
 import { assertNoOrdinaryReferences } from "./ordinary-reference-guard";
 
 /** A table a `mode: "soft"` cascade can write `deletedAt` on. */
@@ -146,8 +141,7 @@ type RowRemoval =
 /**
  * Issue one removal statement. Soft removal re-applies `notDeleted` so a row
  * already dead keeps its original `deletedAt` rather than having the timestamp
- * rewritten by a second delete. The removed rows are reported to the kernel
- * with their values before the statement.
+ * rewritten by a second delete.
  */
 const removeRows = async (
   tx: DrizzleTransaction,
@@ -163,28 +157,15 @@ const removeRows = async (
           .set({ deletedAt: at })
           .where(and(removal.where, notDeleted(removal.table)))
           .returning()
-  ) as ColumnValues[];
+  ) as Record<string, unknown>[];
   // Child dispositions can remove shortcode entities as well as plain rows.
   // Only rows actually removed receive a tombstone.
   if (Object.values(SHORTCODE_TABLE).some((table) => table === removal.table))
-    await reportIdentityWrites(
+    await tombstoneEntityIdentities(
       tx,
-      await tombstoneEntityIdentities(
-        tx,
-        removed.map((row) => String(row.id)),
-        at,
-      ),
+      removed.map((row) => String(row.id)),
+      at,
     );
-  await reportRowWrites(
-    tx,
-    removal.table,
-    removal.mode === "hard"
-      ? removed
-      : removed.map((row) => ({ ...row, deletedAt: null })),
-    removal.mode === "hard"
-      ? Object.keys(getTableColumns(removal.table))
-      : ["deletedAt"],
-  );
 };
 
 const cascadingImageRowsSchema = z.array(
@@ -345,8 +326,6 @@ export const removeEntity = async <E extends RemovableEntity>(
       ids,
       counts: { ...counts, ...extraCounts },
       audit: { actor },
-      // removeRows reported the root's rows with their before images.
-      removed: [],
     });
 
     // After the cascade, so the audit entry above describes the association

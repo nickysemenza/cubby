@@ -47,11 +47,11 @@ import {
   boundTransaction,
   getDb,
   withTransaction,
-  databaseForTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { withKernelApply } from "~/server/db/kernel-apply-context";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   expense,
@@ -135,7 +135,6 @@ import { retainOrderAliases } from "~/server/domains/purchase-money/repo/order-a
 import {
   appendOrderEvidence,
   orderEventKey,
-  orderPaymentKeys,
 } from "~/server/domains/purchase-money/repo/order-evidence";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/repo/order-identity";
 import {
@@ -145,6 +144,7 @@ import {
 import {
   commitOrderEvidence,
   readOrderSettlement,
+  type OrderCommitDecision,
 } from "~/server/domains/purchase-money/repo/order-purchase-settlement";
 import { lockPartySettlement } from "~/server/domains/purchase-money/repo/settlement-lock";
 import { recordRetainedImportAcceptance } from "~/server/domains/purchase-money/repo/source-claim-family";
@@ -174,9 +174,6 @@ import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite, decide, changed } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
@@ -1084,7 +1081,7 @@ export async function preparePurchaseImport(
     },
     decisionPort,
   );
-  return householdWrite(db, async (transactionDb) => {
+  return withMoneyLock(db, async (transactionDb) => {
     const runId = await ensureRun(transactionDb, actor, {
       purpose: "file_import",
       trigger: "manual",
@@ -1268,7 +1265,7 @@ async function prepareInRun(
       const roles =
         inferred ??
         (await inferLineRoles(db, input, { runId: scope.runId }, decisionPort));
-      return householdWrite(db, async (transactionDb) => {
+      return withMoneyLock(db, async (transactionDb) => {
         const database = getDb(transactionDb);
         // Lock the Run before the operation: cancellation uses the same order.
         await database
@@ -1674,7 +1671,7 @@ async function finalizeReviewRun(
 ) {
   const key = { runId, operationId };
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const [current] = await tx
       .select({ status: runTable.status })
       .from(runTable)
@@ -1750,12 +1747,6 @@ async function finalizeReviewRun(
         updatedAt: new Date(),
       })
       .where(eq(runTable.id, runId));
-    await changed(databaseForTransaction(tx), {
-      table: runTable,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "updatedAt"],
-    });
     return result;
   });
 }
@@ -1877,7 +1868,7 @@ async function commitInRun(
             mailboxIds: [...purchaserMailboxes],
           })
         : null;
-      return householdWrite(db, async (database) => {
+      return withMoneyLock(db, async (database) => {
         // Serialize same-member purchase-import commits so opposite Product
         // orders cannot deadlock and concurrent prepares observe the winner.
         await lockPartySettlement(getDb(database), scope.ledgerPartyId);
@@ -2474,9 +2465,7 @@ async function commitInRun(
             (row) => !boundBefore.some((bound) => bound.id === row.id),
           ),
         );
-        const decisions: Array<Parameters<typeof decide>[2][number]> = [
-          ...reimports.decisions,
-        ];
+        const decisions: OrderCommitDecision[] = [...reimports.decisions];
         const projectId = input.defaultProjectId
           ? await resolveOrThrow(database, "project", input.defaultProjectId)
           : undefined;
@@ -2486,13 +2475,6 @@ async function commitInRun(
               (row) => row.id === prepared.observationId,
             )!;
             const event = orderEventKey(observation);
-            const scopes = [
-              { kind: "purchaseEvent", key: event },
-              ...orderPaymentKeys(observation).map((key) => ({
-                kind: "purchaseEvent",
-                key,
-              })),
-            ];
             const subject = `purchaseEvent:${event}`;
             if (
               prepared.targetPurchaseId &&
@@ -2508,7 +2490,6 @@ async function commitInRun(
                 subject: event,
                 field: "purchaseId",
                 value: prepared.targetPurchaseId,
-                scopes,
               });
             for (const [field, value] of Object.entries({
               vendorAccountId: prepared.vendorAccountId ?? undefined,
@@ -2522,7 +2503,6 @@ async function commitInRun(
                   subject,
                   field,
                   value,
-                  scopes,
                 });
             const choices = input.resolutions.filter(
               (row) => row.stableOrderId === prepared.stableOrderId,
@@ -2559,10 +2539,9 @@ async function commitInRun(
                   decisions.push({
                     channel: "assignment" as const,
                     kind: "set" as const,
-                    subject: recordSubject("expense", recordedExpense.id),
+                    subject: `expense:${recordedExpense.id}`,
                     field,
                     value: assigned,
-                    scopes,
                   });
                 decisions.push({
                   channel: "assignment" as const,
@@ -2570,7 +2549,6 @@ async function commitInRun(
                   subject,
                   field: `line-record:${observation.productBindings.find((row) => row.lineIndex === index)?.stableLineId ?? index}`,
                   value: recordedExpense.id,
-                  scopes,
                 });
               }
               decisions.push({
@@ -2579,7 +2557,6 @@ async function commitInRun(
                 subject,
                 field: `line:${observation.productBindings.find((row) => row.lineIndex === index)?.stableLineId ?? index}`,
                 value,
-                scopes,
               });
             }
           }
@@ -2966,20 +2943,6 @@ async function commitInRun(
             updatedAt: new Date(),
           })
           .where(eq(runTable.id, scope.runId));
-        await changed(database, {
-          table: runTable,
-          entity: "run",
-          ids: [scope.runId],
-          columns: [
-            "status",
-            "endedAt",
-            "ordersSeen",
-            "imported",
-            "updated",
-            "skipped",
-            "updatedAt",
-          ],
-        });
         await recordChange(database, { kind: "source", categories: ["run"] });
         return {
           result,

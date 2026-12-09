@@ -140,20 +140,70 @@ import { scheduleCoordinatorExecution } from "~/server/domains/run/repo/run-cont
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import {
-  checkPassPageTime,
-  limitPassPageTransaction,
-  PassPageBudgetError,
-  rethrowPassPageControl,
-  withPassPageTransaction,
-  type PassPageTransaction,
-  enterHouseholdGate,
-} from "~/server/kernel/api";
-import { passPageLimit } from "~/server/kernel/context";
-import type { Claim } from "~/server/kernel/declare";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+
+type PassDeadline = { deadline: number | Date };
+type PassPageTransaction = <T>(
+  work: (tx: Database) => Promise<T>,
+) => Promise<T>;
+
+class PassPageBudgetError extends Error {
+  constructor() {
+    super("Pass page time budget exhausted");
+    this.name = "PassPageBudgetError";
+  }
+}
+
+function checkPassPageTime(claim?: PassDeadline): void {
+  if (!claim) return;
+  const deadlineMs =
+    claim.deadline instanceof Date ? claim.deadline.getTime() : claim.deadline;
+  if (Date.now() >= deadlineMs) {
+    throw new PassPageBudgetError();
+  }
+}
+
+async function limitPassPageTransaction(
+  tx: Database,
+  statementTimeoutMs: number,
+  transactionTimeoutMs?: number,
+): Promise<void> {
+  await getDb(tx).execute(
+    sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)`,
+  );
+  if (transactionTimeoutMs !== undefined) {
+    await getDb(tx).execute(
+      sql`SELECT set_config('idle_in_transaction_session_timeout', ${String(transactionTimeoutMs)}, true)`,
+    );
+  }
+}
+
+function withPassPageTransaction<T>(
+  db: Database,
+  work: (tx: Database) => Promise<T>,
+  claim: PassDeadline | undefined,
+  statementTimeoutMs: number,
+  transactionTimeoutMs?: number,
+): Promise<T> {
+  checkPassPageTime(claim);
+  return withTransaction(db, async (tx) => {
+    const txDb = databaseForTransaction(tx);
+    await limitPassPageTransaction(
+      txDb,
+      statementTimeoutMs,
+      transactionTimeoutMs,
+    );
+    return work(txDb);
+  });
+}
+
+function rethrowPassPageControl(error: unknown): void {
+  if (error instanceof PassPageBudgetError) throw error;
+}
+
+const passPageLimit = (size: number) => size;
 
 import { mailReadContent } from "./gmail/read-content";
 import {
@@ -913,10 +963,7 @@ async function freeOrderWaitRunIds(
   return slots.filter((id) => !occupied.some((row) => row.id === id));
 }
 
-async function limitRetainedAdmission(
-  tx: Database,
-  claim?: Pick<Claim, "deadline">,
-) {
+async function limitRetainedAdmission(tx: Database, claim?: PassDeadline) {
   if (!claim) return;
   checkPassPageTime(claim);
   await limitPassPageTransaction(tx, RETAINED_STATEMENT_MS);
@@ -995,10 +1042,53 @@ function refuseAutomaticHolders(
   }
 }
 
+/** Match MAX_COORDINATOR_SLOTS (4) so Cubby never queues dozens of runs ahead of the 4-slot cap. */
+const MAX_ACTIVE_MAIL_IMPORT_RUNS = 4;
+
+class MailImportCapacityReachedError extends Error {
+  constructor() {
+    super("Active mail_import run capacity reached");
+  }
+}
+
+async function activeMailImportRunCount(db: Database): Promise<number> {
+  const [row] = await getDb(db)
+    .select({ count: sql<number>`count(*)::int` })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, "mail_import"),
+        eq(run.status, "running"),
+        notDeleted(run),
+        isNull(run.retiredAt),
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+export async function hasMailImportRunCapacity(db: Database): Promise<boolean> {
+  return (await activeMailImportRunCount(db)) < MAX_ACTIVE_MAIL_IMPORT_RUNS;
+}
+
+async function canAdmitAutomaticMailImport(
+  tx: DrizzleTransaction,
+  input: MailImportAdmission,
+  controlled: unknown,
+): Promise<boolean> {
+  if (!input.automatic || controlled) return true;
+  if (!input.mailboxId) return false;
+  if (!(await mailImportEnabled(tx, input.mailboxId, true))) return false;
+  const txDb = databaseForTransaction(tx);
+  if (await findControlledMailImport(txDb, input.mailboxId)) return false;
+  if (!input.memberRequested && !(await hasMailImportRunCapacity(txDb)))
+    return false;
+  return true;
+}
+
 export async function admitMailImport(
   db: Database,
   input: MailImportAdmission,
-  discoveryClaim?: Pick<Claim, "deadline">,
+  discoveryClaim?: PassDeadline,
 ) {
   if (input.messageIds.length === 0) return [];
   if (
@@ -1048,14 +1138,6 @@ export async function admitMailImport(
   const admit = (writeDb: Database) =>
     withTransaction(writeDb, async (tx) => {
       await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
-      // Admission assigns Emails to Runs and raises their kernel keys; the
-      // gate precedes its first row lock.
-      await enterHouseholdGate(
-        databaseForTransaction(tx),
-        "member",
-        undefined,
-        "mail",
-      );
       await limitRetainedAdmission(databaseForTransaction(tx), discoveryClaim);
       const [parent] = input.parentRunId
         ? await tx
@@ -1092,18 +1174,7 @@ export async function admitMailImport(
         .for("no key update");
       if (!party) throw new Error("Mail import requires the owning member.");
       // Serialize the switch with automatic admission; already admitted Runs keep their controls.
-      if (
-        input.automatic &&
-        !controlled &&
-        (!input.mailboxId ||
-          !(await mailImportEnabled(tx, input.mailboxId, true)) ||
-          Boolean(
-            await findControlledMailImport(
-              databaseForTransaction(tx),
-              input.mailboxId,
-            ),
-          ))
-      )
+      if (!(await canAdmitAutomaticMailImport(tx, input, controlled)))
         return [];
       if (input.parentRunId)
         await assertRunParent(tx, input.parentRunId, {
@@ -1292,7 +1363,6 @@ export async function admitMailImport(
           clientKey,
           startedAt,
           dispatchEventId: crypto.randomUUID(),
-          commitSeq: 0,
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
         if (transferFrom) {
@@ -1839,9 +1909,16 @@ export async function importPendingEmails(
     after?: string | null;
     learnSenders?: boolean;
     resume?: z.infer<typeof retainedAdmissionCursor> | null;
-    claim?: Pick<Claim, "deadline">;
+    claim?: PassDeadline;
   } = {},
 ) {
+  if (!(await hasMailImportRunCapacity(db))) {
+    return {
+      errors: [],
+      after: options.after ?? null,
+      resume: options.resume ?? null,
+    };
+  }
   const transaction: PassPageTransaction = (work) =>
     withPassPageTransaction(
       db,
@@ -1894,8 +1971,10 @@ export async function importPendingEmails(
   const finished = new Set(checkpoint.finished);
   const timedOut = new Set(checkpoint.timedOut);
   const pageIds = sql`${emailTable.id} = ANY(${uuidArrayParam(page.map(({ id }) => id))})`;
-  const admit = (input: MailImportAdmission) => {
+  const admit = async (input: MailImportAdmission) => {
     checkPassPageTime(options.claim);
+    if (!(await hasMailImportRunCapacity(db)))
+      throw new MailImportCapacityReachedError();
     return admitMailImport(db, input, options.claim);
   };
   const recordItemError = (id: string, error: unknown) => {
@@ -1945,6 +2024,7 @@ export async function importPendingEmails(
         await admitItems(items);
         for (const row of items) finished.add(key(row));
       } catch (error) {
+        if (error instanceof MailImportCapacityReachedError) throw error;
         rethrowPassPageControl(error);
         if (items.length === 1) {
           recordItemError(items[0]!.id, error);
@@ -2551,7 +2631,11 @@ export async function importPendingEmails(
       });
     }
   } catch (error) {
-    if (!(error instanceof PassPageBudgetError)) throw error;
+    if (
+      !(error instanceof PassPageBudgetError) &&
+      !(error instanceof MailImportCapacityReachedError)
+    )
+      throw error;
     return {
       errors,
       after: options.after ?? null,

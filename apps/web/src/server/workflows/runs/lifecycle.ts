@@ -1,5 +1,4 @@
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
-import { askState } from "@cubby/schemas/kernel/machinery";
 import {
   mailboxDiscoveryInput,
   mailboxDiscoveryProgress,
@@ -46,23 +45,28 @@ import {
   type PassRunPurpose,
 } from "~/server/domains/run/repo/run-execution";
 import { recordRunProgress as recordProgress } from "~/server/domains/run/repo/run-progress";
+import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
+import {
+  backoffMs,
+  PASS_MEMBER_KEY,
+} from "~/server/domains/run/repo/run-timing";
 import { createAppError } from "~/server/errors/app-error";
 import {
   findPgError,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
 import { reportServerError } from "~/server/errors/report-error";
-import { retryRunAsks, lockWrites, changed } from "~/server/kernel/api";
-import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
-import type { PassPageTransaction } from "~/server/kernel/pass";
-import { backoffMs, PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
 import {
   WorkDeferredError,
+  WorkPausedError,
   WorkSupersededError,
-} from "~/server/kernel/work-errors";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, isRunActorHostedPurpose } from "~/server/machinery/client";
-import type { HostedRunPurpose } from "~/server/machinery/run/rpc";
+} from "~/server/errors/work-errors";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+  hostedRunStepPurposeSchema,
+  type HostedRunStepPurpose,
+} from "~/server/worker/background-jobs";
 import {
   assertWorkflowEffect,
   currentRunExecution,
@@ -78,10 +82,35 @@ import {
 export { buildRunActorInput, startOrResumeRunActor, toRunActorTrigger };
 
 const log = createLogger("workflow");
+
+/** Runs `work` in a transaction of the caller's choosing. */
+type RunTransaction = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
+
+/**
+ * Whether a failure stops the page instead of failing it: a pause, a deferral,
+ * a superseded turn, or any error carrying a `retryAt` (a provider's rate limit
+ * outside a kernel work context).
+ */
+function stopsRunPage(error: UnparsedError): boolean {
+  for (
+    let cause: unknown = error, depth = 0;
+    cause instanceof Error && depth < 16;
+    cause = cause.cause, depth++
+  ) {
+    if (
+      cause instanceof WorkPausedError ||
+      cause instanceof WorkDeferredError ||
+      cause instanceof WorkSupersededError ||
+      ("retryAt" in cause && cause.retryAt != null)
+    )
+      return true;
+  }
+  return false;
+}
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
 
 /** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
-export const mailAdmissionRecoveryAt = (checks = 1): Date =>
+const mailAdmissionRecoveryAt = (checks = 1): Date =>
   new Date(
     Date.now() +
       ([5, 15, 30, 60][Math.max(0, checks - 1)] ?? 60) *
@@ -100,7 +129,7 @@ export const mailAdmissionRecoveryAt = (checks = 1): Date =>
 export async function announceMailDiscoveryVacancy(
   db: Database,
   runId: RunId,
-  transaction?: PassPageTransaction,
+  transaction?: RunTransaction,
 ): Promise<void> {
   // Persist before the transition commits. Abrupt termination or a failed
   // fast announcement leaves a claimable retry in the existing kernel.
@@ -111,7 +140,7 @@ export async function announceMailDiscoveryVacancy(
   if (owner?.purpose !== "mail_discovery") return;
   await queueMailAdmissionRelease(db, runId);
   await repositoryAfterCommit(db, async (committed) => {
-    const runTransaction: PassPageTransaction =
+    const runTransaction: RunTransaction =
       transaction ?? ((work) => withTransactionDatabase(committed, work));
     try {
       await runTransaction(async (tx) => {
@@ -192,7 +221,7 @@ export function mailDiscoveryBackpressure(
 ): Error | undefined {
   if (error instanceof MailDiscoveryBackpressureError) return error;
   // A wrapped database cause cannot turn cancellation or lease loss into demand.
-  if (stopsPage(classifyWorkFailure(error))) return undefined;
+  if (stopsRunPage(error)) return undefined;
   const execution = currentRunExecution();
   const pg = findPgError(error);
   const admissionConflict =
@@ -326,14 +355,12 @@ async function launchMailDiscoveryRunActor(
   const currentAttempt =
     progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
   const actorLive =
-    owner.commitSeq !== null &&
     currentAttempt > 0 &&
     (owner.status === "running" ||
       (owner.status === "paused" &&
         owner.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT));
   if (
     input.automatic &&
-    owner.commitSeq !== null &&
     !actorLive &&
     !historyParked &&
     currentAttempt > 0 &&
@@ -356,15 +383,13 @@ async function launchMailDiscoveryRunActor(
     .set({
       ...mailDiscoveryLaunchState(admitted, historyPause),
       endedAt: null,
-      commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
       progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'historyPause' - 'fundingReleasedAt' - 'fundingWaitUntil' - 'admissionRequestedAt' ${effectiveMemberRequested ? sql`` : sql`- ${PASS_MEMBER_KEY}`} ${admitted || input.memberRequested || !input.automatic ? sql`- 'admissionRecovery' - 'slotYield'` : sql``} ${input.memberRequested || !input.automatic ? sql`- 'databaseRetry'` : sql``}) || ${JSON.stringify({ ...admissionProgress, ...memberProgress })}::jsonb || jsonb_build_object('attempt', ${generation}::int)`,
     })
     .where(eq(runTable.id, input.runId));
-  // Always dispatch idempotent start/resume after commit so an orphaned Run whose
-  // initial after-commit DO RPC failed is revived cleanly.
+  // Always enqueue an idempotent run_step job after commit so a previously
+  // lost enqueue is recovered cleanly.
   const actorInput = buildRunActorInput(owner, scope);
   const actorTrigger = toRunActorTrigger(owner.trigger);
-  const commitSeqBase = owner.commitSeq ?? 0;
   await repositoryAfterCommit(tx, async () => {
     await startOrResumeRunActor({
       runId: input.runId,
@@ -373,12 +398,10 @@ async function launchMailDiscoveryRunActor(
       trigger: actorTrigger,
       memberRequested: effectiveMemberRequested,
       actorInput,
-      commitSeqBase,
       preferStart: currentAttempt === 0 || actorLive,
       reason: input.automatic ? "launch" : "member_launch",
     });
   });
-  if (!input.automatic) await reviveRunAsks(tx, input.runId);
   return {
     attempt: generation,
     instanceId: `run:${input.runId}`,
@@ -499,21 +522,12 @@ function activeSlotRefusal(input: LaunchWorkflowRunInput, error: unknown) {
 
 const progressAttempt = z.object({ attempt: z.number().int().nonnegative() });
 
-/** Whether a finished Run still owes queued steps or AI work a relaunch would run. */
+/** Whether a finished Run still owes queued steps a relaunch would run. */
 async function runOwesWork(tx: Database, runId: RunId) {
-  const pending = await getDb(tx).execute<{ pending: boolean }>(sql`SELECT (
-    EXISTS (SELECT 1 FROM "Ask" a JOIN "AskScope" s ON s."askId"=a.id
-      WHERE s."runId"=${runId}::uuid AND s."cancelledAt" IS NULL AND a.state=${askState.enum.queued})
-    OR EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId"=${runId}::uuid AND s.state=${runStepState.enum.queued})
-  ) AS pending`);
+  const pending = await getDb(tx).execute<{ pending: boolean }>(sql`SELECT
+    EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId"=${runId}::uuid AND s.state=${runStepState.enum.queued})
+    AS pending`);
   return pending.rows[0]?.pending ?? false;
-}
-
-/** Items parked while a Run was stopped return when a member relaunches it. */
-async function reviveRunAsks(tx: Database, runId: RunId) {
-  await retryRunAsks(tx, runId, {
-    wake: true,
-  });
 }
 
 function hasMemberRequestProgress(progress: unknown): boolean {
@@ -530,16 +544,15 @@ async function launchHostedPassRunActor(
   tx: Database,
   ctx: {
     owner: typeof runTable.$inferSelect;
-    input: LaunchWorkflowRunInput & { purpose: HostedRunPurpose };
+    input: Omit<LaunchWorkflowRunInput, "purpose"> & {
+      purpose: HostedRunStepPurpose;
+    };
   },
 ): Promise<LaunchedWorkflowRun | null> {
   const { owner, input } = ctx;
   const currentAttempt =
     progressAttempt.safeParse(owner.progress).data?.attempt ?? 0;
-  const actorLive =
-    owner.commitSeq !== null &&
-    currentAttempt > 0 &&
-    owner.status === "running";
+  const actorLive = currentAttempt > 0 && owner.status === "running";
   const effectiveMemberRequested = Boolean(
     input.memberRequested ||
     runWorkClass(owner) === "immediate" ||
@@ -548,35 +561,18 @@ async function launchHostedPassRunActor(
   );
   const actorInput = buildRunActorInput(owner);
   const actorTrigger = toRunActorTrigger(owner.trigger);
-  const commitSeqBase = owner.commitSeq ?? 0;
 
-  if (input.automatic && owner.commitSeq !== null) {
+  if (input.automatic) {
     if (!actorLive && currentAttempt > 0) return null;
     if (actorLive) {
-      // Revive an orphaned Run whose initial post-commit DO RPC was lost without disturbing a live/parked actor.
       await repositoryAfterCommit(tx, async () => {
-        const stub = getRunStub(input.runId);
-        if (!stub) return;
-        await retryDoCall(
-          async () => {
-            const state = await stub.state();
-            if (state.status === "empty") {
-              await stub.start({
-                runId: input.runId,
-                purpose: input.purpose,
-                generation: currentAttempt,
-                trigger: actorTrigger,
-                memberRequested: effectiveMemberRequested,
-                commitSeqBase,
-                neonRowConfirmed: true,
-                input: actorInput,
-              });
-            } else if (input.memberRequested && !state.memberRequested) {
-              await stub.promote(currentAttempt);
-            }
-          },
-          { maxAttempts: 2 },
-        );
+        await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "run_step",
+          runId: input.runId,
+          purpose: input.purpose,
+          reason: input.memberRequested ? "member_wake" : "automatic_revive",
+        });
       });
       return {
         attempt: currentAttempt,
@@ -602,7 +598,6 @@ async function launchHostedPassRunActor(
       endedAt: null,
       failureCode: null,
       dispatchError: null,
-      commitSeq: sql`coalesce(${runTable.commitSeq}, 0)`,
       progress:
         input.purpose === "mail_reclassify"
           ? sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'fundingWaitUntil' - 'fundingReleasedAt') || jsonb_build_object('attempt', ${generation}::int)`
@@ -617,12 +612,10 @@ async function launchHostedPassRunActor(
       trigger: actorTrigger,
       memberRequested: effectiveMemberRequested,
       actorInput,
-      commitSeqBase,
       preferStart: currentAttempt === 0 || actorLive,
       reason: input.automatic ? "launch" : "member_launch",
     });
   });
-  if (!input.automatic) await reviveRunAsks(tx, input.runId);
   return {
     attempt: generation,
     instanceId: `run:${input.runId}`,
@@ -630,7 +623,7 @@ async function launchHostedPassRunActor(
 }
 
 /**
- * Launch, resume or retry a RunDO-hosted step-ledger or AI-work Run.
+ * Launch, resume or retry a step-ledger or AI-work Run via direct `BACKGROUND_QUEUE` jobs.
  */
 async function launchPassRun(
   db: Database,
@@ -649,12 +642,13 @@ async function launchPassRun(
       ["completed", "failed", "cancelled"].includes(owner.status)
     )
       return null;
-    if (!isRunActorHostedPurpose(input.purpose)) {
+    const parsedPurpose = hostedRunStepPurposeSchema.safeParse(input.purpose);
+    if (!parsedPurpose.success) {
       throw new Error(`Unsupported hosted Run purpose: ${input.purpose}`);
     }
     return launchHostedPassRunActor(tx, {
       owner,
-      input: { ...input, purpose: input.purpose },
+      input: { ...input, purpose: parsedPurpose.data },
     });
   });
 }
@@ -723,17 +717,6 @@ export async function parkHistoricalMailDiscovery(
           || ${JSON.stringify(historyPause ? { historyPause } : {})}::jsonb`,
       })
       .where(eq(runTable.id, runId));
-    if (!params) {
-      await repositoryAfterCommit(tx, async () => {
-        const stub = getRunStub(runId);
-        if (!stub) return;
-        await retryDoCall(() => stub.pause(HISTORICAL_MAIL_IMPORT_OFF), {
-          maxAttempts: 2,
-        }).catch(() => {
-          // SILENT: alarm checks Neon Run status and parks if needed.
-        });
-      });
-    }
     // Parking a paused/woken historical Run (for example one promoted ahead of
     // a new-mail waiter parked on vacancy) also removes it from the queue, so
     // always release the mailbox admission vacancy.
@@ -935,13 +918,6 @@ export async function releaseRoutineMailDiscovery(
   // admission check is released before this transaction, and the claim is
   // fenced again before the terminal state can commit.
   return withTransactionDatabase(db, async (tx) => {
-    const write = {
-      table: runTable,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "failureCode"],
-    };
-    await lockWrites(tx, write);
     const [locked] = await getDb(tx)
       .select({ id: runTable.id })
       .from(runTable)
@@ -961,7 +937,7 @@ export async function releaseRoutineMailDiscovery(
       .where(eligible)
       .returning({ id: runTable.id });
     if (!failed) return null;
-    await changed(tx, write);
+    await queueRunSummary(tx, runId);
     await announceMailDiscoveryVacancy(tx, runId);
     return "failed";
   });

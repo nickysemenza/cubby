@@ -13,24 +13,20 @@ import { isEqual } from "es-toolkit";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   sourceTransactionRecord,
   financialTransaction,
   financialAccount,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import {
   sourceObservationColumns,
   sourceObservationFacts,
   sourceObservationsForPage,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  decide,
-  householdWrite,
-  reconcileNow,
-  changed,
-} from "~/server/kernel/api";
-import type { DecisionInput } from "~/server/kernel/declare";
 
 export type SourceJudgmentPatch = {
   accountId?: FinancialAccountId | null;
@@ -74,7 +70,7 @@ export async function updateSourceObservationJudgments(
 ): Promise<{ affected: number }> {
   if (!ids.length || Object.values(patch).every((value) => value === undefined))
     return { affected: 0 };
-  return householdWrite(databaseForTransaction(tx), async (database) => {
+  return withMoneyLock(databaseForTransaction(tx), async (database) => {
     const q = unwrapDb(database);
     const selected = await q
       .select()
@@ -162,7 +158,14 @@ export async function updateSourceObservationJudgments(
       .from(
         sql`${sourceObservationsForPage([...ids])} "SourceTransactionRecord"`,
       );
-    const decisions: DecisionInput[] = [];
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const actorId = actor.agentId ?? actor.userId;
+    const decisions: (typeof decision.$inferInsert)[] = [];
     for (const owner of owners) {
       const values = {
         accountId: patch.accountId,
@@ -188,9 +191,12 @@ export async function updateSourceObservationJudgments(
             channel: "assignment",
             kind: "set",
             subject: `bank:${owner.id}`,
+            slot: field,
             field,
             value,
-            scopes: [{ kind: "bankEvent", key: owner.id }],
+            other: null,
+            actorKind,
+            actorId,
           });
     }
     for (const row of selected) {
@@ -199,19 +205,29 @@ export async function updateSourceObservationJudgments(
           channel: "assignment",
           kind: "set",
           subject: `sourceObservation:${row.id}`,
+          slot: "notes",
           field: "notes",
           value: patch.notes,
+          other: null,
+          actorKind,
+          actorId,
         });
       if (successor?.eventId === row.eventId)
         decisions.push({
           channel: "assignment",
           kind: "set",
           subject: `sourceObservation:${row.id}`,
+          slot: "supersededByObservationId",
           field: "supersededByObservationId",
           value: successor.id,
+          other: null,
+          actorKind,
+          actorId,
         });
     }
-    await decide(database, actor, decisions);
+    if (decisions.length) {
+      await q.insert(decision).values(decisions);
+    }
     const resolutions = owners
       .map((owner) => {
         const same = successor?.eventId === owner.id;
@@ -251,20 +267,13 @@ export async function updateSourceObservationJudgments(
         .update(sourceTransactionRecord)
         .set({ ...set, version: owner.version + 1 })
         .where(eq(sourceTransactionRecord.id, owner.id));
-    if (resolutions.length) {
-      await changed(database, {
-        table: sourceTransactionRecord,
-        ids: resolutions.map((row) => row.owner.id),
-        columns: [
-          ...new Set(resolutions.flatMap((row) => Object.keys(row.set))),
-        ],
-      });
+    for (const owner of owners) {
+      const targetObsId =
+        patch.supersededByRowId !== undefined && successor?.eventId === owner.id
+          ? successor.id
+          : (owner.currentObservationId ?? owner.id);
+      await reconcileBankTransaction(database, targetObsId, { actor });
     }
-    await reconcileNow(
-      database,
-      owners.map((owner) => ({ kind: "bankEvent", key: owner.id })),
-      { revive: actor },
-    );
     const after = await q
       .select(sourceObservationColumns)
       .from(

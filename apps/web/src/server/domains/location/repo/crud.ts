@@ -39,8 +39,8 @@ import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { locationAiDescriptionSql } from "~/server/db/computed/location-ai-description";
 import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import {
-  databaseForTransaction,
   getDb,
+  runAfterCommit,
   unwrapDb,
   withTransaction,
   withTransactionOn,
@@ -61,6 +61,8 @@ import {
 } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
 import {
+  answer,
+  decision,
   inventoryReadSnapshot,
   entityAttachment,
   image,
@@ -112,8 +114,8 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { decide, reconcileNow } from "~/server/kernel/api";
 import { liveAliasSqlText } from "~/server/lib/live-row";
+import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 import {
   buildLocationWithChildren,
@@ -1073,7 +1075,7 @@ export const locationSearch = async (
   };
 };
 
-/** Manual text is an assignment; clearing reopens the location's analysis scope. */
+/** Manual text is an assignment; clearing removes stale description answers and re-queues analysis if images remain. */
 export const updateLocationAiDescription = async (
   db: Database | DrizzleTransaction,
   id: LocationId,
@@ -1081,20 +1083,46 @@ export const updateLocationAiDescription = async (
   actor?: ActorContext,
 ) => {
   await withTransactionOn(db, async (tx) => {
-    const target = databaseForTransaction(tx);
-    await decide(target, systemActor(), [
-      {
-        channel: "assignment",
-        kind: aiDescription === null ? "release" : "set",
-        subject: `location-description/${id}`,
-        field: "text",
-        value: aiDescription,
-        scopes: [{ kind: "fields", key: `location:${id}` }],
-      },
-    ]);
-    await reconcileNow(target, [{ kind: "fields", key: `location:${id}` }], {
-      revive: actor,
+    const decisionActor = actor ?? systemActor();
+    await tx.insert(decision).values({
+      channel: "assignment",
+      kind: aiDescription === null ? "release" : "set",
+      subject: `location-description/${id}`,
+      slot: "text",
+      field: "text",
+      value: aiDescription,
+      actorKind:
+        decisionActor.channel === "system"
+          ? "system"
+          : decisionActor.agentId
+            ? "agent"
+            : "member",
+      actorId: decisionActor.agentId ?? decisionActor.userId ?? null,
     });
+    if (aiDescription === null) {
+      await tx
+        .delete(answer)
+        .where(
+          and(
+            eq(answer.recordKey, `location:${id}`),
+            eq(answer.feature, "location-description"),
+          ),
+        );
+      if (await hasLocationImages(tx, id)) {
+        await runAfterCommit(tx, {
+          key: `record-analysis:location:${id}`,
+          items: [id],
+          flush: async () => {
+            await enqueueBackgroundJob({
+              version: 4,
+              kind: "record_analysis",
+              entity: "location",
+              recordId: id,
+            });
+          },
+        });
+      }
+    }
     await recordChange(tx, { kind: "source", categories: ["location"] });
   });
 };
