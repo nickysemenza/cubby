@@ -110,6 +110,7 @@ export async function checkTypecheckBoundaries(
       "db/database.ts",
       "db/external-id-schema.ts",
       "errors/app-error.ts",
+      "errors/work-errors.ts",
       "observability/tracing.ts",
     ].map((file) => join(serverRoot, file)),
   );

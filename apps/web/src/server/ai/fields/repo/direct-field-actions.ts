@@ -15,6 +15,7 @@ import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
@@ -28,7 +29,6 @@ import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-
 import { appendDecisions } from "./append-decisions";
 import { assignmentsInForce } from "./field-decisions";
 import { fieldPlan } from "./plan";
-import { recordScopeKey } from "./provenance-keys";
 import { readStoredRows } from "./stored-field";
 
 export async function applyDirectFieldAuthorityAction(

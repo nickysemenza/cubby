@@ -13,6 +13,12 @@ import { parseEntityRef } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  decisionActorKind,
+  decisionChannel,
+  decisionKind,
+  recordScopeKey,
+} from "~/server/ai/fields/repo/provenance-keys";
 import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { emptyFieldProposal } from "~/server/ai/policy/field-rules";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
@@ -21,12 +27,6 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { fieldPlan, type FieldsRow } from "./plan";
-import {
-  decisionActorKind,
-  decisionChannel,
-  decisionKind,
-  recordScopeKey,
-} from "./provenance-keys";
 import { readStoredRows } from "./stored-field";
 
 const ASSIGNMENT = sqlEnumConstant(decisionChannel, "assignment");

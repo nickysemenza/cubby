@@ -13,8 +13,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
-
-import { isoText } from "./run-timing";
+import { isoText } from "~/server/domains/run/repo/run-timing";
 
 /** The claim a live run turn holds in health: its stall cutoff, not a timer. */
 const RUN_ACTOR_CLAIM = "run_actor";

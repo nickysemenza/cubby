@@ -22,6 +22,14 @@ import {
   produceFieldAnswer,
 } from "~/server/ai/fields/produce";
 import { liveReferenceValue } from "~/server/ai/fields/reference-value";
+import {
+  decisionChannel,
+  decisionKind,
+  FIELDS_SCOPE,
+  recordScopeKey,
+  type DecisionKind,
+  type FieldAuditProvenance,
+} from "~/server/ai/fields/repo/provenance-keys";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
   FIELD_SUGGESTION_FEATURE,
@@ -86,14 +94,6 @@ import {
   personHeldAtSql,
   type Precedent,
 } from "./repo/precedents";
-import {
-  decisionChannel,
-  decisionKind,
-  FIELDS_SCOPE,
-  recordScopeKey,
-  type DecisionKind,
-  type FieldAuditProvenance,
-} from "./repo/provenance-keys";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
 const FIELD_FILL_VERSION = 7;

@@ -20,6 +20,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { eq, getTableColumns } from "drizzle-orm";
 import { z } from "zod";
 
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { fieldJson } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -46,7 +47,6 @@ import {
   type FieldPlan,
   type FieldsRow,
 } from "./repo/plan";
-import { recordScopeKey } from "./repo/provenance-keys";
 
 const fieldResearchAnswer = fieldAnswer.extend({
   sources: z.array(fieldResearchSource).min(1).max(10),

@@ -15,6 +15,8 @@ import { dirname, join, relative, resolve } from "node:path";
 
 export const repositoryOwners = [
   "src/server/ai/policy/field-rules.ts",
+  "src/server/ai/fields/repo/provenance-keys.ts",
+  "src/server/domains/run/repo/run-timing.ts",
   "src/server/generic/push/repo/admission.ts",
   "src/server/domains/work/repo/retailer-shortlist.ts",
   "src/server/domains/run/repo/work-attention.ts",

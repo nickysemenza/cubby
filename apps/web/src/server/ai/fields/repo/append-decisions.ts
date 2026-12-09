@@ -7,11 +7,13 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { sql } from "drizzle-orm";
 import type { z } from "zod";
 
+import type {
+  DecisionChannel,
+  DecisionKind,
+} from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
-
-import type { DecisionChannel, DecisionKind } from "./provenance-keys";
 
 /** Separates a veto slot's field from its value key. */
 const VETO_SEPARATOR = "\u001f";
