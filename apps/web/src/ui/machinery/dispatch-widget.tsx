@@ -118,14 +118,19 @@ export function DispatchWidget({
         aria-label="Background work"
         data-slot="dispatch-widget"
         data-variant="footer"
-        className="flex min-h-8 min-w-0 items-center gap-2 px-2 text-xs"
+        className="flex min-h-8 min-w-0 items-center gap-1.5 px-1.5 text-2xs"
       >
         <Link
           to="/system/pipelines"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-well py-1 text-foreground-secondary tabular-nums hover:text-foreground"
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-well py-1 text-foreground-secondary tabular-nums hover:text-foreground"
         >
           <RunningPulse active={active} />
-          <span className={cn("min-w-0 truncate", active && "text-foreground")}>
+          <span
+            className={cn(
+              "min-w-0 truncate whitespace-nowrap",
+              active && "text-foreground",
+            )}
+          >
             {runningPhrase(status)}
             {active && status.queued ? (
               <span className="text-muted-foreground">

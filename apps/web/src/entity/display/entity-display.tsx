@@ -1422,7 +1422,13 @@ export function createEntityDisplayColumns<TRecord extends object>(
               enableSorting: defaultEnableSorting,
               meta: {
                 ...defaultMeta,
-                numeric: field.kind === "number" ? true : undefined,
+                numeric:
+                  field.kind === "number" || field.key === "unitPrice"
+                    ? true
+                    : undefined,
+                ...(field.key === "unitPrice"
+                  ? { widthKind: "money" as const }
+                  : {}),
               },
               renderValue: (row) => labelOf(row) ?? <NoneValue />,
             },

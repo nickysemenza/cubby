@@ -1,6 +1,7 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 
 import { installFeatures } from "~/features/registry";
+import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 
 export const Route = createFileRoute("/_authenticated")({
   beforeLoad: ({ context, search }) => {
@@ -15,6 +16,15 @@ export const Route = createFileRoute("/_authenticated")({
         search: { nativeWorkspace: search.nativeWorkspace },
       });
     }
+  },
+  // Member avatars read login full names from this cache without fetching
+  // (useMemberFullName), so first+last initials need one shell-wide read.
+  loader: ({ context }) => {
+    // prefetchQuery never rejects; a failed read leaves first-name initials.
+    void context.queryClient.prefetchQuery({
+      ...ledgerParty.memberLogins.queryOptions(null),
+      staleTime: Number.POSITIVE_INFINITY,
+    });
   },
   component: AuthenticatedLayout,
 });

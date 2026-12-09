@@ -9,7 +9,6 @@ import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { useHouseholdToday } from "~/lib/use-household-today";
-import { FieldValueMark } from "~/ui/machinery/value-mark";
 
 import {
   type CalendarMoneyTone,
@@ -75,20 +74,11 @@ function CalendarBeneficiaries({
 }) {
   if (item.kind !== "expense" && item.kind !== "purchase") return null;
   // Show the effective purchaser on purchases plus any explicit beneficiary
-  // who differs (up to two avatars). Inherited beneficiary markers stay in the inspector.
+  // who differs (up to two avatars). Inherited beneficiary markers stay in the
+  // inspector, and so does a pending "Waiting for Cubby" beneficiary status: a
+  // placeholder in a calendar cell crowds out the amount (as on record captions).
   const marks = cardPersonMarks(item, showInherited);
-  const sources = item.spendingContext?.beneficiarySources ?? [];
-  const envelopes = sources.map(
-    (source) => source.fields.effectiveBeneficiaries,
-  );
-  const status =
-    envelopes.find((envelope) => envelope.result.kind === "missing") ??
-    envelopes.find(
-      (envelope) =>
-        envelope.result.kind === "cached" &&
-        envelope.result.freshness === "stale",
-    );
-  if (!marks.length && !status) return null;
+  if (!marks.length) return null;
   return (
     <span
       className={cn(
@@ -98,9 +88,6 @@ function CalendarBeneficiaries({
           : "gap-1",
       )}
     >
-      {status ? (
-        <FieldValueMark envelope={status}>{null}</FieldValueMark>
-      ) : null}
       {marks.map((mark) => {
         const label =
           mark.role === "purchaser"
@@ -157,8 +144,8 @@ function CalendarItemAmount({
 }
 
 /**
- * One calendar record. The card is three lines: mark, title and money; then
- * context; then detail and any record gap. The row is the same record on one
+ * One calendar record. The card is at most two lines: mark, title and money;
+ * then any record gap, else context or detail, with the record's people. The row is the same record on one
  * line, for day lists and bars. Both draw the record's 2px kind edge unless
  * `edge` is false, as inside a tinted bar that already carries the colour.
  */
@@ -203,10 +190,8 @@ function CalendarItemPresentation({
   const money = card.money && (
     <span
       className={cn(
-        "font-mono text-xs tabular-nums",
-        // A card's figure may be a range ("$4.20–$12.50"); it yields to the
-        // title in a narrow cell instead of pushing the title to zero width.
-        variant === "card" ? "min-w-0 truncate" : "shrink-0",
+        // A figure never truncates ("$2…" misreads); the title yields instead.
+        "shrink-0 font-mono text-xs whitespace-nowrap tabular-nums",
         MONEY_TONE[card.money.tone],
       )}
     >
@@ -251,11 +236,15 @@ function CalendarItemPresentation({
     );
   }
 
+  // At most two lines: the record, then its gap or context. Detail such as
+  // item breakdowns and planting windows stays in the inspector.
+  const secondary = card.context ?? card.detail;
+  const hasSecondLine = Boolean(card.gap || secondary);
   return (
     <span
       data-slot="calendar-item-card"
       className={cn(
-        "flex min-w-0 flex-1 flex-col py-px pe-1",
+        "flex min-w-0 flex-1 flex-col gap-0.5 py-0.5 pe-1",
         edge ? edgeProps.className : "ps-1",
       )}
       style={edgeProps.style}
@@ -263,38 +252,33 @@ function CalendarItemPresentation({
       <span className="flex min-w-0 items-center gap-1 text-sm leading-4">
         {mark}
         <span
-          className="min-w-[min(4rem,100%)] flex-1 truncate font-medium"
+          className="min-w-0 flex-1 truncate font-medium"
           title={item.title}
         >
           {item.title}
         </span>
-        {!card.context && <CalendarBeneficiaries item={item} compact />}
+        {!hasSecondLine && <CalendarBeneficiaries item={item} compact />}
         {money}
       </span>
-      {card.context && (
-        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1 truncate" title={card.context}>
-            {card.context}
-          </span>
-          <CalendarBeneficiaries item={item} compact />
-        </span>
-      )}
-      {(card.gap || card.detail) && (
-        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-          {card.gap && (
+      {hasSecondLine && (
+        <span className="flex min-w-0 items-center gap-1 text-xs leading-4 text-muted-foreground">
+          {card.gap ? (
             <span
-              className="flex min-w-0 shrink items-center gap-0.5 text-warning-ink"
+              className="flex min-w-0 flex-1 items-center gap-0.5 text-warning-ink"
               title={card.gap}
             >
               <CircleDashedIcon className="size-3 shrink-0" aria-hidden />
               <span className="truncate">{card.gap}</span>
             </span>
-          )}
-          {card.detail && (
-            <span className="min-w-0 flex-1 truncate" title={card.detail}>
-              {card.detail}
+          ) : (
+            <span
+              className="min-w-0 flex-1 truncate"
+              title={secondary ?? undefined}
+            >
+              {secondary}
             </span>
           )}
+          <CalendarBeneficiaries item={item} compact />
         </span>
       )}
     </span>

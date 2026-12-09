@@ -148,13 +148,17 @@ function NeedsYouRow({
       innerClassName="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5"
     >
       <div className="min-w-0 flex-1 basis-64">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <div className="min-w-0 text-sm leading-snug">
           {proposal ? (
-            <Badge variant="info" size="sm">
+            <Badge
+              variant="info"
+              size="sm"
+              className="me-1.5 inline-flex align-middle"
+            >
               Suggested
             </Badge>
           ) : null}
-          <strong className="min-w-0 text-sm font-semibold text-foreground-strong">
+          <strong className="align-middle font-semibold text-foreground-strong">
             {needsYouQuestion(item)}
           </strong>
         </div>

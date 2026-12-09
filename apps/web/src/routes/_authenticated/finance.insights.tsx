@@ -22,7 +22,7 @@ export const Route = createFileRoute("/_authenticated/finance/insights")({
 function InsightsPage() {
   return (
     <Page variant="list" title="Insights" layout="full">
-      <Stack gap="lg">
+      <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <FinanceAnomalies />
         <CategorySpend />
       </Stack>
