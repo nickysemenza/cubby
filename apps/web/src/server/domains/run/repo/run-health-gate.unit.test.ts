@@ -31,7 +31,6 @@ describe("buildRunHealth externalGate enrichment", () => {
           detail: "run.execute",
         },
         stallReason: null,
-        ask: undefined,
       },
       {
         now,

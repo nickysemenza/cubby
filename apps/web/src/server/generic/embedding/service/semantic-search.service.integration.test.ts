@@ -10,10 +10,6 @@ import { setCfEnv } from "~/server/cf-env";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { countUnembeddedEntities } from "~/server/domains/maintenance/service/maintenance.service";
-import {
-  EMBEDDING_SYNC_PASS,
-  queryEmbeddingAsk,
-} from "~/server/generic/embedding/module";
 import { getEntityEmbeddingReadiness } from "~/server/generic/embedding/repo/entity-embedding";
 import { photoVectorId } from "~/server/generic/embedding/repo/semantic/hash";
 import {
@@ -44,9 +40,8 @@ import {
   hydrateSearchHitRefs,
   readSearchHitRefs,
 } from "~/server/generic/search/service/search.service";
-import { readAskAnswer } from "~/server/kernel/api";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
-import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductFixture as createProduct,
   makeExpenseInput,
@@ -186,23 +181,19 @@ describe("semantic search background tasks", () => {
       makeProductInput({ name: "Refresh test kettle" }),
       ctx.actor,
     );
-    const machinery = new HouseholdMachineryFake();
-    setCfEnv(
-      fromPartial<Env>({
-        HOUSEHOLD_MACHINERY: machinery.namespace,
-      }),
-    );
+    const queue = captureBackgroundQueue();
     const result = await requestEmbeddingRefreshWorkflow(ctx.db, {
       entityKind: "product",
       entityId: product.id,
     });
     expect(result).toEqual({ accepted: true });
-    const pass = await machinery.getScheduledPass(EMBEDDING_SYNC_PASS);
-    expect(pass).not.toBeNull();
-    expect(pass?.state).not.toBe("idle");
+    expect(queue.messages).toContainEqual(
+      expect.objectContaining({ kind: "embedding_sync" }),
+    );
+    queue.restore();
   });
 
-  it("reuses settled entity vectors and query embedding Answers without extra provider calls", async () => {
+  it("reuses settled entity vectors and query embeddings without extra provider calls", async () => {
     const product = await createProduct(
       ctx.db,
       makeProductInput({ name: "Backfill blue tarp" }),
@@ -291,12 +282,6 @@ describe("semantic search background tasks", () => {
       vector,
       cacheStatus: "edge",
     });
-    expect(
-      await readAskAnswer(ctx.db, queryEmbeddingAsk, {
-        text,
-        interactive: false,
-      }),
-    ).toEqual(vector);
     const prepared = await withAiInputs(
       true,
       () => embedQuery("  SYNTHETIC   QUERY LEDGER PROOF  ", { db: ctx.db }),

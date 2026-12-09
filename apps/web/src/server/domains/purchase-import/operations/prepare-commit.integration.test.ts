@@ -29,13 +29,7 @@ import {
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
-import {
-  evidenceBinding,
-  manualEntry,
-  recordKey,
-  scopeState,
-} from "~/server/db/kernel-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
   entityAttachment,
@@ -57,25 +51,18 @@ import {
   runOperation,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { readEmailPurchaseEvidence } from "~/server/domains/email/repo/email-purchase-links";
 import { effectiveExpenseTradeSql } from "~/server/domains/expense/repo/expense-inheritance";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import {
-  appendOrderEvidence,
-  orderEventKey,
-} from "~/server/domains/purchase-money/repo/order-evidence";
-import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-money/repo/payment-match";
+import { appendOrderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { sourceOrderKey } from "~/server/domains/purchase-money/repo/source-order-key";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { controlRun } from "~/server/domains/run/repo/run-control";
 import { loadRunDetail } from "~/server/domains/run/repo/run-detail";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-import { computeBatch } from "~/server/kernel/compute";
-import { difference } from "~/server/kernel/diff";
-import { enterHouseholdGate } from "~/server/kernel/gate";
-import { productionKernel } from "~/server/kernel/kernel";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 import {
   createProductFixture,
@@ -469,18 +456,16 @@ describe("caller-driven purchase import", () => {
     {
       name: "two matching charges",
       chargeCount: 2,
-      question: PAYMENT_REVIEW_QUESTIONS.chargeChoice,
       outcome: "created",
     },
     {
       name: "two orders for one charge",
       chargeCount: 1,
-      question: PAYMENT_REVIEW_QUESTIONS.ownerChoice,
       outcome: "conflict",
     },
   ] as const)(
     "classifies a booked Email with $name",
-    async ({ chargeCount, question, outcome }) => {
+    async ({ chargeCount, outcome }) => {
       const charge = {
         amount: 18.5,
         chargedAt: "2026-09-20T12:00:00.000Z",
@@ -521,24 +506,13 @@ describe("caller-driven purchase import", () => {
             });
             const orderKey = (orderId: string) =>
               sourceOrderKey({ vendorId: original.vendorId, orderId });
-            const [observation] = await appendOrderEvidence(ctx.db, [
+            await appendOrderEvidence(ctx.db, [
               {
                 input: original,
                 orderKey: orderKey("SYN-100"),
                 emailId: mail.emailId,
               },
             ]);
-            const eventKey = orderEventKey(observation!);
-            // Seed the order's prior proof separately from the current payment
-            // scopes. This commit still has to book the Expenses.
-            await database.insert(evidenceBinding).values({
-              factKind: "orderObservation",
-              factId: observation!.id,
-              basis: "proven",
-              eventKey,
-              scopeKind: "purchaseEvent",
-              scopeKey: "payment:order:synthetic-retained-route",
-            });
             if (!booked) {
               await appendOrderEvidence(ctx.db, [
                 {
@@ -602,18 +576,6 @@ describe("caller-driven purchase import", () => {
         status: "needs_review",
         imported: booked ? 1 : 0,
       });
-      const paymentGaps = await repositoryQueries(ctx.db)
-        .select({ gaps: scopeState.gaps })
-        .from(scopeState)
-        .where(
-          and(
-            eq(scopeState.scopeKind, "purchaseEvent"),
-            sql`${scopeState.scopeKey} LIKE 'payment:%'`,
-          ),
-        );
-      expect(paymentGaps.flatMap(({ gaps }) => gaps)).toContainEqual(
-        expect.objectContaining({ input: expect.stringContaining(question) }),
-      );
       expect(detail.reportedWork).toHaveLength(0);
 
       const read = await readMail(ctx.db, mail, ctx.actor);
@@ -1156,16 +1118,11 @@ describe("caller-driven purchase import", () => {
           ),
         );
     expect(await receipts()).toHaveLength(1);
-    const { householdWrite } = await import("~/server/kernel/api");
-    const { withKernelApply } =
-      await import("~/server/db/kernel-apply-context");
-    await householdWrite(ctx.db, (tx) =>
-      withKernelApply(null, async () => {
-        await getDb(tx).execute(
-          sql`UPDATE "Vendor" SET website = 'https://elsewhere.example', "orderEmailSenders" = '{}', "orderEmailSenderPolicies" = '{}'::jsonb WHERE id = ${vendor.id}::uuid`,
-        );
-      }),
-    );
+    await withMoneyLock(ctx.db, async (tx) => {
+      await getDb(tx).execute(
+        sql`UPDATE "Vendor" SET website = 'https://elsewhere.example', "orderEmailSenders" = '{}', "orderEmailSenderPolicies" = '{}'::jsonb WHERE id = ${vendor.id}::uuid`,
+      );
+    });
     const again = await memberImport(ctx.db, ctx.actor, {
       key: "verified-again",
       orders: [order],
@@ -1386,45 +1343,6 @@ describe("caller-driven purchase import writes", () => {
     kind: "receipt_photo" as const,
     externalKey: `synthetic:${key}`,
     checksum: digit.repeat(64),
-  });
-
-  it("offers one Run for review when a prepared batch has unresolved Products", async () => {
-    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const { prepared } = await prepareMemberImport(ctx.db, ctx.actor, {
-      key: "prepared-product-review",
-      orders: [
-        {
-          stableOrderId: "prepared-product-review",
-          vendorId: vendor.shortcode,
-          source: source("prepared-product-review", "c"),
-          extraction: {
-            status: "ready",
-            candidate: candidate("PRODUCT-REVIEW", [
-              { ...service(10, "Synthetic hand tool"), costType: "tools" },
-              {
-                ...service(12, "Synthetic workshop supply"),
-                costType: "materials",
-              },
-            ]),
-          },
-        },
-      ],
-      defaultTrade: "other",
-    });
-    const { needsYou } = await import("~/server/kernel/api");
-    const work = await needsYou(ctx.db, {
-      actor: "you",
-      memberPartyId: party.id,
-      entities: ["run"],
-    });
-    expect(work.items).toMatchObject([
-      {
-        entity: "run",
-        shortcode: prepared.runId,
-        stage: "needs_you",
-        actions: [],
-      },
-    ]);
   });
 
   async function purchaseLines(purchaseId: string) {
@@ -1700,77 +1618,6 @@ describe("caller-driven purchase import writes", () => {
           .where(eq(purchasePaymentEvidence.purchaseId, saved.id)),
       ).toEqual([]);
       expect(await purchaseLines(saved.id)).toEqual([]);
-      let manualBindingWrites = 0;
-      if (currency === "CAD-mismatch") {
-        const db = getDb(ctx.db);
-        const [owner] = await db
-          .select()
-          .from(recordKey)
-          .where(eq(recordKey.entityId, saved.id));
-        if (!owner) throw new Error("Synthetic Purchase has no owner");
-        const scope = { kind: owner.scopeKind, key: owner.scopeKey };
-        const [snapshot] = await db
-          .insert(manualEntry)
-          .values({
-            entity: "purchase",
-            userId: ctx.actor.userId,
-            payload: {
-              purchaseEvent: scope.key,
-              acceptedScope: scope,
-              table: "Purchase",
-              naturalKey: owner.naturalKey,
-              values: { date: saved.date },
-            },
-          })
-          .returning({ id: manualEntry.id });
-        if (!snapshot) throw new Error("Synthetic snapshot missing");
-        const fact = { kind: "manualEntry", id: snapshot.id };
-        await db
-          .update(manualEntry)
-          .set({ factKeys: [`purchaseEvent:${scope.key}`] })
-          .where(eq(manualEntry.id, fact.id));
-        await db.insert(evidenceBinding).values(
-          (["baseline", "proven"] as const).map((basis) => ({
-            basis,
-            factId: fact.id,
-            factKind: fact.kind,
-            scopeKind: scope.kind,
-            scopeKey: scope.key,
-            eventKey: saved.id,
-          })),
-        );
-        const { registry } = await productionKernel();
-        const countManualBindingWrites = async () => {
-          const [preview] = await computeBatch(
-            repositoryQueries(ctx.db),
-            registry,
-            registry.reconcilers.get(scope.kind)!,
-            [scope],
-            { db: ctx.db, locked: false, hideBaseline: true },
-          );
-          if (!preview?.desired)
-            throw new Error("Synthetic order preview failed");
-          const plan = difference(preview, { releaseBaseline: true });
-          return [...plan.bindingsAdd, ...plan.bindingsRemove].filter(
-            (binding) => binding.fact.id === fact.id,
-          ).length;
-        };
-        manualBindingWrites += await countManualBindingWrites();
-        await db
-          .delete(evidenceBinding)
-          .where(
-            and(
-              eq(evidenceBinding.factId, fact.id),
-              eq(evidenceBinding.basis, "proven"),
-            ),
-          );
-        manualBindingWrites += await countManualBindingWrites();
-        await db
-          .delete(evidenceBinding)
-          .where(eq(evidenceBinding.factId, fact.id));
-        await db.delete(manualEntry).where(eq(manualEntry.id, fact.id));
-      }
-      expect(manualBindingWrites).toBe(0);
       const confirmation = {
         stableOrderId: "incomplete-confirmation",
         vendorId: vendor.shortcode,
@@ -2352,8 +2199,8 @@ describe("caller-driven purchase import writes", () => {
     let pending: ReturnType<typeof preparePurchaseImport> | undefined;
     await withTransactionDatabase(ctx.db, async (transactionDb) => {
       const tx = getDb(transactionDb);
-      // A cancellation takes the household write gate before the Run lock.
-      await enterHouseholdGate(transactionDb);
+      // A cancellation takes the money lock before the Run lock.
+      await acquireMoneyLock(tx);
       await expect(
         preparePurchaseImport(transactionDb, input, ctx.actor),
       ).rejects.toThrow(/outside the database write transaction/);
@@ -2670,7 +2517,6 @@ describe("shared purchase-import prepare and commit", () => {
       .from(sourceOrderObservation)
       .where(eq(sourceOrderObservation.runId, run.id));
     if (!captured) throw new Error("The import capture is missing");
-    const { decision } = await import("~/server/db/kernel-schema");
     const choices = await getDb(ctx.db)
       .select()
       .from(decision)

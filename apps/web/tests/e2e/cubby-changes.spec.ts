@@ -1,8 +1,7 @@
 import { applyFieldAnswerFixture } from "~/server/ai/fields/fields.fixtures";
 import { eq } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
-import { product as productTable } from "~/server/db/schema";
+import { decision, product as productTable } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {

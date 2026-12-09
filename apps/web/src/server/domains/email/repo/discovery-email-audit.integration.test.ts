@@ -6,12 +6,12 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { moneyToMinor } from "@cubby/shared";
 import { eq, inArray } from "drizzle-orm";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
 import {
   email,
   financialAccount,
@@ -20,12 +20,14 @@ import {
   orderMail,
   run,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   hasAcceptedEmailAssociation,
   readEmailAssociations,
 } from "~/server/domains/email/repo/email";
 import { readEmailFinancialAssociations } from "~/server/domains/email/repo/email-financial-associations";
 import { decideEmailFinancialAssociation } from "~/server/domains/email/repo/email-financial-decisions";
+import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { emailReviewReport } from "~/server/domains/email/repo/report-email";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import {
@@ -159,15 +161,13 @@ it("retains reused discovery decisions without consuming queued reclassification
     expect(handled).toHaveLength(2);
     expect(handled.every((request) => request.receipt != null)).toBe(true);
   }
-  const { decide, reconcileNow } = await import("~/server/kernel/api");
-  await decide(ctx.db, ctx.actor, [
+  await appendDecisionFixtures(ctx.db, ctx.actor, [
     {
       channel: "assignment",
       kind: "set",
       subject: `email:${selected.id}`,
       field: "classification",
       value: "related",
-      scopes: [{ kind: "emailState", key: selected.id }],
     },
     {
       channel: "assignment",
@@ -175,27 +175,24 @@ it("retains reused discovery decisions without consuming queued reclassification
       subject: `email:${selected.id}`,
       field: "classificationReason",
       value: "Synthetic later member decision",
-      scopes: [{ kind: "emailState", key: selected.id }],
     },
   ]);
-  await reconcileNow(ctx.db, [{ kind: "emailState", key: selected.id }]);
-  await decide(ctx.db, ctx.actor, [
+  await reconcileEmail(ctx.db, selected.id);
+  await appendDecisionFixtures(ctx.db, ctx.actor, [
     {
       channel: "assignment",
       kind: "none",
       subject: `email:${frozen.id}`,
       field: "classification",
-      scopes: [{ kind: "emailState", key: frozen.id }],
     },
     {
       channel: "assignment",
       kind: "none",
       subject: `email:${frozen.id}`,
       field: "classificationStage",
-      scopes: [{ kind: "emailState", key: frozen.id }],
     },
   ]);
-  await reconcileNow(ctx.db, [{ kind: "emailState", key: frozen.id }]);
+  await reconcileEmail(ctx.db, frozen.id);
   for (const owner of owners) {
     const ownerRef = { userId: ctx.actor.userId, ledgerPartyId: party.id };
     const read = await loadMailDiscoveryRead(

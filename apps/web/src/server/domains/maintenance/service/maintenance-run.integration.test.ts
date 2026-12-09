@@ -1,6 +1,5 @@
 import { imageId, type RunId } from "@cubby/schemas/identifiers";
 import { runStepDeclaration } from "@cubby/schemas/run-fields";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +7,7 @@ import { z } from "zod";
 
 import * as cfEnv from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { answer, ask, image, run } from "~/server/db/schema";
+import { image, run } from "~/server/db/schema";
 import {
   countImagesStaleMetadata,
   createUploadedImageRecord,
@@ -368,73 +367,5 @@ describe("maintenance Run", () => {
       status: "needs_review",
       failureCode: "superseded_by_next_pass",
     });
-  });
-
-  it("resumes Stale Runs retention at its stored phase instead of re-running drained phases", async () => {
-    const db = getDb(ctx.db);
-    const [pending] = await db
-      .insert(ask)
-      .values({
-        feature: "mailbox-triage",
-        producer: "model",
-        promptVersion: "1",
-        inputHash: "syn-runs-step-pending",
-        input: { feature: "mailbox-triage", input: { field: "brand" } },
-        state: "answered",
-        createdAt: new Date(),
-      })
-      .returning({ id: ask.id });
-    await db.insert(answer).values({
-      inputHash: "syn-runs-step-pending",
-      feature: "mailbox-triage",
-      producer: "model",
-      promptVersion: "1",
-      output: { ok: true },
-      askId: pending!.id,
-    });
-    const fieldOf = async () =>
-      (
-        await db
-          .select({ field: answer.field })
-          .from(answer)
-          .where(eq(answer.inputHash, "syn-runs-step-pending"))
-      )[0]?.field;
-    const page = (cursor: unknown) =>
-      maintenanceStepDrivers().runs.page(
-        fromPartial({ db: ctx.db, step: { cursor } }),
-      );
-    const state = {
-      phase: "retention",
-      expireAfter: null,
-      expired: 0,
-      reconciled: 0,
-      answersPruned: 0,
-      aiUsageRolledUp: 0,
-      runInputsStripped: 0,
-      runProgressCompacted: 0,
-      gateRetries: 0,
-    };
-
-    // Stored past the backfill, the page never re-inspects Answers.
-    const resumed = await page({
-      ...state,
-      retention: { phase: "answers", after: null },
-    });
-    expect(resumed).toMatchObject({
-      kind: "progress",
-      cursor: null,
-      done: true,
-    });
-    expect(await fieldOf()).toBeNull();
-
-    // A cursor stored before retention phases existed starts at the backfill.
-    const legacy = await page(state);
-    expect(legacy).toMatchObject({
-      kind: "progress",
-      delta: { done: 1 },
-      cursor: null,
-      done: true,
-    });
-    expect(await fieldOf()).toBe("brand");
   });
 });

@@ -32,7 +32,7 @@ import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq } from "drizzle-orm";
-import { buildKernelContext } from "tooling/scenarios/context";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
@@ -53,8 +53,6 @@ import {
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { setMailImport } from "~/server/domains/purchase-import/repo/mail-import-settings";
-import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
-import { systemPrincipal } from "~/server/http/authenticate";
 
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
 import { readMail, resolveMail } from "./mail-tool";
@@ -598,15 +596,9 @@ describe("Mail import source admission", () => {
       reason: "PURCHASER_EVIDENCE_REQUIRED",
     });
     const [row] = await getDb(ctx.db)
-      .select({ shortcode: emailTable.shortcode })
+      .select({ id: emailTable.id, checksum: emailTable.checksum })
       .from(emailTable)
       .where(eq(emailTable.orderMailId, answered.id));
-    const { purchaserQuestionActions } =
-      await import("~/server/domains/purchase-import/repo/purchaser-evidence");
-    const offered = (
-      await purchaserQuestionActions(ctx.db, [row!.shortcode])
-    ).get(row!.shortcode)!;
-    const mine = offered.find((action) => action.label.endsWith(party.name))!;
     await resolveMail(
       ctx.db,
       {
@@ -622,87 +614,16 @@ describe("Mail import source admission", () => {
       },
       actor,
     );
-    const request = {
-      principal: systemPrincipal({
-        ...buildKernelContext(ctx.db, ctx.actor.userId),
-        actorContext: ctx.actor,
-      }),
-      headers: new Headers(),
-      signal: new AbortController().signal,
-    };
-    const page = await machineryHandlers.operations.needsYou({
-      data: {},
-      request,
-    });
-    if (!page.ok) throw new Error(page.error.message);
-    const question = page.data.items.find(
-      (item) => item.shortcode === row!.shortcode,
-    );
-    if (!question)
-      throw new Error("Expected the researched purchaser question");
-    const { needsYou } = await import("~/server/kernel/api");
-    const research = await needsYou(ctx.db, {
-      actor: "agent",
-      memberPartyId: party.id,
-      entities: ["email"],
-    });
-    expect(
-      research.items.some((item) => item.shortcode === row!.shortcode),
-    ).toBe(false);
-    const { label: _label, ...selected } = mine;
-    const basis = {
-      input: question.firstGap,
-      since: question.since,
-      actions: question.actions,
-    };
-    expect(
-      await machineryHandlers.operations.decide({
-        data: {
-          entity: "email",
-          id: row!.shortcode,
-          decisions: [selected],
-          basis: { ...basis, input: "Changed question" },
-        },
-        request,
-      }),
-    ).toMatchObject({ ok: false });
-    const clusterInput = {
-      cluster: question.cluster.key,
-      selected: [{ entity: "email" as const, id: row!.shortcode, basis }],
-      action: {
-        channel: mine.channel,
-        kind: mine.kind,
-        field: mine.field,
-        label: mine.label,
+    // The member answers the purchaser question for this Email only.
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `email:${row!.id}`,
+        field: "purchaser",
+        value: { partyId: party.id, checksum: row!.checksum },
       },
-    };
-    expect(
-      await machineryHandlers.operations.decideCluster({
-        data: {
-          ...clusterInput,
-          selected: [
-            {
-              ...clusterInput.selected[0]!,
-              basis: { ...basis, input: "Changed question" },
-            },
-          ],
-        },
-        request,
-      }),
-    ).toMatchObject({ ok: false });
-    const purchaserAnswer = await machineryHandlers.operations.decide({
-      data: {
-        entity: "email",
-        id: row!.shortcode,
-        decisions: [selected],
-        basis,
-      },
-      request,
-    });
-    if (!purchaserAnswer.ok)
-      throw new Error(
-        purchaserAnswer.error.reason + " " + purchaserAnswer.error.message,
-      );
+    ]);
     await commit("after", answered, "SYN-31");
     expect(
       await getDb(ctx.db)

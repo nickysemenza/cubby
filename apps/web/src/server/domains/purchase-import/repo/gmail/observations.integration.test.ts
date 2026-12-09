@@ -2,8 +2,7 @@ import { emailClassificationPublicationEvidence } from "@cubby/schemas/email-obs
 import { parseEntityId } from "@cubby/schemas/identifiers";
 /** Predictions remain immutable after member labels; accepted content survives
  * contradictory predictions, and retrieval failures never invent classifications. */
-import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   listEmailReviewsByKind,
   seedEmailClassificationFeedback,
@@ -14,8 +13,6 @@ import { describe, expect, it } from "vitest";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { scopeState } from "~/server/db/kernel-schema";
-import { evidenceBinding, recordKey } from "~/server/db/schema";
 import {
   emailClassificationObservation,
   emailRetrievalFailure,
@@ -25,21 +22,12 @@ import {
 import { orderMailEvent } from "~/server/db/schema";
 import { emailLinkDecisionsRead } from "~/server/domains/email/repo/email-decision-sql";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
-import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
-import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { listEmailDecisions } from "~/server/domains/purchase-import/repo/email-decisions";
 import { productionMailTriage } from "~/server/domains/purchase-import/service/gmail/triage-model";
-import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
-import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { append, decide, reconcileNow } from "~/server/kernel/api";
-import { evidenceRow, recordSubject } from "~/server/kernel/declare";
 
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";
-import {
-  recordEmailClassificationApplication,
-  recordEmailClassificationObservation,
-} from "./observations";
+import { recordEmailClassificationObservation } from "./observations";
 import { captureGmailOriginal } from "./original-capture";
 import { GmailApiError, type GmailProvider } from "./types";
 const storage = {
@@ -495,175 +483,4 @@ describe("immutable Email observations", () => {
       { emailId: email.id, httpStatus: 404, error: raw, runId: null },
     ]);
   });
-  it.each([
-    [false, "prediction"],
-    [true, "prediction"],
-    [false, "decision"],
-  ] as const)(
-    "records an accepted-unrelated conflict and preserves accepted bytes (Run: %s, resolved by %s)",
-    async (withRun, resolvedBy) => {
-      const fixture = await importedPurchaseFixture(ctx.db, ctx.actor);
-      if (!fixture.association)
-        throw new Error("Synthetic association missing");
-      const input = {
-        ledgerPartyId: fixture.party.id,
-        mailboxId: "synthetic-mailbox",
-        messageIds: ["accepted-message"],
-        storage,
-      };
-      await ingestGmailMessages(ctx.db, gmail, {
-        ...input,
-        searchActor: ctx.actor,
-      });
-      const [original] = await readRetainedMail(ctx.db, {
-        ledgerPartyIds: [fixture.party.id],
-      });
-      if (!original) throw new Error("Synthetic original missing");
-      const [message] = await getDb(ctx.db)
-        .select()
-        .from(emailTable)
-        .where(eq(emailTable.orderMailId, original.id));
-      if (!message) throw new Error("Synthetic accepted Email missing");
-      const [acceptedFact] = await append(ctx.db, [
-        evidenceRow(orderEvidence, {
-          ledgerPartyId: fixture.party.id,
-          vendorId: fixture.order.vendorId!,
-          emailId: message.id,
-          sourceClaimId: fixture.association.sourceClaimId,
-          sourceKind: "mail_message",
-          sourceExternalKey: `gmail:${original.mailboxId}:${original.messageId}`,
-          runId: fixture.parent.id,
-          orderKey: "synthetic:accepted-gmail",
-          purchaseId: fixture.order.id,
-          checksum: original.rawChecksum,
-          contentFingerprint: "synthetic:accepted-gmail",
-          productBindings: [],
-          extraction: importExtractionOutcome.parse({
-            status: "ready",
-            candidate: {
-              orderId: fixture.order.orderId,
-              orderedAt: "2026-09-01",
-              payments: [],
-              merchant: "Synthetic accepted source",
-              currency: "USD",
-              lines: [],
-              printedGrandTotal: 24,
-            },
-          }),
-        }),
-      ]);
-      if (!acceptedFact) throw new Error("Synthetic accepted source missing");
-      const [owner] = await getDb(ctx.db)
-        .select()
-        .from(recordKey)
-        .where(eq(recordKey.entityId, fixture.order.id));
-      if (!owner) throw new Error("Synthetic Purchase owner missing");
-      await getDb(ctx.db).insert(evidenceBinding).values({
-        factKind: acceptedFact.kind,
-        factId: acceptedFact.id,
-        basis: "baseline",
-        eventKey: owner.scopeKey,
-        scopeKind: owner.scopeKind,
-        scopeKey: owner.scopeKey,
-      });
-      await updateEmailStateWhere(
-        ctx.db,
-        {
-          classification: "related",
-          classificationStage: "decision",
-          classificationVersion: "synthetic-prior-version",
-        },
-        eq(emailTable.id, message.id),
-      );
-      const runId = withRun
-        ? await ensureRun(ctx.db, ctx.actor, {
-            purpose: "mail_discovery",
-            trigger: "manual",
-            status: "running",
-            input: {
-              mailboxId: input.mailboxId,
-              scopedQueries: [],
-              executionPolicy: "classification_only",
-            },
-          })
-        : undefined;
-      await ingestGmailMessages(ctx.db, gmail, {
-        ...input,
-        runId,
-        triage: async () => "unrelated",
-      });
-      const [prediction] = await getDb(ctx.db)
-        .select()
-        .from(emailClassificationObservation)
-        .where(eq(emailClassificationObservation.classification, "unrelated"));
-      expect(prediction).toMatchObject({
-        classification: "unrelated",
-        conflict: { kind: "accepted_unrelated" },
-      });
-      const audit = await listEmailDecisions(ctx.db, {
-        kind: "email_relevance",
-      });
-      expect(
-        audit.items.some(
-          (row) =>
-            row.judgment &&
-            typeof row.judgment === "object" &&
-            "classification" in row.judgment &&
-            row.judgment.classification === "unrelated",
-        ),
-      ).toBe(false);
-      const unresolved = async () =>
-        (
-          await getDb(ctx.db)
-            .select({ gaps: scopeState.gaps })
-            .from(scopeState)
-            .where(
-              and(
-                eq(scopeState.scopeKind, "emailState"),
-                eq(scopeState.scopeKey, message.id),
-              ),
-            )
-        )[0]?.gaps ?? [];
-      const conflictGap = expect.objectContaining({
-        actor: "agent",
-        input:
-          "Investigate an unrelated classification on an Email with accepted Purchase evidence",
-      });
-      expect(await unresolved()).toContainEqual(conflictGap);
-      if (resolvedBy === "prediction") {
-        const resolved = await recordEmailClassificationObservation(ctx.db, {
-          emailId: message.id,
-          runId,
-          checksum: message.checksum,
-          classification: "related",
-          stage: "resolution",
-          reason: "Synthetic accepted Purchase remains related",
-          classificationVersion: "synthetic-resolution-v2",
-        });
-        await recordEmailClassificationApplication(ctx.db, resolved.id);
-      } else {
-        // A later classification Decision answers the older conflicting
-        // prediction, which stays the newest prediction for this checksum.
-        await decide(ctx.db, ctx.actor, [
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: recordSubject("email", message.id),
-            field: "classification",
-            value: "related",
-            scopes: [{ kind: "emailState", key: message.id }],
-          },
-        ]);
-        await reconcileNow(ctx.db, [{ kind: "emailState", key: message.id }]);
-      }
-      expect(await unresolved()).not.toContainEqual(conflictGap);
-      expect(
-        await readRetainedMail(ctx.db, { ledgerPartyIds: [fixture.party.id] }),
-      ).toEqual([original]);
-      expect((await getDb(ctx.db).select().from(emailTable))[0]).toMatchObject({
-        orderMailId: original.id,
-        contentClearedAt: null,
-      });
-    },
-  );
 });

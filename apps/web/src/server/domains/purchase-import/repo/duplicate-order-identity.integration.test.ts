@@ -1,9 +1,11 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { eq, isNull, sql } from "drizzle-orm";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { recordScopeKey as recordSubject } from "~/server/ai/fields/repo/provenance-keys";
 import {
   getDb,
   withTransaction,
@@ -21,8 +23,6 @@ import {
   mergePurchases,
   renameChargeOrderId,
 } from "~/server/domains/purchase/repo/purchase";
-import { decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
 import { makeExpenseInput } from "~/server/testing/repo.fixtures";
 
 import {
@@ -406,7 +406,7 @@ describe("one order from two source documents", () => {
         vendorId: vendor.id,
       });
       await withTransactionDatabase(ctx.db, async (tx) => {
-        await decide(tx, ctx.actor, [
+        await appendDecisionFixtures(tx, ctx.actor, [
           {
             channel: "identity",
             kind: "distinct",

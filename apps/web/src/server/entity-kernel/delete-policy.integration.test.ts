@@ -83,6 +83,7 @@ import {
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   purchase,
@@ -112,8 +113,6 @@ import {
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { publishEmailLinkDecision } from "~/server/domains/email/repo/email-link-write";
-import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
-import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { attachExistingImageToEntity } from "~/server/domains/image/repo/image";
 import {
@@ -143,8 +142,6 @@ import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { columnOwner } from "~/server/kernel/api";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
 
 /**
@@ -521,38 +518,6 @@ const pointEdgeAt = async (
     });
     return true;
   }
-  const sourceTable = getColumnTable(edge.column);
-  const property = Object.entries(getTableColumns(sourceTable)).find(
-    ([, declared]) => declared === edge.column,
-  )?.[0];
-  const owner = property ? await columnOwner(sourceTable, property) : null;
-  if (owner === "purchaseEvent" || owner === "bankEvent") {
-    const found = await getDb(db).execute<{ id: string }>(sql`
-      SELECT s.id FROM ${table} s WHERE s.${column} IS DISTINCT FROM ${targetId}
-      AND s.id::text <> ${targetId} ${liveRow(softDeletable)} ${scopeSql} LIMIT 1`);
-    const id = found.rows[0]?.id;
-    if (!id || !property) return false;
-    const where = sql`"id" = ${id}::uuid`;
-    if (owner === "bankEvent")
-      await updateBankTransactionsWhere(db, { [property]: targetId }, where);
-    else {
-      const entity = {
-        Purchase: "purchase",
-        Expense: "expense",
-        ExpenseAttribution: "ExpenseAttribution",
-        FinancialTransactionAllocation: "FinancialTransactionAllocation",
-      } as const;
-      if (!(tableName in entity)) return false;
-      // SAFETY: the registered money owner above narrows this physical table.
-      await updatePurchaseEventWhere(
-        db,
-        entity[tableName as keyof typeof entity],
-        { [property]: targetId },
-        where,
-      );
-    }
-    return true;
-  }
   const attempt = (statement: SQL) =>
     getDb(db)
       .transaction(
@@ -665,7 +630,7 @@ async function measureEdge(
   let measured = false;
   await getDb(db)
     .transaction(async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       const txDb = databaseForTransaction(tx);
       if (synthetic && !(await pointEdgeAt(txDb, edge, target.id)))
         throw new Rollback();

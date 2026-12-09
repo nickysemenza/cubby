@@ -4,7 +4,7 @@ import type {
 } from "@cubby/shared/ai/gateway-request";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { rejectsContent, runProduce } from "~/server/kernel/produce-ledger";
+import { rejectsContent, runProduce } from "~/server/ai/produce-ledger";
 
 import { AiWorkDeferredError, withCooperativeAiWork } from "./cooperative-work";
 import {

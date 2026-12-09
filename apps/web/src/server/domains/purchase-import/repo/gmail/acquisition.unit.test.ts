@@ -400,16 +400,4 @@ describe("durable Gmail page acquisition", () => {
     expect(computeBroadMailDelayMs(128)).toBe(15_000);
     expect(computeBroadMailDelayMs(512)).toBe(60_000);
   });
-
-  it("assigns lane-scoped write gates only to money and mail entities", async () => {
-    const { entityGateLane } = await import("~/server/kernel/gate");
-    expect(entityGateLane("purchase")).toBe("money");
-    expect(entityGateLane("expense")).toBe("money");
-    expect(entityGateLane("financialTransaction")).toBe("money");
-    expect(entityGateLane("email")).toBe("mail");
-    expect(entityGateLane("product")).toBeNull();
-    expect(entityGateLane("recipe")).toBeNull();
-    expect(entityGateLane("task")).toBeNull();
-    expect(entityGateLane("location")).toBeNull();
-  });
 });

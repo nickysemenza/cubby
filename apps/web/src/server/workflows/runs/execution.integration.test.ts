@@ -1,10 +1,7 @@
-import { askState } from "@cubby/schemas/kernel/machinery";
 import { mailReclassifyRunInput } from "@cubby/schemas/run-fields";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
@@ -12,12 +9,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { awaitRunAsks, queueAsk } from "~/server/kernel/api";
-import { expireAsks } from "~/server/kernel/ask";
-import { defineAsk, defineModule } from "~/server/kernel/declare";
-import { createKernel } from "~/server/kernel/kernel";
-import { RUN_WAITER } from "~/server/kernel/vocab";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
+import { WorkSupersededError } from "~/server/errors/work-errors";
 import { withTestRunExecution } from "~/server/testing/background-queue";
 
 import { assertWorkflowEffect, isWorkflowInterrupted } from "./execution";
@@ -81,7 +73,7 @@ describe("Workflow effect admission", () => {
     await expect(publish()).resolves.toBeUndefined();
   });
 
-  it("completes an AI-work Run across pages under hosted RunDO execution", async () => {
+  it("completes an AI-work Run across pages under hosted Run execution", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic reclassification member",
       kind: "member",
@@ -126,66 +118,5 @@ describe("Workflow effect admission", () => {
     );
     expect(second).toBeFalsy();
     expect((await readRun(ctx.db, runId))?.status).toBe("completed");
-  });
-
-  it("links a Run's unsettled Asks and wakes the Run actor on Answer, failure, and expiry", async () => {
-    const wake = vi.fn(async () => ({ status: "running" }));
-    const promote = vi.fn(async () => ({ status: "running" }));
-    const start = vi.fn(async () => ({ status: "running" }));
-    const state = vi.fn(async () => ({ status: "running" }));
-    const runStub = fromPartial({ wake, promote, start, state });
-    setCfEnv(
-      fromPartial<Env>({
-        RUN: {
-          idFromName: (name: string) =>
-            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
-          get: () => runStub,
-          getByName: () => runStub,
-        },
-      }),
-    );
-    const runId = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "maintenance",
-      trigger: "manual",
-      status: "running",
-    });
-    const ask = defineAsk({
-      feature: "synthetic.run-answer-wake",
-      producer: "model",
-      promptVersion: "1",
-      input: z.string(),
-      output: z.literal("ok"),
-      produce: async (input) => {
-        if (input === "second") throw new Error("Synthetic unknown");
-        return { output: "ok" as const };
-      },
-    });
-    const kernel = createKernel([
-      defineModule({ name: "synthetic.run-answer-wake", asks: [ask] }),
-    ]);
-    for (const input of ["first", "second"])
-      await queueAsk(ctx.db, ask, input, { runId });
-    await awaitRunAsks(ctx.db, runId);
-    await awaitRunAsks(ctx.db, runId);
-    const links = await getDb(ctx.db).execute<{ links: number }>(
-      sql`SELECT count(*)::int AS links FROM "AskScope" WHERE "scopeKind" = ${RUN_WAITER} AND "runId" = ${runId}`,
-    );
-    expect(links.rows[0]?.links).toBe(2);
-
-    await kernel.withAsk(ctx.db, ask, "first", { runId });
-    expect(wake).toHaveBeenCalledTimes(1);
-
-    await expect(
-      kernel.withAsk(ctx.db, ask, "second", { runId }),
-    ).rejects.toThrow("Synthetic unknown");
-    expect(wake).toHaveBeenCalledTimes(2);
-
-    const expired = await queueAsk(ctx.db, ask, "synthetic-expiry", { runId });
-    await awaitRunAsks(ctx.db, runId);
-    await getDb(ctx.db).execute(
-      sql`UPDATE "Ask" SET state=${askState.enum.sent}, "claimDeadline"=now() WHERE id=${expired}::uuid`,
-    );
-    await expireAsks(ctx.db, kernel.registry);
-    expect(wake).toHaveBeenCalledTimes(3);
   });
 });

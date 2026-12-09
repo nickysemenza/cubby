@@ -44,7 +44,6 @@ import { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costin
 import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-helpers";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { makeProductInput } from "~/server/testing/repo.fixtures";
-import { productCoverLookupPass } from "~/server/workflows/product-cover-lookup-pass";
 
 import {
   type ProductCoverLookupPorts,
@@ -246,10 +245,6 @@ describe("product.cover-lookup", () => {
 
     expect(await runPage(seams)).toMatchObject({ claimed: 0 });
     expect(seams.lookups).toEqual(["036000291452"]);
-  });
-
-  it("restarts a running Pass when a create wakes it", () => {
-    expect(productCoverLookupPass.activeStart).toBe("restart-now");
   });
 
   it("claims one request at a time and leaves the rest unspent past the slice deadline", async () => {

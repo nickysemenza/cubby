@@ -1,4 +1,3 @@
-import { needsYouPage } from "@cubby/schemas/kernel/work";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, afterEach, describe, expect, it } from "vitest";
@@ -283,18 +282,6 @@ describe("MCP write connection budget", () => {
         input: { ...prepareInput },
       }),
     );
-    const containsPreparation = async () => {
-      const snapshot = needsYouPage.parse(
-        await call("machinery_read", {
-          action: "needs_you",
-          input: { resultDetail: "full" },
-        }),
-      );
-      return snapshot.items.some(
-        (item) => item.entity === "run" && item.shortcode === prepared.runId,
-      );
-    };
-    expect(await containsPreparation()).toBe(true);
     const commit = {
       prepareOperationId: "prepare:syn-100",
       defaultTrade: "other",
@@ -319,7 +306,6 @@ describe("MCP write connection budget", () => {
       input: { ...commit },
       _runExecution: { run: prepared.runId, operationId: "commit:syn-100" },
     });
-    expect(await containsPreparation()).toBe(false);
     const assignment = z.object({ run: z.string() }).parse(
       await call("run", {
         action: "member_session_start",

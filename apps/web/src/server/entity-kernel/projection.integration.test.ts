@@ -79,14 +79,6 @@ describe("entity kernel search projections", () => {
             published.push(...[...messages].map((m) => m.body));
           },
         },
-        HOUSEHOLD_MACHINERY: {
-          idFromName: (name: string) =>
-            name as unknown as ReturnType<
-              Env["HOUSEHOLD_MACHINERY"]["idFromName"]
-            >,
-          get: () => backgroundQueue.machinery,
-          getByName: () => backgroundQueue.machinery,
-        },
       }),
     );
     return published;

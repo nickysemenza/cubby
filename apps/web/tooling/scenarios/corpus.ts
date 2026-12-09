@@ -61,7 +61,6 @@ import {
   type CreatedEntity,
   type KernelContext,
 } from "./context";
-import { cancelExternalAsk } from "~/server/kernel/api";
 
 const HOUSEHOLD_VERSION = LOCAL_FIXTURE_VERSION;
 const coverageRow = z.object({
@@ -1063,7 +1062,7 @@ async function seedHouseholdPhotos(
       });
     // One finished description job, so the Image job list has a household row.
     if (index === 0) {
-      const [description] = await getDb(db)
+      await getDb(db)
         .update(schema.imageProcessingJob)
         .set({
           runId: parseEntityId("run", run.id),
@@ -1079,9 +1078,7 @@ async function seedHouseholdPhotos(
             ),
             eq(schema.imageProcessingJob.kind, "describe_image"),
           ),
-        )
-        .returning({ askId: schema.imageProcessingJob.askId });
-      if (description?.askId) await cancelExternalAsk(db, description.askId);
+        );
     }
   }
   // This retained attachment deliberately has no bytes: it exercises the

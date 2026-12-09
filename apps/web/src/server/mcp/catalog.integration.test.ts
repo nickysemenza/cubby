@@ -233,7 +233,7 @@ describe("MCP catalog", () => {
     `,
         "objects",
       ),
-      passes: await backgroundQueue.machinery.listScheduledPasses(),
+      jobs: [...backgroundQueue.messages],
     });
     const before = await snapshot();
     for (const dryRun of [true, false]) {
@@ -457,7 +457,6 @@ describe("MCP catalog", () => {
       .update(runTable)
       .set({
         dispatchEventId: generation,
-        commitSeq: 0,
         status: "running",
         ledgerPartyId: party.id,
       })

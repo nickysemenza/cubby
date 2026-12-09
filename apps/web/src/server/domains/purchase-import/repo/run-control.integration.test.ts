@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { ask as askTable, askScope } from "~/server/db/kernel-schema";
 import { run as runTable } from "~/server/db/schema";
 import { deliverPurchaseDispatch } from "~/server/domains/purchase-agent/service/dispatch";
 import type {
@@ -60,69 +59,6 @@ describe("purchase import run admission", () => {
       userId: ctx.actor.userId,
     });
   };
-
-  it("re-admits only the Run's exhausted slice and wakes its Run actor", async () => {
-    const wake = vi.fn(async () => ({ status: "running" }));
-    const promote = vi.fn(async () => ({ status: "running" }));
-    const retrySlice = vi.fn(async () => ({ status: "running" }));
-    const start = vi.fn(async () => ({ status: "running" }));
-    const runStub = fromPartial({ start, wake, promote, retrySlice });
-    setCfEnv(
-      fromPartial<Env>({
-        RUN: {
-          idFromName: (name: string) =>
-            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
-          get: () => runStub,
-          getByName: () => runStub,
-        },
-      }),
-    );
-    await createMember();
-    const id = await ensureRun(ctx.db, ctx.actor, {
-      purpose: "sweep",
-      trigger: "manual",
-      status: "running",
-    });
-    const [owner] = await getDb(ctx.db)
-      .select({ code: runTable.shortcode })
-      .from(runTable)
-      .where(eq(runTable.id, id));
-    const [owed] = await getDb(ctx.db)
-      .insert(askTable)
-      .values({
-        inputHash: "fixture.retry-slice",
-        feature: "fixture.ask",
-        producer: "model",
-        promptVersion: "fixture",
-        input: {},
-        state: "queued",
-        attempts: 1,
-        maxAttempts: 3,
-        lastError: "Synthetic failure",
-        availableAt: new Date(Date.now() + 60_000),
-      })
-      .returning({ id: askTable.id });
-    await getDb(ctx.db)
-      .insert(askScope)
-      .values({ askId: owed!.id, scopeKind: "run", scopeKey: id, runId: id });
-    await controlRun(ctx.db, ctx.actor, {
-      runPublicId: owner!.code,
-      action: "retry_failed_slice",
-    });
-    await controlRun(ctx.db, ctx.actor, {
-      runPublicId: owner!.code,
-      action: "wake_now",
-    });
-    expect(
-      await getDb(ctx.db)
-        .select({ attempts: askTable.attempts, lastError: askTable.lastError })
-        .from(askTable)
-        .where(eq(askTable.id, owed!.id)),
-    ).toEqual([{ attempts: 0, lastError: null }]);
-    expect(wake.mock.calls.length + promote.mock.calls.length).toBeGreaterThan(
-      0,
-    );
-  });
 
   const startAgentRun = async (
     party: Awaited<ReturnType<typeof createMember>>,

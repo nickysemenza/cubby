@@ -231,10 +231,6 @@ describe("non-agent host service authority", () => {
       })
       .where(eq(run.id, owned.id));
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    await getDb(ctx.db)
-      .update(run)
-      .set({ commitSeq: 0 })
-      .where(eq(run.id, owned.id));
     // Route explicitly through HYPERDRIVE_BACKGROUND; HYPERDRIVE points nowhere.
     const telemetryEvents: unknown[] = [];
     const pendingBackground: Promise<unknown>[] = [];
@@ -378,7 +374,7 @@ describe("non-agent host service authority", () => {
       expect(progressRes.queries).toBeLessThanOrEqual(10);
 
       // 5. Lapsed Run generation still blocks updateAgentProgress and mcpFetch, and missing claimToken blocks usage.
-      const { ClaimLapsedError } = await import("~/server/kernel/claim");
+      const { ClaimLapsedError } = await import("./agent-services");
       const supersededToken = crypto.randomUUID();
       activeGeneration = supersededToken;
       await expect(

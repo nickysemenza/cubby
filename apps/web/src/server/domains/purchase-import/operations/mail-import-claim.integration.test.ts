@@ -23,6 +23,7 @@ import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -56,7 +57,6 @@ import {
 } from "~/server/domains/purchase-money/repo/order-evidence";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { insertOperation } from "~/server/domains/run/repo/run-operation";
-import { decide } from "~/server/kernel/api";
 import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
 import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
@@ -171,7 +171,7 @@ describe("Mail import claim", () => {
           }),
         },
       ]);
-      await decide(
+      await appendDecisionFixtures(
         ctx.db,
         ctx.actor,
         observations.map((observation) => ({
@@ -180,7 +180,6 @@ describe("Mail import claim", () => {
           subject: orderEventKey(observation),
           field: "purchaseId",
           value: purchaseId,
-          scopes: [{ kind: "purchaseEvent", key: orderEventKey(observation) }],
         })),
       );
       await settleOrderEvidence(ctx.db, observations);
@@ -998,14 +997,13 @@ describe("Mail import claim", () => {
       checksum: source.rawChecksum,
       disposition,
     };
-    await decide(ctx.db, ctx.actor, [
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
       {
         channel: "assignment",
         kind: "set",
         subject: `email:${row.id}`,
         field: `outcome:${"b".repeat(64)}`,
         value: disposition,
-        scopes: [{ kind: "emailState", key: row.id }],
       },
     ]);
     // A live Run holds the Email: the member's resolve waits for it.

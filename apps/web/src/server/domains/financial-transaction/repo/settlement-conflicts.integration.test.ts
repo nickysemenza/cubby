@@ -11,7 +11,6 @@ import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { withKernelApply } from "~/server/db/kernel-apply-context";
 import {
   importSourceClaim,
   orderMailEvent,
@@ -26,12 +25,9 @@ import { createPurchaseEventRecord } from "~/server/domains/financial-transactio
 import { syntheticRetainedMail } from "~/server/domains/purchase-import/service/gmail/retained-mail.fixtures";
 import { startImportRunFixture } from "~/server/domains/purchase-import/service/import-run.fixtures";
 import { applyFinancialSettlementAllocation } from "~/server/domains/purchase-money/repo/financial-settlement-allocation";
-import { purchaseMoneyFacts } from "~/server/domains/purchase-money/repo/purchase-money-facts";
 import { readPurchase as readPurchaseByShortcode } from "~/server/domains/purchase/repo/purchase";
 import { purchasePaymentAccountsRelationAdapter } from "~/server/domains/purchase/repo/purchase-payment-accounts";
 import { listPurchaseSettlementCandidates } from "~/server/domains/purchase/repo/purchase-settlement-candidates";
-import { householdWrite } from "~/server/kernel/api";
-import { canonicalJson } from "~/server/lib/canonical-json";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { updateFinancialTransaction } from "./financial-transaction";
@@ -136,76 +132,6 @@ describe("settlement conflicts", () => {
       }),
       ctx.actor,
     );
-
-  it("reads back changes to attribution, the Purchase header and item quantity", async () => {
-    const { buyer, other, order } = await world();
-    const product = await insertWithShortcode(ctx.db, "product", {
-      name: "Synthetic ticket Product",
-    });
-    const line = (name: string) =>
-      createPurchaseEventRecord(ctx.db, "expense", {
-        purchaseId: order.id,
-        name,
-        cost: moneyToMinor(100),
-        date: "2026-09-14",
-        lineKind: "principal",
-        lineBasis: "item_line",
-        costType: "materials",
-        trade: "other",
-        projectId: null,
-        economicRole: "vendor",
-        productId: product.id,
-        productQuantity: null,
-      });
-    const first = await line("Synthetic ticket one");
-    const second = await line("Synthetic ticket two");
-    for (const [expense, party] of [
-      [first, buyer],
-      [second, other],
-    ] as const)
-      await createPurchaseEventRecord(ctx.db, "ExpenseAttribution", {
-        expenseId: expense.id,
-        role: "beneficiary",
-        ledgerPartyId: party.id,
-        weight: 1,
-      });
-    const facts = async () =>
-      canonicalJson(
-        await purchaseMoneyFacts(ctx.db, [
-          { table: "Purchase", id: order.id, values: {} },
-        ]),
-      );
-    const before = await facts();
-    // Writes inside an apply stand in for a rewrite the read-back must catch.
-    const rewrite = (statement: ReturnType<typeof sql>) =>
-      householdWrite(ctx.db, (tx) =>
-        withKernelApply(null, async () => {
-          await getDb(tx).execute(statement);
-        }),
-      );
-    const setBeneficiary = (expenseId: string, partyId: string) =>
-      rewrite(
-        sql`UPDATE "ExpenseAttribution" SET "ledgerPartyId" = ${partyId}::uuid WHERE "expenseId" = ${expenseId}::uuid`,
-      );
-    await setBeneficiary(first.id, other.id);
-    await setBeneficiary(second.id, buyer.id);
-    expect(await facts()).not.toBe(before);
-    await setBeneficiary(first.id, buyer.id);
-    await setBeneficiary(second.id, other.id);
-    expect(await facts()).toBe(before);
-    await rewrite(
-      sql`UPDATE "Expense" SET "productQuantity" = 1 WHERE id = ${first.id}::uuid`,
-    );
-    expect(await facts()).not.toBe(before);
-    await rewrite(
-      sql`UPDATE "Expense" SET "productQuantity" = NULL WHERE id = ${first.id}::uuid`,
-    );
-    expect(await facts()).toBe(before);
-    await rewrite(
-      sql`UPDATE "Purchase" SET date = '2026-09-15', "statedTotalMinor" = 20000 WHERE id = ${order.id}::uuid`,
-    );
-    expect(await facts()).not.toBe(before);
-  });
 
   it("refuses another member's charge, and an acknowledged allocation records the exception", async () => {
     const { otherCard, order, charge } = await world();

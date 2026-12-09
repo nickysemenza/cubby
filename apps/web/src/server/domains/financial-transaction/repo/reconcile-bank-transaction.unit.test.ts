@@ -20,9 +20,10 @@ const ACCOUNT_A: BankAccountCandidate = {
   cardNumbers: [
     {
       last4: "4421",
+      kind: "physical_card",
       validFrom: "2024-01-01",
       validTo: null,
-      notes: null,
+      note: null,
     },
   ],
   sourceAliases: [
@@ -43,9 +44,10 @@ const ACCOUNT_B: BankAccountCandidate = {
   cardNumbers: [
     {
       last4: "8812",
+      kind: "physical_card",
       validFrom: "2024-01-01",
       validTo: null,
-      notes: null,
+      note: null,
     },
   ],
   sourceAliases: [

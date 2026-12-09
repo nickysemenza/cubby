@@ -1,12 +1,11 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { ask } from "~/server/db/kernel-schema";
 import { aiUsage, imageProcessingJob, run } from "~/server/db/schema";
 import * as companionDoorbellModule from "~/server/domains/image-processing/repo/companion-doorbell";
 import { claimImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
@@ -16,8 +15,6 @@ import {
   createUploadedImageRecord,
 } from "~/server/domains/image/repo/image";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { settleFailure } from "~/server/kernel/claim";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
@@ -25,7 +22,6 @@ import {
 } from "~/server/testing/repo.fixtures";
 
 import { readAiBudget } from "./budget";
-import * as funding from "./funding";
 import * as fundingSources from "./funding-sources";
 import { readFundingWaits, resumeFundingPausedRuns } from "./funding-wait";
 
@@ -99,50 +95,7 @@ describe("AI window spend", () => {
 
 describe("AI funding availability", () => {
   const ctx = withTestDb();
-  it("wakes only queued asks waiting for funding", async () => {
-    const later = new Date(Date.now() + 60 * 60_000);
-    const [fundingAsk, providerAsk, unknownAsk] = await getDb(ctx.db)
-      .insert(ask)
-      .values(
-        (
-          [
-            { state: "queued", waitCause: "funding" },
-            { state: "queued", waitCause: "provider_capacity" },
-            { state: "unknown", waitCause: "funding" },
-          ] as const
-        ).map((state) => ({
-          inputHash: crypto.randomUUID(),
-          feature: "synthetic.funding",
-          producer: "model" as const,
-          promptVersion: "1",
-          input: {},
-          availableAt: later,
-          ...state,
-        })),
-      )
-      .returning({ id: ask.id });
-    // The funding page names what the wake brings back and when it retries.
-    expect((await funding.readAiFundingStatus(ctx.db)).waiting).toEqual({
-      resumeAt: expect.any(String),
-      runs: 0,
-      work: 1,
-    });
-    const now = new Date();
-    expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(1);
-    expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });
-    const storedAsks = await getDb(ctx.db).select().from(ask);
-    expect(
-      storedAsks.find((row) => row.id === fundingAsk!.id)?.waitCause,
-    ).toBeNull();
-    expect(
-      storedAsks.find((row) => row.id === providerAsk!.id)?.waitCause,
-    ).toBe("provider_capacity");
-    expect(storedAsks.find((row) => row.id === unknownAsk!.id)?.state).toBe(
-      "unknown",
-    );
-  });
-
-  it("counts and releases eligible Run and Job rows in a funding wake", async () => {
+  it("counts and releases eligible Run rows in a funding wake", async () => {
     const queue = captureBackgroundQueue();
     try {
       await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -189,17 +142,6 @@ describe("AI funding availability", () => {
           .update(run)
           .set({ status, failureCode: "execution_limit", updatedAt: past })
           .where(eq(run.id, id));
-      await queue.machinery.schedulePass({
-        name: "synthetic.funding",
-        key: "future",
-        availableAtMs: Date.now() + 60_000,
-        routine: false,
-      });
-      const fundingPass = queue.machinery.passes.get(
-        "synthetic.funding\u0000future",
-      )!;
-      fundingPass.waitCause = "funding";
-      fundingPass.state = "waiting";
       const now = new Date(Date.now() + 1000);
       const waiting = { runs: 2, work: 0 };
       expect(await readFundingWaits(ctx.db, now)).toEqual(waiting);
@@ -222,11 +164,8 @@ describe("AI funding availability", () => {
       } finally {
         sources.mockRestore();
       }
-      expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(3);
+      expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(2);
       expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });
-      expect(
-        await queue.machinery.getScheduledPass("synthetic.funding", "future"),
-      ).toMatchObject({ state: "due", waitCause: null });
       const [untouched] = await getDb(ctx.db)
         .select({ status: run.status })
         .from(run)
@@ -326,163 +265,6 @@ describe("AI funding availability", () => {
       }
     } finally {
       doorbellSpy.mockRestore();
-    }
-  });
-
-  it("releases funding waits immediately when a funding reset lands between refusal and wait recording across evaluation and embedding Pass paths (#4025)", async () => {
-    const queue = captureBackgroundQueue();
-    try {
-      const future = new Date(Date.now() + 6 * 60 * 60_000);
-
-      // 1. Evaluation Ask path: claim -> funding reset -> settleFailure releases immediately.
-      const evalToken = crypto.randomUUID();
-      const [racedEvalAsk, unracedEvalAsk] = await getDb(ctx.db)
-        .insert(ask)
-        .values([
-          {
-            inputHash: crypto.randomUUID(),
-            feature: "synthetic.eval.raced",
-            producer: "model",
-            promptVersion: "1",
-            input: {},
-            state: "queued",
-            claimToken: evalToken,
-            claimDeadline: new Date(Date.now() + 60_000),
-            wakeVersion: 0,
-          },
-          {
-            inputHash: crypto.randomUUID(),
-            feature: "synthetic.eval.unraced",
-            producer: "model",
-            promptVersion: "1",
-            input: {},
-            state: "queued",
-            claimToken: crypto.randomUUID(),
-            claimDeadline: new Date(Date.now() + 60_000),
-            wakeVersion: 0,
-          },
-        ])
-        .returning();
-
-      // 2. Embedding Pass path: running `embedding.sync` -> funding reset -> settlePass releases immediately.
-      await queue.machinery.schedulePass({
-        name: "embedding.sync",
-        key: "default",
-        routine: false,
-      });
-      const claimedPass = queue.machinery
-        .claimDuePasses()
-        .find((p) => p.name === "embedding.sync");
-      expect(claimedPass?.name).toBe("embedding.sync");
-
-      // Interleave: funding reset lands AFTER refusal and BEFORE wait recording!
-      await resumeFundingPausedRuns(ctx.db, new Date());
-
-      // Evaluation Ask raced path releases immediately.
-      await settleFailure(
-        getDb(ctx.db),
-        { table: "Ask", id: racedEvalAsk!.id },
-        evalToken,
-        0,
-        new WorkDeferredError(
-          "Synthetic eval funding refusal",
-          future,
-          "ai_funding_window",
-        ),
-        0,
-      );
-      const [settledRacedEval] = await getDb(ctx.db)
-        .select()
-        .from(ask)
-        .where(eq(ask.id, racedEvalAsk!.id));
-      expect(settledRacedEval?.waitCause).toBeNull();
-      expect(settledRacedEval!.availableAt.getTime()).toBeLessThan(
-        future.getTime() - 60_000,
-      );
-
-      // Unraced evaluation Ask (matching current wakeVersion after reset) still parks at `future`.
-      const [currentUnraced] = (
-        await getDb(ctx.db).execute<{
-          claimToken: string;
-          wakeVersion: number;
-        }>(
-          sql`SELECT "claimToken", "wakeVersion" FROM "Ask" WHERE id = ${unracedEvalAsk!.id}::uuid`,
-        )
-      ).rows;
-      await settleFailure(
-        getDb(ctx.db),
-        { table: "Ask", id: unracedEvalAsk!.id },
-        currentUnraced!.claimToken,
-        0,
-        new WorkDeferredError(
-          "Synthetic unraced eval funding refusal",
-          future,
-          "ai_funding_window",
-        ),
-        currentUnraced!.wakeVersion,
-      );
-      const [settledUnracedEval] = await getDb(ctx.db)
-        .select()
-        .from(ask)
-        .where(eq(ask.id, unracedEvalAsk!.id));
-      expect(settledUnracedEval?.waitCause).toBe("funding");
-      expect(settledUnracedEval!.availableAt.getTime()).toBeGreaterThan(
-        future.getTime() - 5_000,
-      );
-
-      // Embedding Pass raced path releases immediately to `due` with `waitCause: null`.
-      const racedPassSettled = await queue.machinery.settlePass({
-        name: "embedding.sync",
-        key: "default",
-        token: claimedPass!.token,
-        outcome: "error",
-        done: false,
-        cursor: null,
-        failureKind: "deferred",
-        waitCause: "funding",
-        nextDueAtMs: future.getTime(),
-        error: "Synthetic embedding funding refusal",
-      });
-      expect(racedPassSettled).toMatchObject({
-        accepted: true,
-        state: "due",
-      });
-      expect(
-        await queue.machinery.getScheduledPass("embedding.sync", "default"),
-      ).toMatchObject({
-        state: "due",
-        waitCause: null,
-      });
-
-      // Unraced embedding Pass parks normally at `future` with `waitCause: "funding"`.
-      const unracedPassClaim = queue.machinery
-        .claimDuePasses()
-        .find((p) => p.name === "embedding.sync");
-      expect(unracedPassClaim?.name).toBe("embedding.sync");
-      const unracedPassSettled = await queue.machinery.settlePass({
-        name: "embedding.sync",
-        key: "default",
-        token: unracedPassClaim!.token,
-        outcome: "error",
-        done: false,
-        cursor: null,
-        failureKind: "deferred",
-        waitCause: "funding",
-        nextDueAtMs: future.getTime(),
-        error: "Synthetic unraced embedding funding refusal",
-      });
-      expect(unracedPassSettled).toMatchObject({
-        accepted: true,
-        state: "waiting",
-      });
-      expect(
-        await queue.machinery.getScheduledPass("embedding.sync", "default"),
-      ).toMatchObject({
-        state: "waiting",
-        waitCause: "funding",
-      });
-    } finally {
-      queue.restore();
     }
   });
 });

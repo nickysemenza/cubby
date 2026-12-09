@@ -37,7 +37,7 @@ import {
   recordFeatureUsage,
 } from "~/server/ai/usage";
 import { getDb } from "~/server/db/helpers/core";
-import { answer } from "~/server/db/kernel-schema";
+import { answer } from "~/server/db/schema";
 import { aiUsage, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";

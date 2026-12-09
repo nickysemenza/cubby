@@ -31,7 +31,6 @@ import {
   project as projectTable,
   purchase,
   vendor,
-  recordKey,
 } from "~/server/db/schema";
 import {
   expenseAnalyzeWorkflow,
@@ -463,24 +462,6 @@ describe("expense repository — CRUD", () => {
     expect(updated.projectName).toBeNull();
 
     await deleteExpenses(ctx.db, [created.id], ctx.actor);
-    const [removed] = await getDb(ctx.db)
-      .select()
-      .from(expense)
-      .where(eq(expense.shortcode, created.id));
-    if (!removed) throw new Error("Synthetic removed Expense missing");
-    const owners = await getDb(ctx.db)
-      .select()
-      .from(recordKey)
-      .where(eq(recordKey.entityId, removed.id));
-    expect(owners).toEqual([
-      expect.objectContaining({ rejectedAt: expect.any(Date) }),
-    ]);
-    const { reconcileNow } = await import("~/server/kernel/api");
-    const outcomes = await reconcileNow(
-      ctx.db,
-      owners.map((owner) => ({ kind: owner.scopeKind, key: owner.scopeKey })),
-    );
-    expect(outcomes.every((outcome) => !outcome.error)).toBe(true);
     expect(await readExpense(ctx.db, created.id)).toBeNull();
 
     const { data } = await expenseScaffold.read(ctx.db, {

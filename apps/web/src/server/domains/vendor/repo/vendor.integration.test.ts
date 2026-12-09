@@ -22,6 +22,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
@@ -58,7 +59,6 @@ import { resolveProductBrandName } from "~/server/domains/vendor/repo/product-br
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { loadRelatedPreviews } from "~/server/generic/entity-links/repo/related-view";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   callMcpTool,
@@ -445,7 +445,7 @@ describe("vendor repository — mergeVendors", () => {
     const locked = Promise.withResolvers<number>();
     const release = Promise.withResolvers<void>();
     const editing = getDb(ctx.db).transaction(async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       await tx
         .select({ id: vendor.id })
         .from(vendor)
@@ -515,7 +515,7 @@ describe("vendor repository — mergeVendors", () => {
     const editLocked = Promise.withResolvers<number>();
     const editRelease = Promise.withResolvers<void>();
     const learning = getDb(ctx.db).transaction(async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       await tx
         .select({ id: vendor.id })
         .from(vendor)

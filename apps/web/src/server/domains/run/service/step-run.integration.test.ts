@@ -1,11 +1,10 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryProgress } from "@cubby/schemas/mailbox-research";
 import type { RunStepDeclaration } from "@cubby/schemas/run-fields";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -18,7 +17,10 @@ import {
   runStep,
 } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { withTestRunExecution } from "~/server/testing/background-queue";
+import {
+  captureBackgroundQueue,
+  withTestRunExecution,
+} from "~/server/testing/background-queue";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 import { writeRunningAttemptProgress as writeRunningAttemptProgressImplementation } from "../repo/ai-work-state";
@@ -182,25 +184,7 @@ describe("step-ledger Runs", () => {
   });
 
   it("lets a later scheduled Sweep pass a funding wait and wakes it when the older finishes", async () => {
-    const wakes: { runId: string; reason: string }[] = [];
-    const runStubFor = (name: string) =>
-      fromPartial({
-        wake: vi.fn(async (reason: string) => {
-          wakes.push({ runId: name, reason });
-          return { status: "running" };
-        }),
-      });
-    setCfEnv(
-      fromPartial<Env>({
-        RUN: {
-          idFromName: (name: string) =>
-            name as unknown as ReturnType<Env["RUN"]["idFromName"]>,
-          get: (id: ReturnType<Env["RUN"]["idFromName"]>) =>
-            runStubFor(String(id)),
-          getByName: (name: string) => runStubFor(name),
-        },
-      }),
-    );
+    const queue = captureBackgroundQueue();
     const older = await ensureRun(ctx.db, ctx.actor, {
       purpose: "sweep",
       trigger: "scheduled",
@@ -213,10 +197,7 @@ describe("step-ledger Runs", () => {
     });
     const db = getDb(ctx.db);
     await db.execute(
-      sql`UPDATE "Run" SET "commitSeq" = 0, "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
-    );
-    await db.execute(
-      sql`UPDATE "Run" SET "commitSeq" = 0 WHERE id=${newer}::uuid`,
+      sql`UPDATE "Run" SET "createdAt"=now()-interval '1 hour' WHERE id=${older}::uuid`,
     );
     expect(await scheduledSweepAhead(ctx.db, newer)).toBe(true);
     const futureFunding = new Date(Date.now() + 3_600_000).toISOString();
@@ -229,7 +210,13 @@ describe("step-ledger Runs", () => {
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, older));
     await wakeNextScheduledSweep(ctx.db, older);
-    expect(wakes).toEqual([{ runId: newer, reason: "sweep_turn" }]);
+    expect(queue.messages).toEqual([
+      expect.objectContaining({
+        kind: "run_step",
+        runId: newer,
+        reason: "sweep_turn",
+      }),
+    ]);
   });
 
   it("retains a capacity deadline across a successor instead of re-admitting early", async () => {

@@ -9,6 +9,7 @@ import { CURRENT_MEMBER_FILTER } from "@cubby/shared";
 import { eq } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
@@ -45,7 +46,6 @@ import {
 } from "~/server/domains/purchase-money/repo/order-evidence";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
-import { decide } from "~/server/kernel/api";
 import { createMcpServer } from "~/server/mcp/server";
 import {
   callMcpTool,
@@ -705,7 +705,7 @@ describe("purchaser filter", () => {
           }),
         },
       ]);
-      await decide(
+      await appendDecisionFixtures(
         ctx.db,
         ctx.actor,
         observations.map((observation) => ({
@@ -714,7 +714,6 @@ describe("purchaser filter", () => {
           subject: orderEventKey(observation),
           field: "purchaseId",
           value: created.entityId,
-          scopes: [{ kind: "purchaseEvent", key: orderEventKey(observation) }],
         })),
       );
       await settleOrderEvidence(ctx.db, observations);
