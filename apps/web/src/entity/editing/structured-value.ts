@@ -283,3 +283,46 @@ export function isDrawn(schema: StructuredValueSchema): boolean {
     return node.text.format !== "uuid" && node.text.format !== "opaque";
   return true;
 }
+
+/**
+ * A composite array row's heading from its own content: the first drawn text a person typed, else
+ * the chosen label of its first enum or variant case, else `null` (the caller numbers the row).
+ * A reference is a code, never a title, so it is skipped; the picker already names its record.
+ */
+export function rowTitle(
+  value: Json | undefined,
+  schema: StructuredValueSchema,
+): string | null {
+  const { node } = schema;
+  if (!isObject(value)) return null;
+  const fields =
+    "object" in node
+      ? node.object.fields
+      : "variant" in node
+        ? (caseOf(value, node.variant.discriminator, node.variant.cases)?.match
+            .fields ?? [])
+        : [];
+  for (const field of fields) {
+    if (!isDrawn(field.schema)) continue;
+    const child = value[field.key];
+    if ("text" in field.schema.node && typeof child === "string") {
+      const text = child.trim();
+      if (text) return text;
+    }
+  }
+  for (const field of fields) {
+    const child = value[field.key];
+    if ("enum" in field.schema.node && typeof child === "string") {
+      const option = field.schema.node.enum.options.find(
+        (candidate) => candidate.value === child,
+      );
+      if (option) return option.label;
+    }
+  }
+  if ("variant" in node)
+    return (
+      caseOf(value, node.variant.discriminator, node.variant.cases)?.match
+        .label ?? null
+    );
+  return null;
+}
