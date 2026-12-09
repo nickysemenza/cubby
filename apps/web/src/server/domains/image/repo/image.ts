@@ -108,7 +108,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   type ImageJoinBinding,
   type ImageJoinTable,
@@ -162,6 +162,7 @@ import type {
   DeriveImageCaptureSighting as SightingCaptureRow,
 } from "~/server/domains/image/repo/image-capture-derivation";
 import { displayableImageWhere } from "~/server/domains/image/repo/image-displayability";
+import type { BoundImageUpload } from "~/server/domains/image/repo/image-storage";
 import { imageSearch } from "~/server/domains/image/repo/search-read-image";
 import { persistVerifiedUpload } from "~/server/domains/image/repo/verified-upload";
 import { photoRunImageOrder } from "~/server/domains/photo-import/repo/photo-import";
@@ -1615,43 +1616,6 @@ export const updateImage = defineMutationWriter({
   },
 });
 
-/**
- * Flip a PENDING image row to UPLOADED once the browser's presigned PUT to R2
- * succeeds. Without this, a standalone `/images` upload (no owning entity to
- * call `associatePendingImages`) stays PENDING forever — rendering "Upload
- * pending…" indefinitely and then getting deleted, R2 object included, by
- * {@link findCullablePendingImages} (PENDING + no association is exactly its
- * selection).
- *
- * Predicated on `status = "PENDING"` (not just `id`) so the transition is
- * forward-only and safe: it can never resurrect a FAILED row back to
- * UPLOADED, and a duplicate call on a row that already flipped throws rather
- * than silently re-writing state that something else may have changed since.
- */
-export const markImageUploaded = async (
-  db: Database,
-  imageId: ImageId,
-  /** The stored bytes' SHA-256: processing reads only an upload with one. */
-  sha256: string,
-): Promise<RawImageDetail> => {
-  await persistVerifiedUpload(db, async (tx) => [
-    await updateAndReturn(
-      tx,
-      image,
-      { status: "UPLOADED", sha256 },
-      and(
-        eq(image.id, imageId),
-        or(
-          eq(image.status, "PENDING"),
-          and(eq(image.status, "UPLOADED"), eq(image.sha256, sha256)),
-        ),
-        notDeleted(image),
-      ),
-    ),
-  ]);
-  return readImageById(db, imageId);
-};
-
 export const getImageByKey = async (
   db: Database,
   key: string,
@@ -2189,7 +2153,7 @@ export const associateImagesWithProduct = async (
   // cover publication, which re-checks the gallery under the same lock.
   await withTransaction(db, async (tx) => {
     await lockAttachableEntity(tx, parseEntityRef("product", productId));
-    await associatePendingImages(
+    await associateUploadedImages(
       tx,
       galleryBinding("product"),
       productId,
@@ -2211,7 +2175,7 @@ export const associateImagesWithRecipe = async (
   imageIds: ImageShortcode[],
 ): Promise<void> => {
   const resolvedImageIds = await resolveAllPresent(db, "image", imageIds);
-  await associatePendingImages(
+  await associateUploadedImages(
     getDb(db),
     galleryBinding("recipe"),
     recipeId,
@@ -2752,7 +2716,7 @@ const associateImageWithEntity = async (
       .set({ updatedAt: new Date() })
       .where(and(eq(purchase.id, entity.id), notDeleted(purchase)));
   } else {
-    await associatePendingImages(
+    await associateUploadedImages(
       dbc,
       galleryBinding(galleryTarget(entity.entity)),
       entity.id,
@@ -2908,6 +2872,68 @@ export const lockLiveImageForNewOwner = async (
 };
 
 /**
+ * Move a staged upload's own row onto its bound, verified copy under the
+ * caller's transaction. The row keeps its identity — clients reorder, correct
+ * roles and discard by the `IMG-` code they staged — but its key becomes the
+ * server-owned copy no presigned PUT can reach, and it turns UPLOADED with the
+ * metadata inspection proved. The reservation row that held the copy's key
+ * goes in the same transaction, so a rollback leaves both rows untouched and
+ * `releaseBoundImageUpload(…, "failed")` drops only the copy.
+ */
+export const adoptBoundImageUpload = async (
+  db: Database,
+  bound: BoundImageUpload,
+): Promise<typeof image.$inferSelect> =>
+  withTransaction(db, async (tx) => {
+    const { record } = bound;
+    const stagedRow = and(
+      eq(image.id, bound.stagedImageId),
+      eq(image.key, bound.stagedKey),
+      eq(image.status, "PENDING"),
+      notDeleted(image),
+    );
+    const [staged] = await tx
+      .select({ width: image.width, height: image.height })
+      .from(image)
+      .where(stagedRow)
+      .for("update");
+    // A concurrent writer adopted (or the cull reaped) the same staged row
+    // after this request bound it.
+    if (!staged)
+      throw createAppError(
+        "IMAGE_ATTACH_FAILED",
+        `Staged upload ${bound.stagedImageId} changed before it could be attached`,
+      );
+    // Clients report EXIF-oriented dimensions, the inspector raw encoded
+    // ones: the same pair in either order is the client's display truth.
+    const oriented =
+      staged.width === record.height && staged.height === record.width;
+    await deleteImagesTx(tx, [record.pendingImageId]);
+    const [row] = await persistVerifiedUpload(tx, (writeTx) =>
+      writeTx
+        .update(image)
+        .set({
+          key: record.key,
+          filename: record.filename,
+          contentType: record.contentType,
+          size: record.size,
+          width: (oriented ? staged.width : record.width) ?? null,
+          height: (oriented ? staged.height : record.height) ?? null,
+          detectedContentType: record.detectedContentType ?? null,
+          sha256: record.sha256 ?? null,
+          renderStatus: record.renderStatus ?? null,
+          storageStatus: record.storageStatus ?? null,
+          verifiedAt: record.verifiedAt ?? null,
+          status: "UPLOADED",
+        })
+        .where(stagedRow)
+        .returning(),
+    );
+    if (!row) throw new Error("Locked staged upload was not adopted");
+    return row;
+  });
+
+/**
  * Add a shared, already-stored Image to a Product's gallery under the
  * caller's transaction, with the same lock, audit and change capture as an
  * upload. The Image keeps its other owners; nothing here can reap it. Like
@@ -2925,13 +2951,12 @@ export const attachExistingImageToProduct = async (
     await lockAttachableEntity(tx, entity);
     await lockLiveImageForNewOwner(tx, imageId);
     const binding = galleryBinding("product");
-    await associatePendingImages(
+    await associateUploadedImages(
       tx,
       binding,
       productId,
       [imageId],
       await nextImageSortOrder(tx, binding, productId),
-      { activate: false },
     );
     await touchAttachableEntity(tx, entity, new Date());
     await logAuditEntry(tx, actor, {

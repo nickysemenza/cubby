@@ -37,7 +37,7 @@ import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
@@ -542,7 +542,7 @@ export const createGardenEntry = defineMutationWriter({
           "image",
           data.pendingImageIds,
         );
-        await associatePendingImages(
+        await associateUploadedImages(
           tx,
           galleryBinding("gardenEntry"),
           row.id,

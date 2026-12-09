@@ -35,7 +35,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   nextImageSortOrder,
 } from "~/server/db/helpers/crud";
@@ -505,13 +505,15 @@ export async function attachImportedGalleryImages<E extends GalleryEntity>(
     binding,
     destinationId,
   );
-  await associatePendingImages(
+  await associateUploadedImages(
     client,
     binding,
     destinationId,
     [...imageIds],
     startSortOrder,
-    { activate: false },
+    // The import commit holds these rows' locks and activates the verified
+    // ones in its final UPDATE, inside this same transaction.
+    { pendingActivatedByCaller: true },
   );
   await scheduleAutomaticSubjectLiftIfEligible(db, imageIds);
 }

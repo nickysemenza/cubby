@@ -356,6 +356,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubby-ffi-bindgen"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

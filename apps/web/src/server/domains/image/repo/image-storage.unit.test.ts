@@ -670,6 +670,37 @@ describe("bindStagedImageUpload", () => {
     expect(storage.deletedKeys).not.toContain(bound.record.key);
   });
 
+  it("retires only the staged object once the staged row adopted the copy", async () => {
+    const bound = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      { entityKind: "location", folder: "location" },
+    );
+    await service.releaseBoundImageUpload(database, bound, "adopted");
+    // The staged row now owns the copy (same `IMG-` code): neither row goes,
+    // and the copy's object stays.
+    expect(storage.deletedKeys).toEqual([stagedKey]);
+    expect(storage.deletedImageIds).toEqual([]);
+  });
+
+  it("binds a standalone upload, documents included, when no owner is named", async () => {
+    storage.stagedRow = {
+      key: stagedKey,
+      filename: "manual.pdf",
+      contentType: "application/pdf",
+      status: "PENDING",
+      associations: [],
+    };
+    storage.stagedObject = new Response(Buffer.from("%PDF-1.7\n%%EOF"));
+    const bound = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      { folder: "uploads" },
+    );
+    expect(bound.record.contentType).toBe("application/pdf");
+    expect(bound.record.key).not.toBe(stagedKey);
+  });
+
   it("refuses evidence mismatches and documents before writing anything", async () => {
     for (const guard of [
       { expectedBytes: bytes.length + 1 },

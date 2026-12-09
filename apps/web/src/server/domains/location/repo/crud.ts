@@ -46,7 +46,7 @@ import {
   withTransactionOn,
 } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
@@ -308,7 +308,7 @@ const createLocationTx = defineMutationWriter({
           "image",
           data.pendingImageIds,
         );
-        await associatePendingImages(
+        await associateUploadedImages(
           tx,
           galleryBinding("location"),
           newLocation.id,

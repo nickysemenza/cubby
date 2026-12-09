@@ -18,13 +18,13 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import * as s3 from "~/server/clients/s3";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   insertAndReturn,
 } from "~/server/db/helpers/crud";
@@ -57,6 +57,10 @@ import {
   makeProductInput,
   insertEntityAttachments,
 } from "~/server/testing/repo.fixtures";
+import {
+  ONE_PIXEL_PNG,
+  stubStagedUploadStorage,
+} from "~/server/testing/staged-upload.fixtures";
 
 import {
   associateImagesWithProduct,
@@ -78,20 +82,6 @@ import {
   updateImage,
   readImageById,
 } from "./image";
-
-/** Integration tests reach no R2: the stored object is served from memory. */
-const stored = (bytes: Uint8Array, contentType: string) => async () =>
-  new Response(new Uint8Array(bytes), {
-    headers: { "content-type": contentType },
-  });
-const unverified = stored(new Uint8Array([1, 2, 3]), "image/jpeg");
-const ONE_PIXEL_PNG = Uint8Array.from(
-  atob(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-  ),
-  (character) => character.charCodeAt(0),
-);
-import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 
 let runFixtureSeq = 0;
 const uniqRunLabel = (label: string) =>
@@ -386,9 +376,8 @@ describe("image repository", () => {
       .set({ sourceEvidence: evidence })
       .where(eq(image.id, pending.id));
     await publishQualityFixtures(ctx.db, "image");
-    const readStored = vi
-      .spyOn(s3, "getS3Object")
-      .mockImplementation(stored(ONE_PIXEL_PNG, "image/png"));
+    const storage = stubStagedUploadStorage();
+    storage.objects.set(pending.key, ONE_PIXEL_PNG);
     try {
       const result = await imageUploadHandlers.operations.markUploaded({
         data: getImageByIdSchema.parse({ id: pending.shortcode }),
@@ -432,126 +421,168 @@ describe("image repository", () => {
       ])
         expect(row).not.toHaveProperty(key);
     } finally {
-      readStored.mockRestore();
+      storage.restore();
     }
   });
 
   // A standalone upload (a Mac browser screenshot) had no content hash, so
   // with automatic processing on, scheduling refused it and every screenshot
-  // upload failed. The stored bytes' hash is recorded as the upload is marked.
-  it("hashes a standalone upload before scheduling its automatic processing", async () => {
-    const pending = await createPendingImageRecord(ctx.db, {
-      key: `images/${crypto.randomUUID()}.png`,
-      filename: "browser-view.png",
-      contentType: "image/png",
-      size: ONE_PIXEL_PNG.byteLength,
-      // An EXIF-oriented size a client reports is never checked here.
-      width: 3000,
-      height: 4000,
-    });
-    await markImageUploadedWorkflow(
-      ctx.db,
-      getImageByIdSchema.parse({ id: pending.shortcode }),
-      stored(ONE_PIXEL_PNG, "image/png"),
-    );
-    const [row] = await getDb(ctx.db)
-      .select({
-        status: image.status,
-        sha256: image.sha256,
-        renderStatus: image.renderStatus,
-      })
-      .from(image)
-      .where(eq(image.id, pending.id));
-    expect(row).toMatchObject({
-      status: "UPLOADED",
-      sha256: await sha256Hex(ONE_PIXEL_PNG),
-    });
-    expect(row?.renderStatus).not.toBe("failed");
-    const jobs = await getDb(ctx.db)
-      .select({ kind: imageProcessingJob.kind })
-      .from(imageProcessingJob)
-      .where(
-        eq(imageProcessingJob.imageId, parseEntityId("image", pending.id)),
+  // upload failed. The verified bytes' hash is recorded as the upload is marked.
+  it("verifies and binds a standalone upload before scheduling its automatic processing", async () => {
+    const storage = stubStagedUploadStorage();
+    try {
+      const pending = await createPendingImageRecord(ctx.db, {
+        key: `images/${crypto.randomUUID()}.png`,
+        filename: "browser-view.png",
+        contentType: "image/png",
+        size: ONE_PIXEL_PNG.byteLength,
+        // An EXIF-oriented size a client reports is never trusted here.
+        width: 3000,
+        height: 4000,
+      });
+      storage.objects.set(pending.key, ONE_PIXEL_PNG);
+      await markImageUploadedWorkflow(
+        ctx.db,
+        getImageByIdSchema.parse({ id: pending.shortcode }),
       );
-    // Unattached uploads skip automatic subject_lift until attached to a catalog item.
-    expect(jobs.map(({ kind }) => kind).sort()).toEqual([
-      "describe_image",
-      "identify_image",
-    ]);
-    // Once attached to a Product as an item photo, automatic subject_lift is scheduled.
-    const product = await createProductIdentityFixture(
-      ctx.db,
-      makeProductInput({ name: "Synthetic attached catalog item" }),
-      ctx.actor,
-    );
-    await associateImagesWithProduct(ctx.db, product.entityId, [
-      pending.shortcode,
-    ]);
-    const jobsAfterAttach = await getDb(ctx.db)
-      .select({ kind: imageProcessingJob.kind })
-      .from(imageProcessingJob)
-      .where(
-        eq(imageProcessingJob.imageId, parseEntityId("image", pending.id)),
+      const [row] = await getDb(ctx.db)
+        .select({
+          status: image.status,
+          key: image.key,
+          sha256: image.sha256,
+          width: image.width,
+          renderStatus: image.renderStatus,
+          storageStatus: image.storageStatus,
+        })
+        .from(image)
+        .where(eq(image.id, pending.id));
+      expect(row).toMatchObject({
+        status: "UPLOADED",
+        sha256: await sha256Hex(ONE_PIXEL_PNG),
+        width: 1,
+        storageStatus: "available",
+      });
+      expect(row?.renderStatus).not.toBe("failed");
+      // The row moved onto a server-owned copy; its presigned key is retired.
+      expect(row?.key).not.toBe(pending.key);
+      expect(storage.objects.get(row?.key ?? "")).toEqual(ONE_PIXEL_PNG);
+      expect(storage.objects.has(pending.key)).toBe(false);
+      const jobs = await getDb(ctx.db)
+        .select({ kind: imageProcessingJob.kind })
+        .from(imageProcessingJob)
+        .where(
+          eq(imageProcessingJob.imageId, parseEntityId("image", pending.id)),
+        );
+      // Unattached uploads skip automatic subject_lift until attached to a catalog item.
+      expect(jobs.map(({ kind }) => kind).sort()).toEqual([
+        "describe_image",
+        "identify_image",
+      ]);
+      // Once attached to a Product as an item photo, automatic subject_lift is scheduled.
+      const product = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name: "Synthetic attached catalog item" }),
+        ctx.actor,
       );
-    expect(jobsAfterAttach.map(({ kind }) => kind).sort()).toEqual([
-      "describe_image",
-      "identify_image",
-      "subject_lift",
-    ]);
+      await associateImagesWithProduct(ctx.db, product.entityId, [
+        pending.shortcode,
+      ]);
+      const jobsAfterAttach = await getDb(ctx.db)
+        .select({ kind: imageProcessingJob.kind })
+        .from(imageProcessingJob)
+        .where(
+          eq(imageProcessingJob.imageId, parseEntityId("image", pending.id)),
+        );
+      expect(jobsAfterAttach.map(({ kind }) => kind).sort()).toEqual([
+        "describe_image",
+        "identify_image",
+        "subject_lift",
+      ]);
+    } finally {
+      storage.restore();
+    }
   });
 
   it("leaves an upload pending, for the client to retry, when its object cannot be read", async () => {
-    const pending = await createPendingImageRecord(ctx.db, {
-      key: `images/${crypto.randomUUID()}.jpg`,
-      filename: "missing.jpg",
-      contentType: "image/jpeg",
-      size: 3,
-    });
-    await expect(
-      markImageUploadedWorkflow(
-        ctx.db,
-        getImageByIdSchema.parse({ id: pending.shortcode }),
-        async () => new Response(null, { status: 503 }),
-      ),
-    ).rejects.toThrow("is unavailable: 503");
-    const [row] = await getDb(ctx.db)
-      .select({ status: image.status })
-      .from(image)
-      .where(eq(image.id, pending.id));
-    expect(row?.status).toBe("PENDING");
+    const storage = stubStagedUploadStorage();
+    try {
+      const pending = await createPendingImageRecord(ctx.db, {
+        key: `images/${crypto.randomUUID()}.jpg`,
+        filename: "missing.jpg",
+        contentType: "image/jpeg",
+        size: 3,
+      });
+      await expect(
+        markImageUploadedWorkflow(
+          ctx.db,
+          getImageByIdSchema.parse({ id: pending.shortcode }),
+        ),
+      ).rejects.toMatchObject({ reason: "IMAGE_ATTACH_FAILED" });
+      const [row] = await getDb(ctx.db)
+        .select({ status: image.status })
+        .from(image)
+        .where(eq(image.id, pending.id));
+      expect(row?.status).toBe("PENDING");
+    } finally {
+      storage.restore();
+    }
   });
 
-  it("resolves public image identity before marking an upload complete", async () => {
-    const pending = await createPendingImageRecord(ctx.db, {
-      key: `images/${crypto.randomUUID()}.jpg`,
-      filename: "workflow-upload.jpg",
-      contentType: "image/jpeg",
-      size: 512,
-    });
-    const input = getImageByIdSchema.parse({ id: pending.shortcode });
-    expect(
-      await markImageUploadedWorkflow(ctx.db, input, unverified),
-    ).toMatchObject({ status: "UPLOADED" });
-    expect(
-      await markImageUploadedWorkflow(ctx.db, input, unverified),
-    ).toMatchObject({ status: "UPLOADED" });
-    const [stored] = await getDb(ctx.db)
-      .select({ status: image.status })
-      .from(image)
-      .where(eq(image.id, pending.id));
-    expect(stored?.status).toBe("UPLOADED");
+  it("refuses unrenderable bytes, then finalizes the corrected upload exactly once", async () => {
+    const storage = stubStagedUploadStorage();
+    try {
+      const pending = await createPendingImageRecord(ctx.db, {
+        key: `images/${crypto.randomUUID()}.png`,
+        filename: "workflow-upload.png",
+        contentType: "image/png",
+        size: ONE_PIXEL_PNG.byteLength,
+      });
+      const input = getImageByIdSchema.parse({ id: pending.shortcode });
+      storage.objects.set(pending.key, new Uint8Array([1, 2, 3]));
+      await expect(
+        markImageUploadedWorkflow(ctx.db, input),
+      ).rejects.toMatchObject({ reason: "IMAGE_ATTACH_FAILED" });
+      const [refused] = await getDb(ctx.db)
+        .select({ status: image.status, key: image.key })
+        .from(image)
+        .where(eq(image.id, pending.id));
+      expect(refused).toEqual({ status: "PENDING", key: pending.key });
+      // Only the staged object remains: no copy outlives a refusal.
+      expect([...storage.objects.keys()]).toEqual([pending.key]);
+
+      // The client re-PUTs good bytes to the same presigned key and retries.
+      storage.objects.set(pending.key, ONE_PIXEL_PNG);
+      expect(await markImageUploadedWorkflow(ctx.db, input)).toMatchObject({
+        status: "UPLOADED",
+      });
+      const [adopted] = await getDb(ctx.db)
+        .select({ key: image.key })
+        .from(image)
+        .where(eq(image.id, pending.id));
+      // A repeated call is a no-op on the already-verified row.
+      expect(await markImageUploadedWorkflow(ctx.db, input)).toMatchObject({
+        status: "UPLOADED",
+      });
+      const [stored] = await getDb(ctx.db)
+        .select({ status: image.status, key: image.key })
+        .from(image)
+        .where(eq(image.id, pending.id));
+      expect(stored).toEqual({ status: "UPLOADED", key: adopted?.key });
+    } finally {
+      storage.restore();
+    }
   });
 
   it("persists native metadata and fills hashes without overwriting canonical values", async () => {
     const first = await createPendingImageRecord(ctx.db, {
       key: `images/${crypto.randomUUID()}.jpg`,
-      filename: "native-first.jpg",
-      contentType: "image/jpeg",
-      size: 512,
+      filename: "native-first.png",
+      contentType: "image/png",
+      size: ONE_PIXEL_PNG.byteLength,
       perceptualHash: "0123456789abcdef",
       sourceFingerprint: { hash: "fedcba9876543210", aspectRatio: 1.5 },
-      width: 1200,
-      height: 800,
+      width: 1,
+      height: 1,
     });
     const second = await createUploadedImageRecord(ctx.db, {
       key: `images/${crypto.randomUUID()}.jpg`,
@@ -565,11 +596,16 @@ describe("image repository", () => {
       contentType: "image/jpeg",
       size: 512,
     });
-    await markImageUploadedWorkflow(
-      ctx.db,
-      getImageByIdSchema.parse({ id: first.shortcode }),
-      unverified,
-    );
+    const storage = stubStagedUploadStorage();
+    storage.objects.set(first.key, ONE_PIXEL_PNG);
+    try {
+      await markImageUploadedWorkflow(
+        ctx.db,
+        getImageByIdSchema.parse({ id: first.shortcode }),
+      );
+    } finally {
+      storage.restore();
+    }
 
     const result = await setImagePerceptualHashes(ctx.db, {
       algorithmRevision: 1,
@@ -603,8 +639,8 @@ describe("image repository", () => {
       id: first.shortcode,
       perceptualHash: "0123456789abcdef",
       sourceFingerprint: { hash: "fedcba9876543210", aspectRatio: 1.5 },
-      width: 1200,
-      height: 800,
+      width: 1,
+      height: 1,
       directOwnerShortcodes: [],
     });
     expect(index.repair.map(({ id }) => id)).not.toContain(first.shortcode);
@@ -627,39 +663,39 @@ describe("image repository", () => {
     });
   });
 
-  it("deduplicates association retries while still finalizing pending uploads", async () => {
+  it("deduplicates association retries and never activates a staged upload", async () => {
     const projectId = (
       await createRepoEntity(ctx, "project", {
         name: "Idempotent photo project",
       })
     ).entityId;
-    const pending = await createPendingImageRecord(ctx.db, {
+    const uploaded = await createUploadedImageRecord(ctx.db, {
       key: `images/${crypto.randomUUID()}.jpg`,
       filename: "retry.jpg",
       contentType: "image/jpeg",
       size: 512,
     });
-    const imageId = parseEntityId("image", pending.id);
+    const imageId = parseEntityId("image", uploaded.id);
     const dbc = getDb(ctx.db);
-    await associatePendingImages(dbc, galleryBinding("project"), projectId, [
+    await associateUploadedImages(dbc, galleryBinding("project"), projectId, [
       imageId,
       imageId,
     ]);
-    await associatePendingImages(
+    await associateUploadedImages(
       dbc,
       galleryBinding("project"),
       projectId,
       [imageId],
       1,
     );
-    const appended = await createPendingImageRecord(ctx.db, {
+    const appended = await createUploadedImageRecord(ctx.db, {
       key: `images/${crypto.randomUUID()}.jpg`,
       filename: "appended.jpg",
       contentType: "image/jpeg",
       size: 512,
     });
     const appendedId = parseEntityId("image", appended.id);
-    await associatePendingImages(dbc, galleryBinding("project"), projectId, [
+    await associateUploadedImages(dbc, galleryBinding("project"), projectId, [
       imageId,
       appendedId,
     ]);
@@ -676,11 +712,32 @@ describe("image repository", () => {
       { id: imageId, sortOrder: 0 },
       { id: appendedId, sortOrder: 1 },
     ]);
-    const [stored] = await dbc
+
+    // A client-staged row's bytes were never inspected and its key is still
+    // writable by a presigned PUT: association refuses it outright.
+    const staged = await createPendingImageRecord(ctx.db, {
+      key: `images/${crypto.randomUUID()}.jpg`,
+      filename: "staged.jpg",
+      contentType: "image/jpeg",
+      size: 512,
+    });
+    const stagedId = parseEntityId("image", staged.id);
+    await expect(
+      associateUploadedImages(dbc, galleryBinding("project"), projectId, [
+        stagedId,
+      ]),
+    ).rejects.toMatchObject({ reason: "IMAGE_ATTACH_FAILED" });
+    const [stillStaged] = await dbc
       .select({ status: image.status })
       .from(image)
-      .where(eq(image.id, imageId));
-    expect(stored?.status).toBe("UPLOADED");
+      .where(eq(image.id, stagedId));
+    expect(stillStaged?.status).toBe("PENDING");
+    expect(
+      await dbc
+        .select()
+        .from(entityAttachment)
+        .where(eq(entityAttachment.imageId, stagedId)),
+    ).toHaveLength(0);
   });
 
   it("rejects unavailable pending image associations before writing", async () => {
@@ -735,7 +792,7 @@ describe("image repository", () => {
       .where(eq(image.id, ids[3]!));
 
     await expect(
-      associatePendingImages(dbc, galleryBinding("project"), projectId, ids),
+      associateUploadedImages(dbc, galleryBinding("project"), projectId, ids),
     ).rejects.toMatchObject({ reason: "REFERENCED_RECORD_MISSING" });
     expect(
       await dbc
@@ -774,13 +831,13 @@ describe("image repository", () => {
       .update(image)
       .set({ createdAt: expiredAt })
       .where(inArray(image.id, [expired.id, protectedByAssociation.id]));
-    await associatePendingImages(
+    await associateUploadedImages(
       getDb(ctx.db),
       galleryBinding("project"),
       projectId,
       [parseEntityId("image", protectedByAssociation.id)],
       0,
-      { activate: false },
+      { pendingActivatedByCaller: true },
     );
 
     expect(await countCullablePendingImages(ctx.db, 24)).toBe(1);
@@ -1007,7 +1064,7 @@ describe("image repository — purchase (charge) documents", () => {
             { timeout: 5000, interval: 20 },
           )
           .toBe(true);
-        await associatePendingImages(
+        await associateUploadedImages(
           holder,
           galleryBinding("project"),
           project.entityId,

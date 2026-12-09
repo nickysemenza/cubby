@@ -57,7 +57,7 @@ import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
@@ -784,7 +784,7 @@ const createRecipeReturningId = async (
 
     // Associate images if provided. `pendingImageIds` arrives as public
     // `IMG-` shortcodes (what `image.create_file_upload`/`image.uploadImage` hand
-    // back), resolved to uuids here since `associatePendingImages` writes
+    // back), resolved to uuids here since `associateUploadedImages` writes
     // straight into `RecipeImage.imageId`, an unbranded uuid FK. A code that
     // doesn't resolve is dropped rather than thrown on.
     if (pendingImageIds && pendingImageIds.length > 0) {
@@ -793,7 +793,7 @@ const createRecipeReturningId = async (
         "image",
         pendingImageIds,
       );
-      await associatePendingImages(
+      await associateUploadedImages(
         tx,
         galleryBinding("recipe"),
         createdRecipe.id,

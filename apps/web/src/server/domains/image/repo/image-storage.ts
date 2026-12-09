@@ -777,7 +777,6 @@ async function reserveAttachmentFile<TDatabase>(
   db: TDatabase,
   input: Pick<
     McpAttachFileInput,
-    | "entityKind"
     | "contentType"
     | "filename"
     | "expectedBytes"
@@ -787,7 +786,10 @@ async function reserveAttachmentFile<TDatabase>(
     | "sourceAssetUrl"
     | "sourceName"
     | "url"
-  >,
+  > &
+    // Absent for a standalone upload, which has no owner whose role could
+    // refuse a document yet.
+    Partial<Pick<McpAttachFileInput, "entityKind">>,
   source: AttachmentSource,
   folder: string,
 ): Promise<PreparedFileAttachment> {
@@ -805,6 +807,7 @@ async function reserveAttachmentFile<TDatabase>(
     await validateAttachmentSource(source);
   if (
     isDocument &&
+    input.entityKind !== undefined &&
     attachmentRoleForEntity(input.entityKind) !== "attachment"
   ) {
     throw createAppError(
@@ -1218,8 +1221,11 @@ const attachFileToEntityWithPorts = async <TDatabase>(
  * A staged upload's bytes after verification, copied to a server-owned key
  * under a fresh PENDING row. The staged key stays writable by its presigned
  * PUT until it expires, so nothing may keep reading it once inspected: the
- * attachment is `record`, never the staged row.
+ * attachment is `record`, or the staged row moved onto `record.key` by
+ * `adoptBoundImageUpload` — never the staged key itself.
  */
+type BoundImageUploadOutcome = "attached" | "adopted" | "unused" | "failed";
+
 export type BoundImageUpload = {
   record: PreparedFileAttachment;
   stagedImageId: ImageId;
@@ -1238,8 +1244,9 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
   uploadId: string,
   expected: Pick<
     McpAttachFileInput,
-    "entityKind" | "expectedBytes" | "expectedSha256" | "contentType"
-  > & { folder: string },
+    "expectedBytes" | "expectedSha256" | "contentType"
+  > &
+    Partial<Pick<McpAttachFileInput, "entityKind">> & { folder: string },
 ): Promise<BoundImageUpload> => {
   const source = await readStagedUpload(ports, db, uploadId);
   const record = await reserveAttachmentFile(
@@ -1275,30 +1282,34 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
 
 /**
  * Release a binding once its writer settled. `attached`: the bound copy is
- * owned, so the staged row and object go. `unused`: the writer committed
- * without it, so both go. `failed`: the writer rolled back, so only the
- * bound copy goes and the same `uploadId` stays retryable. Best-effort: an
- * unassociated PENDING row is what the pending-image cull already sweeps.
+ * owned, so the staged row and object go. `adopted`: the staged row itself
+ * moved onto the bound copy (`adoptBoundImageUpload`), so only the staged
+ * object goes. `unused`: the writer committed without it, so both go.
+ * `failed`: the writer rolled back, so only the bound copy goes and the same
+ * `uploadId` stays retryable. Best-effort: an unassociated PENDING row is what
+ * the pending-image cull already sweeps.
  */
 const releaseBoundImageUploadWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
   bound: BoundImageUpload,
-  outcome: "attached" | "unused" | "failed",
+  outcome: BoundImageUploadOutcome,
 ): Promise<void> => {
   const staged = { key: bound.stagedKey, id: bound.stagedImageId };
   const copy = { key: bound.record.key, id: bound.record.pendingImageId };
   const released =
     outcome === "attached"
       ? [staged]
-      : outcome === "failed"
-        ? [copy]
-        : [staged, copy];
+      : outcome === "adopted"
+        ? [{ key: staged.key, id: undefined }]
+        : outcome === "failed"
+          ? [copy]
+          : [staged, copy];
   for (const { key, id } of released) {
     try {
       // Object first: a row outliving its object is swept; the reverse leaks.
       await ports.objectStorage.deleteObject(key);
-      await ports.repository.deleteImages(db, [id]);
+      if (id) await ports.repository.deleteImages(db, [id]);
     } catch (error) {
       // SILENT: see the comment above — the cull reaps what this leaves.
       log.error("Failed to release bound upload", { error, outcome });

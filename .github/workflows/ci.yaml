@@ -350,12 +350,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Xcode's content-addressed compiler cache replays unchanged inputs
-      # with ordinary checkout mtimes and filesystem identities. The host
-      # tests need the macOS slice, so the FFI output carries every slice.
+      # with ordinary checkout mtimes and filesystem identities. The generic
+      # simulator build needs the sim slice and the host tests the macOS one;
+      # nothing here builds for a device, so PR CI skips that cross-compile
+      # (TestFlight still archives from its own `device` build).
       - uses: ./.github/actions/setup-apple
         id: apple
         with:
-          ffi-targets: all
+          ffi-targets: sim,mac
           workspace-filter: "cubby @cubby/schemas..."
           build-cache: "true"
       # Host build products are disposable; unchanged compiler inputs replay

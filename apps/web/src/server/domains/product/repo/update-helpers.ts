@@ -14,7 +14,7 @@ import { wasm } from "~/lib/wasm";
 import type { DrizzleTransaction } from "~/server/db";
 import {
   applyImageOrder,
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   nextImageSortOrder,
 } from "~/server/db/helpers/crud";
@@ -531,7 +531,7 @@ export async function syncProductImages(
           )
       ).map((row) => row.imageId),
     );
-    await associatePendingImages(
+    await associateUploadedImages(
       tx,
       galleryBinding("product"),
       productId,

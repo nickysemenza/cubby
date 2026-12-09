@@ -5,7 +5,11 @@ description: >-
   slices, install the Apple tools with an optional SPM clone cache, and restore
   the shared simulator compilation cache.
 inputs:
-  ffi-targets: { required: true, description: build-rust.sh target set }
+  ffi-targets:
+    {
+      required: true,
+      description: "build-rust.sh slices: all, or a comma-separated subset of sim,device,mac",
+    }
   ffi-profile: { default: release, description: build-rust.sh Cargo profile }
   node: { default: "true", description: Install Node and the workspace }
   wasm: { default: "false", description: setup-node-with-deps wasm mode }
@@ -54,19 +58,17 @@ runs:
         workspace-filter: ${{ inputs.workspace-filter }}
 
     - name: Configure Apple Rust build
+      id: rust
       shell: bash
       env:
         TARGETS: ${{ inputs.ffi-targets }}
         PROFILE: ${{ inputs.ffi-profile }}
       run: |
         set -euo pipefail
-        case "$TARGETS" in
-          all | sim | device | mac) ;;
-          *)
-            echo "::error::ffi-targets must be one of all|sim|device|mac"
-            exit 1
-            ;;
-        esac
+        if [[ ! "$TARGETS" =~ ^(all|(sim|device|mac)(,(sim|device|mac))*)$ ]]; then
+          echo "::error::ffi-targets must be all or a comma-separated subset of sim,device,mac"
+          exit 1
+        fi
         case "$PROFILE" in
           release | dist) ;;
           *)
@@ -74,8 +76,13 @@ runs:
             exit 1
             ;;
         esac
+        target_dir="target-${TARGETS//,/-}-$PROFILE"
+        echo "target-dir=$target_dir" >> "$GITHUB_OUTPUT"
         {
-          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target-$TARGETS-$PROFILE"
+          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/$target_dir"
+          # build-rust.sh runs a cached generator from here, or copies a
+          # freshly built one here for the save step below.
+          echo "CUBBY_UNIFFI_BINDGEN=$RUNNER_TEMP/uniffi-bindgen/uniffi-bindgen"
           echo "CUBBY_FFI_PROFILE=$PROFILE"
           echo "CUBBY_FFI_TARGETS=$TARGETS"
           echo "CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}"
@@ -101,7 +108,7 @@ runs:
       run: |
         set -euo pipefail
         fingerprint="$(node scripts/ensure.ts apple-ffi --fingerprint)"
-        echo "key=apple-ffi-output-v1-${RUNNER_OS}-${CUBBY_FFI_TARGETS}-${CUBBY_FFI_PROFILE}-${fingerprint}" >> "$GITHUB_OUTPUT"
+        echo "key=apple-ffi-output-v1-${RUNNER_OS}-${CUBBY_FFI_TARGETS//,/-}-${CUBBY_FFI_PROFILE}-${fingerprint}" >> "$GITHUB_OUTPUT"
         echo "CUBBY_FFI_SETUP_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
 
     - name: Restore target-specific Apple FFI output
@@ -119,25 +126,47 @@ runs:
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       with:
-        workspaces: . -> target-${{ inputs.ffi-targets }}-${{ inputs.ffi-profile }}
-        key: apple-ffi-${{ inputs.ffi-targets }}-${{ inputs.ffi-profile }}
+        workspaces: . -> ${{ steps.rust.outputs.target-dir }}
+        key: apple-ffi-${{ steps.rust.outputs.target-dir }}
         cache-on-failure: false
+
+    # The generator depends only on uniffi's Cargo closure and the compiler, so
+    # it survives most cubby-ffi changes that miss the output cache above;
+    # compiling it took ~45s locally even unoptimized.
+    - name: Compute uniffi-bindgen cache key
+      id: bindgen-key
+      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "key=uniffi-bindgen-v1-${RUNNER_OS}-$(node scripts/ensure.ts apple-ffi --bindgen-fingerprint)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached uniffi-bindgen
+      id: bindgen-cache
+      if: steps.ffi-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ runner.temp }}/uniffi-bindgen
+        key: ${{ steps.bindgen-key.outputs.key }}
 
     - name: Install requested Apple Rust targets
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
-        case "$CUBBY_FFI_TARGETS" in
-          all) rustup target add aarch64-apple-ios aarch64-apple-ios-sim ;;
-          sim) rustup target add aarch64-apple-ios-sim ;;
-          device) rustup target add aarch64-apple-ios ;;
-          mac) : ;;
-        esac
+        slices="${CUBBY_FFI_TARGETS/#all/device,sim,mac}"
+        triples=()
+        for slice in ${slices//,/ }; do
+          case "$slice" in
+            sim) triples+=(aarch64-apple-ios-sim) ;;
+            device) triples+=(aarch64-apple-ios) ;;
+            mac) ;; # the host toolchain's own target
+          esac
+        done
+        if ((${#triples[@]})); then rustup target add "${triples[@]}"; fi
 
     # CI and journeys install Nx; archive jobs build before installing JS
     # deps. Reuse the shared artifact cache whenever the workspace is available.
     - name: Build target-specific Apple FFI
+      id: ffi-build
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
@@ -149,6 +178,10 @@ runs:
           node scripts/ensure.ts apple-ffi
         else
           node scripts/ensure.ts apple-ffi --build
+        fi
+        # An Nx cache replay never runs build-rust.sh, so no generator exists.
+        if [[ -x "$CUBBY_UNIFFI_BINDGEN" ]]; then
+          echo "bindgen-ready=true" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Check committed UniFFI bindings
@@ -164,6 +197,16 @@ runs:
           apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework
           apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
         key: ${{ steps.fingerprint.outputs.key }}
+
+    - name: Save cached uniffi-bindgen
+      if: >-
+        success() && steps.bindgen-cache.outcome == 'success' &&
+        steps.bindgen-cache.outputs.cache-hit != 'true' &&
+        steps.ffi-build.outputs.bindgen-ready == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ runner.temp }}/uniffi-bindgen
+        key: ${{ steps.bindgen-key.outputs.key }}
 
     # The host package build doesn't need XcodeGen.
     - name: Install XcodeGen

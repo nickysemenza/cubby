@@ -4,17 +4,34 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
 
+const SLICES = ["device", "sim", "mac"];
+
+/**
+ * `all`, or a comma-separated subset of the build-rust.sh slices: PR CI needs
+ * only `sim,mac` (simulator build + macOS host tests); TestFlight archives
+ * build `device` or `mac` alone.
+ */
+function checkAppleFfiTargets(targets: string) {
+  const slices = targets === "all" ? SLICES : targets.split(",");
+  if (
+    slices.some((slice) => !SLICES.includes(slice)) ||
+    new Set(slices).size !== slices.length
+  )
+    throw new Error(
+      `CUBBY_FFI_TARGETS must be all or a comma-separated subset of ${SLICES.join(",")}, got ${targets}`,
+    );
+}
+
 export function appleFfiFingerprint(
   profile = process.env.CUBBY_FFI_PROFILE ?? "release",
   targets = process.env.CUBBY_FFI_TARGETS ?? "all",
 ) {
-  if (!["all", "sim", "device", "mac"].includes(targets))
-    throw new Error(
-      `CUBBY_FFI_TARGETS must be one of all|sim|device|mac, got ${targets}`,
-    );
+  checkAppleFfiTargets(targets);
+  // The bindgen package generates the committed Swift shim, so its graph is
+  // an input of the artifact even though it never links into a slice.
   return rustFingerprint(
     join(ROOT, "Cargo.toml"),
-    ["cubby-ffi"],
+    ["cubby-ffi", "cubby-ffi-bindgen"],
     [
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
       readFileSync(join(ROOT, "scripts/ensure.ts"), "utf8"),
@@ -24,14 +41,37 @@ export function appleFfiFingerprint(
       `profile=${profile}`,
       `targets=${targets}`,
     ],
-    ["cubby-ffi/cli"],
   );
 }
+
+/**
+ * The uniffi-bindgen executable alone: its own Cargo closure, compiler and
+ * build script, never cubby-ffi's sources or the FFI target set. CI caches the
+ * tool under this key so an FFI rebuild skips compiling uniffi_bindgen. The
+ * target directory is an output location, not an input, so every FFI job
+ * shares one tool.
+ */
+const uniffiBindgenFingerprint = () =>
+  rustFingerprint(
+    join(ROOT, "Cargo.toml"),
+    ["cubby-ffi-bindgen"],
+    [
+      readFileSync(fileURLToPath(import.meta.url), "utf8"),
+      readFileSync(join(ROOT, "apps/apple/scripts/build-rust.sh"), "utf8"),
+      command("uname", ["-m"]),
+    ],
+    [],
+    ["CARGO_TARGET_DIR"],
+  );
 
 export function prepareAppleFfi(
   mode: string | undefined,
   runTarget: () => void,
 ) {
+  if (mode === "--bindgen-fingerprint") {
+    console.log(uniffiBindgenFingerprint());
+    return;
+  }
   const profile = process.env.CUBBY_FFI_PROFILE ?? "release";
   const targets = process.env.CUBBY_FFI_TARGETS ?? "all";
   const key = appleFfiFingerprint(profile, targets);

@@ -13,21 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # (`ai-usage` would compile the cookbook crate into every Apple target), and
 # without `wasm` recipebridge links no wasm-bindgen, js-sys or tsify.
 recipebridge = { path = "../recipebridge", default-features = false }
-uniffi = "0.33"
-
-# `cli` pulls in `uniffi_bindgen` + `clap`, needed only by the `uniffi-bindgen`
-# binary below. Gating it behind a feature (off by default) keeps the three
-# release cross-builds (aarch64-apple-ios, -ios-sim, -darwin) from compiling
-# the entire bindgen toolchain for every target — measured, that cost one
-# target 16+ minutes it didn't need. Only the host build that generates
-# bindings turns this feature on.
-[features]
-cli = ["uniffi/cli"]
-
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/bin/uniffi-bindgen.rs"
-required-features = ["cli"]
+uniffi.workspace = true
 
 # The shared no-panic gate (see the workspace Cargo.toml). UniFFI's
 # catch_unwind turns a Rust panic into a thrown Swift error, but only as a last

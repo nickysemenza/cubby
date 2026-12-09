@@ -31,7 +31,7 @@ import {
   withTransactionOn,
 } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   batchUpdateWithCaseWhen,
   galleryBinding,
   updateLiveAndReturn,
@@ -324,7 +324,7 @@ const createTaskWithOutput = async <TOutput>(
         "image",
         data.pendingImageIds,
       );
-      await associatePendingImages(
+      await associateUploadedImages(
         tx,
         galleryBinding("task"),
         created.id,
