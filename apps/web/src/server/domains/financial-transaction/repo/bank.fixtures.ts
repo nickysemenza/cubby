@@ -1,3 +1,4 @@
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { financialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { minorToMoney } from "@cubby/shared";
 import { eq, or, sql, type SQL } from "drizzle-orm";
@@ -16,6 +17,7 @@ import {
 export async function seedBankTransaction(
   db: Database,
   values: Omit<typeof financialTransaction.$inferInsert, "shortcode">,
+  actor: ActorContext = systemActor(),
 ) {
   const [account] = await repositoryQueries(db)
     .select({ shortcode: financialAccount.shortcode })
@@ -41,7 +43,7 @@ export async function seedBankTransaction(
   const [row] = await createBankTransactions(
     db,
     [{ data: input, accountId: values.accountId }],
-    TEST_ACTOR,
+    actor,
   );
   if (!row)
     throw new Error("Synthetic bank event did not produce a transaction");
@@ -54,7 +56,7 @@ export async function seedBankTransaction(
           values: { spendingCategoryId: values.spendingCategoryId },
         },
       ],
-      TEST_ACTOR,
+      actor,
     );
   const {
     id: _id,
@@ -92,7 +94,7 @@ export async function seedBankTransaction(
       values.ledgerTransferId,
       {},
       [...existing.map((row) => row.id), row.id],
-      TEST_ACTOR,
+      actor,
     );
   }
   const [saved] = await repositoryQueries(db)

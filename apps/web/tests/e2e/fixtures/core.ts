@@ -26,7 +26,7 @@ import {
 } from "#web/tooling/factories/build.ts";
 import { buildKernelContext } from "#web/tooling/scenarios/context.ts";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
+import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { e2eFaker } from "../support/e2e-helpers";
 
