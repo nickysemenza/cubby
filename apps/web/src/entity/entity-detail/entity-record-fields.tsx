@@ -228,10 +228,8 @@ export function fieldRecorded<E extends GenericDetailEntity>(
     return true;
   if (field.display.itemsPath)
     return hasValue(readPathValue(record, field.display.itemsPath));
-  return (
-    field.readKey === null ||
-    hasValue(readPathValue(record, field.display.readPath ?? field.readKey))
-  );
+  const path = field.display.readPath ?? field.readKey;
+  return path === null || hasValue(readPathValue(record, path));
 }
 
 /**

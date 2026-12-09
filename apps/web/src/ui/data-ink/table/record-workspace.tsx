@@ -8,6 +8,10 @@ import {
   useState,
 } from "react";
 
+import {
+  OVERFLOW_FADE_X,
+  useOverflowFade,
+} from "~/lib/hooks/use-overflow-fade";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
 import { Kbd } from "~/ui/primitives/kbd";
@@ -359,11 +363,14 @@ function DossierTabs({
     button.focus();
     onSelect(id);
   };
+  const navRef = useRef<HTMLElement | null>(null);
+  useOverflowFade(navRef);
   return (
     <nav
+      ref={navRef}
       aria-label="Record sections"
       data-dossier-tabs=""
-      className="record-tabs"
+      className={cn("record-tabs", OVERFLOW_FADE_X)}
     >
       {tabs.map((tab) => (
         <button

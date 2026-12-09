@@ -7,6 +7,7 @@ import {
 } from "@cubby/schemas/entity-manifest";
 import {
   kernelActorLabel,
+  kernelStageLabel,
   machineryCountLine,
 } from "@cubby/schemas/field-envelope-presentation";
 import type { Machinery } from "@cubby/schemas/kernel/machinery";
@@ -367,14 +368,25 @@ function RecordGapsSection<E extends GenericDetailEntity>({
 
       {machinery ? (
         <div data-machinery-state className="grid min-w-0 gap-1 break-words">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <MachineryStage read={machinery} />
-            {statusLine ? (
-              <span className="text-xs text-muted-foreground">
-                {statusLine}
-              </span>
-            ) : null}
-          </div>
+          {(() => {
+            const stageWord = kernelStageLabel(machinery.stage);
+            const merged =
+              statusLine !== null &&
+              statusLine.toLowerCase().startsWith(stageWord.toLowerCase());
+            return (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <MachineryStage
+                  read={machinery}
+                  label={merged ? statusLine : undefined}
+                />
+                {statusLine && !merged ? (
+                  <span className="text-xs text-muted-foreground">
+                    {statusLine}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })()}
           {singleAction ? (
             <div>
               <Button

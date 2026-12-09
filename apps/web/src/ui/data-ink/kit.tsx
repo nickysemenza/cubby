@@ -302,7 +302,17 @@ export function RankedBarBreakdown<T extends BarDatum>({
           ? { ...nivoCurrencyAxis, format: axisBottomFormat }
           : nivoCurrencyAxis
       }
-      axisLeft={{ tickSize: 0, tickPadding: 8, renderTick }}
+      axisLeft={{
+        tickSize: 0,
+        tickPadding: 8,
+        renderTick,
+        format: renderTick
+          ? undefined
+          : (value: string | number) => {
+              const text = String(value);
+              return text.length > 26 ? `${text.slice(0, 25)}…` : text;
+            },
+      }}
       enableLabel={showValueLabel}
       label={
         showValueLabel

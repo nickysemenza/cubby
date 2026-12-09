@@ -27,9 +27,15 @@ function avatarToneIndex(id: string): number {
   return Math.abs(hash) % AVATAR_TONES.length;
 }
 
-/** "Alex Rivera" → "AR"; "Sam" → "SA"; empty → "?". */
+/**
+ * "Alex Rivera" → "AR"; "Sam" → "SA"; "Sam · Household" → "SA"; empty → "?".
+ * A " · " qualifier and punctuation-only tokens never contribute a letter.
+ */
 export function personInitials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
+  const words = (name.split(" · ")[0] ?? name)
+    .trim()
+    .split(/\s+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word));
   if (words.length === 0) return "?";
   const letters =
     words.length === 1
@@ -41,17 +47,21 @@ export function personInitials(name: string): string {
 /**
  * A 20px initials disc before a person's name — room for two capitals
  * without clipping. Decorative: the name beside
- * it is the accessible label.
+ * it is the accessible label. `compact` and `pill` discs (14–18px) scale the
+ * initials down optically so two capitals sit inside the circle.
  */
 export function PersonAvatar({
   id,
   name,
+  size = "default",
   className,
 }: {
   id: string;
   name: string;
+  size?: "compact" | "pill" | "default";
   className?: string;
 }) {
+  const initials = personInitials(name);
   return (
     <Avatar
       aria-hidden
@@ -65,7 +75,13 @@ export function PersonAvatar({
           AVATAR_TONES[avatarToneIndex(id)],
         )}
       >
-        {personInitials(name)}
+        {size === "default" ? (
+          initials
+        ) : (
+          <span className="inline-block scale-[0.76] leading-none">
+            {initials}
+          </span>
+        )}
       </AvatarFallback>
     </Avatar>
   );

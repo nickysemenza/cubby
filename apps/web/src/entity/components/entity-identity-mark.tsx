@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { EntityCover } from "~/entity/components/entity-cover";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 
+import { useMemberFullName } from "./member-full-name";
 import { RecordEmoji } from "./record-emoji";
 
 export type EntityIdentityMarkSize =
@@ -24,6 +25,21 @@ const MARK_SIZE = {
 } as const satisfies Record<EntityIdentityMarkSize, number>;
 
 const containedEntities = new Set<Entity>(["product", "vendor", "cookbook"]);
+
+/** A person's initials from their login's full name when one is cached. */
+function MemberAvatar({
+  id,
+  name,
+  ...props
+}: {
+  id: string;
+  name: string;
+  size: "compact" | "pill" | "default";
+  className?: string;
+}) {
+  const fullName = useMemberFullName(id, name) ?? name;
+  return <PersonAvatar id={id} name={fullName} {...props} />;
+}
 
 /**
  * Progressive identity shared by entity record links: the record's own emoji,
@@ -60,9 +76,10 @@ export function EntityIdentityMark({
   const box = fluid ? undefined : { width: pixels, height: pixels };
   const fallbackMark =
     entity === "ledgerParty" && id && name ? (
-      <PersonAvatar
+      <MemberAvatar
         id={id}
         name={name}
+        size={size === "compact" ? "compact" : fluid ? "pill" : "default"}
         className={
           size === "compact"
             ? "size-3.5"

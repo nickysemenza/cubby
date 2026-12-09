@@ -433,14 +433,20 @@ function DriftApproval({
 export function MachineryStage({
   read,
   size,
+  label,
 }: {
   read: Machinery;
   size?: "row" | "header";
+  /** Optional stage-specific wording when it already carries the stage word. */
+  label?: string;
 }) {
   return (
     <StateBadge
       size={size}
-      option={{ label: kernelStageLabel(read.stage), stage: read.stage }}
+      option={{
+        label: label ?? kernelStageLabel(read.stage),
+        stage: read.stage,
+      }}
       phase="active"
     />
   );
