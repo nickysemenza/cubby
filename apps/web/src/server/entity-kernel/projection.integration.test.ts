@@ -126,8 +126,11 @@ describe("entity kernel search projections", () => {
     expect(published).toContainEqual(
       expect.objectContaining({
         kind: "derived_catch_up",
-        entity: "ingredient",
-        recordId: entityId,
+        cursor: expect.objectContaining({
+          dirtySearchRefs: expect.arrayContaining([
+            { entityKind: "ingredient", entityId },
+          ]),
+        }),
       }),
     );
     await drainDerivedRefreshFrontier(ctx.db);

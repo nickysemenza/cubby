@@ -218,7 +218,7 @@ export async function commitOrderEvidence(
     SELECT DISTINCT p.id AS "purchaseId", account.id AS "vendorAccountId"
     FROM jsonb_to_recordset(${JSON.stringify(
       outcomes.flatMap((row) =>
-        row.purchaseId
+        row.status === "settled" && row.purchaseId
           ? [{ observationId: row.observationId, purchaseId: row.purchaseId }]
           : [],
       ),
