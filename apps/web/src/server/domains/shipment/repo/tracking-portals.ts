@@ -5,7 +5,7 @@ import {
   normalizeTrackingNumber,
   TRACKING_PARAMS,
   TRACKING_TOKEN,
-} from "./carrier-recognition";
+} from "~/server/domains/shipment/repo/carrier-recognition";
 
 /**
  * Pure URL vocabulary for public parcel tracking: which Email links name

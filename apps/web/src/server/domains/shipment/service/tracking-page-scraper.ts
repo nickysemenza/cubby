@@ -2,6 +2,7 @@ import type {
   shipmentEventKind,
   TrackingPageExtraction,
 } from "@cubby/schemas/shipment-evidence";
+import { normalizeShipmentTrackingNumber as normalizeTrackingNumber } from "@cubby/schemas/shipment-fields";
 import { getErrorMessage } from "@cubby/shared";
 import {
   ExternalFetchError,
@@ -25,7 +26,6 @@ import {
   labelledDay,
 } from "~/server/domains/purchase-import/repo/gmail/carrier-email-parsers";
 import { jsonLdSignals } from "~/server/domains/purchase-import/repo/gmail/structured-signals";
-import { normalizeTrackingNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import {
   isUnsafeTrackingTarget,
   redactTrackingUrl,
