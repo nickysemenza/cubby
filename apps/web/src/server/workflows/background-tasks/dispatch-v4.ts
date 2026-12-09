@@ -310,10 +310,24 @@ async function runBackgroundJobV4(
     }
     case "derived_catch_up": {
       const claim = makeDirectClaim(db);
+      const initialCursor =
+        message.cursor ??
+        (message.entity && message.recordId
+          ? {
+              phase: "recipe_totals",
+              afterRecipeId: null,
+              kindIndex: 0,
+              skippedIds: [],
+              dirtySearchRefs: [
+                { entityKind: message.entity, entityId: message.recordId },
+              ],
+              processed: 0,
+            }
+          : null);
       const res = await catchUpDerivedPage(
         db,
         derivedComputes,
-        message.cursor ?? null,
+        initialCursor,
         claim,
       );
       if (res.publish) await claim.fenced(res.publish);

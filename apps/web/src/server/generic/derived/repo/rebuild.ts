@@ -360,15 +360,18 @@ export async function requestDerivedCatchUp(
         ...items.map((item) => item.dirtySearchRefs),
       );
       if (requestedDirty.length > 0) {
-        for (const ref of requestedDirty) {
-          const enqueued = await enqueueBackgroundJob({
-            version: BACKGROUND_JOB_MESSAGE_VERSION,
-            kind: "derived_catch_up",
-            entity: ref.entityKind,
-            recordId: ref.entityId,
-          });
-          if (enqueued) scheduled = true;
-        }
+        scheduled = await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "derived_catch_up",
+          cursor: {
+            phase: "recipe_totals",
+            afterRecipeId: null,
+            kindIndex: 0,
+            skippedIds: [],
+            dirtySearchRefs: requestedDirty,
+            processed: 0,
+          },
+        });
         return;
       }
       scheduled = await enqueueBackgroundJob({
