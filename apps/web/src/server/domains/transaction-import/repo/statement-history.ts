@@ -62,7 +62,11 @@ export type HistoryNeighbor = {
   amount: string;
 };
 
-type HistoryHead = HistoryNeighbor & { observationId: string; code: string };
+type HistoryHead = HistoryNeighbor & {
+  observationId: string;
+  code: string;
+  ownershipConflict: boolean;
+};
 
 /**
  * Reads occurrences in shortcode order after `after` until `pageSize` rows
@@ -281,7 +285,9 @@ export async function acceptStatementHistory(
         return false;
       }
       const reason = row.reason ?? (!account ? "unresolved_account" : null);
-      if (reason || !account || !row.head) {
+      const historicalAttachCandidate =
+        !history.preview && reason === "ownership_conflict";
+      if ((reason && !historicalAttachCandidate) || !account || !row.head) {
         const key = reason ?? "no_current_observation";
         skipped[key] = (skipped[key] ?? 0) + 1;
         return false;
@@ -294,6 +300,7 @@ export async function acceptStatementHistory(
         date: row.date,
         source: row.source,
         amount: row.amount,
+        ownershipConflict: historicalAttachCandidate,
       });
       return true;
     };
@@ -384,6 +391,7 @@ export async function acceptStatementHistory(
           actor,
           skipDownstream: true,
           preloadedAccounts: roster,
+          requireHistoricalAttach: head.ownershipConflict,
         }),
       async (_head, outcome) => {
         if (!outcome.needsPurchaseReconcile) return;
