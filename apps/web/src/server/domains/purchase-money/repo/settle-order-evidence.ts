@@ -5,22 +5,12 @@ import type { sourceOrderObservation } from "~/server/db/schema";
 import { orderEventKey } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   reconcilePurchaseOrder,
+  type OrderReconcileGap,
+  type OrderRelatedPaymentOutcome,
   type ReconcilePurchaseOrderResult,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 
-export type SettleOrderGap = {
-  kind: "decision" | "unsupported" | "evidence" | "time";
-  input: string;
-  actor: string;
-  workClass: string;
-  holdKind: string | null;
-  cause: string;
-  roster: string;
-  since: string;
-  until: string | null;
-  actions: readonly unknown[];
-  inputHash: string | null;
-};
+export type SettleOrderGap = OrderReconcileGap;
 
 export type SettleOrderOutcome = {
   scope: { kind: "purchaseEvent"; key: string };
@@ -33,14 +23,35 @@ export type SettleOrderOutcome = {
   result: ReconcilePurchaseOrderResult;
 };
 
-function outcomeFromResult(
+function paymentOutcomesFor(
   order: typeof sourceOrderObservation.$inferSelect,
   result: ReconcilePurchaseOrderResult,
-): SettleOrderOutcome {
+  paymentOutcomes: readonly OrderRelatedPaymentOutcome[] | undefined,
+): SettleOrderOutcome[] {
+  if (!paymentOutcomes?.length) return [];
+  const purchaseId =
+    "purchaseId" in result
+      ? (result.purchaseId ?? order.purchaseId ?? null)
+      : (order.purchaseId ?? null);
+  return paymentOutcomes.map(({ paymentKey, gap }) => ({
+    scope: { kind: "purchaseEvent" as const, key: paymentKey },
+    observationId: order.id,
+    purchaseId,
+    status: "waiting" as const,
+    gaps: [gap],
+    result,
+  }));
+}
+
+function outcomesFromResult(
+  order: typeof sourceOrderObservation.$inferSelect,
+  result: ReconcilePurchaseOrderResult,
+): SettleOrderOutcome[] {
   const scope = { kind: "purchaseEvent" as const, key: orderEventKey(order) };
+  let primary: SettleOrderOutcome;
   switch (result.kind) {
     case "conservation_mismatch":
-      return {
+      primary = {
         scope,
         observationId: order.id,
         purchaseId: result.purchaseId ?? order.purchaseId ?? null,
@@ -49,8 +60,28 @@ function outcomeFromResult(
         error: result.reason,
         result,
       };
+      break;
+    case "conflict": {
+      const gaps = result.gaps ?? [];
+      const hasActionableDecisionGap = gaps.some(
+        (gap) => gap.kind === "decision" && gap.actions.length > 0,
+      );
+      primary = {
+        scope,
+        observationId: order.id,
+        purchaseId: result.purchaseId ?? order.purchaseId ?? null,
+        status: hasActionableDecisionGap ? "waiting" : "conflict",
+        gaps,
+        error: hasActionableDecisionGap
+          ? undefined
+          : (gaps[0]?.input ?? result.reason),
+        disagreements: result.disagreements,
+        result,
+      };
+      break;
+    }
     case "ambiguous":
-      return {
+      primary = {
         scope,
         observationId: order.id,
         purchaseId: order.purchaseId ?? null,
@@ -73,12 +104,13 @@ function outcomeFromResult(
         ],
         result,
       };
+      break;
     case "created_from_order":
     case "enriched_bank_purchase":
     case "merged_duplicate":
     case "allocated_existing":
     case "created_from_transaction":
-      return {
+      primary = {
         scope,
         observationId: order.id,
         purchaseId: result.purchaseId,
@@ -86,8 +118,9 @@ function outcomeFromResult(
         gaps: [],
         result,
       };
+      break;
     case "noop":
-      return {
+      primary = {
         scope,
         observationId: order.id,
         purchaseId: result.purchaseId ?? order.purchaseId ?? null,
@@ -95,7 +128,13 @@ function outcomeFromResult(
         gaps: [],
         result,
       };
+      break;
   }
+  const related =
+    "paymentOutcomes" in result
+      ? paymentOutcomesFor(order, result, result.paymentOutcomes)
+      : [];
+  return [primary, ...related];
 }
 
 /**
@@ -115,7 +154,7 @@ export async function settleOrderEvidence(
       { kind: "order", observationId: order.id },
       { actor: options?.actor },
     );
-    outcomes.push(outcomeFromResult(order, result));
+    outcomes.push(...outcomesFromResult(order, result));
   }
   return outcomes;
 }

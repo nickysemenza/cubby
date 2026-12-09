@@ -413,21 +413,7 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       },
       actor,
     );
-    await executeEntity(kernel, {
-      action: "create",
-      entity: "financialTransaction",
-      data: buildEntity("financialTransaction", {
-        accountId: parseShortcodeFor("financialAccount", account.shortcode),
-        amount: 42.5,
-        kind: "purchase",
-        status: "posted",
-        postedDate: "2026-09-12",
-        merchant: names.name,
-        rawDescription: names.sourceTransactionRecord.rawDescription,
-        sourceRefs: [{ source, externalId: evidence.chargeKey }],
-      }),
-    });
-    const transaction = await getRelationalDb(
+    let transaction = await getRelationalDb(
       database,
     ).query.financialTransaction.findFirst({
       where: {
@@ -441,6 +427,36 @@ async function createConvergenceHarness(ctx: TestDbContext) {
           ),
       },
     });
+    if (!transaction) {
+      await executeEntity(kernel, {
+        action: "create",
+        entity: "financialTransaction",
+        data: buildEntity("financialTransaction", {
+          accountId: parseShortcodeFor("financialAccount", account.shortcode),
+          amount: 42.5,
+          kind: "purchase",
+          status: "posted",
+          postedDate: "2026-09-12",
+          merchant: names.name,
+          rawDescription: names.sourceTransactionRecord.rawDescription,
+          sourceRefs: [{ source, externalId: evidence.chargeKey }],
+        }),
+      });
+      transaction = await getRelationalDb(
+        database,
+      ).query.financialTransaction.findFirst({
+        where: {
+          RAW: (table: PgTable) =>
+            relationalSql(
+              table,
+              and(
+                eq(schema.financialTransaction.accountId, cardId),
+                notDeleted(schema.financialTransaction),
+              ),
+            ),
+        },
+      });
+    }
     if (!transaction) throw new Error("Imported statement transaction missing");
     const receipt = retailerDone
       ? await getRelationalDb(database).query.purchase.findFirst({
@@ -459,6 +475,42 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       : undefined;
     if (retailerDone && !receipt)
       throw new Error("Reviewed retailer Purchase missing");
+    const existingAllocations = await database
+      .select({ purchaseId: schema.financialTransactionAllocation.purchaseId })
+      .from(schema.financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            schema.financialTransactionAllocation.transactionId,
+            transaction.id,
+          ),
+          notDeleted(schema.financialTransactionAllocation),
+        ),
+      );
+    if (existingAllocations.length > 0) {
+      const [allocatedPurchase] = await database
+        .select({
+          id: schema.purchase.id,
+          shortcode: schema.purchase.shortcode,
+        })
+        .from(schema.purchase)
+        .where(
+          and(
+            eq(schema.purchase.id, existingAllocations[0]!.purchaseId),
+            notDeleted(schema.purchase),
+          ),
+        );
+      if (!allocatedPurchase)
+        throw new Error("Eagerly reconciled Purchase missing");
+      if (receipt) {
+        expect(allocatedPurchase.id).toBe(receipt.id);
+      }
+      bookedPurchaseCode = parseShortcodeFor(
+        "purchase",
+        allocatedPurchase.shortcode,
+      );
+      return;
+    }
     const review = await previewFinancialBooking(
       db,
       financialBookingInput.parse({

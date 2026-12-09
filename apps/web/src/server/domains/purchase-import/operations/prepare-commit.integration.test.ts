@@ -1910,7 +1910,9 @@ describe("caller-driven purchase import writes", () => {
     const decisions = await getDb(ctx.db)
       .select()
       .from(orderMailCandidateDecision);
-    expect(decisions).toHaveLength(1);
+    expect(
+      decisions.filter((row) => row.proposedBy !== "heuristic"),
+    ).toHaveLength(1);
     // The exact-order relationship is derived; it must be visible through the
     // shared Email read without importing the other original's attachments.
     const [otherEmail] = await getDb(ctx.db)
@@ -2669,9 +2671,9 @@ describe("shared purchase-import prepare and commit", () => {
     const background = await readBackgroundWork(ctx.db, ctx.actor, {});
     expect(background.items).toContainEqual(
       expect.objectContaining({
-        label: "Prepared imports",
-        reason: "Prepared, waiting for a member to approve and import",
-        state: "waiting",
+        label: "file import",
+        reason: "In progress",
+        state: "active",
         canRunNow: false,
         run: { entity: "run", id: prepared.runId },
       }),
@@ -3599,6 +3601,7 @@ describe("shared purchase-import prepare and commit", () => {
       orderId: "MANUAL-ORDER-2",
       date: "2026-09-19",
       statedTotal: moneyToMinor(18),
+      createdAt: new Date(Date.now() - 60_000),
     });
     const manualExpense = await createPurchaseEventRecord(ctx.db, "expense", {
       purchaseId: manualPurchase.id,

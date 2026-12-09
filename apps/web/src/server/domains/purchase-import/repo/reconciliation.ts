@@ -1,3 +1,4 @@
+import { suggestionStatus } from "@cubby/schemas/ai";
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
@@ -64,6 +65,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import {
@@ -129,10 +131,7 @@ import {
   workAcceptedOrderOwnersFor,
   workPurchaseOwners,
 } from "~/server/domains/purchase/repo/work-owners";
-import {
-  answerImportReview,
-  reviseImportReview,
-} from "~/server/domains/run/repo/import-review-gaps";
+import { answerImportReview } from "~/server/domains/run/repo/import-review-gaps";
 import {
   importReviewColumns,
   importReviewGap,
@@ -1117,15 +1116,74 @@ export async function prepareSourceOrderReconciliation(
         "PURCHASE_IMPORT_REVIEW_STALE",
         "The source finding changed while preparing the preview.",
       );
-    await reviseImportReview(tx, input.id, {
-      proposedFix: proposedImportFix.parse({
+    await appendRevisedImportReview(
+      tx,
+      input.id,
+      proposedImportFix.parse({
         ...publication.fix,
         reviewedFingerprint: publication.review.reviewedFingerprint,
         review: publication.review,
       }),
-    });
+    );
   });
   return prepared.out;
+}
+
+const storedImportReviewDecisionValue = z
+  .object({
+    review: z.record(z.string(), z.unknown()).optional(),
+  })
+  .loose();
+
+/** Append a revised pending import-review Decision without violating Decision insert-only guards. */
+async function appendRevisedImportReview(
+  tx: DrizzleTransaction,
+  id: string,
+  proposedFix: z.infer<typeof proposedImportFix>,
+) {
+  const slot = `work:import-review:${id}`;
+  const pendingStatus = sqlEnumConstant(suggestionStatus, "pending");
+  const [latest] = await tx
+    .select({
+      subject: decision.subject,
+      value: decision.value,
+      at: decision.at,
+    })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.slot, slot),
+        eq(decision.field, "importReview"),
+        eq(decision.channel, "assignment"),
+        sql`${decision.value}->>'status' = ${pendingStatus}`,
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id))
+    .limit(1);
+  if (!latest) return;
+  const parsed = storedImportReviewDecisionValue.safeParse(latest.value);
+  if (!parsed.success) return;
+  const prev = parsed.data;
+  const prevReview = prev.review ?? {};
+  const nextAt = new Date(Math.max(Date.now(), latest.at.getTime() + 1));
+  await tx.insert(decision).values({
+    channel: "assignment",
+    kind: "set",
+    field: "importReview",
+    subject: latest.subject,
+    slot,
+    actorKind: "system",
+    actorId: null,
+    at: nextAt,
+    value: jsonSnapshot.parse({
+      ...prev,
+      status: suggestionStatus.enum.pending,
+      review: {
+        ...prevReview,
+        proposedFix,
+      },
+    }),
+  });
 }
 
 /** Verify directly that a zero-delta line replacement conserves every party's beneficiary and funder cents. */
@@ -1384,7 +1442,7 @@ export async function commitSourceOrderReconciliation(
   };
   // Save the applied approval onto the finding for idempotent command replay.
   if (retained || !fix.review)
-    await reviseImportReview(tx, approval.id, { proposedFix: approved });
+    await appendRevisedImportReview(tx, approval.id, approved);
   if (fix.retainedPreparation) {
     if (!state.association || current.resolution.kind !== "replace_lines")
       throw new Error(
@@ -1542,6 +1600,7 @@ async function applySourceOrderReconciliation(
   }> = [];
   const directExpenseCreates: Array<{
     lineIndex: number;
+    stableLine: string;
     values: Omit<typeof expense.$inferInsert, "id" | "shortcode">;
     allocations: Array<{
       role: (typeof expenseAttribution.$inferInsert)["role"];
@@ -1616,6 +1675,7 @@ async function applySourceOrderReconciliation(
         // SAFETY: `planReconciliationLine` guarantees all required Expense insert columns for newly created lines.
         directExpenseCreates.push({
           lineIndex: entry.binding.lineIndex,
+          stableLine,
           values: {
             purchaseId: target.id,
             ...typedFields,
@@ -1673,6 +1733,7 @@ async function applySourceOrderReconciliation(
       actor,
     );
   }
+  const createdLineRecordDecisions: ReconciliationDecisionInput[] = [];
   for (const createItem of directExpenseCreates) {
     const createdExpense = await createPurchaseEventRecord(
       database,
@@ -1681,6 +1742,13 @@ async function applySourceOrderReconciliation(
       actor,
     );
     lineExpenses.set(createItem.lineIndex, createdExpense.id);
+    createdLineRecordDecisions.push({
+      channel: "assignment",
+      kind: "set",
+      subject: `purchaseEvent:${key}`,
+      field: `line-record:${createItem.stableLine}`,
+      value: jsonSnapshot.parse(createdExpense.id),
+    });
     if (createItem.allocations.length > 0) {
       await tx.insert(expenseAttribution).values(
         createItem.allocations.map((allocation) => ({
@@ -1689,6 +1757,13 @@ async function applySourceOrderReconciliation(
         })),
       );
     }
+  }
+  if (createdLineRecordDecisions.length > 0) {
+    await insertReconciliationDecisions(
+      database,
+      actor,
+      createdLineRecordDecisions,
+    );
   }
   for (const replaceItem of directAttributionReplaces) {
     const targetExpenseId = parseEntityId("expense", replaceItem.expenseId);
