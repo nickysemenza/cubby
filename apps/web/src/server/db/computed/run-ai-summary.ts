@@ -1,11 +1,11 @@
 /**
- * A Run's AI summary, read from the newest live `run-summary` AiAnalysis whose
- * `result.generation` is the Run's current `endedAt`. The Run row stores
+ * A Run's AI summary, read from the Run's newest `run-summary` Answer whose
+ * generation is the Run's current `endedAt`. The Run row stores
  * nothing: a restarted Run that ends again reads empty until its new
  * generation is written, and a model or prompt change never makes a second
  * summary of the same generation current.
  *
- * Kept as literal SQL over the analysis table, like the Location description
+ * Kept as literal SQL over `Answer`, like the Location description
  * (`location-ai-description.ts`).
  */
 import {
@@ -35,34 +35,39 @@ export async function readRunAiSummaries(
   const rows = await unwrapDb(db).execute<{
     entityId: string;
     model: string;
-    result: unknown;
+    text: string | null;
+    generation: string | null;
     updatedAt: Date | string;
   }>(sql`SELECT wanted.id AS "entityId", a.model,
-    jsonb_build_object(${"text"}::text, coalesce(a.output->'value'->>${"text"}, a.output->>${"text"}),
-      ${"generation"}::text, coalesce(a.output->'value'->>${"generation"},
-        (asked.input#>>'{input,request,messages,0,content}')::jsonb->>'endedAt')) AS result,
+    coalesce(a.output->'value'->>${"text"}, a.output->>${"text"}) AS text,
+    coalesce(a.output->'value'->>${"generation"}, a.revision->>${"generation"}) AS generation,
     a."createdAt" AS "updatedAt"
     FROM unnest(${uuidArrayParam(ended.map((row) => row.id))}) AS wanted(id)
-    JOIN "ScopeState" state ON state."scopeKind" = ${"fields"} AND state."scopeKey" = ${"run:"} || wanted.id::text
-    CROSS JOIN LATERAL jsonb_array_elements(state.inputs) used
-    JOIN "Answer" a ON a."inputHash" = used->>'inputHash'
-    LEFT JOIN "Ask" asked ON asked.id = a."askId"
+    JOIN "Answer" a ON a."recordKey" = ${"run:"} || wanted.id::text
     WHERE a.feature = ${RUN_SUMMARY_FEATURE_ID}
     ORDER BY a."createdAt" DESC`);
-  const generationOf = new Map(
-    ended.map((run) => [run.id, runSummaryGeneration(run.endedAt)]),
-  );
+  const endedAtOf = new Map(ended.map((run) => [run.id, run.endedAt]));
   for (const row of rows.rows) {
     if (summaries.has(row.entityId)) continue;
-    const result = runSummaryAnalysis.safeParse(row.result);
+    const endedAt = endedAtOf.get(row.entityId);
+    if (!endedAt) continue;
+    const writtenAt = new Date(row.updatedAt);
+    // A kernel-era Answer names its generation only in its Ask's input; one
+    // written after the Run ended summarizes that ending.
+    const result = runSummaryAnalysis.safeParse({
+      text: row.text,
+      generation:
+        row.generation ??
+        (writtenAt >= endedAt ? runSummaryGeneration(endedAt) : null),
+    });
     if (!result.success) continue;
-    if (result.data.generation !== generationOf.get(row.entityId)) continue;
+    if (result.data.generation !== runSummaryGeneration(endedAt)) continue;
     summaries.set(
       row.entityId,
       runAiSummary.parse({
         text: result.data.text,
         model: row.model,
-        writtenAt: new Date(row.updatedAt).toISOString(),
+        writtenAt: writtenAt.toISOString(),
       }),
     );
   }

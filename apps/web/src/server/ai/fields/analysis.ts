@@ -58,50 +58,65 @@ export async function loadAnalysis(
   }
   if (entity === "run") {
     const row = (await reads.rows(run, [id])).get(id);
-    if (
-      !row?.endedAt ||
-      row.deletedAt ||
-      row.routine ||
-      row.trigger === "ephemeral" ||
-      row.endedAt < new Date("2026-11-12T00:00:00.000Z") ||
-      !["completed", "failed", "dispatch_failed", "needs_review"].includes(
-        row.status,
-      ) ||
-      !VISIBLE_RUN_PURPOSES.some((purpose) => purpose === row.purpose) ||
-      [
-        "ai_suggest",
-        "background",
-        "ai_refresh",
-        "connection_discovery",
-        "derived_refresh",
-      ].includes(row.purpose) ||
-      (row.purpose === "mail_discovery" && row.status === "completed")
-    )
-      return null;
+    if (!row || !summarizesRun(row)) return null;
     const steps = await reads.select(
       runStep,
       [rowKey("Run", id)],
       sql`${runStep.runId} = ${id}`,
     );
-    return structuredModelInput(
-      RUN_SUMMARY_FEATURE,
-      RUN_SUMMARY_FEATURE.request({
-        purpose: row.purpose,
-        status: row.status,
-        failureCode: row.failureCode,
-        startedAt: row.startedAt?.toISOString(),
-        endedAt: row.endedAt.toISOString(),
-        steps: steps.map((step) => ({
-          key: step.key,
-          state: step.state,
-          done: step.done,
-          failed: step.failed,
-          skipped: step.skipped,
-        })),
-      }),
-    );
+    return runSummaryInput(row, steps);
   }
   return null;
+}
+
+type RunRow = typeof run.$inferSelect;
+type RunStepRow = typeof runStep.$inferSelect;
+
+/** An ended, member-visible Run that a summary describes. */
+export function summarizesRun(row: RunRow): row is RunRow & { endedAt: Date } {
+  return !(
+    !row.endedAt ||
+    row.deletedAt ||
+    row.routine ||
+    row.trigger === "ephemeral" ||
+    row.endedAt < new Date("2026-11-12T00:00:00.000Z") ||
+    !["completed", "failed", "dispatch_failed", "needs_review"].includes(
+      row.status,
+    ) ||
+    !VISIBLE_RUN_PURPOSES.some((purpose) => purpose === row.purpose) ||
+    [
+      "ai_suggest",
+      "background",
+      "ai_refresh",
+      "connection_discovery",
+      "derived_refresh",
+    ].includes(row.purpose) ||
+    (row.purpose === "mail_discovery" && row.status === "completed")
+  );
+}
+
+/** The summary question for an ended Run and its steps. */
+export function runSummaryInput(
+  row: RunRow & { endedAt: Date },
+  steps: readonly RunStepRow[],
+): ModelInput {
+  return structuredModelInput(
+    RUN_SUMMARY_FEATURE,
+    RUN_SUMMARY_FEATURE.request({
+      purpose: row.purpose,
+      status: row.status,
+      failureCode: row.failureCode,
+      startedAt: row.startedAt?.toISOString(),
+      endedAt: row.endedAt.toISOString(),
+      steps: steps.map((step) => ({
+        key: step.key,
+        state: step.state,
+        done: step.done,
+        failed: step.failed,
+        skipped: step.skipped,
+      })),
+    }),
+  );
 }
 
 export const analysisAsk = (entity: string) =>

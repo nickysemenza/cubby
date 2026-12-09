@@ -21,15 +21,9 @@ import {
   type ScopeInputRef,
 } from "@cubby/schemas/kernel/machinery";
 import {
-  decisionActorKind,
-  decisionChannel,
-  decisionKind,
   gapWorkClass,
-  type DecisionActorKind,
   type GapWorkClass,
   kernelStage,
-  type DecisionChannel,
-  type DecisionKind,
   type KernelGap,
   type KernelStage,
 } from "@cubby/schemas/kernel/stage";
@@ -51,6 +45,9 @@ import {
 import type { z } from "zod";
 
 import { sqlEnumConstant } from "./sql-enum";
+
+/** Relocated (ADR 0036); re-exported until this kernel schema is deleted. */
+export { answer, decision } from "./tables/field-provenance";
 
 const enumCheck = <const V extends Record<string, string>>(
   name: string,
@@ -134,130 +131,6 @@ const waitCauseCheck = (column: AnyPgColumn): SQL =>
     ),
     sql`, `,
   )})`;
-
-/**
- * Member and agent decisions in four channels, each resolved by its newest
- * row per `(subject, channel, slot)`. `slot` is the channel's resolution key
- * within the subject: the field (assignment), the field and value key (veto),
- * the other subject of an unordered pair (identity), or empty (rejection).
- */
-export const decision = pgTable(
-  "Decision",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
-    channel: text("channel").$type<DecisionChannel>().notNull(),
-    subject: text("subject").notNull(),
-    slot: text("slot").notNull(),
-    field: text("field"),
-    kind: text("kind").$type<DecisionKind>().notNull(),
-    value: jsonb("value").$type<KernelJson>(),
-    /** An identity decision's other subject; `subject` sorts first. */
-    other: text("other"),
-    actorKind: text("actorKind").$type<DecisionActorKind>().notNull(),
-    actorId: text("actorId"),
-    /** A drift approval's bound proposal. */
-    proposalHash: text("proposalHash"),
-    at: timestamp("at", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table) => [
-    index("Decision_slot_idx").on(
-      table.subject,
-      table.channel,
-      table.slot,
-      table.at.desc(),
-      table.id.desc(),
-    ),
-    index("Decision_other_idx").on(table.other),
-    index("Decision_allocation_transaction_idx")
-      .on(table.channel, sql`(${table.value}->'values'->>'transactionId')`)
-      .where(
-        sql`${table.value}#>>'{table}' = 'FinancialTransactionAllocation'`,
-      ),
-    // An Email link decision's event pointer; Email-scoped link projections read by event.
-    index("Decision_link_event_idx")
-      .on(sql`(${table.value}->>'eventId')`)
-      .where(sql`${table.field} LIKE 'link:%'`),
-    // Carried links can name the original under an earlier Email subject.
-    index("Decision_email_link_original_idx")
-      .on(sql`(${table.value}->>'originalId')`)
-      .where(
-        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
-      ),
-    // Purchase-scoped Email reads start from requested identities and their redirects.
-    index("Decision_email_link_purchase_idx")
-      .on(
-        sql`(CASE WHEN ${table.field} LIKE 'link:%' THEN split_part(${table.field}, ':', 2)::uuid END)`,
-      )
-      .where(
-        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
-      ),
-    // ImportReviewHistory reads latest assignment decisions per slot without scanning all of Decision.
-    index("Decision_importReview_slot_idx")
-      .on(table.slot, table.at.desc(), table.id.desc())
-      .where(
-        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.kind} = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND ${table.field} = 'importReview'`,
-      ),
-    // Retained-order identity memory lookups probe importReview decisions by ledgerPartyId.
-    index("Decision_importReview_party_idx")
-      .on(sql`(${table.value} #>> '{review,ledgerPartyId}')`)
-      .where(sql`${table.field} = 'importReview'`),
-    check(
-      "Decision_retired_link_shape_check",
-      sql`${table.subject} NOT LIKE 'connection/%'
-        AND NOT (${table.subject} LIKE 'emailEvent:%' AND ${table.field} = 'purchaseId')
-        AND NOT (${table.subject} LIKE 'email:%' AND ${table.field} = 'purchaseId')
-        AND (${table.field} NOT LIKE 'link:%' OR split_part(${table.field}, ':', 3) <> '')`,
-    ),
-    enumCheck("Decision_channel_check", table.channel, decisionChannel),
-    enumCheck("Decision_kind_check", table.kind, decisionKind),
-    enumCheck("Decision_actorKind_check", table.actorKind, decisionActorKind),
-  ],
-);
-
-/** One producer result per `inputHash`; the raw response is capped at 256 KB. */
-export const answer = pgTable(
-  "Answer",
-  {
-    inputHash: text("inputHash").primaryKey(),
-    feature: text("feature").notNull(),
-    producer: text("producer").$type<AskProducer>().notNull(),
-    promptVersion: text("promptVersion").notNull(),
-    output: jsonb("output").$type<KernelJson>().notNull(),
-    model: text("model"),
-    tier: text("tier"),
-    costMicros: bigint("costMicros", { mode: "number" }),
-    raw: text("raw"),
-    askId: uuid("askId"),
-    claimToken: uuid("claimToken"),
-    executor: text("executor"),
-    runId: uuid("runId"),
-    /** SHA-256 of canonical `[feature, input]`; scope history matches retained requests by it once the Ask is pruned. */
-    requestIdentity: text("requestIdentity"),
-    /** The producing Ask envelope's output-schema revision. */
-    outputRevision: text("outputRevision"),
-    /** The declared input's `field`, for field Asks; field provenance reads it once the Ask is pruned. */
-    field: text("field"),
-    /** The declared input's caller `revision`; recipe flow history reads it once the Ask is pruned. */
-    revision: jsonb("revision").$type<KernelJson>(),
-    /** The record scope key (`entity:id`) the Ask was linked to when answered. */
-    recordKey: text("recordKey"),
-    createdAt: createdAt(),
-  },
-  (table) => [
-    index("Answer_feature_idx").on(table.feature, table.createdAt),
-    // Run work and ask summaries probe Answer by runId without full sequential scans.
-    index("Answer_runId_askId_idx")
-      .on(table.runId, table.askId)
-      .where(sql`${table.runId} IS NOT NULL AND ${table.askId} IS NOT NULL`),
-    enumCheck("Answer_producer_check", table.producer, askProducer),
-    check(
-      "Answer_raw_size_check",
-      sql`${table.raw} IS NULL OR octet_length(${table.raw}) <= 262144`,
-    ),
-  ],
-);
 
 export const openAskWorkWhere = (state: SQL, cancelledAt: SQL) => sql`
   ${cancelledAt} IS NULL AND ${state} IN (${sqlEnumConstant(askState, "queued")}, ${sqlEnumConstant(askState, "sent")}, ${sqlEnumConstant(askState, "unknown")})`;

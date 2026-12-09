@@ -2,15 +2,15 @@ import { entityRefKey } from "@cubby/schemas/entity";
 /**
  * Why this value for a `fields` column (ADR 0029 sections 1 and 10): who
  * holds it comes from provenance. An assignment decision in force is a
- * person's; otherwise the value is Cubby's, set by the kernel apply whose
- * AuditLog provenance names the field's Answer. The Answer the `fields`
- * scope last used is the picker's guess when it differs from the stored value.
+ * person's; otherwise the value is Cubby's, set by the write whose AuditLog
+ * provenance names the field's Answer. The record's newest field Answer is
+ * the picker's guess when it differs from the stored value.
  */
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import type { FieldGuess, FieldOrigin } from "@cubby/schemas/field-authority";
 import { undecidedFieldValue } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityRef } from "@cubby/schemas/identifiers";
-import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
+import { recordScopeKey } from "@cubby/schemas/kernel/capability";
 import {
   decisionActorKind,
   decisionChannel,
@@ -19,12 +19,12 @@ import {
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { emptyFieldProposal } from "~/server/ai/policy/field-rules";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { recordSubject } from "~/server/kernel/keys";
 
 import { fieldPlan, type FieldsRow } from "./plan";
 import { readStoredRows } from "./stored-field";
@@ -37,7 +37,7 @@ const proposal = z.object({
   confidence: z.number(),
 });
 const usedAnswer = z.object({
-  id: z.uuid(),
+  id: z.string(),
   inputHash: z.string(),
   at: z.coerce.date(),
   output: z.object({
@@ -45,11 +45,13 @@ const usedAnswer = z.object({
   }),
 });
 
-/** An Answer committed before it carried `field` reads it from its Ask. */
-const legacyAsk = sql`LEFT JOIN "Ask" k ON a.field IS NULL AND k."inputHash" = a."inputHash"`;
-const answeredField = sql`coalesce(a.field, k.input->${"input"}->>${"field"})`;
+/**
+ * A guess's id: the Ask that produced it, or its `inputHash` once Answers
+ * are produced without one (ADR 0036).
+ */
+const answerId = sql`coalesce(a."askId"::text, a."inputHash")`;
 
-/** The Answer the record's `fields` scope last used for `field`, or null. */
+/** The newest field-suggestion Answer for the record's `field`, or null. */
 async function readUsedAnswer(
   db: RepositoryQueryInput,
   entity: ShortcodeEntity,
@@ -57,19 +59,16 @@ async function readUsedAnswer(
   field: string,
 ) {
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT coalesce(a."askId", k.id) AS id, a."inputHash", a."createdAt" AS at, a.output
-    FROM "ScopeState" s
-    CROSS JOIN LATERAL jsonb_array_elements(s.inputs) used
-    JOIN "Answer" a ON a."inputHash" = used->>${"inputHash"}
-    ${legacyAsk}
-    WHERE s."scopeKind" = ${FIELDS_SCOPE} AND s."scopeKey" = ${recordScopeKey(entity, recordId)}
-      AND used->>${"kind"} = ${"answer"} AND ${answeredField} = ${field}
+    SELECT ${answerId} AS id, a."inputHash", a."createdAt" AS at, a.output
+    FROM "Answer" a
+    WHERE a."recordKey" = ${recordScopeKey(entity, recordId)} AND a.field = ${field}
+      AND a.feature = ${FIELD_SUGGESTION_FEATURE.feature}
     ORDER BY a."createdAt" DESC
     LIMIT 1`);
   return usedAnswer.safeParse(result.rows[0]).data ?? null;
 }
 
-/** The newest kernel apply that wrote `field`, with the field's Answer among its inputs. */
+/** The newest Cubby write of `field`, with the field's Answer among its inputs. */
 async function readCubbyWrite(
   db: RepositoryQueryInput,
   entity: ShortcodeEntity,
@@ -77,14 +76,13 @@ async function readCubbyWrite(
   field: string,
 ) {
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
-    SELECT coalesce(a."askId", k.id) AS id, a."inputHash", l."createdAt" AS at, a.output
+    SELECT ${answerId} AS id, a."inputHash", l."createdAt" AS at, a.output
     FROM "AuditLog" l
     CROSS JOIN LATERAL jsonb_array_elements(l.provenance->${"inputs"}) used
     JOIN "Answer" a ON a."inputHash" = used->>${"inputHash"}
-    ${legacyAsk}
     WHERE l."entityKind" = ${entity} AND l."entityId" = ${recordId}::uuid
       AND l.provenance IS NOT NULL AND l.changes ? ${field}
-      AND used->>${"kind"} = ${"answer"} AND ${answeredField} = ${field}
+      AND used->>${"kind"} = ${"answer"} AND a.field = ${field}
     ORDER BY l."createdAt" DESC
     LIMIT 1`);
   return usedAnswer.safeParse(result.rows[0]).data ?? null;
@@ -107,7 +105,7 @@ async function readAssignment(
   const result = await repositoryQueries(db).execute<FieldsRow>(sql`
     SELECT d.kind, d.at, d."actorKind", u.name
     FROM "Decision" d LEFT JOIN "user" u ON u.id = d."actorId"
-    WHERE d.channel = ${ASSIGNMENT} AND d.subject = ${recordSubject(entity, recordId)}
+    WHERE d.channel = ${ASSIGNMENT} AND d.subject = ${recordScopeKey(entity, recordId)}
       AND d.slot = ${field}
     ORDER BY d.at DESC, d.id DESC
     LIMIT 1`);

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
-import { recordScopeKey } from "@cubby/schemas/kernel/capability";
+import { FIELDS_SCOPE, recordScopeKey } from "@cubby/schemas/kernel/capability";
 import {
   askState,
   kernelJson,
@@ -848,9 +848,11 @@ export async function commitAnswer(
         askId: ask.id,
         runId,
         ...request,
+        // A record waiter, else the `fields` scope (keyed `entity:id`) whose
+        // field, description or summary Answer readers find by record.
         recordKey: sql`(SELECT "scopeKey" FROM "AskScope"
-          WHERE "askId" = ${ask.id}::uuid AND "scopeKind" = ${RECORD_WAITER}
-          ORDER BY "scopeKey" LIMIT 1)`,
+          WHERE "askId" = ${ask.id}::uuid AND "scopeKind" IN (${RECORD_WAITER}, ${FIELDS_SCOPE})
+          ORDER BY "scopeKind" = ${RECORD_WAITER} DESC, "scopeKey" LIMIT 1)`,
       })
       .onConflictDoNothing()
       .returning({ inputHash: answer.inputHash });

@@ -4,10 +4,8 @@ export {
 } from "./observability-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
-  answer,
   ask,
   askScope,
-  decision,
   drift,
   evidenceBinding,
   manualEntry,
@@ -17,6 +15,7 @@ export {
   statementHistorySelection,
   workItem,
 } from "./kernel-schema";
+export { answer, decision } from "./tables/field-provenance";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {
   aiAnalysisEntityKind,
