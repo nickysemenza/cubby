@@ -8,8 +8,11 @@ const S = "apps/web/src/server";
 test("Worker WASM capabilities stay behind the server interface", () => {
   const client = "apps/web/src/features/recipe/view.tsx";
   for (const source of [
-    "@cubby/recipebridge/worker",
+    "@cubby/recipebridge/media",
+    "@cubby/recipebridge/html",
     "~/server/wasm",
+    "~/server/wasm-media",
+    "~/server/wasm-html",
     "#web/src/server/wasm.ts",
     "../../server/wasm",
   ]) {

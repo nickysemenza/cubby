@@ -1,4 +1,4 @@
-import type { WIngredient } from "@cubby/recipebridge/worker";
+import type { WIngredient } from "@cubby/recipebridge";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";

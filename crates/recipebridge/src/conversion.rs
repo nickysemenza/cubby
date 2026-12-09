@@ -82,7 +82,7 @@ pub struct WUnitIslands(pub Vec<Vec<String>>);
 /// Detect disconnected components (islands) in the unit-mapping graph. Infallible
 /// — `find_connected_components` always returns (an empty list when the graph is
 /// fully connected or has <2 nodes).
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn detect_unit_mapping_islands(mappings: WUnitMappings) -> WUnitIslands {
     WUnitIslands(find_connected_components(&make_graph(&mappings.to_pairs())))
 }
@@ -408,7 +408,7 @@ pub fn scale_amount(amount: WAmount, factor: f64) -> WAmount {
 /// Restricted to ASCII lowercase letters and spaces so callers (including the
 /// Postgres `~* '...(${alternation})\M'` prefilter) can interpolate the
 /// alternation verbatim with word-boundary anchors.
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn size_unit_aliases() -> Vec<String> {
     known_aliases_for_kinds(&[MeasureKind::Weight, MeasureKind::Volume])
         .into_iter()

@@ -31,7 +31,7 @@ import {
   USPS_NUMBER,
 } from "~/server/domains/shipment/repo/carrier-recognition";
 import { vendorNamedSql } from "~/server/domains/vendor/repo/vendor-name-match";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 const intermediaryName =
   /^(?:mail boxes etc|mbe|shippo|shipstation|aftership)(?:\b|[.,])/i;
@@ -519,13 +519,13 @@ export function carrierCaptureEvidence(capture: {
   if (capture.source.kind !== "email") {
     const content = capture.source.content ?? "";
     return {
-      texts: [content, wasm.compact_email_html(content).text],
+      texts: [content, htmlWasm.compact_email_html(content).text],
       links: [],
     };
   }
   const original = capture.originalContent;
   const compact = original?.bodyHtml
-    ? wasm.compact_email_html(original.bodyHtml)
+    ? htmlWasm.compact_email_html(original.bodyHtml)
     : null;
   const texts = [original?.bodyText ?? "", compact?.text ?? ""].filter(Boolean);
   const plainLinks = [

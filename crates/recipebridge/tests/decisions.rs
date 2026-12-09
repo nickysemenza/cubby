@@ -12,7 +12,6 @@ use recipebridge::{
     WSourceMetadata, WSubRecipeDecisionMode, WUnitMapping, cost_recipes_impl,
     expand_recipe_needs_impl,
 };
-#[cfg(feature = "worker")]
 use recipebridge::{
     WAvailabilityAlternate, WAvailabilityGroup, WAvailabilityInput, WAvailabilityNeed,
     WAvailabilityProduct, WAvailabilityStatus, evaluate_availability,
@@ -760,7 +759,6 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
     );
 
     // Availability: 0g garlic on hand, 500g ginger on hand vs 400g ginger alternate need -> Ok via option_index 1!
-    #[cfg(feature = "worker")]
     {
         let avail = evaluate_availability(WAvailabilityInput {
             groups: vec![WAvailabilityGroup {

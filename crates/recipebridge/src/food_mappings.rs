@@ -529,7 +529,7 @@ pub struct WProductDisplay {
 pub struct WProductDisplays(pub Vec<WProductDisplay>);
 
 /// Synthesize mappings and comparable prices with one graph per Product.
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplays {
     WProductDisplays(
         products

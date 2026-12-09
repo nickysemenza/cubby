@@ -2,3 +2,7 @@
 !.gitignore
 !package.json
 !workerd.js
+!media-workerd.js
+!media-node.js
+!html-workerd.js
+!html-node.js

@@ -16,7 +16,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 
 import { createAppError } from "~/server/errors/app-error";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 const MAIL_READ_MAX_LINKS = 40;
 const MAIL_READ_IDENTITY_HEADERS = ["subject", "date", "message-id"];
@@ -165,7 +165,10 @@ function htmlIsRicher(
     return cues.filter((cue) => !lower.includes(cue.toLowerCase())).length;
   };
   const htmlOnly = missingFrom(plain, compact.cues);
-  const plainOnly = missingFrom(compact.text, wasm.purchase_cues(plain).cues);
+  const plainOnly = missingFrom(
+    compact.text,
+    htmlWasm.purchase_cues(plain).cues,
+  );
   if (htmlOnly !== plainOnly) return htmlOnly > plainOnly;
   return compact.readable_chars > readableChars(plain);
 }
@@ -187,7 +190,7 @@ export function mailReadContent(
     ? encoder.encode(content.bodyHtml).length
     : null;
   const compact = content.bodyHtml
-    ? wasm.compact_email_html(content.bodyHtml)
+    ? htmlWasm.compact_email_html(content.bodyHtml)
     : null;
   const plain = content.bodyText?.trim() ? content.bodyText : null;
   const compacted =

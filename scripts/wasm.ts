@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,43 @@ function requireWasmToolchain() {
     throw new Error(
       `WASM toolchain not found on PATH: ${missing.join(", ")}. cargo and rustc must be rustup's proxies (Homebrew: /opt/homebrew/opt/rustup/bin).\nPATH=${process.env.PATH}`,
     );
+}
+
+const ADAPTER_FILES = [
+  "packages/wasm/package.json",
+  "packages/wasm/.gitignore",
+  "packages/wasm/workerd.js",
+  "packages/wasm/media-workerd.js",
+  "packages/wasm/media-node.js",
+  "packages/wasm/html-workerd.js",
+  "packages/wasm/html-node.js",
+] as const;
+
+function appendResetHelper(jsPath: string) {
+  const source = readFileSync(jsPath, "utf8");
+  for (const needle of [
+    "let wasmModule, wasmInstance, wasm;",
+    "cachedDataViewMemory0 = null;",
+    "cachedUint8ArrayMemory0 = null;",
+  ]) {
+    if (!source.includes(needle)) {
+      throw new Error(
+        `Unexpected wasm-bindgen output in ${jsPath}: missing "${needle}"`,
+      );
+    }
+  }
+  const helper = `
+export function __cubby_reset_instance() {
+  wasm = undefined;
+  wasmInstance = undefined;
+  wasmModule = undefined;
+  cachedDataViewMemory0 = null;
+  cachedUint8ArrayMemory0 = null;
+}
+`;
+  if (!source.includes("export function __cubby_reset_instance()")) {
+    writeFileSync(jsPath, `${source}${helper}`, "utf8");
+  }
 }
 
 export function prepareWasm(mode: string | undefined, runTarget: () => void) {
@@ -33,9 +70,7 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
       command("wasm-pack", ["--version"]),
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
       readFileSync(join(ROOT, "scripts/ensure.ts"), "utf8"),
-      readFileSync(join(ROOT, "packages/wasm/package.json"), "utf8"),
-      readFileSync(join(ROOT, "packages/wasm/.gitignore"), "utf8"),
-      readFileSync(join(ROOT, "packages/wasm/workerd.js"), "utf8"),
+      ...ADAPTER_FILES.map((file) => readFileSync(join(ROOT, file), "utf8")),
     ];
     try {
       tools.push(command("wasm-opt", ["--version"]));
@@ -44,9 +79,9 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     }
     return rustFingerprint(
       join(ROOT, "Cargo.toml"),
-      ["recipebridge", "recipebridge-cookbook"],
+      ["recipebridge", "cubby-media", "cubby-html", "recipebridge-cookbook"],
       tools,
-      ["recipebridge/default", "recipebridge/wasm"],
+      ["recipebridge/wasm", "cubby-media/wasm", "cubby-html/wasm"],
     );
   };
   // Check before delegating too: a nested Nx run hides its task's output. Inside
@@ -55,27 +90,50 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     requireWasmToolchain();
   if (mode === "--fingerprint") console.log(fingerprint());
   else if (mode === "--build") {
-    for (const [output, source, flags] of [
-      ["worker", "crates/recipebridge", ["--", "--features", "wasm"]],
+    for (const [output, source, flags, resetJsFile] of [
+      // Unified core WASM shared by browser and Cloudflare Worker.
       [
-        "browser",
+        "recipebridge",
         "crates/recipebridge",
-        ["--", "--no-default-features", "--features", "wasm"],
+        ["--", "--features", "wasm"],
+        null,
       ],
-      ["cookbook", "crates/cookbook-wasm", []],
+      // Worker-only image codecs (`--target web` gives clean `initSync` +
+      // `__cubby_reset_instance` so `workerd` reclaims linear memory after
+      // heavy decodes or codec traps).
+      [
+        "media",
+        "crates/cubby-media",
+        ["--target", "web", "--", "--features", "wasm"],
+        "cubby_media.js",
+      ],
+      // Worker-only HTML compaction and recipe scraping (`--target web` gives
+      // lazy `initSync` so non-HTML Worker isolates never instantiate html5ever).
+      [
+        "html",
+        "crates/cubby-html",
+        ["--target", "web", "--", "--features", "wasm"],
+        "cubby_html.js",
+      ],
+      // Browser cookbook Web Worker only.
+      ["cookbook", "crates/cookbook-wasm", [], null],
     ] as const) {
+      const outDir = join(ROOT, "packages/wasm", output);
       execFileSync(
         "wasm-pack",
         [
           "build",
           "--no-pack",
           "--out-dir",
-          join(ROOT, "packages/wasm", output),
+          outDir,
           join(ROOT, source),
           ...flags,
         ],
         { cwd: ROOT, stdio: "inherit" },
       );
+      if (resetJsFile) {
+        appendResetHelper(join(outDir, resetJsFile));
+      }
     }
   } else runTarget();
 }

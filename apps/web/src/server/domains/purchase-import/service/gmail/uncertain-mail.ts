@@ -45,7 +45,7 @@ import {
   WorkRetainedOriginalPendingError,
   WorkRetryableError,
 } from "~/server/errors/work-errors";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { mailRelevanceRule } from "./mail-relevance-rules";
 import {
@@ -137,7 +137,9 @@ function classificationEvidence(
         : truncateUtf8Bytes(markup, MAX_HTML_COMPACT_BYTES)
       : markup
     : null;
-  const html = compactSource ? wasm.compact_email_html(compactSource) : null;
+  const html = compactSource
+    ? htmlWasm.compact_email_html(compactSource)
+    : null;
   const htmlText = html?.text ? normalizeClassificationText(html.text) : "";
   const text = (!html?.truncated && htmlText) || plain || htmlText;
   // Labels add context without opening remote URLs or including a second MIME body.

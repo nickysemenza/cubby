@@ -1,5 +1,5 @@
 import type { BrowserRunCommonOptions } from "@cloudflare/workers-types";
-import type { WScrapedRecipe } from "@cubby/recipebridge/worker";
+import type { WScrapedRecipe } from "@cubby/recipebridge/html";
 import {
   ExternalFetchError,
   type ExternalFetchOptions,
@@ -189,9 +189,7 @@ describe("fetchRecipePageOrScrape", () => {
     const emptyScraped: WScrapedRecipe = {
       name: "Shell",
       url: "https://recipes.example.test/pan-bread",
-      sections: [
-        { name: "", ingredients: [], parsed_ingredients: [], instructions: [] },
-      ],
+      sections: [{ name: "", ingredients: [], instructions: [] }],
       equipment: [],
     };
     const usableScraped: WScrapedRecipe = {
@@ -201,7 +199,6 @@ describe("fetchRecipePageOrScrape", () => {
         {
           name: "",
           ingredients: ["1 cup flour"],
-          parsed_ingredients: [],
           instructions: ["Bake it."],
         },
       ],

@@ -29,7 +29,7 @@ import {
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { createAppError } from "~/server/errors/app-error";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 export type PreparedMailFinancialEvent = Readonly<{
   event: FinancialMailEvent;
@@ -67,7 +67,7 @@ export function missingMailFinancialLiteral(
 ) {
   const { content } = mail;
   const html = content.bodyHtml
-    ? wasm.compact_email_html(content.bodyHtml)
+    ? htmlWasm.compact_email_html(content.bodyHtml)
     : null;
   const text = [
     paymentNotice ? mail.subject : null,

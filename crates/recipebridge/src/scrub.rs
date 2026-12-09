@@ -209,7 +209,7 @@ pub fn is_credential_query_name(raw_name: &str, oauth: bool) -> bool {
         || (oauth && matches!(name.as_str(), "code" | "state"))
 }
 
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn is_credential_property(name: &str) -> bool {
     CREDENTIAL_PROPERTY_RE.is_match(name.as_bytes())
 }
@@ -270,7 +270,7 @@ pub fn split_url(url: &str) -> WUrlParts {
     }
 }
 
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn redact_query_string(
     query: &str,
     path: &str,
@@ -301,7 +301,7 @@ pub fn redact_query_string(
     out
 }
 
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn redact_url_query_parts(url: &str, context_names: Vec<String>) -> WUrlParts {
     let parts = split_url(url);
     let mut names: Vec<String> = context_names;
@@ -760,7 +760,7 @@ fn replace_apple_query_fields(text: &str) -> String {
 /// Redact credential-shaped values in plain text (URL userinfo, headers,
 /// Bearer/Basic tokens, query parameters & OAuth callback `code`/`state`,
 /// vendor keys/JWTs, and labelled secrets).
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn scrub_credential_values(message: &str) -> String {
     scrub_credential_values_inner(message, false)
 }
@@ -881,7 +881,7 @@ fn scrub_worker_json_value(value: &mut serde_json::Value) {
 }
 
 /// Worker error-message scrubber (matches `packages/worker-tracing/src/scrub-error-message.ts`).
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn scrub_error_message(message: &str) -> String {
     scrub_error_message_depth(message, 0)
 }

@@ -24,7 +24,7 @@ import {
   type GmailProvider,
   type GmailOrderMailAttachment,
 } from "~/server/domains/purchase-import/repo/gmail/types";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { unreadableMailImages } from "./triage";
 
@@ -85,7 +85,7 @@ function readableMailView({
   bodyHtml,
   ...mail
 }: GmailNormalizedMessage["mail"]) {
-  const html = bodyHtml ? wasm.compact_email_html(bodyHtml) : null;
+  const html = bodyHtml ? htmlWasm.compact_email_html(bodyHtml) : null;
   const resolvedHtml = (
     availableContentIds: ReadonlySet<string>,
     suppliedSources: ReadonlySet<string>,

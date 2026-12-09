@@ -46,7 +46,7 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/server/domains/shipment/repo/carrier-recognition";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { mailReadContent } from "./gmail/read-content";
 
@@ -249,7 +249,7 @@ export function extractMailKeys(input: {
   const body = `${input.subject ?? ""}\n${input.text}`;
   const tracking = trackingKeys(body, input.links);
   const numbers = new Set(tracking.map((key) => key.number));
-  const { cues } = wasm.purchase_cues(body);
+  const { cues } = htmlWasm.purchase_cues(body);
   const orderKeys = [
     ...new Set(
       cues

@@ -351,6 +351,7 @@ dependencies = [
 name = "cubby-ffi"
 version = "0.1.0"
 dependencies = [
+ "cubby-media",
  "recipebridge",
  "uniffi",
 ]
@@ -360,6 +361,39 @@ name = "cubby-ffi-bindgen"
 version = "0.1.0"
 dependencies = [
  "uniffi",
+]
+
+[[package]]
+name = "cubby-html"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "recipe-scraper",
+ "recipe-types",
+ "scraper",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "tsify-next",
+ "url",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "cubby-media"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "flate2",
+ "gif",
+ "image",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "png",
+ "serde",
+ "serde-wasm-bindgen",
+ "tsify-next",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1311,25 +1345,16 @@ name = "recipebridge"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
- "flate2",
- "gif",
- "image",
  "ingredient",
- "jpeg-decoder",
- "jpeg-encoder",
  "js-sys",
- "png",
- "recipe-scraper",
  "recipe-types",
  "regex",
  "rstest",
- "scraper",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
  "tracing",
  "tsify-next",
- "url",
  "wasm-bindgen",
  "wasm-tracing",
 ]

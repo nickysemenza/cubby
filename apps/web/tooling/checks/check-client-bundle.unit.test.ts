@@ -41,7 +41,7 @@ describe("client bundle boundary", () => {
       assertNoServerCodeInClient(fixturePath("leaky-assets")),
     ).rejects.toThrow(/drizzle-orm/);
   });
-  it("keeps the EPUB module out of the Worker and HTML parsing out of the browser", async () => {
+  it("keeps the EPUB module out of the Worker and HTML/media modules out of the browser", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "cubby-wasm-split-"));
     const client = path.join(root, "client");
     const server = path.join(root, "server");
@@ -50,11 +50,9 @@ describe("client bundle boundary", () => {
     try {
       await mkdir(client);
       await mkdir(server);
-      await write(
-        server,
-        "recipebridge_bg-a.wasm",
-        "parse_ingredient compact_email_html",
-      );
+      await write(server, "recipebridge_bg-a.wasm", "parse_ingredient");
+      await write(server, "cubby_html_bg-a.wasm", "compact_email_html");
+      await write(server, "cubby_media_bg-a.wasm", "prepare_model_image");
       await write(client, "recipebridge_bg-b.wasm", "parse_ingredient");
       await write(client, "recipebridge_cookbook_bg-c.wasm", "open_book");
       await expect(assertWasmSplit(client, server)).resolves.toBeUndefined();
@@ -65,9 +63,15 @@ describe("client bundle boundary", () => {
       );
       await rm(path.join(server, "recipebridge_cookbook_bg-c.wasm"));
 
-      await write(client, "recipebridge_bg-d.wasm", "compact_email_html");
+      await write(client, "cubby_html_bg-d.wasm", "compact_email_html");
       await expect(assertWasmSplit(client, server)).rejects.toThrow(
         /compact_email_html/,
+      );
+      await rm(path.join(client, "cubby_html_bg-d.wasm"));
+
+      await write(client, "cubby_media_bg-e.wasm", "prepare_model_image");
+      await expect(assertWasmSplit(client, server)).rejects.toThrow(
+        /prepare_model_image/,
       );
     } finally {
       await rm(root, { recursive: true, force: true, maxRetries: 5 });

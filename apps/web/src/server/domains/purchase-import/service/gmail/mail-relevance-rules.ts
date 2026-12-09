@@ -1,4 +1,4 @@
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 /**
  * Deterministic relevance verdicts for mail that is never household purchase
@@ -165,7 +165,7 @@ export function mailRelevanceRule(
   // lets phrases split by tags or line breaks still match.
   const readable = (text: string) => text.replace(/\s+/gu, " ");
   const body = readable(
-    `${mail.bodyText ?? ""} ${mail.bodyHtml ? wasm.compact_email_html(mail.bodyHtml).text : ""}`,
+    `${mail.bodyText ?? ""} ${mail.bodyHtml ? htmlWasm.compact_email_html(mail.bodyHtml).text : ""}`,
   );
   const sender = {
     address,

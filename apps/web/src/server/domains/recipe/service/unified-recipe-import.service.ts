@@ -1,4 +1,5 @@
-import type { WScrapedRecipe, WYieldResult } from "@cubby/recipebridge/worker";
+import type { WYieldResult } from "@cubby/recipebridge";
+import type { WScrapedRecipe } from "@cubby/recipebridge/html";
 import { sanitizeSectionName } from "@cubby/schemas/codec";
 import {
   type ImportRecipe,
@@ -47,6 +48,7 @@ import {
   parseIngredientLinesHybrid,
 } from "~/server/domains/recipe/service/hybrid-ingredient-parser";
 import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 const log = createLogger("recipe.unified-import");
 
@@ -402,7 +404,7 @@ export async function importSingleRecipe(
     options?.parseYield ?? ((raw: string) => wasm.parse_yield(raw));
   const extractReadableMarkdown =
     options?.extractReadableMarkdown ??
-    ((html: string) => wasm.extract_readable_markdown(html));
+    ((html: string) => htmlWasm.extract_readable_markdown(html));
 
   if (source.kind === "url") {
     const fetchPage = options?.fetchPageOrScrape ?? fetchRecipePageOrScrape;
@@ -483,7 +485,7 @@ export async function importSingleRecipe(
   if (source.kind === "html") {
     const validatedUrl = validateExternalHttpUrl(source.url).toString();
     const parseStructured =
-      options?.parseHtmlStructured ?? wasm.parse_scraped_recipe;
+      options?.parseHtmlStructured ?? htmlWasm.parse_scraped_recipe;
 
     try {
       const scraped = parseStructured(source.html, validatedUrl);

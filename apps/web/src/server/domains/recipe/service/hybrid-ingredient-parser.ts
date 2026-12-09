@@ -4,7 +4,7 @@ import type {
   Quantity,
   WAmount,
   WIngredient,
-} from "@cubby/recipebridge/worker";
+} from "@cubby/recipebridge";
 import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
 import type { ReadonlyDeep } from "type-fest";

@@ -1,4 +1,4 @@
-import type { WAvailabilityGroup } from "@cubby/recipebridge/worker";
+import type { WAvailabilityGroup } from "@cubby/recipebridge";
 import { describe, expect, it } from "vitest";
 
 import { evaluateAvailability } from "~/server/lib/recipe-availability";

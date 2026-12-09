@@ -17,7 +17,7 @@ import { orderMailAttachment } from "~/server/db/schema";
 import { stagePurchaseAttachment } from "~/server/domains/image/repo/image-storage";
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { createAppError } from "~/server/errors/app-error";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { productionOrderMailAttachmentStorage } from "../repo/gmail/attachment-storage";
 
@@ -38,7 +38,7 @@ function attachmentPrompts(
   attachments: readonly AttachmentEvidence[],
 ) {
   const html = mail.content.bodyHtml
-    ? wasm.compact_email_html(mail.content.bodyHtml)
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml)
     : null;
   return attachments.map((attachment) =>
     MAIL_ATTACHMENT_PURPOSE_FEATURE.prompt(

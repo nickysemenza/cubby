@@ -5,7 +5,7 @@ import type {
   WDerivedNeedsResult,
   WNeedsInput,
   WNeedsResult,
-} from "@cubby/recipebridge/worker";
+} from "@cubby/recipebridge";
 
 import { wasm } from "~/server/wasm";
 
