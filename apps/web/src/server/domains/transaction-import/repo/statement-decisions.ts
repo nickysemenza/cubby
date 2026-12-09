@@ -292,12 +292,18 @@ export async function decideStatement(
           .set({
             acceptedTransactionId: null,
             disposition: "ignored",
+            dispositionReason: "not_a_purchase",
+            dispositionNote: "Rejected statement observation.",
           })
           .where(eq(sourceTransactionRecord.id, occurrence.id));
       } else {
         await q
           .update(sourceTransactionRecord)
-          .set({ disposition: "ignored" })
+          .set({
+            disposition: "ignored",
+            dispositionReason: "not_a_purchase",
+            dispositionNote: "Rejected statement observation.",
+          })
           .where(eq(sourceTransactionRecord.id, occurrence.id));
       }
 
