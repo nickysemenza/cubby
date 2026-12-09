@@ -1,0 +1,1858 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3c6ba448-22ef-46fd-b2c0-33b31125a097",
+  "prevIds": [
+    "67c9d1b1-0499-42a2-babd-8062d4a44e46"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|tbl|public.NeedsYouQuestion",
+        "n|tbl|public.NeedsYouQuestion",
+        "e|tbl|public.NeedsYouQuestion",
+        "n|rel|public.NeedsYouQuestion",
+        "n|type|public.NeedsYouQuestion",
+        "n|rel|public.NeedsYouQuestion_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "AskScope"
+      ],
+      "writes": [
+        "s|fk|public.AskScope.AskScope_askId_Ask_id_fk",
+        "n|fk|public.AskScope.AskScope_askId_Ask_id_fk",
+        "e|fk|public.AskScope.AskScope_askId_Ask_id_fk",
+        "n|con|public.AskScope.AskScope_askId_Ask_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.AskScope",
+        "n|sch|public",
+        "e|col|public.AskScope.askId"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ask"
+      ],
+      "writes": [
+        "s|tbl|public.Ask",
+        "n|tbl|public.Ask",
+        "e|tbl|public.Ask",
+        "n|rel|public.Ask",
+        "n|type|public.Ask"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "AskScope"
+      ],
+      "writes": [
+        "s|tbl|public.AskScope",
+        "n|tbl|public.AskScope",
+        "e|tbl|public.AskScope",
+        "n|rel|public.AskScope",
+        "n|type|public.AskScope"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Drift"
+      ],
+      "writes": [
+        "s|tbl|public.Drift",
+        "n|tbl|public.Drift",
+        "e|tbl|public.Drift",
+        "n|rel|public.Drift",
+        "n|type|public.Drift"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EvidenceBinding"
+      ],
+      "writes": [
+        "s|tbl|public.EvidenceBinding",
+        "n|tbl|public.EvidenceBinding",
+        "e|tbl|public.EvidenceBinding",
+        "n|rel|public.EvidenceBinding",
+        "n|type|public.EvidenceBinding"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ManualEntry"
+      ],
+      "writes": [
+        "s|tbl|public.ManualEntry",
+        "n|tbl|public.ManualEntry",
+        "e|tbl|public.ManualEntry",
+        "n|rel|public.ManualEntry",
+        "n|type|public.ManualEntry"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RecordKey"
+      ],
+      "writes": [
+        "s|tbl|public.RecordKey",
+        "n|tbl|public.RecordKey",
+        "e|tbl|public.RecordKey",
+        "n|rel|public.RecordKey",
+        "n|type|public.RecordKey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeDirty"
+      ],
+      "writes": [
+        "s|tbl|public.ScopeDirty",
+        "n|tbl|public.ScopeDirty",
+        "e|tbl|public.ScopeDirty",
+        "n|rel|public.ScopeDirty",
+        "n|type|public.ScopeDirty"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ScopeState"
+      ],
+      "writes": [
+        "s|tbl|public.ScopeState",
+        "n|tbl|public.ScopeState",
+        "e|tbl|public.ScopeState",
+        "n|rel|public.ScopeState",
+        "n|type|public.ScopeState"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "WorkItem"
+      ],
+      "writes": [
+        "s|tbl|public.WorkItem",
+        "n|tbl|public.WorkItem",
+        "e|tbl|public.WorkItem",
+        "n|rel|public.WorkItem",
+        "n|type|public.WorkItem"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "StatementHistorySelection"
+      ],
+      "writes": [
+        "s|tbl|public.StatementHistorySelection",
+        "n|tbl|public.StatementHistorySelection",
+        "e|tbl|public.StatementHistorySelection",
+        "n|rel|public.StatementHistorySelection",
+        "n|type|public.StatementHistorySelection"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "labelIds"
+      ],
+      "writes": [
+        "s|col|public.Email.labelIds",
+        "n|col|public.Email.labelIds",
+        "e|col|public.Email.labelIds"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Run",
+        "commitSeq"
+      ],
+      "writes": [
+        "s|col|public.Run.commitSeq",
+        "n|col|public.Run.commitSeq",
+        "e|col|public.Run.commitSeq"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Email",
+        "Email_pending_relevance_receivedAt_idx"
+      ],
+      "writes": [
+        "s|idx|public.Email_pending_relevance_receivedAt_idx",
+        "n|idx|public.Email_pending_relevance_receivedAt_idx",
+        "e|idx|public.Email_pending_relevance_receivedAt_idx",
+        "n|rel|public.Email_pending_relevance_receivedAt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public",
+        "n|col|public.Email.receivedAt",
+        "n|col|public.Email.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Answer",
+        "Answer_recordKey_feature_field_idx"
+      ],
+      "writes": [
+        "s|idx|public.Answer_recordKey_feature_field_idx",
+        "n|idx|public.Answer_recordKey_feature_field_idx",
+        "e|idx|public.Answer_recordKey_feature_field_idx",
+        "n|rel|public.Answer_recordKey_feature_field_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Answer",
+        "n|sch|public",
+        "n|col|public.Answer.recordKey",
+        "n|col|public.Answer.feature",
+        "n|col|public.Answer.field",
+        "n|col|public.Answer.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "NeedsYouQuestion",
+        "NeedsYouQuestion_dedupeKey_uidx"
+      ],
+      "writes": [
+        "s|idx|public.NeedsYouQuestion_dedupeKey_uidx",
+        "n|idx|public.NeedsYouQuestion_dedupeKey_uidx",
+        "e|idx|public.NeedsYouQuestion_dedupeKey_uidx",
+        "n|rel|public.NeedsYouQuestion_dedupeKey_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.dedupeKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "NeedsYouQuestion",
+        "NeedsYouQuestion_open_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.NeedsYouQuestion_open_created_idx",
+        "n|idx|public.NeedsYouQuestion_open_created_idx",
+        "e|idx|public.NeedsYouQuestion_open_created_idx",
+        "n|rel|public.NeedsYouQuestion_open_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.createdAt",
+        "n|col|public.NeedsYouQuestion.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "NeedsYouQuestion",
+        "NeedsYouQuestion_open_cluster_idx"
+      ],
+      "writes": [
+        "s|idx|public.NeedsYouQuestion_open_cluster_idx",
+        "n|idx|public.NeedsYouQuestion_open_cluster_idx",
+        "e|idx|public.NeedsYouQuestion_open_cluster_idx",
+        "n|rel|public.NeedsYouQuestion_open_cluster_idx"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.clusterKey",
+        "n|col|public.NeedsYouQuestion.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "NeedsYouQuestion",
+        "NeedsYouQuestion_open_primary_idx"
+      ],
+      "writes": [
+        "s|idx|public.NeedsYouQuestion_open_primary_idx",
+        "n|idx|public.NeedsYouQuestion_open_primary_idx",
+        "e|idx|public.NeedsYouQuestion_open_primary_idx",
+        "n|rel|public.NeedsYouQuestion_open_primary_idx"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.primaryEntity",
+        "n|col|public.NeedsYouQuestion.primaryEntityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "QualitySnapshot",
+        "QualitySnapshot_kind_rulesVersion_entityId_idx"
+      ],
+      "writes": [
+        "s|idx|public.QualitySnapshot_kind_rulesVersion_entityId_idx",
+        "n|idx|public.QualitySnapshot_kind_rulesVersion_entityId_idx",
+        "e|idx|public.QualitySnapshot_kind_rulesVersion_entityId_idx",
+        "n|rel|public.QualitySnapshot_kind_rulesVersion_entityId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.QualitySnapshot",
+        "n|sch|public",
+        "n|col|public.QualitySnapshot.kind",
+        "n|col|public.QualitySnapshot.rulesVersion",
+        "n|col|public.QualitySnapshot.entityId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "QualitySnapshot",
+        "QualitySnapshot_gap_checks_gin_idx"
+      ],
+      "writes": [
+        "s|idx|public.QualitySnapshot_gap_checks_gin_idx",
+        "n|idx|public.QualitySnapshot_gap_checks_gin_idx",
+        "e|idx|public.QualitySnapshot_gap_checks_gin_idx",
+        "n|rel|public.QualitySnapshot_gap_checks_gin_idx"
+      ],
+      "reads": [
+        "n|tbl|public.QualitySnapshot",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "NeedsYouQuestion",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "labelIds",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "dedupeKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'open'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "clusterKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "prompt",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "primaryEntity",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "primaryEntityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "primaryShortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "secondaryEntity",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "secondaryEntityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "secondaryShortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "memberPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "actions",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "metadata",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "answeredActionId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "answeredByUserId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "answeredAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "Email_pending_relevance_receivedAt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "receivedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND (\"classification\" IS NULL OR \"classification\" = 'uncertain')",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Answer",
+        "name": "Answer_recordKey_feature_field_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "recordKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "feature",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "field",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_dedupeKey_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "dedupeKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_open_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'open'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_open_cluster_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "clusterKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'open'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_open_primary_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "primaryEntity",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "primaryEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'open'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshot",
+        "name": "QualitySnapshot_kind_rulesVersion_entityId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "rulesVersion",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "entityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "QualitySnapshot",
+        "name": "QualitySnapshot_gap_checks_gin_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "\"checks\" jsonb_path_ops",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "jsonb_path_exists(\"checks\", '$.* ? (@ == \"gap\")')",
+        "with": "",
+        "method": "gin",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_kind_check",
+        "value": "\"kind\" IN ('unmapped_account', 'duplicate_or_conflict', 'ambiguous_purchaser')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_status_check",
+        "value": "\"status\" IN ('open', 'answered', 'dismissed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_secondary_pair_check",
+        "value": "(\"kind\" <> 'duplicate_or_conflict') OR (\"secondaryEntity\" IS NOT NULL AND \"secondaryEntityId\" IS NOT NULL AND \"secondaryShortcode\" IS NOT NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"Ask\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"AskScope\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"Drift\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"EvidenceBinding\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ManualEntry\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"RecordKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ScopeDirty\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ScopeState\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"WorkItem\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"StatementHistorySelection\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"inputHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"feature\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"producer\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"promptVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"input\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"state\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"admittedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"claimToken\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"claimDeadline\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"attempts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"availableAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"waitCause\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"lastError\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"claimPartition\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"executor\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"hosted\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"wakeVersion\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"maxAttempts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"cancelledAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"sentAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"includedRoute\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"answeredAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Ask\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"askId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"receipt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"sequence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"cancelledAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"AskScope\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"rules\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"proposalHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"inputsHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"difference\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"askCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"estimatedCostMicros\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Drift\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"factKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"factId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"basis\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"eventKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EvidenceBinding\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ManualEntry\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ManualEntry\",\"entity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ManualEntry\",\"userId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ManualEntry\",\"payload\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ManualEntry\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"entity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"naturalKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"entityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"minted\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"rejectedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"mergedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"RecordKey\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"lane\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"seq\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"reason\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"claimedSeq\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"conflicts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"admittedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"claimToken\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"claimDeadline\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"attempts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"availableAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"waitCause\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"lastError\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"version\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"rules\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"gaps\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"reconciliationBasis\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"inputs\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"stage\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"nextActor\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"firstGap\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"inputsHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"durationMs\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"errorClass\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"error\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"reconciledAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"inputsChangedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeState\",\"mergedIntoKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"scopeKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"gapIndex\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"entity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"entityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"shortcode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"stage\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"severity\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"workClass\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"gapKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"holdKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"actor\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"cluster\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"firstGap\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"since\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"memberPartyId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"memberScoped\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"isPublishedQuality\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"isGroupAnswer\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"hasActions\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"isWorkKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"gap\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"WorkItem\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"Run\",\"commitSeq\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"selection\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"memberUserId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"runId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"cursor\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"doneAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"failureWorkPublished\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StatementHistorySelection\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ManualEntry\",\"factKeys\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ScopeDirty\",\"memberDecided\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_work_open_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_stuck_id_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_answeredAt_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_claim_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_sent_deadline_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_queued_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Ask_held_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"AskScope_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"AskScope_run_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EvidenceBinding_event_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EvidenceBinding_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ManualEntry_allocation_transaction_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RecordKey_entity_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeDirty_claim_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeDirty_held_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeState_work_open_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeState_reconciledAt_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeState_stage_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeState_gaps_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"WorkItem_needs_you_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"WorkItem_class_reconciler_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"WorkItem_entity_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"WorkItem_cluster_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"WorkItem_member_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeState_cubby_drift_check_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"StatementHistorySelection_open_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"StatementHistorySelection_unpublished_failures_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ManualEntry_financial_transaction_coarse_merchant_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ManualEntry_factKeys_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ScopeState_inputs_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"AskScope\",\"AskScope_askId_Ask_id_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"AskScope\",\"AskScope_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"Drift\",\"Drift_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"EvidenceBinding\",\"EvidenceBinding_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"RecordKey\",\"RecordKey_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ScopeState\",\"ScopeState_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"Ask\",\"Ask_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ManualEntry\",\"ManualEntry_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"WorkItem\",\"WorkItem_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"StatementHistorySelection\",\"StatementHistorySelection_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "uniques\u0000[\"public\",\"Ask\",\"Ask_inputHash_unique\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_state_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_producer_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_waitCause_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"Ask\",\"Ask_attempts_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"AskScope\",\"AskScope_retired_pass_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"EvidenceBinding\",\"EvidenceBinding_basis_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_lane_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"ScopeDirty\",\"ScopeDirty_waitCause_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"ScopeState\",\"ScopeState_stage_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"WorkItem\",\"WorkItem_stage_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"WorkItem\",\"WorkItem_workClass_check\"]"
+    }
+  ]
+}
