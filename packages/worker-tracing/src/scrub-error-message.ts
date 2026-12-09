@@ -1,6 +1,6 @@
 const VALUE = String.raw`[^\s,;}&"'<>]`;
 const PAGINATION_TOKEN = String.raw`[\w-]*(?:page|next|prev|previous|continuation|pagination|sync|cursor)[_-]?token`;
-const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|signature|credential))`;
+const SECRET_QUERY_PARAMETER = String.raw`(?:key|sig|(?:[\w.-]*[_-])?(?:api_?key|token|secret|password|passwd|signature|credential|cookie))`;
 const API_KEY_LABEL = String.raw`(?:[\w-]*[_-])?api[_-]?key`;
 const CLIENT_SECRET_LABEL = String.raw`client[_-]?secret`;
 /** Header, property, and `label: value` names; camelCase matches case-insensitively. */
@@ -106,6 +106,43 @@ export function queryStringNames(query: string): Set<string> {
 }
 
 /**
+ * Optional native/WASM backend registered by the Worker (`~/server/wasm`) so
+ * Worker requests run through Rust's linear-time `regex` engine while the
+ * browser shell (`sentry-scrub.ts`) remains WASM-free before WASM loads.
+ */
+export interface ScrubBackend {
+  /** Optional readiness gate so lazy Worker isolates never instantiate WASM for logging alone. */
+  isReady?(): boolean;
+  isCredentialProperty(name: string): boolean;
+  redactQueryString(
+    query: string,
+    path: string,
+    contextNames: string[],
+    fragment: boolean,
+  ): string;
+  redactUrlQueryParts(url: string, contextNames: string[]): UrlParts;
+  scrubCredentialValues(message: string): string;
+  scrubErrorMessage(message: string): string;
+}
+
+let activeBackend: ScrubBackend | null = null;
+
+/** Register a Rust/WASM scrubber backend for Worker execution, returning the prior backend. */
+export function registerScrubBackend(
+  backend: ScrubBackend | null,
+): ScrubBackend | null {
+  const previous = activeBackend;
+  activeBackend = backend;
+  return previous;
+}
+
+function readyBackend(): ScrubBackend | null {
+  if (!activeBackend) return null;
+  if (activeBackend.isReady && !activeBackend.isReady()) return null;
+  return activeBackend;
+}
+
+/**
  * Redact credential values in a query string or parameter-shaped fragment (no
  * leading `?` or `#`), keeping every other field and each separator's
  * spelling (`&` or an HTML-escaped `&amp;`). `path` is the URL path it follows;
@@ -117,6 +154,19 @@ export function redactQueryString(
   contextNames: Iterable<string> = [],
   options: { fragment?: boolean } = {},
 ): string {
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.redactQueryString(
+        query,
+        path,
+        [...contextNames],
+        Boolean(options.fragment),
+      );
+    } catch {
+      // SILENT: a WASM trap/instantiation failure must never break logging or error scrubbing.
+    }
+  }
   const oauth = isOAuthQuery(
     new Set([...contextNames, ...queryStringNames(query)]),
     path,
@@ -164,6 +214,14 @@ export function redactUrlQueryParts(
   url: string,
   contextNames: Iterable<string> = [],
 ): UrlParts {
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.redactUrlQueryParts(url, [...contextNames]);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   const { path, query, fragment } = splitUrl(url);
   // An anchor's names never make the query OAuth; the query's can make the fragment.
   const names = new Set([
@@ -189,6 +247,14 @@ function redactUrlToken(token: string): string {
 
 /** Whether a structured field or JSON property name labels a credential value. */
 export function isCredentialProperty(name: string): boolean {
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.isCredentialProperty(name);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   return CREDENTIAL_PROPERTY.test(name);
 }
 
@@ -281,6 +347,14 @@ function isBasicCredential(value: string): boolean {
 }
 
 export function scrubCredentialValues(message: string): string {
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.scrubCredentialValues(message);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   return scrubLabelledValues(
     message
       .replace(
@@ -324,6 +398,14 @@ export function scrubCredentialValues(message: string): string {
 
 /** Preserve complete diagnostics while redacting credential-shaped values. */
 export function scrubErrorMessage(message: string): string {
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.scrubErrorMessage(message);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   const scrubStrings = (text: string): string =>
     text.replace(/"(?:[^"\\]|\\[\s\S])*"/gu, (encoded) => {
       try {

@@ -1,7 +1,7 @@
 import { FLAGS } from "~/lib/flags";
 import { recordWasmExec } from "~/lib/perf/perf-store";
 
-import { recordWasmMeasurement } from "./wasm-metrics";
+import { getActiveWasmMetrics, recordWasmMeasurementTo } from "./wasm-metrics";
 
 /** A synchronous WASM call over one 60fps frame can visibly block the UI. */
 const SLOW_WASM_THRESHOLD_MS = 16;
@@ -42,13 +42,20 @@ export function executeWasm<TArgs extends unknown[], TResult>(
   method: (...args: TArgs) => TResult | Promise<TResult>,
   args: TArgs,
 ): TResult | Promise<TResult> {
+  const metrics = getActiveWasmMetrics();
+  if (!metrics && !FLAGS.perfOverlay && !FLAGS.wasmSlowWarn) {
+    return method(...args);
+  }
+
   const start = performance.now();
   let completed = false;
   const complete = (threw: boolean, executionMode: "sync" | "async"): void => {
     if (completed) return;
     completed = true;
     const durationMs = performance.now() - start;
-    recordWasmMeasurement(name, durationMs, threw);
+    if (metrics) {
+      recordWasmMeasurementTo(metrics, name, durationMs, threw);
+    }
     if (FLAGS.perfOverlay) {
       recordWasmExec(name, durationMs, threw, executionMode);
     }

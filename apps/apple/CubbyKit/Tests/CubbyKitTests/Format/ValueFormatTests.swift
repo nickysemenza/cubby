@@ -44,6 +44,22 @@ struct ValueFormatTests {
         let upper: Double?
         let out: String
     }
+    private struct SourceMoneyVector: Decodable {
+        let minor: Int64
+        let currency: String
+        let minorDigits: Int
+        let out: String
+    }
+    private struct FxRateVector: Decodable {
+        let rate: Double
+        let source: String
+        let quote: String
+        let out: String
+    }
+    private struct MachineryCostVector: Decodable {
+        let micros: Int64
+        let out: String
+    }
     private struct File: Decodable {
         let amount: [AmountVector]
         let currency: [MoneyVector]
@@ -54,6 +70,9 @@ struct ValueFormatTests {
         let number: [MoneyVector]
         let compactEstimate: [EstimateVector]
         let estimate: [LabelVector]
+        let sourceMoney: [SourceMoneyVector]
+        let fxRate: [FxRateVector]
+        let machineryCost: [MachineryCostVector]
     }
 
     private func vectors() throws -> File {
@@ -130,5 +149,85 @@ struct ValueFormatTests {
 
     @Test func aMissingUnitIsABareCount() {
         #expect(ValueFormat.amount(unit: nil, value: 1.5) == "1.5")
+    }
+
+    @Test func sourceMoneyMatchesTheSharedVectors() throws {
+        for vector in try vectors().sourceMoney {
+            #expect(
+                ValueFormat.currencyMinorDigits(vector.currency) == vector.minorDigits,
+                "minorDigits \(vector.currency)")
+            #expect(
+                ValueFormat.sourceMoney(minor: vector.minor, currency: vector.currency) == vector.out,
+                "sourceMoney \(vector.minor) \(vector.currency)")
+        }
+    }
+
+    @Test func fxRateMatchesTheSharedVectors() throws {
+        for vector in try vectors().fxRate {
+            #expect(
+                ValueFormat.fxRate(
+                    vector.rate, sourceCurrency: vector.source, quoteCurrency: vector.quote)
+                    == vector.out,
+                "fxRate \(vector.rate) \(vector.source)/\(vector.quote)")
+        }
+        #expect(ValueFormat.fxRate(0, sourceCurrency: "EUR", quoteCurrency: "USD") == "")
+        #expect(
+            ValueFormat.fxRate(
+                Double.leastNonzeroMagnitude, sourceCurrency: "EUR", quoteCurrency: "USD") == "")
+    }
+
+    @Test func machineryCostMatchesTheSharedVectors() throws {
+        for vector in try vectors().machineryCost {
+            #expect(
+                ValueFormat.machineryCost(micros: vector.micros) == vector.out,
+                "machineryCost \(vector.micros)")
+        }
+    }
+
+    @Test func swiftDriftFixesMatchWebContract() throws {
+        // C.8 FieldEnvelopePresentation: columnLabel("cost"), unknownCallNote, pinned timeZone
+        #expect(FieldEnvelopePresentation.columnLabel("cost") == "Work cost")
+        #expect(FieldEnvelopePresentation.unknownCallNote.contains("Work Overview"))
+        let sample = try #require(DatePresentation.parse("2026-07-22T07:00:00Z"))
+        let utc = FieldEnvelopePresentation.instant(sample, timeZone: TimeZone(identifier: "UTC")!)
+        let la = FieldEnvelopePresentation.instant(
+            sample, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        #expect(utc != la)
+
+        // C.8 DisplayMediaRepresentation: purpose "label" and source "screenshot" prefer contain fit
+        #expect(DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe) == false)
+        #expect(
+            DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe, purpose: "label")
+                == true)
+        #expect(
+            DisplayMediaRepresentation.prefersContainFit(entityKind: .recipe, source: "screenshot")
+                == true)
+
+        // C.5 DiagnosticScrubber: non-JSON Foundation leaves must never bypass sibling secret redaction
+        let mixed: [String: Any] = [
+            "when": Date(timeIntervalSince1970: 0),
+            "password": "synthetic-password",
+            "nested": ["url": URL(string: "https://example.invalid/x?authToken=synthetic-tok")!],
+        ]
+        let scrubbed = DiagnosticScrubber.scrubDiagnosticValue(mixed) as? [String: Any]
+        #expect(scrubbed?["password"] as? String == "[REDACTED]")
+        let nested = scrubbed?["nested"] as? [String: Any]
+        let scrubbedURL = nested?["url"] as? String
+        #expect(scrubbedURL != nil && !(scrubbedURL?.contains("synthetic-tok") ?? true))
+
+        // C.7 RecipeScaling estimate wrappers
+        let est = MeasureEstimate.complete(
+            .init(
+                status: .complete,
+                lower: 100,
+                upper: 150,
+                coverage: .init(covered: 2, total: 2, inferredZero: nil)))
+        let scaled = RecipeScaling.scaleEstimate(est, by: 2)
+        if case .complete(let known) = scaled {
+            #expect(known.lower == 200)
+            #expect(known.upper == 300)
+        } else {
+            Issue.record("Expected complete scaled estimate")
+        }
     }
 }

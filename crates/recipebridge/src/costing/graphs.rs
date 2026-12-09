@@ -8,6 +8,7 @@ use ingredient::unit::{
     ConversionStep, Measure, MeasureGraph, MeasureKind, Unit, canonical_amount,
     convert_measure_with_qualifier_explained, make_graph,
 };
+use std::str::FromStr;
 
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 
@@ -17,15 +18,8 @@ pub(crate) struct ResolvedConversion {
     pub steps: Vec<ConversionStep>,
 }
 
-/// Sealed retail package container units (matching `ingredient`'s container
-/// vocabulary) that can bridge 1:1 to `each` when a single-package product has
-/// no explicit container mapping and sibling products do not conflict.
-const RETAIL_CONTAINERS: &[&str] = &[
-    "box", "bag", "can", "jar", "bottle", "package", "pkg", "pouch", "carton", "tub", "tin",
-];
-
 fn is_retail_container(unit: &str) -> bool {
-    RETAIL_CONTAINERS.contains(&unit)
+    Unit::from_str(unit).is_ok_and(|u| u.is_retail_container())
 }
 
 fn as_each_measure(amount: &Measure) -> Measure {
@@ -57,7 +51,7 @@ fn pair_mentions_unit(pair: &(Measure, Measure), unit: &str) -> bool {
 }
 
 fn is_multipack_inner_unit(unit: &str) -> bool {
-    is_retail_container(unit) || matches!(unit, "pack" | "packet" | "sachet")
+    Unit::from_str(unit).is_ok_and(|u| u.is_multipack_inner_unit())
 }
 
 fn pair_maps_each_to_container(pair: &(Measure, Measure)) -> bool {
@@ -230,6 +224,7 @@ impl ProductGraphs {
         true
     }
 
+    #[cfg(any(feature = "worker", test))]
     fn can_bridge_product_container(&self, index: usize, unit: &str) -> bool {
         if !is_retail_container(unit) {
             return false;
@@ -339,6 +334,7 @@ impl ProductGraphs {
 
     /// Distinguish absent mappings from conflicting package interpretations so
     /// availability can retain authored-unit fallback only for absent routes.
+    #[cfg(any(feature = "worker", test))]
     pub fn weight(
         &self,
         amount: &Measure,
@@ -350,6 +346,7 @@ impl ProductGraphs {
 
     /// Inventory has a known product identity, while shared density and food
     /// mappings can still complete its own package route.
+    #[cfg(any(feature = "worker", test))]
     pub fn product_weight(&self, index: usize, amount: &Measure) -> Option<Measure> {
         let graph = self.product_graph(index)?;
         if let Some(resolved) = convert(amount, None, graph, MeasureKind::Weight) {

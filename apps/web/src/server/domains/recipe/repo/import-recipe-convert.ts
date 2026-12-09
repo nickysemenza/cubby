@@ -1,9 +1,9 @@
 import type {
   IngredientItem,
+  Quantity,
   WAmount,
   WIngredient,
   WParseNotes,
-  WQuantity,
 } from "@cubby/recipebridge";
 import { type Amount, sanitizeSectionName } from "@cubby/schemas/codec";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -42,7 +42,6 @@ import {
   normalizeImportYield,
 } from "~/lib/import-recipe-normalizer";
 import { isPipeTableMetadata } from "~/lib/recipe-normalization";
-import { wasm } from "~/lib/wasm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
@@ -54,6 +53,7 @@ import type {
   ResolveIngredientLinesOptions,
 } from "~/server/domains/ingredient/service/ingredient-resolver.service";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { wasm } from "~/server/wasm";
 
 import {
   type CookbookRef,
@@ -81,11 +81,11 @@ const parsedAmountToInput = (parsed: WAmount): Amount => {
 };
 
 /**
- * Derive effective amounts from a v2 `WQuantity` when a stored cookbook
+ * Derive effective amounts from a v2 `Quantity` when a stored cookbook
  * snapshot carries `quantity` without a precomputed `effective_amounts` array.
  */
 const effectiveAmountsFromQuantity = (
-  quantity: WQuantity | undefined,
+  quantity: Quantity | undefined,
 ): WAmount[] => {
   if (!quantity || quantity.kind !== "measured") return [];
   const out: WAmount[] = [];
@@ -137,7 +137,7 @@ const itemQuantityAndAmounts = (
 
 const normalizeStoredQuantity = (
   raw: CookbookIngredientLine["parsed"]["quantity"],
-): WQuantity => {
+): Quantity => {
   if (!raw || raw.kind !== "measured") return { kind: "none" };
   return {
     kind: "measured",

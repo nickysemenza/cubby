@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 
 use ingredient::unit::{ConversionStep, Measure, MeasureKind, Unit, make_graph};
 use ingredient::usage::IngredientUsage;
-use ingredient::{DensityQualifier, classify_usage};
+use ingredient::{DensityQualifier, FULL_RECIPE_UNIT, classify_usage, yield_mappings};
 
 use super::consumption::{ComponentSource, PlanTrio, plan_for};
 use super::graphs::{ProductGraphs, ResolvedConversion, resolve_on_graph};
@@ -69,10 +69,6 @@ struct Planned<'r> {
     /// from the resolved row name — see `is_flour`.
     is_flour: bool,
 }
-
-/// Synthetic per-batch anchor node for sub-recipe yield scaling in the costing
-/// graph. Already lowercase and singular so `Unit::Other` round-trips unchanged.
-const SUB_BATCH_UNIT: &str = "cubbybatch";
 
 fn has_word(haystack: &str, word: &str) -> bool {
     let mut start = 0;
@@ -1025,7 +1021,7 @@ impl<'a> Engine<'a> {
                                 measures,
                                 qualifier,
                                 &graph,
-                                MeasureKind::Other(SUB_BATCH_UNIT.to_string()),
+                                MeasureKind::Other(FULL_RECIPE_UNIT.to_string()),
                             )
                         {
                             let b_lo = batch_res.measure.value();
@@ -1041,7 +1037,7 @@ impl<'a> Engine<'a> {
                                 .filter(|u| u.is_finite() && *u > lo);
                                 let mut steps = batch_res.steps;
                                 steps.push(ConversionStep {
-                                    from_unit: Unit::Other(SUB_BATCH_UNIT.to_string()),
+                                    from_unit: Unit::Other(FULL_RECIPE_UNIT.to_string()),
                                     to_unit: Unit::Gram,
                                     factor: w_lo,
                                 });
@@ -1220,25 +1216,11 @@ impl<'a> Engine<'a> {
             }
         };
 
-        let batch_anchor = Measure::new(SUB_BATCH_UNIT, 1.0);
-        let mut pairs: Vec<(Measure, Measure)> = Vec::new();
-        let mut has_batch_yield = false;
-        let mut has_weight_yield = false;
-        for yield_measure in declared_yields {
-            if yield_measure.unit().normalize() == Unit::Batch {
-                has_batch_yield = true;
-            }
-            if matches!(yield_measure.kind(), MeasureKind::Weight) {
-                has_weight_yield = true;
-            }
-            pairs.push((yield_measure, batch_anchor.clone()));
-        }
-        // Always allow `1 batch` / `1 recipe` (`Unit::Batch`) to scale against
-        // one full batch of the sub-recipe unless an explicit batch yield
-        // (e.g. "Makes 2 batches") already anchored `Unit::Batch`.
-        if !has_batch_yield {
-            pairs.push((Measure::new("batch", 1.0), batch_anchor.clone()));
-        }
+        let batch_anchor = Measure::new(FULL_RECIPE_UNIT, 1.0);
+        let has_weight_yield = declared_yields
+            .iter()
+            .any(|y| matches!(y.kind(), MeasureKind::Weight));
+        let mut pairs = yield_mappings(&declared_yields);
         if totals.price_has_known {
             pairs.push((
                 batch_anchor.clone(),

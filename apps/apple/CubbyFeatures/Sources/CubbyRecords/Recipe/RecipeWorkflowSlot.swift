@@ -56,13 +56,14 @@ struct RecipeWorkflowView: View {
                     .accessibilityIdentifier("recipe.workflow.yield")
             }
             scaleControls
+            let formattedLines = plan.allLines(factor: factor)
             ForEach(plan.sections) { section in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let name = section.name {
                         Text(name).font(.headline)
                     }
                     ForEach(section.ingredients) { line in
-                        Text(plan.line(line, factor: factor))
+                        Text(formattedLines[line.id] ?? plan.line(line, factor: factor))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -315,9 +316,10 @@ struct RecipeCookModeView: View {
                     .accessibilityIdentifier("recipe.cook.step.\(step.id)")
                 let section = session.plan.sections[step.sectionIndex]
                 if !section.ingredients.isEmpty {
+                    let formattedLines = session.plan.lines(for: section, factor: session.factor)
                     Text("Ingredients for this part").font(.headline)
-                    ForEach(section.ingredients) { line in
-                        Text(session.plan.line(line, factor: session.factor))
+                    ForEach(Array(zip(section.ingredients, formattedLines)), id: \.0.id) { _, text in
+                        Text(text)
                             .font(.body)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)

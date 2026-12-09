@@ -169,6 +169,11 @@ pub struct WAvailabilityGroupResult {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub shortfall: Option<f64>,
+    /// Cheapest estimated cost to buy `shortfall` across priced products for this
+    /// group, or `None` when `shortfall` is zero/unknown or no price path exists.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
+    pub estimated_cost: Option<f64>,
     pub sources: Vec<WAvailabilitySource>,
     /// Present when a substitutable alternate ingredient satisfied or improved
     /// availability for this group.
@@ -403,6 +408,26 @@ fn evaluate_against(
 
     let covered_by_inventory = status == WAvailabilityStatus::Ok;
     let covered = covered_by_inventory || usually_on_hand;
+    let shortfall = need_value.and_then(|need| shortfall_for(need, have_value, status));
+    let estimated_cost = shortfall
+        .filter(|sf| *sf > 0.0 && !basis_unit.is_empty())
+        .and_then(|sf| {
+            let target = Measure::new(&basis_unit, sf);
+            products
+                .iter()
+                .filter(|p| p.product.price.is_some())
+                .filter_map(|p| {
+                    let pairs: Vec<_> = crate::food_mappings::product_mappings(&p.product)
+                        .into_iter()
+                        .map(|m| m.to_pair())
+                        .collect();
+                    target
+                        .convert_measure_via_mappings(MeasureKind::Money, &pairs)
+                        .map(|m| m.value())
+                        .and_then(finite)
+                })
+                .min_by(f64::total_cmp)
+        });
     WAvailabilityGroupResult {
         key: key.to_string(),
         basis_unit,
@@ -417,7 +442,8 @@ fn evaluate_against(
         } else {
             None
         },
-        shortfall: need_value.and_then(|need| shortfall_for(need, have_value, status)),
+        shortfall,
+        estimated_cost,
         sources,
         satisfied_by_alternate_id,
         satisfied_by_option_index,
@@ -457,6 +483,7 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
             covered: true,
             availability_source: None,
             shortfall: None,
+            estimated_cost: None,
             sources: Vec::new(),
             satisfied_by_alternate_id: None,
             satisfied_by_option_index: None,

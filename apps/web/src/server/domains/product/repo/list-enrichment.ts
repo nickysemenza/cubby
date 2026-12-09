@@ -6,11 +6,9 @@ import type {
 } from "@cubby/schemas/product-raw-read";
 
 import { computePerUnitPrices } from "~/lib/price-mapping-utils";
-import {
-  getAllUnitMappingsFromProduct,
-  getProductDisplays,
-} from "~/lib/unit-mapping-utils";
+import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { unitPriceLabel } from "~/server/generic/list/repo/list-display-labels";
+import { getProductDisplays } from "~/server/lib/product-display";
 
 // Nested categories are already public here; applicability comes from the selected price decision.
 const unitPriceReadInput = rawProductList.pick({

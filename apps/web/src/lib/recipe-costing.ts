@@ -2,17 +2,11 @@ import type {
   AmountKind,
   IngredientUsage,
   WAmount,
-  WAvailabilityInput,
-  WAvailabilityResult,
   WCostingInput,
   WCostingRecipe,
   WCostingRow,
-  WDerivedNeedsInput,
-  WDerivedNeedsResult,
   WLineOption,
   WMeasureResult,
-  WNeedsInput,
-  WNeedsResult,
   WNutrientsResult,
   WProductInput,
   WRecipeCosting,
@@ -172,33 +166,6 @@ export const convertAmountsToPrice = (
     return err(`Error converting to money: ${e}`);
   }
 };
-
-/**
- * Evaluate ingredient availability for a batch of groups in ONE WASM call. The
- * gram-first reconciliation + status verdict live in Rust (recipebridge's
- * availability module), shared with the costing engine's conversion kernel; the
- * AvailabilityService owns the DB loads and reshapes the result into the zod
- * `IngredientAvailability` / `AggregatedNeed` output types.
- */
-export const evaluateAvailability = (
-  input: WAvailabilityInput,
-): WAvailabilityResult => wasm.evaluate_availability(input);
-
-export const convertDerivedNeeds = (
-  input: WDerivedNeedsInput,
-): WDerivedNeedsResult => wasm.convert_derived_needs(input);
-
-/**
- * Flatten planned recipe lines into scaled per-ingredient needs, recursing
- * through sub-recipes by yield. Returns the needs plus every sub-recipe that
- * could NOT be expanded, which the caller is obliged to disclose.
- *
- * Deliberately NOT in `CACHEABLE_METHODS`: the input carries whole recipe
- * closures, so the cache key would be a multi-KB stringify of freshly-built
- * objects that never repeat — the same reason `cost_recipes` is uncached.
- */
-export const expandRecipeNeeds = (input: WNeedsInput): WNeedsResult =>
-  wasm.expand_recipe_needs(input);
 
 /** Price, weight, and nutrient results for one ingredient (or sub-recipe). */
 type IngredientPriceInfo = {

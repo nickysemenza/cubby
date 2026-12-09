@@ -1,7 +1,7 @@
 /// Mirrors `recipebridge::WAmount` (`unit`, `value`, `upper_value`) at the
 /// UniFFI boundary, both ways: parsed amounts come out as it and
 /// `scale_amount` takes it back in.
-#[derive(uniffi::Record)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct Amount {
     pub unit: String,
     pub value: f64,
@@ -43,7 +43,7 @@ impl From<Amount> for recipebridge::WAmount {
 /// A reduced projection of `recipebridge::WIngredient`: `usage` and
 /// `parse_notes` are review/classification metadata the native client does not
 /// consume yet, so they stay off the FFI surface until a screen needs them.
-#[derive(uniffi::Record)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct ParsedIngredient {
     pub name: String,
     pub amounts: Vec<Amount>,
@@ -71,6 +71,26 @@ impl ParsedIngredient {
     }
 }
 
+/// One segment from `parse_rich_text` (`recipebridge::WRichItem`).
+#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+pub enum RichTextChunk {
+    Text { text: String },
+    Ingredient { name: String },
+    Measure { amounts: Vec<Amount> },
+}
+
+impl From<recipebridge::WRichItem> for RichTextChunk {
+    fn from(item: recipebridge::WRichItem) -> Self {
+        match item {
+            recipebridge::WRichItem::Text(text) => Self::Text { text },
+            recipebridge::WRichItem::Ing(name) => Self::Ingredient { name },
+            recipebridge::WRichItem::Measure(amounts) => Self::Measure {
+                amounts: amounts.into_iter().map(Amount::from).collect(),
+            },
+        }
+    }
+}
+
 /// Parses one ingredient line (e.g. "2 cups flour"). Never fails: an
 /// unparseable line falls back to a name-only ingredient, same as the WASM
 /// consumer sees.
@@ -80,6 +100,40 @@ pub fn parse_ingredient(line: String) -> ParsedIngredient {
     // than `parse_ingredient` and `format_ingredient` each parsing the line.
     let (ingredient, display) = recipebridge::parse_and_format_ingredient(&line);
     ParsedIngredient::new(ingredient, display)
+}
+
+/// Batch sibling of `parse_ingredient`: parse N lines in one FFI crossing.
+#[uniffi::export]
+pub fn parse_ingredient_lines(lines: Vec<String>) -> Vec<ParsedIngredient> {
+    lines
+        .iter()
+        .map(|line| {
+            let (ingredient, display) = recipebridge::parse_and_format_ingredient(line);
+            ParsedIngredient::new(ingredient, display)
+        })
+        .collect()
+}
+
+/// Parse a bare quantity string (`"1 1/2"`, `"⅓"`, `"2"`) into a finite number,
+/// or `None` when not a valid quantity.
+#[uniffi::export]
+pub fn parse_quantity(input: String) -> Option<f64> {
+    recipebridge::parse_quantity(&input).ok()
+}
+
+/// Parse an amount string (`"2 cups"`, `"32 oz"`) into a canonical `Amount`,
+/// or `None` when not a valid measurement.
+#[uniffi::export]
+pub fn parse_amount(input: String) -> Option<Amount> {
+    recipebridge::parse_amount(&input).ok().map(Amount::from)
+}
+
+/// Parse instruction rich text highlighting referenced ingredients and inline measures.
+#[uniffi::export]
+pub fn parse_rich_text(text: String, ingredient_names: Vec<String>) -> Option<Vec<RichTextChunk>> {
+    recipebridge::parse_rich_text(text, ingredient_names)
+        .ok()
+        .map(|items| items.0.into_iter().map(RichTextChunk::from).collect())
 }
 
 /// The unit-alias vocabulary `parse_ingredient` recognizes for weight/volume
@@ -107,6 +161,35 @@ mod tests {
         assert_eq!(amount.upper_value, None);
         assert_eq!(parsed.modifier, None);
         assert!(!parsed.optional);
+    }
+
+    #[test]
+    fn batch_quantity_amount_and_rich_text_exports_work() {
+        let batch =
+            parse_ingredient_lines(vec!["2 cups flour".to_string(), "1 tsp salt".to_string()]);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[1].name, "salt");
+
+        assert_eq!(parse_quantity("1 1/2".to_string()), Some(1.5));
+        assert_eq!(
+            parse_amount("32 oz".to_string()),
+            Some(Amount {
+                unit: "oz".to_string(),
+                value: 32.0,
+                upper_value: None,
+            })
+        );
+        let Some(chunks) = parse_rich_text(
+            "Bake for 20 minutes with flour".to_string(),
+            vec!["flour".to_string()],
+        ) else {
+            unreachable!("rich text parse succeeds");
+        };
+        assert!(
+            chunks
+                .iter()
+                .any(|c| matches!(c, RichTextChunk::Ingredient { name } if name == "flour"))
+        );
     }
 
     #[test]

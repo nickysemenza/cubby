@@ -15,7 +15,7 @@ use ingredient::usage::IngredientUsage;
 
 use crate::{
     WAmount, WConversionStep, WLineOption, WNamedEstimate, WNutritionTotals, WProductInput,
-    WQuantity, WRecipeDecisions,
+    WRecipeDecisions,
 };
 
 /// Row kind (the zod `kind: "ingredient" | "recipe"`).
@@ -51,8 +51,8 @@ pub struct WCostingRow {
     /// `per_unit` container sizes). When present and measured, overrides
     /// `amounts` via `effective_measures()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<ingredient::Quantity>,
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
     pub modifier: Option<String>,

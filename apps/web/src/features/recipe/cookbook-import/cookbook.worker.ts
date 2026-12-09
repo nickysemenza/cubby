@@ -10,13 +10,10 @@ import type {
   StructuredCallResponse,
 } from "@cubby/recipebridge/cookbook";
 
-import { normalizeCookbookExtraction } from "~/lib/recipe-normalization";
-
 import {
   cloneProgress,
   copyToTransferableUint8Array,
   isCookbookWorkerInboundMessage,
-  toPlainJson,
   toWorkerErrorMessage,
   type CookbookWorkerCommand,
   type CookbookWorkerOutboundMessage,
@@ -69,13 +66,13 @@ function inspectOpenedBook(
   book: Book,
   options: ExtractOptions,
 ): { info: OpenedBookInfo; transfer: Transferable[] } {
-  const outline = toPlainJson(book.outline());
+  const outline = book.outline();
   const layout = book.layout();
   const sha256 = book.sha256();
 
   let estimate: Estimate | undefined;
   try {
-    estimate = toPlainJson(book.estimate(options));
+    estimate = book.estimate(options);
   } catch {
     // SILENT: estimates are advisory; extraction can still proceed if pricing fails.
   }
@@ -160,7 +157,7 @@ async function handleCommand(command: CookbookWorkerCommand) {
             post({
               kind: "rpc_structured",
               rpcId,
-              request: toPlainJson(request),
+              request,
             });
           });
         };
@@ -169,16 +166,14 @@ async function handleCommand(command: CookbookWorkerCommand) {
           request: DecisionRequest,
         ): Promise<DecisionResponse> => {
           const rpcId = ++rpcSequence;
-          const plainRequest = toPlainJson(request);
           const transfer: Transferable[] = [];
           let imageBytes: Uint8Array<ArrayBuffer> | undefined;
           let imageMime: string | undefined;
 
-          if (plainRequest.kind === "triage_image") {
-            const raw = book.read_image(plainRequest.path);
+          if (request.kind === "triage_image") {
+            const raw = book.read_image(request.path);
             if (raw) {
-              const rawMime =
-                book.image_mime(plainRequest.path) ?? plainRequest.mime;
+              const rawMime = book.image_mime(request.path) ?? request.mime;
               const prepared = await prepareImageForTriage(raw, rawMime);
               imageBytes = copyToTransferableUint8Array(prepared.bytes);
               imageMime = prepared.mime;
@@ -192,7 +187,7 @@ async function handleCommand(command: CookbookWorkerCommand) {
               {
                 kind: "rpc_decide",
                 rpcId,
-                request: plainRequest,
+                request,
                 ...(imageBytes !== undefined ? { imageBytes, imageMime } : {}),
               },
               transfer,
@@ -206,13 +201,12 @@ async function handleCommand(command: CookbookWorkerCommand) {
 
         try {
           const extraction = await book.extract_structured(
-            toPlainJson(command.options),
+            command.options,
             callStructured,
             decide,
             onProgress,
           );
-          const plain = normalizeCookbookExtraction(toPlainJson(extraction));
-          post({ id: command.id, ok: true, result: plain });
+          post({ id: command.id, ok: true, result: extraction });
         } finally {
           rejectPendingRpcs(
             new Error("Extraction finished before RPC settled"),
@@ -262,14 +256,14 @@ self.addEventListener("message", (event: MessageEvent<unknown>) => {
       const pending = pendingStructuredRpcs.get(message.rpcId);
       pendingStructuredRpcs.delete(message.rpcId);
       if ("error" in message) pending?.reject(new Error(message.error));
-      else pending?.resolve(toPlainJson(message.response));
+      else pending?.resolve(message.response);
       return;
     }
 
     const pending = pendingDecideRpcs.get(message.rpcId);
     pendingDecideRpcs.delete(message.rpcId);
     if ("error" in message) pending?.reject(new Error(message.error));
-    else pending?.resolve(toPlainJson(message.response));
+    else pending?.resolve(message.response);
     return;
   }
 

@@ -31,7 +31,8 @@ struct PerceptualHashTests {
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 32, height: 64))
         let image = context.makeImage()!
-        #expect(try PerceptualHash64.compute(image).hex == "9321ec87c5b3b946")
+        let hex = try PerceptualHash64.compute(image).hex
+        #expect(hex == "9321ec87c5b3b946")
     }
 
     @Test func transparentPixelsCompositeOverWhite() throws {

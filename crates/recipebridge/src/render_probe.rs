@@ -13,8 +13,6 @@ use image::{
     ImageDecoder, ImageError,
     codecs::{jpeg::JpegDecoder, webp::WebPDecoder},
 };
-#[cfg(feature = "wasm")]
-use wasm_bindgen::prelude::*;
 
 /// Every pixel row decoded and at least one pixel is visible.
 pub const RENDER_DECODED: &str = "decoded";
@@ -311,7 +309,6 @@ fn probe_jpeg(bytes: &[u8]) -> Result<Probe, String> {
 /// Rasterize `bytes` within Worker budgets. `Ok("decoded")`: every row decoded
 /// with a visible pixel. `Ok("unchecked")`: the format (AVIF, HEIC) or size is
 /// outside the bounded decoders. `Err(reason)`: the bytes do not render.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn probe_image_render(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_PROBE_SOURCE {
         return Ok(Probe::Unchecked.tag());

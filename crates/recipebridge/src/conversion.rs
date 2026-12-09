@@ -1,17 +1,12 @@
 //! Unit-conversion exports: kind conversion, explained paths, and island/bridge
 //! detection for the unit-mapping graph.
 
-use std::{
-    collections::{HashMap, HashSet},
-    str::FromStr,
-};
+use std::{collections::HashSet, str::FromStr};
 
-#[cfg(any(feature = "wasm", test))]
-use ingredient::unit::convert_measure_with_graph;
-#[cfg(feature = "wasm")]
-use ingredient::unit::convert_measure_with_qualifier_explained;
 use ingredient::unit::{
-    ConversionStep, Measure, MeasureKind, Unit, find_connected_components, is_valid, make_graph,
+    ConversionStep, Measure, MeasureConversions, MeasureKind, convert_measure_with_graph,
+    convert_measure_with_qualifier_explained, find_connected_components, is_valid,
+    known_aliases_for_kinds, make_graph,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
@@ -87,7 +82,7 @@ pub struct WUnitIslands(pub Vec<Vec<String>>);
 /// Detect disconnected components (islands) in the unit-mapping graph. Infallible
 /// — `find_connected_components` always returns (an empty list when the graph is
 /// fully connected or has <2 nodes).
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn detect_unit_mapping_islands(mappings: WUnitMappings) -> WUnitIslands {
     WUnitIslands(find_connected_components(&make_graph(&mappings.to_pairs())))
 }
@@ -107,142 +102,29 @@ pub struct WUnitBridges(pub Vec<(String, String)>);
 /// ("tbsp, drained" ↔ cup), so two units the stored edges leave in separate
 /// pieces can still be convertible. Without a bridge those pieces float apart in
 /// the layout even though `conversionCoverage` reports them connected.
-///
-/// Why this lives in Rust: `find_connected_components` names nodes by their
-/// *normalized* unit (cup→tsp, $→cent), which the TS client can't map back to its
-/// display units. We resolve component membership here — where the normalization
-/// lives — by attaching a unique sentinel leaf to each original unit and reading
-/// back which component the sentinel lands in.
-///
 /// Returns the *minimal* set of edges: for each engine component the stored edges
 /// split across more than one piece, one edge per extra piece (preferring a
 /// same-kind endpoint pair so the bridge reads as a real conversion). A
 /// genuinely-disconnected unit — its own island — gets no edge.
+/// Backed directly by upstream `MeasureConversions::implicit_bridges`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn unit_graph_bridges(mappings: WUnitMappings) -> WUnitBridges {
-    // Distinct original units in first-seen order (stable bridge endpoints).
-    let mut units: Vec<String> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    for m in &mappings.0 {
-        for u in [m.a.unit.as_str(), m.b.unit.as_str()] {
-            if seen.insert(u) {
-                units.push(u.to_string());
-            }
-        }
+    if mappings.0.is_empty() {
+        return WUnitBridges(Vec::new());
     }
-    let index_of: HashMap<&str, usize> = units
+    let pairs = mappings.to_pairs();
+    let conversions = MeasureConversions::new(&pairs);
+    let edges: Vec<(&str, &str)> = mappings
+        .0
         .iter()
-        .enumerate()
-        .map(|(i, u)| (u.as_str(), i))
+        .map(|m| (m.a.unit.as_str(), m.b.unit.as_str()))
         .collect();
-
-    // Engine component membership per original unit. find_connected_components
-    // names nodes by their normalized unit, so attach a unique sentinel leaf to
-    // each original unit and read back which component the sentinel lands in.
-    let sentinel = |i: usize| format!("cubbygraphnode{i}");
-    let mut graph_pairs = mappings.to_pairs();
-    for (i, u) in units.iter().enumerate() {
-        graph_pairs.push((Measure::new(u, 1.0), Measure::new(&sentinel(i), 1.0)));
-    }
-    let components = find_connected_components(&make_graph(&graph_pairs));
-    let mut engine_comp = vec![usize::MAX; units.len()];
-    for (ci, group) in components.iter().enumerate() {
-        for name in group {
-            // Sentinels are lowercase/singular already, so they survive
-            // normalization unchanged and map straight back to their unit index.
-            if let Some(rest) = name.strip_prefix("cubbygraphnode")
-                && let Ok(i) = rest.parse::<usize>()
-                && i < units.len()
-            {
-                engine_comp[i] = ci;
-            }
-        }
-    }
-
-    // Union-find over original units, seeded with the stored (explicit) edges.
-    let mut parent: Vec<usize> = (0..units.len()).collect();
-    fn find(parent: &mut [usize], x: usize) -> usize {
-        let mut root = x;
-        while parent[root] != root {
-            root = parent[root];
-        }
-        let mut cur = x;
-        while parent[cur] != root {
-            let next = parent[cur];
-            parent[cur] = root;
-            cur = next;
-        }
-        root
-    }
-    let union = |parent: &mut Vec<usize>, a: usize, b: usize| {
-        let ra = find(parent, a);
-        let rb = find(parent, b);
-        if ra != rb {
-            parent[ra] = rb;
-        }
-    };
-    for m in &mappings.0 {
-        if let (Some(&a), Some(&b)) = (
-            index_of.get(m.a.unit.as_str()),
-            index_of.get(m.b.unit.as_str()),
-        ) {
-            union(&mut parent, a, b);
-        }
-    }
-
-    let kind_of = |i: usize| -> String {
-        Unit::from_str(&units[i])
-            .unwrap_or_else(|()| Unit::Other(units[i].clone()))
-            .kind()
-            .to_str()
-            .into_owned()
-    };
-
-    // For each engine component, group its units by their current explicit piece;
-    // if a component spans 2+ pieces, bridge them (anchor piece → each other).
-    let mut by_engine: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, &c) in engine_comp.iter().enumerate() {
-        if c != usize::MAX {
-            by_engine.entry(c).or_default().push(i);
-        }
-    }
-    let mut bridges: Vec<(String, String)> = Vec::new();
-    for members in by_engine.values() {
-        // Group members by explicit-piece root, preserving first-seen order.
-        let mut pieces: Vec<Vec<usize>> = Vec::new();
-        let mut piece_of_root: HashMap<usize, usize> = HashMap::new();
-        for &m in members {
-            let root = find(&mut parent, m);
-            let pi = *piece_of_root.entry(root).or_insert_with(|| {
-                pieces.push(Vec::new());
-                pieces.len() - 1
-            });
-            pieces[pi].push(m);
-        }
-        if pieces.len() < 2 {
-            continue;
-        }
-        let anchor = pieces[0].clone();
-        for piece in &pieces[1..] {
-            let (a, b) = pick_endpoints(&anchor, piece, &kind_of);
-            bridges.push((units[a].clone(), units[b].clone()));
-            union(&mut parent, a, b);
-        }
-    }
+    let bridges = conversions
+        .implicit_bridges(&edges)
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
     WUnitBridges(bridges)
-}
-
-/// Prefer a same-kind (u, v) endpoint pair across two pieces so the dashed bridge
-/// reads as a real built-in conversion; fall back to the first of each.
-fn pick_endpoints(a: &[usize], b: &[usize], kind_of: &impl Fn(usize) -> String) -> (usize, usize) {
-    for &u in a {
-        for &v in b {
-            if kind_of(u) == kind_of(v) {
-                return (u, v);
-            }
-        }
-    }
-    (a[0], b[0])
 }
 
 /// The native core of `conv_amount_to_kind`: everything after the JsValue
@@ -379,6 +261,123 @@ pub fn conv_amount_explain(
     )
 }
 
+/// One base-kind directional probe result from [`unit_graph_diagnostics`].
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WCoveragePair {
+    pub from: String,
+    pub to: String,
+    pub success: bool,
+}
+
+/// Combined conversion-coverage probes and disconnected-island detection built
+/// on a single `MeasureGraph` construction (replaces 6-7 separate crossings).
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WUnitGraphDiagnostics {
+    pub pairs: Vec<WCoveragePair>,
+    pub islands: Vec<Vec<String>>,
+}
+
+const COVERAGE_PROBES: &[(&str, &str, &str)] = &[
+    ("g", "weight", "volume"),
+    ("g", "weight", "money"),
+    ("g", "weight", "calories"),
+    ("ml", "volume", "money"),
+    ("ml", "volume", "calories"),
+    ("$", "money", "calories"),
+];
+
+/// Evaluate conversion coverage across `kinds` and detect disconnected islands
+/// using one `MeasureGraph` build.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn unit_graph_diagnostics(
+    mappings: WUnitMappings,
+    kinds: Vec<String>,
+) -> WUnitGraphDiagnostics {
+    let graph = make_graph(&mappings.to_pairs());
+    let kind_set: HashSet<&str> = kinds.iter().map(String::as_str).collect();
+    let pairs = COVERAGE_PROBES
+        .iter()
+        .filter(|(_, from, to)| kind_set.contains(from) && kind_set.contains(to))
+        .map(|(unit, from, to)| {
+            let success = MeasureKind::from_str(to).ok().is_some_and(|target| {
+                convert_measure_with_graph(&Measure::new(unit, 1.0), target, &graph).is_some()
+            });
+            WCoveragePair {
+                from: (*from).to_string(),
+                to: (*to).to_string(),
+                success,
+            }
+        })
+        .collect();
+    let islands = find_connected_components(&graph);
+    WUnitGraphDiagnostics { pairs, islands }
+}
+
+/// One target-kind entry returned by [`conv_amount_explain_kinds`].
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify))]
+pub struct WAmountExplainedKind {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub result: Option<WAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub path: Option<Vec<WConversionStep>>,
+}
+
+/// `WAmountExplainedKind[]` (`transparent` → `type WAmountExplainedKinds = WAmountExplainedKind[]`).
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(transparent)]
+pub struct WAmountExplainedKinds(pub Vec<WAmountExplainedKind>);
+
+/// Explain conversions from `amount_w` to every kind in `target_kinds` using a
+/// single `MeasureGraph` build (cuts `ConversionDialog` from 16 builds to 1).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn conv_amount_explain_kinds(
+    mappings: WUnitMappings,
+    target_kinds: Vec<String>,
+    amount_w: WAmount,
+) -> Result<WAmountExplainedKinds, String> {
+    let measure = amount_w.to_measure();
+    let graph = make_graph(&mappings.to_pairs());
+    let mut out = Vec::with_capacity(target_kinds.len());
+    for kind_str in target_kinds {
+        let kind = MeasureKind::from_str(&kind_str)
+            .map_err(|_| format!("Invalid amount kind: {kind_str}"))?;
+        let (result, path) =
+            match convert_measure_with_qualifier_explained(&measure, None, kind, &graph) {
+                Some((m, steps)) => (
+                    Some(m.into()),
+                    Some(steps.into_iter().map(WConversionStep::from).collect()),
+                ),
+                None => (None, None),
+            };
+        out.push(WAmountExplainedKind {
+            kind: kind_str,
+            result,
+            path,
+        });
+    }
+    Ok(WAmountExplainedKinds(out))
+}
+
+/// Primitive unit classification without allocating a `{ value, unit }` serde
+/// object or throwing on unknown units. Returns `None` for unclassified (`Other`)
+/// units so callers get a nullable kind directly.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn unit_kind(unit: &str) -> Option<String> {
+    let kind = Measure::new(unit, 1.0).kind();
+    if matches!(kind, MeasureKind::Other(_)) {
+        None
+    } else {
+        Some(kind.to_str().into_owned())
+    }
+}
+
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn is_valid_unit(unit: &str, extra_units: Vec<String>) -> bool {
     is_valid(&HashSet::from_iter(extra_units), unit)
@@ -403,86 +402,23 @@ pub fn scale_amount(amount: WAmount, factor: f64) -> WAmount {
     amount.scale(factor)
 }
 
-/// Candidate spellings for a weight/volume unit. NOT the authority — every one
-/// is filtered through the grammar in `size_unit_aliases` below, so a spelling
-/// upstream does not know is dropped rather than exported. That is the point:
-/// this list may be over-generous, it cannot be wrong.
-#[rustfmt::skip]
-const SIZE_ALIAS_CANDIDATES: &[&str] = &[
-    // weight
-    "mg", "milligram", "g", "gram", "kg", "kilogram", "oz", "ounce", "lb", "pound",
-    // volume
-    "l", "liter", "dl", "deciliter", "decilitre", "cl", "centiliter", "centilitre",
-    "ml", "milliliter", "fl oz", "fluid oz",
-    "cup", "c", "quart", "q", "gallon", "gal",
-    "tsp", "teaspoon", "dsp", "dessertspoon", "tbsp", "tablespoon", "stick",
-    // Spellings Cubby product titles actually contain that upstream may or may
-    // not know. Listed so their status is DECIDED HERE rather than asserted in a
-    // downstream comment. If upstream learns one, it starts reaching callers
-    // with no change here.
-    "qt", "pt", "pint", "litre", "millilitre",
-];
-
-/// Every spelling the grammar accepts for a WEIGHT or VOLUME unit, longest
-/// first.
+/// Every plain-word spelling the grammar accepts for a WEIGHT or VOLUME unit,
+/// longest first, derived directly from `ingredient::unit::known_aliases_for_kinds`.
 ///
-/// Consumers that must recognize a unit OUTSIDE Rust need this. Cubby locates
-/// pack sizes inside product titles ("Bagged Yellow Onions, 32 OZ") with a
-/// regex in TS and a matching `~*` prefilter in Postgres, and neither engine
-/// can call this grammar — so some list has to cross the boundary. This makes
-/// that list DERIVED rather than transcribed, for the same reason
-/// `scale_amount` above exists: a second copy in TS is the layering violation
-/// AGENTS.md forbids. The transcribed version had already drifted, most
-/// recently a SQL prefilter carrying singular-only spellings that silently
-/// dropped every "5 pounds" title.
-///
-/// Two properties callers rely on:
-///
-/// - **Filtered, not asserted.** An alias survives only if `Unit::from_str`
-///   resolves it to a unit whose `kind()` is Weight or Volume. Unsupported
-///   spellings exit here, so callers need no hand-kept exclusion list when
-///   upstream adds support for another spelling.
-/// - **Plurals derived, not guessed.** Upstream's `strip_plural` runs before
-///   lookup, so each alias's `+"s"` form is emitted only when it round-trips to
-///   the same unit — never by appending `s?` downstream and hoping.
-///
-/// Longest-first ordering lets a caller `join("|")` straight into an
-/// alternation and get longest-match ("fl oz" beating "oz") without knowing to
-/// sort; ties break alphabetically so the output is stable across builds.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+/// Restricted to ASCII lowercase letters and spaces so callers (including the
+/// Postgres `~* '...(${alternation})\M'` prefilter) can interpolate the
+/// alternation verbatim with word-boundary anchors.
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn size_unit_aliases() -> Vec<String> {
-    let sized = |s: &str| {
-        Unit::from_str(s)
-            .is_ok_and(|u| matches!(u.kind(), MeasureKind::Weight | MeasureKind::Volume))
-    };
-    // A plural is emitted only when it resolves to the SAME unit, which makes
-    // this a fact about `strip_plural` rather than English guesswork.
-    let same_unit = |a: &str, b: &str| match (Unit::from_str(a), Unit::from_str(b)) {
-        (Ok(x), Ok(y)) => x.normalize() == y.normalize(),
-        _ => false,
-    };
-
-    let parsed_as_size = |s: &str| {
-        crate::parse::parse_amount(&format!("1 {s}")).is_ok_and(|amount| {
-            Unit::from_str(&amount.unit)
-                .is_ok_and(|unit| matches!(unit.kind(), MeasureKind::Weight | MeasureKind::Volume))
+    known_aliases_for_kinds(&[MeasureKind::Weight, MeasureKind::Volume])
+        .into_iter()
+        .filter(|alias| {
+            !alias.is_empty()
+                && alias
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b' ')
         })
-    };
-
-    let mut out: Vec<String> = Vec::new();
-    for alias in SIZE_ALIAS_CANDIDATES {
-        if !sized(alias) || !parsed_as_size(alias) {
-            continue;
-        }
-        out.push((*alias).to_string());
-        let plural = format!("{alias}s");
-        if sized(&plural) && same_unit(alias, &plural) && parsed_as_size(&plural) {
-            out.push(plural);
-        }
-    }
-    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    out.dedup();
-    out
+        .collect()
 }
 
 // Golden tests — drift tripwires for the ingredient crate's unit-conversion
@@ -496,6 +432,7 @@ pub fn size_unit_aliases() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ingredient::unit::Unit;
 
     /// The exported vocabulary must not miss a unit the grammar knows — a gap
     /// here is invisible downstream, where it just looks like a product title
@@ -604,29 +541,22 @@ mod tests {
     #[test]
     fn size_unit_aliases_agree_with_amount_parser() {
         let aliases = size_unit_aliases();
-        for spelling in SIZE_ALIAS_CANDIDATES
-            .iter()
-            .copied()
-            .chain(aliases.iter().map(String::as_str))
-        {
+        for spelling in aliases.iter().map(String::as_str) {
             let parsed = crate::parse::parse_amount(&format!("1 {spelling}"));
             let is_size = parsed.as_ref().is_ok_and(|amount| {
                 Unit::from_str(&amount.unit).is_ok_and(|unit| {
                     matches!(unit.kind(), MeasureKind::Weight | MeasureKind::Volume)
                 })
             });
-            assert_eq!(
-                aliases.iter().any(|alias| alias == spelling),
+            assert!(
                 is_size,
                 "exported vocabulary disagrees with amount parser for {spelling}"
             );
-            if is_size {
-                assert_eq!(
-                    parsed.expect("parsed size").value,
-                    1.0,
-                    "amount for {spelling}"
-                );
-            }
+            assert_eq!(
+                parsed.expect("parsed size").value,
+                1.0,
+                "amount for {spelling}"
+            );
         }
         // Plurals are derived from `strip_plural`, not appended by the caller.
         for present in [

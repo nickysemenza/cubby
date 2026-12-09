@@ -14,26 +14,21 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use ingredient::unit::{Measure, MeasureKind, Unit, convert_with_fallback, make_graph};
-use ingredient::{DensityQualifier, IngredientUsage};
+use ingredient::unit::{Measure, MeasureKind};
+use ingredient::{DensityQualifier, IngredientUsage, yield_ratio};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+use crate::WAmount;
 use crate::costing::WRowKind;
 use crate::decisions::{
     PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
     has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
 };
-use crate::{WAmount, WQuantity};
-
-/// Synthetic unit standing for "one batch of the sub-recipe". Must be already
-/// lowercase and already singular so `Measure::normalize`'s `Unit::Other`
-/// handling round-trips it unchanged (same trick as `conversion`'s
-/// `cubbygraphnode{i}` probe nodes).
-const BATCH_UNIT: &str = "cubbybatch";
+use ingredient::Quantity;
 
 /// One flattened section-ingredient row. Sections carry no meaning here, so the
 /// caller flattens them away.
@@ -54,8 +49,8 @@ pub struct WNeedsRow {
     /// `per_unit` container sizes). When present and measured, overrides
     /// `amounts` via `effective_measures()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<Quantity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
@@ -274,8 +269,8 @@ pub struct WYieldFractionInput {
     #[serde(default)]
     pub amounts: Vec<WAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<Quantity>,
 }
 
 /// Exactly one of `fraction` / `reason` is present. `fraction` is batches of the
@@ -315,7 +310,7 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 /// Resolve effective `WAmount`s for a row or yield-fraction input: structured
 /// v2 `quantity` (summing additive terms & multiplying `count * per_unit`) when
 /// measured, else flat `amounts`.
-fn resolve_row_amounts(quantity: Option<&WQuantity>, amounts: &[WAmount]) -> Vec<WAmount> {
+fn resolve_row_amounts(quantity: Option<&Quantity>, amounts: &[WAmount]) -> Vec<WAmount> {
     if let Some(q) = quantity {
         let eff = q.effective_measures();
         if !eff.is_empty() {
@@ -323,20 +318,6 @@ fn resolve_row_amounts(quantity: Option<&WQuantity>, amounts: &[WAmount]) -> Vec
         }
     }
     amounts.to_vec()
-}
-
-fn direct_batch_measure(amounts: &[WAmount]) -> Option<Measure> {
-    amounts.iter().find_map(|a| {
-        let m = a.to_measure();
-        if m.unit().normalize() == Unit::Batch && m.value().is_finite() && m.value() > 0.0 {
-            Some(match m.upper_value() {
-                Some(u) if u > m.value() => Measure::with_range(BATCH_UNIT, m.value(), u),
-                _ => Measure::new(BATCH_UNIT, m.value()),
-            })
-        } else {
-            None
-        }
-    })
 }
 
 #[cfg(test)]
@@ -351,37 +332,14 @@ pub(crate) fn yield_ratio_measure(recipe_yield: &WAmount, amounts: &[WAmount]) -
 }
 
 /// Multi-equivalent yield ratio: connects every usable yield equivalent (plus
-/// `"1 batch"` / `"1 recipe"` via `Unit::Batch`) to `1 cubbybatch`.
+/// `"1 batch"` / `"1 recipe"` via `Unit::Batch`) via upstream `ingredient::yield_ratio`.
 pub(crate) fn yield_ratio_measure_multi(
     yields: &[WAmount],
     amounts: &[WAmount],
 ) -> Option<Measure> {
-    let usable: Vec<&WAmount> = yields.iter().filter(|y| usable_yield(y)).collect();
-    if usable.is_empty() {
-        return direct_batch_measure(amounts);
-    }
-
-    let mut pairs: Vec<(Measure, Measure)> = Vec::with_capacity(usable.len() + 1);
-    let mut has_batch_yield = false;
-    for y in usable {
-        let m = y.to_measure();
-        if m.unit().normalize() == Unit::Batch {
-            has_batch_yield = true;
-        }
-        pairs.push((m, Measure::new(BATCH_UNIT, 1.0)));
-    }
-    if !has_batch_yield {
-        pairs.push((Measure::new("batch", 1.0), Measure::new(BATCH_UNIT, 1.0)));
-    }
-
-    let graph = make_graph(&pairs);
-    let measures: Vec<Measure> = amounts.iter().map(WAmount::to_measure).collect();
-    let fraction = convert_with_fallback(
-        &measures,
-        &graph,
-        MeasureKind::Other(BATCH_UNIT.to_string()),
-    )?;
-    (fraction.value().is_finite() && fraction.value() > 0.0).then_some(fraction)
+    let yield_measures: Vec<Measure> = yields.iter().map(WAmount::to_measure).collect();
+    let amount_measures: Vec<Measure> = amounts.iter().map(WAmount::to_measure).collect();
+    yield_ratio(&yield_measures, &amount_measures)
 }
 
 pub fn yield_verdict(
@@ -408,7 +366,7 @@ pub fn yield_verdict_multi(
         .collect();
     if all_yields.is_empty() {
         // "1 batch" / "0.5 recipe" is self-denominating even without a declared yield.
-        if let Some(batch) = direct_batch_measure(amounts) {
+        if let Some(batch) = yield_ratio_measure_multi(&[], amounts) {
             return Ok(batch.value());
         }
         return Err(WNeedsBlockReason::MissingYield);
@@ -857,7 +815,7 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
     })
 }
 
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn expand_recipe_needs(input: WNeedsInput) -> Result<WNeedsResult, String> {
     expand_recipe_needs_impl(&input)
 }

@@ -110,7 +110,11 @@ struct EntityHeroView<Actions: View>: View {
 
     private func photoButton(_ photo: PhotoAttachment, fullWidth: Bool) -> some View {
         let contentMode: ContentMode =
-            DisplayMediaRepresentation.prefersContainFit(entityKind: descriptor.key) ? .fit : .fill
+            DisplayMediaRepresentation.prefersContainFit(
+                entityKind: descriptor.key,
+                purpose: photo.purpose,
+                source: photo.imageSource
+            ) ? .fit : .fill
         return Button {
             showingPhoto = true
         } label: {
@@ -271,6 +275,8 @@ enum DetailHeroMedia {
             imageID: descriptor.key == .image ? nil : row.raw["coverImageId"]?.stringValue,
             originalURL: url,
             isCover: true,
+            purpose: descriptor.key == .image ? row.raw.recordValue("purpose")?.stringValue : nil,
+            imageSource: descriptor.key == .image ? row.raw.recordValue("source")?.stringValue : nil,
             subjectEntity: descriptor.key,
             subjectID: row.id)
     }
@@ -299,6 +305,8 @@ enum DetailHeroMedia {
                 source: .remote(url),
                 imageID: id,
                 originalURL: url,
+                purpose: attachment["purpose"]?.stringValue,
+                imageSource: attachment["source"]?.stringValue,
                 subjectEntity: descriptor.key,
                 subjectID: row.id)
         }
@@ -327,6 +335,8 @@ enum DetailHeroMedia {
             isCover: isCover,
             isBorrowed: !isOwn,
             sourceClass: item.sourceClass?.rawValue,
+            purpose: descriptor.key == .image ? row.raw.recordValue("purpose")?.stringValue : nil,
+            imageSource: descriptor.key == .image ? row.raw.recordValue("source")?.stringValue : nil,
             ownerEntity: owner?.entityKind,
             ownerID: owner?.entityId,
             ownerLabel: item.resolvedOwnerLabel,

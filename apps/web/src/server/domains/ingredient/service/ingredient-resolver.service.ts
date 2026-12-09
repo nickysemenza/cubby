@@ -19,7 +19,6 @@ import { type SupportedDecisionModel } from "@cubby/shared/ai/models";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { isPipeTableMetadata } from "~/lib/recipe-normalization";
-import { wasm } from "~/lib/wasm";
 import {
   type DecisionChoiceArgs,
   type DecisionChoiceResult,
@@ -50,6 +49,7 @@ import {
 } from "~/server/domains/recipe/repo/crud";
 import { semanticEntityCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import { lookupShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { wasm } from "~/server/wasm";
 
 const log = createLogger("ingredient-resolver");
 
@@ -279,6 +279,23 @@ export type ResolvableItemLike = {
 const cleanItemName = (name: string): string =>
   wasm.normalize_ingredient_line(name);
 
+const appendFormIfMissing = (
+  base: string,
+  rawForm: string | null | undefined,
+): string => {
+  const form = rawForm?.trim();
+  if (!form || base.length === 0) return base;
+
+  const baseTokens = new Set(base.toLowerCase().split(/[\s-]+/u));
+  const formTokens = form
+    .toLowerCase()
+    .split(/[\s-]+/u)
+    .filter(Boolean);
+  const formAlreadyPresent =
+    formTokens.length > 0 && formTokens.every((tok) => baseTokens.has(tok));
+  return formAlreadyPresent ? base : `${form} ${base}`;
+};
+
 /**
  * Derive the clean canonical creation name for an ingredient item:
  * uses `canonical_name` (plus SKU-bearing `form` if absent from `canonical_name`),
@@ -293,17 +310,7 @@ export function buildCanonicalCreationName(
   const name = cleanItemName(item.name);
   const base =
     rawCanonical.length > 0 ? rawCanonical : canonicalize(name).trim() || name;
-  const form = item.form?.trim();
-  if (!form || base.length === 0) return base;
-
-  const baseTokens = new Set(base.toLowerCase().split(/[\s-]+/u));
-  const formTokens = form
-    .toLowerCase()
-    .split(/[\s-]+/u)
-    .filter(Boolean);
-  const formAlreadyPresent =
-    formTokens.length > 0 && formTokens.every((tok) => baseTokens.has(tok));
-  return formAlreadyPresent ? base : `${form} ${base}`;
+  return appendFormIfMissing(base, item.form);
 }
 
 const buildItemSpec = (
@@ -311,11 +318,10 @@ const buildItemSpec = (
   canonicalize: (input: string) => string,
 ): ItemSpec => {
   const surfaceName = cleanItemName(item.name);
+  const cleanedCanonical = cleanItemName(item.canonical_name);
   const canonicalName =
-    cleanItemName(item.canonical_name) ||
-    canonicalize(surfaceName).trim() ||
-    surfaceName;
-  const creationName = buildCanonicalCreationName(item, canonicalize);
+    cleanedCanonical || canonicalize(surfaceName).trim() || surfaceName;
+  const creationName = appendFormIfMissing(canonicalName, item.form);
   const lookupKeys = [
     ...new Set(
       [creationName, canonicalName, surfaceName]

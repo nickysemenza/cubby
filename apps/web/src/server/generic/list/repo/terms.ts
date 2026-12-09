@@ -1,6 +1,6 @@
 import type { GeneratedListTermKey } from "@cubby/schemas/entity-list-fields";
 
-import { wasm } from "~/lib/wasm";
+import { wasm } from "~/server/wasm";
 
 /**
  * Term expanders a text filter names with `terms` (#2607): each maps the

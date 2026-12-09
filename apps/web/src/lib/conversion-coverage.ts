@@ -2,7 +2,7 @@ import type { IngredientApplicabilityKey } from "@cubby/schemas/codec";
 import { baseKind } from "@cubby/schemas/problems";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
-import { safeConvertAmount } from "~/lib/recipe-costing";
+import { wasm } from "~/lib/wasm";
 
 /**
  * Conversion coverage — how "complete" a product's unit graph is, across the
@@ -66,36 +66,25 @@ export interface ConversionCoverage {
   /** The 6 base-kind pairs, for the detail grid. */
   pairs: CoveragePair[];
   tier: CoverageTier;
+  /** Disconnected components from the same graph build. */
+  islands: readonly (readonly string[])[];
 }
 
-// One directional probe per grid cell, in display order.
-const PROBES: { unit: string; from: BaseKind; to: BaseKind }[] = [
-  { unit: "g", from: "weight", to: "volume" },
-  { unit: "g", from: "weight", to: "money" },
-  { unit: "g", from: "weight", to: "calories" },
-  { unit: "ml", from: "volume", to: "money" },
-  { unit: "ml", from: "volume", to: "calories" },
-  { unit: "$", from: "money", to: "calories" },
-];
+const isBaseKind = (value: string): value is BaseKind =>
+  BASE_KINDS.some((kind) => kind === value);
 
 export function conversionCoverage(
   mappings: UnitMapping[],
   kinds: readonly BaseKind[] = BASE_KINDS,
 ): ConversionCoverage {
-  // Only probe pairs whose endpoints are both in the requested kind universe, so
-  // e.g. USDA foods (weight/volume/calories) aren't graded against money.
-  const kindSet = new Set(kinds);
-  const pairs: CoveragePair[] = PROBES.filter(
-    (p) => kindSet.has(p.from) && kindSet.has(p.to),
-  ).map((p) => ({
-    from: p.from,
-    to: p.to,
-    success: safeConvertAmount(
-      { unit: p.unit, value: 1 },
-      mappings,
-      p.to,
-    ).isOk(),
-  }));
+  // Build the MeasureGraph ONCE in Rust for all base-kind probes and island
+  // detection instead of 6–7 separate crossings.
+  const diagnostics = wasm.unit_graph_diagnostics(mappings, [...kinds]);
+  const pairs: CoveragePair[] = diagnostics.pairs.flatMap((p) =>
+    isBaseKind(p.from) && isBaseKind(p.to)
+      ? [{ from: p.from, to: p.to, success: p.success }]
+      : [],
+  );
 
   // A kind is "covered" (lit) if it's an endpoint of any working conversion —
   // i.e. the icons are exactly a summary of the green cells in the grid.
@@ -121,5 +110,5 @@ export function conversionCoverage(
           ? "partial"
           : "none";
 
-  return { covered, kindsCovered, pairs, tier };
+  return { covered, kindsCovered, pairs, tier, islands: diagnostics.islands };
 }

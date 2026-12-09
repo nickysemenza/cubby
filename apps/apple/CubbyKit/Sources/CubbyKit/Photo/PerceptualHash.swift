@@ -55,11 +55,6 @@ public struct PerceptualHash64: Sendable, Hashable, Codable {
     }
 
     private static let sampleSize = 32
-    private static let cosine: [[Double]] = (0..<8).map { frequency in
-        (0..<sampleSize).map { coordinate in
-            cos(Double.pi * Double(2 * coordinate + 1) * Double(frequency) / Double(2 * sampleSize))
-        }
-    }
 
     private static func computePixels(from image: CGImage) throws -> Self {
         let size = sampleSize
@@ -85,29 +80,8 @@ public struct PerceptualHash64: Sendable, Hashable, Codable {
             context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
             return true
         }
-        guard drew else { throw Failure.cannotDraw }
-
-        let gray = stride(from: 0, to: rgba.count, by: 4).map { offset in
-            0.299 * Double(rgba[offset]) + 0.587 * Double(rgba[offset + 1])
-                + 0.114 * Double(rgba[offset + 2])
-        }
-        var coefficients = [Double]()
-        coefficients.reserveCapacity(64)
-        for vertical in 0..<8 {
-            for horizontal in 0..<8 {
-                var sum = 0.0
-                for y in 0..<size {
-                    for x in 0..<size {
-                        sum += gray[y * size + x] * cosine[horizontal][x] * cosine[vertical][y]
-                    }
-                }
-                coefficients.append(sum)
-            }
-        }
-        let sorted = coefficients.sorted()
-        let median = (sorted[31] + sorted[32]) / 2
-        let value = coefficients.enumerated().reduce(UInt64(0)) { partial, item in
-            item.element > median ? partial | (UInt64(1) << UInt64(63 - item.offset)) : partial
+        guard drew, let value = PhotoHashFFI.perceptualHashRGBA32(rgba) else {
+            throw Failure.cannotDraw
         }
         return Self(value: value)
     }

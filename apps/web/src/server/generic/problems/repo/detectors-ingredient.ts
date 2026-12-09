@@ -93,25 +93,37 @@ export const findIngredientsWithUnusedAliases = async (
     TraceNames.wasm("parseAliasLines"),
     async (span) => {
       const map = new Map<string, Set<string>>();
-      for (const row of lineRows) {
-        if (!row.rawLine) continue; // isNotNull already filtered; narrow the type
-        const fresh = wasm.parse_ingredient(row.rawLine);
-        const primary = fresh.items[0];
-        const keys = [
-          primary?.name?.trim().toLowerCase() ?? "",
-          primary?.canonical_name?.trim().toLowerCase() ?? "",
-        ].filter((value) => value.length > 0);
-        for (const key of new Set(keys)) {
-          let ids = map.get(key);
-          if (!ids) {
-            ids = new Set();
-            map.set(key, ids);
+      const nonEmptyRows = lineRows.filter(
+        (row): row is (typeof lineRows)[number] & { rawLine: string } =>
+          typeof row.rawLine === "string" && row.rawLine.length > 0,
+      );
+      const CHUNK_SIZE = 512;
+      for (let offset = 0; offset < nonEmptyRows.length; offset += CHUNK_SIZE) {
+        const chunk = nonEmptyRows.slice(offset, offset + CHUNK_SIZE);
+        const parsed = wasm.parse_ingredient_lines(
+          chunk.map((row) => row.rawLine),
+        );
+        for (let i = 0; i < chunk.length; i += 1) {
+          const fresh = parsed[i];
+          const row = chunk[i];
+          if (!fresh || !row) continue;
+          const primary = fresh.items[0];
+          const keys = [
+            primary?.name?.trim().toLowerCase() ?? "",
+            primary?.canonical_name?.trim().toLowerCase() ?? "",
+          ].filter((value) => value.length > 0);
+          for (const key of new Set(keys)) {
+            let ids = map.get(key);
+            if (!ids) {
+              ids = new Set();
+              map.set(key, ids);
+            }
+            ids.add(row.ingredientId);
           }
-          ids.add(row.ingredientId);
         }
       }
       span.setAttributes({
-        lineCount: lineRows.length,
+        lineCount: nonEmptyRows.length,
         distinctNames: map.size,
       });
       return map;

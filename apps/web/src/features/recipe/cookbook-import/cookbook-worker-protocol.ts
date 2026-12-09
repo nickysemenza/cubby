@@ -228,20 +228,17 @@ export function cloneProgress(progress: Progress): Progress {
   };
 }
 
-/**
- * Strip any wasm-bindgen proxy wrappers by round-tripping through JSON,
- * guaranteeing a plain structured-cloneable value for `postMessage`.
- */
-export function toPlainJson<T>(value: T): T {
-  // SAFETY: `JSON.parse(JSON.stringify(value))` preserves the exact JSON value
-  // structure while removing wasm-owned object wrappers before postMessage.
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
-/** Copy bytes into a fresh standalone `ArrayBuffer` safe to transfer via `postMessage`. */
+/** Return a standalone `ArrayBuffer`-backed view safe to transfer via `postMessage`, avoiding a copy when already standalone. */
 export function copyToTransferableUint8Array(
   bytes: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return new Uint8Array(bytes.buffer);
+  }
   const buffer = new ArrayBuffer(bytes.byteLength);
   const copy = new Uint8Array(buffer);
   copy.set(bytes);

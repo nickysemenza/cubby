@@ -18,8 +18,10 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+use ingredient::Quantity;
+
+use crate::WAmount;
 use crate::costing::WRowKind;
-use crate::{WAmount, WQuantity};
 
 #[cfg(feature = "wasm")]
 #[wasm_bindgen(typescript_custom_section)]
@@ -37,8 +39,8 @@ pub struct WLineOption {
     #[serde(default)]
     pub amounts: Vec<WAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<Quantity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
@@ -136,7 +138,7 @@ pub struct PrimaryLine<'a> {
     pub target_id: &'a str,
     pub name: &'a str,
     pub amounts: &'a [WAmount],
-    pub quantity: Option<&'a WQuantity>,
+    pub quantity: Option<&'a Quantity>,
     pub modifier: Option<&'a str>,
     pub density_qualifier: Option<DensityQualifier>,
     pub retained_fraction: Option<f64>,
@@ -150,7 +152,7 @@ pub struct ResolvedLine {
     pub target_id: String,
     pub name: String,
     pub amounts: Vec<WAmount>,
-    pub quantity: Option<WQuantity>,
+    pub quantity: Option<Quantity>,
     pub modifier: Option<String>,
     pub density_qualifier: Option<DensityQualifier>,
     pub retained_fraction: Option<f64>,
@@ -198,9 +200,9 @@ impl ResolvedLine {
 /// amounts/quantity when the option carries neither.
 pub(crate) fn option_amounts_or_primary(
     opt: &WLineOption,
-    primary_quantity: Option<&WQuantity>,
+    primary_quantity: Option<&Quantity>,
     primary_amounts: &[WAmount],
-) -> (Vec<WAmount>, Option<WQuantity>) {
+) -> (Vec<WAmount>, Option<Quantity>) {
     let opt_has_qty = opt
         .quantity
         .as_ref()
@@ -411,4 +413,268 @@ pub fn resolve_line(
     }
 
     resolved
+}
+
+// ---------------------------------------------------------------------------
+// Public WASM / native decision-resolution exports (single owner with UI)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WDecisionLineInput {
+    pub id: String,
+    pub kind: WRowKind,
+    pub target_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub amounts: Vec<WAmount>,
+    #[serde(default)]
+    pub quantity: Option<Quantity>,
+    #[serde(default)]
+    pub modifier: Option<String>,
+    #[serde(default)]
+    pub density_qualifier: Option<DensityQualifier>,
+    #[serde(default)]
+    pub retained_fraction: Option<f64>,
+    #[serde(default)]
+    pub options: Vec<WLineOption>,
+    #[serde(default)]
+    pub default_substitute_ingredient_id: Option<String>,
+    #[serde(default)]
+    pub default_substitute_ingredient_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WDecisionRecipeInput {
+    pub id: String,
+    #[serde(default)]
+    pub default_substitute_ingredient_id: Option<String>,
+    #[serde(default)]
+    pub default_substitute_ingredient_name: Option<String>,
+    #[serde(default)]
+    pub lines: Vec<WDecisionLineInput>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WResolveLineChoiceInput {
+    pub line: WDecisionLineInput,
+    pub line_path: String,
+    #[serde(default)]
+    pub default_substitute_ingredient_id: Option<String>,
+    #[serde(default)]
+    pub default_substitute_ingredient_name: Option<String>,
+    #[serde(default)]
+    pub decisions: WRecipeDecisions,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WResolvedLineChoice {
+    pub kind: WRowKind,
+    pub target_id: String,
+    pub name: String,
+    pub amounts: Vec<WAmount>,
+    pub quantity: Option<Quantity>,
+    pub modifier: Option<String>,
+    pub density_qualifier: Option<DensityQualifier>,
+    pub excluded: bool,
+    pub sub_recipe_mode: WSubRecipeDecisionMode,
+    pub active_option_index: Option<u32>,
+    pub decision_source: WDecisionSource,
+}
+
+impl From<ResolvedLine> for WResolvedLineChoice {
+    fn from(r: ResolvedLine) -> Self {
+        Self {
+            kind: r.kind,
+            target_id: r.target_id,
+            name: r.name,
+            amounts: r.amounts,
+            quantity: r.quantity,
+            modifier: r.modifier,
+            density_qualifier: r.density_qualifier,
+            excluded: r.excluded,
+            sub_recipe_mode: r.sub_recipe_mode,
+            active_option_index: r.active_option_index,
+            decision_source: r.decision_source,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WResolveRecipeDecisionsInput {
+    pub root_id: String,
+    pub recipes: Vec<WDecisionRecipeInput>,
+    #[serde(default)]
+    pub decisions: WRecipeDecisions,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WResolvedLineEntry {
+    pub line_path: String,
+    pub resolved: WResolvedLineChoice,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WSubRecipePathsEntry {
+    pub sub_recipe_id: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WResolveRecipeDecisionsOutput {
+    pub entries: Vec<WResolvedLineEntry>,
+    pub sub_recipe_paths: Vec<WSubRecipePathsEntry>,
+}
+
+/// Resolve a single recipe line under the shared 3-layer decision precedence.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn resolve_line_choice(input: WResolveLineChoiceInput) -> WResolvedLineChoice {
+    let line = &input.line;
+    let primary = PrimaryLine {
+        kind: line.kind,
+        target_id: &line.target_id,
+        name: &line.name,
+        amounts: &line.amounts,
+        quantity: line.quantity.as_ref(),
+        modifier: line.modifier.as_deref(),
+        density_qualifier: line.density_qualifier,
+        retained_fraction: line.retained_fraction,
+        options: &line.options,
+    };
+    let default_id = input
+        .default_substitute_ingredient_id
+        .as_deref()
+        .or(line.default_substitute_ingredient_id.as_deref());
+    let default_name = input
+        .default_substitute_ingredient_name
+        .as_deref()
+        .or(line.default_substitute_ingredient_name.as_deref());
+    let default_sub = default_id.map(|id| (id, default_name));
+    WResolvedLineChoice::from(resolve_line(
+        &primary,
+        &input.line_path,
+        &input.decisions,
+        default_sub,
+    ))
+}
+
+/// Batch-resolve every reachable line in a recipe tree in one WASM crossing,
+/// also collecting every active `line_path` whose Option 0 targets each sub-recipe.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn resolve_recipe_decisions(
+    input: WResolveRecipeDecisionsInput,
+) -> WResolveRecipeDecisionsOutput {
+    let recipe_map: BTreeMap<&str, &WDecisionRecipeInput> =
+        input.recipes.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut entries = Vec::new();
+    let mut sub_recipe_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut visited = std::collections::HashSet::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        recipe_id: &str,
+        prefix: &str,
+        recipes: &BTreeMap<&str, &WDecisionRecipeInput>,
+        decisions: &WRecipeDecisions,
+        visited: &mut std::collections::HashSet<String>,
+        entries: &mut Vec<WResolvedLineEntry>,
+        sub_recipe_paths: &mut BTreeMap<String, Vec<String>>,
+    ) {
+        let Some(recipe) = recipes.get(recipe_id) else {
+            return;
+        };
+        if !visited.insert(recipe_id.to_owned()) {
+            return;
+        }
+        for line in &recipe.lines {
+            let line_path = if prefix.is_empty() {
+                line.id.clone()
+            } else {
+                format!("{prefix}/{}", line.id)
+            };
+            if line.kind == WRowKind::Recipe {
+                sub_recipe_paths
+                    .entry(line.target_id.clone())
+                    .or_default()
+                    .push(line_path.clone());
+            }
+            let target_recipe = if line.kind == WRowKind::Recipe {
+                recipes.get(line.target_id.as_str()).copied()
+            } else {
+                None
+            };
+            let default_id = target_recipe
+                .and_then(|r| r.default_substitute_ingredient_id.as_deref())
+                .or(line.default_substitute_ingredient_id.as_deref());
+            let default_name = target_recipe
+                .and_then(|r| r.default_substitute_ingredient_name.as_deref())
+                .or(line.default_substitute_ingredient_name.as_deref());
+            let primary = PrimaryLine {
+                kind: line.kind,
+                target_id: &line.target_id,
+                name: &line.name,
+                amounts: &line.amounts,
+                quantity: line.quantity.as_ref(),
+                modifier: line.modifier.as_deref(),
+                density_qualifier: line.density_qualifier,
+                retained_fraction: line.retained_fraction,
+                options: &line.options,
+            };
+            let resolved = resolve_line(
+                &primary,
+                &line_path,
+                decisions,
+                default_id.map(|id| (id, default_name)),
+            );
+            let child_target = if !resolved.excluded && resolved.kind == WRowKind::Recipe {
+                Some(resolved.target_id.clone())
+            } else {
+                None
+            };
+            entries.push(WResolvedLineEntry {
+                line_path: line_path.clone(),
+                resolved: WResolvedLineChoice::from(resolved),
+            });
+            if let Some(child_id) = child_target {
+                walk(
+                    &child_id,
+                    &line_path,
+                    recipes,
+                    decisions,
+                    visited,
+                    entries,
+                    sub_recipe_paths,
+                );
+            }
+        }
+        visited.remove(recipe_id);
+    }
+
+    walk(
+        &input.root_id,
+        "",
+        &recipe_map,
+        &input.decisions,
+        &mut visited,
+        &mut entries,
+        &mut sub_recipe_paths,
+    );
+
+    WResolveRecipeDecisionsOutput {
+        entries,
+        sub_recipe_paths: sub_recipe_paths
+            .into_iter()
+            .map(|(sub_recipe_id, paths)| WSubRecipePathsEntry {
+                sub_recipe_id,
+                paths,
+            })
+            .collect(),
+    }
 }

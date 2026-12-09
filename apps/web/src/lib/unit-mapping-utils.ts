@@ -23,40 +23,13 @@ import { wasm } from "~/lib/wasm";
 // engine all derive conversion edges from one implementation. This module is
 // the thin boundary wrapper: project inputs, recast outputs.
 
-const RAW_CLAUSE_RE = /\b(raw|uncooked)\b/u;
-const DRY_CLAUSE_RE = /\bdry\b/u;
-const DRY_EXCLUDE_RE =
-  /\b(dry[- ]roasted|dry mix|sun[- ]dried|freeze[- ]dried)\b/u;
-const COOKED_CLAUSE_RE =
-  /\b(cooked|boiled|steamed|roasted|baked|braised|broiled|grilled|fried|pan[- ]fried|pan[- ]browned|simmered|poached|stewed|microwaved|rotisserie)\b/u;
-
 /**
  * Derive unambiguous thermal/preparation state (`raw` vs `cooked`) from a USDA
- * food description's comma-separated clauses. Returns `null` when absent or
- * ambiguous (e.g. `"prepared from dry"`).
+ * food description's comma-separated clauses via Rust (`usda_food_state`).
+ * Returns `null` when absent or ambiguous (e.g. `"prepared from dry"`).
  */
-export const usdaFoodState = (description: string): WFoodState | null => {
-  let sawRaw = false;
-  let sawCooked = false;
-  for (const rawClause of description.split(",")) {
-    const clause = rawClause.trim().toLowerCase();
-    if (!clause) continue;
-    if (
-      RAW_CLAUSE_RE.test(clause) ||
-      (DRY_CLAUSE_RE.test(clause) &&
-        !DRY_EXCLUDE_RE.test(clause) &&
-        !clause.includes("prepared"))
-    ) {
-      sawRaw = true;
-    }
-    if (COOKED_CLAUSE_RE.test(clause)) {
-      sawCooked = true;
-    }
-  }
-  if (sawRaw && !sawCooked) return "raw";
-  if (sawCooked && !sawRaw) return "cooked";
-  return null;
-};
+export const usdaFoodState = (description: string): WFoodState | null =>
+  wasm.usda_food_state(description) ?? null;
 
 /**
  * Project a `FoodSummary` down to the WASM synthesis input (the
@@ -99,7 +72,7 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
  * objects — the WASM proxy's cached results are shared/readonly. The metadata
  * fallback is defensive: every edge this boundary emits carries it.
  */
-const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => {
+export const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => {
   const mapping: UnitMapping = {
     a: { value: m.a.value, unit: m.a.unit },
     b: { value: m.b.value, unit: m.b.unit },
@@ -146,10 +119,12 @@ export const usdaNutrientBasis = (mappings: UnitMapping[]): "g" | "ml" =>
  */
 export const servingBasisUnit = (
   food: Pick<FoodSummary, "brandedFoodInfo"> | null | undefined,
-): "g" | "ml" => {
-  const unit = food?.brandedFoodInfo?.serving?.serving_size_unit;
-  return unit === "MLT" || unit === "MC" || unit === "ml" ? "ml" : "g";
-};
+): "g" | "ml" =>
+  wasm.serving_basis_unit(
+    food?.brandedFoodInfo?.serving?.serving_size_unit ?? undefined,
+  ) === "ml"
+    ? "ml"
+    : "g";
 
 /**
  * The shared `{unit_mappings, food}` half of a WASM product-mapping input —
@@ -223,26 +198,6 @@ export const getAllUnitMappingsFromProduct = (product: {
       ...productWasmInputs(product),
     })
     .map(toUnitMapping);
-
-/** Page display uses one WASM call; authored inputs remain available to editors. */
-export const getProductDisplays = (
-  products: readonly Parameters<typeof getAllUnitMappingsFromProduct>[0][],
-) =>
-  wasm
-    .product_display_batch(
-      products.map((product) => ({
-        id: product.id,
-        price: product.price,
-        ...productWasmInputs(product),
-      })),
-    )
-    .map((display) => ({
-      unitPriceMappings: display.mappings.map(toUnitMapping),
-      unitPrice: {
-        natural: display.natural ?? null,
-        perGram: display.per_gram ?? null,
-      },
-    }));
 
 /**
  * Aggregates unit mappings from all products for an entity with multiple products

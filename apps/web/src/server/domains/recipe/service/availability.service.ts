@@ -5,7 +5,7 @@ import type {
   WAvailabilityNeed,
   WDerivedNeedItem,
   WNeedsRecipe,
-} from "@cubby/recipebridge";
+} from "@cubby/recipebridge/worker";
 import type {
   AggregatedNeed,
   BlockedSubRecipe,
@@ -30,14 +30,9 @@ import type {
   IngredientUsage,
   RecipeDecisions,
 } from "@cubby/schemas/recipe-shared";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { uniq } from "es-toolkit";
 
 import {
-  convertAmountToPrice,
-  convertDerivedNeeds,
-  evaluateAvailability,
-  expandRecipeNeeds,
   fromWAmount,
   toWAmount,
   toWLineOption,
@@ -48,7 +43,6 @@ import {
   toWRecipeDecisions,
 } from "~/lib/recipe-decisions";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
-import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import {
@@ -65,6 +59,11 @@ import {
   resolveAllPresent,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  convertDerivedNeeds,
+  evaluateAvailability,
+  expandRecipeNeeds,
+} from "~/server/lib/recipe-availability";
 
 const resolveIngredientIds = async (
   db: Database,
@@ -123,36 +122,6 @@ type EvaluatedNeeds = {
   blocked: BlockedSubRecipe[];
   decisionNodes: DecisionNode[];
   rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
-  /**
-   * Per ingredient, the money-reaching unit mappings of EVERY product that
-   * carries a price (one mapping set per priced product). Shortfall costing
-   * evaluates each product and picks the cheapest — matching `costing/engine.rs`.
-   */
-  pricedMappings: Map<IngredientShortcode, UnitMapping[][]>;
-};
-
-export const estimateIngredientShortfallCost = (
-  pricedMappings: ReadonlyMap<IngredientShortcode, UnitMapping[][]>,
-  ingredientId: IngredientShortcode | null,
-  basisUnit: string | null,
-  shortfall: number | null,
-): number | null => {
-  if (ingredientId == null || basisUnit == null) return null;
-  if (shortfall == null || shortfall <= 0) return null;
-  const candidateMappingSets = pricedMappings.get(ingredientId);
-  if (!candidateMappingSets || candidateMappingSets.length === 0) return null;
-  let cheapest: number | null = null;
-  for (const mappings of candidateMappingSets) {
-    const priced = convertAmountToPrice(
-      { value: shortfall, unit: basisUnit },
-      mappings,
-    );
-    if (!priced.isOk()) continue;
-    const cost = priced.value.value;
-    if (!Number.isFinite(cost)) continue;
-    if (cheapest === null || cost < cheapest) cheapest = cost;
-  }
-  return cheapest;
 };
 
 const aggregatedNeedSources = (group: NeedGroup): AggregatedNeed["sources"] => {
@@ -190,10 +159,7 @@ const availabilityFieldsForGroup = (group: NeedGroup) => {
   };
 };
 
-const aggregatedNeedForGroup = (
-  group: NeedGroup,
-  pricedMappings: ReadonlyMap<IngredientShortcode, UnitMapping[][]>,
-): AggregatedNeed[] => {
+const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
   // Preserve an amount-less ingredient in the result: it cannot produce a
   // numeric purchase quantity, but hiding it would falsely make the list look
   // complete.
@@ -218,14 +184,10 @@ const aggregatedNeedForGroup = (
       shortfall: group.result?.shortfall ?? null,
       // No unit path from the basis unit to money is unknown, not zero;
       // zero would silently understate the trip total.
-      estimatedCost: estimateIngredientShortfallCost(
-        pricedMappings,
-        group.ingredientId,
-        basisUnit,
+      estimatedCost:
         availability.quantityIssues.length > 0
           ? null
-          : (group.result?.shortfall ?? null),
-      ),
+          : (group.result?.estimated_cost ?? null),
       satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
       // `evaluate_group` builds `sources` positionally 1:1 with the needs it
       // was handed (including under an incoherent basis, which zeroes the
@@ -411,7 +373,10 @@ const buildAvailabilityGroupInput = (
       ...(c.densityQualifier ? { density_qualifier: c.densityQualifier } : {}),
     })),
     products: (ingMap.get(ingredientId)?.product ?? []).map((p) => ({
-      product: toWProductInput(p),
+      product: toWProductInput({
+        ...p,
+        price: p.pricing?.effectivePrice ?? null,
+      }),
       on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
     })),
     ...(alternates.length > 0 ? { alternates } : {}),
@@ -785,7 +750,6 @@ export class AvailabilityService {
         blocked,
         decisionNodes,
         rootsByShortcode,
-        pricedMappings: new Map<IngredientShortcode, UnitMapping[][]>(),
       };
     }
 
@@ -806,25 +770,6 @@ export class AvailabilityService {
         ),
       }),
     );
-
-    /**
-     * Per ingredient, the synthesized unit mappings of EVERY product carrying
-     * an effective price — shortfall costing evaluates all of them and picks
-     * the cheapest, aligning with `costing/engine.rs`.
-     */
-    const pricedMappings = new Map<IngredientShortcode, UnitMapping[][]>();
-    for (const [ingredientId, entry] of ingMap) {
-      const mappingSets: UnitMapping[][] = [];
-      for (const product of entry.product) {
-        // Loaded with `pricing: true` above.
-        const price = product.pricing?.effectivePrice;
-        if (price == null) continue;
-        mappingSets.push(getAllUnitMappingsFromProduct({ ...product, price }));
-      }
-      if (mappingSets.length > 0) {
-        pricedMappings.set(ingredientId, mappingSets);
-      }
-    }
 
     const groupsInput: WAvailabilityGroup[] = evaluable
       .filter((g) => g.withAmount.length > 0)
@@ -857,7 +802,6 @@ export class AvailabilityService {
       blocked,
       decisionNodes,
       rootsByShortcode,
-      pricedMappings,
     };
   }
 
@@ -1006,22 +950,9 @@ export class AvailabilityService {
     unexpanded: BlockedSubRecipe[];
     decisionNodes: DecisionNode[];
   }> {
-    const { groups, blocked, decisionNodes, pricedMappings } =
-      await this.evaluateNeeds(lines);
+    const { groups, blocked, decisionNodes } = await this.evaluateNeeds(lines);
 
-    /**
-     * What the shortfall would cost, using the first product that can actually
-     * price it.
-     *
-     * `unitMappings` alone can't reach money — the product's price is a
-     * separate field — so this goes through `getAllUnitMappingsFromProduct`,
-     * the same synthesis the costing engine uses, which adds the price edge.
-     * Returns null rather than 0 whenever any step is unknown: a zero would sum
-     * into the trip total and understate it.
-     */
-    const needs = groups.flatMap((group) =>
-      aggregatedNeedForGroup(group, pricedMappings),
-    );
+    const needs = groups.flatMap((group) => aggregatedNeedForGroup(group));
 
     return { needs, unexpanded: blocked, decisionNodes };
   }

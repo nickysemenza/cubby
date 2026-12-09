@@ -1,7 +1,7 @@
 import type { Amount } from "@cubby/schemas/codec";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { ArrowsSplitIcon } from "@phosphor-icons/react/dist/csr/ArrowsSplit";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 
@@ -79,10 +79,14 @@ export function IngredientReparse({
     .watch(`sections.${sectionIndex}.ingredients`)
     .map((row) => row.rawLine);
 
-  // Only plain ingredient rows that carry an original line can be re-parsed.
-  if (type !== "ingredient" || !rawLine) return null;
+  const fresh = useMemo(
+    () =>
+      type === "ingredient" && rawLine ? wasm.parse_ingredient(rawLine) : null,
+    [type, rawLine],
+  );
 
-  const fresh = wasm.parse_ingredient(rawLine);
+  // Only plain ingredient rows that carry an original line can be re-parsed.
+  if (!fresh || !rawLine) return null;
   const knownNames = [currentName ?? "", ...(aliases ?? [])];
   const freshName = trackedItemName(fresh, knownNames);
   // Project the draft amounts to the persisted Amount shape (drop half-typed

@@ -59,13 +59,16 @@ export function deferWasmMetrics(): () => void {
   return holder.finish;
 }
 
-export function recordWasmMeasurement(
+export function getActiveWasmMetrics(): WasmMetrics | undefined {
+  return store?.getStore()?.metrics;
+}
+
+export function recordWasmMeasurementTo(
+  metrics: WasmMetrics,
   name: string,
   durationMs: number,
   failed: boolean,
 ): void {
-  const metrics = store?.getStore()?.metrics;
-  if (!metrics) return;
   metrics.calls += 1;
   metrics.failures += Number(failed);
   metrics.durationMs += durationMs;

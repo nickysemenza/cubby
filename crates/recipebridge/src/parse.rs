@@ -14,20 +14,21 @@
 //! `ServingsRange`, and `RecipeTimes`.
 
 use ingredient::{
-    AmountExpr, Confidence, Decomposition, DensityQualifier, DriftField, Field, IngredientItem,
-    ItemsRelation, MeasuredQuantity, PARSER_VERSION, ParseDrift, ParseNotes, PlusExtra, Quantity,
-    QuantityTerm, SubRecipeHint, canonicalize_ingredient_name as canonicalize_name_str,
-    decompose as decompose_str, from_str as parse_ingredient_str,
+    Confidence, Decomposition, DensityQualifier, DriftField, Field, IngredientItem, ItemsRelation,
+    PARSER_VERSION, ParseDrift, ParseNotes, ParsedRecipeYield, Quantity, SubRecipeHint,
+    YieldUnitKind as IngYieldUnitKind, canonicalize_ingredient_name as canonicalize_name_str,
+    decompose as decompose_str, default_parser, from_str as parse_ingredient_str,
     ingredient::Ingredient,
-    parse_drift as compute_parse_drift,
+    parse_drift as compute_parse_drift, parse_yield as parse_yield_raw,
     rich_text::{Chunk, RichParser},
     unit::Measure,
     usage::IngredientUsage,
 };
-use recipe_scraper::{
-    RecipeSection, RecipeTimes, RecipeYield, ScrapedRecipe, ServingsRange, YieldAmount,
-    YieldUnitKind,
-};
+#[cfg(feature = "html")]
+use recipe_scraper::ScrapedRecipe;
+#[cfg(feature = "html")]
+use recipe_types::{RecipeSection, RecipeTimes};
+use recipe_types::{RecipeYield, ServingsRange, YieldAmount, YieldUnitKind};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -95,172 +96,6 @@ impl WParseNotes {
     }
 }
 
-/// One term inside an additive [`WAmountExpr`] (mirrors `QuantityTerm`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WQuantityTerm {
-    pub measure: WAmount,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub per_unit: Option<WAmount>,
-}
-
-impl From<QuantityTerm> for WQuantityTerm {
-    fn from(t: QuantityTerm) -> Self {
-        let QuantityTerm { measure, per_unit } = t;
-        Self {
-            measure: WAmount::from(measure),
-            per_unit: per_unit.map(WAmount::from),
-        }
-    }
-}
-
-impl WQuantityTerm {
-    pub(crate) fn to_quantity_term(&self) -> QuantityTerm {
-        QuantityTerm {
-            measure: self.measure.to_measure(),
-            per_unit: self.per_unit.as_ref().map(WAmount::to_measure),
-        }
-    }
-}
-
-/// One measurement expression composed of additive [`WQuantityTerm`]s (mirrors `AmountExpr`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WAmountExpr {
-    pub terms: Vec<WQuantityTerm>,
-}
-
-impl From<AmountExpr> for WAmountExpr {
-    fn from(e: AmountExpr) -> Self {
-        let AmountExpr { terms } = e;
-        Self {
-            terms: terms.into_iter().map(WQuantityTerm::from).collect(),
-        }
-    }
-}
-
-impl WAmountExpr {
-    pub(crate) fn to_amount_expr(&self) -> AmountExpr {
-        AmountExpr {
-            terms: self
-                .terms
-                .iter()
-                .map(WQuantityTerm::to_quantity_term)
-                .collect(),
-        }
-    }
-}
-
-/// Structured trailing extra/surplus phrase (mirrors `PlusExtra`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WPlusExtra {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub amount: Option<WAmountExpr>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-}
-
-impl From<PlusExtra> for WPlusExtra {
-    fn from(p: PlusExtra) -> Self {
-        let PlusExtra {
-            text,
-            amount,
-            purpose,
-        } = p;
-        Self {
-            text,
-            amount: amount.map(WAmountExpr::from),
-            purpose,
-        }
-    }
-}
-
-impl WPlusExtra {
-    pub(crate) fn to_plus_extra(&self) -> PlusExtra {
-        PlusExtra {
-            text: self.text.clone(),
-            amount: self.amount.as_ref().map(WAmountExpr::to_amount_expr),
-            purpose: self.purpose.clone(),
-        }
-    }
-}
-
-/// A measured ingredient quantity (mirrors `MeasuredQuantity`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WMeasuredQuantity {
-    pub equivalents: Vec<WAmountExpr>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub divided: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plus_extra: Option<WPlusExtra>,
-}
-
-impl From<MeasuredQuantity> for WMeasuredQuantity {
-    fn from(m: MeasuredQuantity) -> Self {
-        let MeasuredQuantity {
-            equivalents,
-            divided,
-            plus_extra,
-        } = m;
-        Self {
-            equivalents: equivalents.into_iter().map(WAmountExpr::from).collect(),
-            divided,
-            plus_extra: plus_extra.map(WPlusExtra::from),
-        }
-    }
-}
-
-impl WMeasuredQuantity {
-    pub(crate) fn to_measured_quantity(&self) -> MeasuredQuantity {
-        MeasuredQuantity {
-            equivalents: self
-                .equivalents
-                .iter()
-                .map(WAmountExpr::to_amount_expr)
-                .collect(),
-            divided: self.divided,
-            plus_extra: self.plus_extra.as_ref().map(WPlusExtra::to_plus_extra),
-        }
-    }
-}
-
-/// Top-level typed v2 quantity (`none` | `measured`) mirroring `ingredient::Quantity`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum WQuantity {
-    #[default]
-    None,
-    Measured(WMeasuredQuantity),
-}
-
-impl From<Quantity> for WQuantity {
-    fn from(q: Quantity) -> Self {
-        match q {
-            Quantity::None => Self::None,
-            Quantity::Measured(m) => Self::Measured(WMeasuredQuantity::from(m)),
-        }
-    }
-}
-
-impl WQuantity {
-    pub(crate) fn to_quantity(&self) -> Quantity {
-        match self {
-            Self::None => Quantity::None,
-            Self::Measured(m) => Quantity::Measured(m.to_measured_quantity()),
-        }
-    }
-
-    /// Resolve effective measures (summing additive terms and multiplying
-    /// container counts by `per_unit`).
-    pub(crate) fn effective_measures(&self) -> Vec<Measure> {
-        self.to_quantity().effective_measures()
-    }
-}
-
 /// A parsed v2 ingredient (mirrors `ingredient::Ingredient` plus resolved `effective_amounts`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
@@ -269,7 +104,7 @@ pub struct WIngredient {
     pub raw: String,
     pub items: Vec<IngredientItem>,
     pub items_relation: ItemsRelation,
-    pub quantity: WQuantity,
+    pub quantity: Quantity,
     /// Resolved measures computed via `ingredient.effective_measures()` (summing
     /// additive terms and multiplying container counts by `per_unit`).
     pub effective_amounts: Vec<WAmount>,
@@ -311,7 +146,7 @@ impl WIngredient {
             raw: self.raw.clone(),
             items: self.items.clone(),
             items_relation: self.items_relation,
-            quantity: self.quantity.to_quantity(),
+            quantity: self.quantity.clone(),
             modifier: self.modifier.clone(),
             optional: self.optional,
             usage: self.usage,
@@ -344,7 +179,7 @@ impl From<Ingredient> for WIngredient {
             raw,
             items,
             items_relation,
-            quantity: WQuantity::from(quantity),
+            quantity,
             effective_amounts,
             modifier,
             optional,
@@ -437,6 +272,35 @@ impl From<RecipeYield> for WRecipeYield {
     }
 }
 
+impl From<ParsedRecipeYield> for WRecipeYield {
+    fn from(y: ParsedRecipeYield) -> Self {
+        Self {
+            raw: y.raw,
+            equivalents: y
+                .equivalents
+                .into_iter()
+                .map(|a| WYieldAmount {
+                    value: a.value,
+                    upper_value: a.upper_value,
+                    unit: a.unit,
+                    unit_kind: match a.unit_kind {
+                        IngYieldUnitKind::Serving => YieldUnitKind::Serving,
+                        IngYieldUnitKind::Count => YieldUnitKind::Count,
+                        IngYieldUnitKind::Weight => YieldUnitKind::Weight,
+                        IngYieldUnitKind::Volume => YieldUnitKind::Volume,
+                        IngYieldUnitKind::Batch => YieldUnitKind::Batch,
+                        IngYieldUnitKind::Other => YieldUnitKind::Other,
+                    },
+                })
+                .collect(),
+            servings: y.servings.map(|s| ServingsRange {
+                min: s.min,
+                max: s.max,
+            }),
+        }
+    }
+}
+
 /// Result of parsing a freeform yield string into structured v2 yield + servings.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
@@ -449,6 +313,7 @@ pub struct WYieldResult {
 }
 
 /// A recipe component with raw ingredient/instruction lines (mirrors `RecipeSection`).
+#[cfg(feature = "html")]
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WRecipeSection {
@@ -461,6 +326,7 @@ pub struct WRecipeSection {
     pub instructions: Vec<String>,
 }
 
+#[cfg(feature = "html")]
 impl From<RecipeSection> for WRecipeSection {
     fn from(s: RecipeSection) -> Self {
         let parsed_ingredients = s
@@ -479,6 +345,7 @@ impl From<RecipeSection> for WRecipeSection {
 
 /// A scraped recipe (mirrors `ScrapedRecipe`); the TS side converts it to the
 /// shared `ImportRecipe` carrier.
+#[cfg(feature = "html")]
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
 pub struct WScrapedRecipe {
@@ -520,6 +387,7 @@ pub struct WScrapedRecipe {
     pub equipment: Vec<String>,
 }
 
+#[cfg(feature = "html")]
 impl From<ScrapedRecipe> for WScrapedRecipe {
     fn from(r: ScrapedRecipe) -> Self {
         let ScrapedRecipe {
@@ -656,14 +524,13 @@ pub fn parser_version() -> String {
 /// Normalize a surface ingredient name into its canonical lookup noun
 /// (lowercased, punctuation/hyphen normalized, culinary abbreviations expanded,
 /// brand/prep/size clutter removed).
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn canonicalize_ingredient_name(input: String) -> String {
     canonicalize_name_str(&input)
 }
 
 /// Deterministically compare a previously stored parsed ingredient with a newly
 /// reparsed one to detect version bumps and semantic parse drift.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_drift(stored: WIngredient, reparsed: WIngredient) -> WParseDrift {
     compute_parse_drift(&stored.to_ingredient(), &reparsed.to_ingredient()).into()
 }
@@ -685,7 +552,7 @@ pub fn normalize_ingredient_line(input: &str) -> String {
 /// Whether a line is a rendered cookbook table header row
 /// (`FLOUR | BAKER’S % | WEIGHT`) rather than an ingredient.
 /// [`parse_ingredient`] returns such a line with no items.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn is_table_header_line(input: &str) -> bool {
     ingredient::is_table_header_line(input)
 }
@@ -775,31 +642,21 @@ pub fn format_quantity(value: f64) -> String {
 }
 
 /// Parse a quantity string (`"1/3"`, `"1 1/2"`, `"⅓"`, `"0.5"`, `"34"`) back to an
-/// f64, reusing the ingredient parser's measurement grammar (mixed numbers, vulgar
-/// fractions). The inverse of `format_quantity`.
+/// f64 using upstream `IngredientParser::parse_quantity`. The inverse of `format_quantity`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_quantity(input: &str) -> Result<f64, String> {
-    let trimmed = input.trim();
-    let parser = ingredient::IngredientParser::new();
-    if let Ok(measures) = parser.parse_amount(trimmed)
-        && let Some(m) = measures.first()
-    {
-        return Ok(m.value());
-    }
-    parser
-        .from_str(&format!("{trimmed} x"))
-        .effective_measures()
-        .first()
-        .map(Measure::value)
-        .ok_or_else(|| format!("could not parse quantity {input:?}"))
+    default_parser()
+        .parse_quantity(input)
+        .map(|m| m.value())
+        .map_err(|_| format!("could not parse quantity {input:?}"))
 }
 
 /// Parse an amount string (`"1 1/2 cups"`, `"2.5 lb"`, `"5 each"`, bare `"3"`) into a
 /// structured `{ value, unit }` — the unit-KEEPING sibling of [`parse_quantity`].
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn parse_amount(input: &str) -> Result<WAmount, String> {
     let trimmed = input.trim();
-    ingredient::IngredientParser::new()
+    default_parser()
         .parse_amount(trimmed)
         .ok()
         .and_then(|measures| measures.first().map(WAmount::from))
@@ -832,14 +689,22 @@ pub fn extract_readable_markdown(html: String) -> String {
 }
 
 /// Parse a freeform yield string ("Makes about 12 pancakes", "Serves 4-6") into a
-/// structured v2 `{ recipe_yield?, servings? }`, using the same parser the web
-/// scraper uses for JSON-LD yields (so cookbook and web yields stay consistent).
+/// structured v2 `{ recipe_yield?, servings? }`, using the same `ingredient::parse_yield`
+/// parser that web scraping uses for JSON-LD yields.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_yield(input: &str) -> WYieldResult {
-    let (recipe_yield, servings) = recipe_scraper::parse_yield_string(input);
-    WYieldResult {
-        recipe_yield: recipe_yield.map(WRecipeYield::from),
-        servings,
+    match parse_yield_raw(input) {
+        Some(parsed) => {
+            let servings = parsed.servings.map(|s| s.min);
+            WYieldResult {
+                recipe_yield: Some(WRecipeYield::from(parsed)),
+                servings,
+            }
+        }
+        None => WYieldResult {
+            recipe_yield: None,
+            servings: None,
+        },
     }
 }
 
@@ -849,6 +714,213 @@ pub fn parse_rich_text(text: String, ingredient_names: Vec<String>) -> Result<WR
         .parse(&text)
         .map_err(|e| e.to_string())
         .map(|chunks| WRichItems(chunks.into_iter().map(WRichItem::from).collect()))
+}
+
+// ---------------------------------------------------------------------------
+// Recipe name normalization & pipe-table alias guard (formerly `recipe-normalization.ts`)
+// ---------------------------------------------------------------------------
+
+const SMALL_WORDS: &[&str] = &[
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "off",
+    "on", "onto", "or", "out", "over", "per", "the", "to", "up", "via", "with", "à", "au", "aux",
+    "de", "des", "du", "en", "et", "la", "le", "les", "con", "y", "e", "di", "da", "al", "alla",
+];
+
+const ACRONYMS: &[&str] = &[
+    "BBQ", "BLT", "PB", "DIY", "IPA", "NYC", "LA", "UK", "US", "USA", "XO", "MSG", "EVOO", "GF",
+    "DF", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
+];
+
+fn collapse_whitespace(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for part in value.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+fn capitalize_word(word: &str) -> String {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(word.len());
+    out.push(first);
+    out.push_str(&chars.as_str().to_lowercase());
+    out
+}
+
+fn is_word_core_char(ch: char) -> bool {
+    ch.is_alphanumeric()
+}
+
+fn is_apostrophe(ch: char) -> bool {
+    matches!(ch, '\'' | '\u{2019}')
+}
+
+fn recase_word(word: &str, phrase_start: bool, last: bool, next: &str) -> String {
+    if let Some((apos_idx, apos_ch)) = word.char_indices().find(|&(_, c)| is_apostrophe(c))
+        && apos_idx > 0
+    {
+        let head = &word[..apos_idx];
+        let tail = &word[apos_idx + apos_ch.len_utf8()..];
+        let head_lower = head.to_lowercase();
+        let tail_len = tail.chars().count();
+        // French elision (`d’Amandes`, `l’Orange`): article lowercase mid-phrase.
+        if (head_lower == "d" || head_lower == "l") && tail_len > 1 {
+            let prefix = if phrase_start {
+                head
+            } else {
+                head_lower.as_str()
+            };
+            return format!("{prefix}{apos_ch}{}", capitalize_word(tail));
+        }
+        // Irish patronymic (`O’Brien`).
+        if head_lower == "o" && tail_len > 1 {
+            return format!("{head}{apos_ch}{}", capitalize_word(tail));
+        }
+        // Possessive / contraction (`René’s`, `S’mores`).
+        return format!("{}{apos_ch}{}", capitalize_word(head), tail.to_lowercase());
+    }
+
+    let lower = word.to_lowercase();
+    if word == "LA" {
+        if next.starts_with('-') || (phrase_start && last) {
+            return word.to_owned();
+        }
+    } else if ACRONYMS.contains(&word) {
+        return word.to_owned();
+    }
+    if !phrase_start && !last && SMALL_WORDS.contains(&lower.as_str()) {
+        return lower;
+    }
+    capitalize_word(word)
+}
+
+fn title_case_all_caps(title: &str) -> String {
+    // Find word spans matching `[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*`.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut iter = title.char_indices().peekable();
+    while let Some(&(start, ch)) = iter.peek() {
+        if !is_word_core_char(ch) {
+            iter.next();
+            continue;
+        }
+        let mut end = start;
+        while let Some(&(idx, c)) = iter.peek() {
+            if is_word_core_char(c) {
+                end = idx + c.len_utf8();
+                iter.next();
+            } else if is_apostrophe(c) {
+                // Only include apostrophe when followed by a word-core char.
+                let after_apos = idx + c.len_utf8();
+                if title[after_apos..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_word_core_char)
+                {
+                    end = after_apos;
+                    iter.next();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        spans.push((start, end));
+    }
+
+    let mut out = String::with_capacity(title.len());
+    let mut cursor = 0;
+    for (idx, &(start, end)) in spans.iter().enumerate() {
+        let separator = &title[cursor..start];
+        let word = &title[start..end];
+        let next_start = spans.get(idx + 1).map_or(title.len(), |s| s.0);
+        let next = &title[end..next_start];
+        let phrase_start = idx == 0
+            || separator
+                .chars()
+                .any(|c| matches!(c, ':' | '\u{2014}' | '\u{2013}' | '/'))
+            || separator
+                .chars()
+                .last()
+                .is_some_and(|c| matches!(c, '(' | '[' | '\u{201C}' | '"' | '\u{2018}'));
+        out.push_str(separator);
+        out.push_str(&recase_word(
+            word,
+            phrase_start,
+            idx + 1 == spans.len(),
+            next,
+        ));
+        cursor = end;
+    }
+    out.push_str(&title[cursor..]);
+    out
+}
+
+/// Canonical recipe display name: trims/collapses whitespace and re-cases
+/// ALL-CAPS cookbook headings while preserving the `normalize_title` invariant.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn normalize_recipe_name(title: &str) -> String {
+    let collapsed = collapse_whitespace(title);
+    if collapsed.is_empty() {
+        return collapsed;
+    }
+    let has_upper = collapsed.chars().any(char::is_uppercase);
+    let has_lower = collapsed.chars().any(char::is_lowercase);
+    if !has_upper || has_lower {
+        return collapsed;
+    }
+    let recased = title_case_all_caps(&collapsed);
+    if recased.to_lowercase() == collapsed.to_lowercase() {
+        recased
+    } else {
+        collapsed
+    }
+}
+
+/// Case/whitespace-insensitive recipe-title key.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn normalize_title(title: &str) -> String {
+    collapse_whitespace(title).to_lowercase()
+}
+
+/// Pipe-delimited or baker's-percentage table metadata that must never become
+/// an Ingredient name or alias.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn is_pipe_table_metadata(value: &str) -> bool {
+    if value.contains('|') {
+        return true;
+    }
+    let lower = value.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"baker")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
+        {
+            let mut rest = &lower[i + 5..];
+            // Optional apostrophe (`'`, `’`, `` ` ``) and optional `s`.
+            if let Some(ch) = rest.chars().next()
+                && matches!(ch, '\'' | '\u{2019}' | '`')
+            {
+                rest = &rest[ch.len_utf8()..];
+            }
+            if let Some(after_s) = rest.strip_prefix('s') {
+                rest = after_s;
+            }
+            let rest = rest.trim_start();
+            if rest.starts_with('%') || rest.starts_with("percent") {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 // Golden tests — drift tripwires for the ingredient / recipe-scraper crates
@@ -1242,13 +1314,20 @@ mod tests {
     }
 
     #[rstest]
-    #[case("1 1/2 cups")]
-    #[case("2.5 lb")]
+    #[case("1 1/2")]
+    #[case("2.5")]
     #[case("3")]
     fn parse_amount_value_matches_parse_quantity(#[case] input: &str) {
         let a = parse_amount(input).expect("parses");
         let q = parse_quantity(input).expect("parses");
         assert!((a.value - q).abs() < 1e-9, "{input}: {} vs {q}", a.value);
+    }
+
+    #[rstest]
+    #[case("1 1/2 cups")]
+    #[case("2.5 lb")]
+    fn parse_quantity_rejects_units(#[case] input: &str) {
+        assert!(parse_quantity(input).is_err(), "expected Err for {input:?}");
     }
 
     #[rstest]

@@ -9,7 +9,9 @@
 //! Pure serde + parser code (no JsValue except the export shims) so
 //! `cargo test` runs natively.
 
-use ingredient::unit::{MeasureKind, convert_measure_with_graph, make_graph, parse_portion_label};
+use ingredient::unit::{
+    MeasureKind, convert_measure_with_graph, make_graph, usda_portion_unit, usda_serving_size_unit,
+};
 use ingredient::{
     from_str as parse_ingredient_str,
     unit::{Measure, Unit, singular},
@@ -61,11 +63,29 @@ pub struct WNutrientPer100 {
 
 /// Thermal/preparation state inferred from a USDA food description (`raw` vs `cooked`).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
 #[serde(rename_all = "lowercase")]
 pub enum WFoodState {
     Raw,
     Cooked,
+}
+
+/// One labelled nutrient value per serving from a package nutrition label.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WLabelNutrientInput {
+    pub unit: String,
+    pub value: f64,
+    #[serde(default)]
+    pub inferred_zero: bool,
+}
+
+/// Package nutrition-label input for synthesizing `100 g = X <unit>` mappings.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
+pub struct WLabelNutritionInput {
+    pub serving_grams: f64,
+    pub nutrients: Vec<WLabelNutrientInput>,
 }
 
 /// The mapping-relevant subset of a USDA `FoodSummary`.
@@ -144,19 +164,6 @@ fn amount(value: f64, unit: impl Into<String>) -> WAmount {
     }
 }
 
-/// Normalize USDA branded serving-size units to graph units. Unknown values
-/// (anything outside the `branded_food_serving_size_unit` enum) skip the
-/// mapping entirely — the TS zod-parse-throw behavior.
-fn normalize_serving_size_unit(unit: &str) -> Option<&str> {
-    match unit {
-        "GM" | "GRM" => Some("g"),
-        "MC" | "MLT" => Some("ml"),
-        "OZ" | "oz" => Some("oz"),
-        "g" | "IU" | "MG" | "ml" => Some(unit),
-        _ => None,
-    }
-}
-
 /// Serving-size mapping from branded food info, household text parsed by the
 /// ingredient parser. `None` when any field is null or unparseable.
 fn serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> {
@@ -184,37 +191,11 @@ fn serving_mapping(fdc_id: u32, serving: &WFoodServing) -> Option<WUnitMapping> 
     }
 
     Some(WUnitMapping {
-        a: amount(serving_size, normalize_serving_size_unit(unit_raw)?),
+        a: amount(serving_size, usda_serving_size_unit(unit_raw)?),
         b,
         source: Some("USDA FDC serving".to_string()),
         source_metadata: Some(WSourceMetadata::Food { fdc_id }),
     })
-}
-
-/// USDA portion modifiers append clarifying parentheticals — dimensions
-/// ("large (7-1/4\" long)"), counts ("cup (4.86 large eggs)") — that fragment the unit
-/// graph: "large (...)" can't reach a parser-emitted "large", and the egg "cup (...)"
-/// portion never reaches a real "cup". Drop the trailing parenthetical so portions key
-/// off the bare unit word or canonical qualified portion label.
-fn strip_portion_parenthetical(modifier: &str) -> &str {
-    match modifier.split_once('(') {
-        Some((base, _)) if !base.trim().is_empty() => base.trim(),
-        _ => modifier, // no paren, or fully-parenthetical → leave raw
-    }
-}
-
-/// Normalize a USDA portion modifier using `ingredient::unit::parse_portion_label`
-/// so comma/adverb variants like `"cup, finely chopped"` canonicalize to
-/// `"cup chopped"` for qualifier-aware graph matching.
-fn normalize_portion_unit(modifier: &str) -> String {
-    let stripped = strip_portion_parenthetical(modifier);
-    let (base_unit, qualifier) = parse_portion_label(stripped);
-    match qualifier {
-        Some(q) if !matches!(base_unit, Unit::Other(_)) => {
-            format!("{} {}", base_unit.to_str(), q.as_str())
-        }
-        _ => stripped.to_string(),
-    }
 }
 
 /// USDA portion row → weight mapping.
@@ -222,7 +203,7 @@ fn portion_mapping(p: &WFoodPortion, fdc_id: u32) -> WUnitMapping {
     WUnitMapping {
         a: amount(
             p.amount,
-            normalize_portion_unit(p.modifier.as_deref().unwrap_or("portion")),
+            usda_portion_unit(p.modifier.as_deref().unwrap_or("portion")),
         ),
         b: amount(p.gram_weight, "g"),
         source: Some("USDA portion".to_string()),
@@ -231,22 +212,12 @@ fn portion_mapping(p: &WFoodPortion, fdc_id: u32) -> WUnitMapping {
 }
 
 /// The unit USDA's per-100 nutrient figures are stated in for this food.
-///
-/// CONSTRAINT: USDA branded foods report nutrients per 100 **mL** when the
-/// label's serving unit is mL (e.g. Fairlife 2% milk fdc 2670155: 13 g
-/// protein / 240 mL -> 5.42 per 100, exactly the stored value) — not always
-/// per 100 g. Anchoring every nutrient edge on a `g` node regardless of basis
-/// silently assumed density 1.0 for those foods, and isolated the `g` node
-/// from the rest of the graph (`cup -> ml -> fl oz -> each -> $` stays
-/// connected; nothing volume-based could reach `g`). Reuses
-/// `normalize_serving_size_unit` so the serving-unit -> graph-unit mapping has
-/// exactly one implementation.
 fn nutrient_basis_unit(food: &WFoodInput) -> &'static str {
     let is_ml = food
         .serving
         .as_ref()
         .and_then(|s| s.serving_size_unit.as_deref())
-        .and_then(normalize_serving_size_unit)
+        .and_then(usda_serving_size_unit)
         == Some("ml");
     if is_ml { "ml" } else { "g" }
 }
@@ -403,6 +374,133 @@ pub fn product_unit_mappings(product: WProductInput) -> WUnitMappings {
     WUnitMappings(product_mappings(&product))
 }
 
+fn has_ascii_word(haystack: &str, word: &str) -> bool {
+    let h = haystack.as_bytes();
+    let w = word.as_bytes();
+    if w.is_empty() || w.len() > h.len() {
+        return false;
+    }
+    let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = 0;
+    while start + w.len() <= h.len() {
+        if &h[start..start + w.len()] == w {
+            let left_ok = start == 0 || !is_word_byte(h[start - 1]);
+            let right_ok = start + w.len() == h.len() || !is_word_byte(h[start + w.len()]);
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        start += 1;
+    }
+    false
+}
+
+/// Derive unambiguous thermal/preparation state (`raw` vs `cooked`) from a USDA
+/// food description's comma-separated clauses. Returns `None` when absent or
+/// ambiguous (e.g. `"prepared from dry"`).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn usda_food_state(description: &str) -> Option<WFoodState> {
+    const RAW_WORDS: &[&str] = &["raw", "uncooked"];
+    const DRY_EXCLUDES: &[&str] = &[
+        "dry-roasted",
+        "dry roasted",
+        "dry mix",
+        "sun-dried",
+        "sun dried",
+        "freeze-dried",
+        "freeze dried",
+    ];
+    const COOKED_WORDS: &[&str] = &[
+        "cooked",
+        "boiled",
+        "steamed",
+        "roasted",
+        "baked",
+        "braised",
+        "broiled",
+        "grilled",
+        "fried",
+        "pan-fried",
+        "pan fried",
+        "pan-browned",
+        "pan browned",
+        "simmered",
+        "poached",
+        "stewed",
+        "microwaved",
+        "rotisserie",
+    ];
+
+    let mut saw_raw = false;
+    let mut saw_cooked = false;
+    for raw_clause in description.split(',') {
+        let clause = raw_clause.trim().to_ascii_lowercase();
+        if clause.is_empty() {
+            continue;
+        }
+        let is_raw_word = RAW_WORDS.iter().any(|w| has_ascii_word(&clause, w));
+        let is_dry_raw = has_ascii_word(&clause, "dry")
+            && !DRY_EXCLUDES.iter().any(|w| has_ascii_word(&clause, w))
+            && !clause.contains("prepared");
+        if is_raw_word || is_dry_raw {
+            saw_raw = true;
+        }
+        if COOKED_WORDS.iter().any(|w| has_ascii_word(&clause, w)) {
+            saw_cooked = true;
+        }
+    }
+    match (saw_raw, saw_cooked) {
+        (true, false) => Some(WFoodState::Raw),
+        (false, true) => Some(WFoodState::Cooked),
+        _ => None,
+    }
+}
+
+/// The basis unit USDA's per-100 nutrient figures are stated in for a food's
+/// serving unit (`"ml"` for mL-serving branded foods, else `"g"`).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn serving_basis_unit(serving_size_unit: Option<String>) -> String {
+    let is_ml = serving_size_unit
+        .as_deref()
+        .and_then(usda_serving_size_unit)
+        == Some("ml");
+    if is_ml { "ml" } else { "g" }.to_owned()
+}
+
+/// Synthesize `100 g = X <unit>` unit mappings from a product's package
+/// nutrition label, scaling per-serving amounts to per-100 g with the same
+/// non-finite/negative guards as `nutrition_mappings`.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn label_nutrition_mappings(product_id: &str, label: WLabelNutritionInput) -> WUnitMappings {
+    if !label.serving_grams.is_finite() || label.serving_grams <= 0.0 {
+        return WUnitMappings(Vec::new());
+    }
+    let mut mappings = Vec::new();
+    for entry in label.nutrients {
+        let per_100 = if entry.inferred_zero {
+            0.0
+        } else {
+            if !entry.value.is_finite() || entry.value < 0.0 {
+                continue;
+            }
+            (entry.value / label.serving_grams) * 100.0
+        };
+        if !per_100.is_finite() || per_100 < 0.0 {
+            continue;
+        }
+        mappings.push(WUnitMapping {
+            a: amount(100.0, "g"),
+            b: amount(per_100, entry.unit),
+            source: Some("label nutrition".to_owned()),
+            source_metadata: Some(WSourceMetadata::Product {
+                product_id: product_id.to_owned(),
+                inferred_zero: entry.inferred_zero,
+            }),
+        });
+    }
+    WUnitMappings(mappings)
+}
+
 /// One page crosses the JS/WASM boundary once, preserving its input order.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
@@ -431,7 +529,7 @@ pub struct WProductDisplay {
 pub struct WProductDisplays(pub Vec<WProductDisplay>);
 
 /// Synthesize mappings and comparable prices with one graph per Product.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
+#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplays {
     WProductDisplays(
         products
@@ -582,11 +680,11 @@ mod tests {
     #[case("oz", Some("oz"))]
     #[case("g", Some("g"))]
     #[case("ml", Some("ml"))]
-    #[case("MG", Some("MG"))]
+    #[case("MG", Some("mg"))]
     #[case("IU", Some("IU"))]
     #[case("FOO", None)] // outside the enum → mapping skipped
     fn serving_size_unit_normalization(#[case] input: &str, #[case] expected: Option<&str>) {
-        assert_eq!(normalize_serving_size_unit(input), expected);
+        assert_eq!(usda_serving_size_unit(input), expected);
     }
 
     fn food_with_serving_unit(serving_size_unit: Option<&str>) -> WFoodInput {
@@ -844,7 +942,7 @@ mod tests {
     #[case("strip large (3\" long)", "strip large")]
     #[case("(packed)", "(packed)")] // fully-parenthetical → raw
     fn strip_portion_parenthetical_cases(#[case] input: &str, #[case] expected: &str) {
-        assert_eq!(strip_portion_parenthetical(input), expected);
+        assert_eq!(usda_portion_unit(input), expected);
     }
 
     #[test]

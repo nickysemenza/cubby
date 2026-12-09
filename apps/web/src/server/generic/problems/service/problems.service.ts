@@ -22,7 +22,6 @@ import { sum, uniq, uniqBy } from "es-toolkit";
 import { z } from "zod";
 
 import { conversionCoverage, gradedKinds } from "~/lib/conversion-coverage";
-import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { countCullablePendingImages } from "~/server/domains/image/repo/image";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
@@ -57,6 +56,7 @@ import { executeProblem } from "~/server/generic/problems/service/problem-execut
 import { countEntityFilter } from "~/server/generic/problems/service/problem-views.service";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { traceAll } from "~/server/observability/tracing";
+import { wasm } from "~/server/wasm";
 
 /**
  * Conversion coverage for products, in one scan: one USDA enrichment and one
@@ -130,6 +130,7 @@ const computeProductConversionCoverage = async (
     values: Partial<ProductConversionCoverageProjection>,
   ) => projection.set(id, { ...projection.get(id)!, ...values });
 
+  const islandCountById = new Map<ProductId, number>();
   for (const candidate of partialCandidates) {
     const entry = effectiveById.get(candidate.id);
     if (!entry?.effective) {
@@ -139,6 +140,7 @@ const computeProductConversionCoverage = async (
     if (entry.product.ingredient == null) continue;
     const applicable = gradedKinds(entry.product.ingredient.naKinds);
     const coverage = conversionCoverage(entry.effective, applicable);
+    islandCountById.set(candidate.id, coverage.islands.length);
     update(candidate.id, {
       coverageTier: coverage.tier,
       coveredKinds: [...coverage.covered],
@@ -146,6 +148,11 @@ const computeProductConversionCoverage = async (
     });
   }
   for (const candidate of islandedCandidates) {
+    const existingIslandCount = islandCountById.get(candidate.id);
+    if (existingIslandCount !== undefined) {
+      update(candidate.id, { islandCount: existingIslandCount });
+      continue;
+    }
     const entry = effectiveById.get(candidate.id);
     update(
       candidate.id,

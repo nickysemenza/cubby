@@ -26,16 +26,11 @@ export type ImmutableWasm<T> = {
 };
 
 /**
- * Memoize results for these methods, keyed by their args. They are *pure*
- * (output depends only on input) and get called with identical args many times
- * per page as React re-renders during query streaming — profiling showed ~23×
- * redundancy on a recipe page. Only the genuinely expensive methods are listed;
- * trivially cheap ones (is_valid_unit ~0.1µs, amount_kind ~0.5µs) cost less than
- * the cache key itself.
+ * Methods whose return types are exposed as `ReadonlyDeep` so callers do not
+ * mutate cached/shared values in place.
  */
-const CACHEABLE_METHODS = [
+const IMMUTABLE_RESULT_METHODS = [
   "parse_ingredient",
-  // Object inputs bypass the cache; these methods retain readonly result types.
   "parse_ingredient_lines",
   "decompose_ingredient",
   "parse_rich_text",
@@ -46,16 +41,40 @@ const CACHEABLE_METHODS = [
   "unit_mappings_from_food",
   "product_unit_mappings",
   "recipe_yield_fraction",
-  // Pure ISBN validation/normalization, called on every keystroke of the
-  // product forms' ISBN field (live preview + the book-category inference) —
-  // same re-render redundancy as `parse_ingredient` above.
   "normalize_isbn",
   "isbn_from_gtin",
+  "normalize_ingredient_line",
+  "canonicalize_ingredient_name",
 ] as const;
-// Page-sized objects are batched instead of serialized into cache keys.
-/** Source of truth shared by the runtime cache and the `ImmutableWasm` types. */
-type CacheableMethod = (typeof CACHEABLE_METHODS)[number];
-const cacheableMethods = new Set<string>(CACHEABLE_METHODS);
+type CacheableMethod = (typeof IMMUTABLE_RESULT_METHODS)[number];
+
+/**
+ * Pure scalar-arg methods memoized in `resultCache` via zero-JSON primitive keys.
+ * Object-heavy methods are batched by callers instead of hashed into cache keys.
+ */
+const PRIMITIVE_CACHEABLE_METHODS = new Set<string>([
+  "parse_ingredient",
+  "decompose_ingredient",
+  "normalize_isbn",
+  "isbn_from_gtin",
+  "normalize_ingredient_line",
+  "canonicalize_ingredient_name",
+  "unit_kind",
+]);
+
+type AmountLike = {
+  readonly value: number;
+  readonly unit: string;
+  readonly upper_value?: number | null;
+};
+
+const isAmountLike = (value: unknown): value is AmountLike =>
+  value !== null &&
+  typeof value === "object" &&
+  "value" in value &&
+  "unit" in value &&
+  typeof value.value === "number" &&
+  typeof value.unit === "string";
 
 type WasmMethod = Extract<
   WasmType[keyof WasmType],
@@ -64,13 +83,18 @@ type WasmMethod = Extract<
 type WasmParameters = Parameters<WasmMethod>;
 type WasmResult = ReturnType<WasmMethod>;
 
-const isWasmFunction = (value: WasmType[keyof WasmType]): value is WasmMethod =>
+const isWasmFunction = (value: unknown): value is WasmMethod =>
   typeof value === "function";
 
 // Both capability surfaces share pure results from the same module. A miss is
 // unambiguous because cached methods never return nullish values.
 // Node fixture writers import this module without Vite's import.meta.env.
 const SERVER_RUNTIME = import.meta.env?.SSR ?? typeof window === "undefined";
+// Browser production builds have no AsyncLocalStorage metrics and no dev flags,
+// so uncached methods can invoke raw wasm-bindgen exports directly.
+const DIRECT_BROWSER_PROD =
+  !SERVER_RUNTIME && !FLAGS.perfOverlay && !FLAGS.wasmSlowWarn;
+
 const resultCache = new LRUCache<string, NonNullable<WasmResult>>({
   // A browser owns one document; a Worker isolate retains this across callers.
   max: SERVER_RUNTIME ? 128 : 2048,
@@ -96,53 +120,77 @@ const primitiveCacheKey = (
   return key;
 };
 
+const amountFormatCacheKey = (
+  name: "format_amount" | "format_amount_labeled",
+  args: WasmParameters,
+): string | undefined => {
+  const amount = args[0];
+  if (!isAmountLike(amount)) return undefined;
+  const upper = amount.upper_value ?? "";
+  const label =
+    name === "format_amount_labeled" ? `\0${String(args[1] ?? "")}` : "";
+  const key = `${name}\0${amount.value}\0${amount.unit}\0${upper}${label}`;
+  if (SERVER_RUNTIME && key.length > SERVER_CACHE_KEY_LIMIT) return undefined;
+  return key;
+};
+
 type WasmWrapper = (...args: WasmParameters) => WasmResult;
 
 /** Cache and trace both typed capability surfaces with the same policy. */
 export function instrumentWasm<T extends WasmType>(instance: T): T {
   /**
-   * WASM module with execution timing and a result cache for pure methods.
-   * The Worker initializes WASM on first use. Most methods are synchronous;
-   * driver methods measure completion when their returned Promise settles.
-   * Each method's wrapper is built once, on first access: hot render paths
-   * read `wasm.method` on every call.
+   * Materialize a plain module object once rather than paying a Proxy get trap
+   * on every `wasm.method` lookup. Iterating `Object.keys(instance)` only reads
+   * ESM function references and does not trigger workerd's lazy instantiation.
    */
-  const wrappers = new Map<string | symbol, WasmWrapper>();
-  return new Proxy(instance, {
-    get(target, prop) {
-      const cached = wrappers.get(prop);
-      if (cached) return cached;
-      // SAFETY: Proxy keys come from the exact imported module target; symbol or
-      // absent lookups produce undefined and take the non-function branch below.
-      const method = target[prop as keyof WasmType];
-      if (!isWasmFunction(method)) {
-        return method;
-      }
-      // SAFETY: The proxy forwards arguments and results unchanged; these
-      // unions only describe its internal cache. The returned proxy retains
-      // T, including Worker-only signatures the common interface omits.
-      const wrapper = wrapMethod(String(prop), method as WasmWrapper);
-      wrappers.set(prop, wrapper);
-      return wrapper;
-    },
-  });
+  const surface: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(instance)) {
+    const value: unknown = Reflect.get(instance, key);
+    if (isWasmFunction(value)) {
+      // SAFETY: `isWasmFunction` checks `typeof value === "function"`, and every
+      // callable export on `instance` accepts its own `WasmParameters` union.
+      surface[key] = wrapMethod(key, value as WasmWrapper);
+    } else {
+      surface[key] = value;
+    }
+  }
+  // SAFETY: `surface` preserves every own exported property of `instance`,
+  // wrapping function exports with identical parameter and return types.
+  return surface as T;
 }
 
-function wrapMethod(name: string, fn: WasmWrapper): WasmWrapper {
-  if (!cacheableMethods.has(name)) {
-    return (...args) => executeWasm(name, fn, args);
-  }
+function wrapWithKey(
+  name: string,
+  fn: WasmWrapper,
+  makeKey: (args: WasmParameters) => string | undefined,
+): WasmWrapper {
+  const invoke = DIRECT_BROWSER_PROD
+    ? (args: WasmParameters) => fn(...args)
+    : (args: WasmParameters) => executeWasm(name, fn, args);
   return (...args) => {
-    const key = primitiveCacheKey(name, args);
-    if (key === undefined) return executeWasm(name, fn, args);
+    const key = makeKey(args);
+    if (key === undefined) return invoke(args);
     const cached = resultCache.get(key); // updates recency on hit
     if (cached !== undefined) {
       if (FLAGS.perfOverlay) recordWasmCache(name, true, resultCache.size);
       return cached;
     }
-    const result = executeWasm(name, fn, args);
+    const result = invoke(args);
     if (result !== null && result !== undefined) resultCache.set(key, result);
     if (FLAGS.perfOverlay) recordWasmCache(name, false, resultCache.size);
     return result;
   };
+}
+
+function wrapMethod(name: string, fn: WasmWrapper): WasmWrapper {
+  if (PRIMITIVE_CACHEABLE_METHODS.has(name)) {
+    return wrapWithKey(name, fn, (args) => primitiveCacheKey(name, args));
+  }
+  if (name === "format_amount" || name === "format_amount_labeled") {
+    return wrapWithKey(name, fn, (args) => amountFormatCacheKey(name, args));
+  }
+  if (DIRECT_BROWSER_PROD) {
+    return fn;
+  }
+  return (...args) => executeWasm(name, fn, args);
 }

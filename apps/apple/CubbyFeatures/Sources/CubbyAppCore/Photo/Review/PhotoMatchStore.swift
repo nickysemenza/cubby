@@ -611,8 +611,49 @@ package final class PhotoMatchStore {
     nonisolated private static func match(
         entries: [ImageHashEntry], queries: [String: HashQuery]
     ) async throws -> [String: [DedupCandidate]] {
-        let index = try HashIndex(entries: entries)
-        return try await parallelMap(queries) { _, query in index.candidates(for: query) }
+        let pairs = Array(queries)
+        guard !pairs.isEmpty else { return [:] }
+        let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, pairs.count / 16))
+        let chunkSize = 2_048
+        let task = Task.detached(priority: .utility) {
+            let index = try HashIndex(entries: entries)
+            return try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
+                let perLane = (pairs.count + lanes - 1) / lanes
+                for lane in 0..<lanes {
+                    let start = lane * perLane
+                    let end = min(pairs.count, start + perLane)
+                    guard start < end else { continue }
+                    let slice = Array(pairs[start..<end])
+                    group.addTask(priority: .utility) {
+                        var part: [(String, [DedupCandidate])] = []
+                        part.reserveCapacity(slice.count)
+                        var offset = 0
+                        while offset < slice.count {
+                            try Task.checkCancellation()
+                            let upper = min(slice.count, offset + chunkSize)
+                            let batch = slice[offset..<upper]
+                            let results = index.candidatesBatch(for: batch.map(\.value))
+                            for (pair, found) in zip(batch, results) {
+                                part.append((pair.key, found))
+                            }
+                            offset = upper
+                        }
+                        return part
+                    }
+                }
+                var result: [String: [DedupCandidate]] = [:]
+                result.reserveCapacity(pairs.count)
+                for try await part in group {
+                    for (id, found) in part { result[id] = found }
+                }
+                return result
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     package nonisolated static func apply(

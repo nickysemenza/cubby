@@ -213,12 +213,16 @@ package struct EntityRowPresentation: Sendable, Hashable {
         return TitleParts(title: row.title, subtitle: nil)
     }
 
+    private static let hiddenListFactValues: Set<String> = [
+        "unknown", "not recorded", "unavailable", "not assessed",
+        ValueFormat.text(nil).lowercased(), "-",
+    ]
+
     /// Empty and placeholder values add no information to the compact context line.
     package static func isVisibleListFactValue(_ value: String) -> Bool {
-        let normalized = ValueFormat.text(value.trimmingCharacters(in: .whitespacesAndNewlines))
-            .lowercased()
-        return !["unknown", "not recorded", "unavailable", "not assessed", ValueFormat.text(nil), "-"]
-            .contains(normalized)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !hiddenListFactValues.contains(trimmed.lowercased())
     }
 
     package static func needsData(in row: EntityRow) -> Bool {
