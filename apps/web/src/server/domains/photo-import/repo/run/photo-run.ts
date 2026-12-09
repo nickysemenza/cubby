@@ -50,7 +50,9 @@ import {
 } from "~/server/domains/photo-import/repo/photo-import";
 import {
   productionPhotoImportCommitPorts,
+  sameStagedRow,
   verifyStagedImages,
+  withBoundStagedImages,
   type PhotoImportCommitPorts,
 } from "~/server/domains/photo-import/repo/photo-import-commit";
 import { finalizeImportedImages } from "~/server/domains/photo-import/repo/photo-import-finalize";
@@ -293,8 +295,8 @@ export async function finalizePhotoRun(
     ports,
   );
 
-  const { finalizedIds, alreadyFinalizedIds } =
-    await withPhotoImportTransaction(db, async (transactionDb) => {
+  const finalizeInTransaction = () =>
+    withPhotoImportTransaction(db, async (transactionDb) => {
       const imageCodes = staged.map((entry) => entry.row.shortcode);
       const lockedRows = await ports.lockImages(transactionDb, imageCodes);
       const lockedByCode = new Map(
@@ -307,7 +309,7 @@ export async function finalizePhotoRun(
       }
       const lockedStaged = staged.map((entry) => {
         const locked = lockedByCode.get(entry.row.shortcode);
-        if (!locked || locked.status !== entry.row.status) {
+        if (!locked || !sameStagedRow(locked, entry.row)) {
           throw new Error(
             `Staged image ${entry.row.shortcode} changed while it was ` +
               "being finalized",
@@ -386,9 +388,10 @@ export async function finalizePhotoRun(
 
       await finalizeImportedImages(transactionDb, {
         runId: scope.public.runId,
-        pending: lockedStaged.map(({ row, integrity }) => ({
+        pending: lockedStaged.map(({ row, integrity, boundKey }) => ({
           row,
           integrity,
+          boundKey,
         })),
         analyses: [],
       });
@@ -429,6 +432,13 @@ export async function finalizePhotoRun(
           .map((entry) => entry.row.shortcode),
       };
     });
+  // Verified bytes were copied to server-owned keys; the commit retires the
+  // staged objects, a rollback retires the copies.
+  const { finalizedIds, alreadyFinalizedIds } = await withBoundStagedImages(
+    staged,
+    ports,
+    finalizeInTransaction,
+  );
 
   // Replayed photos too: job identity makes this a no-op for scheduled work
   // and repairs a finalize whose scheduling never ran.

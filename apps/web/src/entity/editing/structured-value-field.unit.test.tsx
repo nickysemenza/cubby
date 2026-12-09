@@ -12,6 +12,7 @@ import {
 
 import { collectionDraft, type CollectionDescriptor } from "./collection-edit";
 import { structuredSchemaFor } from "./structured-schema";
+import { rowTitle } from "./structured-value";
 import { StructuredValueField } from "./structured-value-field";
 import webVectors from "./structured-value.fixtures.json";
 
@@ -118,6 +119,10 @@ describe("StructuredValueField", () => {
         onSubmit={onSubmit}
       />,
     );
+    // The add control names a row from the field's own label, not a fixed noun.
+    expect(
+      screen.getByRole("button", { name: "Add external ID" }),
+    ).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Remove External IDs 1" }),
     );
@@ -241,6 +246,74 @@ describe("StructuredValueField", () => {
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /add section/i }));
     expect(screen.getByRole("heading", { name: "Section 4" })).toBeVisible();
+  });
+
+  it("titles a recipe line by its referenced record's name, never its code", () => {
+    const sections = structuredSchemaFor(queryClient, "recipe", "sections");
+    if (!sections || !("array" in sections.node))
+      throw new Error("recipe.sections is not a list");
+    const section = sections.node.array.item;
+    if (!("object" in section.node)) throw new Error("a section is a record");
+    const lines = section.node.object.fields.find(
+      (field) => field.key === "ingredients",
+    )?.schema;
+    if (!lines || !("array" in lines.node))
+      throw new Error("a section's ingredients are a list");
+    const line = lines.node.array.item;
+    const names = new Map([
+      ["ING-3333", "vector water"],
+      ["RCP-2222", "Vector starter"],
+    ]);
+    const named = ({ id }: { id: string }) => names.get(id) ?? null;
+    const unparsed = {
+      type: "ingredient",
+      ingredientId: "ING-3333",
+      recipeId: null,
+      amounts: [{ value: 1, unit: "cup" }],
+      rawLine: null,
+    };
+    expect(rowTitle(unparsed, line, named)).toBe("vector water");
+    expect(
+      rowTitle(
+        {
+          ...unparsed,
+          type: "recipe",
+          ingredientId: null,
+          recipeId: "RCP-2222",
+        },
+        line,
+        named,
+      ),
+    ).toBe("Vector starter");
+    // Unresolved, the line falls back to its kind; the code is never shown.
+    expect(rowTitle(unparsed, line)).toBe("Ingredient");
+    // A typed line still titles itself by what the person wrote.
+    expect(rowTitle({ ...unparsed, rawLine: "1 cup water" }, line, named)).toBe(
+      "1 cup water",
+    );
+  });
+
+  it("draws a unit mapping as one compact A = B row titled by its equation", () => {
+    render(
+      <Harness
+        entity="product"
+        field="unitMappings"
+        label="Unit mappings"
+        initial={inputOf("product", "unitMappings") ?? null}
+        onSubmit={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "1 cup = 120 g" }),
+    ).toBeVisible();
+    expect(screen.getByText("=")).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "From" })).toHaveValue("1");
+    expect(screen.getByRole("textbox", { name: "Equivalent to" })).toHaveValue(
+      "120",
+    );
+    expect(screen.getByRole("textbox", { name: "Source" })).toHaveValue(
+      "manual",
+    );
   });
 
   it("sends an edited claim's evidence under the identity key it was read with", async () => {

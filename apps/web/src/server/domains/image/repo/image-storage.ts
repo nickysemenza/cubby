@@ -1214,6 +1214,98 @@ const attachFileToEntityWithPorts = async <TDatabase>(
   );
 };
 
+/**
+ * A staged upload's bytes after verification, copied to a server-owned key
+ * under a fresh PENDING row. The staged key stays writable by its presigned
+ * PUT until it expires, so nothing may keep reading it once inspected: the
+ * attachment is `record`, never the staged row.
+ */
+export type BoundImageUpload = {
+  record: PreparedFileAttachment;
+  stagedImageId: ImageId;
+  stagedKey: string;
+};
+
+/**
+ * Verify a staged upload against its saved evidence and bind the inspected
+ * bytes to a fresh key, the same reservation `attachFileToEntity` makes. The
+ * caller promotes `record` under its own transaction, then releases the
+ * binding with {@link releaseBoundImageUploadWithPorts}.
+ */
+const bindStagedImageUploadWithPorts = async <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  uploadId: string,
+  expected: Pick<
+    McpAttachFileInput,
+    "entityKind" | "expectedBytes" | "expectedSha256" | "contentType"
+  > & { folder: string },
+): Promise<BoundImageUpload> => {
+  const source = await readStagedUpload(ports, db, uploadId);
+  const record = await reserveAttachmentFile(
+    ports,
+    db,
+    expected,
+    { ...source, sourceFilename: source.filename },
+    expected.folder,
+  );
+  try {
+    await ports.objectStorage.upload({
+      key: record.key,
+      body: source.bytes,
+      contentType: record.contentType,
+    });
+  } catch (error) {
+    // SILENT: rollback for the upload failure rethrown below; the PENDING
+    // row is sweepable if this cleanup also fails.
+    await ports.objectStorage
+      .deleteObject(record.key)
+      .then(() => ports.repository.deleteImages(db, [record.pendingImageId]))
+      .catch((cleanupError) =>
+        log.error("Failed to roll back bound upload", { error: cleanupError }),
+      );
+    throw error;
+  }
+  return {
+    record,
+    stagedImageId: source.stagedImageId,
+    stagedKey: source.stagedKey,
+  };
+};
+
+/**
+ * Release a binding once its writer settled. `attached`: the bound copy is
+ * owned, so the staged row and object go. `unused`: the writer committed
+ * without it, so both go. `failed`: the writer rolled back, so only the
+ * bound copy goes and the same `uploadId` stays retryable. Best-effort: an
+ * unassociated PENDING row is what the pending-image cull already sweeps.
+ */
+const releaseBoundImageUploadWithPorts = async <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  bound: BoundImageUpload,
+  outcome: "attached" | "unused" | "failed",
+): Promise<void> => {
+  const staged = { key: bound.stagedKey, id: bound.stagedImageId };
+  const copy = { key: bound.record.key, id: bound.record.pendingImageId };
+  const released =
+    outcome === "attached"
+      ? [staged]
+      : outcome === "failed"
+        ? [copy]
+        : [staged, copy];
+  for (const { key, id } of released) {
+    try {
+      // Object first: a row outliving its object is swept; the reverse leaks.
+      await ports.objectStorage.deleteObject(key);
+      await ports.repository.deleteImages(db, [id]);
+    } catch (error) {
+      // SILENT: see the comment above — the cull reaps what this leaves.
+      log.error("Failed to release bound upload", { error, outcome });
+    }
+  }
+};
+
 const deleteStoredObjectsWithPorts = <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   keys: string[],
@@ -1244,39 +1336,16 @@ export function createImageStorageService<TDatabase>(
     return true;
   };
   return {
-    validateStagedImageUpload: async (
+    bindStagedImageUpload: (
       database: TDatabase,
       uploadId: string,
-      expected: Pick<
-        McpAttachFileInput,
-        "expectedBytes" | "expectedSha256" | "contentType"
-      >,
-    ) => {
-      const source = await readStagedUpload(ports, database, uploadId);
-      const { inspected } = await validateAttachmentSource(source);
-      if (expected.contentType && source.contentType !== expected.contentType)
-        throw createAppError(
-          "IMAGE_ATTACH_FAILED",
-          "Staged cover MIME type differs from saved evidence",
-        );
-      if (
-        expected.expectedBytes !== undefined &&
-        source.bytes.length !== expected.expectedBytes
-      )
-        throw createAppError(
-          "IMAGE_ATTACH_FAILED",
-          "Staged cover size differs from saved evidence",
-        );
-      if (
-        expected.expectedSha256 !== undefined &&
-        inspected.sha256 !== expected.expectedSha256
-      )
-        throw createAppError(
-          "IMAGE_ATTACH_FAILED",
-          "Staged cover hash differs from saved evidence",
-        );
-      return source.stagedImageId;
-    },
+      expected: Parameters<typeof bindStagedImageUploadWithPorts>[3],
+    ) => bindStagedImageUploadWithPorts(ports, database, uploadId, expected),
+    releaseBoundImageUpload: (
+      database: TDatabase,
+      bound: BoundImageUpload,
+      outcome: Parameters<typeof releaseBoundImageUploadWithPorts>[3],
+    ) => releaseBoundImageUploadWithPorts(ports, database, bound, outcome),
     attachFileToEntity: (
       database: TDatabase,
       input: McpAttachFileInput,
@@ -1343,8 +1412,16 @@ export const attachFileToEntity = (
   assertImageIoOutsideTransaction(db);
   return productionImageStorage.attachFileToEntity(db, input, actor);
 };
-export const validateStagedImageUpload =
-  productionImageStorage.validateStagedImageUpload;
+export const bindStagedImageUpload = (
+  db: Database,
+  uploadId: string,
+  expected: Parameters<typeof bindStagedImageUploadWithPorts>[3],
+): Promise<BoundImageUpload> => {
+  assertImageIoOutsideTransaction(db);
+  return productionImageStorage.bindStagedImageUpload(db, uploadId, expected);
+};
+export const releaseBoundImageUpload =
+  productionImageStorage.releaseBoundImageUpload;
 export const createFileUpload = productionImageStorage.createFileUpload;
 export const importImageFromUrl = productionImageStorage.importImageFromUrl;
 export const stageCatalogImage = (

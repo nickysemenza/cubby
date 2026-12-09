@@ -71,21 +71,27 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { RunDelegation } from "~/server/http/authenticate";
 
-const notAssigned = () =>
+// Each refusal names what to change, so the agent can correct the call
+// instead of repeating it; the reason code stays the telemetry group.
+const notAssigned = (detail?: string) =>
   createAppError(
     "RUN_CONTROL_REFUSED",
-    "This write is not assigned to the Pi's current claim.",
+    detail
+      ? `This write is not assigned to the Pi's current claim: ${detail}`
+      : "This write is not assigned to the Pi's current claim.",
   );
-const noProof = () =>
+const noProof = (detail?: string) =>
   createAppError(
     "MACHINERY_DECISION_NOT_OFFERED",
-    "Current retained evidence does not prove this target.",
+    detail
+      ? `Current retained evidence does not prove this target: ${detail}`
+      : "Current retained evidence does not prove this target.",
   );
-const requireAssigned = (ok: boolean) => {
-  if (!ok) throw notAssigned();
+const requireAssigned = (ok: boolean, detail?: string) => {
+  if (!ok) throw notAssigned(detail);
 };
-const requireProof = (ok: boolean) => {
-  if (!ok) throw noProof();
+const requireProof = (ok: boolean, detail?: string) => {
+  if (!ok) throw noProof(detail);
 };
 
 const claimRead = mailReadOut.pick({ checksum: true, content: true });
@@ -135,12 +141,14 @@ export async function assertPiWriteScope(
     !delegation.generation ||
     owner.generation !== delegation.generation
   )
-    throw notAssigned();
+    throw notAssigned(
+      "the delegated Run is no longer running or was dispatched again.",
+    );
   if (
     !owner.userId ||
     !(await findActivePurchaseAgentGrant(db, owner.userId, delegation.grantId))
   )
-    throw notAssigned();
+    throw notAssigned("the member's purchase-agent grant is no longer active.");
   if (action === "run.lifecycle" && args.controlAction === "cancel") {
     requireAssigned(args.runId === owner.shortcode);
     return;
@@ -162,7 +170,8 @@ export async function assertPiWriteScope(
     .orderBy(sql`${runOperation.completedAt} DESC, ${runOperation.id} DESC`)
     .limit(1);
   async function unchanged(records: string[]) {
-    if (!latest?.completedAt || !records.length) throw notAssigned();
+    if (!latest?.completedAt || !records.length)
+      throw notAssigned("claim the next work item before writing.");
     const [outside] = await q
       .select({ id: auditLog.id })
       .from(auditLog)
@@ -174,7 +183,10 @@ export async function assertPiWriteScope(
         ),
       )
       .limit(1);
-    requireAssigned(!outside);
+    requireAssigned(
+      !outside,
+      "another actor changed a claimed record since the claim; claim the next work item again.",
+    );
   }
   if (owner.purpose === "photo_inventory") {
     if (!latest || !photoClaim.safeParse(latest.result).success)
@@ -210,7 +222,9 @@ async function checkMailScope(
   const claim = mailClaim.safeParse(result).data;
   const claimed = claim?.email;
   if (owner.purpose !== "mail_import" || !owner.party || !claimed)
-    throw notAssigned();
+    throw notAssigned(
+      "this Run holds no claimed Email; claim the next work item.",
+    );
   const [source] = await q
     .select({
       id: email.id,
@@ -233,7 +247,10 @@ async function checkMailScope(
       ),
     )
     .for("update");
-  if (!source) throw notAssigned();
+  if (!source)
+    throw notAssigned(
+      "the claimed Email is no longer in research at its claimed checksum (already resolved, changed or released); claim the next work item.",
+    );
   await unchanged([source.id]);
   const purchases = (await readEmailPurchaseAssociations(db, source.id)).filter(
     (row) => !row.purchaseDeleted,
@@ -307,6 +324,8 @@ async function checkMailScope(
       packets,
       source.keysChecksum === claimed.checksum ? (source.tracking ?? []) : [],
     );
+  const linkedPurchases = () =>
+    purchaseCodes.size ? [...purchaseCodes].join(", ") : "none";
   if (action === "purchase_import.prepare")
     return checkPreparedSource(
       args,
@@ -343,8 +362,13 @@ async function checkMailScope(
       input.source.kind === "email" &&
         input.source.emailId === source.shortcode &&
         input.source.checksum === claimed.checksum,
+      `source must be the claimed Email: kind "email", emailId ${source.shortcode} and checksum ${claimed.checksum}.`,
     );
-    if (input.purchaseId) requireProof(purchaseCodes.has(input.purchaseId));
+    if (input.purchaseId)
+      requireProof(
+        purchaseCodes.has(input.purchaseId),
+        `purchaseId ${input.purchaseId} is not linked to the claimed Email (linked: ${linkedPurchases()}). Pass null; a package without a proved Purchase stays retained unmatched.`,
+      );
     checkPackages(input.shipments);
     return;
   }
@@ -401,8 +425,8 @@ async function checkMailScope(
   if (action === "finance.allocate_settlement" || action === "finance.converge")
     return checkSettlement(db, source, action, args, unchanged, claimed);
   if (action.startsWith("finance.") || action === "shipments.merge")
-    throw noProof();
-  throw notAssigned();
+    throw noProof(`${action} requires member review.`);
+  throw notAssigned(`a Mail import Run cannot call ${action}.`);
 }
 
 async function checkPhotoScope(
@@ -805,36 +829,48 @@ async function checkCommit(
 }
 
 /** A package may reach an existing Shipment by its tracking key even without a supplied id. */
-function verifyClaimedPackages(
+export function verifyClaimedPackages(
   packets: readonly RetainedShipmentEvidence[],
   keys: readonly { number: string }[],
 ) {
   const hasNumber = (number: string) =>
     keys.some((key) => key.number === trackingIdentityNumber(number));
+  const retained = keys.length
+    ? `the claimed Email's retained tracking numbers are ${keys
+        .slice(0, 10)
+        .map((key) => key.number)
+        .join(", ")}`
+    : "the claimed Email has no retained tracking number at this checksum, so resolve it without package observations";
+  const requireRetained = (number: string) =>
+    requireProof(
+      hasNumber(number),
+      `tracking number ${number} is not printed in the claimed Email; ${retained}.`,
+    );
   for (const packet of packets) {
     requireProof(
-      !packet.shipmentId &&
-        !packet.carrierId &&
-        !!packet.trackingNumber &&
-        hasNumber(packet.trackingNumber),
+      !packet.shipmentId,
+      "omit shipmentId; Cubby matches an existing Shipment by its tracking number.",
+    );
+    const carrierRefs = [
+      packet.carrierId,
+      ...packet.extraTrackingNumbers.map((ref) => ref.carrierId),
+      ...packet.observations.map((ref) => ref.carrierId),
+    ];
+    requireProof(
+      carrierRefs.every((carrierId) => !carrierId),
+      "set every carrierId to null and name the carrier with carrierName or carrierClaims as the Email prints it.",
     );
     requireProof(
-      packet.extraTrackingNumbers.every(
-        (ref) => !ref.carrierId && hasNumber(ref.trackingNumber),
-      ),
+      !!packet.trackingNumber,
+      `each package needs the trackingNumber the claimed Email prints; ${retained}.`,
     );
-    requireProof(
-      packet.observations.every(
-        (ref) =>
-          !ref.carrierId &&
-          (!ref.trackingNumber || hasNumber(ref.trackingNumber)),
-      ),
-    );
-    requireProof(
-      (packet.carrierClaims ?? []).every((ref) =>
-        hasNumber(ref.trackingNumber),
-      ),
-    );
+    if (packet.trackingNumber) requireRetained(packet.trackingNumber);
+    for (const ref of packet.extraTrackingNumbers)
+      requireRetained(ref.trackingNumber);
+    for (const ref of packet.observations)
+      if (ref.trackingNumber) requireRetained(ref.trackingNumber);
+    for (const ref of packet.carrierClaims ?? [])
+      requireRetained(ref.trackingNumber);
   }
 }
 
@@ -849,19 +885,29 @@ function checkMailDisposition(
     input.mailboxId === claimed.mailboxId &&
       input.messageId === claimed.messageId &&
       input.checksum === claimed.checksum,
+    `name the claimed Email: mailboxId ${claimed.mailboxId}, messageId ${claimed.messageId} and checksum ${claimed.checksum}.`,
   );
   if (input.disposition.kind === "linked") {
-    for (const packet of input.disposition.shipments ?? [])
+    const { disposition } = input;
+    for (const packet of disposition.shipments ?? [])
       checkPackages(packet.shipments);
+    const unproved = disposition.purchaseIds.filter(
+      (code) => !permittedOrderTarget(code),
+    );
     requireProof(
-      input.disposition.purchaseIds.every(permittedOrderTarget) &&
-        !input.disposition.settlement &&
-        !input.disposition.via &&
-        !input.disposition.purchaser,
+      unproved.length === 0,
+      `${unproved.join(", ")} is neither linked to the claimed Email nor the one known.purchases entry matching its printed order id and sender Vendor. When its Purchase cannot be proved, resolve the Email unresolved naming that gap.`,
+    );
+    requireProof(
+      !disposition.settlement && !disposition.via && !disposition.purchaser,
+      "a Mail import Run omits settlement, via and purchaser; settle refunds through the settlement writer.",
     );
   }
   if (input.disposition.kind === "financial") {
-    requireProof(!input.disposition.review);
+    requireProof(
+      !input.disposition.review,
+      "a Mail import Run omits review; only a member records an account review.",
+    );
     // The financial writer re-reads the bank notice and proves account and posting.
   }
   return;

@@ -242,6 +242,8 @@ describe("photo import finalize", () => {
   const pendingImagePorts = (sha256: string, size: number) => ({
     ...productionPhotoImportCommitPorts,
     getObject: async () => new Response(new Uint8Array(size)),
+    upload: async () => {},
+    deleteObject: async () => {},
     inspect: async () => ({
       contentType: "image/png",
       width: 16,

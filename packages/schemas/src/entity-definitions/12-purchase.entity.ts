@@ -1906,8 +1906,10 @@ export const { definition, readSchemas } = defineEntityModel({
         currentMember: true,
         deriveSchema: true,
         derived: "effectivePurchaser",
+        // No purchaser: neither an override nor evidence resolves one.
+        nullable: { field: "purchaserIdPresenceFilter", label: "purchaser" },
         schemaDescription:
-          "Effective purchaser (the displayed purchaserId): Ledger Party codes or @me. Values OR together.",
+          "Effective purchaser (the displayed purchaserId): Ledger Party codes or @me. Values OR together. The presence filter's none matches purchases with no resolved purchaser.",
       },
       {
         columnId: "financialReconciliation",

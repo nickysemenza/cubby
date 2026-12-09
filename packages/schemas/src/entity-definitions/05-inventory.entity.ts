@@ -411,7 +411,7 @@ export const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           label: "Owner",
           description:
-            "Current explicit owner, otherwise the owner resolved from acquisition evidence. No resolved individual owner combines Household, Unknown and pending resolution; that combined section cannot be filtered or excluded exactly.",
+            "Current explicit owner, otherwise the owner resolved from acquisition evidence. No resolved individual owner combines Household, Unknown and pending resolution; its presence filter's none selects and excludes exactly that section.",
           reference: {
             entity: "ledgerParty",
             filters: [{ field: "kind", values: ["member", "guest"] }],

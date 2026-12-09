@@ -51,7 +51,7 @@ test("Product identifier edits preserve additions and apply explicit identity ac
   await expect(dialog).toBeVisible();
   expect(pageErrors).toEqual([]);
   await dialog
-    .getByRole("button", { name: "Add identifier", exact: true })
+    .getByRole("button", { name: "Add external ID", exact: true })
     .click();
   await dialog
     .getByRole("textbox", { name: "Source", exact: true })

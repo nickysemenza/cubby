@@ -317,6 +317,12 @@ async function createConvergenceHarness(ctx: TestDbContext) {
           new Response(bytesByKey.get(key) ?? null, {
             status: bytesByKey.has(key) ? 200 : 404,
           }),
+        upload: async ({ key, body }) => {
+          bytesByKey.set(key, Uint8Array.from(body));
+        },
+        deleteObject: async (key: string) => {
+          bytesByKey.delete(key);
+        },
       },
     );
     expect(result.finalized).toHaveLength(2);

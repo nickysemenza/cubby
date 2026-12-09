@@ -1,4 +1,5 @@
 import { entityInspectorMetadata } from "@cubby/schemas/entity-manifest";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type {
   FinancialAccountId,
   PurchaseId,
@@ -798,6 +799,23 @@ describe("purchaser filter", () => {
     expect(await ids({ purchaserIdExclude: [alex.id] })).toEqual(
       displayed
         .filter((row) => row.purchaserId !== alex.id)
+        .map((row) => row.id)
+        .sort(),
+    );
+    // No purchaser filters and excludes exactly the purchases showing none.
+    const unresolved = displayed
+      .filter((row) => row.purchaserId === null)
+      .map((row) => row.id)
+      .sort();
+    expect(unresolved).toEqual(
+      expect.arrayContaining([conflicted.output.id, byShared.output.id]),
+    );
+    expect(await ids({ purchaserIdPresenceFilter: "none" })).toEqual(
+      unresolved,
+    );
+    expect(await ids({ purchaserIdExclude: [FILTER_NONE] })).toEqual(
+      displayed
+        .filter((row) => row.purchaserId !== null)
         .map((row) => row.id)
         .sort(),
     );

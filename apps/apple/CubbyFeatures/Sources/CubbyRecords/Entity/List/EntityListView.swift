@@ -629,8 +629,105 @@ package struct EntityListView: View {
             if descriptor.grouping.contains(where: { $0.levels > 0 }) {
                 groupLevelSection(model)
             }
+            if unavailable == nil, !model.groupDimensions.isEmpty {
+                groupStackSection(model)
+            }
         }
         .accessibilityIdentifier("browse.\(key.rawValue).group-by")
+    }
+
+    /// The grouping as a stack, as web's Display → Group shows it: each dimension's own submenu
+    /// (date bucket, hierarchy level, move up or down, remove), then "Then by" to stack another
+    /// choice beneath, up to the list's three dimensions.
+    @ViewBuilder
+    private func groupStackSection(_ model: GenericEntityListModel) -> some View {
+        let dimensions = model.groupDimensions
+        Section("Grouping") {
+            ForEach(Array(dimensions.enumerated()), id: \.element.key) { index, dimension in
+                if let choice = descriptor.groupChoice(dimension.key) {
+                    groupDimensionMenu(model, choice: choice, dimension: dimension, at: index)
+                }
+            }
+            if dimensions.count < GenericEntityListModel.maxGroupDimensions {
+                Menu("Then by", systemImage: "plus") {
+                    ForEach(
+                        descriptor.grouping.filter { choice in
+                            choice.reason == nil && !dimensions.contains { $0.key == choice.id }
+                        }
+                    ) { choice in
+                        Button(choice.label) {
+                            Task { await model.addGroupDimension(choice.id) }
+                        }
+                        .accessibilityIdentifier("browse.\(key.rawValue).group-then.\(choice.id)")
+                    }
+                }
+                .accessibilityIdentifier("browse.\(key.rawValue).group-then")
+            }
+        }
+    }
+
+    private func groupDimensionMenu(
+        _ model: GenericEntityListModel, choice: GroupChoice, dimension: ListGroupDimension,
+        at index: Int
+    ) -> some View {
+        let count = model.groupDimensions.count
+        let detail =
+            dimension.bucket.map { " / \($0)" }
+            ?? dimension.level.map { $0 == 1 ? " / Top level" : " / Level \($0)" } ?? ""
+        return Menu("\(index + 1). \(choice.label)\(detail)") {
+            if !choice.buckets.isEmpty {
+                Section("Bucket") {
+                    ForEach(choice.buckets, id: \.self) { bucket in
+                        Button {
+                            Task { await model.apply(groupBucket: bucket, at: index) }
+                        } label: {
+                            if (dimension.bucket ?? "day") == bucket {
+                                Label(bucket.capitalized, systemImage: "checkmark")
+                            } else {
+                                Text(bucket.capitalized)
+                            }
+                        }
+                        .accessibilityIdentifier(
+                            "browse.\(key.rawValue).group-bucket.\(index).\(bucket)")
+                    }
+                }
+            }
+            if choice.levels > 0 {
+                Section("Level") {
+                    let levels: [Int?] = [nil] + (1...choice.levels).map { $0 }
+                    ForEach(levels, id: \.self) { level in
+                        let label =
+                            level.map { $0 == 1 ? "Top level" : "Level \($0)" }
+                            ?? "Exact \(choice.label.lowercased())"
+                        Button {
+                            Task { await model.apply(groupLevel: level, at: index) }
+                        } label: {
+                            if dimension.level == level {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+            }
+            Section {
+                if index > 0 {
+                    Button("Move up", systemImage: "arrow.up") {
+                        Task { await model.moveGroupDimension(at: index, to: index - 1) }
+                    }
+                }
+                if index < count - 1 {
+                    Button("Move down", systemImage: "arrow.down") {
+                        Task { await model.moveGroupDimension(at: index, to: index + 1) }
+                    }
+                }
+                Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                    Task { await model.removeGroupDimension(at: index) }
+                }
+            }
+        }
+        .accessibilityIdentifier("browse.\(key.rawValue).group-dimension.\(index)")
     }
 
     /// Nests a `list.tree` list under each record's declared parent, or lists it flat.
@@ -687,15 +784,10 @@ package struct EntityListView: View {
         { section in
             var actions = EntityListSectionHeader.Actions(
                 toggle: { toggle(section, model) }, collapsed: model.isCollapsed(section))
-            guard let choice = model.groupChoice else { return actions }
-            if model.groupDimensions.count == 1
-                && descriptor.filtering(model.filters, to: section, of: choice) != nil
-            {
+            if model.filtering(to: section) != nil {
                 actions.filter = { Task { await model.filter(to: section) } }
             }
-            if model.groupDimensions.count == 1
-                && descriptor.hiding(model.filters, section: section, of: choice) != nil
-            {
+            if model.hiding(section) != nil {
                 actions.hide = { Task { await model.hide(section) } }
             }
             return actions

@@ -280,18 +280,33 @@ export const importRecipeToFormPatch = (
         : null,
     servings: normalized.servings,
     yield: normalized.yield
-      ? { value: normalized.yield.value, unit: normalized.yield.unit }
+      ? {
+          value: normalized.yield.value,
+          unit: normalized.yield.unit,
+          ...(normalized.yield.upperValue === undefined
+            ? {}
+            : { upperValue: normalized.yield.upperValue }),
+        }
       : null,
     notes: !current.notes?.trim() ? normalized.notes : current.notes,
     sections: normalized.sections,
   };
 };
 
+/** A filled yield, carrying its parser metadata; an emptied range end is absent, never `null`. */
+const normalizeYield = (draft: RecipeFormValues["yield"]) => {
+  if (draft?.value == null || !draft.unit) return null;
+  const { upperValue, ...rest } = draft;
+  return {
+    ...rest,
+    value: draft.value,
+    unit: draft.unit,
+    ...(upperValue == null ? {} : { upperValue }),
+  };
+};
+
 const normalizeRecipeFormBasics = (values: RecipeFormValues) => ({
-  yield:
-    values.yield?.value != null && values.yield.unit
-      ? { value: values.yield.value, unit: values.yield.unit }
-      : null,
+  yield: normalizeYield(values.yield),
   // Preserve every non-url meta field the form doesn't edit. Reconstructing
   // `{ url }` here dropped times/equipment/page, which then got written back as
   // nulls by the update path — see the comment on `recipeMetaDraft`.

@@ -107,7 +107,7 @@ import {
 } from "~/server/domains/mail/repo/retained-mail";
 import { controlledMailScopeForRun } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { GmailApiError } from "~/server/domains/purchase-import/repo/gmail/types";
-import { isClosedMailSearch } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
+import { openMailSearchDefect } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { loadImportScope } from "~/server/domains/purchase-import/repo/import-scope";
 import {
   assertMailRunMembership,
@@ -252,7 +252,10 @@ async function ownedMail(
   const importRunId = await mailImportRun(db, actor.runId);
   const parties = await memberPartyIds(db, actor.userId);
   if (parties.length === 0)
-    throw new Error("Only a household member can read retained Email.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only a household member can read retained Email.",
+    );
   const [mail] = await readRetainedMail(
     db,
     {
@@ -287,7 +290,10 @@ async function ownedMailIdentity(
   const importRunId = await mailImportRun(db, actor.runId);
   const parties = await memberPartyIds(db, actor.userId);
   if (parties.length === 0)
-    throw new Error("Only a household member can read retained Email.");
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only a household member can read retained Email.",
+    );
   const [mail] = await readRetainedMailIdentity(
     db,
     {
@@ -2699,10 +2705,11 @@ export async function searchMail(
   const controlled = actor.runId
     ? await controlledMailScopeForRun(db, actor.runId)
     : null;
-  if (controlled && !isClosedMailSearch(input.query))
+  const openDefect = controlled ? openMailSearchDefect(input.query) : null;
+  if (openDefect)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "Controlled mail search requires closed grouping and quotes, without backslash escapes.",
+      `This Mail import searches only its Vendor's mail: Cubby ANDs the query with the Vendor's sender scope, so the query must be self-contained (balanced parentheses, braces and quotes, no leading or trailing OR/AND, no backslash), but ${openDefect}. Search by order number, e.g. "123-4567890".`,
     );
   const database = getDb(db);
   const connected = await database
@@ -2723,18 +2730,22 @@ export async function searchMail(
       messages: [],
       nextPageToken: null,
     };
-  if (!connected.some((row) => row.mailboxId === mailboxId))
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "That Google mailbox is not connected to this member.",
-    );
   if (controlled && mailboxId !== controlled.mailboxId)
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
-      "This Mail import is limited to its selected mailbox.",
+      `This Mail import searches only its selected mailbox ${controlled.mailboxId}; omit mailboxId or pass that id.`,
+    );
+  if (!connected.some((row) => row.mailboxId === mailboxId))
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      `Mailbox ${mailboxId} is not connected to this member. Pass a mailboxId exactly as mail_search or mail_read returned it (connected: ${connected.map((row) => row.mailboxId).join(", ") || "none"}).`,
     );
   const [party] = await memberPartyIds(db, actor.userId);
-  if (!party) throw new Error("Only a household member can search Email.");
+  if (!party)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Only a household member can search Email.",
+    );
   try {
     const provider = await gmailProviderForUser(db, actor.userId, mailboxId);
     const request: Parameters<typeof provider.listMessages>[0] = {

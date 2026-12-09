@@ -604,3 +604,146 @@ describe("attachFileToEntity", () => {
     expect(storage.deletedKeys).toEqual(["cubby/images/attachment.png"]);
   });
 });
+
+describe("bindStagedImageUpload", () => {
+  let service: ReturnType<typeof setup>["service"];
+  let storage: MemoryImageStorage;
+  const stagedKey = "cubby/uploads/client-put.png";
+  const bytes = Buffer.from(PNG_BASE64, "base64");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const cover = {
+    entityKind: "cookbook",
+    folder: "cookbook-cover",
+    contentType: "image/png",
+  } as const;
+
+  beforeEach(() => {
+    ({ service, storage } = setup());
+    storage.stagedRow = {
+      key: stagedKey,
+      filename: "cover.png",
+      contentType: "image/png",
+      status: "PENDING",
+      associations: [],
+    };
+    storage.stagedObject = new Response(bytes);
+  });
+
+  it("copies the inspected bytes to a fresh server-owned key with verified metadata", async () => {
+    const bound = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      { ...cover, expectedBytes: bytes.length, expectedSha256: sha256 },
+    );
+    expect(bound.record.key).not.toBe(stagedKey);
+    expect(bound.record).toMatchObject({
+      pendingImageId: attachmentPendingImageId,
+      sha256,
+      width: 1,
+      height: 1,
+      detectedContentType: "image/png",
+      renderStatus: "verified",
+      storageStatus: "available",
+    });
+    expect(bound.record.verifiedAt).toBeInstanceOf(Date);
+    expect(storage.uploaded).toEqual([
+      { key: bound.record.key, contentType: "image/png", size: bytes.length },
+    ]);
+    expect(bound).toMatchObject({ stagedImageId, stagedKey });
+    // Nothing is released until the writer settles.
+    expect(storage.deletedKeys).toEqual([]);
+  });
+
+  it("keeps a re-PUT to the staged key away from the attached file", async () => {
+    const bound = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      cover,
+    );
+    // A reused presigned PUT rewrites the staged object after inspection.
+    storage.stagedObject = new Response(Buffer.from("tampered"));
+    await service.releaseBoundImageUpload(database, bound, "attached");
+    // The attachment reads only the copy; the staged object and row are gone.
+    expect(bound.record.sha256).toBe(sha256);
+    expect(storage.deletedKeys).toEqual([stagedKey]);
+    expect(storage.deletedImageIds).toEqual([stagedImageId]);
+    expect(storage.deletedKeys).not.toContain(bound.record.key);
+  });
+
+  it("refuses evidence mismatches and documents before writing anything", async () => {
+    for (const guard of [
+      { expectedBytes: bytes.length + 1 },
+      { expectedSha256: "0".repeat(64) },
+      { contentType: "image/jpeg" },
+    ]) {
+      storage.stagedObject = new Response(bytes);
+      await expect(
+        service.bindStagedImageUpload(database, stagedUploadCode, {
+          ...cover,
+          ...guard,
+        }),
+      ).rejects.toMatchObject({ reason: "IMAGE_ATTACH_FAILED" });
+    }
+    storage.stagedRow = {
+      key: stagedKey,
+      filename: "cover.pdf",
+      contentType: "application/pdf",
+      status: "PENDING",
+      associations: [],
+    };
+    storage.stagedObject = new Response(Buffer.from("%PDF-1.7\n%%EOF"));
+    await expect(
+      service.bindStagedImageUpload(database, stagedUploadCode, {
+        ...cover,
+        contentType: "application/pdf",
+      }),
+    ).rejects.toThrow(/require an image/);
+    expect(storage.createdPending).toEqual([]);
+    expect(storage.uploaded).toEqual([]);
+  });
+
+  it("refuses an uploadId that already names an attached image", async () => {
+    storage.stagedRow = {
+      key: stagedKey,
+      filename: "cover.png",
+      contentType: "image/png",
+      status: "UPLOADED",
+      associations: [{ entityKind: "cookbook" }],
+    };
+    await expect(
+      service.bindStagedImageUpload(database, stagedUploadCode, cover),
+    ).rejects.toThrow(/not a staged upload/);
+    expect(storage.uploaded).toEqual([]);
+  });
+
+  it("keeps the staged upload retryable when the writer rolls back", async () => {
+    const failed = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      cover,
+    );
+    await service.releaseBoundImageUpload(database, failed, "failed");
+    expect(storage.deletedKeys).toEqual([failed.record.key]);
+    expect(storage.deletedImageIds).toEqual([attachmentPendingImageId]);
+
+    storage.stagedObject = new Response(bytes);
+    const unused = await service.bindStagedImageUpload(
+      database,
+      stagedUploadCode,
+      cover,
+    );
+    await service.releaseBoundImageUpload(database, unused, "unused");
+    expect(storage.deletedKeys.slice(1)).toEqual([
+      stagedKey,
+      unused.record.key,
+    ]);
+  });
+
+  it("rolls back the bound row when the copy cannot be written", async () => {
+    storage.uploadError = new Error("r2 down");
+    await expect(
+      service.bindStagedImageUpload(database, stagedUploadCode, cover),
+    ).rejects.toThrow("r2 down");
+    expect(storage.deletedImageIds).toEqual([attachmentPendingImageId]);
+  });
+});

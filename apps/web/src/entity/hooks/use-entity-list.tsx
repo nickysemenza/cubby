@@ -19,11 +19,16 @@ import { z } from "zod";
 
 import { browserEntityDefinition, entities } from "~/entity/entities";
 import {
+  drilledGroupBy,
+  type GroupDrillBack,
   type GroupDrillContext,
+  type GroupDrillStep,
+  groupDrillStep,
   type GroupSummaryModel,
   groupPathFilters,
   groupRootField,
   withGroupFilters,
+  withoutGroupDrill,
 } from "~/entity/entity-list/group-drill-down";
 import { GroupValueLabel } from "~/entity/entity-list/group-value-label";
 import {
@@ -302,6 +307,12 @@ export interface UseEntityListOptions<
    * grouping fixed by the caller.
    */
   onGroupByChange?: (key: string | null) => void;
+  /**
+   * Sets the whole grouping when a hierarchy section's "Filter to this"
+   * drills one level deeper (or Back restores it). Omit to drill by filters
+   * alone.
+   */
+  onGroupByDrill?: (next: readonly ListGroupBy[]) => void;
   /** Read only counts and group summaries (page size 0), for Pivot. */
   summaryOnly?: boolean;
   tree?: EntityListTreeConfig<TData, TRow>;
@@ -347,6 +358,8 @@ export interface UseEntityListReturn<
   inspection: ReturnType<typeof useEntityPreview>;
   /** Present once a grouped read lands. */
   groupSummary: GroupSummaryModel | undefined;
+  /** Present after a hierarchy drill while its grouping is current. */
+  drillBack: GroupDrillBack | undefined;
 }
 
 type FlatEntityListOptions<
@@ -496,6 +509,7 @@ export function useEntityList<
   hiddenFilterColumns,
   groupBy,
   onGroupByChange,
+  onGroupByDrill,
   summaryOnly,
   tree,
   serverTree = false,
@@ -721,6 +735,57 @@ export function useEntityList<
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // Hierarchy drills, newest last. A step whose grouping is no longer current
+  // (the member regrouped) is stale and offers no Back.
+  const [drillTrail, setDrillTrail] = useState<readonly GroupDrillStep[]>([]);
+  const drillInto = useCallback(
+    (drill: GroupDrillContext, path: readonly string[]) => {
+      const drilled = groupPathFilters(drill, path);
+      if (!drilled) return;
+      const next = onGroupByDrill ? drilledGroupBy(drill, path) : undefined;
+      if (next && onGroupByDrill) {
+        const label =
+          drill.groups.find((group) => group.key === JSON.stringify(path))
+            ?.label ??
+          path.at(-1) ??
+          "";
+        const step = groupDrillStep(
+          label,
+          drill.groupBy ?? [],
+          next,
+          columnFilters,
+          drilled,
+        );
+        setDrillTrail((previous) => [
+          ...previous.filter(
+            (entry) =>
+              JSON.stringify(entry.groupBy) !== JSON.stringify(step.groupBy),
+          ),
+          step,
+        ]);
+        onGroupByDrill(next);
+      }
+      setColumnFilters((previous) => withGroupFilters(previous, drilled));
+    },
+    [columnFilters, onGroupByDrill, setColumnFilters],
+  );
+  const drillStep = drillTrail.at(-1);
+  const drillBack = useMemo((): GroupDrillBack | undefined => {
+    if (
+      !drillStep ||
+      !onGroupByDrill ||
+      JSON.stringify(drillStep.groupBy) !== JSON.stringify(groupBy ?? [])
+    )
+      return undefined;
+    return {
+      label: drillStep.label,
+      onBack: () => {
+        setDrillTrail((previous) => previous.slice(0, -1));
+        setColumnFilters((previous) => withoutGroupDrill(previous, drillStep));
+        onGroupByDrill(drillStep.previousGroupBy);
+      },
+    };
+  }, [drillStep, groupBy, onGroupByDrill, setColumnFilters]);
   const { phaseGrouped, recentDays, hidesOlder } = phaseSections(
     metadata.summary.state,
     groupBy,
@@ -756,11 +821,7 @@ export function useEntityList<
           return next;
         }),
       canFilter,
-      onFilter: (group) => {
-        const drilled = groupPathFilters(drill, group.path);
-        if (!drilled) return;
-        setColumnFilters((previous) => withGroupFilters(previous, drilled));
-      },
+      onFilter: (group) => drillInto(drill, group.path),
       // Flat Exclude filters cannot hide just one nested path without also
       // excluding its value under other parents. Keep exclusion at the root scope.
       exclude: (group) => {
@@ -883,6 +944,7 @@ export function useEntityList<
       }),
     };
   }, [
+    drillInto,
     entity,
     groupChoice,
     groups,
@@ -913,6 +975,7 @@ export function useEntityList<
       metrics: infiniteResult.metrics,
       totalCount,
       drillFilters: (path) => groupPathFilters(drill, path),
+      // Pivot switches to Table as it drills, so its grouping stays put.
       drill: (path) => {
         const drilled = groupPathFilters(drill, path);
         if (drilled)
@@ -1333,6 +1396,7 @@ export function useEntityList<
     setResultMembership,
     inspection,
     groupSummary,
+    drillBack,
   };
 }
 

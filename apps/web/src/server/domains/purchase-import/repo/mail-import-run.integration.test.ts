@@ -1184,14 +1184,14 @@ describe("mail research admission", () => {
         { query: ") OR in:anywhere OR (" },
         { ...ctx.actor, runId: controlledChild.id },
       ),
-    ).rejects.toThrow("Controlled mail search requires closed grouping");
+    ).rejects.toThrow("it closes an unopened or mismatched )");
     await expect(
       searchMail(
         ctx.db,
         { query: "receipt OR" },
         { ...ctx.actor, runId: controlledChild.id },
       ),
-    ).rejects.toThrow("Controlled mail search requires closed grouping");
+    ).rejects.toThrow("it starts or ends with OR/AND");
     expect(children.map((child) => child.vendorId)).toEqual([
       seller.id,
       seller.id,

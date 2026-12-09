@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
@@ -14,13 +15,15 @@ struct StructuredValueControl: View {
     let field: FieldDescriptor
     let schema: ValueSchema
     @Bindable var model: GenericEntityEditModel
+    /// Titles of records the value references, so a row names a record rather than its code.
+    @Binding var pickedTitles: [String: String]
 
     var body: some View {
         if field.collection?.primary != nil {
-            CollectionValueControl(field: field, schema: schema, model: model)
+            CollectionValueControl(field: field, schema: schema, model: model, pickedTitles: $pickedTitles)
         } else {
             StructuredSchemaView(
-                context: StructuredEditorContext(field: field, model: model),
+                context: StructuredEditorContext(field: field, model: model, pickedTitles: $pickedTitles),
                 schema: schema,
                 title: model.isRequired(field) ? "\(field.label) *" : field.label,
                 path: []
@@ -33,9 +36,10 @@ private struct CollectionValueControl: View {
     let field: FieldDescriptor
     let schema: ValueSchema
     @Bindable var model: GenericEntityEditModel
+    @Binding var pickedTitles: [String: String]
 
     private var context: StructuredEditorContext {
-        StructuredEditorContext(field: field, model: model)
+        StructuredEditorContext(field: field, model: model, pickedTitles: $pickedTitles)
     }
 
     var body: some View {
@@ -105,14 +109,15 @@ private struct CollectionValueControl: View {
                     .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button("Add identifier", systemImage: "plus") {
+            Button("Add \(StructuredValue.rowNoun(field.label))", systemImage: "plus") {
                 var blank = StructuredValue.blank(item, populated: true).objectValue ?? [:]
                 if field.controlRenderer == .externalIds { blank["kind"] = "" }
                 change(state) { $0.rows.append(CollectionEdit.Row(baseline: nil, value: blank)) }
             }
             .accessibilityIdentifier(context.identifier(["add"]))
         } else {
-            Text("Load the saved collection before editing identifiers.").foregroundStyle(.secondary)
+            Text("Load the saved \(StructuredValue.inSentence(field.label)) before editing them.")
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -137,6 +142,12 @@ private struct CollectionValueControl: View {
 struct StructuredEditorContext {
     let field: FieldDescriptor
     let model: GenericEntityEditModel
+    let pickedTitles: Binding<[String: String]>
+
+    /// A referenced record's resolved name, once a reference row or picker has named it.
+    func title(_ reference: StructuredValue.RowReference) -> String? {
+        pickedTitles.wrappedValue[reference.id]
+    }
 
     func value(_ path: [String]) -> JSONValue {
         StructuredValue.value(at: path, in: model.draft[field.key] ?? .null)
@@ -168,7 +179,8 @@ private struct StructuredSchemaView: View {
         if let notice = schema.notice {
             Text(notice).font(.caption).foregroundStyle(.secondary)
         }
-        if schema.nullable && schema.isComposite {
+        // A variant's own picker offers None, so it is never added or removed as a whole.
+        if schema.nullable && schema.isComposite && !schema.isVariant {
             nullableComposite
         } else {
             content
@@ -185,6 +197,8 @@ private struct StructuredSchemaView: View {
     private var errors: [String] {
         var paths = [path]
         if case .amount = schema.node { paths += [path + ["value"], path + ["unit"], path + ["upperValue"]] }
+        // An unchosen required variant is refused at its tag.
+        if case .variant(let discriminator, _) = schema.node { paths.append(path + [discriminator]) }
         return paths.compactMap(context.error)
     }
 
@@ -225,7 +239,11 @@ private struct StructuredSchemaView: View {
         case .object(let fields): fieldRows(fields)
         case .array(let item): arrayRows(item)
         case .map(let keys, let item): mapRows(keys, item)
-        case .reference, .variant: EmptyView()
+        case .reference(let entity):
+            StructuredReferenceRow(
+                context: context, entity: entity, title: title, path: path,
+                clearable: schema.nullable || !title.hasSuffix(" *"))
+        case .variant(let discriminator, let cases): variantRows(discriminator, cases)
         }
     }
 
@@ -367,6 +385,10 @@ private struct StructuredSchemaView: View {
         if !title.isEmpty {
             Text(title).font(.cubbyLabel).foregroundStyle(.secondary)
         }
+        childRows(fields)
+    }
+
+    private func childRows(_ fields: [ValueSchema.Field]) -> some View {
         ForEach(fields.filter(\.schema.isEdited), id: \.key) { child in
             StructuredSchemaView(
                 context: context, schema: child.schema,
@@ -375,8 +397,44 @@ private struct StructuredSchemaView: View {
         }
     }
 
+    /// A variant is a case picker (titled by the value's own label) followed by the chosen
+    /// case's inputs. Choosing another case starts that case over; a create-only variant is
+    /// locked once the record exists.
+    @ViewBuilder
+    private func variantRows(_ discriminator: String, _ cases: [ValueSchema.Case]) -> some View {
+        let tag = value[discriminator]?.stringValue
+        let selected = cases.first { $0.value == tag }
+        let label = title.isEmpty ? discriminator : title
+        Picker(
+            label,
+            selection: Binding(
+                get: { selected?.value ?? "" },
+                set: { chosen in
+                    guard chosen != selected?.value else { return }
+                    guard let next = cases.first(where: { $0.value == chosen }) else {
+                        context.set(path, .null)
+                        return
+                    }
+                    context.set(path, StructuredValue.blankCase(discriminator: discriminator, next))
+                })
+        ) {
+            if selected == nil || schema.nullable {
+                Text(selected == nil ? "Choose \(addNoun)" : "None").tag("")
+            }
+            ForEach(cases, id: \.value) { option in
+                Text(option.label).tag(option.value)
+            }
+        }
+        .disabled(schema.createOnly == true && !context.model.isCreate)
+        .accessibilityIdentifier(context.identifier(path + [discriminator]))
+        if let selected {
+            childRows(selected.fields)
+        }
+    }
+
     /// A composite item is a heading row, one row per input, and its own Remove row; a scalar
-    /// item keeps its Remove beside the one input.
+    /// item keeps its Remove beside the one input. The heading is the row's own content (a
+    /// line's ingredient name, a conversion's `1 cup = 120 g`), else its number.
     @ViewBuilder
     private func arrayRows(_ item: ValueSchema) -> some View {
         let items = value.arrayValue ?? []
@@ -393,7 +451,11 @@ private struct StructuredSchemaView: View {
             }
             if item.isComposite {
                 // One item needs no numbered heading under the collection's own title.
-                if items.count > 1 {
+                if let heading = StructuredValue.rowTitle(
+                    items[index], schema: item, referenceTitle: context.title)
+                {
+                    Text(heading).font(.cubbyLabel.weight(.semibold)).lineLimit(2)
+                } else if items.count > 1 {
                     Text(itemTitle).font(.cubbyLabel.weight(.semibold))
                 }
                 StructuredSchemaView(context: context, schema: item, title: "", path: path + [String(index)])
@@ -473,5 +535,79 @@ extension ValueSchema {
         case .object, .array, .map, .variant, .amount: true
         default: false
         }
+    }
+
+    fileprivate var isVariant: Bool {
+        if case .variant = node { return true }
+        return false
+    }
+}
+
+/// A reference inside a structured value (a recipe line's ingredient): the record's name, never
+/// its code, tapped to choose another from the target's own picker, and cleared where the value
+/// may be empty. Its resolved name is shared through `pickedTitles`, so the row's heading can
+/// name the record too.
+private struct StructuredReferenceRow: View {
+    let context: StructuredEditorContext
+    let entity: EntityKey
+    let title: String
+    let path: [String]
+    let clearable: Bool
+    @State private var picking = false
+    @State private var resolution = RecordSelectionResolver()
+    @Environment(AppModel.self) private var appModel
+
+    private var id: String? {
+        guard let id = context.value(path).stringValue, !id.isEmpty else { return nil }
+        return id
+    }
+
+    private var descriptor: EntityDescriptor { EntityCatalog[entity] }
+
+    var body: some View {
+        HStack {
+            Button {
+                picking = true
+            } label: {
+                LabeledContent(title) {
+                    if let id {
+                        RecordSelectionIdentity(id: id, descriptor: descriptor, resolver: resolution)
+                            .foregroundStyle(CubbyTokens.foreground)
+                    } else {
+                        Text("None").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: CubbyTokens.touchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(context.identifier(path))
+            if id != nil && clearable {
+                let name = title.replacingOccurrences(of: " *", with: "")
+                Button("Clear \(name)", systemImage: "xmark.circle.fill") {
+                    context.set(path, .null)
+                }
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .buttonStyle(.borderless)
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+                .accessibilityIdentifier(context.identifier(path + ["clear"]))
+            }
+        }
+        .task(id: id) { await resolve() }
+        .sheet(isPresented: $picking) {
+            EntityPickerSheet(target: entity, selected: [id].compactMap { $0 }) { picks in
+                guard let pick = picks.first else { return }
+                context.set(path, .string(pick.id))
+                context.pickedTitles.wrappedValue[pick.id] = pick.title
+            }
+        }
+    }
+
+    private func resolve() async {
+        guard let id else { return }
+        await resolution.resolve([id], descriptor: descriptor, client: appModel.client)
+        guard !Task.isCancelled, resolution.rows[id] != nil else { return }
+        context.pickedTitles.wrappedValue[id] = resolution.title(id, descriptor: descriptor)
     }
 }

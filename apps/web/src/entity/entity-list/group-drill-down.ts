@@ -109,6 +109,82 @@ export const withGroupFilters = (
   ...drilled,
 ];
 
+/**
+ * The grouping after drilling into `path`: each hierarchy dimension the path
+ * fixes to a node whose section counts its subtree moves one level deeper, so
+ * the drilled section opens onto its children. Undefined when no dimension
+ * can deepen (a flat value, "no value", a leaf node or the deepest level).
+ */
+export function drilledGroupBy(
+  context: GroupDrillContext,
+  path: readonly string[],
+): ListGroupBy[] | undefined {
+  const dimensions = [...(context.groupBy ?? [])];
+  let deepened = false;
+  for (const [depth, key] of path.entries()) {
+    const dimension = dimensions[depth];
+    if (dimension?.level === undefined || key === FILTER_NONE) continue;
+    const choice = context.grouping.find(
+      (entry) => entry.key === dimension.key,
+    );
+    const summary = context.groups.find(
+      (entry) => entry.key === JSON.stringify(path.slice(0, depth + 1)),
+    );
+    if (
+      !choice ||
+      dimension.level >= choice.levels ||
+      summary?.subtree !== true
+    )
+      continue;
+    dimensions[depth] = { ...dimension, level: dimension.level + 1 };
+    deepened = true;
+  }
+  return deepened ? dimensions : undefined;
+}
+
+/**
+ * One drill into a hierarchy section: the grouping and the drilled columns'
+ * filter values before it, so Back restores exactly those and keeps every
+ * other filter the member set since.
+ */
+export interface GroupDrillStep {
+  /** The drilled section's label, for the Back control. */
+  label: string;
+  previousGroupBy: readonly ListGroupBy[];
+  groupBy: readonly ListGroupBy[];
+  previousFilters: readonly { id: string; value: unknown }[];
+}
+
+/** The drill step `drilled` records over the filters it replaces. */
+export const groupDrillStep = (
+  label: string,
+  previousGroupBy: readonly ListGroupBy[],
+  groupBy: readonly ListGroupBy[],
+  previous: ColumnFiltersState,
+  drilled: ColumnFiltersState,
+): GroupDrillStep => ({
+  label,
+  previousGroupBy,
+  groupBy,
+  previousFilters: drilled.map(({ id }) => ({
+    id,
+    value: previous.find((entry) => entry.id === id)?.value,
+  })),
+});
+
+/** Restore a drill step's columns, keeping every other current filter. */
+export const withoutGroupDrill = (
+  current: ColumnFiltersState,
+  step: GroupDrillStep,
+): ColumnFiltersState => [
+  ...current.filter(
+    ({ id }) => !step.previousFilters.some((entry) => entry.id === id),
+  ),
+  ...step.previousFilters.flatMap(({ id, value }) =>
+    value === undefined ? [] : [{ id, value }],
+  ),
+];
+
 /** The root-level section's exact record-exclusion filter. */
 export function groupRootField(context: GroupDrillContext, key: string) {
   const dimension = context.groupBy?.[0];
@@ -143,4 +219,11 @@ export interface GroupSummaryModel {
   drillFilters: (path: readonly string[]) => ColumnFiltersState | undefined;
   /** Apply those filters to the list; the caller switches the layout. */
   drill: (path: readonly string[]) => void;
+}
+
+/** Undo the latest hierarchy drill while the grouping it opened is current. */
+export interface GroupDrillBack {
+  /** The drilled section's label. */
+  label: string;
+  onBack: () => void;
 }

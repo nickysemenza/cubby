@@ -29,6 +29,9 @@ export type McpToolCallSurface = z.infer<typeof mcpToolCallSurfaceSchema>;
 export const mcpToolErrorKind = z.enum(["input", "refusal", "failure"]);
 export type McpToolErrorKind = z.infer<typeof mcpToolErrorKind>;
 
+/** A public AppError reason code (`IMAGE_PRECONDITION_FAILED`), never a message. */
+const mcpToolErrorReason = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/u);
+
 /**
  * Payload-free MCP / CLI agent tool-call event written synchronously to
  * Workers Analytics Engine (`cubby_telemetry`). Strict so privacy fields
@@ -53,10 +56,7 @@ export const mcpToolCallEventSchema = z.strictObject({
   action: z.string().min(1).optional(),
   errorKind: mcpToolErrorKind.optional(),
   /** The refusal's public reason code (`IMAGE_PRECONDITION_FAILED`), never its message. */
-  errorReason: z
-    .string()
-    .regex(/^[A-Z][A-Z0-9_]{0,63}$/u)
-    .optional(),
+  errorReason: mcpToolErrorReason.optional(),
   durationMs: z.number().nonnegative().optional(),
   resultBytes: z.number().int().nonnegative().optional(),
   sqlStatements: z.number().int().nonnegative().optional(),
@@ -172,6 +172,11 @@ const usageClientSchema = z.strictObject({
 
 export const mcpUsageDashboardInput = z.strictObject({
   window: mcpUsageWindowSchema.default(90),
+  surface: mcpToolCallSurfaceSchema
+    .optional()
+    .describe(
+      "Count only calls from this surface (in_app_agent, external_mcp, member_api); omit for every surface.",
+    ),
 });
 
 const dailyUsageSchema = z.strictObject({
@@ -237,6 +242,21 @@ const mcpToolUsageBrowserRowSchema = mcpToolUsageRowSchema.extend({
   outputSchema: jsonValueObjectSchema.nullable(),
 });
 
+/**
+ * One error group over the window: calls of one tool action from one surface
+ * that failed the same way. `errorReason` is the public AppError reason code
+ * (null for input errors and failures without one, and rows minted before the
+ * code was recorded); never an error message.
+ */
+const mcpUsageErrorGroupSchema = z.strictObject({
+  toolName: z.string(),
+  action: z.string().nullable(),
+  surface: mcpToolCallSurfaceSchema,
+  errorKind: mcpToolErrorKind.nullable(),
+  errorReason: z.string().nullable(),
+  count: z.number().int().nonnegative(),
+});
+
 const usageBreakdownSchema = z.strictObject({
   key: z.string(),
   label: z.string(),
@@ -245,6 +265,8 @@ const usageBreakdownSchema = z.strictObject({
 
 const mcpUsageDashboardOut = z.strictObject({
   window: mcpUsageWindowSchema,
+  /** The surface filter the counts honor; null counts every surface. */
+  surface: mcpToolCallSurfaceSchema.nullable(),
   observationStartedAt: dateTime.nullable(),
   observationComplete: z.boolean(),
   totals: z.strictObject({
@@ -269,6 +291,8 @@ const mcpUsageDashboardOut = z.strictObject({
   // derived for (find_*, patch_*, verify_*, statement/usda/problems, and
   // any row minted before this field existed).
   entities: z.array(usageBreakdownSchema),
+  /** The largest error groups, most calls first. */
+  errorGroups: z.array(mcpUsageErrorGroupSchema),
 });
 
 export const mcpUsageDashboardBrowserOut = mcpUsageDashboardOut.extend({
@@ -282,6 +306,13 @@ export const mcpUsageActivityInput = z.strictObject({
   clientId: z.string().min(1).nullable().optional(),
   surface: mcpToolCallSurfaceSchema.optional(),
   outcome: mcpToolCallOutcomeSchema.optional(),
+  action: z.string().min(1).optional(),
+  errorKind: mcpToolErrorKind.optional(),
+  errorReason: mcpToolErrorReason
+    .optional()
+    .describe(
+      "A public AppError reason code from usage_dashboard errorGroups.",
+    ),
   entity: entitySchema.optional(),
   cursor: z.string().optional(),
   direction: z.enum(["forward", "backward"]).optional(),
@@ -294,6 +325,9 @@ export const mcpUsageActivityOut = z.strictObject({
       id: z.uuid(),
       toolName: z.string(),
       outcome: mcpToolCallOutcomeSchema,
+      action: z.string().nullable(),
+      errorKind: mcpToolErrorKind.nullable(),
+      errorReason: z.string().nullable(),
       registeredAtCall: z.boolean(),
       surface: mcpToolCallSurfaceSchema,
       entity: entitySchema.nullable(),

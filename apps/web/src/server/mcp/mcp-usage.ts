@@ -6,7 +6,9 @@ import {
   mcpToolErrorKind,
   type McpToolCallOutcome,
   type McpToolCallSurface,
+  type McpToolErrorKind,
   type McpUsageActivityOut,
+  type McpUsageDashboardOut,
   type McpUsageWindow,
 } from "@cubby/schemas/telemetry";
 import { z } from "zod";
@@ -121,11 +123,30 @@ const surfaceEntityRowSchema = z.object({
   calls: analyticsCountSchema,
 });
 
+const errorGroupRowSchema = z.object({
+  toolName: z.string(),
+  action: z.string(),
+  surface: z.string(),
+  errorKind: z.string(),
+  errorReason: z.string(),
+  calls: analyticsCountSchema,
+});
+
+/** The dashboard lists at most this many error groups, largest first. */
+const ERROR_GROUP_LIMIT = 100;
+
+/** Analytics Engine stores an absent optional dimension as `""`. */
+const blobOrNull = (value: string): string | null =>
+  value.length > 0 ? value : null;
+
 const activityRowSchema = z.object({
   timestamp: timestampSchema,
   id: z.string(),
   toolName: z.string(),
   outcome: z.string(),
+  action: z.string(),
+  errorKind: z.string(),
+  errorReason: z.string(),
   surface: z.string(),
   userId: z.string(),
   clientId: z.string(),
@@ -212,6 +233,7 @@ interface McpUsageAggregateData {
   clientBreakdown: Array<{ key: string; label: string; count: number }>;
   surfaceBreakdown: Array<{ key: string; label: string; count: number }>;
   entityBreakdown: Array<{ key: string; label: string; count: number }>;
+  errorGroups: McpUsageDashboardOut["errorGroups"];
 }
 
 const emptyAggregateData = (): McpUsageAggregateData => ({
@@ -225,6 +247,7 @@ const emptyAggregateData = (): McpUsageAggregateData => ({
   clientBreakdown: [],
   surfaceBreakdown: [],
   entityBreakdown: [],
+  errorGroups: [],
 });
 
 const hasAnalyticsToken = (options?: AnalyticsEngineSqlOptions): boolean => {
@@ -233,18 +256,27 @@ const hasAnalyticsToken = (options?: AnalyticsEngineSqlOptions): boolean => {
   return Boolean(token);
 };
 
+export interface McpUsageAggregateFilter {
+  window: McpUsageWindow;
+  /** Count only this surface's calls, lifetime rows included. */
+  surface?: McpToolCallSurface;
+}
+
 export async function getMcpUsageAggregateData(
   db: Database,
-  window: McpUsageWindow,
+  filter: McpUsageAggregateFilter,
   options?: McpUsageReadOptions,
-) {
+): Promise<McpUsageAggregateData> {
   if (!hasAnalyticsToken(options)) {
     return emptyAggregateData();
   }
 
   const dataset = datasetName(options);
-  const indexFilter = `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`;
-  const since = mcpUsageSince(window);
+  const indexFilter = [
+    `index1 = ${sqlStringLiteral(TELEMETRY_EVENT_INDEX.mcpToolCall)}`,
+    ...(filter.surface ? [`blob5 = ${sqlStringLiteral(filter.surface)}`] : []),
+  ].join(" AND ");
+  const since = mcpUsageSince(filter.window);
   const periodWhere = `${indexFilter} AND timestamp >= ${sqlDateTimeLiteral(since)}`;
   // A mixed-entity call's further entities count in the entity breakdown only.
   const callsWhere = `${periodWhere} AND ${CALL_ROWS}`;
@@ -264,6 +296,7 @@ export async function getMcpUsageAggregateData(
     toolUserRows,
     toolClientRows,
     surfaceEntityRows,
+    errorGroupRows,
     directory,
   ] = await Promise.all([
     queryAnalyticsEngineSql(
@@ -341,6 +374,22 @@ export async function getMcpUsageAggregateData(
       surfaceEntityRowSchema,
       options,
     ),
+    queryAnalyticsEngineSql(
+      `SELECT
+        blob2 AS toolName,
+        blob9 AS action,
+        blob5 AS surface,
+        blob4 AS errorKind,
+        blob12 AS errorReason,
+        SUM(_sample_interval) AS calls
+      FROM ${dataset}
+      WHERE ${callsWhere} AND blob3 = ${errorLiteral}
+      GROUP BY toolName, action, surface, errorKind, errorReason
+      ORDER BY calls DESC
+      LIMIT ${ERROR_GROUP_LIMIT}`,
+      errorGroupRowSchema,
+      options,
+    ),
     loadDirectoryMaps(db, options),
   ]);
 
@@ -350,7 +399,8 @@ export async function getMcpUsageAggregateData(
     !hourlyRows ||
     !toolUserRows ||
     !toolClientRows ||
-    !surfaceEntityRows
+    !surfaceEntityRows ||
+    !errorGroupRows
   ) {
     return emptyAggregateData();
   }
@@ -503,6 +553,29 @@ export async function getMcpUsageAggregateData(
     }))
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 
+  const errorGroups = errorGroupRows
+    .flatMap((row) => {
+      const surface = mcpToolCallSurfaceSchema.safeParse(row.surface);
+      if (!surface.success) return [];
+      const errorKind = mcpToolErrorKind.safeParse(row.errorKind);
+      return [
+        {
+          toolName: row.toolName,
+          action: blobOrNull(row.action),
+          surface: surface.data,
+          errorKind: errorKind.success ? errorKind.data : null,
+          errorReason: blobOrNull(row.errorReason),
+          count: row.calls,
+        },
+      ];
+    })
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        a.toolName.localeCompare(b.toolName) ||
+        (a.action ?? "").localeCompare(b.action ?? ""),
+    );
+
   return {
     observationStartedAt,
     lifetimeTools: [...lifetimeByTool.values()],
@@ -514,6 +587,7 @@ export async function getMcpUsageAggregateData(
     clientBreakdown,
     surfaceBreakdown,
     entityBreakdown,
+    errorGroups,
   };
 }
 
@@ -549,6 +623,9 @@ export async function listMcpUsageActivity(
     clientId?: string | null;
     surface?: McpToolCallSurface;
     outcome?: McpToolCallOutcome;
+    action?: string;
+    errorKind?: McpToolErrorKind;
+    errorReason?: string;
     entity?: Entity;
     cursor?: string;
     limit: number;
@@ -587,6 +664,15 @@ export async function listMcpUsageActivity(
   if (input.outcome) {
     conditions.push(`blob3 = ${sqlStringLiteral(input.outcome)}`);
   }
+  if (input.action) {
+    conditions.push(`blob9 = ${sqlStringLiteral(input.action)}`);
+  }
+  if (input.errorKind) {
+    conditions.push(`blob4 = ${sqlStringLiteral(input.errorKind)}`);
+  }
+  if (input.errorReason) {
+    conditions.push(`blob12 = ${sqlStringLiteral(input.errorReason)}`);
+  }
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor);
     const cursorTime = sqlDateTimeLiteral(cursor.occurredAt);
@@ -604,11 +690,14 @@ export async function listMcpUsageActivity(
         blob1 AS id,
         blob2 AS toolName,
         blob3 AS outcome,
+        blob4 AS errorKind,
         blob5 AS surface,
         blob6 AS userId,
         blob7 AS clientId,
         blob8 AS entity,
+        blob9 AS action,
         blob10 AS release,
+        blob12 AS errorReason,
         double1 AS registeredAtCall
       FROM ${dataset}
       WHERE ${conditions.join(" AND ")}
@@ -640,6 +729,9 @@ export async function listMcpUsageActivity(
       id: parsedId.data,
       toolName: row.toolName,
       outcome: parsedOutcome.data,
+      action: blobOrNull(row.action),
+      errorKind: mcpToolErrorKind.safeParse(row.errorKind).data ?? null,
+      errorReason: blobOrNull(row.errorReason),
       registeredAtCall: row.registeredAtCall >= 0.5,
       surface: parsedSurface.data,
       entity: parsedEntity?.success ? parsedEntity.data : null,

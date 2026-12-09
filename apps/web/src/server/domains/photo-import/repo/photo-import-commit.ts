@@ -7,7 +7,13 @@ import type {
   PhotoImportCommitInput,
   PhotoImportCommitResult,
 } from "~/contracts/photo-import.contract";
-import { getS3Object } from "~/server/clients/s3";
+import {
+  deleteS3Object,
+  deleteStoredObjects,
+  generateImageKey,
+  getS3Object,
+  uploadToS3,
+} from "~/server/clients/s3";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
 import { publishImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata-tasks";
@@ -42,6 +48,10 @@ export interface StagedImageIntegrityItem {
 export interface VerifiedStagedImage {
   row: ImportImageRow;
   integrity: Awaited<ReturnType<typeof inspectImageFile>>;
+  /** A fresh PENDING row's inspected bytes, copied to a server-owned key.
+   * The staged key stays writable by its presigned PUT, so activation moves
+   * the row here instead of trusting it after inspection. */
+  boundKey?: string;
 }
 
 interface VerifiedImportImage extends VerifiedStagedImage {
@@ -98,6 +108,9 @@ export interface PhotoImportCommitPorts {
   lockImages: typeof lockImportImageRows;
   getObject: typeof getS3Object;
   inspect: typeof inspectImageFile;
+  generateKey: typeof generateImageKey;
+  upload: typeof uploadToS3;
+  deleteObject: typeof deleteS3Object;
   activateImages: typeof activateImportImages;
   persistAnalysis: typeof persistLocalImageAnalysis;
   withTransaction: typeof withPhotoImportTransaction;
@@ -115,6 +128,9 @@ export const productionPhotoImportCommitPorts: PhotoImportCommitPorts = {
   lockImages: lockImportImageRows,
   getObject: getS3Object,
   inspect: inspectImageFile,
+  generateKey: generateImageKey,
+  upload: uploadToS3,
+  deleteObject: deleteS3Object,
   activateImages: activateImportImages,
   persistAnalysis: persistLocalImageAnalysis,
   withTransaction: withPhotoImportTransaction,
@@ -214,11 +230,51 @@ const verifyPendingStagedImage = async (
       `Staged bytes for ${imageId} do not match their local analysis`,
     );
   }
+  const boundKey = ports.generateKey(row.filename);
+  await ports.upload({
+    key: boundKey,
+    body: bytes,
+    contentType: row.contentType,
+  });
   return {
     row,
     integrity: { ...integrity, width: item.width, height: item.height },
+    boundKey,
   };
 };
+
+const boundKeys = (verified: readonly VerifiedStagedImage[]) =>
+  verified.flatMap(({ boundKey }) => (boundKey ? [boundKey] : []));
+
+/**
+ * Run the activating write over verified images. A commit retires the staged
+ * objects the bound copies replaced; a rollback retires the copies, so the
+ * staged bytes stay where a corrected resubmission reads them again.
+ */
+export async function withBoundStagedImages<T>(
+  verified: readonly VerifiedStagedImage[],
+  ports: Pick<PhotoImportCommitPorts, "deleteObject">,
+  write: () => Promise<T>,
+): Promise<T> {
+  let result: T;
+  try {
+    result = await write();
+  } catch (error) {
+    await deleteStoredObjects(boundKeys(verified), ports.deleteObject);
+    throw error;
+  }
+  await deleteStoredObjects(
+    verified.flatMap(({ row, boundKey }) => (boundKey ? [row.key] : [])),
+    ports.deleteObject,
+  );
+  return result;
+}
+
+/** The row the transaction locked is still the one verification bound. */
+export const sameStagedRow = (
+  locked: Pick<ImportImageRow, "status" | "key">,
+  verified: Pick<ImportImageRow, "status" | "key">,
+): boolean => locked.status === verified.status && locked.key === verified.key;
 
 /**
  * Verify a flat set of staged/reused image selections against their rows:
@@ -253,29 +309,35 @@ export async function verifyStagedImages(
   }
 
   const verified: VerifiedStagedImage[] = [];
-  for (const [imageId, candidates] of itemsByCode) {
-    const row = byCode.get(imageId);
-    if (!row) {
-      throw createAppError(
-        "REFERENCED_RECORD_MISSING",
-        `Staged image ${imageId} is unavailable`,
-      );
-    }
-    if (row.status === "UPLOADED") {
+  try {
+    for (const [imageId, candidates] of itemsByCode) {
+      const row = byCode.get(imageId);
+      if (!row) {
+        throw createAppError(
+          "REFERENCED_RECORD_MISSING",
+          `Staged image ${imageId} is unavailable`,
+        );
+      }
+      if (row.status === "UPLOADED") {
+        verified.push(
+          verifyUploadedStagedImage(row, imageId, options.reuseAllowed),
+        );
+        continue;
+      }
+      if (row.status !== "PENDING") {
+        throw createAppError(
+          "IMAGE_PRECONDITION_FAILED",
+          `Staged image ${imageId} is not pending`,
+        );
+      }
       verified.push(
-        verifyUploadedStagedImage(row, imageId, options.reuseAllowed),
-      );
-      continue;
-    }
-    if (row.status !== "PENDING") {
-      throw createAppError(
-        "IMAGE_PRECONDITION_FAILED",
-        `Staged image ${imageId} is not pending`,
+        await verifyPendingStagedImage(row, imageId, candidates, ports),
       );
     }
-    verified.push(
-      await verifyPendingStagedImage(row, imageId, candidates, ports),
-    );
+  } catch (error) {
+    // Copies already bound for this request have no row; drop them.
+    await deleteStoredObjects(boundKeys(verified), ports.deleteObject);
+    throw error;
   }
   return verified;
 }
@@ -317,7 +379,7 @@ async function verifyCommitImages(
     { reuseAllowed: true },
     ports,
   );
-  return staged.map(({ row, integrity }): VerifiedImportImage => {
+  return staged.map(({ row, integrity, boundKey }): VerifiedImportImage => {
     const candidates = itemsByImageId.get(row.shortcode) ?? [];
     const provenance = {
       sightings: candidates.flatMap(({ library }) =>
@@ -374,6 +436,7 @@ async function verifyCommitImages(
     return {
       row,
       integrity,
+      boundKey,
       analysis: item.analysis,
       ...provenance,
     };
@@ -433,18 +496,18 @@ export async function commitPhotoImport(
   routeAdapter: PhotoImportRouteAdapter,
   ports: PhotoImportCommitPorts = productionPhotoImportCommitPorts,
 ): Promise<PhotoImportCommitResult> {
-  // R2 is verified before the transaction. A rollback never removes staged bytes, so the caller
-  // can correct its plan and explicitly resubmit without uploading again. A retry that races this
-  // preflight is still safe: the transaction compares the locked row status with this snapshot
-  // before any route write, so only one request can consume a PENDING image.
+  // R2 is verified, and verified bytes copied to server-owned keys, before the transaction. A
+  // rollback never removes staged bytes, so the caller can correct its plan and explicitly
+  // resubmit without uploading again. A retry that races this preflight is still safe: the
+  // transaction compares the locked row status and key with this snapshot before any route
+  // write, so only one request can consume a PENDING image.
   const verified = await verifyCommitImages(context, input, ports);
   const imageCodes = verified.map(({ row }) =>
     parseShortcodeFor("image", row.shortcode),
   );
 
-  const result = await ports.withTransaction(
-    context.db,
-    async (transactionDb) => {
+  const result = await withBoundStagedImages(verified, ports, () =>
+    ports.withTransaction(context.db, async (transactionDb) => {
       // Lock all rows before validating or writing the route plan. The
       // preflight above intentionally remains outside the transaction so R2
       // failures never hold database locks.
@@ -461,7 +524,7 @@ export async function commitPhotoImport(
       }
       const lockedVerified = verified.map((entry) => {
         const locked = lockedByCode.get(entry.row.shortcode);
-        if (!locked || locked.status !== entry.row.status) {
+        if (!locked || !sameStagedRow(locked, entry.row)) {
           throw createAppError(
             "IMAGE_PRECONDITION_FAILED",
             `Staged image ${entry.row.shortcode} changed while it was being committed`,
@@ -508,9 +571,10 @@ export async function commitPhotoImport(
           });
       }
       await finalizeImportedImages(transactionDb, {
-        pending: lockedVerified.map(({ row, integrity }) => ({
+        pending: lockedVerified.map(({ row, integrity, boundKey }) => ({
           row,
           integrity,
+          boundKey,
         })),
         analyses: lockedVerified
           .filter(
@@ -549,7 +613,7 @@ export async function commitPhotoImport(
         createdDestinations: applied.createdDestinations,
         committedAt: new Date().toISOString(),
       } satisfies PhotoImportCommitResult;
-    },
+    }),
   );
 
   return result;

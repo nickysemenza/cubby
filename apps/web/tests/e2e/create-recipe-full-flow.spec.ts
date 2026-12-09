@@ -24,8 +24,9 @@ test.describe("Create Recipe - Full Flow", () => {
     await fillInput(page, "Enter recipe name", recipeName);
     await fillInput(page, "Enter recipe URL", "https://example.com/cookies");
 
-    await page.getByLabel("Yield Value (Optional)").fill("12");
-    await page.getByLabel("Yield Unit").fill("cookies");
+    await page.getByRole("button", { name: "Add yield", exact: true }).click();
+    await page.getByLabel("Yield", { exact: true }).fill("12");
+    await page.getByLabel("Yield unit", { exact: true }).fill("cookies");
 
     // Add ingredient row (the add button is labeled just "Ingredient"). The
     // row combobox has no field label, so its accessible name is the entity's.

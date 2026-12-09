@@ -72,6 +72,74 @@ const webpHeader = (width: number, height: number) => {
   return bytes;
 };
 
+const hex = (value: string) => Uint8Array.from(Buffer.from(value, "hex"));
+
+/** A 1×1 lossy (VP8) WebP. */
+const LOSSY_WEBP = Uint8Array.from(
+  Buffer.from(
+    "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA",
+    "base64",
+  ),
+);
+/** Synthetic 4×4 lossless WebPs: every pixel transparent, then opaque blue. */
+const TRANSPARENT_WEBP = hex(
+  "524946466e000000574542505650384c610000002f03c00010cd552022021e480000000000800000000000000000000000000000000000000000000000000000000000000000400080080f240000000000e0fc0700000000000000000000000000000000000000000000000000000000000000520600",
+);
+const OPAQUE_WEBP = hex(
+  "5249464698000000574542505650384c8b0000002f03c00010cd552022021e8804000000008001000000000000000000000000000003000000000000000000000000000000000001007820010000000000e71f00000000000000000000000000000000000000000400000000000000000000e0810400000000009c7f0000000000000000004000000000000000000000000000000000000000000040e4870000",
+);
+
+// Synthetic 2 × 3 white image encoded as AVIF.
+const AVIF = Uint8Array.from(
+  Buffer.from(
+    "AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA+gABAAAAAAAAACEAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABhdjAxAAAAAA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgUBsAAAAABRpc3BlAAAAAAAAAAIAAAADAAAAEHBpeGkAAAAAAwwMDAAAABZpcG1hAAAAAAAAAAEAAQOBAgMAAAApbWRhdBIACghYAHNaAhoNwjITGUeHhiGJpppmgAAAkD+bDGCKZg==",
+    "base64",
+  ),
+);
+
+/**
+ * Synthetic grayscale baseline JPEG of flat mid-grey blocks. One-bit Huffman
+ * codes for "DC unchanged" and end-of-block keep a multi-megapixel frame to a
+ * few kilobytes of all-zero scan data.
+ */
+const flatGreyJpeg = (width: number, height: number) => {
+  const segment = (marker: number, body: readonly number[]) => [
+    0xff,
+    marker,
+    (body.length + 2) >> 8,
+    (body.length + 2) & 0xff,
+    ...body,
+  ];
+  // One code of length 1, for symbol 0 (DC category 0 / AC end-of-block).
+  const oneCode = [1, ...Array<number>(15).fill(0), 0];
+  const bits = Math.ceil(width / 8) * Math.ceil(height / 8) * 2;
+  const scan = new Uint8Array(Math.ceil(bits / 8));
+  // Pad the final byte with 1-bits, as encoders do.
+  if (bits % 8) scan[scan.length - 1] = (1 << (8 - (bits % 8))) - 1;
+  return new Uint8Array([
+    0xff,
+    0xd8,
+    ...segment(0xdb, [0, ...Array<number>(64).fill(1)]),
+    ...segment(0xc0, [
+      8,
+      height >> 8,
+      height & 0xff,
+      width >> 8,
+      width & 0xff,
+      1,
+      1,
+      0x11,
+      0,
+    ]),
+    ...segment(0xc4, [0x00, ...oneCode]),
+    ...segment(0xc4, [0x10, ...oneCode]),
+    ...segment(0xda, [1, 1, 0x00, 0, 63, 0]),
+    ...scan,
+    0xff,
+    0xd9,
+  ]);
+};
+
 describe("image byte inspection", () => {
   it("verifies an image only after every row decodes with a visible pixel", async () => {
     await expect(
@@ -112,14 +180,49 @@ describe("image byte inspection", () => {
   });
 
   it("reports formats outside the bounded decoders as unverified, not verified", async () => {
-    await expect(
-      inspectImageFile(webpHeader(300, 200), "image/webp"),
-    ).resolves.toMatchObject({
-      width: 300,
-      height: 200,
-      detectedContentType: "image/webp",
+    await expect(inspectImageFile(AVIF, "image/avif")).resolves.toMatchObject({
+      width: 2,
+      height: 3,
+      detectedContentType: "image/avif",
       renderStatus: "unverified",
     });
+  });
+
+  it("decodes lossy and lossless WebP pixels", async () => {
+    await expect(
+      inspectImageFile(LOSSY_WEBP, "image/webp"),
+    ).resolves.toMatchObject({ width: 1, height: 1, renderStatus: "verified" });
+    await expect(
+      inspectImageFile(OPAQUE_WEBP, "image/webp"),
+    ).resolves.toMatchObject({ width: 4, height: 4, renderStatus: "verified" });
+  });
+
+  it("fails transparent, truncated, and pixel-less WebP", async () => {
+    await expect(
+      examineImageFile(TRANSPARENT_WEBP, "image/webp"),
+    ).resolves.toMatchObject({
+      file: { width: 4, height: 4, renderStatus: "failed" },
+      renderFailure: expect.stringContaining("no visible pixel"),
+    });
+    for (const bytes of [LOSSY_WEBP.slice(0, 32), webpHeader(300, 200)])
+      await expect(inspectImageFile(bytes, "image/webp")).rejects.toMatchObject(
+        { reason: "IMAGE_ATTACH_FAILED" },
+      );
+  });
+
+  it("rasterizes a JPEG past the full-resolution budget at reduced scale", async () => {
+    // 6.3 MP: more than the full-frame JPEG decode allows.
+    const large = flatGreyJpeg(3000, 2100);
+    await expect(inspectImageFile(large, "image/jpeg")).resolves.toMatchObject({
+      width: 3000,
+      height: 2100,
+      renderStatus: "verified",
+    });
+    const truncated = await examineImageFile(
+      large.slice(0, large.length / 2),
+      "image/jpeg",
+    );
+    expect(truncated.file.renderStatus).toBe("failed");
   });
 
   it("keeps PDFs verified by signature", async () => {

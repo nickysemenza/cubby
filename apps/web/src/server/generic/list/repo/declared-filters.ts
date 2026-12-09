@@ -11,7 +11,6 @@ import { entityManifest } from "@cubby/schemas/entity-manifest";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import { presenceFilter, type PresenceFilter } from "@cubby/schemas/pagination";
 import { type AnyColumn, and, or, SQL, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { trimText } from "~/lib/text-whitespace";
@@ -183,11 +182,9 @@ const referencePredicate = (
     throw new Error(
       `${label} id filter over ${source instanceof SQL ? "expression" : (source?.name ?? "a column")} references ${String(reference)}, which has no shortcode table`,
     );
-  // A reference to a soft-deleted record is no value, as the group key and
-  // the related-path filters read it.
-  const live = entityManifest[target].softDelete
-    ? sql`${column} IN ${shortcodeIdsSql(target, () => notDeleted(alias(SHORTCODE_TABLE[target], "ref")))}`
-    : sql`${column} IS NOT NULL`;
+  // A reference to a soft-deleted or missing record is no value, as the
+  // group key and the related-path filters read it.
+  const live = sql`${column} IN ${shortcodeIdsSql(target, () => sql`true`)}`;
   return or(
     codes === undefined || codes.length === 0
       ? undefined

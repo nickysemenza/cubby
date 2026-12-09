@@ -456,49 +456,127 @@ public final class GenericEntityListModel {
         await refreshQuery()
     }
 
+    /// The most dimensions one grouping stacks (`listGroupByDimensionsSchema`).
+    public static let maxGroupDimensions = 3
+
     /// Groups the declared list by a `model.grouping` choice, or flattens it with nil. A choice
-    /// with a reason it cannot group is ignored.
+    /// with a reason it cannot group is ignored. A date choice opens on months, as web does.
     public func apply(groupBy newGroupBy: String?) async {
         guard source == nil else { return }
         let resolved = descriptor.groupChoice(newGroupBy)?.id
         guard resolved == newGroupBy, resolved != groupBy || groupDimensions.count > 1 else { return }
-        groupDimensions = resolved.map { [.init(key: $0)] } ?? []
+        await apply(groupDimensions: resolved.map { [openingDimension($0)] } ?? [])
+    }
+
+    /// Replaces the whole grouping: up to `maxGroupDimensions` distinct choices the list can group
+    /// by, in order, each keeping only a level or bucket its choice offers. A dimension that
+    /// cannot group is dropped.
+    public func apply(groupDimensions newDimensions: [ListGroupDimension]) async {
+        guard source == nil else { return }
+        var seen = Set<String>()
+        let valid = newDimensions.compactMap { dimension -> ListGroupDimension? in
+            guard let choice = descriptor.groupChoice(dimension.key), seen.insert(choice.id).inserted
+            else { return nil }
+            let level = dimension.level.flatMap { $0 >= 1 && $0 <= choice.levels ? $0 : nil }
+            let bucket = dimension.bucket.flatMap { choice.buckets.contains($0) ? $0 : nil }
+            return .init(key: choice.id, level: level, bucket: bucket)
+        }
+        let next = Array(valid.prefix(Self.maxGroupDimensions))
+        guard next != groupDimensions else { return }
+        groupDimensions = next
         await refreshQuery()
     }
 
-    /// Groups each row under its ancestor at `level` (1 = top), or by the exact value with nil.
-    /// A level the active choice does not offer is ignored.
-    public func apply(groupLevel level: Int?) async {
-        guard source == nil, let choice = groupChoice, level != groupLevel else { return }
+    /// Stacks `key` under the current grouping ("Then by"), while fewer than
+    /// `maxGroupDimensions` dimensions group and `key` is not one of them.
+    public func addGroupDimension(_ key: String) async {
+        guard descriptor.groupChoice(key) != nil,
+            groupDimensions.count < Self.maxGroupDimensions,
+            !groupDimensions.contains(where: { $0.key == key })
+        else { return }
+        await apply(groupDimensions: groupDimensions + [openingDimension(key)])
+    }
+
+    /// Drops the dimension at `index`; the ones below it move up.
+    public func removeGroupDimension(at index: Int) async {
+        guard groupDimensions.indices.contains(index) else { return }
+        var next = groupDimensions
+        next.remove(at: index)
+        await apply(groupDimensions: next)
+    }
+
+    /// Moves the dimension at `index` to `destination`, reordering the grouping hierarchy.
+    public func moveGroupDimension(at index: Int, to destination: Int) async {
+        guard groupDimensions.indices.contains(index), groupDimensions.indices.contains(destination),
+            index != destination
+        else { return }
+        var next = groupDimensions
+        next.insert(next.remove(at: index), at: destination)
+        await apply(groupDimensions: next)
+    }
+
+    /// Groups each row under its ancestor at `level` (1 = top), or by the exact value with nil,
+    /// for the dimension at `index`. A level its choice does not offer is ignored.
+    public func apply(groupLevel level: Int?, at index: Int = 0) async {
+        guard source == nil, groupByUnavailableReason == nil, groupDimensions.indices.contains(index),
+            let choice = descriptor.groupChoice(groupDimensions[index].key),
+            level != groupDimensions[index].level
+        else { return }
         if let level, !(1...max(1, choice.levels)).contains(level) || choice.levels == 0 { return }
-        if let first = groupDimensions.first {
-            groupDimensions[0] = .init(key: first.key, level: level, bucket: first.bucket)
-        }
+        let dimension = groupDimensions[index]
+        groupDimensions[index] = .init(key: dimension.key, level: level, bucket: dimension.bucket)
         await refreshQuery()
     }
 
-    /// "Filter to this" on a section header; see `EntityDescriptor.filtering(_:to:of:)`.
+    /// Groups the date dimension at `index` by calendar `bucket` (day, week, month, quarter, year).
+    /// A bucket its choice does not offer is ignored.
+    public func apply(groupBucket bucket: String, at index: Int = 0) async {
+        guard source == nil, groupByUnavailableReason == nil, groupDimensions.indices.contains(index),
+            let choice = descriptor.groupChoice(groupDimensions[index].key),
+            choice.buckets.contains(bucket), bucket != groupDimensions[index].bucket
+        else { return }
+        let dimension = groupDimensions[index]
+        groupDimensions[index] = .init(key: dimension.key, level: dimension.level, bucket: bucket)
+        await refreshQuery()
+    }
+
+    /// A newly picked dimension: a date choice by month, anything else by its exact value.
+    private func openingDimension(_ key: String) -> ListGroupDimension {
+        let buckets = descriptor.groupChoice(key)?.buckets ?? []
+        return .init(key: key, bucket: buckets.contains("month") ? "month" : buckets.first)
+    }
+
+    /// Whether each loaded group path's section holds its key's descendants (`meta.groups`).
+    private var groupSubtrees: [[String]: Bool] {
+        Dictionary(
+            (meta?.groups ?? []).map { ($0.path, $0.subtree ?? false) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The filters "Filter to this" applies for `section`, or nil when its grouping cannot express
+    /// them; see `EntityDescriptor.filtering(_:to:dimensions:subtrees:)`.
+    public func filtering(to section: EntityListSection) -> EntityFilterState? {
+        guard groupChoice != nil else { return nil }
+        return descriptor.filtering(
+            filters, to: section, dimensions: groupDimensions, subtrees: groupSubtrees)
+    }
+
+    /// "Filter to this" on a section header, at any depth of the grouping.
     public func filter(to section: EntityListSection) async {
-        guard groupChoice != nil else { return }
-        var next = filters
-        for (dimension, value) in zip(groupDimensions, section.path) {
-            guard let choice = descriptor.groupChoice(dimension.key),
-                let filtered = descriptor.filtering(
-                    next,
-                    to: .init(
-                        id: value, label: section.label,
-                        count: section.count, subtree: dimension.level != nil, rows: []), of: choice)
-            else { return }
-            next = filtered
-        }
+        guard let next = filtering(to: section) else { return }
         await apply(filters: next)
     }
 
-    /// "Hide" on a section header; see `EntityDescriptor.hiding(_:section:of:)`.
+    /// The filters "Hide" applies for a top-level `section`, or nil when it cannot hide exactly;
+    /// see `EntityDescriptor.hiding(_:section:dimension:)`.
+    public func hiding(_ section: EntityListSection) -> EntityFilterState? {
+        guard groupChoice != nil, let dimension = groupDimensions.first else { return nil }
+        return descriptor.hiding(filters, section: section, dimension: dimension)
+    }
+
+    /// "Hide" on a top-level section header, whatever dimensions stack beneath it.
     public func hide(_ section: EntityListSection) async {
-        guard groupDimensions.count == 1, let choice = groupChoice,
-            let next = descriptor.hiding(filters, section: section, of: choice)
-        else { return }
+        guard let next = hiding(section) else { return }
         await apply(filters: next)
     }
 

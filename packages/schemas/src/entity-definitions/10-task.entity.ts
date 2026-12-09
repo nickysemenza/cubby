@@ -945,6 +945,8 @@ export const { definition, readSchemas } = defineEntityModel({
         placeholder: "Filter by trade...",
         deriveSchema: true,
         derived: "effectiveTrade",
+        // No trade: neither the task nor its project decides one.
+        nullable: { field: "tradePresenceFilter", label: "trade" },
         schemaRef: {
           module: "@cubby/schemas/task-fields",
           export: "tradeSchema",

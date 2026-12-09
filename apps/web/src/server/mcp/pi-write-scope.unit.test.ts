@@ -1,0 +1,73 @@
+/**
+ * Failures: a Mail import Run's package is refused without naming what to
+ * change, so the agent repeats the same call.
+ */
+import { shipmentShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
+import type { RetainedShipmentEvidence } from "@cubby/schemas/shipment-evidence";
+import { describe, expect, it } from "vitest";
+
+import { verifyClaimedPackages } from "./pi-write-scope";
+
+const packet = (
+  overrides: Partial<RetainedShipmentEvidence> = {},
+): RetainedShipmentEvidence => ({
+  shipmentId: null,
+  sourceShipmentKey: null,
+  distinctPackageEvidence: null,
+  carrierId: null,
+  carrierName: "Synthetic Parcel",
+  trackingNumber: "1Z999AA10000000001",
+  extraTrackingNumbers: [],
+  purpose: "incoming",
+  observations: [
+    {
+      sourceEventKey: null,
+      kind: "in_transit",
+      time: { kind: "date", value: "2026-03-04" },
+      timeBasis: "stated_event",
+      rawStatus: "In transit",
+      location: null,
+      carrierId: null,
+      carrierName: null,
+      trackingNumber: null,
+    },
+  ],
+  ...overrides,
+});
+
+const retained = [{ number: "1Z999AA10000000001" }];
+
+describe("Mail import Run package gate", () => {
+  it("accepts a package the claimed Email prints", () => {
+    expect(() => verifyClaimedPackages([packet()], retained)).not.toThrow();
+  });
+
+  it("names the field to clear for a supplied Shipment or carrier reference", () => {
+    expect(() =>
+      verifyClaimedPackages(
+        [packet({ shipmentId: shipmentShortcode.parse("SHIP-AAAA") })],
+        retained,
+      ),
+    ).toThrow(/omit shipmentId/u);
+    expect(() =>
+      verifyClaimedPackages(
+        [packet({ carrierId: vendorShortcode.parse("VEN-AAAA") })],
+        retained,
+      ),
+    ).toThrow(/set every carrierId to null/u);
+  });
+
+  it("lists the retained tracking numbers for an unprinted one", () => {
+    expect(() =>
+      verifyClaimedPackages(
+        [packet({ trackingNumber: "1Z999AA10000000002" })],
+        retained,
+      ),
+    ).toThrow(
+      /1Z999AA10000000002 is not printed in the claimed Email; the claimed Email's retained tracking numbers are 1Z999AA10000000001/u,
+    );
+    expect(() => verifyClaimedPackages([packet()], [])).toThrow(
+      /no retained tracking number at this checksum/u,
+    );
+  });
+});

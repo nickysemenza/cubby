@@ -1130,7 +1130,7 @@ describe("Shipment retained evidence", () => {
         },
         ctx.actor,
       ),
-    ).rejects.toThrow(/Carrier reference and literal carrier name disagree/);
+    ).rejects.toThrow(/names another carrier/);
     const account = await createRepoIdentity(ctx, "vendorAccount", {
       vendorId: seller.output.id,
       ledgerPartyId: otherMember.output.id,

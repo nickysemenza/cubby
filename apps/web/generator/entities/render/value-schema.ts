@@ -34,6 +34,7 @@ type JsonSchema = {
   opaque?: boolean | undefined;
   createOnly?: boolean | undefined;
   notice?: string | undefined;
+  layout?: "pair" | undefined;
   propertyNames?: { enum?: z.core.util.JSONType[] | undefined } | undefined;
   additionalProperties?: JsonSchema | undefined;
 };
@@ -55,6 +56,7 @@ const jsonSchema: z.ZodType<JsonSchema> = z.lazy(() =>
     opaque: z.boolean().optional(),
     createOnly: z.boolean().optional(),
     notice: z.string().optional(),
+    layout: z.literal("pair").optional(),
     propertyNames: z.object({ enum: z.array(z.json()).optional() }).optional(),
     // `false` (a strict object) carries no schema to read.
     additionalProperties: z
@@ -265,10 +267,13 @@ const convert = (
       : converted;
   const createOnly = raw?.createOnly === true;
   const notice = raw?.notice;
-  if (createOnly && notice !== undefined)
-    return { ...base, createOnly, notice };
-  if (createOnly) return { ...base, createOnly };
-  return notice === undefined ? base : { ...base, notice };
+  const layout = raw?.layout;
+  return {
+    ...base,
+    ...(createOnly ? { createOnly } : {}),
+    ...(notice === undefined ? {} : { notice }),
+    ...(layout === undefined ? {} : { layout }),
+  };
 };
 
 /**

@@ -145,7 +145,9 @@ struct EntityBoardListView: View {
                 descriptor, pageSize: 1, filters: scoped, groupBy: [.init(key: captured.grouping)])
             guard !Task.isCancelled, request == captured, loadToken == token else { return }
             let summaries: [EntityListSection] = (summary.meta.groups ?? []).map {
-                .init(id: $0.path.last ?? $0.key, label: $0.label, count: $0.count, path: $0.path, rows: [])
+                .init(
+                    id: $0.path.last ?? $0.key, label: $0.label, count: $0.count,
+                    subtree: $0.subtree ?? false, path: $0.path, rows: [])
             }
             var fetchedGroups = summaries
             if let options = descriptor.field(captured.grouping)?.controlOptions, !options.isEmpty {
@@ -161,8 +163,9 @@ struct EntityBoardListView: View {
             var fetchedRows: [EntityRow] = []
             if let selected = fetchedGroups.first(where: { $0.id == captured.selectedGroup })
                 ?? fetchedGroups.first,
-                selected.count > 0, let choice = descriptor.groupChoice(captured.grouping),
-                let cardFilters = descriptor.filtering(scoped, to: selected, of: choice)
+                selected.count > 0,
+                let cardFilters = descriptor.filtering(
+                    scoped, to: selected, dimensions: [.init(key: captured.grouping)])
             {
                 let result = try await client.list(
                     descriptor,
@@ -188,7 +191,9 @@ struct EntityBoardListView: View {
 
     private func move(_ row: EntityRow, to destination: EntityListSection) async {
         guard let command = spec.reorder else { return }
-        guard let choice, let destinationFilters = descriptor.filtering(scope, to: destination, of: choice)
+        guard
+            let destinationFilters = descriptor.filtering(
+                scope, to: destination, dimensions: [.init(key: groupBy)])
         else { return }
         let destinationGrouping = groupBy
         await perform {

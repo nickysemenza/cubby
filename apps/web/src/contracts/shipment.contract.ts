@@ -32,7 +32,7 @@ export const shipmentContract = defineContract(
     }),
     record: mutation({
       description:
-        "Record shipment observations from an owned retained Email/checksum, an interactive tracking-page capture, or an exported SMS. Keep unmatched packages; never invent a Purchase. Carrier references are Vendors. Label creation or vendor shipped wording does not prove carrier possession. Repeated identical observations update first/last seen; all distinct sources and revisions remain retained.",
+        "Record shipment observations from an owned retained Email/checksum, an interactive tracking-page capture, or an exported SMS. Keep unmatched packages; never invent a Purchase. Carrier references are Vendors. Label creation or vendor shipped wording does not prove carrier possession. Repeated identical observations update first/last seen; all distinct sources and revisions remain retained. Nullable fields are still required: pass null when unknown. A Mail import Run records only from its claimed Email: shipmentId and every carrierId stay null (name carriers with carrierName or carrierClaims), every tracking number must be printed in that Email, and purchaseId is a Purchase already linked to it or null.",
       nativeModels: { input: "json", output: "json" },
       input: recordShipmentEvidenceInput,
       output: recordShipmentEvidenceOut,
