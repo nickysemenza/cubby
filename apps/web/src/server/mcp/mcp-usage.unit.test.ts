@@ -18,11 +18,15 @@ describe("MCP usage Analytics Engine reads", () => {
   it("returns empty results gracefully when no Cloudflare API token is configured", async () => {
     const fetchSpy = vi.fn<typeof fetch>();
 
-    const aggregate = await getMcpUsageAggregateData(dummyDb, 30, {
-      token: null,
-      fetch: fetchSpy,
-      loadDirectory: directoryLoader([], []),
-    });
+    const aggregate = await getMcpUsageAggregateData(
+      dummyDb,
+      { window: 30 },
+      {
+        token: null,
+        fetch: fetchSpy,
+        loadDirectory: directoryLoader([], []),
+      },
+    );
     expect(aggregate).toEqual({
       observationStartedAt: null,
       lifetimeTools: [],
@@ -34,6 +38,7 @@ describe("MCP usage Analytics Engine reads", () => {
       clientBreakdown: [],
       surfaceBreakdown: [],
       entityBreakdown: [],
+      errorGroups: [],
     });
 
     const activity = await listMcpUsageActivity(
@@ -120,6 +125,36 @@ describe("MCP usage Analytics Engine reads", () => {
           data: [{ toolName: "entity_read", userId: "user_1", calls: 5 }],
         });
       }
+      if (sql.includes("GROUP BY toolName, action, surface")) {
+        return Response.json({
+          data: [
+            {
+              toolName: "purchase_import",
+              action: "mail_search",
+              surface: "in_app_agent",
+              errorKind: "refusal",
+              errorReason: "MAIL_SEARCH_SCOPE",
+              calls: "2",
+            },
+            {
+              toolName: "entity_read",
+              action: "",
+              surface: "external_mcp",
+              errorKind: "input",
+              errorReason: "",
+              calls: 3,
+            },
+            {
+              toolName: "entity_read",
+              action: "",
+              surface: "retired_surface",
+              errorKind: "failure",
+              errorReason: "",
+              calls: 9,
+            },
+          ],
+        });
+      }
       if (sql.includes("GROUP BY toolName, clientId")) {
         return Response.json({
           data: [
@@ -136,13 +171,35 @@ describe("MCP usage Analytics Engine reads", () => {
       });
     });
 
-    const result = await getMcpUsageAggregateData(dummyDb, 30, {
-      token: "synthetic-token",
-      fetch: fetchMock,
-      loadDirectory,
-    });
+    const result = await getMcpUsageAggregateData(
+      dummyDb,
+      { window: 30 },
+      {
+        token: "synthetic-token",
+        fetch: fetchMock,
+        loadDirectory,
+      },
+    );
 
-    expect(queries).toHaveLength(6);
+    expect(queries).toHaveLength(7);
+    expect(result.errorGroups).toEqual([
+      {
+        toolName: "entity_read",
+        action: null,
+        surface: "external_mcp",
+        errorKind: "input",
+        errorReason: null,
+        count: 3,
+      },
+      {
+        toolName: "purchase_import",
+        action: "mail_search",
+        surface: "in_app_agent",
+        errorKind: "refusal",
+        errorReason: "MAIL_SEARCH_SCOPE",
+        count: 2,
+      },
+    ]);
     expect(result.observationStartedAt?.toISOString()).toBe(
       "2026-12-01T10:00:00.000Z",
     );
@@ -188,6 +245,29 @@ describe("MCP usage Analytics Engine reads", () => {
     ]);
   });
 
+  it("filters every aggregate read to one surface", async () => {
+    const queries: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      queries.push(String(init?.body ?? ""));
+      return Response.json({ data: [] });
+    });
+
+    await getMcpUsageAggregateData(
+      dummyDb,
+      { window: 30, surface: "in_app_agent" },
+      {
+        token: "synthetic-token",
+        fetch: fetchMock,
+        loadDirectory: directoryLoader([], []),
+      },
+    );
+
+    expect(queries).toHaveLength(7);
+    for (const sql of queries) {
+      expect(sql).toContain("blob5 = 'in_app_agent'");
+    }
+  });
+
   it("lists filtered MCP activity with keyset cursor pagination", async () => {
     const loadDirectory = directoryLoader(
       [{ id: "user_1", name: "Alex", email: "alex@example.com" }],
@@ -204,6 +284,9 @@ describe("MCP usage Analytics Engine reads", () => {
             id: "22222222-2222-4222-8222-222222222222",
             toolName: "entity_read",
             outcome: "success",
+            action: "",
+            errorKind: "",
+            errorReason: "",
             surface: "external_mcp",
             userId: "user_1",
             clientId: "claude-oauth",
@@ -216,6 +299,9 @@ describe("MCP usage Analytics Engine reads", () => {
             id: "11111111-1111-4111-8111-111111111111",
             toolName: "entity_read",
             outcome: "error",
+            action: "mail_resolve",
+            errorKind: "refusal",
+            errorReason: "MAIL_EVIDENCE_STALE",
             surface: "external_mcp",
             userId: "user_1",
             clientId: "",
@@ -243,6 +329,9 @@ describe("MCP usage Analytics Engine reads", () => {
       id: "22222222-2222-4222-8222-222222222222",
       toolName: "entity_read",
       outcome: "success",
+      action: null,
+      errorKind: null,
+      errorReason: null,
       registeredAtCall: true,
       surface: "external_mcp",
       entity: "product",
@@ -254,11 +343,26 @@ describe("MCP usage Analytics Engine reads", () => {
     });
     expect(page1.nextCursor).toBeTruthy();
 
-    await listMcpUsageActivity(
+    const page2 = await listMcpUsageActivity(
       dummyDb,
-      { window: 30, cursor: page1.nextCursor ?? undefined, limit: 1 },
+      {
+        window: 30,
+        cursor: page1.nextCursor ?? undefined,
+        action: "mail_resolve",
+        errorKind: "refusal",
+        errorReason: "MAIL_EVIDENCE_STALE",
+        limit: 2,
+      },
       { token: "synthetic-token", fetch: fetchMock, loadDirectory },
     );
+    expect(capturedSql[1]).toContain("blob9 = 'mail_resolve'");
+    expect(capturedSql[1]).toContain("blob4 = 'refusal'");
+    expect(capturedSql[1]).toContain("blob12 = 'MAIL_EVIDENCE_STALE'");
+    expect(page2.entries[1]).toMatchObject({
+      action: "mail_resolve",
+      errorKind: "refusal",
+      errorReason: "MAIL_EVIDENCE_STALE",
+    });
     expect(capturedSql[1]).toContain(
       "timestamp < toDateTime(1796400000) OR (timestamp = toDateTime(1796400000) AND blob1 < '22222222-2222-4222-8222-222222222222')",
     );

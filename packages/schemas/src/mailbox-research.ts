@@ -629,14 +629,22 @@ const mailReadContent = z.object({
 export type MailReadContent = z.infer<typeof mailReadContent>;
 
 export const mailSearchInput = z.object({
-  mailboxId: z.string().trim().min(1).max(320).optional(),
+  mailboxId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(320)
+    .optional()
+    .describe(
+      "A connected mailbox's id exactly as mail_search (`mailboxes`) or mail_read returned it. Omit under a Mail import Run, which searches only its selected mailbox, or when one mailbox is connected.",
+    ),
   query: z
     .string()
     .trim()
     .min(1)
     .max(500)
     .describe(
-      "Gmail search syntax, e.g. an order number or `from:shop.example`. Spam and Trash are always excluded.",
+      "Gmail search syntax, e.g. an order number or `from:shop.example`. Spam and Trash are always excluded. A Vendor-scoped Mail import ANDs it with the Vendor's sender scope, so it must be self-contained: balanced parentheses, braces and quotes, no leading or trailing OR/AND, and no backslash.",
     ),
   pageToken: z.string().min(1).max(2_000).optional(),
 });
@@ -849,7 +857,7 @@ export const mailResolveInput = mailMessageRef.extend({
   _runExecution: purchaseImportRunExecution
     .optional()
     .describe(
-      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required when a Member session writes. run: the Run this batch already has, the runId an earlier resolve or a preparation returned; every resolve of one batch names it, so the batch keeps one Run. Without run Cubby opens a Run for this operation id (purchase_import_read.operation_status then reads it back by operationId alone; with run, name it there too).",
+      "operationId: one stable id per intended outcome; a retry with it replays the recorded result and a changed request under it refuses. Required when a Mail import Run agent or a Member session writes. runId: a Mail import Run agent's own delegated Run id, required from that agent; a member never sends it. run: the Run this batch already has, the runId an earlier resolve or a preparation returned; every resolve of one batch names it, so the batch keeps one Run. Without run Cubby opens a Run for this operation id (purchase_import_read.operation_status then reads it back by operationId alone; with run, name it there too).",
     ),
 });
 export type MailResolveInput = z.infer<typeof mailResolveInput>;

@@ -60,10 +60,14 @@ export function mailSearchDateRange(
 const LITERAL_SENDER =
   /^(?:[a-z0-9._%+-]+@)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/u;
 
-/** A supporting expression cannot escape the host's parenthesized Vendor scope. */
-export function isClosedMailSearch(query: string): boolean {
-  if (query.includes("\\")) return false;
-  if (/^(?:OR|AND)\b|\b(?:OR|AND)$/iu.test(query.trim())) return false;
+/**
+ * Why a supporting expression could escape the host's parenthesized Vendor
+ * scope, or null when it is closed.
+ */
+export function openMailSearchDefect(query: string): string | null {
+  if (query.includes("\\")) return "it contains a backslash";
+  if (/^(?:OR|AND)\b|\b(?:OR|AND)$/iu.test(query.trim()))
+    return "it starts or ends with OR/AND";
   let quoted = false;
   const groups: string[] = [];
   for (const character of query) {
@@ -74,10 +78,12 @@ export function isClosedMailSearch(query: string): boolean {
         (character === ")" && groups.pop() !== "(") ||
         (character === "}" && groups.pop() !== "{")
       )
-        return false;
+        return `it closes an unopened or mismatched ${character}`;
     }
   }
-  return !quoted && groups.length === 0;
+  if (quoted) return 'it leaves a " quote open';
+  if (groups.length > 0) return `it leaves ${groups.join("")} open`;
+  return null;
 }
 
 /** One literal sender or website-domain query per verified term. */

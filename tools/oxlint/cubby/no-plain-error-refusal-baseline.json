@@ -17,7 +17,7 @@
   "apps/web/src/server/domains/purchase-import/operations/mail-attachment-purpose.ts": 1,
   "apps/web/src/server/domains/purchase-import/operations/mail-import-claim.ts": 2,
   "apps/web/src/server/domains/purchase-import/operations/mail-import-control.ts": 2,
-  "apps/web/src/server/domains/purchase-import/operations/mail-tool.ts": 7,
+  "apps/web/src/server/domains/purchase-import/operations/mail-tool.ts": 4,
   "apps/web/src/server/domains/purchase-import/operations/purchase-import.server.ts": 1,
   "apps/web/src/server/domains/purchase/operations/purchase.server.ts": 3,
   "apps/web/src/server/domains/recipe/operations/recipe.server.ts": 1,

@@ -21,14 +21,14 @@ export const mcpContract = defineContract(
     usageDashboard: query({
       note: "MCP usage telemetry",
       description:
-        "Read aggregate MCP tool usage for the requested time window and filters. This is telemetry and does not include household record contents.",
+        "Read aggregate MCP tool usage for the requested time window, optionally for one surface (in_app_agent for Cubby's own agent). errorGroups groups failed calls by tool, action, surface, error kind and public AppError reason code, largest first. This is telemetry and does not include household record contents.",
       input: mcpUsageDashboardInput,
       output: mcpUsageDashboardBrowserOut,
     }),
     usageActivity: query({
       note: "MCP usage telemetry",
       description:
-        "Read recent MCP tool-call activity for the requested filters. Use usage_dashboard for aggregate counts and trends.",
+        "Read recent MCP tool-call activity for the requested filters, including each call's action, error kind and public reason code. Filter by action, errorKind or errorReason to list one usage_dashboard error group. Use usage_dashboard for aggregate counts and trends.",
       input: mcpUsageActivityInput,
       output: mcpUsageActivityOut,
     }),

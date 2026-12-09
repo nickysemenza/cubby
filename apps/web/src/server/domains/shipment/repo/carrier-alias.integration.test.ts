@@ -42,6 +42,6 @@ describe("carrier alias resolution on import", () => {
     );
     await expect(
       carrierReference(ctx.db, code, "United Parcel Service"),
-    ).rejects.toThrow(/Carrier reference and literal carrier name disagree/);
+    ).rejects.toThrow(/names another carrier/);
   });
 });

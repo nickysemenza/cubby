@@ -223,7 +223,7 @@ export async function carrierReference(
       )
     )
       return constraintViolation(
-        "Carrier reference and literal carrier name disagree; verify the Vendor identity or its alias.",
+        `Carrier reference ${carrierCode} is ${claimed.name}, but carrierName "${name.trim()}" names another carrier. Pass carrierId null to resolve the carrier from its printed name, or verify the Vendor identity or its alias.`,
       );
   }
   return {
@@ -554,7 +554,9 @@ export async function retainSourceCapture(
           observation.time.value !== notificationDate)
       )
         constraintViolation(
-          "Notification fallback must use the source notification's Los Angeles calendar date.",
+          source.kind === "tracking_page" || notificationDate === null
+            ? "This source has no notification date; use timeBasis stated_event with the event's printed date."
+            : `Notification fallback must use the source notification's Los Angeles calendar date: time {"kind":"date","value":"${notificationDate}"}.`,
         );
   return { capture, sourceKey, emailId, ownerId, notificationDate };
 }

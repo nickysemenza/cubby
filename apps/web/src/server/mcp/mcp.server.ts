@@ -24,7 +24,7 @@ export const mcpHandlers = implementOperationDomain(mcpContract, {
   usageDashboard: async (context, input) => {
     const { listMcpToolCatalog } = await import("~/server/mcp/server");
     return mcpUsageDashboardBrowserOut.parse(
-      await getMcpUsageDashboard(context.db, input.window, {
+      await getMcpUsageDashboard(context.db, input, {
         listCatalog: listMcpToolCatalog,
         loadAggregate: getMcpUsageAggregateData,
       }),

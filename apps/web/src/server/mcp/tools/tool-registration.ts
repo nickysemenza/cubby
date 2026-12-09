@@ -27,6 +27,7 @@ import {
 } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
+import { createAppError } from "~/server/errors/app-error";
 import {
   translateDatabaseWriteFailure,
   withDatabaseWriteOutcome,
@@ -1287,8 +1288,9 @@ function registerCompiledTool(
             .where(eq(runTable.id, runEntityId.parse(delegation.runId)))
             .limit(1);
           if (delegatedRun?.id !== execution.runId)
-            throw new Error(
-              "Purchase-agent run execution does not match its delegation",
+            throw createAppError(
+              "RUN_CONTROL_REFUSED",
+              "_runExecution.runId must be the id of the Run this agent was delegated; name it as runId, never as run.",
             );
         }
         stage = "run";

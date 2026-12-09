@@ -21,23 +21,35 @@ export const shipmentEventKind = z.enum([
 
 // Local timestamps remain evidence; they are never silently interpreted in the server timezone.
 const shipmentEventTime = z.union([
-  z.strictObject({
-    kind: z.literal("instant"),
-    value: z.iso.datetime({ offset: true }),
-  }),
-  z.strictObject({
-    kind: z.literal("date"),
-    value: plainDate.refine(
-      (value) => z.iso.date().safeParse(value).success,
-      "Expected a real calendar day.",
+  z
+    .strictObject({
+      kind: z.literal("instant"),
+      value: z.iso.datetime({ offset: true }),
+    })
+    .describe(
+      "An exact moment with its UTC offset, e.g. 2026-03-04T15:20:00-08:00 or 2026-03-04T23:20:00Z.",
     ),
-  }),
-  z.strictObject({
-    kind: z.literal("local"),
-    value: text.max(100),
-    timezone: text.max(100).nullable(),
-  }),
-  z.strictObject({ kind: z.literal("unknown") }),
+  z
+    .strictObject({
+      kind: z.literal("date"),
+      value: plainDate.refine(
+        (value) => z.iso.date().safeParse(value).success,
+        "Expected a real calendar day.",
+      ),
+    })
+    .describe("A calendar day as YYYY-MM-DD."),
+  z
+    .strictObject({
+      kind: z.literal("local"),
+      value: text.max(100),
+      timezone: text.max(100).nullable(),
+    })
+    .describe(
+      "A printed wall-clock time without an offset as YYYY-MM-DDTHH:mm[:ss], with its IANA timezone (America/Los_Angeles) or null when the source names none.",
+    ),
+  z
+    .strictObject({ kind: z.literal("unknown") })
+    .describe("Historical captures only; new observations refuse it."),
 ]);
 // Historical captures remain readable; new observations and reviewed edits require a date.
 export const datedShipmentEventTime = shipmentEventTime.refine(

@@ -1,4 +1,5 @@
 import type {
+  McpToolCallSurface,
   McpToolUsageStatus,
   McpUsageDashboardOut,
   McpUsageWindow,
@@ -120,12 +121,13 @@ function buildToolUsageRows(
 
 export async function getMcpUsageDashboard(
   db: Database,
-  window: McpUsageWindow,
+  filter: { window: McpUsageWindow; surface?: McpToolCallSurface },
   port: McpUsageDashboardPort,
 ): Promise<McpUsageDashboardOut> {
+  const { window } = filter;
   const [catalog, usage] = await Promise.all([
     port.listCatalog(),
-    port.loadAggregate(db, window),
+    port.loadAggregate(db, filter),
   ]);
   const registeredNames = new Set(catalog.tools.map((tool) => tool.name));
   const tools = buildToolUsageRows(catalog, usage);
@@ -144,6 +146,7 @@ export async function getMcpUsageDashboard(
 
   return {
     window,
+    surface: filter.surface ?? null,
     observationStartedAt: usage.observationStartedAt,
     // Retention caps every window at 90 days, so `"lifetime"` is complete only
     // when observation predates that horizon like any other window.
@@ -161,5 +164,6 @@ export async function getMcpUsageDashboard(
     clients: usage.clientBreakdown,
     surfaces: usage.surfaceBreakdown,
     entities: usage.entityBreakdown,
+    errorGroups: usage.errorGroups,
   };
 }
