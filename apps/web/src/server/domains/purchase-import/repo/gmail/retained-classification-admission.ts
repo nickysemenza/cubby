@@ -13,7 +13,7 @@ import {
 import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
 
 const CACHED_ANSWERS_PER_DAY = 512;
-const MODEL_REQUESTS_PER_DAY = 32;
+const MODEL_REQUESTS_PER_DAY = 256;
 export const retainedClassificationKeyPrefix = "retained-mail-classification:";
 
 type Target = Parameters<typeof startReclassifyRun>[3][number] & {
@@ -93,7 +93,7 @@ export async function selectRetainedClassificationTargets(
   const { rows } = await getDb(db).execute<Target>(sql`
     WITH candidates AS MATERIALIZED (
       SELECT "Email".id, "Email".shortcode, "Email"."ledgerPartyId", "Email"."mailboxId", "Email"."messageId",
-        "Email".checksum, "Email"."runId", owner."userId" AS "actorUserId",
+        "Email".checksum, "Email"."runId", "Email"."receivedAt", owner."userId" AS "actorUserId",
         (${retainedMailClassificationAwaitingAnswer()}) AS awaiting
       FROM "Email" JOIN "LedgerParty" owner ON owner.id="Email"."ledgerPartyId"
       WHERE ${retainedMailClassificationPending()} AND owner."userId" IS NOT NULL
@@ -122,10 +122,10 @@ export async function selectRetainedClassificationTargets(
               a."sentAt" IS NULL AND ${settledWithoutAnswerSql(sql`a`)} AND NOT ${alreadyHandled})))))
       ORDER BY c.id, (ans."inputHash" IS NOT NULL) DESC, a.id
     )
-    SELECT * FROM (SELECT * FROM ready WHERE cached ORDER BY verdict DESC, related DESC, shortcode LIMIT ${CACHED_ANSWERS_PER_DAY}) cached
+    SELECT * FROM (SELECT * FROM ready WHERE cached ORDER BY verdict DESC, related DESC, "receivedAt" DESC NULLS LAST, shortcode DESC LIMIT ${CACHED_ANSWERS_PER_DAY}) cached
     UNION ALL
-    SELECT * FROM (SELECT * FROM ready WHERE NOT cached ORDER BY shortcode LIMIT ${MODEL_REQUESTS_PER_DAY}) payable
-    ORDER BY cached DESC, verdict DESC, related DESC, shortcode
+    SELECT * FROM (SELECT * FROM ready WHERE NOT cached ORDER BY "receivedAt" DESC NULLS LAST, shortcode DESC LIMIT ${MODEL_REQUESTS_PER_DAY}) payable
+    ORDER BY cached DESC, verdict DESC, related DESC, "receivedAt" DESC NULLS LAST, shortcode DESC
   `);
   return rows;
 }

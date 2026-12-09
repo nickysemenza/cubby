@@ -7,7 +7,10 @@ import {
 
 import { normalizeHistoryPage } from "~/server/domains/purchase-import/repo/gmail/normalize";
 import type { GmailProvider } from "~/server/domains/purchase-import/repo/gmail/types";
-import { eligibleMailSearchQuery } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
+import {
+  eligibleMailSearchQuery,
+  hasExcludedGmailLabel,
+} from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 
 export const GMAIL_PAGE_SIZE = 25;
 
@@ -252,14 +255,18 @@ export async function listGmailPage(
     ...event,
     labelIds: [...event.labelIds],
   }));
-  return {
-    messageIds: [
-      ...new Set(
-        events
-          .filter((event) => event.kind !== "message_deleted")
-          .map((event) => event.messageId),
+  // Skip newly added messages already carrying SENT/DRAFT/SPAM/TRASH so outbound
+  // sent mail and drafts are never fetched. Keep labels_added events so existing
+  // messages moved to Trash/Spam still get marked excluded.
+  const fetchableEvents = events.filter(
+    (event) =>
+      event.kind !== "message_deleted" &&
+      !(
+        event.kind === "message_added" && hasExcludedGmailLabel(event.labelIds)
       ),
-    ],
+  );
+  return {
+    messageIds: [...new Set(fetchableEvents.map((event) => event.messageId))],
     events,
     startCoverage,
     nextCoverage,

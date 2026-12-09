@@ -145,6 +145,8 @@ function explainWaitCause(waitCause: string): string {
   switch (waitCause) {
     case kernelWaitCause.enum.gate_contention:
       return "Waiting for a household write to finish";
+    case kernelWaitCause.enum.coordinator_slots_full:
+      return "Waiting for an import slot";
     case kernelWaitCause.enum.quiet_hours:
       return "Waiting for quiet hours to end";
     case kernelWaitCause.enum.sweep_turn:
@@ -281,6 +283,9 @@ function explainScheduledPassReason(input: {
   if (state === "active") return "In progress";
   if (pass.waitCause === kernelWaitCause.enum.gate_contention) {
     return "Waiting for a household write to finish";
+  }
+  if (pass.waitCause === kernelWaitCause.enum.coordinator_slots_full) {
+    return "Waiting for an import slot";
   }
   if (
     pass.waitCause === kernelWaitCause.enum.quiet_hours ||
@@ -970,6 +975,7 @@ export async function readBackgroundWork(
           md5(kind || ':' || name || ':' || key) AS "itemId",
           CASE WHEN state=${"active"}::text THEN 'In progress'
             WHEN "waitCause" = ${kernelWaitCause.enum.gate_contention} THEN 'Waiting for a household write to finish'
+            WHEN "waitCause" = ${kernelWaitCause.enum.coordinator_slots_full} THEN 'Waiting for an import slot'
             WHEN "waitCause" = ${kernelWaitCause.enum.quiet_hours} AND "availableAt" > now() THEN 'Waiting for quiet hours to end'
             WHEN "waitCause" = 'late_answer_check' THEN 'Checking for a late answer'
             WHEN "waitCause" = 'late_answer_cache' THEN 'Waiting for the late-answer cache'

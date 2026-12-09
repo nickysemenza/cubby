@@ -15,7 +15,7 @@ const configuration = z.object({
       pages: z.array(z.array(z.string()).max(8)).min(1).max(4),
       history: z.array(z.json()).max(8).default([]),
       /** The one listing query whose pages this mailbox serves. */
-      query: z.string().default("-in:spam -in:trash"),
+      query: z.string().default("-in:spam -in:trash -in:sent -in:drafts"),
     })
     .optional(),
 });

@@ -145,7 +145,8 @@ export async function pulseFacts(
           entry.waitingCause === kernelWaitCause.enum.provider_capacity ||
           entry.waitingCause === kernelWaitCause.enum.rate_limit ||
           entry.waitingCause === kernelWaitCause.enum.rate_limited ||
-          entry.waitingCause === kernelWaitCause.enum.gate_contention),
+          entry.waitingCause === kernelWaitCause.enum.gate_contention ||
+          entry.waitingCause === kernelWaitCause.enum.coordinator_slots_full),
     )
     .map((entry) => entry.runId);
   // A summary the Run's actor never settled outlives the Run it describes.

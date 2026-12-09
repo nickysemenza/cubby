@@ -130,7 +130,10 @@ import {
 } from "../../repo/gmail/sync";
 import { isGmailAuthorizationFailure } from "../../repo/gmail/tokens";
 import type { startMailImport } from "../../repo/mail-import-run";
-import { startMailImport as startMailImportImported } from "../../repo/mail-import-run";
+import {
+  hasMailImportRunCapacity,
+  startMailImport as startMailImportImported,
+} from "../../repo/mail-import-run";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
@@ -1433,8 +1436,10 @@ async function admitDiscoveryOriginals(
 ) {
   if (!ids.length) return;
   const memberRequested = await runPassMemberRequested(db, claimed.row.id);
+  const capAutomatic = !claimed.input.controlled && !memberRequested;
   for (const messageIds of await mailAdmissionBatches(db, claimed, ids)) {
     if (!(await discoveryStillClaimed(db, params))) return;
+    if (capAutomatic && !(await hasMailImportRunCapacity(db))) return;
     await (ports.research ?? startMailImportImported)(db, {
       ledgerPartyId: claimed.ledgerPartyId,
       userId: claimed.row.actorUserId,

@@ -85,7 +85,7 @@ describe("durable Gmail page acquisition", () => {
     );
     expect(calls).toEqual([
       "baseline",
-      "({forge from:platform.example}) -in:spam -in:trash",
+      "({forge from:platform.example}) -in:spam -in:trash -in:sent -in:drafts",
     ]);
     expect(page.messageIds).toEqual(["archived"]);
     expect(page.nextCoverage.broad).toEqual({
@@ -289,7 +289,7 @@ describe("durable Gmail page acquisition", () => {
     );
     expect(scan.messageIds).toEqual(["archived"]);
     expect(listMessages).toHaveBeenCalledWith({
-      query: "(forge) -in:spam -in:trash",
+      query: "(forge) -in:spam -in:trash -in:sent -in:drafts",
       maxResults: 25,
       pageToken: "scoped-page",
     });

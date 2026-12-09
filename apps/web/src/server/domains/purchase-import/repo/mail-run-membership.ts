@@ -46,7 +46,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
  * retained-source revision) when a recheck admitted it. A new revision
  * restarts the count.
  */
-const MAIL_IMPORT_ATTEMPTS_PER_REVISION = 3;
+export const MAIL_IMPORT_ATTEMPTS_PER_REVISION = 2;
 
 const ATTEMPT = emailImportAttempts.keyof().enum;
 

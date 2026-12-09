@@ -2471,7 +2471,7 @@ describe("scheduled Gmail discovery", () => {
     expect(search).toHaveBeenLastCalledWith(
       expect.objectContaining({
         pageToken: "advanced-page",
-        query: "-in:spam -in:trash",
+        query: "-in:spam -in:trash -in:sent -in:drafts",
       }),
     );
     expect(await saveMailDiscoveryBatch(ctx.db, broad, 0, seam)).toEqual({

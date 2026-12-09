@@ -400,7 +400,7 @@ export async function executeCoordinatorTurn(
     } catch {
       return {
         kind: "wait",
-        cause: "gate_contention",
+        cause: "coordinator_slots_full",
         retryAtMs: Date.now() + SLOT_UNAVAILABLE_RETRY_MS,
         detail: "coordinator_slot_unavailable",
       };
@@ -408,7 +408,7 @@ export async function executeCoordinatorTurn(
     if (!slot.ok) {
       return {
         kind: "wait",
-        cause: "gate_contention",
+        cause: "coordinator_slots_full",
         retryAtMs: slot.retryAtMs,
         detail: `coordinator_slots_full:${slot.activeCount}`,
       };

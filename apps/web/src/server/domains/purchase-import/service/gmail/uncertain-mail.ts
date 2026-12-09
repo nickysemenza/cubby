@@ -107,16 +107,46 @@ const preparedEvidence = new AsyncLocalStorage<{
   byOriginal: ReadonlyMap<string, ClassificationEvidence>;
 }>();
 
+const MAX_HTML_COMPACT_BYTES = 200_000;
+const MAX_CLASSIFICATION_EVIDENCE_BYTES = 24_000;
+
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(value) <= maxBytes) return value;
+  const buf = Buffer.from(value, "utf8");
+  let end = maxBytes;
+  // Back off from UTF-8 continuation bytes (10xxxxxx) so we never split a codepoint.
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end).toString("utf8");
+}
+
+function normalizeClassificationText(value: string): string {
+  return value
+    .replace(/\r\n?/gu, "\n")
+    .replace(/[ \t]+/gu, " ")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
 function classificationEvidence(
   mail: Pick<GmailOrderMail, "bodyText" | "bodyHtml" | "headers">,
   filenames: readonly string[],
 ): ClassificationEvidence | null {
-  const plain = mail.bodyText?.trim();
+  const plain = mail.bodyText ? normalizeClassificationText(mail.bodyText) : "";
   const markup = mail.bodyHtml;
-  const oversizedHtml = Boolean(markup && Buffer.byteLength(markup) > 200_000);
-  const html =
-    markup && !oversizedHtml ? wasm.compact_email_html(markup) : null;
-  const text = (!html?.truncated && html?.text.trim()) || plain;
+  const oversizedHtml = Boolean(
+    markup && Buffer.byteLength(markup) > MAX_HTML_COMPACT_BYTES,
+  );
+  const compactSource = markup
+    ? oversizedHtml
+      ? plain
+        ? null
+        : truncateUtf8Bytes(markup, MAX_HTML_COMPACT_BYTES)
+      : markup
+    : null;
+  const html = compactSource ? wasm.compact_email_html(compactSource) : null;
+  const htmlText = html?.text ? normalizeClassificationText(html.text) : "";
+  const text = (!html?.truncated && htmlText) || plain || htmlText;
   // Labels add context without opening remote URLs or including a second MIME body.
   const labels = [
     html?.preheader,
@@ -126,23 +156,43 @@ function classificationEvidence(
     ...(html?.structured_data ?? []),
   ].flatMap((label) => (label?.trim() ? [label.trim()] : []));
   const attachments = filenames.filter(Boolean);
-  const body = [
-    text || mail.headers.subject,
-    ...new Set(labels.filter((label) => !text?.includes(label))),
-    attachments.length
-      ? `Attachments (contents not included): ${attachments.join(", ")}`
-      : null,
-  ]
+  const attachmentLine = attachments.length
+    ? `Attachments (contents not included): ${attachments.join(", ")}`
+    : null;
+  const subjectLine = mail.headers.subject?.trim() || null;
+  const primary = text || subjectLine || "";
+  const extraLabels = [
+    ...new Set(labels.filter((label) => !primary.includes(label))),
+  ];
+  const rawBody = [primary, ...extraLabels, attachmentLine]
     .filter(Boolean)
-    .join("\n");
-  if (!body.trim() || Buffer.byteLength(body) > 24_000) return null;
+    .join("\n")
+    .trim();
+  if (!rawBody) return null;
+  let body = rawBody;
+  if (Buffer.byteLength(body) > MAX_CLASSIFICATION_EVIDENCE_BYTES) {
+    const suffix = attachmentLine ? `\n${attachmentLine}` : "";
+    const budget =
+      MAX_CLASSIFICATION_EVIDENCE_BYTES - Buffer.byteLength(suffix);
+    const trimmedPrimary = truncateUtf8Bytes(
+      [primary, ...extraLabels].filter(Boolean).join("\n"),
+      Math.max(0, budget),
+    ).trim();
+    body = `${trimmedPrimary}${suffix}`.trim();
+    if (!body)
+      body = truncateUtf8Bytes(
+        rawBody,
+        MAX_CLASSIFICATION_EVIDENCE_BYTES,
+      ).trim();
+  }
+  if (!body) return null;
   const unavailableEvidence =
-    oversizedHtml ||
+    (oversizedHtml && !plain) ||
     filenames.length > 0 ||
     Boolean(
       html &&
       (html.truncated ||
-        unreadableMailImages(html, plain ?? "") ||
+        unreadableMailImages(html, plain) ||
         html.cue_links_omitted ||
         html.cue_images_omitted ||
         html.cues_omitted),
@@ -348,12 +398,17 @@ export function classifyUncertainMailFor(
         }).catch((error: unknown): UncertainMailDecision => {
           if (error instanceof WorkEvidenceObsoleteError)
             return originalChanged;
+          // Transient provider/slot/funding errors must propagate so the run
+          // defers and retries instead of stamping dead-end uncertain rows.
+          if (
+            error instanceof WorkDeferredError ||
+            error instanceof WorkRetryableError
+          )
+            throw error;
           if (
             error instanceof AskUnknownError ||
             error instanceof AskExhaustedError ||
-            error instanceof AskAbandonedError ||
-            error instanceof WorkDeferredError ||
-            error instanceof WorkRetryableError
+            error instanceof AskAbandonedError
           )
             return {
               disposition: "exception",

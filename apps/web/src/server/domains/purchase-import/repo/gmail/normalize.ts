@@ -181,7 +181,7 @@ const eventEntries = (
   ...(record.messagesAdded ?? []).map(({ message }) => ({
     kind: "message_added" as const,
     message,
-    labelIds: [],
+    labelIds: [...new Set(message.labelIds ?? [])].sort(),
   })),
   ...(record.messagesDeleted ?? []).map(({ message }) => ({
     kind: "message_deleted" as const,

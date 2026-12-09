@@ -42,6 +42,7 @@ import {
   type GmailNormalizedMessage,
   type GmailProvider,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import { hasExcludedGmailLabel } from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { reconcileNow } from "~/server/kernel/api";
@@ -134,11 +135,7 @@ async function observedRead<T>(
   }
 }
 function validateCorrectionOriginal(normalized: GmailNormalizedMessage) {
-  if (
-    normalized.mail.labelIds.some(
-      (label) => label === "SPAM" || label === "TRASH",
-    )
-  )
+  if (hasExcludedGmailLabel(normalized.mail.labelIds))
     throw excludedGmailOriginal("The Email correction original");
   const body = [normalized.mail.bodyText ?? "", normalized.mail.bodyHtml ?? ""];
   if (

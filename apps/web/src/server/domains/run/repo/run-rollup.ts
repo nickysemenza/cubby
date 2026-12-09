@@ -60,6 +60,7 @@ const WAIT_CAUSE_TO_GROUP_REASON: Record<
   rate_limited: "rate_limit",
   device: "device",
   gate_contention: "gate_contention",
+  coordinator_slots_full: "coordinator_slots_full",
 };
 
 async function readLiveRuns(): Promise<Map<string, ActiveRunSummary>> {

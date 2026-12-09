@@ -41,7 +41,6 @@ import {
   type OrderMailContentStorage,
 } from "~/server/domains/mail/repo/order-mail-content-storage";
 import { readRetainedMailIdentity } from "~/server/domains/mail/repo/retained-mail";
-import { hasMailForwardingEvidence } from "~/server/domains/purchase-import/policy/mail-owner";
 import { originalChecksum } from "~/server/domains/purchase-import/repo/gmail/checksum";
 import { normalizeMessage } from "~/server/domains/purchase-import/repo/gmail/normalize";
 import { captureGmailOriginal } from "~/server/domains/purchase-import/repo/gmail/original-capture";
@@ -51,6 +50,10 @@ import {
   type GmailMessage,
   type GmailNormalizedMessage,
 } from "~/server/domains/purchase-import/repo/gmail/types";
+import {
+  hasExcludedGmailLabel,
+  isSentOrDraftGmailLabel,
+} from "~/server/domains/purchase-import/repo/gmail/vendor-mail-scope";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
@@ -851,17 +854,9 @@ function isolateClassificationFor(
   db: Database,
   input: IngestInput,
   previous: PriorMessage,
-  original: GmailNormalizedMessage,
   isolated: ReturnType<typeof collectUncertainMail>["classify"] | undefined,
 ) {
-  if (
-    (previous?.classification && previous.classification !== "uncertain") ||
-    hasMailForwardingEvidence({
-      headers: original.mail.headers,
-      subject: original.mail.headers.subject,
-      bodyText: original.mail.bodyText,
-    })
-  )
+  if (previous?.classification && previous.classification !== "uncertain")
     return undefined;
   if (
     !input.reclassify ||
@@ -1030,13 +1025,7 @@ async function acquireEligible(
         return { kind: "kept", reason: held };
       }),
     );
-  const classifyOriginal = isolateClassificationFor(
-    db,
-    input,
-    prior,
-    normalized,
-    isolated,
-  );
+  const classifyOriginal = isolateClassificationFor(db, input, prior, isolated);
   const ports = routingPorts(db, input, prior?.id ?? null, (call) => {
     if (call.operation === "mailbox-triage") triageCall = call;
     else if (call.operation === "mailbox-relevance") relevanceCall = call;
@@ -1517,9 +1506,7 @@ async function ingestHistoryAcquisitionBatches(
       }
       if (message.id !== messageId)
         throw new Error("Gmail fetched a different message identity");
-      if (
-        message.labelIds?.some((label) => label === "SPAM" || label === "TRASH")
-      ) {
+      if (hasExcludedGmailLabel(message.labelIds)) {
         skippedInChunk += 1;
         continue;
       }
@@ -1549,6 +1536,7 @@ async function ingestHistoryAcquisitionBatches(
         receivedAt: dateFromInternalDate(normalized.mail.internalDate),
         threadId: normalized.mail.threadId ?? null,
         historyId: normalized.mail.historyId ?? null,
+        labelIds: normalized.mail.labelIds,
         classification,
         stage: "rule",
         reason,
@@ -1769,7 +1757,7 @@ export async function ingestGmailMessages(
       throw new Error("Gmail fetched a different message identity");
     const removed = !message
       ? "deleted"
-      : message.labelIds?.some((label) => label === "SPAM" || label === "TRASH")
+      : hasExcludedGmailLabel(message.labelIds)
         ? "excluded"
         : null;
     if (removed) {
@@ -1779,6 +1767,11 @@ export async function ingestGmailMessages(
         input.historyFallback
       )
         return;
+      // Never persist brand-new Email rows for SENT/DRAFT messages.
+      if (!beforeFetch && isSentOrDraftGmailLabel(message?.labelIds)) {
+        outcome.excluded.push(messageId);
+        return;
+      }
       const published = await serialize(() =>
         publishGmailEvidence(
           db,

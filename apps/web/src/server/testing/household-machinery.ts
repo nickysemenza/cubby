@@ -74,6 +74,7 @@ const STALLED_QUIET_HOURS_WAIT_CAUSES = new Set<KernelWaitCause>([
   "provider_capacity",
   "funding",
   "gate_contention",
+  "coordinator_slots_full",
 ]);
 
 const drainProgressSchema = z.object({

@@ -89,6 +89,7 @@ import { vendorPurchases } from "~/server/domains/financial-transaction/repo/mon
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
   importAttemptsExhausted,
+  MAIL_IMPORT_ATTEMPTS_PER_REVISION,
   mailRunEndedTransiently,
   releaseRecoveredMailRunEmail,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
@@ -279,18 +280,19 @@ type Input = {
   runs: (typeof run.$inferSelect)[];
 };
 
-function latestMailOutcome(
+const recordedMailOutcomeSchema = z.object({
+  target: z.object({ entityId: z.string() }),
+  mailOutcome: z.object({
+    checksum: z.string(),
+    judgment: mailImportOutcome,
+    producer: mailOutcomeSnapshot.shape.producer.optional(),
+  }),
+});
+
+function recordedMailOutcomes(
   operations: Input["operations"],
   row: NonNullable<Input["row"]>,
 ) {
-  const recorded = z.object({
-    target: z.object({ entityId: z.string() }),
-    mailOutcome: z.object({
-      checksum: z.string(),
-      judgment: mailImportOutcome,
-      producer: mailOutcomeSnapshot.shape.producer.optional(),
-    }),
-  });
   return operations
     .filter((operation) => operation.kind === "target_outcome")
     .sort(
@@ -298,7 +300,7 @@ function latestMailOutcome(
         (b.completedAt?.getTime() ?? 0) - (a.completedAt?.getTime() ?? 0),
     )
     .flatMap((operation) => {
-      const parsed = recorded.safeParse(operation.result);
+      const parsed = recordedMailOutcomeSchema.safeParse(operation.result);
       return parsed.success &&
         parsed.data.target.entityId === row.id &&
         parsed.data.mailOutcome.checksum === row.checksum
@@ -310,7 +312,14 @@ function latestMailOutcome(
             },
           ]
         : [];
-    })[0];
+    });
+}
+
+function latestMailOutcome(
+  operations: Input["operations"],
+  row: NonNullable<Input["row"]>,
+) {
+  return recordedMailOutcomes(operations, row)[0];
 }
 
 function currentMailOutcomeDecision(
@@ -427,14 +436,31 @@ function outcomeFor(
     outcomeKind === "waiting" &&
     unresolved?.category === "missing_evidence" &&
     !waitingOn;
+  const resolvedOutcome = missingTarget ? "needs_research" : outcomeKind;
+  // Cap unresolved agent retries without new evidence: after
+  // MAIL_IMPORT_ATTEMPTS_PER_REVISION (2) attempts at the current checksum,
+  // transition to `unresolved_exhausted` so Quality retains per-vendor-account
+  // unsettled counts without feeding an infinite agent retry backlog.
+  const unresolvedRunAttempts = new Set(
+    recordedMailOutcomes(input.operations, row)
+      .filter((entry) => entry.value.kind === "unresolved")
+      .map((entry) => entry.operation.runId),
+  ).size;
+  const retriesExhausted =
+    resolvedOutcome === "needs_research" &&
+    !waitingOn &&
+    (importAttemptsExhausted(row) ||
+      unresolvedRunAttempts >= MAIL_IMPORT_ATTEMPTS_PER_REVISION);
   const detail = emailImportOutcomeDetail.parse({
-    outcome: missingTarget ? "needs_research" : outcomeKind,
+    outcome: retriesExhausted ? "unresolved_exhausted" : resolvedOutcome,
     category: unresolved?.category ?? null,
-    executor: missingTarget
-      ? "agent"
-      : unresolved
-        ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category]
-        : null,
+    executor: retriesExhausted
+      ? null
+      : missingTarget
+        ? "agent"
+        : unresolved
+          ? MAIL_IMPORT_GAP_EXECUTOR[unresolved.category]
+          : null,
     reason:
       unresolved?.reason ??
       (judgment?.kind === "unrelated" ? judgment.reason : null),

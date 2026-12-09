@@ -7,10 +7,12 @@ import {
   kernelGapKind,
   kernelGap,
 } from "@cubby/schemas/kernel/stage";
+import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 
+import { FREE_MAIL_DOMAINS } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -108,6 +110,64 @@ const unansweredPurchaseLinkQuestion = sql`(
   )
 )`;
 
+const freeMailDomains = [...FREE_MAIL_DOMAINS];
+
+/**
+ * Prefer the resolved merchant/vendor name or extracted candidate vendor name,
+ * then a non-consumer/non-member sender domain, then the cleaned subject line —
+ * never a forwarder's consumer webmail domain such as `gmail.com`.
+ */
+const purchaserQuestionMerchantLabel = sql`coalesce(
+  (
+    SELECT nullif(btrim(v.name), '')
+    FROM "RunOperation" op
+    JOIN "Vendor" v
+      ON v.id::text = op.result #>> '{mailOutcome,purchaserGroup,vendorId}'
+      AND ${notDeleted("v")}
+    WHERE op.kind = 'target_outcome'
+      AND op.result->'mailOutcome' IS NOT NULL
+      AND op.result #>> '{target,entityId}' = "Email".id::text
+      AND op.result #>> '{mailOutcome,checksum}' = "Email".checksum
+      AND op.result #>> '{mailOutcome,judgment,question}' = ${PURCHASER_QUESTION}
+    ORDER BY op."completedAt" DESC NULLS LAST, op.id DESC
+    LIMIT 1
+  ),
+  (
+    SELECT nullif(btrim(v.name), '')
+    FROM "OrderMail" om
+    JOIN "Vendor" v ON v.id = om."vendorId" AND ${notDeleted("v")}
+    WHERE om.id = "Email"."orderMailId"
+    LIMIT 1
+  ),
+  (
+    SELECT nullif(btrim(obs.preview->'candidate'->>'vendorName'), '')
+    FROM "EmailCandidateObservation" obs
+    WHERE obs."emailId" = "Email".id
+      AND obs.checksum = "Email".checksum
+      AND nullif(btrim(obs.preview->'candidate'->>'vendorName'), '') IS NOT NULL
+    ORDER BY obs."createdAt" DESC, obs.id DESC
+    LIMIT 1
+  ),
+  CASE
+    WHEN lower(substring("Email".sender from '@([^>[:space:]]+)')) IS NOT NULL
+      AND NOT (
+        lower(substring("Email".sender from '@([^>[:space:]]+)')) = ANY(${textArrayParam(freeMailDomains)})
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "user" u
+        JOIN "LedgerParty" lp
+          ON lp."userId" = u.id
+          AND lp.kind = ${ledgerPartyKind.enum.member}
+          AND ${notDeleted("lp")}
+        WHERE lower(btrim(u.email)) = lower(btrim(coalesce(substring("Email".sender from '<([^>]+)>'), "Email".sender)))
+      )
+    THEN lower(substring("Email".sender from '@([^>[:space:]]+)'))
+    ELSE NULL
+  END,
+  nullif(left(btrim(regexp_replace(coalesce("Email".subject, ''), '^((fwd?|re)\\s*:\\s*)+', '', 'i')), 120), ''),
+  'an unknown sender'
+)`;
+
 const emailImportQuestionReason = sql`CASE
           WHEN ${currentDistinctChoice} AND NOT ${currentPurchaserChoice}
             THEN ${EMAIL_IMPORT_RESEARCH}
@@ -142,7 +202,7 @@ const emailImportQuestionReason = sql`CASE
                   AND left(newer.result #>> '{target,entityId}',64) = "Email".id::text
                   AND newer.result #>> '{target,entityId}' = "Email".id::text
                   AND newer."completedAt" > op."completedAt")
-          ) THEN ${PURCHASER_QUESTION_REASON} || coalesce(lower(substring("Email".sender from '@([^>[:space:]]+)')), 'an unknown sender')
+          ) THEN ${PURCHASER_QUESTION_REASON} || ${purchaserQuestionMerchantLabel}
           ELSE ${EMAIL_IMPORT_RESEARCH} END`;
 
 export async function readEmailImportQuestionReasons(

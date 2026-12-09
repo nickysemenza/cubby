@@ -2753,7 +2753,7 @@ export async function searchMail(
   try {
     const provider = await gmailProviderForUser(db, actor.userId, mailboxId);
     const request: Parameters<typeof provider.listMessages>[0] = {
-      query: `(${input.query}) ${controlled ? `(${controlled.scopedQueries.map(({ query }) => `(${query})`).join(" OR ")}) ` : ""}-in:spam -in:trash`,
+      query: `(${input.query}) ${controlled ? `(${controlled.scopedQueries.map(({ query }) => `(${query})`).join(" OR ")}) ` : ""}-in:spam -in:trash -in:sent -in:drafts`,
       maxResults: GMAIL_PAGE_SIZE,
     };
     if (input.pageToken) request.pageToken = input.pageToken;

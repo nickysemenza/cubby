@@ -61,7 +61,7 @@ export const retainedMailDecision = z.discriminatedUnion("disposition", [
 
 export const uncertainMailFeature = defineFeature({
   feature: RETAINED_MAIL_CLASSIFICATION_FEATURE,
-  promptVersion: "2",
+  promptVersion: "3",
   // The Ask caches verified offsets. Provider prefix caching is independent.
   cache: false,
   collectPayload: false,

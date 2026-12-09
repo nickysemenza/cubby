@@ -368,6 +368,7 @@ export type HistoryAcquisitionBatchItem = {
   receivedAt: Date | null;
   threadId: string | null;
   historyId: string | null;
+  labelIds: readonly string[];
   classification: "unrelated" | "uncertain";
   stage: "rule";
   reason: string;
@@ -498,6 +499,7 @@ export async function publishHistoryAcquisitionBatch(
           receivedAt: item.receivedAt,
           threadId: item.threadId,
           historyId: item.historyId,
+          labelIds: [...item.labelIds],
           executionPolicy: input.executionPolicy,
           searchOrigin: "discovery",
           status: item.classification === "unrelated" ? "completed" : "pending",

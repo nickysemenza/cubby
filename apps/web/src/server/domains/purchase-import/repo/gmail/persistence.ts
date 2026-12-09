@@ -443,13 +443,18 @@ export async function saveMailboxMetadata(
             subject: input.mail.headers.subject?.trim() || null,
             receivedAt: dateFromInternalDate(input.mail.internalDate),
             threadId: input.mail.threadId ?? null,
+            labelIds: [...input.mail.labelIds],
             status: "pending",
           }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
       },
     );
     // Keep the first observed headers, including absent headers, on re-fetch.
     const fields = mailboxMetadataFields(input, row);
+    const labelsChanged =
+      fields.labelIds.length !== (row.labelIds?.length ?? -1) ||
+      fields.labelIds.some((label, index) => label !== row.labelIds?.[index]);
     const changed =
+      labelsChanged ||
       (
         ["orderMailId", "historyId", "executionPolicy", "searchOrigin"] as const
       ).some((key) => fields[key] !== row[key]) ||
@@ -475,6 +480,7 @@ function mailboxMetadataFields(
   return {
     orderMailId: row.orderMailId,
     historyId: input.mail.historyId ?? row.historyId,
+    labelIds: [...input.mail.labelIds],
     executionPolicy: input.executionPolicy,
     searchOrigin: input.memberSearch
       ? ("member_search" as const)
@@ -1082,6 +1088,7 @@ export async function prepareOrderMailContent(
     bodyText: input.mail.bodyText,
     bodyHtml: input.mail.bodyHtml,
     headers: input.mail.headers,
+    labelIds: [...input.mail.labelIds],
   });
   const orderMailId = crypto.randomUUID();
   const attemptId = crypto.randomUUID();

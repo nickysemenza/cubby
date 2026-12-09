@@ -3016,6 +3016,7 @@ const buildMetadataSchemas = () => {
     key: nonEmptyString(),
     kind: z.enum([
       "text",
+      "text-array",
       "identifier",
       "integer",
       "timestamp",

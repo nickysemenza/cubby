@@ -88,6 +88,7 @@ const tableDependencyClosure = (
 
 const columnBuilders = {
   text: "text",
+  "text-array": "text",
   identifier: "uuid",
   integer: "integer",
   timestamp: "timestamp",
@@ -102,7 +103,9 @@ const renderTableColumn = (column: EntityTableColumn) => {
       ? `timestamp(${name},{mode:"date",withTimezone:true})`
       : column.kind === "timestamp"
         ? `timestamp(${name},{mode:"date"})`
-        : `${columnBuilders[column.kind]}(${name})`;
+        : column.kind === "text-array"
+          ? `text(${name}).array()`
+          : `${columnBuilders[column.kind]}(${name})`;
   if (column.notNull) expression += ".notNull()";
   if (column.type !== null) expression += `.$type<${column.type.export}>()`;
   if (column.defaultValue !== null)

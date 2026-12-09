@@ -995,6 +995,49 @@ function refuseAutomaticHolders(
   }
 }
 
+/** Match MAX_COORDINATOR_SLOTS (4) so Cubby never queues dozens of runs ahead of the 4-slot cap. */
+export const MAX_ACTIVE_MAIL_IMPORT_RUNS = 4;
+
+class MailImportCapacityReachedError extends Error {
+  constructor() {
+    super("Active mail_import run capacity reached");
+  }
+}
+
+export async function activeMailImportRunCount(db: Database): Promise<number> {
+  const [row] = await getDb(db)
+    .select({ count: sql<number>`count(*)::int` })
+    .from(run)
+    .where(
+      and(
+        eq(run.purpose, "mail_import"),
+        eq(run.status, "running"),
+        notDeleted(run),
+        isNull(run.retiredAt),
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+export async function hasMailImportRunCapacity(db: Database): Promise<boolean> {
+  return (await activeMailImportRunCount(db)) < MAX_ACTIVE_MAIL_IMPORT_RUNS;
+}
+
+async function canAdmitAutomaticMailImport(
+  tx: DrizzleTransaction,
+  input: MailImportAdmission,
+  controlled: unknown,
+): Promise<boolean> {
+  if (!input.automatic || controlled) return true;
+  if (!input.mailboxId) return false;
+  if (!(await mailImportEnabled(tx, input.mailboxId, true))) return false;
+  const txDb = databaseForTransaction(tx);
+  if (await findControlledMailImport(txDb, input.mailboxId)) return false;
+  if (!input.memberRequested && !(await hasMailImportRunCapacity(txDb)))
+    return false;
+  return true;
+}
+
 export async function admitMailImport(
   db: Database,
   input: MailImportAdmission,
@@ -1092,18 +1135,7 @@ export async function admitMailImport(
         .for("no key update");
       if (!party) throw new Error("Mail import requires the owning member.");
       // Serialize the switch with automatic admission; already admitted Runs keep their controls.
-      if (
-        input.automatic &&
-        !controlled &&
-        (!input.mailboxId ||
-          !(await mailImportEnabled(tx, input.mailboxId, true)) ||
-          Boolean(
-            await findControlledMailImport(
-              databaseForTransaction(tx),
-              input.mailboxId,
-            ),
-          ))
-      )
+      if (!(await canAdmitAutomaticMailImport(tx, input, controlled)))
         return [];
       if (input.parentRunId)
         await assertRunParent(tx, input.parentRunId, {
@@ -1842,6 +1874,13 @@ export async function importPendingEmails(
     claim?: Pick<Claim, "deadline">;
   } = {},
 ) {
+  if (!(await hasMailImportRunCapacity(db))) {
+    return {
+      errors: [],
+      after: options.after ?? null,
+      resume: options.resume ?? null,
+    };
+  }
   const transaction: PassPageTransaction = (work) =>
     withPassPageTransaction(
       db,
@@ -1894,8 +1933,10 @@ export async function importPendingEmails(
   const finished = new Set(checkpoint.finished);
   const timedOut = new Set(checkpoint.timedOut);
   const pageIds = sql`${emailTable.id} = ANY(${uuidArrayParam(page.map(({ id }) => id))})`;
-  const admit = (input: MailImportAdmission) => {
+  const admit = async (input: MailImportAdmission) => {
     checkPassPageTime(options.claim);
+    if (!(await hasMailImportRunCapacity(db)))
+      throw new MailImportCapacityReachedError();
     return admitMailImport(db, input, options.claim);
   };
   const recordItemError = (id: string, error: unknown) => {
@@ -1945,6 +1986,7 @@ export async function importPendingEmails(
         await admitItems(items);
         for (const row of items) finished.add(key(row));
       } catch (error) {
+        if (error instanceof MailImportCapacityReachedError) throw error;
         rethrowPassPageControl(error);
         if (items.length === 1) {
           recordItemError(items[0]!.id, error);
@@ -2551,7 +2593,11 @@ export async function importPendingEmails(
       });
     }
   } catch (error) {
-    if (!(error instanceof PassPageBudgetError)) throw error;
+    if (
+      !(error instanceof PassPageBudgetError) &&
+      !(error instanceof MailImportCapacityReachedError)
+    )
+      throw error;
     return {
       errors,
       after: options.after ?? null,

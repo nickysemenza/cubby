@@ -51,6 +51,7 @@ export const kernelWaitCause = z.enum([
   "device",
   "quiet_hours",
   "gate_contention",
+  "coordinator_slots_full",
 ]);
 export type KernelWaitCause = z.infer<typeof kernelWaitCause>;
 
