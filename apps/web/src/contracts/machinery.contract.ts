@@ -7,7 +7,6 @@ import {
   drainProgress,
 } from "@cubby/schemas/kernel/background-work";
 import { machinery } from "@cubby/schemas/kernel/machinery";
-import { schedulerStatus } from "@cubby/schemas/kernel/scheduler-status";
 import {
   decisionChannel,
   decisionKind,
@@ -21,7 +20,6 @@ import {
 } from "@cubby/schemas/kernel/work";
 import { workFlow } from "@cubby/schemas/kernel/work-flow";
 import { healthDigest } from "@cubby/schemas/observability";
-import { PASS_KEY_MAX_LENGTH } from "@cubby/schemas/queue-messages";
 import { scheduledJobs } from "@cubby/schemas/scheduled-jobs";
 import { workCauseKey, workCauseOrder } from "@cubby/schemas/work-queue";
 import { z } from "zod";
@@ -120,32 +118,6 @@ export const machineryContract = defineContract(
       input: z.strictObject({}),
       output: scheduledJobs,
       cache: { tags: [], profile: "live-status" },
-    }),
-    schedulerStatus: query({
-      description:
-        "Read the live fair-share queue scheduler state: write-gate lane load, ScopeDirty queues, Ask queues and WDRR batch previews, Durable Object pass slots, and recent pass runs.",
-      input: z.strictObject({}),
-      output: schedulerStatus,
-      cache: { tags: [], profile: "live-status" },
-    }),
-    promotePass: mutation({
-      description:
-        "Promote a scheduled Durable Object pass to immediate priority and wake the scheduler.",
-      input: z.strictObject({
-        name: z.string().min(1).max(160),
-        key: z.string().min(1).max(PASS_KEY_MAX_LENGTH),
-      }),
-      output: z.object({ promoted: z.boolean() }),
-      invalidates: ["runOnly"],
-    }),
-    retryPass: mutation({
-      description: "Retry a waiting or failed Durable Object pass immediately.",
-      input: z.strictObject({
-        name: z.string().min(1).max(160),
-        key: z.string().min(1).max(PASS_KEY_MAX_LENGTH),
-      }),
-      output: z.object({ retried: z.boolean() }),
-      invalidates: ["runOnly"],
     }),
     drainNow: mutation({
       description:

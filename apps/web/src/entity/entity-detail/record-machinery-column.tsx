@@ -53,7 +53,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { DetailActivity } from "./detail-activity";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { recordStateOf } from "./record-header";
-import { RecordLensMarkers } from "./record-lens-markers";
 import {
   QualityIssueLink,
   QualityResult,
@@ -584,7 +583,6 @@ function TechnicalDetailsSection<E extends GenericDetailEntity>({
         }
       >
         <div className="mt-2 grid min-w-0 gap-3">
-          <RecordLensMarkers entity={entity} record={record} />
           {machinery ? (
             <p className="font-mono text-2xs text-muted-foreground tabular-nums">
               {machineryCountLine(machinery)}

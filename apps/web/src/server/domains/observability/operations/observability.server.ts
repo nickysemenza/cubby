@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/observability";
 
 import { observabilityContract } from "~/contracts/observability.contract";
-import { readFundingWaits } from "~/server/ai/funding-wait";
 import { getShopAccountNamespace } from "~/server/cf-env";
 import {
   calendarFeedOrigin,
@@ -14,7 +13,6 @@ import {
 import { markActivitySeen } from "~/server/domains/observability/repo/activity-digest";
 import { readFinanceAnomalies } from "~/server/domains/observability/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";
-import { readNocTopology } from "~/server/domains/observability/repo/noc-topology";
 import { readQualityOverview } from "~/server/domains/observability/repo/quality";
 import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
 import { readSourcesOverview } from "~/server/domains/observability/repo/sources";
@@ -51,21 +49,6 @@ export const observabilityHandlers = implementOperationDomain(
     financeAnomalies: (ctx) => readFinanceAnomalies(ctx.db),
     recordTrace: async (ctx, input) =>
       readRecordTrace(ctx.db, input.id, (await ctx.currentParty())?.id ?? null),
-    nocTopology: (ctx, input) => {
-      const inspectCalendar = async () => {
-        const origin = calendarFeedOrigin(ctx.headers);
-        const state = origin && (await externalCalendarFeedStateFor(origin));
-        return state ? state.inspect() : null;
-      };
-      return readNocTopology(
-        input,
-        () => ctx.db,
-        shopGate,
-        inspectCalendar,
-        readFundingWaits,
-        (db) => readAllProviderGates(db, inspectCalendar),
-      );
-    },
     sourcesOverview: (ctx, input) =>
       readWithNightSnapshot(
         "sources",

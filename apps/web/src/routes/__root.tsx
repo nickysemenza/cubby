@@ -19,7 +19,6 @@ import {
   markCommandMenuOpen,
   preloadCommandMenu,
 } from "~/features/command-menu/command-menu-loader";
-import { MachineryLens } from "~/features/performance/machinery-lens";
 import { AppFooter } from "~/features/shell/app-footer";
 import { AuthenticatedAppShell } from "~/features/shell/authenticated-app-shell";
 import { MainNav } from "~/features/shell/main-nav";
@@ -250,7 +249,6 @@ function RootComponent() {
           {!nativeWorkspace && <CommandMenuHost ref={menu} />}
           <Toaster />
           <ErrorDetailsDialogHost />
-          {!nativeWorkspace && <MachineryLens />}
           <DevtoolsWrapper />
         </Provider>
       </TooltipProvider>

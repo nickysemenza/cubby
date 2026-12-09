@@ -18,7 +18,7 @@ import { LazyTooltip } from "~/ui/primitives/tooltip";
 /**
  * How each kernel stage draws, everywhere it draws (ADR 0029 section 10). The
  * one table behind `StateBadge`, `EnumPill` status chips, list stage cells,
- * NOC dots and search-state glyphs; no surface keeps its own stage colours.
+ * and search-state glyphs; no surface keeps its own stage colours.
  *
  * - `glyph`: the mark's shape, so states never differ by colour alone.
  * - `tone`: the label's text colour beside the mark (on `fill` when filled).

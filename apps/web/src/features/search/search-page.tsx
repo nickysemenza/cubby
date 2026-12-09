@@ -34,7 +34,6 @@ import {
 } from "~/entity/presentation/search-facts";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
-import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { splitHighlightTerms } from "~/ui/primitives/highlight-match";
@@ -70,7 +69,7 @@ import {
   useExpandedFamilies,
   useProductFamilyDetails,
 } from "./product-family";
-import { SearchDiagnosticsBar, SearchScoreChips } from "./search-diagnostics";
+import { SearchDiagnosticsBar } from "./search-diagnostics";
 import { SearchInspectorPane } from "./search-inspector-pane";
 import { searchScopeCounts, SearchScopeStrip } from "./search-scope-strip";
 import { SearchServiceNotice } from "./search-service-notice";
@@ -153,7 +152,7 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
   const { onRowClick, onRowHover, onRowHoverEnd, PreviewSheet } =
     useEntityPreview();
   const [draft, setDraft] = useState(query);
-  const machinery = useMachineryLens();
+  const [timingsOn, setTimingsOn] = useState(false);
   const [inventoryOnly, setInventoryOnly] = useState(false);
   const timeline = useSearchLaneTiming(draft, type);
   const [mode, setMode] = useState<SearchMode>("all");
@@ -487,17 +486,16 @@ export function SearchPage({ query = "", type }: SearchPageProps) {
             )}
             <Button
               size="sm"
-              variant={machinery.on ? "secondary" : "ghost"}
+              variant={timingsOn ? "secondary" : "ghost"}
               type="button"
-              title="Toggle Machinery lens (⌘⇧.)"
-              aria-pressed={machinery.on}
-              onClick={machinery.toggle}
+              aria-pressed={timingsOn}
+              onClick={() => setTimingsOn((value) => !value)}
             >
               <GaugeIcon className="size-3.5" />
               Timings
             </Button>
           </div>
-          {machinery.on && (
+          {timingsOn && (
             <SearchDiagnosticsBar
               lanes={laneMetrics}
               countsByKind={countsByKind}
@@ -1120,7 +1118,6 @@ function SearchResults({
   onPrefetchEnd: SearchPreviewHandler;
   emptyHint?: string;
 }) {
-  const { on: machineryOn } = useMachineryLens();
   const families = useExpandedFamilies();
   const feedback = getSearchResultsFeedback({
     isLoading,
@@ -1152,7 +1149,6 @@ function SearchResults({
           <ProductSearchRow
             key={group.key}
             expanded={families.isExpanded(group.key)}
-            machineryOn={machineryOn}
             selected={selectedKey === group.key}
             group={group}
             queryTerms={queryTerms}
@@ -1166,7 +1162,6 @@ function SearchResults({
         ) : (
           <SearchRow
             key={group.key}
-            machineryOn={machineryOn}
             selected={selectedKey === group.key}
             group={group}
             queryTerms={queryTerms}
@@ -1183,7 +1178,6 @@ function SearchResults({
 }
 
 function SearchRow({
-  machineryOn,
   group,
   selected,
   queryTerms,
@@ -1194,7 +1188,6 @@ function SearchRow({
   onPrefetchEnd,
 }: {
   group: Extract<SearchResultGroup, { kind: "entity" }>;
-  machineryOn: boolean;
   selected: boolean;
   queryTerms: readonly string[];
   reserveToggleSlot: boolean;
@@ -1255,7 +1248,6 @@ function SearchRow({
           <HighlightMatch text={item.title} terms={queryTerms} />
         </Link>
         <SearchMatchOrigin hit={item} />
-        {machineryOn && <SearchScoreChips group={group} />}
         {subtitleParts.length > 0 ? (
           <span className="block truncate text-xs text-muted-foreground">
             <HighlightMatch
@@ -1345,7 +1337,6 @@ function ProductFamilyLinks({
 }
 
 function ProductSearchRow({
-  machineryOn,
   expanded,
   selected,
   group,
@@ -1358,7 +1349,6 @@ function ProductSearchRow({
   onToggle,
 }: {
   expanded: boolean;
-  machineryOn: boolean;
   selected: boolean;
   group: ProductSearchGroup;
   queryTerms: readonly string[];
@@ -1433,7 +1423,6 @@ function ProductSearchRow({
             <HighlightMatch text={group.primary.title} terms={queryTerms} />
           </Link>
           <SearchMatchOrigin hit={group.bestMatch} />
-          {machineryOn && <SearchScoreChips group={group} />}
           {summaryParts.length > 0 ? (
             <span className="block truncate text-xs text-muted-foreground">
               <HighlightMatch

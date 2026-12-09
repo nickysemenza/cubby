@@ -90,7 +90,7 @@ function BankBalanceSheet({ bank }: { bank: Bank }) {
 
 /** How much attached evidence search can reach: photo vectors, PDF text, record text vectors. */
 function AttachmentSearch({ attachments: a }: { attachments: Attachments }) {
-  // Match Architecture NOC's eligible-photo denominator so uploaded PDFs and
+  // Count only eligible photos so uploaded PDFs and
   // non-photo rows in `totalImages` are never counted as queued photos.
   const photoTotal =
     a.photoVectorsReady +

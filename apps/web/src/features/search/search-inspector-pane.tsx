@@ -27,12 +27,9 @@ import {
   useProductFamilyDetails,
 } from "~/features/search/product-family";
 import { copyText } from "~/lib/clipboard";
-import { useMachineryLens } from "~/lib/hooks/use-machinery-lens";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
-
-import { SearchScoreChips } from "./search-diagnostics";
 
 const PREVIEW_DWELL_MS = 180;
 
@@ -52,7 +49,6 @@ export function SearchInspectorPane({
   variant?: "command" | "page";
   className?: string;
 }) {
-  const { on: machineryOn } = useMachineryLens();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const activeProduct: ProductSearchGroup | null =
     group?.kind === "product" ? group : null;
@@ -196,23 +192,6 @@ export function SearchInspectorPane({
           </div>
         )}
 
-        {machineryOn && (
-          <section
-            aria-label="Search provenance"
-            className="space-y-1 rounded-sm border border-border bg-muted/20 px-2.5 py-2 text-xs"
-          >
-            <h4 className="font-medium">Search provenance</h4>
-            <p className="font-mono">
-              {matchHit.matchKind} · {matchHit.matchReason}
-            </p>
-            <SearchScoreChips group={group} />
-            {matchHit.matchTerms.length > 0 && (
-              <p className="font-mono break-words text-muted-foreground">
-                Terms · {matchHit.matchTerms.join(" · ")}
-              </p>
-            )}
-          </section>
-        )}
         {showMatchCallout ? (
           <div className="rounded-sm border border-border/80 bg-background/80 px-2.5 py-2 text-xs">
             <div className="text-2xs font-medium text-muted-foreground">

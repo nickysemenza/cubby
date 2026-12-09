@@ -75,24 +75,6 @@ const SOURCES_CATEGORIES = new Set([
   "vendor",
 ]);
 
-const NOC_CATEGORIES = new Set([
-  "email",
-  "expense",
-  "financialTransaction",
-  "machinery",
-  "product",
-  "providerGate",
-  "purchase",
-  "run",
-  "shipment",
-  "shopOrder",
-  "sourceTransactionRecord",
-  "transactionImport",
-  "vendor",
-  "workItem",
-  "workQueue",
-]);
-
 const PULSE_CATEGORIES = new Set([
   "calendar",
   "email",
@@ -215,21 +197,6 @@ export class DatabaseFreshnessDurableObject
       } else {
         this.snapshots.exec(
           "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='sources'",
-          at,
-        );
-      }
-    }
-
-    if (categories.some((category) => NOC_CATEGORIES.has(category))) {
-      if (backgroundChurnOnly) {
-        this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'noc:%' AND (computed_at='' OR computed_at<=?)",
-          at,
-          backgroundCutoff,
-        );
-      } else {
-        this.snapshots.exec(
-          "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key LIKE 'noc:%'",
           at,
         );
       }

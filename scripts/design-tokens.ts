@@ -89,8 +89,8 @@ interface TokenColorGroupDef {
   readonly roles: readonly ColorRoleName[];
 }
 
-// Single source of truth for how Sunroom colour tokens group in Web (/system/ui)
-// and Apple (DesignSystemKitchenSinkView). Every key in tokens.json must appear
+// Single source of truth for how Sunroom colour tokens group in Apple
+// (DesignSystemKitchenSinkView). Every key in tokens.json must appear
 // in exactly one group; adding a color fails `pnpm check:design-tokens` until grouped.
 const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
   {
@@ -262,59 +262,14 @@ function assertColorGroupsCoverAll(colors: Record<string, ColorRole>) {
   }
 }
 
-export function renderCatalogJson(values: Record<string, string>) {
-  const pxValue = (token: string) => {
-    const raw = values[token];
-    if (!raw || !/^\d+px$/.test(raw)) {
-      throw new Error(`Invalid metric ${token}: ${raw}`);
-    }
-    return Number(raw.slice(0, -2));
-  };
-  const json = `${JSON.stringify(
-    {
-      colorGroups: TOKEN_COLOR_GROUPS.map((group) => ({
-        id: group.id,
-        label: group.label,
-        rule: group.rule,
-        names: [...group.roles],
-      })),
-      radii: RADIUS_STEPS.map(([name, token]) => ({
-        name,
-        token,
-        value: values[token],
-        px: pxValue(token),
-      })),
-      spaces: SPACE_STEPS.map(([name, token]) => ({
-        name,
-        token,
-        value: values[token],
-        px: pxValue(token),
-      })),
-    },
-    null,
-    2,
-  )}\n`;
-  // Match oxfmt's single-line collapse for short string arrays so `--check` agrees with formatted output.
-  return json.replace(
-    /^([ ]+"names": )\[\n((?:[ ]+"[^"]+",?\n)+)[ ]+\]/gm,
-    (whole, prefix: string, body: string) => {
-      const items = [...body.matchAll(/"([^"]+)"/g)].map((m) =>
-        JSON.stringify(m[1]),
-      );
-      const inline = `${prefix}[${items.join(", ")}]`;
-      return inline.length <= 80 ? inline : whole;
-    },
-  );
-}
-
 export function renderBrandCss(
   roles: Record<string, ColorRole>,
   values: Record<string, string>,
 ) {
   const lines = [
     "/* Generated from tokens.json. Edit the source and run pnpm generate. */",
-    "/* A nested data-theme subtree re-scopes either palette (the /system/ui",
-    "   side-by-side panes), so a Light pane renders inside Warm Dark and back. */",
+    "/* A nested data-theme subtree re-scopes either palette, so a Light pane",
+    "   renders inside Warm Dark and back. */",
     ":root,",
     '[data-theme="light"] {',
     ...Object.entries(roles).map(
@@ -722,11 +677,6 @@ function main() {
   sync(
     join(root, "packages/design-tokens/brand.css"),
     renderBrandCss(colors, values),
-    check,
-  );
-  sync(
-    join(root, "packages/design-tokens/catalog.json"),
-    renderCatalogJson(values),
     check,
   );
   sync(

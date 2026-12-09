@@ -47,7 +47,6 @@ import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work
  */
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readScheduledJobs } from "~/server/domains/work/repo/scheduled-jobs";
-import { readSchedulerStatus } from "~/server/domains/work/repo/scheduler-status-read";
 import {
   isStandingFactAnswer,
   recordStandingFact,
@@ -862,28 +861,6 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
   healthDigest: async (ctx) => healthDigest.parse(await memberPulse(ctx)),
   scheduledJobs: (context) =>
     workRead(context.db, (db) => readScheduledJobs(db)),
-  schedulerStatus: (context) =>
-    workRead(context.db, (db) => readSchedulerStatus(db)),
-  promotePass: async (context, input) => {
-    requireMemberControl(context.actorContext);
-    const stub = getHouseholdMachineryStub();
-    if (!stub) {
-      throw new Error("Household machinery binding is unavailable.");
-    }
-    return retryDoCall(() => stub.promotePass(input.name, input.key), {
-      maxAttempts: 2,
-    });
-  },
-  retryPass: async (context, input) => {
-    requireMemberControl(context.actorContext);
-    const stub = getHouseholdMachineryStub();
-    if (!stub) {
-      throw new Error("Household machinery binding is unavailable.");
-    }
-    return retryDoCall(() => stub.retryPass(input.name, input.key), {
-      maxAttempts: 2,
-    });
-  },
   workFlow: (context, input) =>
     workRead(context.db, async (db) => {
       const { registry } = await productionKernel();

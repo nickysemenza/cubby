@@ -1,6 +1,6 @@
 /* Generated from tokens.json. Edit the source and run pnpm generate. */
-/* A nested data-theme subtree re-scopes either palette (the /system/ui
-   side-by-side panes), so a Light pane renders inside Warm Dark and back. */
+/* A nested data-theme subtree re-scopes either palette, so a Light pane
+   renders inside Warm Dark and back. */
 :root,
 [data-theme="light"] {
   --brand-foreground: #1a1916;

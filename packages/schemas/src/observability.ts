@@ -1,12 +1,10 @@
 import { z } from "zod";
-import { WAYFINDING_DOMAINS } from "./entity-definitions/definition";
 import {
   ledgerPartyShortcode,
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
 import { providerGateState } from "./provider-gate";
-import { scheduledJobs } from "./scheduled-jobs";
 const count = z.int().nonnegative();
 const meta = z.object({
   computedAt: z.iso.datetime().nullable(),
@@ -268,116 +266,6 @@ export const qualityOverview = z.object({
 });
 export type SourcesOverview = z.infer<typeof sourcesOverview>;
 export type QualityOverview = z.infer<typeof qualityOverview>;
-
-const nocWindow = z.enum(["24h", "7d", "30d", "all"]);
-export const nocTopologyInput = z.strictObject({
-  window: nocWindow.default("7d"),
-  vendorId: vendorShortcode.optional(),
-  forceRefresh: z.boolean().optional(),
-});
-const stageId = z.enum([
-  "sources",
-  "runtime",
-  "pipelines",
-  "entities",
-  "projections",
-]);
-const pct = z.number().min(0).max(100);
-const fact = z.object({ label: z.string(), value: z.string() });
-const node = z.object({
-  id: z.string(),
-  stageId,
-  title: z.string(),
-  subtitle: z.string(),
-  domain: z.enum([...WAYFINDING_DOMAINS, "system"]),
-  verdict: z.enum([
-    "healthy",
-    "progressing",
-    "waiting",
-    "held",
-    "stalled",
-    "needs_you",
-  ]),
-  primaryMetric: z.string(),
-  deltaLabel: z.string(),
-  qualityMetric: z.string(),
-  completenessPct: pct.nullable(),
-  meter: z.object({ done: pct, active: pct, warn: pct, err: pct, drop: pct }),
-  tags: z.array(z.string()),
-  healthTags: z.array(z.string()),
-  qualityTags: z.array(z.string()),
-  facts: z.array(fact),
-  breakdown: z.array(
-    fact.extend({ tone: z.enum(["default", "warn", "err", "ok"]).optional() }),
-  ),
-  drillLink: z.string(),
-  scheduledJobs: scheduledJobs.optional(),
-});
-export const nocTopologyData = z.object({
-  neonState: z.enum(["sleeping", "awake"]),
-  availableVendors: z
-    .array(
-      z.object({
-        shortcode: vendorShortcode,
-        name: z.string(),
-        emailCount: count,
-        purchaseCount: count,
-      }),
-    )
-    .max(30),
-  stages: z.array(z.object({ id: stageId, title: z.string() })).length(5),
-  nodes: z.array(node),
-  edges: z.array(
-    z.object({
-      id: z.string(),
-      source: z.string(),
-      target: z.string(),
-      volume: count,
-      active: z.boolean(),
-      label: z.string(),
-      funnel: z
-        .object({ kept: count, disregarded: count, failed: count })
-        .nullable(),
-      dropReasons: z.array(
-        z.object({ reason: z.string(), count, link: z.string() }),
-      ),
-      proofClass: z.string().nullable(),
-    }),
-  ),
-  neonTimeline: z
-    .array(
-      z.object({
-        hourPacific: z.int().min(0).max(23),
-        wakes: count,
-        maxAcquireMs: z.number().nonnegative(),
-        quietHour: z.boolean(),
-        quietNoProgressClaims: count.default(0),
-        unexpectedQuietWake: z.boolean(),
-      }),
-    )
-    .length(24),
-  neonTimelineObserved: z.boolean(),
-  providerGates: z.array(providerGateState).default([]),
-  summary: z.object({
-    activeRuns: count,
-    stalledRuns: count,
-    needsYouCount: count,
-    openQualityChecks: count,
-    upstream429Count: count,
-    quietHeldCount: count,
-    nextScheduledLabel: z.string(),
-  }),
-});
-export const nocTopology = z.object({
-  meta: meta.extend({
-    window: nocWindow,
-    vendorId: vendorShortcode.nullable(),
-  }),
-  data: nocTopologyData.nullable(),
-});
-export type NocTopology = z.infer<typeof nocTopology>;
-export type NocTopologyData = z.infer<typeof nocTopologyData>;
-export type NocTopologyInput = z.input<typeof nocTopologyInput>;
 
 const stamp = z.iso.datetime().nullable();
 const textOrNull = z.string().nullable();

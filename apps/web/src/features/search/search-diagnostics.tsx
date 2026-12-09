@@ -1,11 +1,8 @@
-import type { SearchResultGroup } from "@cubby/schemas/search";
 import { useState } from "react";
 
 import { copyTextWithToast } from "~/lib/clipboard";
-import { roundTo } from "~/lib/round-to";
 import { Button } from "~/ui/primitives/button";
 import { Spinner } from "~/ui/primitives/spinner";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { SearchLaneId, SearchLaneMetrics } from "./use-search-lane-timing";
 
@@ -30,45 +27,27 @@ const countFields = [
 ] as const;
 const chipClass = "rounded-sm bg-muted px-1 text-xs text-muted-foreground";
 const ms = (value: number) => `${Math.round(value)}ms`;
-const shortLabels = {
-  lexical: "Lex",
-  semantic: "Sem",
-  photos: "Photos",
-  documents: "Docs",
-};
 
-function LaneTiming({
-  lane,
-  compact = false,
-}: {
-  lane: SearchLaneMetrics;
-  compact?: boolean;
-}) {
+function LaneTiming({ lane }: { lane: SearchLaneMetrics }) {
   const d = lane.diagnostics;
   const cache = d?.cacheStatus && cacheLabels[d.cacheStatus];
   const info = [
     lane.detail === "Client cache" ? "client cache" : undefined,
     d && `${ms(d.totalMs)} srv`,
-    compact && cache,
-    compact && d?.directCount !== undefined && `${d.directCount} direct`,
   ].filter(Boolean);
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap">
-      <strong className="font-medium text-foreground">
-        {compact ? shortLabels[lane.id] : lane.label}
-      </strong>
+      <strong className="font-medium text-foreground">{lane.label}</strong>
       {lane.state === "pending" && (
         <Spinner size="sm" className="motion-reduce:animate-none" />
       )}
       {lane.state !== "ready" && <span>{lane.state}</span>}
       {lane.clientMs !== null && <span>{ms(lane.clientMs)}</span>}
       {info.length > 0 && (
-        <span className="text-muted-foreground">
-          {compact ? `(${info.join(" · ")})` : `· ${info.join(" · ")}`}
-        </span>
+        <span className="text-muted-foreground">· {info.join(" · ")}</span>
       )}
-      {!compact && cache && <span className={chipClass}>{cache}</span>}
-      {!compact && d && <span className={chipClass}>{d.readPolicy}</span>}
+      {cache && <span className={chipClass}>{cache}</span>}
+      {d && <span className={chipClass}>{d.readPolicy}</span>}
       {d?.usedFuzzy && (
         <span className="rounded-sm bg-warning-surface px-1 text-warning-ink">
           Fuzzy fallback · {d.fuzzyCount ?? 0} rows
@@ -259,77 +238,5 @@ export function SearchDiagnosticsBar({
         />
       )}
     </section>
-  );
-}
-
-export function SearchDiagnosticsCompactBar({
-  lanes,
-  countsByKind,
-}: DiagnosticsProps) {
-  return (
-    <Disclosure
-      trace
-      className="min-w-0 border-t border-border bg-muted/20 px-3 py-1 font-mono text-xs tabular-nums"
-      summary={
-        <span className="block overflow-x-auto whitespace-nowrap">
-          <span className="sr-only">Inspect search timings </span>
-          {lanes.map((lane, index) => (
-            <span key={lane.id}>
-              {index > 0 && " · "}
-              <LaneTiming lane={lane} compact />
-            </span>
-          ))}
-        </span>
-      }
-    >
-      <div className="max-h-48 overflow-y-auto">
-        {lanes.map((lane) => (
-          <LaneDetails
-            key={lane.id}
-            lane={lane}
-            countsByKind={lane.id === "lexical" ? countsByKind : undefined}
-          />
-        ))}
-      </div>
-    </Disclosure>
-  );
-}
-
-export function SearchScoreChips({ group }: { group: SearchResultGroup }) {
-  const hit = group.kind === "product" ? group.bestMatch : group.primary;
-  const scores = hit.scores;
-  const role =
-    group.kind === "product"
-      ? group.matchedActivity.some((activity) => activity.id === hit.id)
-        ? "activity"
-        : "anchor"
-      : group.linkedProduct
-        ? "activity"
-        : undefined;
-  const chips = [
-    scores?.tier !== undefined && `T${scores.tier}`,
-    scores?.textRank !== undefined && `ts ${roundTo(scores.textRank, 3)}`,
-    scores?.trigramSimilarity !== undefined &&
-      `sim ${roundTo(scores.trigramSimilarity, 3)}`,
-    scores?.vectorSimilarity !== undefined &&
-      `vec ${roundTo(scores.vectorSimilarity, 3)}`,
-    scores?.rerankScore !== undefined && `rr ${roundTo(scores.rerankScore, 3)}`,
-    hit.matchField,
-    role,
-  ];
-  return (
-    <span
-      aria-label="Score provenance"
-      className="flex flex-wrap gap-1 font-mono tabular-nums"
-    >
-      {chips.map(
-        (value) =>
-          value && (
-            <span className={chipClass} key={value}>
-              {value}
-            </span>
-          ),
-      )}
-    </span>
   );
 }

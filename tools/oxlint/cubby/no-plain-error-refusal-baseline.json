@@ -29,7 +29,7 @@
   "apps/web/src/server/domains/transaction-import/operations/source-transaction-record.server.ts": 1,
   "apps/web/src/server/domains/usda-food/operations/usda.server.ts": 1,
   "apps/web/src/server/domains/usda-release/operations/durable-object.ts": 3,
-  "apps/web/src/server/domains/work/operations/machinery.server.ts": 3,
+  "apps/web/src/server/domains/work/operations/machinery.server.ts": 1,
   "apps/web/src/server/generic/field-explanation/operations/field-explanation.server.ts": 10,
   "apps/web/src/server/generic/problems/operations/problem-public-read.ts": 2,
   "apps/web/src/server/generic/problems/operations/problems.server.ts": 1
