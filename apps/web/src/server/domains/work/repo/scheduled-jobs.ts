@@ -11,7 +11,8 @@ import {
   QUIET_HOURS_START,
 } from "@cubby/shared/client-constants";
 import { createLogger } from "@cubby/worker-tracing";
-import { sql } from "drizzle-orm";
+import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
+import { sql, type SQL } from "drizzle-orm";
 
 import {
   householdDateTime,
@@ -23,15 +24,14 @@ import {
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { machineryErrorText } from "~/server/kernel/error-presentation";
-import { isoText } from "~/server/kernel/sql-time";
-import { passWork } from "~/server/kernel/work-state";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getHouseholdMachineryStub } from "~/server/machinery/client";
+import {
+  getCronGateStub,
+  readCronGateStatus,
+} from "~/server/machinery/cron-gate/client";
 import type {
-  ScheduledPassEntry,
-  ScheduleStateSnapshot,
-} from "~/server/machinery/household/rpc";
+  CronGateJobRecord,
+  CronGateStatus,
+} from "~/server/machinery/cron-gate/rpc";
 import {
   DAILY_MAINTENANCE_STAGGER_MINUTES,
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
@@ -46,6 +46,19 @@ const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
   ...LIVE_SCHEDULED_JOB_DESCRIPTORS,
   ...STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
 ];
+
+const ERROR_TEXT_MAX_CHARS = 16 * 1024;
+
+/** A `timestamp` as ISO text with `Z`; raw driver strings carry no zone. */
+const isoText = (expression: SQL): SQL =>
+  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+/** Credentials are scrubbed before the diagnostic length cap. */
+const errorText = (raw: string | null | undefined) =>
+  raw ? scrubErrorMessage(raw).slice(0, ERROR_TEXT_MAX_CHARS) : null;
+
+const msIso = (ms: number | null) =>
+  ms === null ? null : new Date(ms).toISOString();
 
 type RecentRunRow = {
   purpose: string;
@@ -63,83 +76,61 @@ const JOB_RUN_PURPOSES: Partial<Record<string, string>> = {
   "shop-sync": runPurpose.enum.shop_sync,
 };
 
-function summarizePassRuns(runs: readonly RecentRunRow[]) {
+function summarizeJobRuns(runs: readonly RecentRunRow[]) {
   const active = runs.filter((run) => run.failureCode !== "user_cancelled");
   const latest = active[0];
   if (!latest) return null;
 
   let consecutiveFailures = 0;
   for (const run of active) {
-    if (run.status === "failed" || run.status === "dispatch_failed") {
-      consecutiveFailures += 1;
-    } else {
-      break;
-    }
+    if (run.status !== "failed" && run.status !== "dispatch_failed") break;
+    consecutiveFailures += 1;
   }
-
-  const lastCompletedAt =
-    active.find((run) => run.status === "completed")?.endedAt ?? null;
+  const base = { latestStartedAt: latest.startedAt, waitCause: null };
+  const rawError = errorText(latest.dispatchError ?? latest.failureCode);
 
   if (consecutiveFailures > 0) {
-    const rawError =
-      machineryErrorText(latest.dispatchError ?? latest.failureCode) ??
-      latest.status;
-    const lastError =
-      consecutiveFailures > 1
-        ? `${consecutiveFailures} consecutive ${latest.purpose} runs failed (latest ${latest.shortcode}): ${rawError}`
-        : `${latest.purpose} run ${latest.shortcode} failed: ${rawError}`;
+    const detail = rawError ?? latest.status;
     return {
+      ...base,
       outcome: "failed" as const,
       consecutiveFailures,
-      latestStartedAt: latest.startedAt,
-      lastCompletedAt,
-      waitCause: null,
-      lastError,
+      lastError:
+        consecutiveFailures > 1
+          ? `${consecutiveFailures} consecutive ${latest.purpose} runs failed (latest ${latest.shortcode}): ${detail}`
+          : `${latest.purpose} run ${latest.shortcode} failed: ${detail}`,
     };
   }
-
   if (latest.status === "paused_auth") {
-    const rawError =
-      machineryErrorText(latest.dispatchError ?? latest.failureCode) ??
-      "Authorization required";
     return {
+      ...base,
       outcome: "failed" as const,
       consecutiveFailures: 1,
-      latestStartedAt: latest.startedAt,
-      lastCompletedAt,
       waitCause: latest.failureCode ?? latest.status,
-      lastError: `${latest.purpose} run ${latest.shortcode} paused for auth: ${rawError}`,
+      lastError: `${latest.purpose} run ${latest.shortcode} paused for auth: ${rawError ?? "Authorization required"}`,
     };
   }
-
   if (latest.status === "running") {
     return {
+      ...base,
       outcome: "running" as const,
       consecutiveFailures: 0,
-      latestStartedAt: latest.startedAt,
-      lastCompletedAt,
-      waitCause: null,
       lastError: null,
     };
   }
-
   if (latest.status === "paused" || latest.status === "needs_review") {
     return {
+      ...base,
       outcome: "waiting" as const,
       consecutiveFailures: 0,
-      latestStartedAt: latest.startedAt,
-      lastCompletedAt,
       waitCause: latest.failureCode ?? latest.status,
-      lastError: machineryErrorText(latest.dispatchError ?? latest.failureCode),
+      lastError: rawError,
     };
   }
-
   return {
+    ...base,
     outcome: "done" as const,
     consecutiveFailures: 0,
-    latestStartedAt: latest.startedAt,
-    lastCompletedAt,
-    waitCause: null,
     lastError: null,
   };
 }
@@ -153,38 +144,20 @@ function nextHourlyTick(now: Date): Date {
   return quietHoursEnd(hour) ?? hour;
 }
 
-async function readMachinerySchedule(): Promise<{
-  passes: ScheduledPassEntry[];
-  schedule: ScheduleStateSnapshot | null;
-  available: boolean;
-}> {
-  const stub = getHouseholdMachineryStub();
-  if (!stub) return { passes: [], schedule: null, available: false };
+async function readCronGate(): Promise<CronGateStatus | null> {
+  const stub = getCronGateStub();
+  if (!stub) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), DO_TIMEOUT_MS);
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), DO_TIMEOUT_MS);
     });
-    const result = await Promise.race([
-      Promise.all([
-        retryDoCall<ScheduledPassEntry[]>(() => stub.listScheduledPasses(), {
-          maxAttempts: 2,
-        }),
-        retryDoCall<ScheduleStateSnapshot>(() => stub.scheduleState(), {
-          maxAttempts: 2,
-        }),
-      ]),
-      timeout,
-    ]);
-    if (!result) {
-      log.warn("household machinery schedule read timed out");
-      return { passes: [], schedule: null, available: false };
-    }
-    const [passes, schedule] = result;
-    return { passes, schedule, available: true };
+    const status = await Promise.race([readCronGateStatus(stub), timeout]);
+    if (!status) log.warn("cron gate status read timed out");
+    return status;
   } catch (error) {
-    log.warn("household machinery schedule read failed", { error });
-    return { passes: [], schedule: null, available: false };
+    log.warn("cron gate status read failed", { error });
+    return null;
   } finally {
     clearTimeout(timer);
   }
@@ -197,30 +170,7 @@ const runOutcome = (status: string): ScheduledJobOutcome => {
   return "waiting";
 };
 
-function scheduledPassOutcome(
-  pass: ScheduledPassEntry,
-  nowMs: number,
-): ScheduledJobOutcome {
-  if (pass.state === "running" && passWork.leased(pass, nowMs)) {
-    return "running";
-  }
-  if (pass.state === "idle") {
-    return pass.lastDoneAt ? "done" : "never";
-  }
-  if (
-    pass.state === "failed" ||
-    passWork.exhausted(pass) ||
-    pass.lastError !== null
-  ) {
-    return "failed";
-  }
-  return "waiting";
-}
-
-function projectScheduledPass(
-  pass: ScheduledPassEntry,
-  nowMs: number,
-): Pick<
+type JobProjection = Pick<
   ScheduledJob,
   | "outcome"
   | "lastStartedAt"
@@ -231,23 +181,41 @@ function projectScheduledPass(
   | "waitCause"
   | "attempts"
   | "lastError"
-> {
-  const samples = pass.durationHistory.slice(-10);
-  const last = samples.at(-1);
-  const open = pass.state !== "idle";
+>;
+
+const EMPTY: Omit<JobProjection, "outcome"> = {
+  lastStartedAt: null,
+  lastDoneAt: null,
+  lastDurationMs: null,
+  durationHistoryMs: [],
+  availableAt: null,
+  waitCause: null,
+  attempts: null,
+  lastError: null,
+};
+
+function projectCronJob(record: CronGateJobRecord): JobProjection {
+  const { lastStartedAtMs: started, lastFinishedAtMs: finished } = record;
+  const durationMs =
+    started !== null && finished !== null && finished >= started
+      ? finished - started
+      : null;
+  const outcome: ScheduledJobOutcome =
+    record.lastStatus === "running"
+      ? "running"
+      : record.lastStatus === "error"
+        ? "failed"
+        : record.lastStatus === "ok"
+          ? "done"
+          : "never";
   return {
-    outcome: scheduledPassOutcome(pass, nowMs),
-    lastStartedAt:
-      pass.lastStartedAt ??
-      pass.admittedAt ??
-      (last ? new Date(Date.parse(last.at) - last.ms).toISOString() : null),
-    lastDoneAt: pass.lastDoneAt,
-    lastDurationMs: last ? Math.max(0, last.ms) : null,
-    durationHistoryMs: samples.map((sample) => Math.max(0, sample.ms)),
-    availableAt: open ? pass.nextDueAt : null,
-    waitCause: open ? pass.waitCause : null,
-    attempts: pass.attempts,
-    lastError: machineryErrorText(pass.lastError),
+    ...EMPTY,
+    outcome,
+    lastStartedAt: msIso(started),
+    lastDoneAt: record.lastStatus === "ok" ? msIso(finished) : null,
+    lastDurationMs: durationMs,
+    durationHistoryMs: durationMs === null ? [] : [durationMs],
+    lastError: errorText(record.lastError),
   };
 }
 
@@ -255,8 +223,8 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const now = new Date();
   const nowMs = now.getTime();
   const day = householdLocalDate(now);
-  const [machinery, recentRunsResult] = await Promise.all([
-    readMachinerySchedule(),
+  const [gate, recentRunsResult] = await Promise.all([
+    readCronGate(),
     repositoryQueries(db).execute<RecentRunRow>(sql`
       WITH ranked AS (
         SELECT purpose, shortcode, status,
@@ -275,8 +243,8 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       ORDER BY purpose, rn`),
   ]);
 
-  const passes = new Map(
-    machinery.passes.map((pass) => [`${pass.name}\u0000${pass.key}`, pass]),
+  const cronJobs = new Map<string, CronGateJobRecord>(
+    (gate?.jobs ?? []).map((job) => [job.jobKey, job]),
   );
   const runsByPurpose = new Map<string, RecentRunRow[]>();
   for (const row of recentRunsResult.rows) {
@@ -288,8 +256,9 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     runsByPurpose.get(runPurpose.enum.maintenance) ?? []
   ).slice(0, 10);
   const latestRun = maintenanceRuns[0];
-  const lastMailCheck = machinery.schedule?.lastMailCheckSlot ?? null;
-  const upkeepAdmitted = (machinery.schedule?.lastUpkeepDay ?? "") >= day;
+  const lastMailCheck = cronJobs.get("mailbox-discovery")?.lastSlot ?? null;
+  const upkeepAdmitted =
+    (cronJobs.get("daily-maintenance")?.lastSlot ?? "") >= day;
 
   const quietEnd = quietHoursEnd(now);
   const nextTickAt = nextMailCheck(now);
@@ -299,16 +268,8 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const nextMaintenanceAt = new Date(
     nextUpkeepAt.getTime() + DAILY_MAINTENANCE_STAGGER_MINUTES * 60_000,
   );
-
   const nextWatchdogAt = (() => {
-    const lastCheckedMs = machinery.schedule?.lastStaleRunCheckAt
-      ? Date.parse(machinery.schedule.lastStaleRunCheckAt)
-      : null;
-    const candidate = new Date(
-      lastCheckedMs !== null && Number.isFinite(lastCheckedMs)
-        ? Math.max(nowMs, lastCheckedMs + STALE_RUN_CHECK_INTERVAL_MS)
-        : nowMs + STALE_RUN_CHECK_INTERVAL_MS,
-    );
+    const candidate = new Date(nowMs + STALE_RUN_CHECK_INTERVAL_MS);
     return quietHoursEnd(candidate) ?? candidate;
   })();
 
@@ -322,141 +283,97 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     ).toISOString();
   };
 
-  const jobs = SCHEDULED_JOBS.map(
-    (job: ScheduledJobDescriptor): ScheduledJob => {
-      const base = {
-        key: job.key,
-        label: job.label,
-        description: job.description,
-        cadence: job.cadence,
-        carrier: job.carrier,
-        schedule: job.schedule,
-        quietHoursGated: job.quietHoursGated,
-        passName: job.passName,
-        nextRunAt: nextRunAt(job),
+  const projectJob = (job: ScheduledJobDescriptor): JobProjection => {
+    const record = cronJobs.get(job.key);
+    if (job.carrier === "run") {
+      if (!latestRun) {
+        return record ? projectCronJob(record) : { ...EMPTY, outcome: "never" };
+      }
+      const outcome = runOutcome(latestRun.status);
+      const durations = maintenanceRuns
+        .filter((run) => run.status === "completed" && run.durationMs !== null)
+        .map((run) => run.durationMs ?? 0)
+        .reverse();
+      const triggerFailed =
+        record?.lastStatus === "error" &&
+        (!latestRun.startedAt ||
+          record.updatedAtMs > Date.parse(latestRun.startedAt));
+      return {
+        ...EMPTY,
+        outcome: triggerFailed ? "failed" : outcome,
+        lastStartedAt: latestRun.startedAt,
+        lastDoneAt:
+          maintenanceRuns.find((run) => run.status === "completed")?.endedAt ??
+          null,
+        lastDurationMs: durations.at(-1) ?? null,
+        durationHistoryMs: durations,
+        waitCause:
+          !triggerFailed && outcome === "waiting" ? latestRun.status : null,
+        lastError: triggerFailed
+          ? errorText(record?.lastError)
+          : outcome === "failed"
+            ? errorText(latestRun.failureCode ?? latestRun.dispatchError)
+            : null,
       };
-      const empty = {
-        lastStartedAt: null,
-        lastDoneAt: null,
-        lastDurationMs: null,
-        durationHistoryMs: [],
-        availableAt: null,
-        waitCause: null,
-        attempts: null,
-        lastError: null,
+    }
+    if (job.carrier !== "pass") return { ...EMPTY, outcome: "unobserved" };
+
+    const runPurposeKey = JOB_RUN_PURPOSES[job.key];
+    const runSummary = runPurposeKey
+      ? summarizeJobRuns(runsByPurpose.get(runPurposeKey) ?? [])
+      : null;
+    // Jobs CronGateDO does not track keep no row Cubby can read.
+    if (!record && !runSummary) {
+      return { ...EMPTY, outcome: gate ? "never" : "unobserved" };
+    }
+    const projected = record
+      ? projectCronJob(record)
+      : { ...EMPTY, outcome: "never" as const };
+    if (!runSummary || projected.outcome === "failed") return projected;
+    if (runSummary.outcome === "failed") {
+      return {
+        ...projected,
+        outcome: "failed",
+        lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
+        waitCause: runSummary.waitCause ?? projected.waitCause,
+        attempts: runSummary.consecutiveFailures,
+        lastError: runSummary.lastError,
       };
-      if (job.key === "stall-watchdog") {
-        const checkedAt = machinery.schedule?.lastStaleRunCheckAt ?? null;
-        return {
-          ...base,
-          ...empty,
-          outcome: checkedAt
-            ? "done"
-            : machinery.available
-              ? "never"
-              : "unobserved",
-          lastStartedAt: checkedAt,
-          lastDoneAt: checkedAt,
-        };
-      }
-      if (job.carrier === "run") {
-        const triggerPass = job.passName
-          ? passes.get(`${job.passName}\u0000${job.passKey ?? "default"}`)
-          : undefined;
-        if (!latestRun) {
-          return triggerPass
-            ? { ...base, ...projectScheduledPass(triggerPass, nowMs) }
-            : { ...base, ...empty, outcome: "never" };
-        }
-        const outcome = runOutcome(latestRun.status);
-        const durations = maintenanceRuns
-          .filter(
-            (run) => run.status === "completed" && run.durationMs !== null,
-          )
-          .map((run) => run.durationMs ?? 0)
-          .reverse();
-        const triggerFailed =
-          triggerPass?.state === "failed" &&
-          triggerPass.lastError !== null &&
-          (!latestRun.startedAt ||
-            Date.parse(triggerPass.updatedAt) >
-              Date.parse(latestRun.startedAt));
-        return {
-          ...base,
-          ...empty,
-          outcome: triggerFailed ? "failed" : outcome,
-          lastStartedAt: latestRun.startedAt,
-          lastDoneAt:
-            maintenanceRuns.find((run) => run.status === "completed")
-              ?.endedAt ?? null,
-          lastDurationMs: durations.at(-1) ?? null,
-          durationHistoryMs: durations,
-          waitCause:
-            !triggerFailed && outcome === "waiting" ? latestRun.status : null,
-          attempts: triggerFailed ? triggerPass.attempts : null,
-          lastError: triggerFailed
-            ? machineryErrorText(triggerPass.lastError)
-            : outcome === "failed"
-              ? machineryErrorText(
-                  latestRun.failureCode ?? latestRun.dispatchError,
-                )
-              : null,
-        };
-      }
-      if (job.carrier !== "pass" || !job.passName)
-        return { ...base, ...empty, outcome: "unobserved" };
-      const pass = passes.get(
-        `${job.passName}\u0000${job.passKey ?? "default"}`,
-      );
-      const runPurposeKey = JOB_RUN_PURPOSES[job.key];
-      const runSummary = runPurposeKey
-        ? summarizePassRuns(runsByPurpose.get(runPurposeKey) ?? [])
-        : null;
-      if (!pass && !runSummary) return { ...base, ...empty, outcome: "never" };
-      const projected = pass
-        ? projectScheduledPass(pass, nowMs)
-        : { ...empty, outcome: "never" as const };
-      if (!runSummary || projected.outcome === "failed") {
-        return { ...base, ...projected };
-      }
-      if (runSummary.outcome === "failed") {
-        return {
-          ...base,
-          ...projected,
-          outcome: "failed",
-          lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
-          waitCause: runSummary.waitCause ?? projected.waitCause,
-          attempts: Math.max(
-            projected.attempts ?? 0,
-            runSummary.consecutiveFailures,
-          ),
-          lastError: runSummary.lastError,
-        };
-      }
-      if (projected.outcome !== "running" && runSummary.outcome === "running") {
-        return {
-          ...base,
-          ...projected,
-          outcome: "running",
-          lastStartedAt: runSummary.latestStartedAt ?? projected.lastStartedAt,
-        };
-      }
-      if (
-        (projected.outcome === "done" || projected.outcome === "never") &&
-        runSummary.outcome === "waiting"
-      ) {
-        return {
-          ...base,
-          ...projected,
-          outcome: "waiting",
-          lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
-          waitCause: runSummary.waitCause,
-          lastError: runSummary.lastError ?? projected.lastError,
-        };
-      }
-      return { ...base, ...projected };
-    },
-  );
+    }
+    if (projected.outcome !== "running" && runSummary.outcome === "running") {
+      return {
+        ...projected,
+        outcome: "running",
+        lastStartedAt: runSummary.latestStartedAt ?? projected.lastStartedAt,
+      };
+    }
+    if (
+      (projected.outcome === "done" || projected.outcome === "never") &&
+      runSummary.outcome === "waiting"
+    ) {
+      return {
+        ...projected,
+        outcome: "waiting",
+        lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
+        waitCause: runSummary.waitCause,
+        lastError: runSummary.lastError ?? projected.lastError,
+      };
+    }
+    return projected;
+  };
+
+  const jobs = SCHEDULED_JOBS.map((job): ScheduledJob => ({
+    key: job.key,
+    label: job.label,
+    description: job.description,
+    cadence: job.cadence,
+    carrier: job.carrier,
+    schedule: job.schedule,
+    quietHoursGated: job.quietHoursGated,
+    passName: job.passName,
+    nextRunAt: nextRunAt(job),
+    ...projectJob(job),
+  }));
 
   return {
     observedAt: now.toISOString(),
