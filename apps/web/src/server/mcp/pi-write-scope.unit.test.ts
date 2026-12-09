@@ -2,6 +2,7 @@
  * Failures: a Mail import Run's package is refused without naming what to
  * change, so the agent repeats the same call.
  */
+import { shipmentShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
 import type { RetainedShipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vitest";
 
@@ -43,10 +44,16 @@ describe("Mail import Run package gate", () => {
 
   it("names the field to clear for a supplied Shipment or carrier reference", () => {
     expect(() =>
-      verifyClaimedPackages([packet({ shipmentId: "SHIP-AAAA" })], retained),
+      verifyClaimedPackages(
+        [packet({ shipmentId: shipmentShortcode.parse("SHIP-AAAA") })],
+        retained,
+      ),
     ).toThrow(/omit shipmentId/u);
     expect(() =>
-      verifyClaimedPackages([packet({ carrierId: "VEN-AAAA" })], retained),
+      verifyClaimedPackages(
+        [packet({ carrierId: vendorShortcode.parse("VEN-AAAA") })],
+        retained,
+      ),
     ).toThrow(/set every carrierId to null/u);
   });
 
