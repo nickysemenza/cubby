@@ -25,7 +25,7 @@ export type DecisionActorKind = z.infer<typeof decisionActorKind>;
 export const answerProducer = z.enum(["model", "embedding", "image", "source"]);
 export type AnswerProducer = z.infer<typeof answerProducer>;
 
-export const provenanceJson = z.json();
+const provenanceJson = z.json();
 export type ProvenanceJson = z.infer<typeof provenanceJson>;
 
 export const auditProvenance = z.object({
@@ -35,9 +35,6 @@ export const auditProvenance = z.object({
   rule: z.string().optional(),
 });
 export type AuditProvenance = z.infer<typeof auditProvenance>;
-
-export const bindingBasis = z.enum(["decision", "baseline", "proven"]);
-export type BindingBasis = z.infer<typeof bindingBasis>;
 
 export const waitCause = z.enum([
   "funding",
@@ -53,7 +50,6 @@ export const waitCause = z.enum([
   "gate_contention",
   "coordinator_slots_full",
 ]);
-export type WaitCause = z.infer<typeof waitCause>;
 
 export const recordStage = z.enum([
   "ended",
@@ -66,9 +62,7 @@ export const recordStage = z.enum([
 export type RecordStage = z.infer<typeof recordStage>;
 
 const ACTOR_PATTERN = /^(?:you|cubby|agent|time|source:[^\s].{0,79})$/u;
-export const recordActor = z
-  .string()
-  .regex(ACTOR_PATTERN, "Unknown record actor");
+const recordActor = z.string().regex(ACTOR_PATTERN, "Unknown record actor");
 export type RecordActor = z.infer<typeof recordActor>;
 
 export const machineryListFields = z.object({
@@ -80,14 +74,6 @@ export const machineryListFields = z.object({
   eta: z.iso.datetime().nullable(),
 });
 
-export const groupAnswer = z.object({
-  groupKey: z.string().regex(/^[a-f0-9]{64}$/u),
-  answerTarget: z.enum(["financialAccount", "vendor", "vendorAccount"]),
-  choice: z.string().min(1),
-  revision: z.string().regex(/^[a-f0-9]{64}$/u),
-});
-export type GroupAnswer = z.infer<typeof groupAnswer>;
-
 export const gapCause = z.object({
   reconciler: z.string(),
   gapKind: z.enum(["evidence", "answer", "decision", "time", "unsupported"]),
@@ -97,9 +83,6 @@ export const gapCause = z.object({
     .nullable(),
   since: z.iso.datetime(),
 });
-
-export const FIELDS_SCOPE = "fields";
-export const QUALITY_SCOPE = "quality";
 
 /** Canonical `<entity>:<id>` key used by `Answer.recordKey`. */
 export const recordScopeKey = (entity: string, id: string) => `${entity}:${id}`;

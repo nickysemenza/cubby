@@ -1043,7 +1043,7 @@ function refuseAutomaticHolders(
 }
 
 /** Match MAX_COORDINATOR_SLOTS (4) so Cubby never queues dozens of runs ahead of the 4-slot cap. */
-export const MAX_ACTIVE_MAIL_IMPORT_RUNS = 4;
+const MAX_ACTIVE_MAIL_IMPORT_RUNS = 4;
 
 class MailImportCapacityReachedError extends Error {
   constructor() {
@@ -1051,7 +1051,7 @@ class MailImportCapacityReachedError extends Error {
   }
 }
 
-export async function activeMailImportRunCount(db: Database): Promise<number> {
+async function activeMailImportRunCount(db: Database): Promise<number> {
   const [row] = await getDb(db)
     .select({ count: sql<number>`count(*)::int` })
     .from(run)

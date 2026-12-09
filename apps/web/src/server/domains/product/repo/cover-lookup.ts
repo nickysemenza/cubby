@@ -46,8 +46,6 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-export const PRODUCT_COVER_LOOKUP_PASS = "product.cover-lookup";
-
 /** Automatic attempts per input identity; the last failure stays visible. */
 const PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS = 5;
 

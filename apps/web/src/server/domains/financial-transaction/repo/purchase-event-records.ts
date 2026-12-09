@@ -63,28 +63,28 @@ const attributionColumns: readonly string[] = [
   "weight",
 ];
 
-export const purchaseRecords = {
+const purchaseRecords = {
   name: "Purchase",
   entity: "purchase" as const,
   table: purchase,
   columns: purchaseColumns,
 };
 
-export const expenseRecords = {
+const expenseRecords = {
   name: "Expense",
   entity: "expense" as const,
   table: expense,
   columns: expenseColumns,
 };
 
-export const allocationRecords = {
+const allocationRecords = {
   name: "FinancialTransactionAllocation",
   entity: undefined,
   table: financialTransactionAllocation,
   columns: allocationColumns,
 };
 
-export const attributionRecords = {
+const attributionRecords = {
   name: "ExpenseAttribution",
   entity: undefined,
   table: expenseAttribution,
@@ -101,16 +101,3 @@ export const purchaseEventTables = {
   ExpenseAttribution: { table: expenseAttribution, target: attributionRecords },
 } as const;
 export type PurchaseEventTable = keyof typeof purchaseEventTables;
-
-/** Exact minor units enter retained JSON as decimal strings. */
-export function restorePurchaseValues(values: Record<string, unknown>) {
-  return Object.fromEntries(
-    Object.entries(values).map(([key, value]) => [
-      key,
-      ["cost", "statedTotal", "amountMinor"].includes(key) &&
-      typeof value === "string"
-        ? BigInt(value)
-        : value,
-    ]),
-  );
-}

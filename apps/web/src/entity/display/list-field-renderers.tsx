@@ -120,7 +120,7 @@ const recipeSourceRenderer: ListRenderer<"recipe"> = (helper) =>
 const qualityRow = z.object({
   dataQuality: dataQuality.pick({ status: true, gaps: true }).nullish(),
 });
-export const createDataQualityColumn = <TRow extends object>(
+const createDataQualityColumn = <TRow extends object>(
   helper: CubbyColumnHelper<TRow>,
   scored = true,
 ): CubbyColumnCollection<TRow> =>

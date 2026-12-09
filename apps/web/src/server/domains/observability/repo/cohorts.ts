@@ -20,15 +20,6 @@ import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
 const state = entityQualityCheckState.enum;
 const researchCheckKeys = [...researchChecks];
-export function qualityRules() {
-  return scoredEntities.flatMap((kind) =>
-    dataChecksByEntity[kind].options.map((key) => ({
-      kind,
-      key,
-      version: storedEntryFor(kind).rulesVersion,
-    })),
-  );
-}
 export async function readCohorts(db: Database) {
   const day = householdLocalDate();
   const entitySpecs = scoredEntities.map((kind) => {

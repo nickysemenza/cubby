@@ -13,7 +13,7 @@ import type {
 import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 
 /** The longest a gate holds after repeated limits. */
-export const GATE_MAX_BACKOFF_MS = 4 * 60 * 60_000;
+const GATE_MAX_BACKOFF_MS = 4 * 60 * 60_000;
 /** The first backoff when the provider gave no Retry-After hint. */
 export const GATE_BASE_BACKOFF_MS = 60_000;
 /** Doubling stops after this many consecutive limits; the cap applies first in practice. */
@@ -27,7 +27,7 @@ export function quietHoursEndAt(ms: number): number | null {
 }
 
 /** A stored block deadline that is still in force at `now`. */
-export function activeBlock(
+function activeBlock(
   blockedUntilMs: number | null | undefined,
   now: number,
 ): number | null {
@@ -39,7 +39,7 @@ export function activeBlock(
  * capped at {@link GATE_MAX_BACKOFF_MS}, and never shorter than the provider's
  * own Retry-After hint.
  */
-export function backoffDelayMs(input: {
+function backoffDelayMs(input: {
   priorStreak: number;
   baseMs: number;
   retryAfterMs?: number | null;
@@ -152,30 +152,4 @@ export function gateStatus(input: {
       blockedUntil: new Date(quietEnd).toISOString(),
     };
   return { status: "open", blockedUntil: null };
-}
-
-/**
- * When a gate should next wake its waiters: the earliest waiter, held past any
- * block, and past quiet hours for waiters that respect them. With no waiters a
- * live block still wakes the gate once it lifts. Null means no alarm.
- */
-export function nextWakeAt(input: {
-  now: number;
-  blockedUntilMs: number | null;
-  earliestImmediateMs: number | null;
-  earliestQuietMs: number | null;
-}): number | null {
-  const block = activeBlock(input.blockedUntilMs, input.now);
-  const held = (ready: number) =>
-    block !== null ? Math.max(ready, block) : ready;
-  const pastQuiet = (base: number) =>
-    Math.max(base, quietHoursEndAt(Math.max(base, input.now)) ?? 0);
-  const candidates: number[] = [];
-  if (input.earliestImmediateMs !== null)
-    candidates.push(held(input.earliestImmediateMs));
-  if (input.earliestQuietMs !== null)
-    candidates.push(pastQuiet(held(input.earliestQuietMs)));
-  if (candidates.length === 0 && block !== null)
-    candidates.push(pastQuiet(block));
-  return candidates.length ? Math.min(...candidates) : null;
 }

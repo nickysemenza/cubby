@@ -18,7 +18,7 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-export const SHIPMENT_COLUMNS = [
+const SHIPMENT_COLUMNS = [
   "name",
   "purchaseId",
   "carrierId",

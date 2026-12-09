@@ -108,8 +108,3 @@ export async function withTestRunExecution<T>(
     },
   );
 }
-
-/** Legacy kernel check retained as a no-op stub for tests migrating off kernel polling. */
-export async function hasClaimableWork(_db: Database): Promise<boolean> {
-  return false;
-}

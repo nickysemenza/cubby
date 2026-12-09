@@ -10,11 +10,10 @@ import type {
   CronGateRpc,
   CronGateSlotResult,
   CronGateStatus,
-  CronGateTickResult,
 } from "./rpc";
 
-export const CRON_GATE_SINGLETON_NAME = "household";
-export const CRON_GATE_LOCATION_HINT = "wnam" as const;
+const CRON_GATE_SINGLETON_NAME = "household";
+const CRON_GATE_LOCATION_HINT = "wnam" as const;
 
 export type CronGateNamespaceLike = {
   idFromName(name: string): unknown;
@@ -33,14 +32,6 @@ export function getCronGateStubFromNamespace(
 /** Returns the singleton `CronGateDO` stub from the active Worker env. */
 export function getCronGateStub(): CronGateRpc | null {
   return getCronGateStubFromNamespace(getCronGateNamespace());
-}
-
-export async function tickCronGate(
-  stub: CronGateRpc | null,
-  scheduledTimeMs: number,
-): Promise<CronGateTickResult | null> {
-  if (!stub) return null;
-  return retryDoCall(() => stub.tick(scheduledTimeMs), { maxAttempts: 2 });
 }
 
 export async function checkCronProviderGate(

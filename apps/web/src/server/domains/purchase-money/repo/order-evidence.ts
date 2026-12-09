@@ -15,11 +15,9 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   email,
   image,
-  orderMail,
   sourceOrderObservation,
   purchasePaymentEvidence,
 } from "~/server/db/schema";
-import { mailOwnerUserIdSql } from "~/server/domains/email/repo/email-evidence";
 import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import {
   BLANK_CAPTURE_MAX_BYTES,
@@ -92,37 +90,6 @@ export async function appendEmailIdentity(
   }
   return { row, created: inserted };
 }
-
-/** Evidence descriptor kept structurally compatible with `inbound-email.ts` until kernel deletion. */
-export const mailOriginalEvidence = {
-  type: "evidence" as const,
-  kind: "mailOriginal",
-  table: orderMail,
-  content: ({
-    ledgerPartyId,
-    vendorId,
-    rawChecksum,
-    contentObjectKey,
-    hasRetainedText,
-    hasRetainedBody,
-  }: typeof orderMail.$inferSelect) => ({
-    ledgerPartyId,
-    vendorId,
-    rawChecksum,
-    contentObjectKey,
-    hasRetainedText,
-    hasRetainedBody,
-  }),
-  keys: (row: typeof orderMail.$inferSelect) => [
-    `row:OrderMail:${row.id}`,
-    `mail:checksum:${row.rawChecksum}`,
-  ],
-  discovers: (): { kind: string; key: string }[] => [],
-  ownership: {
-    key: sql`${orderMail.ledgerPartyId}`,
-    userId: mailOwnerUserIdSql(sql`${orderMail.ledgerPartyId}`),
-  },
-};
 
 export const orderEvidence = {
   kind: "orderObservation" as const,

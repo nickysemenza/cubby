@@ -947,7 +947,7 @@ async function resolveObservationIdentities(
   return identified;
 }
 
-export function evaluateCarrierCorrection(input: {
+function evaluateCarrierCorrection(input: {
   row: Pick<ShipmentRow, "id" | "carrierId" | "trackingNumber"> | undefined;
   carrierId: ShipmentRow["carrierId"];
   number: string | null;
@@ -1032,10 +1032,7 @@ async function carrierRuled(db: Database, shipmentId: string) {
  * Retired under ADR 0036: `ScopeState` / `WorkItem` shipment packet gaps are
  * no longer projected.
  */
-export async function retireCarrierConflicts(
-  _db: Database,
-  _shipmentId: string,
-) {
+async function retireCarrierConflicts(_db: Database, _shipmentId: string) {
   return;
 }
 

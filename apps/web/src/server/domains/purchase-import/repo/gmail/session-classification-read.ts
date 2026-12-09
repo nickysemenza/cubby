@@ -72,7 +72,7 @@ export const retainedMailClassificationPending = () => sql`
       AND original."ledgerPartyId" = ${email.ledgerPartyId} AND original."hasRetainedText")
 `;
 
-export const MAX_CLASSIFICATION_RETRY_ATTEMPTS = 2;
+const MAX_CLASSIFICATION_RETRY_ATTEMPTS = 2;
 
 /** A saved verdict can apply to held history. A new question cannot reopen it. */
 export const retainedMailClassificationAwaitingAnswer = () => sql`

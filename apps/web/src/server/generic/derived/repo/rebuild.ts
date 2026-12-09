@@ -35,7 +35,6 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
-import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
 
 const BACKGROUND_STATEMENT_TIMEOUT_MS = 60_000;
 
@@ -60,16 +59,6 @@ function withBackgroundStatementTimeout<T>(
       )`);
     return work(tx);
   });
-}
-
-/** Preserve finished-cycle history fields when starting or restarting a snapshot cycle. */
-export function nextCycleCursor(cursor: SnapshotCursor): PageJson {
-  return {
-    history: cursor.history,
-    durationsMs: cursor.durationsMs,
-    cleanAt: cursor.cleanAt,
-    failures: cursor.failures,
-  };
 }
 
 /**
@@ -298,7 +287,7 @@ export async function publishRebuiltValues(
 }
 
 /** Direct queue jobs do not maintain a singleton DO pass state. */
-export async function rebuildActive(_db?: Database): Promise<boolean> {
+async function rebuildActive(_db?: Database): Promise<boolean> {
   return false;
 }
 

@@ -2,15 +2,6 @@ import { z } from "zod";
 
 import { entitySchema } from "./entity";
 
-export const STATEMENT_HISTORY_FAILURE_SCOPE = "statementHistoryFailure";
-export const STALE_STATEMENT_ACCEPTANCE = "statement-history:stale-acceptance";
-export const STALE_STATEMENT_OBSERVATION =
-  "Waiting for fresh acceptance of the current statement observation";
-export const STALE_STATEMENT_ACCOUNT =
-  "Waiting for fresh acceptance of the current statement account";
-
-export const PREPARED_IMPORT_SCOPE = "preparedImport";
-
 const publicRecord = z.object({ entity: entitySchema, id: z.string() });
 const target = z.object({
   record: publicRecord.nullable(),
@@ -26,7 +17,7 @@ const workSummary = z.object({
   reason: z.string(),
 });
 
-export const drainProgress = z.object({
+const drainProgress = z.object({
   id: z.string().regex(/^drain-[0-9a-f-]{36}$/),
   phase: z.enum(["admitting", "draining", "idle", "failed"]),
   startedAt: z.iso.datetime(),

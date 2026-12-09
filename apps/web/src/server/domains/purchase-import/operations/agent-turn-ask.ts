@@ -21,7 +21,7 @@ const agentTurnResponse = z.object({
 });
 
 /** The host supplies the producer while its durable Pi task is executing. */
-export const agentTurnAsk = {
+const agentTurnAsk = {
   type: "ask" as const,
   feature: PURCHASE_AGENT_TURN_FEATURE,
   label: PURCHASE_AGENT_TURN_FEATURE,

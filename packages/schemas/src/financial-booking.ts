@@ -24,7 +24,7 @@ import { ledgerAttributions } from "./ledger-party-fields";
 import { publicFieldResolutionSchema } from "./field-resolution";
 
 /** Advice never bypasses planning; explicit commands and queue policy authorize execution. */
-export const financialSpendingAdvice = z.object({
+const financialSpendingAdvice = z.object({
   /** High-confidence classification of an escrow disbursement on a loan. */
   escrowDisbursement: z.boolean().optional(),
   vendorName: z.string().trim().min(1).nullable().default(null),
@@ -33,10 +33,9 @@ export const financialSpendingAdvice = z.object({
     .enum(["business", "person", "payment_processor", "unknown"])
     .default("unknown"),
 });
-export type FinancialSpendingAdvice = z.infer<typeof financialSpendingAdvice>;
 
 /** The same evidence before and after a statement creates its transaction. */
-export const financialSpendingSource = z.object({
+const financialSpendingSource = z.object({
   accountId: financialAccountShortcode,
   kind: financialTransactionKind,
   status: financialTransactionStatus,
@@ -112,14 +111,6 @@ export const financialBookingResult = z.object({
 });
 export type FinancialBookingInput = z.infer<typeof financialBookingInput>;
 export type FinancialBookingPreview = z.infer<typeof financialBookingPreview>;
-
-/** The reviewed choice wins; otherwise fees and purchases keep their source defaults. */
-export function financialSpendingCostType(
-  kind: z.infer<typeof financialTransactionKind> | null,
-  reviewed?: FinancialBookingInput["costType"],
-): FinancialBookingInput["costType"] {
-  return reviewed ?? (kind === "fee" ? "services" : "materials");
-}
 
 export const financialConvergenceInput = z.strictObject({
   transactionId: financialTransactionShortcode,

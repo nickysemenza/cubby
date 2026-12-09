@@ -3,11 +3,7 @@
  * by the perf overlay on a poll interval (so recording never triggers React
  * work). Nothing records while the compile-time `perfOverlay` flag is off; with
  * it on, query and mutation lifecycle recording starts at boot so opening the
- * overlay shows the history that explains the current cache. The heavier
- * runtime/vitals collectors remain controlled by the overlay.
- *
- * `web-vitals` is imported dynamically (browser-only) inside `startCollectors`
- * so this module stays safe to import in the SSR/CF-worker bundle (via wasm.ts).
+ * overlay shows the history that explains the current cache.
  */
 
 import { FLAGS } from "~/lib/flags";
@@ -21,7 +17,7 @@ interface WasmStat {
   misses: number;
   throws: number; // executions that threw (e.g. failed conversions — never cached)
 }
-export interface SlowEvent {
+interface SlowEvent {
   kind: "wasm" | "query" | "mutation" | "render";
   label: string;
   ms: number;
@@ -59,24 +55,12 @@ export interface MutationRecord {
   durationMs: number;
   at: number;
 }
-interface RuntimeStat {
-  fps: number;
-  longTasks: number;
-  heapUsedMB: number | null;
-}
-interface VitalsStat {
-  lcp: number | null;
-  inp: number | null;
-  cls: number | null;
-}
 export interface PerfSnapshot {
   wasm: Record<string, WasmStat>;
   cacheSize: number;
   renders: Record<string, RenderStat>;
   queries: Record<string, QueryStat>;
   mutations: MutationRecord[];
-  runtime: RuntimeStat;
-  vitals: VitalsStat;
   navigation: NavigationStat;
   commandSearch: CommandSearchStat;
   slowest: SlowEvent[];
@@ -131,8 +115,6 @@ const renders = new Map<string, RenderStat>();
 const queries = new Map<string, QueryStat>();
 const queryTimestamps = new Map<string, number[]>();
 const mutations: MutationRecord[] = [];
-const runtime: RuntimeStat = { fps: 0, longTasks: 0, heapUsedMB: null };
-const vitals: VitalsStat = { lcp: null, inp: null, cls: null };
 const navigation: NavigationStat = {
   count: 0,
   totalMs: 0,
@@ -315,7 +297,6 @@ export function reset(): void {
   queryTimestamps.clear();
   mutations.length = 0;
   slowLog.length = 0;
-  runtime.longTasks = 0;
   cacheSize = 0;
   navigation.count = 0;
   navigation.totalMs = 0;
@@ -330,16 +311,6 @@ export function setPaused(value: boolean): void {
   paused = value;
 }
 
-interface PerformanceMemoryTelemetry extends Performance {
-  memory: { usedJSHeapSize: number };
-}
-
-function hasMemoryTelemetry(
-  value: Performance,
-): value is PerformanceMemoryTelemetry {
-  return "memory" in value;
-}
-
 export function snapshot(): PerfSnapshot {
   const now = performance.now();
   const queriesOut: Record<string, QueryStat> = {};
@@ -350,83 +321,15 @@ export function snapshot(): PerfSnapshot {
     queryTimestamps.set(key, ts);
     queriesOut[key] = { ...s, fanout: ts.length >= FANOUT_THRESHOLD };
   }
-  const mem = hasMemoryTelemetry(performance) ? performance.memory : undefined;
   return {
     wasm: Object.fromEntries(wasm),
     cacheSize,
     renders: Object.fromEntries(renders),
     queries: queriesOut,
     mutations: [...mutations].reverse(),
-    runtime: {
-      ...runtime,
-      heapUsedMB: mem ? Math.round(mem.usedJSHeapSize / 1024 / 1024) : null,
-    },
-    vitals: { ...vitals },
     navigation: { ...navigation, records: [...navigation.records] },
     commandSearch: { records: [...commandSearch.records] },
     slowest: slowLog.slice().reverse(), // most-recent-first
     paused,
   };
-}
-
-// ── Runtime collectors (FPS, long tasks, Web Vitals) ───────────────────────────
-let rafId: number | null = null;
-let longTaskObserver: PerformanceObserver | null = null;
-let frames = 0;
-let fpsWindowStart = 0;
-let vitalsRegistered = false;
-
-export function startCollectors(): void {
-  if (globalThis.window === undefined || rafId !== null) return;
-
-  fpsWindowStart = performance.now();
-  frames = 0;
-  const tick = () => {
-    frames += 1;
-    const now = performance.now();
-    if (now - fpsWindowStart >= 1000) {
-      runtime.fps = Math.round((frames * 1000) / (now - fpsWindowStart));
-      frames = 0;
-      fpsWindowStart = now;
-    }
-    rafId = requestAnimationFrame(tick);
-  };
-  rafId = requestAnimationFrame(tick);
-
-  try {
-    longTaskObserver = new PerformanceObserver((list) => {
-      runtime.longTasks += list.getEntries().length;
-    });
-    longTaskObserver.observe({ type: "longtask", buffered: true });
-  } catch {
-    // SILENT: longtask not supported (e.g. Safari) — leave the counter at 0;
-    // this is self-instrumentation and must never affect the page it measures.
-  }
-
-  // Web Vitals are page-lifetime listeners; register once, keep updating.
-  // Dynamic import keeps the browser-only lib out of the SSR/CF bundle.
-  if (!vitalsRegistered) {
-    vitalsRegistered = true;
-    void import("web-vitals").then(({ onLCP, onINP, onCLS }) => {
-      const opts = { reportAllChanges: true };
-      onLCP((m) => {
-        vitals.lcp = Math.round(m.value);
-      }, opts);
-      onINP((m) => {
-        vitals.inp = Math.round(m.value);
-      }, opts);
-      onCLS((m) => {
-        vitals.cls = Math.round(m.value * 1000) / 1000;
-      }, opts);
-    });
-  }
-}
-
-export function stopCollectors(): void {
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId);
-    rafId = null;
-  }
-  longTaskObserver?.disconnect();
-  longTaskObserver = null;
 }

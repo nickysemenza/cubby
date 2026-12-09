@@ -5,7 +5,7 @@
  * guards on evidence observation tables remain enforced.
  */
 
-export class OwnedColumnWriteError extends Error {
+class OwnedColumnWriteError extends Error {
   override name = "OwnedColumnWriteError";
 }
 

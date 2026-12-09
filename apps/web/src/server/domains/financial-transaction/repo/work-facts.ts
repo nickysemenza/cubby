@@ -17,35 +17,7 @@ export const financialTransactionWorkOwners = (id: SQL) =>
   sql`ARRAY(SELECT account."ledgerPartyId" FROM "FinancialTransaction" transaction LEFT JOIN "FinancialAccount" account ON account.id = transaction."accountId" AND ${notDeleted(alias(financialAccount, "account"))} WHERE transaction.id = ${id} AND ${notDeleted(alias(financialTransaction, "transaction"))})`;
 
 export const allocationCohort = "financialTransactionAllocationDefects";
-export const transactionRefKeeperField = "transactionReferenceKeeper";
-export const pricedOrderLinesWait =
-  "priced order lines that conserve the accepted total";
-export const missingPurchasePaperwork =
-  "priced paperwork lines that explain the recorded Purchase total";
 
 export const settlementCohort = "purchaseFinancialSettlementMismatches";
 export const duplicateSpendCohort = "duplicateSpendCandidates";
 export const duplicatePurchaseCohort = "duplicatePurchaseCandidates";
-export const refCohort = "duplicateFinancialTransactionSourceRefs";
-
-/** A reference group is visible only when each claimant's account is visible. */
-export const financialClaimGroupVisible = (gap: SQL, party: SQL) => sql`(
-  CASE WHEN starts_with(coalesce((${gap})->>'cohort', ''), 'accountAliasClaim:')
-    THEN ${party} IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM jsonb_array_elements_text((${gap})->'relatedSubjects') target(subject)
-      WHERE NOT EXISTS (
-        SELECT 1 FROM "FinancialAccount" account
-        WHERE account.id = split_part(target.subject, ':', 2)::uuid
-          AND ${notDeleted("account")} AND account."ledgerPartyId" = ${party}
-      )
-    )
-  WHEN starts_with(coalesce((${gap})->>'cohort', ''), ${`${refCohort}:`}) THEN (${party} IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM jsonb_array_elements_text((${gap})->'relatedSubjects') target(subject)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM "FinancialTransaction" ft
-      JOIN "FinancialAccount" account ON account.id = ft."accountId" AND ${notDeleted("account")}
-      WHERE ft.id = split_part(target.subject, ':', 2)::uuid AND ${notDeleted("ft")}
-        AND account."ledgerPartyId" = ${party}
-    )
-  )) ELSE true END
-)`;

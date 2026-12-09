@@ -34,11 +34,6 @@ export const withKernelApply = <T>(
     work,
   );
 
-export const inKernelApply = () => kernelApply.getStore() !== undefined;
-
-/** The scopes the running apply publishes; their own writes never dirty them. */
-export const kernelApplyScopes = () => kernelApply.getStore()?.scopes ?? [];
-
 /** The running apply's provenance, for the audit rows it writes. */
 export const kernelApplyProvenance = (entity?: string, id?: string) => {
   const context = kernelApply.getStore();

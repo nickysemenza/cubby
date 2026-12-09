@@ -651,43 +651,6 @@ export async function releaseRetryableMailRunWaits(
   return released;
 }
 
-/**
- * Return one Email an ended Mail import still holds without an outcome to
- * Mail discovery: Email state's recovery, by a transient end with admissions
- * left or by a member's or agent's recovery choice. Only the named holder's
- * ended hold moves, so a choice never releases a later Run's work. An explicit
- * readmission restarts the revision's admission count, as a member's retry
- * does. The ended Run's admission key is cleared so readmitting the same
- * source starts a new Run instead of replaying it. The caller reports the
- * released Email's `runId` and `status`.
- */
-export async function releaseRecoveredMailRunEmail(
-  db: RepositoryQueryInput,
-  input: { emailId: string; runId: string; resetAttempts: boolean },
-): Promise<string[]> {
-  const q = repositoryQueries(db);
-  const { rows } = await q.execute<{ id: string }>(sql`
-    UPDATE "Email" mail SET "runId" = NULL, status = ${"pending"},
-      "importAttempts" = CASE WHEN ${input.resetAttempts} THEN NULL ELSE mail."importAttempts" END,
-      "updatedAt" = now()
-    FROM "Run" holder
-    WHERE mail.id = ${input.emailId}::uuid AND mail."runId" = ${input.runId}::uuid
-      AND mail.status IN (${"unsettled"}, ${"researching"}, ${"pending"}, ${"completed"})
-      AND ${notDeleted("mail")}
-      AND holder.id = mail."runId" AND holder.purpose = ${"mail_import"}
-      AND holder.status IN (${sql.join(
-        ENDED_RUN_STATUSES.map((status) => sql`${status}`),
-        sql`, `,
-      )})
-    RETURNING mail.id`);
-  if (!rows.length) return [];
-  await q.execute(sql`
-    UPDATE "Run" SET "clientKey" = NULL
-    WHERE id = ${input.runId}::uuid AND "clientKey" IS NOT NULL`);
-  await recordChange(db, { kind: "source", categories: ["email"] });
-  return rows.map((row) => row.id);
-}
-
 /** Restore the status from this Run's exact outcome before releasing its remaining work. */
 async function restoreMailOutcomeStatuses(
   tx: DrizzleTransaction,

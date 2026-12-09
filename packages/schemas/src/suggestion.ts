@@ -7,10 +7,7 @@ import {
   suggestionChildHandle,
   suggestionSuppression,
 } from "./suggestion-reference";
-export {
-  suggestionChildHandle,
-  suggestionSuppression,
-} from "./suggestion-reference";
+export { suggestionChildHandle } from "./suggestion-reference";
 import {
   shipmentShortcode,
   entityIdSchema,
@@ -157,22 +154,6 @@ export const suggestionReviewOut = z.object({
     })
     .optional(),
 });
-export const suggestionReviewBatchInput = z.object({
-  items: z.array(suggestionReviewInput).min(1).max(100),
-});
-export const suggestionReviewBatchOut = z.array(
-  z.union([
-    suggestionReviewOut.extend({ ok: z.literal(true) }),
-    z.object({
-      suggestionId: suggestionChildHandle.nullable(),
-      ok: z.literal(false),
-      error: z.string(),
-    }),
-  ]),
-);
 export type SuggestionFamily = z.infer<typeof suggestionFamily>;
 export type SuggestionProducer = z.infer<typeof suggestionProducer>;
 export type SuggestionCorrection = z.infer<typeof suggestionCorrection>;
-
-export type SuggestionReviewOut = z.infer<typeof suggestionReviewOut>;
-export type SuggestionReviewBatchOut = z.infer<typeof suggestionReviewBatchOut>;

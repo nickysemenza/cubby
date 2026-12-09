@@ -126,7 +126,7 @@ export const unsupportedGroupChoice = <const K extends string>(choice: {
 });
 
 /** The serializable part of the web codec's `FilterSpecCore`. */
-export interface RelationFilterSpec {
+interface RelationFilterSpec {
   readonly columnId: string;
   readonly kind: FilterKind;
   readonly referenceEntity?: ShortcodeEntity;
@@ -303,23 +303,6 @@ type FilterInputFields<F extends RelationFilter> = F["kind"] extends "text"
           : unknown);
 type FiltersInputFields<Fs extends readonly RelationFilter[]> =
   UnionToIntersection<{ [I in keyof Fs]: FilterInputFields<Fs[I]> }[number]>;
-
-/** The URL keys one filter writes, by its kind. */
-type FilterUrlKeys<F extends RelationFilter> = F extends unknown
-  ? F["kind"] extends "range"
-    ? `${F["columnId"]}From` | `${F["columnId"]}To`
-    : F["kind"] extends "text" | "boolean"
-      ? F["columnId"]
-      : | F["columnId"]
-        | `${F["columnId"]}Exclude`
-        | (F extends { readonly nullable: object }
-            ? `${F["columnId"]}Presence`
-            : never)
-  : never;
-/** Every URL key a declared list's filters write. */
-export type RelationListUrlKey<
-  L extends { readonly filters: readonly RelationFilter[] },
-> = FilterUrlKeys<L["filters"][number]>;
 
 export interface RelationListDeclaration<
   C extends GeneratedGroupChoice = GeneratedGroupChoice,

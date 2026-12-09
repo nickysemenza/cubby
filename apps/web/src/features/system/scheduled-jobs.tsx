@@ -254,7 +254,7 @@ function ScheduleFacts({ data }: { data: ScheduledJobs }) {
 }
 
 /** The schedule frame, then every job grouped by cadence. */
-export function ScheduledJobsTable({
+function ScheduledJobsTable({
   data,
   now,
 }: {

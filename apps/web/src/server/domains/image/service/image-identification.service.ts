@@ -62,7 +62,7 @@ import { evaluateVisualProductCandidates } from "./image-identification-ranking"
  * Clef accepts embedded images only; bounded renditions keep four-image
  * requests small. Used for the subject and every candidate reference image.
  */
-export async function readImageIdentificationRendition(
+async function readImageIdentificationRendition(
   url: string,
   fetcher?: typeof fetch,
 ) {

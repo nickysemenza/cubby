@@ -119,4 +119,3 @@ export function orderBookingInput(
     })),
   };
 }
-export type OrderBookingInput = ReturnType<typeof orderBookingInput>;

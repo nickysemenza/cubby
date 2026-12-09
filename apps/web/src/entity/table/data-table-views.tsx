@@ -184,7 +184,7 @@ const isListEntity = (entity: Entity | undefined): entity is ListEntity =>
   listEntities.some((candidate) => candidate === entity);
 
 /** One tab under a list title: a view preset and its server count. */
-export interface ViewTab {
+interface ViewTab {
   key: string;
   label: string;
   count: number | undefined;
@@ -196,7 +196,7 @@ export interface ViewTab {
 }
 
 /** View presets as line tabs under a list title, each with its count. */
-export function ViewTabs({
+function ViewTabs({
   tabs,
   label = "Saved views",
   onRequestCounts,

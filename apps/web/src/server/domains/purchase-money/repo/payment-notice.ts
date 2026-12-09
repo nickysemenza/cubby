@@ -33,7 +33,6 @@ import {
 import { provePaymentNotice } from "~/server/domains/purchase-money/repo/payment-notice-proof";
 import { paymentNoticeIssuerVendors } from "~/server/domains/purchase-money/repo/sender-vendors";
 
-export const paymentNoticeCohort = "bankPaymentNotice";
 const noticeField = "bankPaymentNotice";
 
 const admissionSchema = z.object({

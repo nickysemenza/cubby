@@ -1,7 +1,5 @@
 import {
   dataCheckExemptible,
-  dataCheckMessage,
-  dataExceptionReasonLabel,
   type DataCheck,
   type DataQualityStatus,
   dataCheckEntity,
@@ -190,31 +188,6 @@ export function liveQualityGap(
   return group(
     sql`${predicate} = ${state("gap")} AND NOT ${liveWaiver(entity, check, t)}`,
   );
-}
-
-/** Catalog evidence waits are projected from the same live check and waiver. */
-export function catalogResearchWaits() {
-  const checks = (["product", "vendor"] as const).map((entity) => {
-    const entry = storedEntryFor(entity);
-    const t = entry.table;
-    const predicates = Object.entries(entry.liveChecks?.(t) ?? {}).map(
-      ([check, expression]) =>
-        sql`WHEN ${check} THEN (${expression}) = ${state("gap")}`,
-    );
-    return sql`SELECT ${entity}::text || ':' || ${t.id}::text AS "scopeKey",
-      ${dataExceptionRecord.updatedAt} AS at,
-      concat(labels.reasons->>${dataExceptionRecord.reason}, '. Reopens on new evidence for this record. ', labels.checks->>${dataExceptionRecord.check}) AS reason
-      FROM ${dataExceptionRecord}
-      JOIN ${t} ON ${t.id} = ${dataExceptionRecord.entityId}
-      CROSS JOIN (SELECT ${JSON.stringify(dataExceptionReasonLabel)}::jsonb AS reasons,
-        ${JSON.stringify(dataCheckMessage)}::jsonb AS checks) labels
-      WHERE ${dataExceptionRecord.entityKind} = ${entity} AND ${notDeleted(t)}
-        AND ${dataExceptionRecord.reason} = ANY(${textArrayParam(researchWaitReasons)})
-        AND CASE ${dataExceptionRecord.check} ${sql.join(predicates, sql` `)} ELSE false END
-        AND ${currentQualityException()}`;
-  });
-  // Keep the table's name for the correlated evidence predicate.
-  return sql.join(checks, sql` UNION ALL `);
 }
 
 function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {

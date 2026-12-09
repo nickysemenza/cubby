@@ -56,14 +56,3 @@ export const workRecordFacts = (kind: SQL, id: SQL) => {
     )} END`;
   return { amount: pick("amount"), date: pick("date") };
 };
-
-/** Static record sources already select from the fact's owning table. */
-export const workRecordFactsFor = (entity: Entity): RecordFacts => {
-  const facts = Object.entries(recordFacts).find(
-    ([key]) => key === entity,
-  )?.[1];
-  return {
-    amount: facts?.amount ?? sql`NULL::double precision`,
-    date: facts?.date ?? sql`NULL::date`,
-  };
-};

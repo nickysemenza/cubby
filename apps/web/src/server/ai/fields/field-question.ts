@@ -8,7 +8,7 @@ import { z } from "zod";
 import { preparedQuestion } from "~/server/ai/evaluation-inputs";
 import { precedentSchema } from "~/server/ai/fields/repo/precedents";
 
-export const fieldAskInput = z.object({
+const fieldAskInput = z.object({
   entity: z.string(),
   field: z.string(),
   recordId: z.uuid(),

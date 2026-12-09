@@ -2,15 +2,11 @@ import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { z } from "zod";
 
-import type {
-  purchasePaymentEvidence,
-  sourceOrderObservation,
-} from "~/server/db/retained-tables";
+import type { sourceOrderObservation } from "~/server/db/retained-tables";
 import { paymentAmountKey } from "~/server/domains/financial-transaction/policy/payment-amount-key";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
-export const reviewedOrderPurchaseField = "reviewedPurchaseId";
 type IdentityCandidate = Partial<
   Pick<ExtractedOrderCandidate, "orderId" | "orderAliases">
 >;
@@ -47,9 +43,6 @@ export const orderEventKey = (
   if (first) return `order:vendor:${vendorId}:${first}`;
   return `order:source:${row.ledgerPartyId}:${row.orderKey}/source/${row.sourceKind}:${row.sourceExternalKey || row.sourceClaimId}`;
 };
-
-export const orderPurchaseNaturalKey = (scopeKey: string) =>
-  scopeKey.startsWith("order:vendor:") ? scopeKey : "purchase";
 
 export const orderPaymentKeys = (
   row: Pick<
@@ -99,9 +92,6 @@ export const orderObservationFactKeys = (
   ]),
 ];
 
-/** Bank record identities cannot collide with purchase-event scope keys during merges. */
-export const paymentBankEventKey = (id: string) => `bank:${id}`;
-
 /** Retained payment rows keep their original source claim and Purchase link;
  * appended observations carry their immutable direct observation link. */
 type OrderOriginal = Pick<
@@ -150,81 +140,4 @@ export function sameOrderOriginal(
     canonicalJson(jsonSnapshot.parse(left.extraction)) ===
       canonicalJson(jsonSnapshot.parse(right.extraction))
   );
-}
-
-type PaymentLink = Pick<
-  typeof purchasePaymentEvidence.$inferSelect,
-  "orderObservationId" | "sourceClaimId" | "purchaseId" | "evidenceIndex"
->;
-
-/** Direct evidence wins over retained claim links for the same frozen original. */
-export function createOrderPaymentMatcher(
-  originals: readonly OrderOriginal[],
-  payments: readonly PaymentLink[],
-) {
-  const directIndices = new Map<string, Set<number>>();
-  for (const payment of payments)
-    if (payment.orderObservationId) {
-      const indices =
-        directIndices.get(payment.orderObservationId) ?? new Set<number>();
-      indices.add(payment.evidenceIndex);
-      directIndices.set(payment.orderObservationId, indices);
-    }
-  const captureKey = (row: OrderOriginal) => {
-    const source = row.sourceExternalKey || row.sourceClaimId;
-    return row.ledgerPartyId && source
-      ? canonicalJson(
-          jsonSnapshot.parse([
-            row.ledgerPartyId,
-            row.vendorId,
-            row.sourceKind,
-            source,
-            row.orderKey,
-            row.checksum,
-            row.extraction,
-          ]),
-        )
-      : null;
-  };
-  const groups = new Map<
-    string,
-    { direct: Map<number, OrderOriginal>; retained: Set<string> }
-  >();
-  const keys = new Map<string, string>();
-  for (const original of originals) {
-    const key = captureKey(original);
-    if (!key) continue;
-    keys.set(original.id, key);
-    const group = groups.get(key) ?? {
-      direct: new Map<number, OrderOriginal>(),
-      retained: new Set<string>(),
-    };
-    if (original.sourceClaimId && original.purchaseId)
-      group.retained.add(`${original.sourceClaimId}:${original.purchaseId}`);
-    for (const index of directIndices.get(original.id) ?? []) {
-      const previous = group.direct.get(index);
-      if (
-        !previous ||
-        original.createdAt > previous.createdAt ||
-        (original.createdAt.getTime() === previous.createdAt.getTime() &&
-          original.id > previous.id)
-      )
-        group.direct.set(index, original);
-    }
-    groups.set(key, group);
-  }
-  return (payment: PaymentLink, order: OrderOriginal): boolean => {
-    const key = keys.get(order.id);
-    const group = key ? groups.get(key) : undefined;
-    const direct = group?.direct.get(payment.evidenceIndex);
-    if (direct) return payment.orderObservationId === direct.id;
-    if (payment.orderObservationId !== null)
-      return payment.orderObservationId === order.id;
-    if (!payment.sourceClaimId || !payment.purchaseId) return false;
-    return (
-      (payment.sourceClaimId === order.sourceClaimId &&
-        payment.purchaseId === order.purchaseId) ||
-      !!group?.retained.has(`${payment.sourceClaimId}:${payment.purchaseId}`)
-    );
-  };
 }

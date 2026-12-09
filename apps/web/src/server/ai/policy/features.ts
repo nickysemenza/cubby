@@ -279,7 +279,7 @@ export const MAILBOX_TRIAGE_FEATURE = defineFeature({
   collectPayload: false,
 });
 
-export const MERCHANT_IDENTITY_FEATURE = defineFeature({
+const MERCHANT_IDENTITY_FEATURE = defineFeature({
   request: merchantIdentityRequest,
   feature: "merchant-identity",
   promptVersion: STATEMENT_ANSWER_VERSIONS.merchantIdentity,
@@ -291,7 +291,7 @@ export const MERCHANT_IDENTITY_FEATURE = defineFeature({
   schema: merchantIdentityProposal,
 });
 
-export const MERCHANT_IDENTITY_SUPPORT_FEATURE = defineFeature({
+const MERCHANT_IDENTITY_SUPPORT_FEATURE = defineFeature({
   feature: "merchant-identity-support",
   promptVersion: STATEMENT_ANSWER_VERSIONS.merchantSupport,
   cache: true,
@@ -327,7 +327,7 @@ export const MAIL_ATTACHMENT_PURPOSE_FEATURE = defineFeature({
 });
 
 /** The decision model's vote on a statement Transaction suggestion's kind. */
-export const STATEMENT_TRANSACTION_KIND_FEATURE = defineFeature({
+const STATEMENT_TRANSACTION_KIND_FEATURE = defineFeature({
   prompt: statementTransactionKindPrompt,
   choices: statementTransactionKindChoices,
   feature: "statement-transaction-kind",
@@ -338,7 +338,7 @@ export const STATEMENT_TRANSACTION_KIND_FEATURE = defineFeature({
 });
 
 /** A single funded answer supplies both independent votes for accepted bank history. */
-export const STATEMENT_HISTORY_FEATURE = defineFeature({
+const STATEMENT_HISTORY_FEATURE = defineFeature({
   feature: "statement-history-classification",
   promptVersion: "1",
   tier: "fast",
@@ -375,7 +375,7 @@ export const LOAN_ESCROW_DISBURSEMENT_FEATURE = defineFeature({
   }),
 });
 
-export const HISTORY_MERCHANT_FEATURE = defineFeature({
+const HISTORY_MERCHANT_FEATURE = defineFeature({
   ...MERCHANT_IDENTITY_FEATURE,
   feature: "statement-history-merchant",
   collectPayload: false,
@@ -413,12 +413,10 @@ function historyChoice(
     }),
   });
 }
-export const HISTORY_SUPPORT_FEATURE = historyChoice(
+const HISTORY_SUPPORT_FEATURE = historyChoice(
   MERCHANT_IDENTITY_SUPPORT_FEATURE,
 );
-export const HISTORY_ESCROW_FEATURE = historyChoice(
-  LOAN_ESCROW_DISBURSEMENT_FEATURE,
-);
+const HISTORY_ESCROW_FEATURE = historyChoice(LOAN_ESCROW_DISBURSEMENT_FEATURE);
 export const historyFeatures = [
   STATEMENT_HISTORY_FEATURE,
   HISTORY_MERCHANT_FEATURE,
@@ -427,7 +425,7 @@ export const historyFeatures = [
 ];
 
 /** Person or business on the other side of a statement Transaction suggestion. */
-export const STATEMENT_COUNTERPARTY_FEATURE = defineFeature({
+const STATEMENT_COUNTERPARTY_FEATURE = defineFeature({
   prompt: statementCounterpartyPrompt,
   choices: statementCounterpartyChoices,
   feature: "statement-counterparty",

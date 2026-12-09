@@ -61,7 +61,7 @@ export const modelRequest = z.object({
     }),
   ),
 });
-export const modelInput = z.discriminatedUnion("kind", [
+const modelInput = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("structured"),
     request: modelRequest,
@@ -88,7 +88,7 @@ export const modelInput = z.discriminatedUnion("kind", [
       .optional(),
   }),
 ]);
-export const modelOutput = z.object({
+const modelOutput = z.object({
   value: z.json(),
   model: z.string().nullable(),
 });

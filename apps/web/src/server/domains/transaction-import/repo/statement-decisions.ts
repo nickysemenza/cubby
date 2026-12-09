@@ -141,7 +141,7 @@ function purchaseOutcomeGaps(outcome: ReconcilePurchaseOrderResult): string[] {
 }
 
 /** The bank acceptance slot grants first creation. Bulk authority is pinned to the reviewed head and account. */
-export function statementAcceptance(
+function statementAcceptance(
   occurrenceId: string,
   value: typeof decision.$inferInsert.value = true,
 ): DirectDecision {

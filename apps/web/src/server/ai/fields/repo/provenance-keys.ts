@@ -43,7 +43,7 @@ export const decisionActorKind = z.enum([
 ] as const satisfies readonly DecisionActorKind[]);
 
 /** What decided an automated field write, stored on its audit row. */
-export const fieldAuditProvenance = z.object({
+const fieldAuditProvenance = z.object({
   scope: z.object({ kind: z.string(), key: z.string() }),
   version: z.number().int().nonnegative(),
   inputs: z.array(z.json()),

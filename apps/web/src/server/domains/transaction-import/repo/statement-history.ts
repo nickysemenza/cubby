@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  STATEMENT_HISTORY_PASS,
   statementHistorySelector,
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
@@ -26,7 +25,6 @@ import { statementProviderAccountId } from "~/server/domains/transaction-import/
 import { createAppError } from "~/server/errors/app-error";
 
 const PAGE_SIZE = 32;
-export const CLASSIFY_HISTORY = STATEMENT_HISTORY_PASS;
 
 type HistoryRow = {
   id: string;

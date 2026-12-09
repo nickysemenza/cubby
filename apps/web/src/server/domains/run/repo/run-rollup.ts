@@ -4,7 +4,6 @@ import {
   type RunWaitingOn,
 } from "@cubby/schemas/execution";
 import type { RunId } from "@cubby/schemas/identifiers";
-import type { ActiveRunSummary } from "@cubby/schemas/provider-gate";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
 import { QUIET_HOURS_END } from "@cubby/shared/client-constants";
@@ -36,23 +35,6 @@ import {
 } from "~/server/domains/run/repo/work-attention";
 
 const STALE_RUN_GRACE_MS = 15 * 60_000;
-
-/**
- * Pure helper evaluating whether a reported run summary showed live progress
- * or an explicit wait within the stale grace window.
- */
-export function hostedRunLive(live: ActiveRunSummary, now: Date): boolean {
-  if (live.finishedAt !== null) return false;
-  const cutoffMs = now.getTime() - STALE_RUN_GRACE_MS;
-  const explicitWait =
-    live.yieldedToDaylight ||
-    (live.waitingCause !== null &&
-      (live.retryAt === null || Date.parse(live.retryAt) > cutoffMs));
-  return (
-    explicitWait ||
-    (live.status === "running" && Date.parse(live.updatedAt) > cutoffMs)
-  );
-}
 
 /**
  * A Run whose heartbeat went quiet while running. Ask-era predicates are gone

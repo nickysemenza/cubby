@@ -16,7 +16,7 @@ import { matchingDocumentText } from "~/server/domains/image/repo/document-text"
 import { reportRow, reportRows } from "./query";
 const shape = sourcesOverviewData.shape;
 const coverageState = shape.coverageCalendar.element.shape.mailState.enum;
-export function attachmentSearchSql(recordIds?: SQL) {
+function attachmentSearchSql(recordIds?: SQL) {
   const within = (id: SQL) =>
     recordIds ? sql`AND ${id} IN (${recordIds})` : sql``;
   return sql`WITH images AS (

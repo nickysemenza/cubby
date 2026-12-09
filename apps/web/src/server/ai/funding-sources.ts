@@ -41,7 +41,7 @@ export async function resetFundingRefusal(source?: FundingRefusalSource) {
 }
 
 /** The plan Durable Object owns its connection and its latest quota refusal. */
-export async function readChatGptPlanAvailability({
+async function readChatGptPlanAvailability({
   now = new Date(),
   planAvailability = async (at) => chatGptPlanAvailability(at.getTime()),
 }: FundingStatusPorts = {}): Promise<ChatGptPlanAvailability> {

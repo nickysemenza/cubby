@@ -76,10 +76,10 @@ const humanLabels = {
 const optionsOf = <const T extends readonly (keyof typeof humanLabels)[]>(
   values: T,
 ) => values.map((value) => ({ value, label: humanLabels[value] }));
-export const workExecutorOptions = optionsOf(workExecutor.options);
-export const workFamilyOptions = optionsOf(workFamily.options);
+const workExecutorOptions = optionsOf(workExecutor.options);
+const workFamilyOptions = optionsOf(workFamily.options);
 /** A row's record type; a Problems diagnostic count has none. */
-export const workRecordTypeOptions = shortcodeEntities.map((value) => ({
+const workRecordTypeOptions = shortcodeEntities.map((value) => ({
   value,
   label: entityRoster[value].singular,
 }));
@@ -302,14 +302,10 @@ export const workQueueInput = workQueueList.input.extend({
       "Items per page; 0 returns full-filter Reason × Type counts without record rows.",
     ),
 });
-export const workQueueLayout = z.enum(["summary", "pivot", "table"]);
 export type WorkQueueInput = z.input<typeof workQueueInput>;
-export type WorkQueueView = NonNullable<
-  z.output<typeof workQueueInput>["view"]
->;
 
-export const workCauseKey = z.string().min(1).max(512);
-export const workCauseOrder = z.enum(["valuable", "oldest"]);
+const workCauseKey = z.string().min(1).max(512);
+const workCauseOrder = z.enum(["valuable", "oldest"]);
 const workCausePartialReason = z.enum([
   "time_budget",
   "statement_budget",
@@ -372,7 +368,7 @@ export const workQueueRecordInput = z.object({
   id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
 });
 
-export const workCauseReadStatus = z.object({
+const workCauseReadStatus = z.object({
   partialReason: z.enum(["time_budget", "incomplete_sources"]).optional(),
   coverage: workInputCoverage,
   totalCount: count

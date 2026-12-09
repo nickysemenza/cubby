@@ -22,9 +22,6 @@ import { resolveDecisionMedia } from "./model-media";
 import { runStructuredFeature } from "./run-feature";
 
 export {
-  admitModel,
-  modelInput,
-  modelOutput,
   structuredModelInput,
   type ModelInput,
   type ModelOutput,

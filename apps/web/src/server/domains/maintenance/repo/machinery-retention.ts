@@ -23,7 +23,7 @@ const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
  * `mail_discovery` `Run.progress` while preserving summary/provenance fields
  * so `mailboxDiscoveryProgress.safeParse` continues to pass.
  */
-export const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
+const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
   "page",
   "admissionRecovery",
   "databaseRetry",

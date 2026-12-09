@@ -131,7 +131,7 @@ function applyMailDiscoveryFailureOverlay(
   };
 }
 
-export function calendarInspectionToGate(
+function calendarInspectionToGate(
   inspection: CalendarFeedInspection | null,
 ): ProviderGateState {
   if (!inspection) {

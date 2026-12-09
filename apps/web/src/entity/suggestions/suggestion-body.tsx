@@ -1,10 +1,7 @@
 import { formatConfidence, type Confidence } from "@cubby/schemas/ai";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import type { QueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { entityMetadata } from "~/entity/metadata";
 import { getAppErrorDetails } from "~/lib/error-utils";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordPillHost } from "~/ui/domain/record-pill";
@@ -19,25 +16,6 @@ import {
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-
-/** The manifest fields a field's decision reads: Jev and Clef return no
- * prose, so these, the runner-up and provenance are the suggestion's "why". */
-export function suggestionBasisLabels(
-  queryClient: QueryClient,
-  entity: ShortcodeEntity,
-  field: string,
-): string[] {
-  const basis =
-    entityMetadata(queryClient, entity).fields.fields.find(
-      (candidate) => candidate.key === field,
-    )?.control?.suggest?.basis ?? [];
-  return basis.map(
-    (key) =>
-      entityMetadata(queryClient, entity).fields.fields.find(
-        (candidate) => candidate.key === key,
-      )?.label ?? key,
-  );
-}
 
 interface SuggestionProvenance {
   model: string | null;

@@ -92,7 +92,7 @@ export async function extractAndStoreImageMetadata(
 }
 
 /** The producer sees only the declared immutable original identity. */
-export async function produceImageMetadata(
+async function produceImageMetadata(
   input: { key: string; contentType: string },
   ports: Pick<
     ExtractImageMetadataPorts,

@@ -6,19 +6,8 @@ import {
   shortcodeSchema,
   type FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  or,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { uniq, uniqBy } from "es-toolkit";
-import { z } from "zod";
 
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -34,7 +23,6 @@ import {
   financialEvidenceAlias,
   financialTransaction,
 } from "~/server/db/retained-tables";
-import { decision } from "~/server/db/tables/field-provenance";
 import {
   financialEvidenceAmountMinor,
   lockFinancialEvidenceKeys,
@@ -44,11 +32,6 @@ import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
-
-export const refPrefix = "work:transaction-ref:";
-export const observedReferencePrefix = "observed-transaction-reference:";
-export const observedReferenceKey = (source: string, value: string) =>
-  observedReferencePrefix + JSON.stringify([source, value]);
 
 type SourceRef = FinancialTransactionSourceRef;
 const refKey = (ref: SourceRef) => JSON.stringify([ref.source, ref.externalId]);
@@ -775,83 +758,4 @@ export async function acceptFreshFinancialSources(
     after: admitted,
     aliasIds,
   };
-}
-
-const refGroup = z.object({ source: z.string(), value: z.string() });
-export const transactionRefKeeper = refGroup.extend({
-  claimantIds: z.array(z.uuid()).min(2),
-  keeperId: z.uuid(),
-});
-
-export const transactionRefScope = (source: SQL, value: SQL) =>
-  sql`${refPrefix} || encode(convert_to(jsonb_build_array(${source}, ${value})::text, 'UTF8'), 'hex')`;
-
-/** Observation aliases are retained evidence, including tombstones. */
-export const transactionRefClaimants = (source: SQL, value: SQL) => sql`
-    SELECT DISTINCT ft.id, ft.shortcode
-    FROM "FinancialEvidenceAlias" a
-    JOIN "FinancialTransaction" ft ON ft.id = a."historicalTransactionId" AND ${notDeleted("ft")}
-    WHERE a.source = ${source} AND a.value = ${value} AND a.kind = 'transaction_ref'
-      AND ${notDeleted("a")}
-      -- includes-deleted: retained observation aliases remain evidence.
-      AND NOT EXISTS (
-        SELECT 1 FROM "FinancialEvidenceAlias" o
-        WHERE o.source = a.source AND o.value = a.value AND o."observationId" IS NOT NULL
-      )`;
-
-export async function loadTransactionRefKeeper(
-  tx: RepositoryQueryInput,
-  answer: z.output<typeof transactionRefKeeper>,
-  memberPartyId: string | null,
-): Promise<{ id: string; accessible: boolean; key: string }[]> {
-  const { rows } = await repositoryQueries(tx).execute<{
-    id: string;
-    accessible: boolean;
-    key: string;
-  }>(sql`
-      SELECT c.id, (account."ledgerPartyId" = ${memberPartyId}::uuid) IS TRUE AS accessible,
-        ${transactionRefScope(sql`(${answer.source}::text)`, sql`(${answer.value}::text)`)} AS key
-      FROM (${transactionRefClaimants(sql`${answer.source}`, sql`${answer.value}`)}) c
-      JOIN "FinancialTransaction" ft ON ft.id = c.id
-      LEFT JOIN "FinancialAccount" account ON account.id = ft."accountId" AND ${notDeleted("account")}
-      ORDER BY c.id`);
-  return rows;
-}
-
-export async function retireTransactionRefClaims(
-  tx: RepositoryQueryInput,
-  answer: z.output<typeof transactionRefKeeper>,
-): Promise<{ id: string; transactionId: string }[]> {
-  const { rows } = await repositoryQueries(tx).execute<{
-    id: string;
-    transactionId: string;
-  }>(sql`
-      UPDATE "FinancialEvidenceAlias" a SET "deletedAt" = now()
-      WHERE a.source = ${answer.source} AND a.value = ${answer.value} AND a.kind = 'transaction_ref'
-        AND a."historicalTransactionId" = ANY(${uuidArrayParam(answer.claimantIds)})
-        AND a."historicalTransactionId" <> ${answer.keeperId}::uuid AND ${notDeleted("a")}
-      RETURNING a.id, a."historicalTransactionId" AS "transactionId"`);
-  return rows;
-}
-
-export async function recordTransactionRefKeeperDecision(
-  tx: RepositoryQueryInput,
-  key: string,
-  field: string,
-  answer: z.output<typeof transactionRefKeeper>,
-  actorUserId: string,
-): Promise<void> {
-  await repositoryQueries(tx)
-    .insert(decision)
-    .values({
-      channel: "assignment",
-      kind: "set",
-      subject: `bank:${key}`,
-      slot: field,
-      field,
-      value: answer,
-      other: null,
-      actorKind: "member",
-      actorId: actorUserId,
-    });
 }

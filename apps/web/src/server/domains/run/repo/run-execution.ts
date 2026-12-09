@@ -16,13 +16,9 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 import {
-  isoText,
   memberRunIdSql,
   PASS_MEMBER_KEY,
 } from "~/server/domains/run/repo/run-timing";
-
-/** Matches `PREPARED_IMPORT_SCOPE` in the kernel background-work vocabulary. */
-const PREPARED_IMPORT_SCOPE = "preparedImport";
 
 export const PREPARED_IMPORT_WAIT =
   "Prepared, waiting for a member to approve and import";
@@ -45,80 +41,6 @@ export const preparedImportWaitingSql = (owner: {
     AND EXISTS (SELECT 1 FROM "RunOperation" o WHERE o."runId" = ${owner.id}
       AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})
     AND NOT ${preparedImportHasCommitSql(owner.id)})`;
-
-const preparedImportReadyGap = {
-  kind: "evidence",
-  input: PREPARED_IMPORT_WAIT,
-  actor: "source:member approval",
-  workClass: "evidence_wait",
-  holdKind: null,
-  cause: "run.prepared-import-ready",
-  roster: "stable",
-  until: null,
-  inputHash: null,
-  actions: [],
-};
-const preparedImportHeldGap = {
-  kind: "decision",
-  input:
-    "Review Product choices on the prepared import Run, then approve and import",
-  actor: "you",
-  workClass: "member_hold",
-  holdKind: "identity_ambiguity",
-  cause: "run.prepared-import-hold",
-  roster: "stable",
-  until: null,
-  inputHash: null,
-  actions: [],
-};
-
-/** The stage the first gap implies: a member hold needs you, evidence waits. */
-const preparedImportStage = { ready: "waiting", held: "needs_you" } as const;
-
-/**
- * A prepare receipt is ready when it lists at least one order and every order
- * lists its lines, each with `requiresProductResolution` false. Anything
- * else, including a malformed receipt, holds the Run for the member.
- */
-const preparationReadySql = (result: SQL) => sql<boolean>`CASE
-  WHEN jsonb_typeof(${result}->'orders') = 'array' AND jsonb_array_length(${result}->'orders') > 0
-  THEN NOT EXISTS (SELECT FROM jsonb_array_elements(${result}->'orders') ord(value)
-    WHERE CASE WHEN jsonb_typeof(ord.value->'lines') = 'array'
-      THEN EXISTS (SELECT FROM jsonb_array_elements(ord.value->'lines') line(value)
-        WHERE jsonb_typeof(line.value->'requiresProductResolution') IS DISTINCT FROM ${"boolean"}
-          OR line.value->'requiresProductResolution' = 'true'::jsonb)
-      ELSE true END)
-  ELSE false END`;
-
-/**
- * Prepared-import Work, derived from each waiting Run's latest prepare
- * receipt: ready for the member's approval, or held for Product choices.
- * A commit operation, retirement or the Run ending removes it in the same read.
- */
-export const preparedImportWorkSql = () => sql`
-  SELECT r.id AS "runId", r."startedAt", receipt.at, receipt.ready
-  FROM "Run" r
-  CROSS JOIN LATERAL (
-    SELECT o."completedAt" AS at, ${preparationReadySql(sql`o.result`)} AS ready
-    FROM "RunOperation" o
-    WHERE o."runId" = r.id AND o.kind = 'prepare_purchase_import'
-      AND o.state = ${importOperationStatusOut.shape.state.enum.completed} AND o.result IS NOT NULL
-    ORDER BY o."completedAt" DESC, o.id DESC LIMIT 1
-  ) receipt
-  WHERE ${notDeleted("r")} AND r."retiredAt" IS NULL
-    AND ${preparedImportWaitingSql({ id: sql`r.id`, purpose: sql`r.purpose`, status: sql`r.status` })}`;
-
-/**
- * Derived `preparedImport` scope rows for waiting prepared-import Runs.
- */
-export const preparedImportScopeSql = () => sql`
-  SELECT ${PREPARED_IMPORT_SCOPE}::text AS "scopeKind", w."runId"::text AS "scopeKey",
-    CASE WHEN w.ready THEN ${preparedImportStage.ready} ELSE ${preparedImportStage.held} END AS stage,
-    jsonb_build_array(CASE WHEN w.ready THEN ${JSON.stringify(preparedImportReadyGap)}::jsonb
-      ELSE ${JSON.stringify(preparedImportHeldGap)}::jsonb || jsonb_build_object('cohort', w."runId"::text) END
-      || jsonb_build_object('since', ${isoText(sql`w.at`)})) AS gaps,
-    NULL::text AS "mergedIntoKey", ${"derived"}::text AS rules, NULL::timestamp AS "inputsChangedAt", w.at AS "reconciledAt"
-  FROM (${preparedImportWorkSql()}) w`;
 
 /** Executed Run kinds hosted by RunDurableObject. */
 export type PassRunPurpose = ExecutedRunPurpose;

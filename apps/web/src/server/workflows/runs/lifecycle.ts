@@ -110,7 +110,7 @@ function stopsRunPage(error: UnparsedError): boolean {
 const MAIL_DISCOVERY_CONNECTION_FAILURE_LIMIT = 6;
 
 /** A live mailbox owner releases waiters directly. Repeated capacity denials back off with jitter. */
-export const mailAdmissionRecoveryAt = (checks = 1): Date =>
+const mailAdmissionRecoveryAt = (checks = 1): Date =>
   new Date(
     Date.now() +
       ([5, 15, 30, 60][Math.max(0, checks - 1)] ?? 60) *

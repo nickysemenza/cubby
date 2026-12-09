@@ -9,7 +9,6 @@ export const suggestionRecordRef = z.object({
   entity: shortcodeEntity,
   id: anyShortcodeSchema(nonEmptyTuple(shortcodeEntities)),
 });
-export type SuggestionRecordRef = z.infer<typeof suggestionRecordRef>;
 
 /** The most subject records one decision read may scope to. */
 export const SUGGESTION_RECORD_IDS_MAX = 250;

@@ -10,7 +10,7 @@ import {
   type ReconcilePurchaseOrderResult,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 
-export type SettleOrderGap = OrderReconcileGap;
+type SettleOrderGap = OrderReconcileGap;
 
 export type SettleOrderOutcome = {
   scope: { kind: "purchaseEvent"; key: string };

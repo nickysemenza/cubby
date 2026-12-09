@@ -57,20 +57,6 @@ export function repositoryQueries(
   return "rollback" in db ? db : getDb(db);
 }
 
-/**
- * Promote only the root bounded-stale handle (`HYPERDRIVE_CACHED`, read-only)
- * to the strong read/write handle (`HYPERDRIVE`). Scoped transactions and
- * injected test databases keep their own handle unchanged.
- */
-export async function repositoryWritableDatabase(
-  database: Database,
-): Promise<Database> {
-  // Loaded lazily so callers supplying their own Database do not eagerly
-  // initialize the default pool (which requires DATABASE_URL outside Workers).
-  const { boundedStaleDb, db } = await import("~/server/db");
-  return database === boundedStaleDb ? db : database;
-}
-
 /** Open a native transaction or a savepoint on the caller's client. */
 export function repositorySavepoint<T>(
   db: RepositoryQueryInput | Pick<RepositoryQueryClient, "execute">,

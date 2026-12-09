@@ -682,33 +682,6 @@ async function publishResearchPair(
   return true;
 }
 
-export async function resolveResearchDuplicate(
-  tx: Database,
-  kind: "product" | "vendor",
-  subject: string,
-  other: string,
-) {
-  const dedupeKey = researchDuplicateKey(subject, other);
-  if (kind === "product") {
-    const { rows } = await repositoryQueries(tx).execute<{
-      subject: string;
-    }>(sql`
-      SELECT metadata->>'subject' AS subject FROM "NeedsYouQuestion"
-      WHERE "dedupeKey" = ${dedupeKey} AND status = ${"open"}
-        AND metadata->>'cohort' = 'brand_collision'`);
-    if (rows[0]) {
-      const id = rows[0].subject.slice("product:".length);
-      const peer = (rows[0].subject === subject ? other : subject).slice(
-        "product:".length,
-      );
-      const answer = await currentPairDecision(tx, kind, id, peer);
-      if (answer?.kind === "distinct")
-        await storeDistinctBrand(tx, id, answer.id);
-    }
-  }
-  await removeResearchDuplicates(tx, kind, sql`"dedupeKey" = ${dedupeKey}`);
-}
-
 export async function retireResearchDuplicates(
   tx: Database,
   kind: "product" | "vendor",

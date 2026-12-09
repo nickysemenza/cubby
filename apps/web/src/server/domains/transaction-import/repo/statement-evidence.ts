@@ -12,7 +12,7 @@ type OccurrenceIdentity = Pick<
 >;
 
 /** A provider namespace or an immutable statement positions the two events independently. */
-export function independentBankOccurrences(
+function independentBankOccurrences(
   a: OccurrenceIdentity,
   b: OccurrenceIdentity,
 ): boolean {

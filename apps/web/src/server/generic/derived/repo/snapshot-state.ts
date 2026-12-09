@@ -13,9 +13,7 @@ import {
 import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
 
 export const DERIVED_SNAPSHOT_PASS = "derived.snapshot";
-export const DERIVED_SNAPSHOT_KEY = "default";
 export const DERIVED_CATCH_UP_PASS = "derived.catch-up";
-export const DERIVED_CATCH_UP_KEY = "default";
 export const SNAPSHOT_FOLLOW_UP_LIMIT = 200;
 
 const empty = {

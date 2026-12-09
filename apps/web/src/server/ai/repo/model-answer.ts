@@ -18,7 +18,7 @@ export type DirectAnswerOwner = {
   attributedRunId?: RunId | null;
 };
 
-export type DirectAnswerProducer = typeof answer.$inferInsert.producer;
+type DirectAnswerProducer = typeof answer.$inferInsert.producer;
 
 export type DirectAnswerSpec<I = unknown, O = unknown> = {
   feature: string;

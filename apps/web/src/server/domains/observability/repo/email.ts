@@ -31,7 +31,7 @@ const facts =
   LEFT JOIN latest_preview preview ON preview."emailId"=e.id
   LEFT JOIN accepted_ids acc ON acc.id=e.id
   LEFT JOIN linked_ids lnk ON lnk.id=e.id`;
-export const emailFunnelCounts = sql`count(f.id)::int AS known,
+const emailFunnelCounts = sql`count(f.id)::int AS known,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.related})::int AS related,
  count(f.id) FILTER (WHERE classification=${mailboxClassification.enum.unrelated})::int AS disregarded,
  count(f.id) FILTER (WHERE dropped)::int AS "bodyDropped",
@@ -49,7 +49,7 @@ const extra = z.object({
   baselineSkipped: z.int(),
   independent: z.int(),
 });
-export function emailEvidenceCtes(since?: string, vendorId?: string) {
+function emailEvidenceCtes(since?: string, vendorId?: string) {
   const period = since
     ? sql`AND "Email"."receivedAt" >= ${since}::timestamp`
     : sql``;

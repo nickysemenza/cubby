@@ -31,7 +31,7 @@ const scheduledJobKeySchema = z.enum([
   "derived-rebuild",
 ] as const satisfies readonly CronGateJobKey[]);
 
-export const runStepJobSchema = z.strictObject({
+const runStepJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("run_step"),
   runId: z.string().min(1),
@@ -40,21 +40,21 @@ export const runStepJobSchema = z.strictObject({
   routine: z.boolean().optional(),
 });
 
-export const calendarInvalidateJobSchema = z.strictObject({
+const calendarInvalidateJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("calendar_invalidate"),
   origin: z.string().min(1),
   reason: z.string().min(1),
 });
 
-export const derivedSnapshotJobSchema = z.strictObject({
+const derivedSnapshotJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("derived_snapshot"),
   reason: z.string().min(1).optional(),
   cursor: z.json().nullable().optional(),
 });
 
-export const derivedCatchUpJobSchema = z.strictObject({
+const derivedCatchUpJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("derived_catch_up"),
   entity: z.string().min(1).optional(),
@@ -62,7 +62,7 @@ export const derivedCatchUpJobSchema = z.strictObject({
   cursor: z.json().nullable().optional(),
 });
 
-export const embeddingSyncJobSchema = z.strictObject({
+const embeddingSyncJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("embedding_sync"),
   entity: z.string().min(1).optional(),
@@ -70,39 +70,39 @@ export const embeddingSyncJobSchema = z.strictObject({
   cursor: z.json().nullable().optional(),
 });
 
-export const photoEmbeddingSyncJobSchema = z.strictObject({
+const photoEmbeddingSyncJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("photo_embedding_sync"),
   imageId: z.string().min(1).optional(),
   cursor: z.json().nullable().optional(),
 });
 
-export const imageMetadataJobSchema = z.strictObject({
+const imageMetadataJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("image_metadata"),
   imageId: z.string().min(1),
 });
 
-export const productCoverLookupJobSchema = z.strictObject({
+const productCoverLookupJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("product_cover_lookup"),
   productId: z.string().min(1).optional(),
 });
 
-export const locationInventoryJobSchema = z.strictObject({
+const locationInventoryJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("location_inventory"),
   locationId: z.string().min(1).optional(),
 });
 
-export const scheduledJobSchema = z.strictObject({
+const scheduledJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("scheduled_job"),
   jobKey: scheduledJobKeySchema,
   cursor: z.json().nullable().optional(),
 });
 
-export const fieldFillJobSchema = z.strictObject({
+const fieldFillJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("field_fill"),
   entity: z.string().min(1),
@@ -111,24 +111,24 @@ export const fieldFillJobSchema = z.strictObject({
   runId: z.string().min(1).optional(),
 });
 
-export const recordAnalysisJobSchema = z.strictObject({
+const recordAnalysisJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("record_analysis"),
   entity: z.enum(["location", "run"]),
   recordId: z.string().min(1),
 });
 
-export const deviceRingJobSchema = z.strictObject({
+const deviceRingJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("device_ring"),
 });
 
-export const pushDeliverJobSchema = z.strictObject({
+const pushDeliverJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("push_deliver"),
 });
 
-export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
+const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
   derivedSnapshotJobSchema,
@@ -146,7 +146,6 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;
-export type RunStepJobMessage = z.infer<typeof runStepJobSchema>;
 
 export function parseBackgroundJobMessage(
   body: unknown,

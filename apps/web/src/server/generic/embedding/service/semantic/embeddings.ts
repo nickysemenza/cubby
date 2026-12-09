@@ -289,9 +289,6 @@ export const queryEmbeddingSpec = {
   },
 } satisfies DirectAnswerSpec<QueryEmbeddingInput, number[]>;
 
-/** @deprecated `ai/fields` reads {@link queryEmbeddingSpec} once its kernel slice lands. */
-export const queryEmbeddingAsk = queryEmbeddingSpec;
-
 /** Embeds one normalized query text with the provider. */
 export async function produceQueryEmbedding(
   db: Database,

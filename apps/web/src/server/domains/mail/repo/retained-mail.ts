@@ -138,9 +138,7 @@ export async function hydrateRetainedMailRow<T extends OrderMailContentColumns>(
   return { ...row, content };
 }
 
-export async function hydrateRetainedMailRows<
-  T extends OrderMailContentColumns,
->(
+async function hydrateRetainedMailRows<T extends OrderMailContentColumns>(
   rows: readonly T[],
   storage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<(T & { content: RetainedMailContent })[]> {
@@ -204,12 +202,6 @@ export async function readRetainedMailIdentity(
     .orderBy(asc(orderMail.id));
   return lock ? query.for(lock) : query;
 }
-
-export type RetainedMailRow = {
-  [
-    K in keyof typeof retainedMailRowProjection
-  ]: (typeof retainedMailRowProjection)[K]["_"]["data"];
-};
 
 export type RetainedMail = Awaited<ReturnType<typeof readRetainedMail>>[number];
 

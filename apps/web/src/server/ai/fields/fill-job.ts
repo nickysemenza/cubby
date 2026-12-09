@@ -65,7 +65,7 @@ import { publishBrandResearchCollision } from "~/server/generic/data-quality/rep
 import { formatQueryEmbeddingText } from "~/server/generic/embedding/repo/semantic/hash";
 import {
   embedTexts,
-  queryEmbeddingAsk,
+  queryEmbeddingSpec,
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
@@ -294,7 +294,7 @@ async function readQueryEmbedding(
   text: string,
 ): Promise<number[] | null> {
   if (!semanticEmbeddingsConfigured()) return null;
-  const input = queryEmbeddingAsk.input.parse({ text, interactive: false });
+  const input = queryEmbeddingSpec.input.parse({ text, interactive: false });
   const [vector] = await embedTexts([formatQueryEmbeddingText(input.text)], {
     db,
     operation: "queryEmbedding",

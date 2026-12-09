@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { sqlEnumConstant } from "../sql-enum";
 
-export const needsYouQuestionKind = z.enum([
+const needsYouQuestionKind = z.enum([
   "unmapped_account",
   "duplicate_or_conflict",
   "ambiguous_purchaser",
@@ -23,7 +23,7 @@ export type NeedsYouQuestionKind = z.infer<typeof needsYouQuestionKind>;
 export const needsYouQuestionStatus = z.enum(["open", "answered", "dismissed"]);
 export type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
 
-export const needsYouQuestionActionSchema = z.object({
+const needsYouQuestionActionSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   kind: z.enum([

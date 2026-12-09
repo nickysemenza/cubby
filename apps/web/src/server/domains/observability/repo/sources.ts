@@ -23,7 +23,7 @@ import {
 import { readEmailFunnels } from "./email";
 import { readConvergence, readRecovery } from "./purchases";
 
-export async function shopTimeline(
+async function shopTimeline(
   db: Database,
   gate: (id: string) => ReturnType<ShopAccountRpc["gateState"]>,
 ) {

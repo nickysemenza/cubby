@@ -8,14 +8,9 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  getDb,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
@@ -26,21 +21,16 @@ import {
   importSourceOrder,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
 import { itemiseRecordedSourceOrder } from "~/server/domains/purchase-import/repo/reconciliation";
 import {
   reconciliationFingerprint,
   sourceObservationOwnsPurchase,
 } from "~/server/domains/purchase-import/repo/reconciliation-observations";
-import { reviewedOrderPurchaseField } from "~/server/domains/purchase-money/policy/payment-keys";
 import {
   findVendorOrderOwner,
   vendorOrderOwners,
 } from "~/server/domains/purchase-money/repo/order-identity";
-import {
-  matchingOrderIdSql,
-  normalizedOrderIdSql,
-} from "~/server/domains/purchase-money/repo/order-identity-sql";
+import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import { lockPartySettlement } from "~/server/domains/purchase-money/repo/settlement-lock";
 import {
   lockImportSourceClaimFamily,
@@ -51,7 +41,6 @@ import {
   publishImportReview,
   keepRecordedImportReview,
   lockImportReview,
-  answerImportReview,
 } from "~/server/domains/run/repo/import-review-gaps";
 import {
   findingHasExpired,
@@ -101,13 +90,6 @@ const matchingPurchases = (vendor: SQL, order: SQL) => sql`
   WHERE ${notDeleted("p")} AND p."vendorId" = ${vendor}
     AND ${matchingOrderIdSql(sql`p."orderId"`, order)}
 `;
-
-export const RETAINED_ORDER_IDENTITY_FIELD = "retainedOrderIdentity";
-export const retainedOrderIdentityChoice = z.object({
-  kind: z.enum(["use_order_key", "keep_recorded"]),
-  purchase: z.string(),
-  fingerprint: z.string(),
-});
 
 const identityKey = (source: SQL, target: SQL, candidates: SQL) =>
   sql`jsonb_build_array(${source}, ${target}::text, ${candidates})::text`;
@@ -207,198 +189,6 @@ export const firstOrderItemisationSql = (target: SQL) => sql`(
       AND line."lineBasis" = ${"item_line"} AND ${notDeleted("line")}
   )
 )`;
-
-async function identityFindings(db: Database, partyId: string) {
-  const { rows } = await getDb(db).execute<{
-    id: string;
-    shortcode: string;
-    observation: string;
-    fingerprint: string;
-    since: string;
-    identity: string;
-    scope: string;
-    firstOrder: boolean;
-    choices: { id: string; code: string; pairKey: string }[];
-  }>(sql`
-    WITH active_reviews AS MATERIALIZED (
-      SELECT
-        review.id AS "reviewId",
-        target.id AS "targetId",
-        target.shortcode,
-        original.id,
-        original."ledgerPartyId",
-        original."vendorId",
-        original."emailId",
-        original."sourceKind",
-        original."sourceExternalKey",
-        original.extraction,
-        review."evidenceFingerprint" AS fingerprint,
-        review."createdAt"
-      FROM ${reviewRows}
-      JOIN "SourceOrderObservation" original
-        ON original.id = CASE WHEN pg_input_is_valid(review."proposedFix"->>'observationId', ${"uuid"})
-          THEN (review."proposedFix"->>'observationId')::uuid END
-        AND original."ledgerPartyId" = review."ledgerPartyId"
-        AND original.checksum = review."proposedFix"#>>'{source,checksum}'
-      JOIN "Purchase" target ON target.id = review."entityId" AND ${notDeleted("target")}
-      WHERE review.active AND review."ledgerPartyId" = ${partyId}::uuid
-        AND review."entityKind" = ${entitySchema.enum.purchase}
-        AND review."proposedFix"->>'kind' = 'reconcile_source_order'
-        AND (review."expiresAt" IS NULL OR review."expiresAt" > now() AT TIME ZONE 'UTC')
-    ),
-    remembered AS MATERIALIZED (
-      ${rememberedIdentityKeysSql(
-        sql`${partyId}::uuid`,
-        sql`EXISTS (SELECT 1 FROM active_reviews)`,
-      )}
-    )
-    SELECT original."reviewId" AS id, original.shortcode, original.id AS observation,
-      original.fingerprint, rival.choices, basis.identity,
-      ${firstOrderItemisationSql(sql`original."targetId"`)} AS "firstOrder",
-      to_char(original."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS since,
-      concat('order:vendor:', original."vendorId", ':', ${normalizedOrderIdSql(sql`original.extraction#>>'{candidate,orderId}'`)}) AS scope
-    FROM active_reviews original
-    CROSS JOIN LATERAL (${unresolvedRivals(sql`original."targetId"`, sql`remembered`)}) rival
-    CROSS JOIN LATERAL (SELECT ${identityKey(stableObservationSource(sql`original`), sql`original."targetId"`, sql`rival.ids`)} AS identity) basis
-    ORDER BY original."createdAt", original."reviewId"
-  `);
-  return rows;
-}
-
-export async function retainedOrderIdentityOffers(
-  db: Database,
-  partyId: string,
-) {
-  const groups = new Set<string>();
-  return (await identityFindings(db, partyId)).flatMap((row) => {
-    const key = row.identity;
-    if (groups.has(key)) return [];
-    groups.add(key);
-    const action = {
-      channel: "assignment" as const,
-      kind: "set" as const,
-      subject: `orderObservation:${row.observation}`,
-      field: RETAINED_ORDER_IDENTITY_FIELD,
-    };
-    return [
-      {
-        entity: "purchase" as const,
-        shortcode: row.shortcode,
-        cohort: key,
-        firstGap: "Which Purchase does this order Email belong to?",
-        since: row.since,
-        reconciler: "importReview",
-        gapKind: "decision" as const,
-        workClass: "member_hold" as const,
-        holdKind: "identity_ambiguity" as const,
-        actions: [
-          {
-            ...action,
-            label: "Keep as recorded",
-            value: {
-              kind: "keep_recorded",
-              purchase: row.shortcode,
-              fingerprint: row.fingerprint,
-            },
-          },
-          ...row.choices.map((purchase) => ({
-            ...action,
-            label: `Use ${purchase.code}`,
-            value: {
-              kind: "use_order_key",
-              purchase: purchase.code,
-              fingerprint: row.fingerprint,
-            },
-          })),
-        ] as const,
-      },
-    ];
-  });
-}
-
-export async function answerRetainedOrderIdentity(
-  db: Database,
-  actor: ActorContext,
-  partyId: string,
-  shortcode: string,
-  subject: string | null | undefined,
-  choice: z.infer<typeof retainedOrderIdentityChoice>,
-) {
-  return withTransaction(db, async (tx) => {
-    await acquireMoneyLock(tx);
-    await lockPartySettlement(tx, parseEntityId("ledgerParty", partyId));
-    const rows = await identityFindings(databaseForTransaction(tx), partyId);
-    const selected = rows.find(
-      (row) =>
-        row.shortcode === shortcode &&
-        subject === `orderObservation:${row.observation}`,
-    );
-    const chosen = selected?.choices.find(
-      ({ code }) => code === choice.purchase,
-    );
-    if (
-      !selected ||
-      selected.fingerprint !== choice.fingerprint ||
-      (choice.kind === "use_order_key"
-        ? !chosen
-        : choice.purchase !== selected.shortcode)
-    )
-      throw new Error(
-        "The retained order question changed. Refresh before answering.",
-      );
-    const group = rows.filter((row) => row.identity === selected.identity);
-    const metadata = {
-      retainedOrderIdentity: selected.choices.map((row) => row.pairKey),
-    };
-    const actorKind =
-      actor.channel === "system"
-        ? ("system" as const)
-        : actor.agentId
-          ? ("agent" as const)
-          : ("member" as const);
-    const actorId = actor.agentId ?? actor.userId;
-    const decisions =
-      choice.kind === "use_order_key" && group.length > 0
-        ? await tx
-            .insert(decision)
-            .values(
-              group.map((row) => ({
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: `orderObservation:${row.observation}`,
-                slot: reviewedOrderPurchaseField,
-                field: reviewedOrderPurchaseField,
-                other: null,
-                value: chosen!.id,
-                actorKind,
-                actorId,
-              })),
-            )
-            .returning({ id: decision.id, subject: decision.subject })
-        : [];
-    for (const row of group) {
-      if (choice.kind === "keep_recorded")
-        await keepRecordedImportReview(
-          tx,
-          row.id,
-          row.fingerprint,
-          actor.userId,
-          metadata,
-          row.fingerprint,
-          row.firstOrder,
-        );
-      else
-        await answerImportReview(tx, row.id, {
-          verdict: "dismissed",
-          intent: "history",
-          actorUserId: actor.userId,
-          status: "superseded",
-          metadata,
-        });
-    }
-    return { decisions };
-  });
-}
 
 export async function keepRecordedOrderReviewPage(
   db: Database,

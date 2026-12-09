@@ -294,30 +294,6 @@ async function writeRunStepPage(
   return true;
 }
 
-/**
- * Flush an in-flight DO-hosted step cursor and any buffered empty-page count
- * back to Neon `RunStep` (used on cancellation or teardown so a later retry
- * on a fresh `RunDO` resumes from the exact page).
- */
-export async function flushRunStepCursor(
-  db: Database,
-  runId: RunId,
-  key: string,
-  cursor: unknown,
-  pendingPages = 0,
-): Promise<boolean> {
-  const increment = Math.max(0, pendingPages);
-  const changed = await getDb(db)
-    .update(runStep)
-    .set({
-      cursor,
-      ...(increment > 0 && { pages: sql`${runStep.pages} + ${increment}` }),
-    })
-    .where(and(eq(runStep.runId, runId), eq(runStep.key, key)))
-    .returning({ id: runStep.id });
-  return changed.length > 0;
-}
-
 /** Re-admits a failed step: its failures become work again, counts stay history. */
 export async function reopenRunStep(
   db: Database,

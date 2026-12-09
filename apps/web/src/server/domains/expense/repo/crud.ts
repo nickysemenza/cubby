@@ -1000,7 +1000,7 @@ async function writeNewExpenseLedgerRows(
   }
 }
 
-export async function createExpenses(
+async function createExpenses(
   db: Database,
   inputs: readonly ExpenseCreateInput[],
   actor: ActorContext,
@@ -1168,7 +1168,7 @@ export const deleteExpensesWithPurchaseEffects = async (
 };
 
 /** The Expense delete policy by id; the kernel's removal of an Expense runs it too. */
-export const removeExpensesWithPurchaseEffects = async (
+const removeExpensesWithPurchaseEffects = async (
   db: Database | DrizzleTransaction,
   ids: ExpenseId[],
   actor: ActorContext,

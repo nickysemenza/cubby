@@ -1144,7 +1144,7 @@ async function hydrateCausePage(
   return items;
 }
 
-export const emptyCauseRead = (): WorkCauseQueueOutput => ({
+const emptyCauseRead = (): WorkCauseQueueOutput => ({
   causes: [],
   items: [],
   reasons: [],

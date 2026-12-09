@@ -19,7 +19,7 @@ import { getDb } from "~/server/db/helpers/core";
  */
 
 /** The producer and gap kind a work cause groups by. */
-export type WorkCauseIdentity = {
+type WorkCauseIdentity = {
   reconciler: string;
   gapKind: "evidence" | "answer" | "decision" | "time" | "unsupported";
 };

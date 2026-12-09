@@ -3,12 +3,6 @@ import { sourceOccurrenceIdentityKind } from "@cubby/schemas/source-occurrence-f
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { canonicalDescriptor } from "~/server/domains/financial-transaction/policy/statement-account";
 
-export const historicalAttachmentRule = "historical-evidence-alias-attachment";
-export const legacyProviderAttachmentRule = "legacy-provider-alias-attachment";
-export const renamedReexportAttachmentRule =
-  "renamed-account-reexport-attachment";
-export const exactTwinAttachmentRule = "exact-twin-attachment";
-
 type Descriptor = { rawDescription: string | null; merchant: string | null };
 
 /** Whether a raw description or merchant of each names the same descriptor. */
@@ -75,14 +69,6 @@ export type StatementCopy = {
   transactionId: string | null;
 };
 
-/** Export preference for the copy that books: Monarch, then Copilot, then Mint. */
-const COPY_SOURCE_PREFERENCE = ["monarch", "copilot", "mint"];
-
-const copySourceRank = (source: string) => {
-  const rank = COPY_SOURCE_PREFERENCE.indexOf(source);
-  return rank < 0 ? COPY_SOURCE_PREFERENCE.length : rank;
-};
-
 /** Two occurrences from different exports that record one charge. */
 function isCrossSourceCopy(left: StatementCopy, right: StatementCopy): boolean {
   return (
@@ -128,24 +114,6 @@ export function crossSourceCopyGroup<T extends StatementCopy>(
       return null;
   }
   return group;
-}
-
-/**
- * The copy that books for its group, the same from every member: an accepted
- * occurrence, then the preferred export, then a provider identity, then id.
- */
-export function canonicalCopy<T extends StatementCopy>(
-  group: readonly [T, ...T[]],
-): T {
-  return group.reduce((best, member) =>
-    (Number(member.accepted) - Number(best.accepted) ||
-      copySourceRank(best.source) - copySourceRank(member.source) ||
-      Number(member.identityKind === "provider") -
-        Number(best.identityKind === "provider") ||
-      Number(member.occurrenceId < best.occurrenceId)) > 0
-      ? member
-      : best,
-  );
 }
 
 /** A statement copy with the account name its export recorded. */
@@ -202,7 +170,7 @@ export function renamedAccountCopyGroup<T extends RenamedCopy>(
  * The renamed copy that books for its group, the same from every member: a
  * booked copy, then an accepted one, then a provider identity, then id.
  */
-export function canonicalRenamedCopy<T extends RenamedCopy>(
+function canonicalRenamedCopy<T extends RenamedCopy>(
   group: readonly [T, ...T[]],
 ): T {
   return group.reduce((best, member) =>

@@ -18,9 +18,6 @@ type ColorScheme = "light" | "dark";
 
 const ColorSchemeOverrideContext = createContext<ColorScheme | null>(null);
 
-/** Override the scheme `useColorScheme()` reports inside a scoped preview pane. */
-export const ColorSchemeOverrideProvider = ColorSchemeOverrideContext.Provider;
-
 const darkQuery = "(prefers-color-scheme: dark)";
 
 /** Browser chrome tint per scheme: the web canvas (`--brand-canvas`). */

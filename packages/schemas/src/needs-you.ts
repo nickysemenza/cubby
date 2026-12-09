@@ -4,26 +4,23 @@ import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema } from "./identifiers";
 
 export const shortcodeEntitySchema = z.enum(shortcodeEntities);
-export type ShortcodeEntity = z.infer<typeof shortcodeEntitySchema>;
 
-export const needsYouKindSchema = z.enum([
+const needsYouKindSchema = z.enum([
   "unmapped_account",
   "duplicate_or_conflict",
   "ambiguous_purchaser",
 ]);
-export type NeedsYouKind = z.infer<typeof needsYouKindSchema>;
 
-export const needsYouActionKindSchema = z.enum([
+const needsYouActionKindSchema = z.enum([
   "map_account",
   "merge_same",
   "keep_distinct",
   "set_purchaser",
   "dismiss",
 ]);
-export type NeedsYouActionKind = z.infer<typeof needsYouActionKindSchema>;
 
 /** One entity pill shown on a Needs you question card. */
-export const needsYouEntityRefSchema = z.strictObject({
+const needsYouEntityRefSchema = z.strictObject({
   entity: shortcodeEntitySchema,
   id: anyShortcodeSchema(shortcodeEntities),
   label: z.string().nullable().optional(),
@@ -33,7 +30,7 @@ export const needsYouEntityRefSchema = z.strictObject({
 export type NeedsYouEntityRef = z.infer<typeof needsYouEntityRefSchema>;
 
 /** One clickable answer button on a Needs you question card. */
-export const needsYouActionWireSchema = z.strictObject({
+const needsYouActionWireSchema = z.strictObject({
   /** Stable unique React and API key per candidate action. */
   id: z.string().min(1),
   kind: needsYouActionKindSchema,
@@ -83,7 +80,7 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
 ]);
 export type NeedsYouQuestionWire = z.infer<typeof needsYouQuestionWireSchema>;
 
-export const needsYouSummaryGroupSchema = z.strictObject({
+const needsYouSummaryGroupSchema = z.strictObject({
   clusterKey: z.string().min(1),
   kind: needsYouKindSchema,
   count: z.number().int().positive(),

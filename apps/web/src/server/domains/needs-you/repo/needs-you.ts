@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -124,39 +124,6 @@ export async function dismissNeedsYouForRecord(
     )
     .returning({ id: needsYouQuestion.id });
   return rows.length;
-}
-
-/** Reads open `NeedsYouQuestion` rows visible to the calling member, oldest first. */
-export async function listOpenNeedsYouQuestions(
-  db: Database,
-  options?: {
-    memberPartyId?: string | null;
-    clusterKey?: string | null;
-    limit?: number;
-    offset?: number;
-  },
-): Promise<NeedsYouQuestionRow[]> {
-  const conditions = [
-    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-  ];
-  if (options?.memberPartyId) {
-    conditions.push(
-      or(
-        isNull(needsYouQuestion.memberPartyId),
-        eq(needsYouQuestion.memberPartyId, options.memberPartyId),
-      )!,
-    );
-  }
-  if (options?.clusterKey) {
-    conditions.push(eq(needsYouQuestion.clusterKey, options.clusterKey));
-  }
-  return repositoryQueries(db)
-    .select()
-    .from(needsYouQuestion)
-    .where(and(...conditions))
-    .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id))
-    .limit(options?.limit ?? 100)
-    .offset(options?.offset ?? 0);
 }
 
 /** Counts open `NeedsYouQuestion` rows and distinct clusters visible to the member. */

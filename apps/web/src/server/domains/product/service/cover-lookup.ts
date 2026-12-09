@@ -31,7 +31,7 @@ import {
 import { createUpcLookupService } from "~/server/domains/product/service/upc-lookup";
 
 /** Each request may fetch and upload an image, so pages stay small. */
-export const PRODUCT_COVER_LOOKUP_PAGE_SIZE = 3;
+const PRODUCT_COVER_LOOKUP_PAGE_SIZE = 3;
 
 /** The external seams: the catalog provider and object storage. */
 export interface ProductCoverLookupPorts {
@@ -44,9 +44,7 @@ export interface ProductCoverLookupPorts {
   discard(db: Database, staged: StagedCatalogImage): Promise<void>;
 }
 
-export const productCoverLookupPorts = (
-  db: Database,
-): ProductCoverLookupPorts => {
+const productCoverLookupPorts = (db: Database): ProductCoverLookupPorts => {
   const upc = createUpcLookupService(db);
   return {
     imageUrlFor: async (code) => (await upc.lookup(code))?.imageUrl ?? null,

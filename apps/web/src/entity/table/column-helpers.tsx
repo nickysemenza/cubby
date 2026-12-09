@@ -1077,33 +1077,6 @@ export function createTextColumn<K extends PropertyKey, T extends object>(
   return definition;
 }
 
-/** A read-only value drawn from a fixed option roster. */
-export function createSelectColumn<K extends PropertyKey, T extends object>(
-  columnHelper: ColumnHelper<T>,
-  accessor: K,
-  options: {
-    options: PickerOption[];
-    header?: string;
-    className?: string;
-    size?: number;
-    filterConfig?: FilterConfig;
-  },
-) {
-  return columnHelper.accessor((row: T) => columnText(row, accessor), {
-    id: String(accessor),
-    header: options.header,
-    size: options.size,
-    meta: attachCubbyColumnMeta({
-      className: options.className,
-      filterConfig: options.filterConfig,
-    }),
-    cell: (info) => renderOptionCell(info.getValue(), options.options),
-    ...(options.filterConfig?.filterType === "multiselect" && {
-      filterFn: multiSelectFilterFn,
-    }),
-  });
-}
-
 export function createCurrencyColumn<
   K extends PropertyKey,
   T extends Record<K, number | null | undefined>,
