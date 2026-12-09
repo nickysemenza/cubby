@@ -295,7 +295,7 @@ export const activitySince = z.object({
 });
 export const activitySeen = z.object({ activitySeenAt: z.iso.datetime() });
 const heartbeat = z.object({
-  key: z.enum(["gmail", "inbound", "shop", "bank", "caldav"]),
+  key: z.enum(["gmail", "shop", "bank", "caldav"]),
   label: z.string(),
   expectedCadence: z.string(),
   lastSeenAt: stamp,

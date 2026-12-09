@@ -1,6 +1,6 @@
 # Cloudflare platform architecture
 
-Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance, queues and inbound email. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance and queues. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
 
 ## Worker topology and bindings
 
@@ -11,13 +11,11 @@ flowchart LR
     Apple(["iOS / macOS app<br/>and cubby CLI"])
     Agents(["Claude / Codex<br/>MCP over OAuth"])
     Cal(["Calendar apps<br/>webcal"])
-    Mail(["Cloudflare Email Routing<br/>inbox@cubby.nickysemenza.com"])
     Cron(["Hourly cron<br/>mail check + maintenance"])
   end
 
   subgraph Worker["Worker cubby (aws:us-west-2)"]
     HTTP["HTTP / SSR / API / MCP<br/>src/cf-server.ts"]
-    EmailH["email() handler<br/>src/server/worker/email.ts"]
     QueueH["queue() + scheduled()<br/>cubby-background, cubby-telemetry"]
     Ops["Contracts + operations<br/>+ Entity kernel"]
     Pi["Hosted Pi<br/>PurchaseImportRunAgent DO"]
@@ -40,7 +38,6 @@ flowchart LR
   end
 
   Web & Apple & Agents & Cal --> HTTP --> Ops
-  Mail --> EmailH --> Ops
   Cron --> QueueH --> Ops
   Ops --> HD & R2 & Vec & DocsSearch & DOs
   Ops --> Images & Browser & AE & AI
@@ -54,8 +51,8 @@ flowchart LR
   classDef entry fill:#f4f0ff,stroke:#8a6bd9
   classDef store fill:#f2fbf2,stroke:#4a9a4a
   classDef platform fill:#fff7ed,stroke:#c2410c
-  class Web,Apple,Agents,Cal,Mail,Cron client
-  class HTTP,EmailH,QueueH,Ops,Pi entry
+  class Web,Apple,Agents,Cal,Cron client
+  class HTTP,QueueH,Ops,Pi entry
   class HD,PG,R2,Vec,DocsSearch,DOs store
   class Images,Browser,Loader,AE,AI platform
 ```
@@ -89,34 +86,6 @@ flowchart LR
   class Ops,Upload,Grant,Q,Job,Wasm entry
   class R2,R2Out store
   class Img,Edge platform
-```
-
-## Inbound Email Routing
-
-Email Routing is enabled only on the `cubby.nickysemenza.com` subdomain so apex domain mail records stay untouched. `handleEmailInvocation` runs a fail-closed envelope gate before reading the body stream or waking Neon through `HYPERDRIVE_BACKGROUND`.
-
-```mermaid
-flowchart TD
-  Sender(["Household member<br/>forwards email"]) --> MX["Subdomain MX<br/>inbox(+tag)@cubby.nickysemenza.com"]
-  MX --> Rule["Cloudflare Email Routing<br/>send_to_worker: cubby"]
-  Rule --> Gate{"Pre-DB fail-closed gate<br/>1. Maintenance mode off<br/>2. Recipient + optional +tag<br/>3. Return-Path matches sender<br/>4. Topmost Authentication-Results:<br/>   spf=pass, aligned dkim=pass, no dmarc=fail<br/>5. Raw size <= 10 MiB"}
-
-  Gate -- "Fail" --> Reject["SMTP setReject()<br/>zero Neon access"]
-  Gate -- "Pass" --> Member{"Resolve member in Postgres<br/>active LedgerParty + User email<br/>(or optional INBOUND_EMAIL_ALLOWED_SENDERS alias)"}
-  Member -- "Unknown sender" --> Reject
-  Member -- "Authorized member" --> Stream["Bounded body read <= 10 MiB<br/>+ PostalMime parse"]
-  Stream --> Stage["Stage attachments<br/>to MEDIA_BUCKET"]
-  Stage --> Persist[("Persist Email + OrderMail<br/>idempotent on Message-ID")]
-  Persist --> Intake["Mail import / triage<br/>evidence intake"]
-
-  classDef client fill:#eef6ff,stroke:#5b8def
-  classDef entry fill:#f4f0ff,stroke:#8a6bd9
-  classDef store fill:#f2fbf2,stroke:#4a9a4a
-  classDef reject fill:#fee2e2,stroke:#b91c1c
-  class Sender client
-  class MX,Rule,Gate,Member,Stream,Stage,Intake entry
-  class Persist store
-  class Reject reject
 ```
 
 ## Dynamic Workers (`env.LOADER`) and Browser Run (`env.BROWSER`)

@@ -14,7 +14,6 @@ const SANCTIONED_FILES = new Set<string>([
   // Cloudflare Worker entry points
   "apps/web/src/server/worker/http.ts",
   "apps/web/src/server/worker/queue.ts",
-  "apps/web/src/server/worker/email.ts",
   "apps/web/src/server/worker/scheduled.ts",
 
   // Durable Object shells exported from cf-server.ts

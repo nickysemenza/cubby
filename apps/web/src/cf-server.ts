@@ -2,7 +2,6 @@ import * as Sentry from "@sentry/cloudflare";
 
 import { registerMediaBlobStorage } from "~/server/generic/blob-storage/repo/media-bucket-storage";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
-import { handleEmailInvocation } from "~/server/worker/email";
 import { handleHttpRequest } from "~/server/worker/http";
 import { handleQueueInvocation } from "~/server/worker/queue";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
@@ -26,7 +25,6 @@ export default Sentry.withSentry(workerSentryOptions, {
   fetch: handleHttpRequest,
   queue: handleQueueInvocation,
   scheduled: handleScheduledInvocation,
-  email: handleEmailInvocation,
 });
 
 export { AiGatewayEgressDurableObject } from "./server/ai/gateway-egress-durable-object";

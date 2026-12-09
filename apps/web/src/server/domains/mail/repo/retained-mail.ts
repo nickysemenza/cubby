@@ -20,18 +20,15 @@ import {
 } from "./order-mail-content-storage";
 
 /** Mail providers that store retained originals in OrderMail/OrderMailAttachment. */
-export const RETAINED_MAIL_PROVIDERS = ["gmail", "inbound"] as const;
+export const RETAINED_MAIL_PROVIDERS = ["gmail"] as const;
 export type RetainedMailProvider = (typeof RETAINED_MAIL_PROVIDERS)[number];
 
 /** A retained mail source key: `<provider>:<mailboxId>:<messageId>[:attachment:<part>]`. */
 export function parseMailSourceKey(externalKey: string) {
   const [, rawProvider, mailboxId, messageId, attachmentId] =
-    /^(gmail|inbound):(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ??
-    [];
+    /^(gmail):(.+?):([^:]+)(?::attachment:(.+))?$/u.exec(externalKey) ?? [];
   const provider: RetainedMailProvider | undefined =
-    rawProvider === "gmail" || rawProvider === "inbound"
-      ? rawProvider
-      : undefined;
+    rawProvider === "gmail" ? rawProvider : undefined;
   return { provider, mailboxId, messageId, attachmentId };
 }
 

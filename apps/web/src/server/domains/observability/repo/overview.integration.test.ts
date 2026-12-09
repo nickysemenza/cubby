@@ -3,11 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
-import { readMailCoverage } from "~/server/domains/purchase-import/repo/gmail/mail-coverage";
-import {
-  listCoverageMailboxes,
-  listGmailSyncTargets,
-} from "~/server/domains/purchase-import/repo/gmail/targets";
+import { listGmailSyncTargets } from "~/server/domains/purchase-import/repo/gmail/targets";
 import { upsertRecipe } from "~/server/domains/recipe/repo/crud";
 import {
   createIngredients,
@@ -21,33 +17,19 @@ import { readSourcesOverview } from "./sources";
 describe("observability overview", () => {
   const ctx = withTestDb();
 
-  it("counts forwarded messages at source grain without scheduling Gmail and reports safe Shop counters", async () => {
+  it("counts retained mail at source grain without scheduling Gmail and reports safe Shop counters", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     await insertFieldsFixture(ctx.db, "email", {
       ledgerPartyId: party.id,
-      provider: "inbound",
-      mailboxId: "inbox@synthetic.example",
-      messageId: "synthetic-forward",
+      provider: "gmail",
+      mailboxId: "synthetic-mailbox",
+      messageId: "synthetic-message",
       checksum: "a".repeat(64),
       classification: "related",
       status: "pending",
       receivedAt: new Date(),
     });
-    expect(await listCoverageMailboxes(ctx.db)).toMatchObject([
-      { inbound: true, mailboxId: "inbox@synthetic.example" },
-    ]);
     expect(await listGmailSyncTargets(ctx.db)).toEqual([]);
-    const coverage = await readMailCoverage(
-      ctx.db,
-      ctx.actor.userId,
-      async () => [],
-    );
-    expect(coverage.mailboxes).toMatchObject([
-      { label: "Synthetic import member · inbox@", canControl: false },
-    ]);
-    expect(coverage.discovery).toMatchObject([
-      { scanned: 1, pending: 1, searchesTotal: 0 },
-    ]);
     const data = await readSourcesOverview(ctx.db, async () => ({
       connected: true,
       retryAt: null,

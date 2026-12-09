@@ -32,7 +32,6 @@ type Pulse = z.infer<typeof retained>;
 type Heartbeat = Pulse["sourceHeartbeats"][number];
 const cadence = [
   ["gmail", "Gmail", "Daily", 1],
-  ["inbound", "Forwarded mail", "When mail is forwarded", null],
   ["shop", "Shop", "Daily", 1],
   ["bank", "Bank feed", "Weekly", 7],
   ["caldav", "Calendar", "When the calendar changes", null],

@@ -525,9 +525,6 @@ importers:
       pluralize:
         specifier: ^8.0.0
         version: 8.0.0
-      postal-mime:
-        specifier: 2.7.6
-        version: 2.7.6
       pretty-bytes:
         specifier: ^7.2.0
         version: 7.2.0

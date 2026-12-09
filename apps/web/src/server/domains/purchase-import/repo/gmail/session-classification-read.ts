@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { emailProvider } from "@cubby/schemas/email-fields";
-import { emailExecutionPolicy } from "@cubby/schemas/email-fields";
 import { emailShortcode, ledgerPartyId } from "@cubby/schemas/identifiers";
 import type {
   mailClassificationQueueInput,
@@ -25,8 +24,7 @@ import { emailHasProtectingIntentSql } from "~/server/domains/purchase-import/re
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
 
 const pendingClassificationCandidate = () => sql`
-  ${email.provider} IN (${emailProvider.enum.gmail}, ${emailProvider.enum.inbound}) AND ${notDeleted(email)}
-  AND (${email.provider} = ${emailProvider.enum.gmail} OR ${email.executionPolicy} = ${emailExecutionPolicy.enum.import})
+  ${email.provider} = ${emailProvider.enum.gmail} AND ${notDeleted(email)}
   AND ${email.status} NOT IN (${"deleted"}, ${"excluded"}, ${"researching"})
   AND ${emailPendingRelevanceSql()}
   AND ${email.classificationStage} IS DISTINCT FROM ${"resolution"}
@@ -64,7 +62,7 @@ export const retainedMailClassificationPending = () => sql`
     LEFT JOIN ${account} connected ON connected.user_id=owner."userId"
       AND connected.provider_id=${"google"} AND connected.account_id=${email.mailboxId}
     WHERE owner.id=${email.ledgerPartyId} AND owner.kind=${"member"} AND ${notDeleted("owner")}
-      AND (${email.provider} = ${emailProvider.enum.inbound} OR connected.id IS NOT NULL)
+      AND connected.id IS NOT NULL
   )
   AND NOT ${emailHasProtectingIntentSql(sql`${email.id}`, sql`${email.orderMailId}`)}
   AND EXISTS (SELECT FROM "OrderMail" original
@@ -100,13 +98,10 @@ function ownsMailbox(actor: ActorContext) {
       WHERE ${ledgerParty.userId} = ${actor.userId}
         AND ${ledgerParty.kind} = ${"member"} AND ${notDeleted(ledgerParty)}
     )
-    AND (
-      ${email.provider} = ${emailProvider.enum.inbound}
-      OR ${email.mailboxId} = ANY(ARRAY(
-        SELECT ${account.accountId} FROM ${account}
-        WHERE ${account.userId} = ${actor.userId} AND ${account.providerId} = ${"google"}
-      ))
-    )`;
+    AND ${email.mailboxId} = ANY(ARRAY(
+      SELECT ${account.accountId} FROM ${account}
+      WHERE ${account.userId} = ${actor.userId} AND ${account.providerId} = ${"google"}
+    ))`;
 }
 
 export function ownedPendingMail(

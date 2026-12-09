@@ -31,20 +31,10 @@ type RuntimeEnv = {
         : InferredEnv[K];
 };
 
-/**
- * Optional runtime secrets: set with `cf secret put` only where needed. They are
- * not `bindings.secret()` in cloudflare.config.ts, which `cf deploy` treats as
- * required and refuses to deploy without.
- */
-type OptionalSecrets = {
-  /** Inbound email sender allowlist: `member@…` or `forwarder@…=member@…` entries. */
-  readonly INBOUND_EMAIL_ALLOWED_SENDERS?: string;
-};
-
 declare global {
-  interface Env extends RuntimeEnv, OptionalSecrets {}
+  interface Env extends RuntimeEnv {}
   namespace Cloudflare {
-    interface Env extends RuntimeEnv, OptionalSecrets {}
+    interface Env extends RuntimeEnv {}
     interface GlobalProps {
       mainModule: WorkerBindings;
       durableNamespaces: InferDurableNamespaces<Worker>;

@@ -111,7 +111,6 @@ The purchase import service owns the admission, settlement, retry and coverage c
 ```mermaid
 flowchart TD
   Gmail["Gmail discovery"] --> Email["Retained Email"]
-  Forward["Forwarded email<br/>inbox@cubby.nickysemenza.com"] --> Email
   Email --> MailRun["mail_import Run"]
   MailRun --> Order["SourceOrderObservation"] --> PurchaseEvent["purchaseEvent"]
   MailRun --> Payment["PurchasePaymentEvidence"] --> PurchaseEvent

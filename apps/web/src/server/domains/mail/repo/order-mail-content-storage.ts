@@ -34,9 +34,6 @@ const COMPACT_ORDER_MAIL_EXTRA_HEADERS = [
   "subject",
   "date",
   "message-id",
-  "x-cubby-inbound-tag",
-  "x-cubby-forwarded-by",
-  "x-cubby-inbound-to",
 ] as const;
 
 export const hasRetainedMailText = (content: RetainedMailContent): boolean =>

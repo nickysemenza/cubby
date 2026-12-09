@@ -43,7 +43,7 @@ describe("order-mail-content-storage", () => {
     expect(await decodeOrderMailContent(plainBytes)).toEqual(sample);
   });
 
-  it("compacts headers to addressing, forwarding, identity, and Cubby inbound keys", () => {
+  it("compacts headers to addressing, forwarding, and identity keys", () => {
     expect(
       compactOrderMailHeaders({
         from: "orders@vendor.example",
@@ -51,7 +51,6 @@ describe("order-mail-content-storage", () => {
         cc: "partner@household.example",
         subject: "Synthetic receipt",
         "x-forwarded-for": "other@example.test",
-        "x-cubby-inbound-tag": "purchase",
         "dkim-signature": "huge-transport-header",
         received: "from mx.example.test",
       }),
@@ -61,7 +60,6 @@ describe("order-mail-content-storage", () => {
       cc: "partner@household.example",
       subject: "Synthetic receipt",
       "x-forwarded-for": "other@example.test",
-      "x-cubby-inbound-tag": "purchase",
     });
     expect(
       compactOrderMailHeaders({ "dkim-signature": "only-noise" }),
