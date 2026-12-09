@@ -99,7 +99,10 @@ async function applyMapAccountAction(
     .limit(1);
 
   if (!account) {
-    throw createAppError("NOT_FOUND", "Selected financial account not found.");
+    throw createAppError(
+      "FINANCIAL_ACCOUNT_NOT_FOUND",
+      "Selected financial account not found.",
+    );
   }
 
   // Record Decision on the SourceTransactionRecord so replays keep the mapping.
@@ -186,7 +189,7 @@ async function applySetPurchaserAction(
       )
       .limit(1);
     if (!mail) {
-      throw createAppError("NOT_FOUND", "Email record not found.");
+      throw createAppError("EMAIL_NOT_FOUND", "Email record not found.");
     }
     await recordMemberDecision(tx, actor, {
       channel: "assignment",
@@ -213,7 +216,7 @@ async function applySetPurchaserAction(
       .where(and(eq(purchase.id, pid), notDeleted(purchase)))
       .limit(1);
     if (!existing) {
-      throw createAppError("NOT_FOUND", "Purchase record not found.");
+      throw createAppError("PURCHASE_NOT_FOUND", "Purchase record not found.");
     }
     await q
       .update(purchase)
@@ -251,7 +254,7 @@ async function applyPairAction(
 
   if (!secondarySubject) {
     throw createAppError(
-      "INVALID_INPUT",
+      "CONSTRAINT_VIOLATION",
       "Duplicate/conflict question is missing its comparison record.",
     );
   }
@@ -352,7 +355,7 @@ export async function answerNeedsYouQuestion(
 
     if (!row) {
       throw createAppError(
-        "NOT_FOUND",
+        "JOB_NOT_FOUND",
         "This question has already been answered or dismissed.",
       );
     }
@@ -362,7 +365,7 @@ export async function answerNeedsYouQuestion(
     );
     if (!action) {
       throw createAppError(
-        "INVALID_INPUT",
+        "CONSTRAINT_VIOLATION",
         "Selected action is no longer offered on this question.",
       );
     }

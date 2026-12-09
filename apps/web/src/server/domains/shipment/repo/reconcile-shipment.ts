@@ -227,7 +227,7 @@ export async function reconcileShipment(
       carrierId: await resolveVendorId(tx, parsedHeader.data.carrierId),
       trackingNumber: parsedHeader.data.trackingNumber ?? null,
       extraTrackingNumbers: parsedHeader.data.extraTrackingNumbers ?? [],
-      purpose: parsedHeader.data.purpose ?? "inbound_order",
+      purpose: parsedHeader.data.purpose ?? "incoming",
       orderId: parsedHeader.data.orderId ?? null,
       purchaseAssociationReviewed:
         parsedHeader.data.purchaseAssociationReviewed ?? false,
@@ -278,7 +278,21 @@ export async function reconcileShipment(
       entityKind: "shipment",
       entityId: created.id,
       action: "create",
-      changes: computeChanges({}, finalValues, [...SHIPMENT_EDITABLE_FIELDS]),
+      changes: computeChanges(
+        {
+          name: null,
+          purchaseId: null,
+          carrierId: null,
+          trackingNumber: null,
+          extraTrackingNumbers: null,
+          purpose: null,
+          orderId: null,
+          purchaseAssociationReviewed: null,
+          notes: null,
+        },
+        finalValues,
+        [...SHIPMENT_EDITABLE_FIELDS],
+      ),
     });
 
     return {

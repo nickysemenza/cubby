@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import {
+  repositoryQueries,
   repositoryTransactionDatabase,
   type RepositoryQueryTransaction,
 } from "~/server/db/repository-access.boundary";
@@ -28,7 +29,7 @@ export async function withMoneyLock<T>(
   fn: (tx: Database) => Promise<T>,
 ): Promise<T> {
   return repositoryTransactionDatabase(db, async (tx) => {
-    await tx.execute(
+    await repositoryQueries(tx).execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
     );
     return fn(tx);

@@ -1,3 +1,4 @@
+import type { DurableObjectState } from "@cloudflare/workers-types";
 import { DurableObject } from "cloudflare:workers";
 
 import { CronGateDurableObjectImpl } from "./durable-object-impl";

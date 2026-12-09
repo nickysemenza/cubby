@@ -5,7 +5,6 @@ import {
 import {
   emailPurchaseFact,
   emailRelationshipResult,
-  type EmailPurchaseFact,
 } from "@cubby/schemas/email-relationship-facts";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
@@ -54,6 +53,8 @@ const CONSUMER_MAIL_DOMAINS = new Set([
   "protonmail.com",
   "fastmail.com",
 ]);
+
+type EmailPurchaseFact = z.infer<typeof emailPurchaseFact>;
 
 const classificationDecisionValue = z.object({
   classification: z.enum(["related", "unrelated", "uncertain"]),
@@ -110,7 +111,7 @@ function resolveEmailClassification(
   if (memberClassParsed?.success) {
     return {
       classification: memberClassParsed.data.classification,
-      stage: "member" as const,
+      stage: "decision" as const,
       reason: memberClassParsed.data.reason ?? "Classified by household member",
       version: row.classificationVersion,
     };

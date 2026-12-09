@@ -488,17 +488,15 @@ export async function linkConfirmedTransferPair(
   }
 
   const shortcode = generateShortcode("ledgerTransfer");
-  const created = await insertPayloadWithIdentity(
-    repositoryTransaction(tx),
-    ledgerTransfer,
-    {
+  const created = await repositoryTransaction(tx, async (innerTx) =>
+    insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
       shortcode,
-      fromPartyId: outAcc.ledgerPartyId,
-      toPartyId: inAcc.ledgerPartyId,
+      fromPartyId: outAcc.ledgerPartyId!,
+      toPartyId: inAcc.ledgerPartyId!,
       amount: outflow.amount,
       date: transferDate,
       notes: null,
-    },
+    }),
   );
 
   await q
@@ -512,7 +510,16 @@ export async function linkConfirmedTransferPair(
       entityKind: "ledgerTransfer",
       entityId: created.id,
       action: "create",
-      changes: computeChanges(null, created),
+      changes: computeChanges(
+        {},
+        {
+          fromPartyId: outAcc.ledgerPartyId!,
+          toPartyId: inAcc.ledgerPartyId!,
+          amount: outflow.amount.toString(),
+          date: transferDate,
+        },
+        ["fromPartyId", "toPartyId", "amount", "date"],
+      ),
     }),
     logAuditEntry(tx, actor, {
       entityKind: "financialTransaction",

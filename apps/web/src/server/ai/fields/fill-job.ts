@@ -41,6 +41,7 @@ import {
   valueKey,
   type FieldValue,
 } from "~/server/ai/policy/field-rules";
+import { runProduce } from "~/server/ai/produce-ledger";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
@@ -68,7 +69,6 @@ import {
   queryEmbeddingAsk,
   semanticEmbeddingsConfigured,
 } from "~/server/generic/embedding/service/semantic/embeddings";
-import { runProduce } from "~/server/kernel/produce-ledger";
 import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 import {
