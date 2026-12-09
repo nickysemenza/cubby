@@ -53,6 +53,7 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import {
   POSTING_WINDOW_DAYS,
   withinPostingDateWindow,
@@ -130,6 +131,11 @@ export type ReconcileBankTransactionOptions = {
   allowSignKind?: boolean;
   /** Skip downstream `matchTransferPair` / `reconcilePurchaseOrder` convergence. */
   skipDownstream?: boolean;
+  /**
+   * The live account roster from {@link loadLiveEnrichedAccounts}, loaded once
+   * by a caller that reconciles many rows in one money-locked transaction.
+   */
+  preloadedAccounts?: readonly EnrichedAccount[];
 };
 
 export type ReconcileBankTransactionResult =
@@ -164,6 +170,8 @@ export type ReconcileBankTransactionResult =
       transactionId: string;
       transactionShortcode: string;
       rule: BankAttachmentRule;
+      /** False when `reconcilePurchaseOrder` would be a no-op for the transaction. */
+      needsPurchaseReconcile: boolean;
     }
   | {
       kind: "created";
@@ -171,6 +179,7 @@ export type ReconcileBankTransactionResult =
       transactionId: string;
       transactionShortcode: string;
       transactionKind: FinancialTransactionKind;
+      needsPurchaseReconcile: boolean;
     }
   | {
       kind: "updated";
@@ -178,6 +187,7 @@ export type ReconcileBankTransactionResult =
       transactionId: string;
       transactionShortcode: string;
       changed: boolean;
+      needsPurchaseReconcile: boolean;
     };
 
 export type MergeTwinFinancialTransactionsResult = {
@@ -761,14 +771,15 @@ export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
   return { ok: true };
 }
 
-type EnrichedAccount = typeof financialAccount.$inferSelect & {
+export type EnrichedAccount = typeof financialAccount.$inferSelect & {
   ledgerParty: typeof ledgerParty.$inferSelect | null;
   vendorName: string | null;
   vendorAliases: string[] | null;
   institutions: string[];
 };
 
-async function loadLiveEnrichedAccounts(
+/** Live accounts with their ledger party and issuing institution names. */
+export async function loadLiveEnrichedAccounts(
   tx: Database,
 ): Promise<EnrichedAccount[]> {
   const q = repositoryQueries(tx);
@@ -857,14 +868,18 @@ async function loadLegacyProviderPartnerTxId(
       WHERE r."eventId" = ${owner.id}::uuid
         AND ${notDeleted("r")}
     ),
+    -- UNION, not OR: each arm keeps its own alias index instead of a seq scan.
     v1_keys AS (
-      SELECT DISTINCT a.source, a.value
+      SELECT a.source, a.value
       FROM "FinancialEvidenceAlias" a
-      WHERE (
-        a."eventId" = ${owner.id}::uuid
-        OR a."observationId" IN (SELECT "observationId" FROM scope_obs)
-      )
+      WHERE a."eventId" = ${owner.id}::uuid
         AND ${notDeleted("a")}
+        AND a.value LIKE 'v1:%'
+      UNION
+      SELECT a.source, a.value
+      FROM scope_obs s
+      JOIN "FinancialEvidenceAlias" a ON a."observationId" = s."observationId"
+      WHERE ${notDeleted("a")}
         AND a.value LIKE 'v1:%'
     ),
     v1_members AS (
@@ -1015,6 +1030,27 @@ async function runDownstreamConvergence(
       { actor },
     );
   }
+}
+
+/**
+ * Whether `reconcilePurchaseOrder` could still allocate, book or dismiss
+ * anything for this bank transaction; mirrors its early no-op exits.
+ */
+export function bankPurchaseReconcileNeeded(ft: {
+  kind: FinancialTransactionKind;
+  status: string;
+  ledgerTransferId: string | null;
+  amount: bigint;
+  hasAllocation: boolean;
+  hasBookedExpense: boolean;
+  /** An open NeedsYou question names the transaction (allocated rows dismiss it). */
+  hasOpenQuestion: boolean;
+}): boolean {
+  if (!SPENDING_DOWNSTREAM_KINDS.has(ft.kind)) return false;
+  if (ft.status === "void" || ft.status === "expected") return false;
+  if (ft.ledgerTransferId !== null || ft.amount === 0n) return false;
+  if (ft.hasAllocation) return ft.hasOpenQuestion;
+  return !ft.hasBookedExpense;
 }
 
 function buildStatementRow(
@@ -1188,6 +1224,7 @@ async function refreshAcceptedBankTransaction(
     transactionId: acceptedTx.id,
     transactionShortcode: acceptedTx.shortcode,
     changed: Boolean(changes),
+    needsPurchaseReconcile: true,
   };
 }
 
@@ -1595,10 +1632,26 @@ async function attachOrCreateBankTransaction(
         : []),
     ]);
 
+    const ftEntity = "financialTransaction";
     const [attachedTx] = await q
       .select({
         id: financialTransaction.id,
         kind: financialTransaction.kind,
+        status: financialTransaction.status,
+        ledgerTransferId: financialTransaction.ledgerTransferId,
+        amount: financialTransaction.amount,
+        // The purchase reconciler's no-op inputs, read here so a caller can skip it.
+        hasAllocation: sql<boolean>`EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" fa
+          WHERE fa."transactionId" = "FinancialTransaction".id AND ${notDeleted("fa")})`,
+        hasBookedExpense: sql<boolean>`EXISTS (
+          SELECT 1 FROM "Expense" e
+          WHERE e."bookingTransactionCode" = "FinancialTransaction".shortcode AND ${notDeleted("e")})`,
+        hasOpenQuestion: sql<boolean>`EXISTS (
+          SELECT 1 FROM "NeedsYouQuestion" nq
+          WHERE nq.status = ${needsYouQuestionStatus.enum.open}
+            AND ((nq."primaryEntity" = ${ftEntity} AND nq."primaryEntityId" = "FinancialTransaction".id)
+              OR (nq."secondaryEntity" = ${ftEntity} AND nq."secondaryEntityId" = "FinancialTransaction".id)))`,
       })
       .from(financialTransaction)
       .where(
@@ -1623,6 +1676,9 @@ async function attachOrCreateBankTransaction(
       transactionId: targetTxId,
       transactionShortcode: dedup.candidate.shortcode,
       rule: dedup.rule,
+      needsPurchaseReconcile: attachedTx
+        ? bankPurchaseReconcileNeeded(attachedTx)
+        : false,
     };
   }
 
@@ -1823,6 +1879,12 @@ async function attachOrCreateBankTransaction(
     transactionId: createdTx.id,
     transactionShortcode: createdTx.shortcode,
     transactionKind: createdTx.kind,
+    needsPurchaseReconcile: bankPurchaseReconcileNeeded({
+      ...createdTx,
+      hasAllocation: false,
+      hasBookedExpense: false,
+      hasOpenQuestion: false,
+    }),
   };
 }
 
@@ -1969,7 +2031,8 @@ export async function reconcileBankTransaction(
       return { kind: "skipped", reason: "accepted_transaction_inactive" };
     }
 
-    const accounts = await loadLiveEnrichedAccounts(tx);
+    const accounts =
+      options?.preloadedAccounts ?? (await loadLiveEnrichedAccounts(tx));
     const row = buildStatementRow(record);
     const accountDecision = latestDecision(
       decisions,

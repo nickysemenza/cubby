@@ -43,27 +43,27 @@ async function drain(rows: Row[], account: Row["account"] | null) {
 }
 
 describe("scanHistoryPage", () => {
-  it("drains a busy day of 79 rows in pages of 32 with an exact final cursor", async () => {
-    const rows = Array.from({ length: 79 }, (_, i) => ({
+  it("drains a busy day of 250 rows in pages of 100 with an exact final cursor", async () => {
+    const rows = Array.from({ length: 250 }, (_, i) => ({
       shortcode: code(i),
       account: "A" as const,
     }));
     const pages = await drain(rows, null);
-    expect(pages.map((p) => p.length)).toEqual([32, 32, 15]);
+    expect(pages.map((p) => p.length)).toEqual([100, 100, 50]);
     expect(pages.flat()).toEqual(rows.map((r) => r.shortcode));
   });
 
   it("returns a null cursor when the page fills on the last row", async () => {
-    const rows = Array.from({ length: 64 }, (_, i) => ({
+    const rows = Array.from({ length: 200 }, (_, i) => ({
       shortcode: code(i),
       account: "A" as const,
     }));
-    expect((await drain(rows, null)).map((p) => p.length)).toEqual([32, 32]);
+    expect((await drain(rows, null)).map((p) => p.length)).toEqual([100, 100]);
   });
 
   it("fills a single-account page past rows from other accounts", async () => {
     // Other-account rows precede and interleave the target rows.
-    const rows: Row[] = Array.from({ length: 110 }, (_, i) => ({
+    const rows: Row[] = Array.from({ length: 300 }, (_, i) => ({
       shortcode: code(i),
       account: i < 30 || i % 7 === 0 ? "B" : "A",
     }));
@@ -71,21 +71,21 @@ describe("scanHistoryPage", () => {
     const expected = rows
       .filter((r) => r.account === "A")
       .map((r) => r.shortcode);
-    expect(pages[0]).toHaveLength(32);
+    expect(pages[0]).toHaveLength(100);
     expect(pages.flat()).toEqual(expected);
   });
 
   it("returns a cursor at the scan cap so other-account runs still progress", async () => {
-    const rows: Row[] = Array.from({ length: 1200 }, (_, i) => ({
+    const rows: Row[] = Array.from({ length: 2400 }, (_, i) => ({
       shortcode: code(i),
-      account: i < 1100 ? "B" : "A",
+      account: i < 2200 ? "B" : "A",
     }));
     const { read, reads } = source(rows);
     const first = await scanHistoryPage(read, (r) => r.account === "A", null);
-    expect(first.nextAfter).toBe(code(511));
-    expect(reads.reduce((sum, n) => sum + n - 1, 0)).toBe(512);
+    expect(first.nextAfter).toBe(code(1023));
+    expect(reads.reduce((sum, n) => sum + n - 1, 0)).toBe(1024);
     const pages = await drain(rows, "A");
-    expect(pages.flat()).toHaveLength(100);
+    expect(pages.flat()).toHaveLength(200);
   });
 });
 
@@ -96,6 +96,7 @@ describe("applyHistoryHeads", () => {
       sourceRecordId: "x",
       transactionId: "tx",
       transactionShortcode: "FTX-0000",
+      needsPurchaseReconcile: true,
       ...(kind === "created"
         ? { transactionKind: "spending" }
         : kind === "updated"
