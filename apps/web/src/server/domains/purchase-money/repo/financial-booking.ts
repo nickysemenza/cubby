@@ -61,15 +61,11 @@ import { allocationDollars } from "~/server/domains/financial-transaction/repo/a
 import { readSettlementBooking } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import {
   createPurchaseEventRecord,
-  updatePurchaseEventRecords,
+  createPurchaseEventRecords,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import type { FinancialTransactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { transactionDollars } from "~/server/domains/financial-transaction/repo/transaction-money";
 import { acceptedOrdersBoundTo } from "~/server/domains/purchase-money/repo/accepted-order-read";
-import {
-  canInsertAllocationExpense,
-  reconcilePurchaseOrder,
-} from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { unpricedForeignExpenseSql } from "~/server/domains/purchase-money/repo/writer-policy";
 import { merchantVendorInferenceFor } from "~/server/domains/vendor/repo/merchant-vendor-inference";
@@ -1173,106 +1169,120 @@ export async function commitFinancialBooking(
     if (choices.length) {
       await getDb(database).insert(decision).values(choices);
     }
-    const targetId = review.purchaseId
+    const [ft] = await getDb(database)
+      .select()
+      .from(financialTransaction)
+      .where(
+        and(eq(financialTransaction.id, id), notDeleted(financialTransaction)),
+      )
+      .limit(1);
+    if (!ft) {
+      return constraintViolation("The selected transaction is no longer live.");
+    }
+    let purchaseUuid = review.purchaseId
       ? await resolveOrThrow(database, "purchase", review.purchaseId)
       : null;
-    const orders = targetId
-      ? await getDb(database)
-          .select()
-          .from(acceptedOrdersBoundTo((id) => eq(id, targetId)))
-      : [];
-    if (orders.length) await settleOrderEvidence(database, orders, { actor });
-    const outcome = await reconcilePurchaseOrder(
-      database,
-      { kind: "transaction", transactionId: id },
-      { actor },
-    );
-    let saved = await readSettlementBooking(database, id, review.transactionId);
-    if (!saved && targetId) {
-      const [ft] = await getDb(database)
+    if (purchaseUuid) {
+      const orders = await getDb(database)
         .select()
-        .from(financialTransaction)
-        .where(
-          and(
-            eq(financialTransaction.id, id),
-            notDeleted(financialTransaction),
-          ),
-        )
-        .limit(1);
-      if (ft) {
-        const violation = allocationSetViolation({
-          transactionAmountMinor: ft.amount,
-          kind: ft.kind,
-          next: [{ purchaseId: targetId, amountMinor: ft.amount }],
-        });
-        if (violation) return constraintViolation(violation);
-        await createPurchaseEventRecord(
-          database,
-          "FinancialTransactionAllocation",
-          {
-            transactionId: ft.id,
-            purchaseId: targetId,
-            amountMinor: ft.amount,
-            confirmsMerchant: true,
-          },
-          actor,
+        .from(acceptedOrdersBoundTo((boundId) => eq(boundId, purchaseUuid!)));
+      if (orders.length) await settleOrderEvidence(database, orders, { actor });
+    } else {
+      if (!review.vendorId) {
+        return constraintViolation(
+          "Select a Vendor before creating a Purchase.",
         );
-        const liveExpenses = await getDb(database)
-          .select({ id: expense.id, lineBasis: expense.lineBasis })
-          .from(expense)
-          .where(and(eq(expense.purchaseId, targetId), notDeleted(expense)));
-        if (
-          liveExpenses.length === 0 &&
-          canInsertAllocationExpense(liveExpenses)
-        ) {
-          await createPurchaseEventRecord(
-            database,
-            "expense",
-            {
-              purchaseId: targetId,
-              name: ft.merchant ?? ft.rawDescription ?? "Purchase",
-              cost: ft.amount,
-              date: ft.transactionDate ?? ft.postedDate ?? null,
-              lineKind: ft.kind === "fee" ? "fee" : "principal",
-              lineBasis: "allocation",
-              costType: "materials",
-              economicRole: "vendor",
-              bookingTransactionCode: ft.shortcode,
-              spendingCategoryId: review.categoryOverride
-                ? await resolveOrThrow(
-                    database,
-                    "spendingCategory",
-                    review.categoryOverride,
-                  )
-                : null,
-            },
-            actor,
-          );
-        }
-        saved = await readSettlementBooking(database, id, review.transactionId);
       }
-    }
-    if (!saved) {
-      const reason =
-        outcome.kind === "conservation_mismatch"
-          ? outcome.reason
-          : outcome.kind === "ambiguous"
-            ? "Multiple existing purchases match this bank charge; review the duplicate question."
-            : "Booking is waiting for evidence";
-      return constraintViolation(reason);
-    }
-    if (review.categoryOverride && saved.expenseId) {
-      const catId = await resolveOrThrow(
+      const [vendorUuid, purchaserUuid] = await Promise.all([
+        resolveOrThrow(database, "vendor", review.vendorId),
+        review.purchaserId
+          ? resolveOrThrow(database, "ledgerParty", review.purchaserId)
+          : Promise.resolve(null),
+      ]);
+      const createdPurchase = await createPurchaseEventRecord(
         database,
-        "spendingCategory",
-        review.categoryOverride,
-      );
-      await updatePurchaseEventRecords(
-        database,
-        "expense",
-        [{ id: saved.expenseId, values: { spendingCategoryId: catId } }],
+        "purchase",
+        {
+          vendorId: vendorUuid,
+          defaultTrade: review.trade,
+          date: review.date,
+          displayLabel: review.name,
+          purchaserOverrideId: purchaserUuid,
+          spendingCategoryId: null,
+        },
         actor,
       );
+      purchaseUuid = createdPurchase.id;
+    }
+    const violation = allocationSetViolation({
+      transactionAmountMinor: ft.amount,
+      kind: ft.kind,
+      next: [{ purchaseId: purchaseUuid, amountMinor: ft.amount }],
+    });
+    if (violation) return constraintViolation(violation);
+    await createPurchaseEventRecord(
+      database,
+      "FinancialTransactionAllocation",
+      {
+        transactionId: ft.id,
+        purchaseId: purchaseUuid,
+        amountMinor: ft.amount,
+        confirmsMerchant: review.confirmsMerchant ?? true,
+      },
+      actor,
+    );
+    if (review.action === "create_aggregate") {
+      const categoryUuid = review.categoryOverride
+        ? await resolveOrThrow(
+            database,
+            "spendingCategory",
+            review.categoryOverride,
+          )
+        : null;
+      const createdExpense = await createPurchaseEventRecord(
+        database,
+        "expense",
+        {
+          purchaseId: purchaseUuid,
+          name: review.name,
+          cost: ft.amount,
+          date: review.date,
+          lineKind: "principal",
+          lineBasis: "allocation",
+          economicRole: review.economicRole,
+          costType: review.costType,
+          trade: review.trade,
+          bookingTransactionCode: ft.shortcode,
+          spendingCategoryId: categoryUuid,
+        },
+        actor,
+      );
+      if (review.beneficiaries?.length) {
+        const partyIds = await resolveOptional(
+          database,
+          "ledgerParty",
+          review.beneficiaries.map((share) => share.partyId),
+        );
+        await createPurchaseEventRecords(
+          database,
+          "ExpenseAttribution",
+          review.beneficiaries.map((share, index) => ({
+            expenseId: createdExpense.id,
+            role: "beneficiary" as const,
+            partyId: partyIds[index] ?? null,
+            weight: share.weight,
+          })),
+          actor,
+        );
+      }
+    }
+    const saved = await readSettlementBooking(
+      database,
+      id,
+      review.transactionId,
+    );
+    if (!saved) {
+      return constraintViolation("Booking is waiting for evidence");
     }
     await getDb(database)
       .update(financialTransaction)

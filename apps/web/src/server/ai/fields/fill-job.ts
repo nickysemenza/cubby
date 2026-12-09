@@ -46,8 +46,8 @@ import { runProduce } from "~/server/ai/produce-ledger";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withEntityWrite } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -459,7 +459,7 @@ async function writeFieldValue(
   runId: string | null,
 ): Promise<WriteResult> {
   const subject = recordScopeKey(plan.entity, recordId);
-  return withTransactionDatabase(db, async (tx) => {
+  return withEntityWrite(db, plan.entity, async (tx) => {
     const row = await readLiveRow(tx, plan, recordId, true);
     if (!row) return { kind: "skipped", reason: "The record is gone" };
     const current = fieldJson(row[field.key]);

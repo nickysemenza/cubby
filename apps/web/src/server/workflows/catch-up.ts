@@ -77,6 +77,7 @@ export async function reconcileOrphanedHostedRuns(
         runId: row.id,
         purpose: purpose.data,
         reason: "orphan_reconcile",
+        routine: true,
       });
       if (enqueued) revived += 1;
     } catch (error) {

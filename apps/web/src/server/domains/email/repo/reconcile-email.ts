@@ -157,6 +157,7 @@ function buildEmailOutcomeDetail(input: {
   reason: string | null;
   askPurchaser: boolean;
   hasPurchaserDecision: boolean;
+  exhausted: boolean;
   sender: string | null;
   subject: string | null;
 }): EmailImportOutcomeDetail {
@@ -175,7 +176,7 @@ function buildEmailOutcomeDetail(input: {
     input.status === emailStatus.enum.excluded
   ) {
     return emailImportOutcomeDetail.parse({
-      outcome: "not_purchase",
+      outcome: "unrelated",
       category: null,
       executor: null,
       reason: input.reason,
@@ -189,6 +190,16 @@ function buildEmailOutcomeDetail(input: {
       category: "identity_ambiguity",
       executor: "human",
       reason: purchaserPromptSubject(input.sender, input.subject),
+      waitingOn: null,
+      runId: null,
+    });
+  }
+  if (input.exhausted) {
+    return emailImportOutcomeDetail.parse({
+      outcome: "unresolved_exhausted",
+      category: null,
+      executor: null,
+      reason: "Import attempts exhausted for this email revision.",
       waitingOn: null,
       runId: null,
     });
@@ -374,6 +385,8 @@ export async function reconcileEmail(
   const linkedPurchaseIds = new Set<string>();
   const factInputs: Array<{
     purchaseId: string;
+    eventId: string | null;
+    decisionId: string | null;
     kind: EmailPurchaseFact["kind"];
     changed: boolean;
     proposedBy: EmailPurchaseFact["proposedBy"];
@@ -384,6 +397,8 @@ export async function reconcileEmail(
     linkedPurchaseIds.add(obs.purchaseId);
     factInputs.push({
       purchaseId: obs.purchaseId,
+      eventId: null,
+      decisionId: null,
       kind: "accepted",
       changed: false,
       proposedBy: "import",
@@ -393,12 +408,15 @@ export async function reconcileEmail(
   for (const [k, d] of latestBySlot) {
     if (!k.startsWith("assignment:link:") || d.kind !== "set") continue;
     const rawTarget = k.slice("assignment:link:".length);
-    const purchaseId = rawTarget.split(":")[0]!;
+    const [purchaseId, eventId] = rawTarget.split(":");
+    if (!purchaseId) continue;
     const parsed = linkDecisionValue.safeParse(d.value);
     if (!parsed.success) continue;
     linkedPurchaseIds.add(purchaseId);
     factInputs.push({
       purchaseId,
+      eventId: eventId || null,
+      decisionId: d.id,
       kind: parsed.data.decision,
       changed:
         parsed.data.evidenceChecksum != null &&
@@ -413,6 +431,8 @@ export async function reconcileEmail(
     linkedPurchaseIds.add(sl.purchaseId);
     factInputs.push({
       purchaseId: sl.purchaseId,
+      eventId: null,
+      decisionId: null,
       kind: "linked",
       changed: false,
       proposedBy: "import",
@@ -463,6 +483,9 @@ export async function reconcileEmail(
       emailPurchaseFact.parse({
         purchaseId: p.id,
         purchaseShortcode: p.shortcode,
+        vendorId: p.vendorId,
+        eventId: f.eventId,
+        decisionId: f.decisionId,
         kind: f.kind,
         changed: f.changed,
         proposedBy: f.proposedBy,
@@ -541,6 +564,13 @@ export async function reconcileEmail(
   }
 
   // 5. Refresh EmailReadSnapshot.relationshipFacts directly.
+  const attemptCount =
+    row.importAttempts &&
+    typeof row.importAttempts === "object" &&
+    "count" in row.importAttempts &&
+    typeof row.importAttempts.count === "number"
+      ? row.importAttempts.count
+      : 0;
   const outcomeDetail = buildEmailOutcomeDetail({
     linked,
     classification: nextClassification,
@@ -548,6 +578,7 @@ export async function reconcileEmail(
     reason: nextReason,
     askPurchaser: Boolean(options?.askPurchaser),
     hasPurchaserDecision,
+    exhausted: attemptCount >= 2,
     sender: row.sender,
     subject: row.subject,
   });

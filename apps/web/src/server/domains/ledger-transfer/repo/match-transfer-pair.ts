@@ -23,6 +23,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import {
   dismissNeedsYouByDedupeKey,
+  dismissNeedsYouForRecord,
   upsertNeedsYouQuestion,
 } from "~/server/domains/needs-you/repo/needs-you";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
@@ -224,9 +225,18 @@ export async function matchTransferPair(
               eq(decision.channel, "identity"),
               or(
                 eq(decision.subject, `transferPair:${anchor.id}`),
+                eq(decision.subject, `financialTransaction:${anchor.id}`),
+                eq(decision.other, `financialTransaction:${anchor.id}`),
                 inArray(
                   decision.subject,
-                  candidateIds.map((cid) => `transferPair:${cid}`),
+                  candidateIds.flatMap((cid) => [
+                    `transferPair:${cid}`,
+                    `financialTransaction:${cid}`,
+                  ]),
+                ),
+                inArray(
+                  decision.other,
+                  candidateIds.map((cid) => `financialTransaction:${cid}`),
                 ),
               ),
             ),
@@ -261,10 +271,16 @@ export async function matchTransferPair(
     );
 
     const isDistinctPair = (outflowId: string, inflowId: string): boolean => {
-      const subject = `transferPair:${outflowId}`;
-      const field = `financialTransaction:${inflowId}`;
+      const legacySubject = `transferPair:${outflowId}`;
+      const outSubject = `financialTransaction:${outflowId}`;
+      const inSubject = `financialTransaction:${inflowId}`;
       const latest = distinctDecisions.find(
-        (d) => d.subject === subject && d.field === field,
+        (d) =>
+          (d.subject === legacySubject && d.field === inSubject) ||
+          (d.subject === outSubject &&
+            (d.other === inSubject || d.field === inSubject)) ||
+          (d.subject === inSubject &&
+            (d.other === outSubject || d.field === outSubject)),
       );
       return latest?.kind === "distinct";
     };
@@ -361,8 +377,8 @@ export async function matchTransferPair(
             ledgerTransferId: { from: null, to: created.id },
           },
         }),
-        dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${outflow.id}`),
-        dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${inflow.id}`),
+        dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),
+        dismissNeedsYouForRecord(tx, "financialTransaction", inflow.id),
       ]);
 
       return {
@@ -534,8 +550,8 @@ export async function linkConfirmedTransferPair(
       changes: { ledgerTransferId: { from: null, to: created.id } },
     }),
     dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`),
-    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${outflow.id}`),
-    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${inflow.id}`),
+    dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),
+    dismissNeedsYouForRecord(tx, "financialTransaction", inflow.id),
   ]);
 
   return {

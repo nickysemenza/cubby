@@ -1070,9 +1070,11 @@ async function openUnmappedAccountQuestion(
         accountId: acc.id,
         accountShortcode: acc.shortcode,
         source: record.source,
+        accountDescriptor: record.accountDescriptor,
         descriptor: record.accountDescriptor,
         providerAccountId: row.providerAccountId,
         aliasKey,
+        standing: Boolean(aliasKey),
       },
     })),
     metadata: {
@@ -1393,13 +1395,20 @@ async function loadBankDedupContext(
 
   const sameDecisionTxIds = new Set<string>();
   const distinctDecisionTxIds = new Set<string>();
-  const seenIdentityFields = new Set<string>();
+  const seenIdentityTargets = new Set<string>();
   for (const rowDecision of decisions) {
-    if (rowDecision.channel !== "identity" || !rowDecision.field) continue;
-    if (seenIdentityFields.has(rowDecision.field)) continue;
-    seenIdentityFields.add(rowDecision.field);
-    if (!rowDecision.field.startsWith("financialTransaction:")) continue;
-    const targetId = rowDecision.field.slice("financialTransaction:".length);
+    if (rowDecision.channel !== "identity") continue;
+    const peer = rowDecision.field?.startsWith("financialTransaction:")
+      ? rowDecision.field
+      : rowDecision.other?.startsWith("financialTransaction:")
+        ? rowDecision.other
+        : rowDecision.subject.startsWith("financialTransaction:")
+          ? rowDecision.subject
+          : null;
+    if (!peer) continue;
+    const targetId = peer.slice("financialTransaction:".length);
+    if (seenIdentityTargets.has(targetId)) continue;
+    seenIdentityTargets.add(targetId);
     if (rowDecision.kind === "same") sameDecisionTxIds.add(targetId);
     else if (rowDecision.kind === "distinct") {
       distinctDecisionTxIds.add(targetId);
@@ -1816,7 +1825,15 @@ export async function reconcileBankTransaction(
     const decisions = await q
       .select()
       .from(decision)
-      .where(inArray(decision.subject, decisionSubjects))
+      .where(
+        or(
+          inArray(decision.subject, decisionSubjects),
+          and(
+            eq(decision.channel, "identity"),
+            inArray(decision.other, decisionSubjects),
+          ),
+        ),
+      )
       .orderBy(desc(decision.at), desc(decision.id));
 
     const currentObsChoice = latestDecision(

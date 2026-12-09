@@ -26,12 +26,18 @@ import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
-import { linkConfirmedTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
+import {
+  linkConfirmedTransferPair,
+  matchTransferPair,
+} from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import {
   dismissNeedsYouByDedupeKey,
   markNeedsYouAnswered,
 } from "~/server/domains/needs-you/repo/needs-you";
-import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import {
+  preparePurchasePairMerge,
+  reconcilePurchaseOrder,
+} from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -41,6 +47,7 @@ const accountPayloadSchema = z.object({
   accountShortcode: z.string().optional(),
   source: z.string().optional(),
   accountDescriptor: z.string().optional(),
+  descriptor: z.string().optional(),
   providerAccountId: z.string().nullable().optional(),
   standing: z.boolean().optional(),
 });
@@ -57,6 +64,7 @@ const pairPayloadSchema = z.object({
   secondaryId: z.string().min(1).optional(),
   emailId: z.string().min(1).optional(),
   purchaseId: z.string().min(1).optional(),
+  observationId: z.string().min(1).optional(),
 });
 
 export type AnswerNeedsYouResult = {
@@ -130,13 +138,15 @@ async function applyMapAccountAction(
 
   const siblingSourceRecordIds = new Set<string>();
 
+  const descriptor = parsed.accountDescriptor ?? parsed.descriptor;
+
   // If standing mapping requested and source/alias present, append sourceAlias on FinancialAccount.
-  if (parsed.standing && parsed.source && parsed.accountDescriptor) {
+  if (parsed.standing && parsed.source && descriptor) {
     const existingAliases = account.sourceAliases ?? [];
     const alreadyMapped = existingAliases.some(
       (a) =>
         a.source === parsed.source &&
-        a.alias === parsed.accountDescriptor &&
+        a.alias === descriptor &&
         (a.externalAccountId ?? null) === (parsed.providerAccountId ?? null),
     );
     if (!alreadyMapped) {
@@ -144,7 +154,7 @@ async function applyMapAccountAction(
         ...existingAliases,
         {
           source: parsed.source,
-          alias: parsed.accountDescriptor,
+          alias: descriptor,
           externalAccountId: parsed.providerAccountId ?? null,
         },
       ];
@@ -247,6 +257,14 @@ async function applySetPurchaserAction(
         checksum: parsed.checksum ?? mail.checksum,
       },
     });
+    await logAuditEntry(tx, actor, {
+      entityKind: "email",
+      entityId: mail.id,
+      action: "update",
+      changes: {
+        purchaserPartyId: { from: null, to: partyId },
+      },
+    });
     await reconcileEmail(tx, mail.id);
     return `Recorded purchaser choice on ${row.primaryShortcode}.`;
   }
@@ -285,6 +303,101 @@ async function applySetPurchaserAction(
   return undefined;
 }
 
+async function applyKeepDistinctAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  parsed: z.infer<typeof pairPayloadSchema>,
+  subject: string,
+  other: string,
+  secondarySubject: string,
+): Promise<string> {
+  const q = repositoryQueries(tx);
+  await recordMemberDecision(tx, actor, {
+    channel: "identity",
+    subject,
+    slot: other,
+    field: other,
+    kind: "distinct",
+    other,
+  });
+  if (
+    row.primaryEntity === "email" ||
+    row.primaryEntity === "purchase" ||
+    row.primaryEntity === "financialTransaction"
+  ) {
+    await logAuditEntry(tx, actor, {
+      entityKind: row.primaryEntity,
+      entityId: row.primaryEntityId,
+      action: "update",
+      changes: {
+        distinctFrom: { from: null, to: secondarySubject },
+      },
+    });
+  }
+  if (row.primaryEntity === "email" && row.secondaryEntity === "purchase") {
+    const pid = parsed.purchaseId ?? row.secondaryEntityId!;
+    const [mail] = await q
+      .select({ checksum: email.checksum })
+      .from(email)
+      .where(eq(email.id, parseEntityId("email", row.primaryEntityId)))
+      .limit(1);
+    const linkSlot = `link:${pid}:${crypto.randomUUID()}`;
+    await recordMemberDecision(tx, actor, {
+      channel: "assignment",
+      subject: `email:${row.primaryEntityId}`,
+      slot: linkSlot,
+      field: linkSlot,
+      kind: "set",
+      value: {
+        decision: "distinct",
+        evidenceChecksum: mail?.checksum ?? null,
+        proposedBy: "member",
+      },
+    });
+    await reconcileEmail(tx, row.primaryEntityId);
+  } else if (
+    row.primaryEntity === "sourceTransactionRecord" &&
+    row.secondaryEntity === "financialTransaction"
+  ) {
+    await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
+  } else if (
+    row.primaryEntity === "financialTransaction" &&
+    row.secondaryEntity === "financialTransaction"
+  ) {
+    await matchTransferPair(tx, row.primaryEntityId, { actor });
+  } else if (
+    row.primaryEntity === "financialTransaction" &&
+    row.secondaryEntity === "purchase"
+  ) {
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId: row.primaryEntityId },
+      { actor },
+    );
+  } else if (
+    row.primaryEntity === "sourceOrderObservation" &&
+    row.secondaryEntity === "purchase"
+  ) {
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "order", observationId: row.primaryEntityId },
+      { actor },
+    );
+  } else if (
+    row.primaryEntity === "purchase" &&
+    row.secondaryEntity === "purchase" &&
+    parsed.observationId
+  ) {
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "order", observationId: parsed.observationId },
+      { actor },
+    );
+  }
+  return `Kept ${row.primaryShortcode} and ${row.secondaryShortcode} separate.`;
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -308,41 +421,15 @@ async function applyPairAction(
 
   const [subject, other] = [primarySubject, secondarySubject].sort();
   if (action.kind === "keep_distinct") {
-    await recordMemberDecision(tx, actor, {
-      channel: "identity",
-      subject: subject!,
-      slot: other!,
-      field: other!,
-      kind: "distinct",
-      other: other!,
-    });
-    if (row.primaryEntity === "email" && row.secondaryEntity === "purchase") {
-      await reconcileEmail(tx, row.primaryEntityId);
-    } else if (
-      row.primaryEntity === "sourceTransactionRecord" &&
-      row.secondaryEntity === "financialTransaction"
-    ) {
-      await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
-    } else if (
-      row.primaryEntity === "financialTransaction" &&
-      row.secondaryEntity === "purchase"
-    ) {
-      await reconcilePurchaseOrder(
-        tx,
-        { kind: "transaction", transactionId: row.primaryEntityId },
-        { actor },
-      );
-    } else if (
-      row.primaryEntity === "sourceOrderObservation" &&
-      row.secondaryEntity === "purchase"
-    ) {
-      await reconcilePurchaseOrder(
-        tx,
-        { kind: "order", observationId: row.primaryEntityId },
-        { actor },
-      );
-    }
-    return `Kept ${row.primaryShortcode} and ${row.secondaryShortcode} separate.`;
+    return applyKeepDistinctAction(
+      tx,
+      actor,
+      row,
+      parsed,
+      subject!,
+      other!,
+      secondarySubject,
+    );
   }
 
   // `merge_same`
@@ -367,16 +454,25 @@ async function applyPairAction(
       .from(email)
       .where(eq(email.id, parseEntityId("email", row.primaryEntityId)))
       .limit(1);
+    const linkSlot = `link:${pid}:${crypto.randomUUID()}`;
     await recordMemberDecision(tx, actor, {
       channel: "assignment",
       subject: `email:${row.primaryEntityId}`,
-      slot: `link:${pid}`,
-      field: `link:${pid}`,
+      slot: linkSlot,
+      field: linkSlot,
       kind: "set",
       value: {
         decision: "linked",
         evidenceChecksum: mail?.checksum ?? null,
         proposedBy: "member",
+      },
+    });
+    await logAuditEntry(tx, actor, {
+      entityKind: "email",
+      entityId: row.primaryEntityId,
+      action: "update",
+      changes: {
+        linkedPurchaseId: { from: null, to: pid },
       },
     });
     await reconcileEmail(tx, row.primaryEntityId);
@@ -469,8 +565,11 @@ async function applyPairAction(
         "Both purchase records must be live to merge.",
       );
     }
-    const keeper = !primary.orderId && secondary.orderId ? secondary : primary;
-    const loser = keeper.id === primary.id ? secondary : primary;
+    const { keeper, loser } = await preparePurchasePairMerge(tx, {
+      primary,
+      secondary,
+      actor,
+    });
 
     await mergePurchases(
       tx,
@@ -485,10 +584,12 @@ async function applyPairAction(
       .select({ id: sourceOrderObservation.id })
       .from(sourceOrderObservation)
       .where(eq(sourceOrderObservation.purchaseId, keeper.id));
-    for (const obs of observations) {
+    const obsIds = new Set(observations.map((obs) => obs.id));
+    if (parsed.observationId) obsIds.add(parsed.observationId);
+    for (const obsId of obsIds) {
       await reconcilePurchaseOrder(
         tx,
-        { kind: "order", observationId: obs.id },
+        { kind: "order", observationId: obsId },
         { actor },
       );
     }
@@ -568,6 +669,24 @@ export async function answerNeedsYouQuestion(
       );
     }
 
+    if (action.kind === "dismiss") {
+      await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+      return {
+        questionId: row.id,
+        actionId: action.id,
+        kind: action.kind,
+        notice: "Dismissed.",
+      };
+    }
+
+    // Mark answered inside the transaction before follow-up reconcilers can
+    // call dismissNeedsYouForRecord so answeredByUserId/answeredAt are preserved.
+    await markNeedsYouAnswered(tx, {
+      id: row.id,
+      actionId: action.id,
+      userId: actor.userId,
+    });
+
     let notice: string | undefined;
     switch (action.kind) {
       case "map_account":
@@ -580,25 +699,11 @@ export async function answerNeedsYouQuestion(
       case "keep_distinct":
         notice = await applyPairAction(tx, actor, row, action);
         break;
-      case "dismiss":
-        await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
-        return {
-          questionId: row.id,
-          actionId: action.id,
-          kind: action.kind,
-          notice: "Dismissed.",
-        };
       default: {
         const unreachable: never = action.kind;
         throw new Error(`Unhandled action kind: ${String(unreachable)}`);
       }
     }
-
-    await markNeedsYouAnswered(tx, {
-      id: row.id,
-      actionId: action.id,
-      userId: actor.userId,
-    });
 
     return {
       questionId: row.id,

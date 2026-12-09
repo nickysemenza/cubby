@@ -18,13 +18,17 @@ import type { z } from "zod";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { withEntityWrite } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   decodeAuditCursor,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import { appendDecisions } from "./append-decisions";
 import { assignmentsInForce } from "./field-decisions";
@@ -71,6 +75,13 @@ export async function applyDirectFieldAuthorityAction(
     await appendDecisions(db, actor, [
       { channel: "assignment", kind: "release", subject, field: input.field },
     ]);
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "field_fill",
+      entity: input.entity,
+      recordId,
+      fields: [input.field],
+    });
     return { holder: empty ? "open" : "cubby" };
   }
   if (held.has(input.field)) throw new Error("This value was not set by Cubby");
@@ -90,7 +101,7 @@ export async function applyDirectFieldAuthorityAction(
   }
   const table = plan.entity.table;
   const undecided = plan.field.undecided;
-  await withTransactionDatabase(db, async (tx) => {
+  await withEntityWrite(db, input.entity, async (tx) => {
     // SAFETY: as above.
     const vetoed = value as string;
     await appendDecisions(tx, actor, [
@@ -116,6 +127,13 @@ export async function applyDirectFieldAuthorityAction(
         action: "update",
         changes: { [input.field]: { from: fieldJson(value), to: undecided } },
       });
+  });
+  await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "field_fill",
+    entity: input.entity,
+    recordId,
+    fields: [input.field],
   });
   return { holder: "open" };
 }

@@ -546,7 +546,7 @@ export async function insertPurchaseEventRows<K extends PurchaseEventTable>(
   return createPurchaseEventRecords(db, entity, rows, actor);
 }
 
-/** Records a rejection `Decision` so future automation will not resurrect removed splits. */
+/** Soft-deletes removed rows and records a rejection `Decision` so future automation will not resurrect them. */
 export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   db: Database | DrizzleTransaction,
   entity: K,
@@ -554,24 +554,33 @@ export async function rejectPurchaseEventWhere<K extends PurchaseEventTable>(
   actor: ActorContext = systemActor(),
 ): Promise<void> {
   const database = isTransaction(db) ? databaseForTransaction(db) : db;
-  const { table, target } = purchaseEventTablesImported[entity];
-  const q = repositoryQueries(database);
-  const rows = await q.select({ id: table.id }).from(table).where(where);
-  if (rows.length === 0) return;
+  return withMoneyLock(database, async (tx) => {
+    const { table, target } = purchaseEventTablesImported[entity];
+    const q = repositoryQueries(tx);
+    const rows = await q.select({ id: table.id }).from(table).where(where);
+    if (rows.length === 0) return;
 
-  const subjectEntity = target.entity ?? target.name;
-  const actorKind: "system" | "member" =
-    actor.channel === "system" || actor.runId ? "system" : "member";
-  await q.insert(decision).values(
-    rows.map((row) => ({
-      channel: "rejection" as const,
-      subject: `${subjectEntity}:${row.id}`,
-      slot: "",
-      field: null,
-      kind: "reject" as const,
-      value: null,
-      actorKind,
-      actorId: actor.userId,
-    })),
-  );
+    const now = new Date();
+    const ids = rows.map((row) => row.id);
+    await q
+      .update(table)
+      .set({ deletedAt: now })
+      .where(sql`${table.id} = ANY(${textArrayParam(ids)}::uuid[])`);
+
+    const subjectEntity = target.entity ?? target.name;
+    const actorKind: "system" | "member" =
+      actor.channel === "system" || actor.runId ? "system" : "member";
+    await q.insert(decision).values(
+      rows.map((row) => ({
+        channel: "rejection" as const,
+        subject: `${subjectEntity}:${row.id}`,
+        slot: "",
+        field: null,
+        kind: "reject" as const,
+        value: null,
+        actorKind,
+        actorId: actor.userId,
+      })),
+    );
+  });
 }

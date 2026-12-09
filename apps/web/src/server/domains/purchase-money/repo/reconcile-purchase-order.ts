@@ -808,36 +808,51 @@ async function resolveTransactionVendor(
   return null;
 }
 
-async function loadDistinctPurchaseIds(
+async function loadPurchaseIdentityDecisions(
   tx: Database,
   subjects: readonly string[],
-): Promise<Set<string>> {
-  if (subjects.length === 0) return new Set();
+): Promise<{ distinctIds: Set<string>; sameIds: Set<string> }> {
+  if (subjects.length === 0) {
+    return { distinctIds: new Set(), sameIds: new Set() };
+  }
+  const subjectSet = new Set(subjects);
   const rows = await repositoryQueries(tx)
     .select()
     .from(decision)
     .where(
       and(
         eq(decision.channel, "identity"),
-        inArray(decision.subject, [...subjects]),
+        or(
+          inArray(decision.subject, [...subjects]),
+          inArray(decision.other, [...subjects]),
+        ),
       ),
     )
     .orderBy(desc(decision.at), desc(decision.id));
 
-  const latestByField = new Map<string, string>();
+  const latestByPair = new Map<string, string>();
   for (const row of rows) {
-    if (!row.field) continue;
-    const key = `${row.subject}|${row.field}`;
-    if (!latestByField.has(key)) latestByField.set(key, row.kind);
+    const peer = subjectSet.has(row.subject)
+      ? (row.other ?? row.field)
+      : row.subject;
+    if (!peer || !peer.startsWith("purchase:")) continue;
+    const pid = peer.slice("purchase:".length);
+    if (!latestByPair.has(pid)) latestByPair.set(pid, row.kind);
   }
   const distinctIds = new Set<string>();
-  for (const [key, kind] of latestByField) {
-    if (kind !== "distinct") continue;
-    const field = key.slice(key.indexOf("|") + 1);
-    if (field.startsWith("purchase:")) {
-      distinctIds.add(field.slice("purchase:".length));
-    }
+  const sameIds = new Set<string>();
+  for (const [pid, kind] of latestByPair) {
+    if (kind === "distinct") distinctIds.add(pid);
+    else if (kind === "same") sameIds.add(pid);
   }
+  return { distinctIds, sameIds };
+}
+
+async function loadDistinctPurchaseIds(
+  tx: Database,
+  subjects: readonly string[],
+): Promise<Set<string>> {
+  const { distinctIds } = await loadPurchaseIdentityDecisions(tx, subjects);
   return distinctIds;
 }
 
@@ -1185,15 +1200,17 @@ async function reconcileBankTransactionTarget(
   if (!account) return { kind: "noop", reason: "missing_account" };
 
   const purchaserId = await resolveAccountPurchaserId(tx, account, txDate);
-  const [resolvedVendor, evidencePurchaseIds, distinctPurchaseIds] =
+  const [resolvedVendor, evidencePurchaseIds, identityDecisions] =
     await Promise.all([
       resolveTransactionVendor(tx, ft, account),
       findPaymentEvidencePurchaseIds(tx, ft, account, txDate),
-      loadDistinctPurchaseIds(tx, [
+      loadPurchaseIdentityDecisions(tx, [
         `financialTransaction:${ft.id}`,
         `purchaseEvent:${ft.id}`,
       ]),
     ]);
+  const { distinctIds: distinctPurchaseIds, sameIds: samePurchaseIds } =
+    identityDecisions;
 
   const minDate = shiftPlainDate(txDate, -windowDays);
   const maxDate = shiftPlainDate(txDate, windowDays);
@@ -1209,6 +1226,14 @@ async function reconcileBankTransactionTarget(
   }
   if (evidencePurchaseIds.length > 0) {
     purchaseFilters.push(inArray(purchase.id, evidencePurchaseIds));
+  }
+  if (samePurchaseIds.size > 0) {
+    purchaseFilters.push(
+      inArray(
+        purchase.id,
+        [...samePurchaseIds].map((id) => parseEntityId("purchase", id)),
+      ),
+    );
   }
 
   const candidateRows =
@@ -1226,6 +1251,69 @@ async function reconcileBankTransactionTarget(
     targetSign,
   );
   const candidates = [...capacityMap.values()];
+
+  const confirmedSameTargets =
+    samePurchaseIds.size > 0
+      ? candidates.filter(
+          (candidate) =>
+            samePurchaseIds.has(candidate.id) &&
+            !distinctPurchaseIds.has(candidate.id) &&
+            allocationSetViolation({
+              transactionAmountMinor: ft.amount,
+              kind: ft.kind,
+              next: [{ purchaseId: candidate.id, amountMinor: ft.amount }],
+            }) === null,
+        )
+      : [];
+
+  if (confirmedSameTargets.length === 1) {
+    const target = confirmedSameTargets[0]!;
+    const targetPurchaseId = parseEntityId("purchase", target.id);
+    const [inserted] = await q
+      .insert(financialTransactionAllocation)
+      .values({
+        transactionId: ft.id,
+        purchaseId: targetPurchaseId,
+        amountMinor: ft.amount,
+        confirmsMerchant: true,
+      })
+      .returning({ id: financialTransactionAllocation.id });
+
+    await Promise.all([
+      logAuditEntry(tx, actor, {
+        entityKind: "purchase",
+        entityId: targetPurchaseId,
+        action: "update",
+        changes: {
+          allocationAdded: {
+            from: null,
+            to: {
+              transactionId: ft.id,
+              transactionShortcode: ft.shortcode,
+              amountMinor: ft.amount.toString(),
+            },
+          },
+        },
+      }),
+      logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: ft.id,
+        action: "update",
+        changes: {
+          allocatedPurchaseId: { from: null, to: targetPurchaseId },
+        },
+      }),
+      dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
+    ]);
+
+    return {
+      kind: "allocated_existing",
+      purchaseId: targetPurchaseId,
+      purchaseShortcode: target.shortcode,
+      transactionId: ft.id,
+      allocationId: inserted!.id,
+    };
+  }
 
   const matchVendorId =
     resolvedVendor?.id ??
@@ -1397,7 +1485,7 @@ async function reconcileBankTransactionTarget(
           date: txDate,
           statedTotal: null,
           defaultTrade: "other",
-          spendingCategoryId: ft.spendingCategoryId ?? null,
+          spendingCategoryId: null,
         },
       );
 
@@ -1418,7 +1506,7 @@ async function reconcileBankTransactionTarget(
           costType: expSpec.costType,
           trade: expSpec.trade,
           bookingTransactionCode: ft.shortcode,
-          spendingCategoryId: ft.spendingCategoryId ?? null,
+          spendingCategoryId: null,
           future: false,
         },
       );
@@ -1705,7 +1793,14 @@ async function tryAttachUnallocatedTransactionsForOrder(
     actor: ActorContext;
   },
 ): Promise<string[]> {
-  const { purchaseId, orderDate, orderTotalMinor, purchaserId, actor } = input;
+  const {
+    purchaseId,
+    vendorId,
+    orderDate,
+    orderTotalMinor,
+    purchaserId,
+    actor,
+  } = input;
   if (!orderDate || orderTotalMinor === null || orderTotalMinor === 0n) {
     return [];
   }
@@ -1759,38 +1854,88 @@ async function tryAttachUnallocatedTransactionsForOrder(
   if (rawTxs.length === 0) return [];
 
   const txIds = rawTxs.map((t) => t.id);
+  const txShortcodes = rawTxs.map((t) => t.shortcode);
   const accountIds = [...new Set(rawTxs.map((t) => t.accountId))];
-  const [existingAllocs, accounts] = await Promise.all([
-    q
-      .select({ transactionId: financialTransactionAllocation.transactionId })
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, txIds),
-          notDeleted(financialTransactionAllocation),
+  const purchaseSubject = `purchase:${purchaseId}`;
+  const [existingAllocs, bookedExpenses, accounts, distinctTxDecisions] =
+    await Promise.all([
+      q
+        .select({ transactionId: financialTransactionAllocation.transactionId })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(financialTransactionAllocation.transactionId, txIds),
+            notDeleted(financialTransactionAllocation),
+          ),
         ),
-      ),
-    q
-      .select()
-      .from(financialAccount)
-      .where(
-        and(
-          inArray(financialAccount.id, accountIds),
-          notDeleted(financialAccount),
+      q
+        .select({ code: expense.bookingTransactionCode })
+        .from(expense)
+        .where(
+          and(
+            inArray(expense.bookingTransactionCode, txShortcodes),
+            notDeleted(expense),
+          ),
         ),
-      ),
-  ]);
+      q
+        .select()
+        .from(financialAccount)
+        .where(
+          and(
+            inArray(financialAccount.id, accountIds),
+            notDeleted(financialAccount),
+          ),
+        ),
+      q
+        .select()
+        .from(decision)
+        .where(
+          and(
+            eq(decision.channel, "identity"),
+            or(
+              eq(decision.subject, purchaseSubject),
+              eq(decision.other, purchaseSubject),
+            ),
+          ),
+        )
+        .orderBy(desc(decision.at), desc(decision.id)),
+    ]);
+
+  const distinctTxIds = new Set<string>();
+  const seenTxDecision = new Set<string>();
+  for (const rowDecision of distinctTxDecisions) {
+    const peer =
+      rowDecision.subject === purchaseSubject
+        ? (rowDecision.other ?? rowDecision.field)
+        : rowDecision.subject;
+    if (!peer || !peer.startsWith("financialTransaction:")) continue;
+    const tid = peer.slice("financialTransaction:".length);
+    if (seenTxDecision.has(tid)) continue;
+    seenTxDecision.add(tid);
+    if (rowDecision.kind === "distinct") distinctTxIds.add(tid);
+  }
 
   const allocatedTxIds = new Set(existingAllocs.map((a) => a.transactionId));
+  const bookedShortcodes = new Set(
+    bookedExpenses.map((e) => e.code).filter((c): c is string => c !== null),
+  );
   const accountById = new Map(accounts.map((a) => [a.id, a]));
+  const allPaymentsHaveCardLastFour = paymentReads.every(
+    (p) => p.cardLastFour !== null,
+  );
   const chargeCandidates: ChargeMatchRead[] = [];
   const txById = new Map<string, typeof financialTransaction.$inferSelect>();
 
   for (const row of rawTxs) {
     if (allocatedTxIds.has(row.id)) continue;
+    if (bookedShortcodes.has(row.shortcode)) continue;
+    if (distinctTxIds.has(row.id)) continue;
     const acc = accountById.get(row.accountId);
     const date = txEffectiveDate(row);
     if (!acc || !date) continue;
+    const txVendor = await resolveTransactionVendor(tx, row, acc);
+    if (txVendor && txVendor.id !== vendorId) continue;
+    if (!txVendor && !allPaymentsHaveCardLastFour) continue;
     const txPurchaser = await resolveAccountPurchaserId(tx, acc, date);
     if (!arePurchasersCompatible(purchaserId, txPurchaser)) continue;
     txById.set(row.id, row);
@@ -2843,4 +2988,123 @@ export async function reconcilePurchaseOrder(
       windowDays,
     );
   });
+}
+
+/**
+ * Selects the surviving keeper for a member-confirmed Purchase pair merge
+ * (preferring itemized `item_line` Purchases, then `orderId`, then `primary`)
+ * and soft-deletes a matching un-edited bank-lump `allocation` Expense on the
+ * loser so `mergePurchases` never double-counts spend or attaches a lump line
+ * onto an itemized Purchase.
+ */
+export async function preparePurchasePairMerge(
+  tx: Database,
+  input: {
+    primary: { id: PurchaseId; shortcode: string; orderId: string | null };
+    secondary: { id: PurchaseId; shortcode: string; orderId: string | null };
+    actor: ActorContext;
+  },
+): Promise<{
+  keeper: { id: PurchaseId; shortcode: string; orderId: string | null };
+  loser: { id: PurchaseId; shortcode: string; orderId: string | null };
+}> {
+  const q = repositoryQueries(tx);
+  const liveExpenses = await q
+    .select()
+    .from(expense)
+    .where(
+      and(
+        inArray(expense.purchaseId, [input.primary.id, input.secondary.id]),
+        notDeleted(expense),
+      ),
+    );
+  const primaryExpenses = liveExpenses.filter(
+    (e) => e.purchaseId === input.primary.id,
+  );
+  const secondaryExpenses = liveExpenses.filter(
+    (e) => e.purchaseId === input.secondary.id,
+  );
+  const primaryItemized = primaryExpenses.some(
+    (e) => e.lineBasis === "item_line",
+  );
+  const secondaryItemized = secondaryExpenses.some(
+    (e) => e.lineBasis === "item_line",
+  );
+
+  let keeper = input.primary;
+  let loser = input.secondary;
+  if (!primaryItemized && secondaryItemized) {
+    keeper = input.secondary;
+    loser = input.primary;
+  } else if (
+    primaryItemized === secondaryItemized &&
+    !input.primary.orderId &&
+    input.secondary.orderId
+  ) {
+    keeper = input.secondary;
+    loser = input.primary;
+  }
+
+  const keeperExpenses =
+    keeper.id === input.primary.id ? primaryExpenses : secondaryExpenses;
+  const loserExpenses =
+    loser.id === input.primary.id ? primaryExpenses : secondaryExpenses;
+
+  const keeperIsItemized = keeperExpenses.some(
+    (e) => e.lineBasis === "item_line",
+  );
+  if (keeperIsItemized && loserExpenses.length > 0) {
+    const memberEditedIds = await loadMemberEditedExpenseIds(
+      tx,
+      loserExpenses.map((e) => e.id),
+    );
+    const loserIsLump = isReplaceableBankLumpPurchase(
+      loserExpenses.map((e) => ({
+        id: e.id,
+        lineBasis: e.lineBasis,
+        lineKind: e.lineKind,
+        economicRole: e.economicRole,
+        cost: e.cost,
+        bookingTransactionCode: e.bookingTransactionCode,
+        productId: e.productId,
+        projectId: e.projectId,
+      })),
+      memberEditedIds,
+    );
+    if (loserIsLump) {
+      const keeperTotal = sumMinor(
+        keeperExpenses
+          .filter(
+            (e) => !e.future && e.economicRole === "vendor" && e.cost !== null,
+          )
+          .map((e) => e.cost!),
+      );
+      const loserTotal = sumMinor(
+        loserExpenses.filter((e) => e.cost !== null).map((e) => e.cost!),
+      );
+      if (keeperTotal === loserTotal) {
+        const now = new Date();
+        const lumpIds = loserExpenses.map((e) => e.id);
+        await q
+          .update(expense)
+          .set({ deletedAt: now, updatedAt: now })
+          .where(inArray(expense.id, lumpIds));
+        await softDeleteEntityRows(tx, "expense", lumpIds, now);
+        await Promise.all(
+          lumpIds.map((lumpId) =>
+            logAuditEntry(tx, input.actor, {
+              entityKind: "expense",
+              entityId: lumpId,
+              action: "update",
+              changes: {
+                deletedAt: { from: null, to: now.toISOString() },
+              },
+            }),
+          ),
+        );
+      }
+    }
+  }
+
+  return { keeper, loser };
 }

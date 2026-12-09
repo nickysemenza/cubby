@@ -37,6 +37,7 @@ export const runStepJobSchema = z.strictObject({
   runId: z.string().min(1),
   purpose: hostedRunStepPurposeSchema,
   reason: z.string().min(1).optional(),
+  routine: z.boolean().optional(),
 });
 
 export const calendarInvalidateJobSchema = z.strictObject({

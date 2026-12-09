@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { buildActorContext } from "@cubby/schemas/context";
 import {
   runEntityId,
@@ -217,11 +219,22 @@ function attemptFromProgress(progress: unknown): number {
   return parsed.success && parsed.data.attempt > 0 ? parsed.data.attempt : 1;
 }
 
+const routineStepStorage = new AsyncLocalStorage<boolean>();
+
 async function requeueRunStep(
   runId: string,
   purpose: HostedRunStepPurpose,
-  options?: { delaySeconds?: number; reason?: string },
+  options?: { delaySeconds?: number; reason?: string; routine?: boolean },
 ): Promise<void> {
+  const routine = options?.routine ?? routineStepStorage.getStore() ?? false;
+  let delaySeconds = options?.delaySeconds;
+  if (routine) {
+    const targetMs = Date.now() + (delaySeconds ?? 0) * 1_000;
+    const quietEnd = quietHoursEndAt(targetMs);
+    if (quietEnd !== null) {
+      delaySeconds = Math.max(delaySeconds ?? 0, secondsUntil(quietEnd, 60));
+    }
+  }
   await enqueueBackgroundJob(
     {
       version: BACKGROUND_JOB_MESSAGE_VERSION,
@@ -229,10 +242,9 @@ async function requeueRunStep(
       runId,
       purpose,
       ...(options?.reason ? { reason: options.reason } : {}),
+      ...(routine ? { routine: true } : {}),
     },
-    options?.delaySeconds !== undefined
-      ? { delaySeconds: options.delaySeconds }
-      : undefined,
+    delaySeconds !== undefined ? { delaySeconds } : undefined,
   );
 }
 
@@ -1195,68 +1207,72 @@ export async function executeRunStepJob(
   }
 
   const memberRequested = isMemberRequestedRun(row);
-  if (!memberRequested) {
+  const routine = !memberRequested;
+  if (routine) {
     const quietEnd = quietHoursEndAt(Date.now());
     if (quietEnd !== null) {
       const delaySeconds = secondsUntil(quietEnd, 60);
       await requeueRunStep(runId, purpose, {
         delaySeconds,
         reason: "quiet_hours",
+        routine: true,
       });
       return { status: "waiting", delaySeconds, detail: "quiet_hours" };
     }
   }
 
-  if (row.status === "paused_auth" && row.failureCode === "execution_limit") {
-    const resumeAt = await pendingFundingResumeAt(db, runId);
-    if (!resumeAt || resumeAt.getTime() <= Date.now()) {
-      await resumeFundingPausedRuns(db);
-      const refreshed = await readRun(db, runId);
-      if (refreshed?.status === "running") {
-        await requeueRunStep(runId, purpose, { reason: "funding_resumed" });
-        return { status: "continued", detail: "funding_resumed" };
+  return routineStepStorage.run(routine, async () => {
+    if (row.status === "paused_auth" && row.failureCode === "execution_limit") {
+      const resumeAt = await pendingFundingResumeAt(db, runId);
+      if (!resumeAt || resumeAt.getTime() <= Date.now()) {
+        await resumeFundingPausedRuns(db);
+        const refreshed = await readRun(db, runId);
+        if (refreshed?.status === "running") {
+          await requeueRunStep(runId, purpose, { reason: "funding_resumed" });
+          return { status: "continued", detail: "funding_resumed" };
+        }
+        return { status: "paused", detail: "funding_paused" };
       }
-      return { status: "paused", detail: "funding_paused" };
+      const delaySeconds = secondsUntil(resumeAt.getTime(), 30);
+      await requeueRunStep(runId, purpose, {
+        delaySeconds,
+        reason: "funding_wait",
+      });
+      return { status: "waiting", delaySeconds, detail: "funding_wait" };
     }
-    const delaySeconds = secondsUntil(resumeAt.getTime(), 30);
-    await requeueRunStep(runId, purpose, {
-      delaySeconds,
-      reason: "funding_wait",
-    });
-    return { status: "waiting", delaySeconds, detail: "funding_wait" };
-  }
 
-  const isMailAdmissionWait =
-    purpose === "mail_discovery" &&
-    row.status === "paused" &&
-    row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
-  if (row.status !== "running" && !isMailAdmissionWait) {
-    return { status: "paused", detail: `run_status_${row.status}` };
-  }
+    const isMailAdmissionWait =
+      purpose === "mail_discovery" &&
+      row.status === "paused" &&
+      row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
+    if (row.status !== "running" && !isMailAdmissionWait) {
+      return { status: "paused", detail: `run_status_${row.status}` };
+    }
 
-  const generation = attemptFromProgress(row.progress);
-  if (
-    row.status === "running" &&
-    progressAttemptSchema.safeParse(row.progress).data?.attempt !==
-      generation &&
-    purpose !== "mail_reclassify"
-  ) {
-    await writeRunningAttemptProgress(db, runId, generation, {
-      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`,
-    });
-  }
+    const generation = attemptFromProgress(row.progress);
+    if (
+      row.status === "running" &&
+      progressAttemptSchema.safeParse(row.progress).data?.attempt !==
+        generation &&
+      purpose !== "mail_reclassify"
+    ) {
+      await writeRunningAttemptProgress(db, runId, generation, {
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int)`,
+      });
+    }
 
-  const outcome = await executePurposeStep(
-    db,
-    row,
-    purpose,
-    generation,
-    memberRequested,
-  );
-  // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
-  if (outcome.status === "terminal" && outcome.runStatus === "completed")
-    await queueRunSummary(db, runId);
-  return outcome;
+    const outcome = await executePurposeStep(
+      db,
+      row,
+      purpose,
+      generation,
+      memberRequested,
+    );
+    // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
+    if (outcome.status === "terminal" && outcome.runStatus === "completed")
+      await queueRunSummary(db, runId);
+    return outcome;
+  });
 }
 
 function executePurposeStep(

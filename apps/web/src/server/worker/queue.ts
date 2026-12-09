@@ -187,6 +187,7 @@ function partitionBackgroundMessages(
 const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "scheduled_job",
   "derived_snapshot",
+  "derived_catch_up",
   "embedding_sync",
   "photo_embedding_sync",
   "product_cover_lookup",
@@ -251,12 +252,25 @@ async function runQueueInvocation(
         if (partitioned.v4Jobs.length > 0) {
           const { handleZeroDbBackgroundJob } =
             await import("~/server/workflows/background-tasks/dispatch-v4");
+          const quietEnd = quietHoursEnd();
           for (const entry of partitioned.v4Jobs) {
-            if (
-              quietHoursEnd() &&
-              QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind)
-            ) {
+            if (quietEnd && QUIET_HOURS_ROUTINE_V4_KINDS.has(entry.job.kind)) {
               entry.message.ack();
+              continue;
+            }
+            if (
+              quietEnd &&
+              entry.job.kind === "run_step" &&
+              entry.job.routine === true
+            ) {
+              const delaySeconds = Math.min(
+                43_200,
+                Math.max(
+                  60,
+                  Math.ceil((quietEnd.getTime() - Date.now()) / 1_000),
+                ),
+              );
+              entry.message.retry({ delaySeconds });
               continue;
             }
             if (await handleZeroDbBackgroundJob(entry.job)) {
