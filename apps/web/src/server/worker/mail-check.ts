@@ -8,11 +8,16 @@ import {
   getCronGateStub,
   tickCronGate,
 } from "~/server/machinery/cron-gate/client";
+import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 type MailCheck =
   | { day: string; scheduledKey: string }
-  | { day: string; admitted?: (tx: Database) => Promise<void> };
+  | {
+      day: string;
+      claim?: unknown;
+      admitted?: (tx: Database) => Promise<void>;
+    };
 
 /**
  * Direct daytime mail-check admission helper backed by `CronGateDO` +
@@ -21,10 +26,10 @@ type MailCheck =
 export async function startMailCheck(db: Database, check: MailCheck) {
   const scheduled = "scheduledKey" in check;
   const tickResult = await tickCronGate(getCronGateStub(), Date.now());
-  const dueJobs =
+  const dueJobs: readonly CronGateJobKey[] =
     tickResult && tickResult.skipped === null
       ? tickResult.dueJobs
-      : (["mailbox-discovery"] as const);
+      : ["mailbox-discovery"];
 
   for (const jobKey of dueJobs) {
     await enqueueBackgroundJob({
