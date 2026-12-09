@@ -5,7 +5,10 @@ import { getExecutionCtx } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, runAfterCommit } from "~/server/db/helpers/core";
 import { imageProcessingJob } from "~/server/db/image-processing-schema";
-import { wakeAt } from "~/server/workflows/background-tasks/wake-transport";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import { companionDoorbell } from "./companion-doorbell";
 import { imageJobDueAt } from "./image-job-state";
@@ -61,9 +64,16 @@ export async function ringDeviceWorkAt(
   db: Database | DrizzleTransaction,
   at: Date,
 ) {
-  await runAfterCommit(db, () =>
-    wakeAt(at, { source: "image-device-ring", ring: true }),
-  );
+  await runAfterCommit(db, async () => {
+    const delaySeconds = Math.max(
+      1,
+      Math.ceil((at.getTime() - Date.now()) / 1000),
+    );
+    await enqueueBackgroundJob(
+      { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "device_ring" },
+      { delaySeconds },
+    );
+  });
 }
 
 /**

@@ -112,6 +112,16 @@ export const recordAnalysisJobSchema = z.strictObject({
   recordId: z.string().min(1),
 });
 
+export const deviceRingJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("device_ring"),
+});
+
+export const pushDeliverJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("push_deliver"),
+});
+
 export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
@@ -125,6 +135,8 @@ export const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   scheduledJobSchema,
   fieldFillJobSchema,
   recordAnalysisJobSchema,
+  deviceRingJobSchema,
+  pushDeliverJobSchema,
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;

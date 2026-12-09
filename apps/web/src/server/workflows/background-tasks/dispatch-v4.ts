@@ -23,6 +23,7 @@ import {
   pruneImageProcessingEvents,
   readImageEventPrunePage,
 } from "~/server/domains/image-processing/repo/image-processing-history";
+import { ringDueDeviceWork } from "~/server/domains/image-processing/repo/image-processing-ring";
 import { dispatchDueCloudImageJobs } from "~/server/domains/image-processing/service/dispatch";
 import { extractAndStoreImageMetadata } from "~/server/domains/image/service/image-metadata-extraction.service";
 import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
@@ -39,6 +40,7 @@ import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-sync";
 import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-embedding-sync";
+import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import { pruneOrphanedOAuthClients } from "~/server/http/oauth/oauth-consent";
 import type { Claim } from "~/server/kernel/declare";
 import {
@@ -341,6 +343,12 @@ export async function executeBackgroundJobV4(
     }
     case "scheduled_job":
       await runScheduledJob(db, message.jobKey);
+      return;
+    case "device_ring":
+      await ringDueDeviceWork(db);
+      return;
+    case "push_deliver":
+      await dispatchBackgroundAlerts(db);
       return;
     default: {
       const unreachable: never = message;
