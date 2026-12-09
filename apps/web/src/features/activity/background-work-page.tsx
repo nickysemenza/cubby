@@ -1,4 +1,6 @@
 import type { BackgroundWork } from "@cubby/schemas/background-work";
+import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
+import type { RecordStage } from "@cubby/schemas/field-provenance";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -9,10 +11,13 @@ import { Page } from "~/entity/page/page";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
+import { Facts } from "~/ui/domain/facts";
+import { StateBadge } from "~/ui/domain/state-badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
@@ -42,6 +47,69 @@ const CELL = "whitespace-normal align-top max-md:block max-md:p-0";
 
 type WorkRecord = NonNullable<BackgroundWork["items"][number]["record"]>;
 type WorkGroup = BackgroundWork["groups"][number];
+type Drain = NonNullable<BackgroundWork["drain"]>;
+
+/**
+ * Re-read while a sweep drains or a worker holds a lease, so progress moves on
+ * its own. An idle snapshot never polls: an open tab must not keep Neon awake.
+ */
+const LIVE_REFRESH_MS = 15_000;
+
+const DRAIN_STATE = {
+  admitting: {
+    option: { label: "Admitting", stage: "working" },
+    phase: "active",
+  },
+  draining: {
+    option: { label: "Draining", stage: "working" },
+    phase: "active",
+  },
+  idle: { option: { label: "Idle", stage: "done" }, phase: "finished" },
+  failed: { option: { label: "Failed", stage: "stuck" }, phase: "needs" },
+} as const satisfies Record<
+  Drain["phase"],
+  { option: { label: string; stage: RecordStage }; phase: EntityPhase }
+>;
+
+function drainIsLive(drain: Drain | null | undefined) {
+  return drain?.phase === "admitting" || drain?.phase === "draining";
+}
+
+function workIsLive(data: BackgroundWork | undefined) {
+  return Boolean(
+    data &&
+    (drainIsLive(data.drain) ||
+      data.groups.some((group) => group.state === "active")),
+  );
+}
+
+/** The current sweep: its phase, how many items it has processed, and when it began. */
+function DrainProgress({ drain }: { drain: Drain }) {
+  const state = DRAIN_STATE[drain.phase];
+  return (
+    <Section headingAs="h2" title="Sweep">
+      <Facts
+        layout="inline"
+        facts={[
+          {
+            label: "Phase",
+            value: <StateBadge option={state.option} phase={state.phase} />,
+          },
+          {
+            label: "Processed",
+            value: formatCount(drain.processed),
+            className: "font-mono tabular-nums",
+          },
+          {
+            label: "Started",
+            value: at(drain.startedAt),
+            className: "font-mono tabular-nums",
+          },
+        ]}
+      />
+    </Section>
+  );
+}
 
 /**
  * A target's distinct records: work about a Run names that Run as both its
@@ -329,7 +397,8 @@ export function BackgroundWorkPage({
   const query = useQuery({
     ...machinery.backgroundWork.queryOptions({}),
     staleTime: Infinity,
-    refetchInterval: false,
+    refetchInterval: (read) =>
+      workIsLive(read.state.data) ? LIVE_REFRESH_MS : false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchOnMount: "always",
@@ -349,6 +418,7 @@ export function BackgroundWorkPage({
   );
   const now = useDisplayNow();
   const data = query.data;
+  const live = workIsLive(data);
   const groups =
     data?.groups.filter((group) => workGroupMatchesFilter(group, filter)) ?? [];
   const matchingCount = groups.reduce((count, group) => count + group.count, 0);
@@ -439,6 +509,7 @@ export function BackgroundWorkPage({
           {data ? (
             <span className="text-sm text-muted-foreground">
               Observed {age === 0 ? "just now" : `${age} min ago`}
+              {live ? " · updating while work runs" : null}
             </span>
           ) : null}
           <Button
@@ -486,6 +557,9 @@ export function BackgroundWorkPage({
                 .
               </p>
             </Section>
+            {data.drain && data.drain.phase !== "idle" ? (
+              <DrainProgress drain={data.drain} />
+            ) : null}
             {data.imagesWaitingForDevice ? (
               <Section headingAs="h2" title="Evidence waits">
                 <p>

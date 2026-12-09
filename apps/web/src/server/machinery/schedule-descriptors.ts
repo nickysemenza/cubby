@@ -1,13 +1,12 @@
 import type { ScheduledJob } from "@cubby/schemas/scheduled-jobs";
 
-/** Offset daily maintenance past the 07:00 PT mail/Shop/embedding burst. */
-export const DAILY_MAINTENANCE_STAGGER_MINUTES = 30;
-
 const SCHEDULE_LABELS = {
   hourly: "Hourly 07:00–22:00 PT",
   twiceDaily: "07:00 & 19:00 PT",
   daily: "Daily 07:00 PT",
-  dailyMaintenance: "Daily 07:30 PT",
+  daily15: "Daily 07:15 PT",
+  daily30: "Daily 07:30 PT",
+  daily45: "Daily 07:45 PT",
   onDemand: "On demand",
 } as const;
 
@@ -21,6 +20,7 @@ export type ScheduledJobDescriptor = Pick<
   | "schedule"
   | "quietHoursGated"
   | "passName"
+  | "staggerMinutes"
 > & {
   /** The scheduled pass key; defaults to `default`. */
   passKey?: string;
@@ -30,8 +30,11 @@ export type ScheduledJobDescriptor = Pick<
 
 /**
  * Live scheduled jobs admitted by `CronGateDO` (`tick`) and dispatched onto
- * `BACKGROUND_QUEUE`. Keeping one descriptor table prevents schedule,
- * quiet-hours, and job-key drift between admission and `/system/pipelines`.
+ * `BACKGROUND_QUEUE`; `staggerMinutes` delays each daily admission past the
+ * 07:00 PT slot (as a queue `delaySeconds`) so the morning burst spreads over
+ * 07:00/07:15/07:30/07:45 instead of waking every sweep at once. Keeping one
+ * descriptor table prevents schedule, stagger, quiet-hours, and job-key drift
+ * between admission and `/system/pipelines`.
  */
 export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
   [
@@ -45,6 +48,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       schedule: SCHEDULE_LABELS.hourly,
       quietHoursGated: true,
       passName: "purchase.mailbox-discovery",
+      staggerMinutes: 0,
     },
     {
       key: "shop-sync",
@@ -56,6 +60,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       schedule: SCHEDULE_LABELS.twiceDaily,
       quietHoursGated: true,
       passName: "shop.discovery",
+      staggerMinutes: 0,
       revive: true,
     },
     {
@@ -68,6 +73,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       schedule: SCHEDULE_LABELS.twiceDaily,
       quietHoursGated: true,
       passName: "oauth.prune",
+      staggerMinutes: 0,
       revive: true,
     },
     {
@@ -80,6 +86,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       schedule: SCHEDULE_LABELS.twiceDaily,
       quietHoursGated: true,
       passName: "product.cover-lookup",
+      staggerMinutes: 0,
       revive: true,
     },
     {
@@ -88,9 +95,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       description: "Runs the household maintenance Run once a day.",
       cadence: "daily_upkeep",
       carrier: "run",
-      schedule: SCHEDULE_LABELS.dailyMaintenance,
+      schedule: SCHEDULE_LABELS.daily30,
       quietHoursGated: true,
       passName: "daily.maintenance",
+      staggerMinutes: 30,
       revive: true,
     },
     {
@@ -100,9 +108,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
         "Prunes expired execution history while keeping answers, decisions, evidence and unfinished work.",
       cadence: "daily_upkeep",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily,
+      schedule: SCHEDULE_LABELS.daily15,
       quietHoursGated: true,
       passName: "retention",
+      staggerMinutes: 15,
       revive: true,
     },
     {
@@ -115,6 +124,7 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       schedule: SCHEDULE_LABELS.daily,
       quietHoursGated: true,
       passName: "purchase.discovery",
+      staggerMinutes: 0,
     },
     {
       key: "embedding-sync",
@@ -122,9 +132,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       description: "Drains pending search embeddings and vector deletions.",
       cadence: "daily_upkeep",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily,
+      schedule: SCHEDULE_LABELS.daily15,
       quietHoursGated: true,
       passName: "embedding.sync",
+      staggerMinutes: 15,
       passKey: "default",
       revive: true,
     },
@@ -134,9 +145,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       description: "Drains pending photo vectors and vector deletions.",
       cadence: "daily_upkeep",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily,
+      schedule: SCHEDULE_LABELS.daily15,
       quietHoursGated: true,
       passName: "photo-embedding.sync",
+      staggerMinutes: 15,
       passKey: "default",
       revive: true,
     },
@@ -147,9 +159,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
         "Requests a fresh cycle of derived snapshots such as quality scores and gap views.",
       cadence: "daily_upkeep",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily,
+      schedule: SCHEDULE_LABELS.daily45,
       quietHoursGated: true,
       passName: "derived.snapshot",
+      staggerMinutes: 45,
       passKey: "default",
     },
   ];
@@ -169,6 +182,7 @@ export const STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS = [
     schedule: SCHEDULE_LABELS.onDemand,
     quietHoursGated: false,
     passName: null,
+    staggerMinutes: 0,
   },
   {
     key: "shop-rate-limit",
@@ -180,5 +194,13 @@ export const STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS = [
     schedule: SCHEDULE_LABELS.onDemand,
     quietHoursGated: false,
     passName: null,
+    staggerMinutes: 0,
   },
 ] as const satisfies readonly ScheduledJobDescriptor[];
+
+/** The descriptor for a live scheduled job key, when it is one. */
+export function liveScheduledJobDescriptor(
+  key: string,
+): ScheduledJobDescriptor | undefined {
+  return LIVE_SCHEDULED_JOB_DESCRIPTORS.find((job) => job.key === key);
+}

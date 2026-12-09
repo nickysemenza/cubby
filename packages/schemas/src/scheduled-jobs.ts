@@ -26,6 +26,17 @@ const scheduledJobOutcome = z.enum([
 ]);
 export type ScheduledJobOutcome = z.infer<typeof scheduledJobOutcome>;
 
+const scheduledJobProgress = z.object({
+  /** The current phase or step, e.g. `retention` or `derived_snapshot`. */
+  phase: z.string().nullable(),
+  /** Pages processed so far in the current chain. */
+  pages: z.number().int().nonnegative().nullable(),
+  /** Records processed so far in the current chain. */
+  processed: z.number().int().nonnegative().nullable(),
+  detail: z.string().nullable(),
+});
+export type ScheduledJobProgress = z.infer<typeof scheduledJobProgress>;
+
 const scheduledJob = z.object({
   /** Stable registry key, e.g. `mailbox-discovery`. */
   key: z.string().min(1),
@@ -54,6 +65,12 @@ const scheduledJob = z.object({
   lastError: z.string().nullable(),
   /** The next scheduled start; null for event-driven jobs. */
   nextRunAt: z.iso.datetime().nullable(),
+  /** Minutes past the 07:00 PT daily slot the job's admission is delayed. */
+  staggerMinutes: z.number().int().nonnegative().default(0),
+  /** Whether `machinery.runScheduledJobNow` may start the job now. */
+  canRunNow: z.boolean().default(false),
+  /** Live progress of a running sweep, pass, or maintenance Run. */
+  progress: scheduledJobProgress.nullable().default(null),
 });
 export type ScheduledJob = z.infer<typeof scheduledJob>;
 

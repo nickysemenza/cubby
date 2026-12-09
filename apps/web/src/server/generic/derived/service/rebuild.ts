@@ -9,6 +9,7 @@ import {
 } from "~/server/errors/work-failure";
 import {
   isDerivedSink,
+  preparationBatchSize,
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
@@ -83,10 +84,7 @@ export async function rebuildSnapshotPage(
   const compute = computes[declaration.compute];
   if (!compute)
     throw new Error(`Rebuild compute missing: ${declaration.compute}`);
-  const configured = Math.min(
-    50,
-    Math.max(1, compute.preparationBatchSize ?? 20),
-  );
+  const configured = preparationBatchSize(compute);
   if (claim.retryingExhausted) {
     // Resume a repeatedly interrupted cursor on a single record.
     attempted.cursorAttempts = Math.max(

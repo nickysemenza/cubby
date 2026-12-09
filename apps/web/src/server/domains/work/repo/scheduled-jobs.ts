@@ -1,8 +1,9 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { runPurpose } from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import type {
   ScheduledJob,
   ScheduledJobOutcome,
+  ScheduledJobProgress,
   ScheduledJobs,
 } from "@cubby/schemas/scheduled-jobs";
 import {
@@ -13,6 +14,7 @@ import {
 import { createLogger } from "@cubby/worker-tracing";
 import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
 import { sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 
 import {
   householdDateTime,
@@ -29,17 +31,27 @@ import {
   readCronGateStatus,
 } from "~/server/machinery/cron-gate/client";
 import type {
+  CronGateJobKey,
   CronGateJobRecord,
   CronGateStatus,
+  CronGateSweepProgress,
 } from "~/server/machinery/cron-gate/rpc";
 import {
-  DAILY_MAINTENANCE_STAGGER_MINUTES,
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
   type ScheduledJobDescriptor,
 } from "~/server/machinery/schedule-descriptors";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 const log = createLogger("scheduled-jobs");
+
+const scheduledJobKey = z.enum(
+  // SAFETY: every live descriptor key is a cron gate job key.
+  LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key as CronGateJobKey),
+);
 
 const SCHEDULED_JOBS: readonly ScheduledJobDescriptor[] = [
   ...LIVE_SCHEDULED_JOB_DESCRIPTORS,
@@ -63,6 +75,8 @@ type RecentRunRow = {
   purpose: string;
   shortcode: string;
   status: string;
+  livePhase: string | null;
+  liveDetail: string | null;
   startedAt: string | null;
   endedAt: string | null;
   failureCode: string | null;
@@ -75,6 +89,30 @@ const JOB_RUN_PURPOSES: Partial<Record<string, string>> = {
   "mailbox-discovery": runPurpose.enum.mail_discovery,
   "shop-sync": runPurpose.enum.shop_sync,
 };
+
+/** The singleton sweep pool behind a job, whose live chain progress `CronGateDO` keeps. */
+const JOB_SWEEP_POOLS: Partial<Record<string, string>> = {
+  "derived-rebuild": "derived_snapshot",
+  "embedding-sync": "embedding_sync",
+  "photo-embedding-sync": "photo_embedding_sync",
+};
+
+const sweepProgress = (sweep: CronGateSweepProgress): ScheduledJobProgress => ({
+  phase: sweep.phase,
+  pages: sweep.pages,
+  processed: sweep.processed,
+  detail: null,
+});
+
+const runProgress = (run: RecentRunRow): ScheduledJobProgress | null =>
+  run.status === "running" && (run.livePhase || run.liveDetail)
+    ? {
+        phase: run.livePhase,
+        pages: null,
+        processed: null,
+        detail: run.liveDetail,
+      }
+    : null;
 
 function summarizeJobRuns(runs: readonly RecentRunRow[]) {
   const active = runs.filter((run) => run.failureCode !== "user_cancelled");
@@ -154,6 +192,7 @@ function summarizeJobRuns(runs: readonly RecentRunRow[]) {
 }
 
 const HOUR_MS = 60 * 60 * 1000;
+const STALE_RUNNING_MS = 2 * HOUR_MS;
 const DO_TIMEOUT_MS = 2_500;
 
 /** The next hourly cron tick the worker acts on: quiet hours return early. */
@@ -245,6 +284,8 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     repositoryQueries(db).execute<RecentRunRow>(sql`
       WITH ranked AS (
         SELECT purpose, shortcode, status,
+          CASE WHEN status = ${runStatus.enum.running} THEN "liveProgress"->>'phase' END AS "livePhase",
+          CASE WHEN status = ${runStatus.enum.running} THEN coalesce("liveProgress"->>'detail', "liveProgress"->>'currentItem') END AS "liveDetail",
           ${isoText(sql`"startedAt"`)} AS "startedAt", ${isoText(sql`"endedAt"`)} AS "endedAt",
           "failureCode", "dispatchError", progress->>'waitingUntil' AS "waitingUntil",
           CASE WHEN "endedAt" IS NOT NULL
@@ -255,7 +296,7 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
           AND ${notDeleted("run")}
           AND run."retiredAt" IS NULL
       )
-      SELECT purpose, shortcode, status, "startedAt", "endedAt", "failureCode", "dispatchError", "waitingUntil", "durationMs"
+      SELECT purpose, shortcode, status, "livePhase", "liveDetail", "startedAt", "endedAt", "failureCode", "dispatchError", "waitingUntil", "durationMs"
       FROM ranked
       WHERE rn <= 20
       ORDER BY purpose, rn`),
@@ -275,24 +316,38 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   ).slice(0, 10);
   const latestRun = maintenanceRuns[0];
   const lastMailCheck = cronJobs.get("mailbox-discovery")?.lastSlot ?? null;
-  const upkeepAdmitted =
-    (cronJobs.get("daily-maintenance")?.lastSlot ?? "") >= day;
-
+  const sweeps = new Map(
+    (gate?.sweeps ?? []).map((sweep) => [sweep.pool, sweep]),
+  );
   const quietEnd = quietHoursEnd(now);
   const nextTickAt = nextMailCheck(now);
-  const nextUpkeepAt = upkeepAdmitted
-    ? householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60)
-    : nextHourlyTick(now);
-  const nextMaintenanceAt = new Date(
-    nextUpkeepAt.getTime() + DAILY_MAINTENANCE_STAGGER_MINUTES * 60_000,
-  );
+  const staggerMs = (job: ScheduledJobDescriptor) =>
+    job.staggerMinutes * 60_000;
+  /** Admitted today, but its staggered queue delivery has not run yet. */
+  const staggeredUntil = (job: ScheduledJobDescriptor): number | null => {
+    const record = cronJobs.get(job.key);
+    if (
+      job.cadence !== "daily_upkeep" ||
+      !job.staggerMinutes ||
+      record?.lastStatus !== "running" ||
+      (record.lastSlot ?? "") < day ||
+      record.lastStartedAtMs === null
+    )
+      return null;
+    const dueAt = record.lastStartedAtMs + staggerMs(job);
+    return dueAt > now.getTime() ? dueAt : null;
+  };
   const nextRunAt = (job: ScheduledJobDescriptor): string | null => {
     if (job.cadence === "event_driven") return null;
-    if (job.key === "daily-maintenance") return nextMaintenanceAt.toISOString();
     if (job.cadence === "hourly") return nextHourlyTick(now).toISOString();
-    return (
-      job.cadence === "daily_upkeep" ? nextUpkeepAt : nextTickAt
-    ).toISOString();
+    if (job.cadence === "twice_daily") return nextTickAt.toISOString();
+    const pending = staggeredUntil(job);
+    if (pending !== null) return new Date(pending).toISOString();
+    const admitted = (cronJobs.get(job.key)?.lastSlot ?? "") >= day;
+    const slot = admitted
+      ? householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60)
+      : nextHourlyTick(now);
+    return new Date(slot.getTime() + staggerMs(job)).toISOString();
   };
 
   const projectJob = (job: ScheduledJobDescriptor): JobProjection => {
@@ -375,18 +430,67 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     return projected;
   };
 
-  const jobs = SCHEDULED_JOBS.map((job): ScheduledJob => ({
-    key: job.key,
-    label: job.label,
-    description: job.description,
-    cadence: job.cadence,
-    carrier: job.carrier,
-    schedule: job.schedule,
-    quietHoursGated: job.quietHoursGated,
-    passName: job.passName,
-    nextRunAt: nextRunAt(job),
-    ...projectJob(job),
-  }));
+  /** The staggered wait reads as waiting, not running, until delivery. */
+  const projectStaggered = (job: ScheduledJobDescriptor): JobProjection => {
+    const projected = projectJob(job);
+    const pending = staggeredUntil(job);
+    if (pending === null || projected.outcome !== "running") return projected;
+    return {
+      ...projected,
+      outcome: "waiting",
+      waitCause: "staggered",
+      availableAt: new Date(pending).toISOString(),
+    };
+  };
+
+  const progressOf = (
+    job: ScheduledJobDescriptor,
+    outcome: ScheduledJobOutcome,
+  ): ScheduledJobProgress | null => {
+    const pool = JOB_SWEEP_POOLS[job.key];
+    const sweep = pool ? sweeps.get(pool) : undefined;
+    if (sweep) return sweepProgress(sweep);
+    if (outcome !== "running") return null;
+    const purpose =
+      job.carrier === "run"
+        ? runPurpose.enum.maintenance
+        : JOB_RUN_PURPOSES[job.key];
+    const latest = purpose ? runsByPurpose.get(purpose)?.[0] : undefined;
+    return latest ? runProgress(latest) : null;
+  };
+
+  const live = new Set(LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key));
+  // An admission whose delivery never reported back no longer holds Run now.
+  const staleRunning = (projected: JobProjection) =>
+    projected.lastStartedAt !== null &&
+    Date.parse(projected.lastStartedAt) < now.getTime() - STALE_RUNNING_MS;
+  const jobs = SCHEDULED_JOBS.map((job): ScheduledJob => {
+    const projected = projectStaggered(job);
+    const progress = progressOf(job, projected.outcome);
+    // A live sweep chain is running even after its admission recorded done.
+    const outcome =
+      progress && projected.outcome !== "failed"
+        ? "running"
+        : projected.outcome;
+    return {
+      key: job.key,
+      label: job.label,
+      description: job.description,
+      cadence: job.cadence,
+      carrier: job.carrier,
+      schedule: job.schedule,
+      quietHoursGated: job.quietHoursGated,
+      passName: job.passName,
+      nextRunAt: nextRunAt(job),
+      staggerMinutes: job.staggerMinutes,
+      ...projected,
+      outcome,
+      canRunNow:
+        live.has(job.key) &&
+        (outcome !== "running" || (!progress && staleRunning(projected))),
+      progress,
+    };
+  });
 
   return {
     observedAt: now.toISOString(),
@@ -409,4 +513,36 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
       : null,
     jobs,
   };
+}
+
+export type RunScheduledJobNowResult = {
+  started: boolean;
+  reason?: "enqueued" | "already_running" | "unknown_job";
+};
+
+/**
+ * A member's Run now for one live scheduled job: enqueued at once, without
+ * its daily stagger and past quiet hours, unless the job is already running.
+ */
+export async function runScheduledJobNow(
+  db: Database,
+  jobKey: string,
+): Promise<RunScheduledJobNowResult> {
+  const descriptor = LIVE_SCHEDULED_JOB_DESCRIPTORS.find(
+    (job) => job.key === jobKey,
+  );
+  const key = scheduledJobKey.safeParse(jobKey);
+  if (!descriptor || !key.success)
+    return { started: false, reason: "unknown_job" };
+  const { jobs } = await readScheduledJobs(db);
+  const current = jobs.find((job) => job.key === jobKey);
+  if (current && !current.canRunNow)
+    return { started: false, reason: "already_running" };
+  const started = await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "scheduled_job",
+    jobKey: key.data,
+    manual: true,
+  });
+  return started ? { started: true, reason: "enqueued" } : { started: false };
 }

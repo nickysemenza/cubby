@@ -1,4 +1,5 @@
 import type { WebSocket as CfWebSocket } from "@cloudflare/workers-types";
+import type { DashboardLocalCounts } from "@cubby/schemas/dashboard";
 
 import { doorbellRing, type DatabaseChanges } from "~/lib/doorbell";
 import { SqlDurableObject } from "~/server/durable-sql-object";
@@ -19,6 +20,7 @@ import type {
   DoorbellSessionEntry,
   ObservabilitySnapshot,
 } from "./rpc";
+import { DASHBOARD_COUNTS_SNAPSHOT_KEY } from "./snapshot-keys";
 
 const QUALITY_CATEGORIES = new Set([
   "cookbook",
@@ -93,6 +95,44 @@ const PULSE_CATEGORIES = new Set([
 ]);
 
 const BACKGROUND_CHURN_CATEGORIES = new Set(["machinery", "run", "auditLog"]);
+/** Entities `dashboard.counts` totals; background churn never dirties it. */
+const DASHBOARD_COUNT_CATEGORIES = new Set<string>(
+  Object.keys({
+    product: true,
+    recipe: true,
+    ingredient: true,
+    cookbook: true,
+    location: true,
+    inventory: true,
+    meal: true,
+    project: true,
+    task: true,
+    vendor: true,
+    purchase: true,
+    financialAccount: true,
+    financialTransaction: true,
+    expense: true,
+    image: true,
+    planting: true,
+    gardenEntry: true,
+    run: true,
+    plant: true,
+    email: true,
+    imageJob: true,
+    sourceTransactionRecord: true,
+    transactionImport: true,
+    shipment: true,
+    shopOrder: true,
+    ledgerParty: true,
+    ledgerTransfer: true,
+    vendorAccount: true,
+    productCategory: true,
+    device: true,
+    spendingCategory: true,
+  } satisfies Record<keyof DashboardLocalCounts, true>),
+);
+/** Cooldown between write-driven `dashboard-counts` invalidations. */
+const DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS = 60_000;
 /** Cooldown between write-driven `quality` snapshot invalidations; explicit invalidation bypasses this. */
 const QUALITY_INVALIDATION_COOLDOWN_MS = 60_000;
 /** Cooldown for snapshots dirtied only by background run/machinery heartbeats. */
@@ -182,6 +222,24 @@ export class DatabaseFreshnessDurableObject
         "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key='quality' AND (computed_at='' OR computed_at<=?)",
         at,
         qualityCutoff,
+      );
+    }
+
+    if (
+      categories.some(
+        (category) =>
+          DASHBOARD_COUNT_CATEGORIES.has(category) &&
+          !BACKGROUND_CHURN_CATEGORIES.has(category),
+      )
+    ) {
+      const countsCutoff = new Date(
+        at - DASHBOARD_COUNTS_INVALIDATION_COOLDOWN_MS,
+      ).toISOString();
+      this.snapshots.exec(
+        "UPDATE observability_snapshots SET dirty=max(dirty,?) WHERE key=? AND (computed_at='' OR computed_at<=?)",
+        at,
+        DASHBOARD_COUNTS_SNAPSHOT_KEY,
+        countsCutoff,
       );
     }
 

@@ -1,0 +1,227 @@
+import { sql, type SQL } from "drizzle-orm";
+
+import type { Database } from "~/server/db/database";
+import type { EntityStoredDerivedDeclaration } from "~/server/db/derived-declarations";
+import {
+  columnArrayParam,
+  textArrayParam,
+} from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+
+/** One `stored.inputs` path step as the manifest carries it (ADR 0021). */
+type PathStep = {
+  table: string;
+  from: string;
+  to: string;
+  jsonKey?: string;
+  fromJsonKey?: string;
+  where?: Record<string, string>;
+  recursive?: { maxDepth: number };
+};
+
+/** One `stored.inputs` row as the manifest carries it (ADR 0021). */
+export type StoredInput = {
+  table: string;
+  match?: Record<string, string>;
+  columns?: string[];
+  where?: Record<string, string>;
+  except?: string[];
+  path?: PathStep[];
+  paths?: PathStep[][];
+  json?: { array?: string[]; key: string };
+  targetWhere?: Record<string, string | null>;
+};
+
+/** What a write changed, as the derived refresh job carries it. */
+export type DerivedWrite = {
+  table: string;
+  ids: readonly string[];
+  columns: readonly string[];
+  created?: boolean;
+  /** Pre-write values of the written rows' match columns, by column. */
+  previous?: Readonly<Record<string, readonly string[]>>;
+};
+
+/** The inputs of one declaration a write to `table` can change. */
+export function writtenInputs(
+  declaration: EntityStoredDerivedDeclaration,
+  write: Pick<DerivedWrite, "table" | "columns" | "created">,
+): StoredInput[] {
+  // SAFETY: StoredInput only widens the manifest's declared input shape.
+  return (declaration.inputs as readonly StoredInput[]).filter((input) => {
+    if (input.table !== write.table) return false;
+    if (write.created) return true;
+    const relevant = write.columns.filter(
+      (column) => !input.except?.includes(column),
+    );
+    return input.columns
+      ? relevant.some((column) => input.columns!.includes(column))
+      : relevant.length > 0;
+  });
+}
+
+/** The single source → target column pair an input matches on. */
+export const matchColumns = (input: StoredInput) => {
+  const entries = Object.entries(input.match ?? {});
+  return entries.length === 1 ? entries[0]! : null;
+};
+
+const pathsOf = (input: StoredInput): PathStep[][] =>
+  input.paths?.length ? input.paths : [input.path ?? []];
+
+const equalities = (alias: string, where: Record<string, string> = {}) =>
+  Object.entries(where).map(
+    ([column, value]) =>
+      sql`${sql.identifier(alias)}.${sql.identifier(column)}::text = ${value}`,
+  );
+
+const and = (conditions: SQL[]) =>
+  conditions.length ? sql` AND ${sql.join(conditions, sql` AND `)}` : sql``;
+
+const column = (alias: string, name: string) =>
+  sql`${sql.identifier(alias)}.${sql.identifier(name)}`;
+
+async function distinctValues(db: Database, query: SQL): Promise<string[]> {
+  const { rows } = await getDb(db).execute<{ value: string | null }>(query);
+  return [
+    ...new Set(rows.flatMap((row) => (row.value === null ? [] : [row.value]))),
+  ];
+}
+
+/** Values one path step reaches from `values`, following JSON keys when declared. */
+function hop(db: Database, step: PathStep, values: readonly string[]) {
+  const from = step.fromJsonKey
+    ? sql`${column("hop", step.from)} ->> ${step.fromJsonKey} = ANY(${textArrayParam(values)})`
+    : sql`${column("hop", step.from)} = ANY(${columnArrayParam(values)})`;
+  const to = step.jsonKey
+    ? sql`${column("hop", step.to)} ->> ${step.jsonKey}`
+    : sql`${column("hop", step.to)}::text`;
+  return distinctValues(
+    db,
+    sql`SELECT DISTINCT ${to} AS value FROM ${sql.identifier(step.table)} hop
+      WHERE ${from}${and(equalities("hop", step.where))}`,
+  );
+}
+
+/** The written rows' match values, read from JSON when the input declares it. */
+function seedValues(
+  db: Database,
+  input: StoredInput,
+  sourceColumn: string,
+  ids: readonly string[],
+) {
+  const filters = and(equalities("source", input.where));
+  const source = column("source", sourceColumn);
+  const written = sql`source.id = ANY(${columnArrayParam(ids)})`;
+  const { json } = input;
+  if (!json)
+    return distinctValues(
+      db,
+      sql`SELECT DISTINCT ${source}::text AS value FROM ${sql.identifier(input.table)} source
+        WHERE ${written}${filters}`,
+    );
+  if (!json.array?.length)
+    return distinctValues(
+      db,
+      sql`SELECT DISTINCT ${source} ->> ${json.key} AS value FROM ${sql.identifier(input.table)} source
+        WHERE ${written}${filters}`,
+    );
+  const array = sql`${source} #> ${textArrayParam(json.array)}`;
+  return distinctValues(
+    db,
+    sql`SELECT DISTINCT element ->> ${json.key} AS value
+      FROM ${sql.identifier(input.table)} source
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(${array}) = 'array' THEN ${array} ELSE '[]'::jsonb END
+      ) element
+      WHERE ${written}${filters}`,
+  );
+}
+
+/** Too many dependents: the write is left to the scheduled full rebuild. */
+export class BroadDerivedWrite extends Error {
+  override name = "BroadDerivedWrite";
+}
+
+/**
+ * The live record IDs of `declaration` one input of `write` reaches: the
+ * written rows' match column (or JSON key), through each path step, matched
+ * against the declaration table. Pre-write values keep a moved or deleted
+ * row's old target fresh too. Throws {@link BroadDerivedWrite} past `limit`.
+ */
+export async function resolveInputTargets(
+  db: Database,
+  declaration: EntityStoredDerivedDeclaration,
+  input: StoredInput,
+  write: DerivedWrite,
+  limit: number,
+): Promise<string[]> {
+  const bounded = (values: string[]) => {
+    if (values.length > limit) throw new BroadDerivedWrite(declaration.target);
+    return values;
+  };
+  const target = sql.identifier(declaration.table);
+  if (input.targetWhere) {
+    const conditions = Object.entries(input.targetWhere).map(([name, value]) =>
+      value === null
+        ? sql`${column("target", name)} IS NULL`
+        : sql`${column("target", name)}::text = ${value}`,
+    );
+    return bounded(
+      await distinctValues(
+        db,
+        sql`SELECT target.id::text AS value FROM ${target} target
+          WHERE ${sql.join(conditions, sql` AND `)} LIMIT ${limit + 1}`,
+      ),
+    );
+  }
+  const match = matchColumns(input);
+  if (!match) throw new BroadDerivedWrite(declaration.target);
+  const [sourceColumn, targetColumn] = match;
+  const direct =
+    sourceColumn === "id" && !input.where && !input.json
+      ? [...write.ids]
+      : null;
+  const seeds = [
+    ...new Set([
+      ...(direct ?? (await seedValues(db, input, sourceColumn, write.ids))),
+      ...(write.previous?.[sourceColumn] ?? []),
+    ]),
+  ];
+  const reached = new Set<string>();
+  for (const path of pathsOf(input)) {
+    let values = seeds;
+    for (const step of path) {
+      if (!values.length) break;
+      if (step.recursive) {
+        const all = new Set(values);
+        let frontier = values;
+        for (let depth = 0; depth < step.recursive.maxDepth; depth += 1) {
+          frontier = (await hop(db, step, frontier)).filter(
+            (value) => !all.has(value),
+          );
+          if (!frontier.length) break;
+          for (const value of frontier) all.add(value);
+          bounded([...all]);
+        }
+        values = [...all];
+      } else {
+        values = bounded(await hop(db, step, values));
+      }
+    }
+    for (const value of values) reached.add(value);
+  }
+  if (!reached.size) return [];
+  const candidates = bounded([...reached]);
+  return bounded(
+    await distinctValues(
+      db,
+      sql`SELECT target.id::text AS value FROM ${target} target
+        JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
+        WHERE ${column("target", targetColumn)} = ANY(${columnArrayParam(candidates)})
+          AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+        LIMIT ${limit + 1}`,
+    ),
+  );
+}

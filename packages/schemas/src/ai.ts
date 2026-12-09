@@ -748,6 +748,34 @@ export const executionMetrics = z.object({
       rateLimited: z.number(),
     }),
   ),
+  /** Database-acquiring invocations during the last day's Pacific quiet hours. */
+  quietWakes: z
+    .array(
+      z.object({
+        route: z.string(),
+        workload: z.string(),
+        operations: z.string(),
+        invocations: z.number(),
+        queries: z.number(),
+        acquires: z.number(),
+        maxAcquireMs: z.number(),
+        routine: z.boolean(),
+      }),
+    )
+    .default([]),
+  /** The last day's queue and cron database load by workload and route. */
+  queueWorkloads: z
+    .array(
+      z.object({
+        workload: z.string(),
+        route: z.string(),
+        invocations: z.number(),
+        queries: z.number(),
+        acquires: z.number(),
+        totalQueryMs: z.number(),
+      }),
+    )
+    .default([]),
   fundingPausedRuns: z.number().int().nonnegative(),
 });
 export type ExecutionMetrics = z.infer<typeof executionMetrics>;

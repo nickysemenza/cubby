@@ -9,7 +9,10 @@ import { readNeedsYouQuestions } from "~/server/domains/needs-you/repo/read-need
 import { memberPulse } from "~/server/domains/observability/operations/observability.server";
 import { runBackgroundWorkNow } from "~/server/domains/work/repo/background-work-control";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
-import { readScheduledJobs } from "~/server/domains/work/repo/scheduled-jobs";
+import {
+  readScheduledJobs,
+  runScheduledJobNow,
+} from "~/server/domains/work/repo/scheduled-jobs";
 import { createAppError } from "~/server/errors/app-error";
 import {
   workRead,
@@ -52,6 +55,8 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     }),
   runNow: (context, input) =>
     runBackgroundWorkNow(context.db, context.actorContext, input.itemId),
+  runScheduledJobNow: (context, input) =>
+    runScheduledJobNow(context.db, input.jobKey),
   needsYou: async (context, input) => {
     const memberPartyId = (await context.currentParty())?.id ?? null;
     return readNeedsYouQuestions(context.db, {

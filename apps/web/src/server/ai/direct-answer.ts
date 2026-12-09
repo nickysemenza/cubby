@@ -2,6 +2,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { retainedAnswerRaw } from "~/server/ai/policy/answer-raw";
 import { runProduce } from "~/server/ai/produce-ledger";
 import {
   answerInputHashOf,
@@ -87,7 +88,7 @@ export async function withDirectAnswer<I, O>(
       model: outcome.value.model ?? spec.policy.model ?? null,
       tier: outcome.value.tier ?? spec.policy.tier ?? null,
       costMicros: outcome.costMicros,
-      raw: outcome.value.raw ?? null,
+      raw: retainedAnswerRaw(spec.feature, outcome.value.raw ?? null),
     })
     .onConflictDoNothing({ target: answer.inputHash });
 

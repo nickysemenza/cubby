@@ -1,0 +1,2 @@
+CREATE INDEX "Run_live_status_endedAt_idx" ON "Run" ("status","endedAt" DESC NULLS LAST) WHERE "deletedAt" IS NULL;--> statement-breakpoint
+CREATE INDEX "Run_live_purpose_party_status_createdAt_idx" ON "Run" ("purpose","ledgerPartyId","status","createdAt") WHERE "deletedAt" IS NULL;

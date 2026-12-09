@@ -13,6 +13,7 @@ import {
   parseAnalyticsTimestamp,
   queryAnalyticsEngineSql,
   sqlDateTimeLiteral,
+  sqlStringLiteral,
   TELEMETRY_DATASET,
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
@@ -25,6 +26,41 @@ const pacificHour = new Intl.DateTimeFormat("en-US", {
   timeZone: HOUSEHOLD_TIMEZONE,
 });
 
+const HOUR_MS = 3_600_000;
+const QUEUE_WORKLOADS = [
+  "queue",
+  "queue.placed",
+  "scheduled",
+  "scheduled.placed",
+];
+
+const isQuietPacificHour = (at: Date) => {
+  const hour = Number(pacificHour.format(at));
+  return hour >= QUIET_HOURS_START || hour < QUIET_HOURS_END;
+};
+
+/**
+ * The last day's Pacific quiet hours as UTC timestamp ranges, computed here so
+ * the Analytics Engine filter needs no time-zone support.
+ */
+function quietWindowSql(now: Date): string {
+  const end = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS + HOUR_MS;
+  const ranges: [number, number][] = [];
+  for (let at = end - 24 * HOUR_MS; at < end; at += HOUR_MS) {
+    if (!isQuietPacificHour(new Date(at))) continue;
+    const last = ranges.at(-1);
+    if (last && last[1] === at) last[1] = at + HOUR_MS;
+    else ranges.push([at, at + HOUR_MS]);
+  }
+  if (!ranges.length) return "0";
+  return `(${ranges
+    .map(
+      ([from, to]) =>
+        `(timestamp>=${sqlDateTimeLiteral(new Date(from))} AND timestamp<${sqlDateTimeLiteral(new Date(to))})`,
+    )
+    .join(" OR ")})`;
+}
+
 export async function readExecutionMetrics(now = new Date()) {
   const empty = {
     passes: [],
@@ -32,63 +68,99 @@ export async function readExecutionMetrics(now = new Date()) {
     asks: [],
     neonTimeline: [],
     laneContention: [],
+    quietWakes: [],
+    queueWorkloads: [],
   };
   if (!getTelemetryDataset()) return empty;
   const startMs =
     Math.floor(now.getTime() / 3_600_000) * 3_600_000 - 23 * 3_600_000;
-  const [passes, wakes, asks, lanes, hours, quietNoProgressHours] =
-    await Promise.all([
-      queryAnalyticsEngineSql(
-        `SELECT blob1 AS name,SUM(_sample_interval) AS pages,
+  const [
+    passes,
+    wakes,
+    asks,
+    lanes,
+    hours,
+    quietNoProgressHours,
+    quietWakes,
+    queueWorkloads,
+  ] = await Promise.all([
+    queryAnalyticsEngineSql(
+      `SELECT blob1 AS name,SUM(_sample_interval) AS pages,
       quantileExactWeighted(0.5)(double1,_sample_interval) AS durationMsP50,
       quantileExactWeighted(0.95)(double1,_sample_interval) AS durationMsP95,
       SUM(IF(blob2='error',_sample_interval,0)) AS errors,
       SUM(IF(blob4='quiet' AND (double2>0 OR blob2='waiting'),_sample_interval,0)) AS quietNoProgressClaims ${lastDay("passPage")} GROUP BY name ORDER BY pages DESC`,
-        executionMetrics.shape.passes.element.extend({
-          pages: count,
-          durationMsP50: count,
-          durationMsP95: count,
-          errors: count,
-          quietNoProgressClaims: count,
-        }),
-      ),
-      queryAnalyticsEngineSql(
-        `SELECT blob1 AS source,SUM(_sample_interval) AS count,SUM(double1*_sample_interval) AS cronFallbackCount ${lastDay("wake")} GROUP BY source`,
-        executionMetrics.shape.wakes.element.extend({
-          count,
-          cronFallbackCount: count,
-        }),
-      ),
-      queryAnalyticsEngineSql(
-        `SELECT blob1 AS feature,blob2 AS tier,blob3 AS rung,SUM(_sample_interval) AS calls,SUM(double1*_sample_interval) AS rateLimited ${lastDay("askCall")} GROUP BY feature,tier,rung ORDER BY calls DESC`,
-        executionMetrics.shape.asks.element.extend({
-          calls: count,
-          rateLimited: count,
-        }),
-      ),
-      queryAnalyticsEngineSql(
-        `SELECT blob1 AS lane,SUM(_sample_interval) AS count ${lastDay("gateContention")} GROUP BY lane`,
-        executionMetrics.shape.laneContention.element.extend({ count }),
-      ),
-      queryAnalyticsEngineSql(
-        `SELECT toStartOfInterval(timestamp,INTERVAL '1' HOUR) AS hour,SUM(_sample_interval) AS wakeCount,MAX(double7) AS maxAcquireMs,
+      executionMetrics.shape.passes.element.extend({
+        pages: count,
+        durationMsP50: count,
+        durationMsP95: count,
+        errors: count,
+        quietNoProgressClaims: count,
+      }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT blob1 AS source,SUM(_sample_interval) AS count,SUM(double1*_sample_interval) AS cronFallbackCount ${lastDay("wake")} GROUP BY source`,
+      executionMetrics.shape.wakes.element.extend({
+        count,
+        cronFallbackCount: count,
+      }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT blob1 AS feature,blob2 AS tier,blob3 AS rung,SUM(_sample_interval) AS calls,SUM(double1*_sample_interval) AS rateLimited ${lastDay("askCall")} GROUP BY feature,tier,rung ORDER BY calls DESC`,
+      executionMetrics.shape.asks.element.extend({
+        calls: count,
+        rateLimited: count,
+      }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT blob1 AS lane,SUM(_sample_interval) AS count ${lastDay("gateContention")} GROUP BY lane`,
+      executionMetrics.shape.laneContention.element.extend({ count }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT toStartOfInterval(timestamp,INTERVAL '1' HOUR) AS hour,SUM(_sample_interval) AS wakeCount,MAX(double7) AS maxAcquireMs,
       SUM(IF(blob6='routine',_sample_interval,0)) AS routine ${lastDay("dbOp")} AND double5>0 AND timestamp>=${sqlDateTimeLiteral(new Date(startMs))} GROUP BY hour ORDER BY hour`,
-        z.object({
-          hour: z.string(),
-          wakeCount: count,
-          maxAcquireMs: count,
-          routine: count,
-        }),
-      ),
-      queryAnalyticsEngineSql(
-        `SELECT toStartOfInterval(timestamp,INTERVAL '1' HOUR) AS hour,
+      z.object({
+        hour: z.string(),
+        wakeCount: count,
+        maxAcquireMs: count,
+        routine: count,
+      }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT toStartOfInterval(timestamp,INTERVAL '1' HOUR) AS hour,
       SUM(IF(blob4='quiet' AND (double2>0 OR blob2='waiting'),_sample_interval,0)) AS quietNoProgressClaims ${lastDay("passPage")} AND timestamp>=${sqlDateTimeLiteral(new Date(startMs))} GROUP BY hour ORDER BY hour`,
-        z.object({
-          hour: z.string(),
-          quietNoProgressClaims: count,
-        }),
-      ),
-    ]);
+      z.object({
+        hour: z.string(),
+        quietNoProgressClaims: count,
+      }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT blob1 AS route,blob2 AS workload,blob4 AS operations,blob6 AS routineFlag,SUM(_sample_interval) AS invocations,
+      SUM(double2*_sample_interval) AS queries,SUM(double5*_sample_interval) AS acquires,MAX(double7) AS maxAcquireMs ${lastDay("dbOp")} AND double5>0 AND ${quietWindowSql(now)}
+      GROUP BY route,workload,operations,routineFlag ORDER BY acquires DESC LIMIT 25`,
+      z.object({
+        route: z.string(),
+        workload: z.string(),
+        operations: z.string(),
+        routineFlag: z.string().catch(""),
+        invocations: count,
+        queries: count,
+        acquires: count,
+        maxAcquireMs: count,
+      }),
+    ),
+    queryAnalyticsEngineSql(
+      `SELECT blob2 AS workload,blob1 AS route,SUM(_sample_interval) AS invocations,SUM(double2*_sample_interval) AS queries,
+      SUM(double5*_sample_interval) AS acquires,SUM(double3*_sample_interval) AS totalQueryMs ${lastDay("dbOp")} AND double5>0
+      AND blob2 IN (${QUEUE_WORKLOADS.map(sqlStringLiteral).join(",")}) GROUP BY workload,route ORDER BY queries DESC LIMIT 20`,
+      executionMetrics.shape.queueWorkloads.unwrap().element.extend({
+        invocations: count,
+        queries: count,
+        acquires: count,
+        totalQueryMs: count,
+      }),
+    ),
+  ]);
   const observed = new Map(
     hours?.map((row) => [parseAnalyticsTimestamp(row.hour).getTime(), row]),
   );
@@ -104,7 +176,7 @@ export async function readExecutionMetrics(now = new Date()) {
         const at = new Date(startMs + offset * 3_600_000);
         const row = observed.get(at.getTime());
         const hour = Number(pacificHour.format(at));
-        const isQuiet = hour >= QUIET_HOURS_START || hour < QUIET_HOURS_END;
+        const isQuiet = isQuietPacificHour(at);
         return {
           hour: at.toISOString(),
           pacificHour: hour,
@@ -123,5 +195,10 @@ export async function readExecutionMetrics(now = new Date()) {
     asks: asks ?? [],
     laneContention: lanes ?? [],
     neonTimeline,
+    quietWakes: (quietWakes ?? []).map(({ routineFlag, ...row }) => ({
+      ...row,
+      routine: routineFlag === "routine",
+    })),
+    queueWorkloads: queueWorkloads ?? [],
   };
 }

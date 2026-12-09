@@ -29,6 +29,8 @@ final class TodayNeedsYouModel {
         }
     }
 
+    /// Runs `action` each time the network comes back after an outage. The caller scopes
+    /// this to an active scene; cancelling the task stops the monitor.
     static func onReconnect(_ action: () async -> Void) async {
         var offline = false
         for await path in NWPathMonitor() {

@@ -1669,6 +1669,20 @@ export const { definition, readSchemas } = defineEntityModel({
         where: "{deletedAt} IS NULL",
       },
       {
+        // Kernel health reads the latest completed Run's end time from the
+        // index alone: `max("endedAt") WHERE status = 'completed'`.
+        name: "Run_live_status_endedAt_idx",
+        on: ["status", { column: "endedAt", desc: true }],
+        where: "{deletedAt} IS NULL",
+      },
+      {
+        // Kernel health's stuck-Run probe: a later completed Run of the same
+        // purpose and party (`NOT EXISTS`) resolves from the index.
+        name: "Run_live_purpose_party_status_createdAt_idx",
+        on: ["purpose", "ledgerPartyId", "status", "createdAt"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
         // Current execution and repair reads must not scan retained Run payloads.
         name: "Run_live_status_failure_purpose_idx",
         on: ["status", "failureCode", "purpose"],

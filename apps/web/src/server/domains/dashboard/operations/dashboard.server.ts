@@ -1,12 +1,17 @@
-import type { DashboardCountsOut } from "@cubby/schemas/dashboard";
+import {
+  dashboardLocalCounts,
+  type DashboardCountsOut,
+} from "@cubby/schemas/dashboard";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { dashboardContract } from "~/contracts/dashboard.contract";
 import { entityInspectorHealthContract } from "~/contracts/entity-inspector-health.contract";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
+import { DASHBOARD_COUNTS_SNAPSHOT_KEY } from "~/server/db/freshness/snapshot-keys";
 import { getEntityCounts } from "~/server/domains/dashboard/repo/dashboard";
 import { countSearchCoverage } from "~/server/generic/search/repo/search-document";
+import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { throwIfOperationAborted } from "~/server/operation-runtime/operation.server";
 
@@ -17,9 +22,23 @@ type DashboardContext = {
   usdaClient: Pick<USDAClient, "getCounts">;
 };
 
+/**
+ * Local totals from the `DatabaseFreshnessDO` snapshot: five minutes until a
+ * counted entity changes (60-second cooldown), and served as-is during quiet
+ * hours. A cold night cache still computes, so the totals are never absent.
+ */
+async function readLocalCounts(db: Database) {
+  const { data } = await readWithNightSnapshot(
+    DASHBOARD_COUNTS_SNAPSHOT_KEY,
+    dashboardLocalCounts,
+    () => getEntityCounts(db),
+  );
+  return data ?? getEntityCounts(db);
+}
+
 export async function getDashboardCounts({ db, usdaClient }: DashboardContext) {
   const [local, usda] = await Promise.all([
-    getEntityCounts(db),
+    readLocalCounts(db),
     usdaClient.getCounts().catch((error) => {
       // USDA is ancillary: local counts remain useful while a release loads.
       log.warn("USDA count unavailable; using 0", { error });

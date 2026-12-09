@@ -111,4 +111,27 @@ describe("database notification Durable Object", () => {
     );
     expect((await port.readObservabilitySnapshot("quality"))?.dirty).toBe(1);
   });
+
+  it("dirties dashboard counts for counted entities, past a cooldown, never for background churn", async () => {
+    const port = env.DB_FRESHNESS.getByName(crypto.randomUUID());
+    const dirty = async () =>
+      (await port.readObservabilitySnapshot("dashboard-counts"))?.dirty;
+    const stale = new Date(Date.now() - 120_000).toISOString();
+    await port.writeObservabilitySnapshot("dashboard-counts", 1, "{}", stale);
+    await port.publishChanges({ run: ["RUN-A3F2"], machinery: ["pass"] });
+    expect(await dirty()).toBe(0);
+    await port.publishChanges({ product: ["PRD-A3F2"] });
+    expect(await dirty()).toBeGreaterThan(0);
+
+    // A snapshot computed inside the cooldown keeps serving.
+    await port.writeObservabilitySnapshot(
+      "dashboard-counts",
+      1,
+      "{}",
+      new Date(Date.now() + 1_000).toISOString(),
+    );
+    expect(await dirty()).toBe(0);
+    await port.publishChanges({ product: ["PRD-A3F2"] });
+    expect(await dirty()).toBe(0);
+  });
 });

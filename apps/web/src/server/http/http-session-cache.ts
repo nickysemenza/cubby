@@ -85,6 +85,26 @@ export const requestScopedSession =
 
 const sessionTokenCookie =
   /^(?:__Secure-)?better-auth\.session_token(?:\.\d+)?$/u;
+const sessionCookie =
+  /^(?:__Secure-)?better-auth\.session_(?:token|data)(?:\.\d+)?$/u;
+
+/**
+ * Whether the request presents any credential Better Auth could resolve to a
+ * session: a session token or cookie-cache cookie (secure-prefixed or chunked),
+ * or an `Authorization: Bearer` header. Without one, a session read is always
+ * `null`, so callers answer it without constructing Better Auth — which seeds
+ * its OAuth resource rows on a cold isolate and would wake the database.
+ */
+export function presentsSessionCredential(headers: Headers): boolean {
+  const authorization = headers.get("authorization");
+  if (authorization !== null && /^bearer(?:\s|$)/iu.test(authorization))
+    return true;
+  const cookie = headers.get("cookie");
+  if (!cookie) return false;
+  return cookie
+    .split(";")
+    .some((part) => sessionCookie.test(part.split("=", 1)[0]?.trim() ?? ""));
+}
 
 /** Explicit bearer credentials must never inherit an ambient browser identity. */
 export async function authenticateHttpSession(options: {

@@ -54,6 +54,31 @@ const derivedSnapshotJobSchema = z.strictObject({
   cursor: z.json().nullable().optional(),
 });
 
+/** At most this many written IDs ride one targeted derived refresh. */
+export const DERIVED_REFRESH_MAX_IDS = 100;
+
+/** A write's targeted refresh of the derived values that read it. */
+const derivedRefreshJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("derived_refresh"),
+  table: z.string().min(1),
+  ids: z.array(z.string().min(1)).min(1).max(DERIVED_REFRESH_MAX_IDS),
+  columns: z.array(z.string().min(1)).max(500),
+  created: z.boolean().optional(),
+  /** Pre-write match column values, so a moved row's old target refreshes. */
+  previous: z
+    .record(z.string(), z.array(z.string()).max(DERIVED_REFRESH_MAX_IDS))
+    .optional(),
+});
+
+/** One declaration's keyset sweep, for a write too broad to resolve by ID. */
+const derivedTargetSweepJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("derived_target_sweep"),
+  target: z.string().min(1),
+  cursor: z.json().nullable().optional(),
+});
+
 const derivedCatchUpJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("derived_catch_up"),
@@ -100,6 +125,8 @@ const scheduledJobSchema = z.strictObject({
   kind: z.literal("scheduled_job"),
   jobKey: scheduledJobKeySchema,
   cursor: z.json().nullable().optional(),
+  /** A member's Run now: runs even during quiet hours. */
+  manual: z.boolean().optional(),
 });
 
 const fieldFillJobSchema = z.strictObject({
@@ -132,6 +159,8 @@ const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
   derivedSnapshotJobSchema,
+  derivedRefreshJobSchema,
+  derivedTargetSweepJobSchema,
   derivedCatchUpJobSchema,
   embeddingSyncJobSchema,
   photoEmbeddingSyncJobSchema,

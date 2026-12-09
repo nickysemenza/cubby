@@ -1,8 +1,10 @@
 import { aiUsageStatus } from "@cubby/schemas/ai";
+import { entitySchema } from "@cubby/schemas/entity";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { sql } from "drizzle-orm";
 
+import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
@@ -13,7 +15,15 @@ import { aiUsage } from "~/server/db/schema";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
-const AI_USAGE_RAW_RETENTION_DAYS = 30;
+const AI_USAGE_RAW_RETENTION_DAYS = 14;
+/** Non-image Answers keep `raw` this long; nothing reads it after the call. */
+const ANSWER_RAW_RETENTION_DAYS = 7;
+/** Ended Runs' `claim_next_work` results drop their Email copy after this. */
+const CLAIM_RESULT_RETENTION_DAYS = 14;
+/** Ended Runs' mail handling receipts are pruned after this. */
+const MAIL_HANDLING_RECEIPT_RETENTION_DAYS = 30;
+/** Superseded classification observations are pruned after this. */
+const CLASSIFICATION_OBSERVATION_RETENTION_DAYS = 30;
 const MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 14;
 const FAILED_MAIL_DISCOVERY_INPUT_RETENTION_DAYS = 30;
 const FAILED_AI_REFRESH_INPUT_RETENTION_DAYS = 30;
@@ -51,9 +61,13 @@ export type RetentionBatchOutcome = {
 /** Retention drains one phase at a time, in this order. */
 export type MachineryRetentionPhase =
   | "answers"
+  | "answerRaw"
   | "aiUsage"
   | "runInputs"
-  | "runProgress";
+  | "runProgress"
+  | "runOperations"
+  | "mailHandlingReceipts"
+  | "emailClassificationObservations";
 
 export type MachineryRetentionCursor = {
   phase: MachineryRetentionPhase;
@@ -61,9 +75,24 @@ export type MachineryRetentionCursor = {
 
 type RetentionCounts = {
   answersPruned: number;
+  answerRawCleared: number;
   aiUsageRolledUp: number;
   runInputsStripped: number;
   runProgressCompacted: number;
+  runOperationsCompacted: number;
+  mailHandlingReceiptsPruned: number;
+  classificationObservationsPruned: number;
+};
+
+const EMPTY_RETENTION_COUNTS: RetentionCounts = {
+  answersPruned: 0,
+  answerRawCleared: 0,
+  aiUsageRolledUp: 0,
+  runInputsStripped: 0,
+  runProgressCompacted: 0,
+  runOperationsCompacted: 0,
+  mailHandlingReceiptsPruned: 0,
+  classificationObservationsPruned: 0,
 };
 
 export type MachineryRetentionPage = RetentionCounts & {
@@ -360,6 +389,215 @@ export async function compactFinishedMailDiscoveryProgress(
   return { affected, more: affected >= batchSize };
 }
 
+/**
+ * Clear `raw` from Answers older than a week whose feature has no `raw`
+ * reader; image cost attribution keeps its features' payloads.
+ */
+async function clearUnreadAnswerRaw(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(now.getTime() - ANSWER_RAW_RETENTION_DAYS * DAY_MS);
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH doomed AS (
+      SELECT a."inputHash"
+      FROM "Answer" a
+      WHERE a.raw IS NOT NULL
+        AND a.feature <> ALL(${textArrayParam(RAW_RETAINING_ANSWER_FEATURES)})
+        AND a."createdAt" < ${cutoff}
+      LIMIT ${batchSize}
+      FOR UPDATE OF a SKIP LOCKED
+    ),
+    cleared AS (
+      UPDATE "Answer" a
+      SET raw = NULL
+      FROM doomed d
+      WHERE a."inputHash" = d."inputHash"
+      RETURNING a."inputHash"
+    )
+    SELECT count(*)::int AS affected FROM cleared
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * The retained shape of an ended Run's Email claim: what the attempt,
+ * membership and import-run readers match on (`kind`, `evidenceVersion`, the
+ * Email's mailbox/message/checksum, the sender Vendor id) plus small scalars.
+ * The Email read copy and the claim-time catalog context are dropped; only a
+ * live claim's write-scope check (`pi-write-scope.ts`) reads those.
+ */
+const compactClaimResult = (result: ReturnType<typeof sql>) => sql`
+  jsonb_strip_nulls(jsonb_build_object(
+    'kind', ${result}->'kind',
+    'evidenceVersion', ${result}->'evidenceVersion',
+    'runId', ${result}->'runId',
+    'remaining', ${result}->'remaining',
+    'readError', ${result}->'readError',
+    'email', CASE WHEN jsonb_typeof(${result}->'email') = 'object' THEN jsonb_build_object(
+      'mailboxId', ${result}->'email'->'mailboxId',
+      'messageId', ${result}->'email'->'messageId',
+      'checksum', ${result}->'email'->'checksum') END,
+    'known', CASE WHEN jsonb_typeof(${result}->'known'->'senderVendor') = 'object' THEN jsonb_build_object(
+      'senderVendor', jsonb_build_object('id', ${result}->'known'->'senderVendor'->'id')) END
+  ))`;
+
+/**
+ * Delete legacy `execution_authorization` RunOperations, then compact the
+ * Email claims of Runs that ended over two weeks ago.
+ */
+async function compactEndedRunOperations(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 500;
+  const cutoff = new Date(now.getTime() - CLAIM_RESULT_RETENTION_DAYS * DAY_MS);
+  const { rows: removed } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH doomed AS (
+      SELECT o.id FROM "RunOperation" o
+      WHERE o.kind = 'execution_authorization'
+      LIMIT ${batchSize}
+      FOR UPDATE OF o SKIP LOCKED
+    ),
+    removed AS (
+      DELETE FROM "RunOperation" o USING doomed d WHERE o.id = d.id RETURNING o.id
+    )
+    SELECT count(*)::int AS affected FROM removed
+  `);
+  const deleted = removed[0]?.affected ?? 0;
+  if (deleted >= batchSize) return { affected: deleted, more: true };
+  const compact = compactClaimResult(sql`o.result`);
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH targets AS (
+      SELECT o.id, ${compact} AS compacted
+      FROM "RunOperation" o
+      JOIN "Run" r ON r.id = o."runId"
+      WHERE o.kind = 'claim_next_work'
+        AND jsonb_typeof(o.result) = 'object'
+        AND o.result->>'kind' = ${entitySchema.enum.email}
+        AND r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+        AND coalesce(r."endedAt", r."createdAt") < ${cutoff}
+        AND o.result IS DISTINCT FROM ${compact}
+      LIMIT ${batchSize - deleted}
+      FOR UPDATE OF o SKIP LOCKED
+    ),
+    compacted AS (
+      UPDATE "RunOperation" o
+      SET result = t.compacted
+      FROM targets t
+      WHERE o.id = t.id
+      RETURNING o.id
+    )
+    SELECT count(*)::int AS affected FROM compacted
+  `);
+  const affected = deleted + (rows[0]?.affected ?? 0);
+  return { affected, more: affected >= batchSize };
+}
+
+/** Delete the mail handling receipts of Runs that ended over 30 days ago. */
+async function pruneEndedMailHandlingReceipts(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(
+    now.getTime() - MAIL_HANDLING_RECEIPT_RETENTION_DAYS * DAY_MS,
+  );
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH doomed AS (
+      SELECT m.id
+      FROM "MailHandlingReceipt" m
+      JOIN "Run" r ON r.id = m."runId"
+      WHERE r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+        AND coalesce(r."endedAt", r."createdAt") < ${cutoff}
+      LIMIT ${batchSize}
+      FOR UPDATE OF m SKIP LOCKED
+    ),
+    removed AS (
+      DELETE FROM "MailHandlingReceipt" m USING doomed d WHERE m.id = d.id RETURNING m.id
+    )
+    SELECT count(*)::int AS affected FROM removed
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
+/**
+ * Delete superseded classification observations older than 30 days. Kept:
+ * each Email's latest observation, any observation of the Email's current
+ * checksum (the review-conflict and reconcile reads), any observation of a
+ * Run still in flight, and any a Decision (`subjectId`, `observationId`) or
+ * retained handling receipt (`observationId`) names.
+ */
+async function pruneSupersededClassificationObservations(
+  db: Database,
+  options: { now?: Date; batchSize?: number } = {},
+): Promise<RetentionBatchOutcome> {
+  const now = options.now ?? new Date();
+  const batchSize = options.batchSize ?? 1_000;
+  const cutoff = new Date(
+    now.getTime() - CLASSIFICATION_OBSERVATION_RETENTION_DAYS * DAY_MS,
+  );
+  const { rows } = await getDb(db).execute<{ affected: number }>(sql`
+    WITH doomed AS (
+      SELECT o.id
+      FROM "EmailClassificationObservation" o
+      JOIN "Email" e ON e.id = o."emailId"
+      WHERE o."createdAt" < ${cutoff}
+        AND o.checksum IS DISTINCT FROM e.checksum
+        AND EXISTS (
+          SELECT 1 FROM "EmailClassificationObservation" newer
+          WHERE newer."emailId" = o."emailId"
+            AND (newer."createdAt", newer.id) > (o."createdAt", o.id)
+        )
+        -- includes-deleted: a soft-deleted Run is no longer in flight.
+        AND (o."runId" IS NULL OR EXISTS (
+          SELECT 1 FROM "Run" r
+          WHERE r.id = o."runId" AND r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+        ))
+        AND NOT EXISTS (
+          SELECT 1 FROM "Decision" d
+          WHERE d.channel = ${"assignment"}
+            AND d.subject IN (
+              'email:' || o."emailId"::text,
+              'mailOriginal:' || coalesce(e."orderMailId"::text, '')
+            )
+            AND jsonb_typeof(d.value) = 'object'
+            AND (
+              d.value->>'subjectId' = o.id::text
+              OR d.value->>'observationId' = o.id::text
+            )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "Decision" d
+          WHERE d.channel = ${"assignment"}
+            AND d.field = 'reimport-purchase'
+            AND d.kind = ${"set"}
+            AND d.value->>'observationId' = o.id::text
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "MailHandlingReceipt" m
+          WHERE m."runId" = o."runId"
+            AND jsonb_typeof(m.receipt) = 'object'
+            AND m.receipt->>'observationId' = o.id::text
+        )
+      LIMIT ${batchSize}
+      FOR UPDATE OF o SKIP LOCKED
+    ),
+    removed AS (
+      DELETE FROM "EmailClassificationObservation" o USING doomed d WHERE o.id = d.id RETURNING o.id
+    )
+    SELECT count(*)::int AS affected FROM removed
+  `);
+  const affected = rows[0]?.affected ?? 0;
+  return { affected, more: affected >= batchSize };
+}
+
 /** Retention drains each phase before the next starts. */
 const RETENTION_PHASES: readonly {
   phase: MachineryRetentionPhase;
@@ -370,6 +608,11 @@ const RETENTION_PHASES: readonly {
     phase: "answers",
     count: "answersPruned",
     batch: (db, now) => pruneRetiredAndEphemeralAnswers(db, { now }),
+  },
+  {
+    phase: "answerRaw",
+    count: "answerRawCleared",
+    batch: (db, now) => clearUnreadAnswerRaw(db, { now }),
   },
   {
     phase: "aiUsage",
@@ -386,10 +629,27 @@ const RETENTION_PHASES: readonly {
     count: "runProgressCompacted",
     batch: (db, now) => compactFinishedMailDiscoveryProgress(db, { now }),
   },
+  {
+    phase: "runOperations",
+    count: "runOperationsCompacted",
+    batch: (db, now) => compactEndedRunOperations(db, { now }),
+  },
+  {
+    // Before observations: a pruned receipt releases the observation it names.
+    phase: "mailHandlingReceipts",
+    count: "mailHandlingReceiptsPruned",
+    batch: (db, now) => pruneEndedMailHandlingReceipts(db, { now }),
+  },
+  {
+    phase: "emailClassificationObservations",
+    count: "classificationObservationsPruned",
+    batch: (db, now) => pruneSupersededClassificationObservations(db, { now }),
+  },
 ];
 
 /**
- * Run one bounded retention page across Answer, AiUsage, and Run:
+ * Run one bounded retention page across Answer, AiUsage, Run, RunOperation,
+ * MailHandlingReceipt and EmailClassificationObservation:
  * batches of the cursor's phase loop until it drains (then the next phase
  * starts) or the wall-clock budget is spent. At least one batch always runs.
  * Without a cursor the page starts at the first phase.
@@ -405,12 +665,7 @@ export async function runMachineryRetentionPage(
   const now = options.now ?? new Date();
   const deadline =
     performance.now() + (options.budgetMs ?? RETENTION_PAGE_BUDGET_MS);
-  const counts: RetentionCounts = {
-    answersPruned: 0,
-    aiUsageRolledUp: 0,
-    runInputsStripped: 0,
-    runProgressCompacted: 0,
-  };
+  const counts: RetentionCounts = { ...EMPTY_RETENTION_COUNTS };
   let index = Math.max(
     0,
     RETENTION_PHASES.findIndex(

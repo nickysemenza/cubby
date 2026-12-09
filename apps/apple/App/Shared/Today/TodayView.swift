@@ -341,7 +341,12 @@ struct TodayView: View {
         .task(id: model.host) {
             await browseCounts.load(client: model.client, host: model.host)
         }
-        .task(id: model.host) {
+        // Reconnects refresh Needs you only while the scene is active: a backgrounded app
+        // (overnight, or a Mac left open) must not wake the database on every Wi-Fi flap.
+        // Returning to `.active` already refreshes through `synchronizeDay(forceRefresh:)`,
+        // so a reconnect missed while inactive needs no pending replay.
+        .task(id: scenePhase == .active ? model.host : nil) {
+            guard scenePhase == .active else { return }
             await TodayNeedsYouModel.onReconnect { await needsYou?.refresh() }
         }
         // The iPhone Work badge and the Mac sidebar read the same live count.
