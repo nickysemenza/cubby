@@ -278,21 +278,9 @@ export async function reconcileShipment(
       entityKind: "shipment",
       entityId: created.id,
       action: "create",
-      changes: computeChanges(
-        {
-          name: null,
-          purchaseId: null,
-          carrierId: null,
-          trackingNumber: null,
-          extraTrackingNumbers: null,
-          purpose: null,
-          orderId: null,
-          purchaseAssociationReviewed: null,
-          notes: null,
-        },
-        finalValues,
-        [...SHIPMENT_EDITABLE_FIELDS],
-      ),
+      changes: computeChanges<Record<string, unknown>>({}, finalValues, [
+        ...SHIPMENT_EDITABLE_FIELDS,
+      ]),
     });
 
     return {

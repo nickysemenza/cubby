@@ -64,7 +64,7 @@ const classificationDecisionValue = z.object({
 const linkDecisionValue = z.object({
   decision: z.enum(["linked", "suggested", "distinct"]),
   evidenceChecksum: z.string().nullable().optional(),
-  proposedBy: z.enum(["agent", "member", "system"]).optional(),
+  proposedBy: z.enum(["agent", "heuristic", "import", "member"]).optional(),
 });
 
 export type ReconcileEmailResult =
@@ -361,7 +361,7 @@ export async function reconcileEmail(
       purchaseId: obs.purchaseId,
       kind: "accepted",
       changed: false,
-      proposedBy: "system",
+      proposedBy: "import",
     });
   }
 
@@ -378,7 +378,11 @@ export async function reconcileEmail(
         parsed.data.evidenceChecksum != null &&
         row.checksum != null &&
         parsed.data.evidenceChecksum !== row.checksum,
-      proposedBy: parsed.data.proposedBy ?? d.actorKind,
+      proposedBy:
+        parsed.data.proposedBy ??
+        (d.actorKind === "member" || d.actorKind === "agent"
+          ? d.actorKind
+          : "import"),
     });
   }
 
@@ -389,7 +393,7 @@ export async function reconcileEmail(
       purchaseId: sl.purchaseId,
       kind: "linked",
       changed: false,
-      proposedBy: "system",
+      proposedBy: "import",
     });
   }
 
