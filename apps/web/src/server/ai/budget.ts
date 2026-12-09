@@ -9,7 +9,7 @@ import type { UnparsedError } from "~/lib/error-utils";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { aiUsage } from "~/server/db/schema";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
 import { planPauseRefusal } from "./funding-sources";

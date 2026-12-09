@@ -15,8 +15,8 @@ import {
 import type { GatewayProvider } from "@cubby/shared/ai/models";
 
 import { chatGptInference } from "~/server/ai/chatgpt/client";
+import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import { getTestAiGateway, getAiGatewayEgress } from "~/server/cf-env";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
 import {
   recordWorkflowSend,
   assertWorkflowCurrent,

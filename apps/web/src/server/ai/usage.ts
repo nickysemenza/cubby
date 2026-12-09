@@ -23,6 +23,7 @@ import type { z } from "zod";
 
 import type { GatewayCallOptions } from "~/server/ai/gateway";
 import type { AiFeature } from "~/server/ai/policy/features";
+import { insideProduce, recordProducedCost } from "~/server/ai/produce-ledger";
 import type { ApplicationCacheStatus } from "~/server/ai/response-cache";
 import {
   afterResponse,
@@ -31,10 +32,6 @@ import {
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import type { ProduceContext } from "~/server/kernel/define";
-import {
-  insideProduce,
-  recordProducedCost,
-} from "~/server/kernel/produce-ledger";
 import { recordAskCallMetric } from "~/server/observability/analytics-engine";
 import { usageModelTier } from "~/server/observability/execution-tier";
 import { emitTelemetry } from "~/server/observability/telemetry";
