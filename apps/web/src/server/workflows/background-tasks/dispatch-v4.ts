@@ -184,7 +184,11 @@ async function runScheduledJob(
         const res = await syncEmbeddings(db, null, claim);
         if (res.publish) await claim.fenced(res.publish);
         if (!res.done) {
-          await enqueueBackgroundJob({ version: 4, kind: "embedding_sync" });
+          await enqueueBackgroundJob({
+            version: 4,
+            kind: "embedding_sync",
+            cursor: res.cursor ?? null,
+          });
         }
         break;
       }
@@ -196,6 +200,7 @@ async function runScheduledJob(
           await enqueueBackgroundJob({
             version: 4,
             kind: "photo_embedding_sync",
+            cursor: res.cursor ?? null,
           });
         }
         break;
@@ -208,6 +213,7 @@ async function runScheduledJob(
           await enqueueBackgroundJob({
             version: 4,
             kind: "derived_snapshot",
+            cursor: res.cursor ?? null,
           });
         }
         break;
@@ -268,39 +274,62 @@ export async function executeBackgroundJobV4(
       return;
     case "derived_snapshot": {
       const claim = makeDirectClaim(db);
-      const res = await rebuildSnapshotPage(db, derivedComputes, null, claim);
+      const res = await rebuildSnapshotPage(
+        db,
+        derivedComputes,
+        message.cursor ?? null,
+        claim,
+      );
       if (res.publish) await claim.fenced(res.publish);
       if (!res.done) {
-        await enqueueBackgroundJob({ version: 4, kind: "derived_snapshot" });
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_snapshot",
+          cursor: res.cursor ?? null,
+        });
       }
       return;
     }
     case "derived_catch_up": {
       const claim = makeDirectClaim(db);
-      const res = await catchUpDerivedPage(db, derivedComputes, null, claim);
+      const res = await catchUpDerivedPage(
+        db,
+        derivedComputes,
+        message.cursor ?? null,
+        claim,
+      );
       if (res.publish) await claim.fenced(res.publish);
       if (!res.done) {
-        await enqueueBackgroundJob({ version: 4, kind: "derived_catch_up" });
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_catch_up",
+          cursor: res.cursor ?? null,
+        });
       }
       return;
     }
     case "embedding_sync": {
       const claim = makeDirectClaim(db);
-      const res = await syncEmbeddings(db, null, claim);
+      const res = await syncEmbeddings(db, message.cursor ?? null, claim);
       if (res.publish) await claim.fenced(res.publish);
       if (!res.done) {
-        await enqueueBackgroundJob({ version: 4, kind: "embedding_sync" });
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "embedding_sync",
+          cursor: res.cursor ?? null,
+        });
       }
       return;
     }
     case "photo_embedding_sync": {
       const claim = makeDirectClaim(db);
-      const res = await syncPhotoEmbeddings(db, null, claim);
+      const res = await syncPhotoEmbeddings(db, message.cursor ?? null, claim);
       if (res.publish) await claim.fenced(res.publish);
       if (!res.done) {
         await enqueueBackgroundJob({
           version: 4,
           kind: "photo_embedding_sync",
+          cursor: res.cursor ?? null,
         });
       }
       return;

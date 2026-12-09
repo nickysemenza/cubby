@@ -62,15 +62,6 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
     FROM "Email" WHERE ${notDeleted("Email")} ${period}
   ), link_decisions AS MATERIALIZED (
     SELECT * FROM ${emailLinkDecisionsSql}
-  ), email_event_bindings AS MATERIALIZED (
-    SELECT binding."factId"::uuid AS "eventId",
-      binding."scopeKey"::uuid AS "emailId",
-      split_part(binding."eventKey", ':', 1)::uuid AS "targetId",
-      split_part(binding."eventKey", ':', 2) AS checksum
-    FROM "EvidenceBinding" binding
-    WHERE binding."scopeKind" = 'emailState'
-      AND binding."factKind" = 'email.order-event'
-      AND binding.basis = ${"proven"}
   ), accepted_evidence AS MATERIALIZED (
     SELECT e.id AS "emailId", p."vendorId"
     FROM ${acceptedOrderPurchasesSql} accepted
@@ -90,26 +81,6 @@ export function emailEvidenceCtes(since?: string, vendorId?: string) {
     WHERE decision.active
       AND decision.decision = ${emailPurchaseLinkState.enum.linked}
       AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-    UNION
-    SELECT e.id, p."vendorId"
-    FROM email_event_bindings binding
-    JOIN "OrderMailEvent" event ON event.id = binding."eventId" AND event."supersededAt" IS NULL
-    JOIN base_emails e ON e.id = binding."emailId"
-      AND e."orderMailId" = event."orderMailId"
-      AND e.checksum = binding.checksum
-    JOIN "Entity" target ON target.id = binding."targetId"
-    JOIN "Purchase" p ON p.id = coalesce(target."mergedIntoId", target.id) AND ${notDeleted("p")} ${vendorPurchaseFilter}
-    LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-      AND NOT EXISTS (
-        SELECT 1 FROM link_decisions choice
-        WHERE choice."originalId" = event."orderMailId"
-          AND choice.active
-          AND (
-            (choice."eventId" = event.id AND choice.decision = ${emailPurchaseLinkState.enum.linked})
-            OR ((choice."eventId" IS NULL OR choice."eventId" = event.id) AND choice."purchaseId" = p.id)
-          )
-      )
   ), scoped_emails AS NOT MATERIALIZED (
     ${
       vendorId

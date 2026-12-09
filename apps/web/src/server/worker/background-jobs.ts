@@ -50,6 +50,7 @@ export const derivedSnapshotJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("derived_snapshot"),
   reason: z.string().min(1).optional(),
+  cursor: z.json().nullable().optional(),
 });
 
 export const derivedCatchUpJobSchema = z.strictObject({
@@ -57,6 +58,7 @@ export const derivedCatchUpJobSchema = z.strictObject({
   kind: z.literal("derived_catch_up"),
   entity: z.string().min(1).optional(),
   recordId: z.string().min(1).optional(),
+  cursor: z.json().nullable().optional(),
 });
 
 export const embeddingSyncJobSchema = z.strictObject({
@@ -64,12 +66,14 @@ export const embeddingSyncJobSchema = z.strictObject({
   kind: z.literal("embedding_sync"),
   entity: z.string().min(1).optional(),
   recordId: z.string().min(1).optional(),
+  cursor: z.json().nullable().optional(),
 });
 
 export const photoEmbeddingSyncJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("photo_embedding_sync"),
   imageId: z.string().min(1).optional(),
+  cursor: z.json().nullable().optional(),
 });
 
 export const imageMetadataJobSchema = z.strictObject({
