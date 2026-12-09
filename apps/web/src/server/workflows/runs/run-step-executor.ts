@@ -244,6 +244,7 @@ export function withDirectRunExecution<T>(
   runId: RunId,
   generation: number,
   work: () => Promise<T>,
+  options?: { isCancelled?: () => boolean },
 ): Promise<T> {
   const liveSql = sql<boolean>`EXISTS (
     SELECT 1 FROM "Run" r
@@ -255,6 +256,9 @@ export function withDirectRunExecution<T>(
   )`;
 
   const assertLive = async (targetDb: Database) => {
+    if (options?.isCancelled?.()) {
+      throw new WorkflowInterruptedError("cancelled");
+    }
     const { rows } = await getDb(targetDb).execute<{ ok: boolean }>(
       sql`SELECT ${liveSql} AS ok`,
     );

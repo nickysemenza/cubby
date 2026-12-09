@@ -301,6 +301,7 @@ export async function withTestRunExecution<T>(
     parseEntityId("run", runId),
     generation,
     () => work(generation),
+    { isCancelled: options.isCancelled },
   );
 }
 
