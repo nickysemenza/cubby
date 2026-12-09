@@ -1,59 +1,47 @@
 import { sumBy } from "es-toolkit";
-import { type FC, useId } from "react";
+import type { FC } from "react";
 import {
   type Control,
-  Controller,
-  type useForm,
+  type FieldValues,
+  useFormContext,
   useFormState,
   useWatch,
 } from "react-hook-form";
 
 import { EntityPrimitiveFields } from "~/entity/editing/entity-primitive-fields";
-import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { NullableNumericField, SideBySideFields } from "~/ui/forms/form-utils";
+import { useStructuredSchema } from "~/entity/editing/structured-schema";
+import { StructuredValueField } from "~/entity/editing/structured-value-field";
 import { Badge } from "~/ui/primitives/badge";
-import { Input } from "~/ui/primitives/input";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import type { RecipeFormValues } from "./types";
 
-// Yield and Servings fields with smart hide behavior
-export const YieldServingsFields: FC<{
-  form: ReturnType<typeof useForm<RecipeFormValues>>;
-  mode: "create" | "edit";
-}> = ({ form, mode }) => {
-  const yieldUnitId = useId();
+/**
+ * Yield draws from the field's generated structured schema (value, optional range end, unit), the
+ * same editor every structured field uses; Servings shows once the yield names a unit other than
+ * servings.
+ */
+export const YieldServingsFields: FC<{ mode: "create" | "edit" }> = ({
+  mode,
+}) => {
+  const form = useFormContext<FieldValues>();
+  const schema = useStructuredSchema("recipe", "yield");
   const yieldUnit = useWatch({ control: form.control, name: "yield.unit" });
-
-  // Show servings field if yield unit is set and not "servings"
-  const showServings = yieldUnit && yieldUnit !== "servings";
+  const showServings =
+    typeof yieldUnit === "string" &&
+    yieldUnit !== "" &&
+    yieldUnit !== "servings";
 
   return (
     <Stack gap="sm">
-      <SideBySideFields>
-        <NullableNumericField
-          form={form}
-          name="yield.value"
-          label="Yield Value (Optional)"
-          placeholder="e.g., 24"
-        />
-        <Controller
-          control={form.control}
-          name="yield.unit"
-          render={({ field }) => (
-            <FormFieldGroup htmlFor={yieldUnitId} label="Yield Unit">
-              <Input
-                id={yieldUnitId}
-                placeholder="e.g., cookies, servings, cups"
-                value={field.value ?? ""}
-                onChange={(e) => field.onChange(e.target.value || null)}
-              />
-            </FormFieldGroup>
-          )}
-        />
-      </SideBySideFields>
-
+      <StructuredValueField
+        form={form}
+        name="yield"
+        label="Yield"
+        schema={schema}
+        creating={mode === "create"}
+      />
       {showServings && (
         <EntityPrimitiveFields
           entity="recipe"

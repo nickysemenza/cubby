@@ -20,6 +20,7 @@ import { z } from "zod";
 
 import { PickerField } from "~/entity/forms/picker-field";
 import { requireReferenceEntitySearch } from "~/entity/picker/reference-entity-search";
+import { useSelectedPickerItems } from "~/entity/picker/selected-items";
 import { ArrayFieldManager } from "~/ui/forms/array-field-manager";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import {
@@ -42,7 +43,14 @@ import {
 } from "./collection-edit";
 import { useDisplaysFieldError } from "./displayed-errors";
 import type { SearchProviderFor } from "./entity-primitive-fields";
-import { blank, blankCase, isDrawn, rowTitle } from "./structured-value";
+import {
+  blank,
+  blankCase,
+  isDrawn,
+  pairFields,
+  rowReference,
+  rowTitle,
+} from "./structured-value";
 
 /**
  * The one structured-value editor, drawn from a field's generated `StructuredValueSchema` (the
@@ -61,6 +69,8 @@ type NodeProps = {
   /** The input schema rejects this key absent; an optional one may be cleared. */
   required: boolean;
   arrayLabels?: { title?: string; add?: string; remove?: string };
+  /** A top-level text value's placeholder; nested controls draw none. */
+  placeholder?: string;
 };
 
 // SAFETY: a nested structured path (`rows.0.unit`) is a runtime string, and the form's
@@ -69,6 +79,17 @@ const asPath = (path: string) => path as never;
 
 const singular = (label: string) =>
   label.length > 1 && label.endsWith("s") ? label.slice(0, -1) : label;
+
+/** A label inside a sentence: lowercased, keeping an acronym (`External IDs` -> `external IDs`). */
+const inSentence = (label: string) =>
+  label
+    .split(" ")
+    .map((word) =>
+      word.length > 1 && /^[A-Z]{2,}s?$/u.test(word)
+        ? word
+        : word.toLowerCase(),
+    )
+    .join(" ");
 
 /** Whether a record is being created; a `createOnly` value is locked once it exists. */
 const CreatingContext = createContext(true);
@@ -88,11 +109,13 @@ export function StructuredValueField({
   rowHelper,
   rowSummary,
   newRow,
+  placeholder,
 }: {
   form: Form;
   name: string;
   label: string;
   schema: StructuredValueSchema;
+  placeholder?: string;
   creating?: boolean;
   searchProviderFor?: SearchProviderFor;
   arrayLabels?: NodeProps["arrayLabels"];
@@ -124,6 +147,7 @@ export function StructuredValueField({
             schema={schema}
             required
             arrayLabels={arrayLabels}
+            placeholder={placeholder}
           />
         )}
       </ReferenceSearchContext.Provider>
@@ -162,9 +186,12 @@ function CollectionEditor({
       get<typeof errors, FieldError | undefined>(errors, props.path)?.message,
     ).data;
   const parsed = collectionEditSchema.safeParse(raw);
+  const rowNoun = inSentence(singular(props.label));
   if (!parsed.success)
     return (
-      <p role="alert">Load the saved collection before editing identifiers.</p>
+      <p role="alert">
+        Load the saved {inSentence(props.label)} before editing them.
+      </p>
     );
   if (
     !("array" in props.schema.node) ||
@@ -328,7 +355,7 @@ function CollectionEditor({
           ]);
         }}
       >
-        Add identifier
+        Add {rowNoun}
       </Button>
     </fieldset>
   );
@@ -450,6 +477,7 @@ function TextEditor({
   label,
   schema,
   required,
+  placeholder,
   format,
 }: NodeProps & { format: string | null }) {
   if (format === "date")
@@ -466,7 +494,7 @@ function TextEditor({
       form={form}
       name={asPath(path)}
       label={label}
-      placeholder=""
+      placeholder={placeholder ?? ""}
       nullable={schema.nullable}
     />
   );
@@ -539,9 +567,9 @@ function AmountEditor({
   path,
   label,
   upper,
-}: NodeProps & { upper: boolean }) {
+}: Pick<NodeProps, "form" | "path" | "label"> & { upper: boolean }) {
   return (
-    <div className="flex flex-wrap items-end gap-2">
+    <div className="flex min-w-0 flex-1 flex-wrap items-end gap-2">
       <div className="min-w-24 flex-1">
         <NullableNumericField
           form={form}
@@ -605,16 +633,76 @@ function ObjectEditor({
   form,
   path,
   label,
+  schema,
   fields,
 }: NodeProps & { fields: readonly StructuredField[] }) {
+  const pair = pairFields(schema);
   return (
     <fieldset
       className="min-w-0 flex-1 space-y-3"
       // The field's own fieldset already names the top-level object.
       aria-label={path.includes(".") && label ? label : undefined}
     >
-      <FieldRows form={form} path={path} fields={fields} />
+      {pair ? (
+        <>
+          <PairRow form={form} path={path} pair={pair} />
+          <FieldRows
+            form={form}
+            path={path}
+            fields={fields.filter(
+              (field) => field.key !== pair[0].key && field.key !== pair[1].key,
+            )}
+          />
+        </>
+      ) : (
+        <FieldRows form={form} path={path} fields={fields} />
+      )}
     </fieldset>
+  );
+}
+
+/**
+ * A `pair` layout's two sides on one line joined by `=` (`1 cup = 120 g`), the dense shape a
+ * conversion reads as. Each side is still its own control at its own path.
+ */
+function PairRow({
+  form,
+  path,
+  pair,
+}: {
+  form: Form;
+  path: string;
+  pair: readonly [StructuredField, StructuredField];
+}) {
+  const [left, right] = pair;
+  const side = (field: StructuredField) => (
+    <div className="flex min-w-[11rem] flex-1">
+      {"amount" in field.schema.node ? (
+        <AmountEditor
+          form={form}
+          path={`${path}.${field.key}`}
+          label={field.label}
+          upper={field.schema.node.amount.upper}
+        />
+      ) : (
+        <NodeEditor
+          form={form}
+          path={`${path}.${field.key}`}
+          label={field.label}
+          schema={field.schema}
+          required={field.required}
+        />
+      )}
+    </div>
+  );
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      {side(left)}
+      <span aria-hidden className="pb-2 text-muted-foreground">
+        =
+      </span>
+      {side(right)}
+    </div>
   );
 }
 
@@ -632,7 +720,7 @@ function ArrayEditor({
       form={form}
       name={path}
       title={arrayLabels?.title ?? (label || "Items")}
-      addButtonText={arrayLabels?.add ?? `Add ${rowLabel.toLowerCase()}`}
+      addButtonText={arrayLabels?.add ?? `Add ${inSentence(rowLabel)}`}
       removeButtonLabel={arrayLabels?.remove}
       emptyValue={blank(item, true)}
     >
@@ -659,8 +747,10 @@ function ArrayEditor({
   );
 }
 
-/** A composite row is titled by what it holds (a section's title, a claim's kind), so a long
- * list reads without opening each row; an empty row keeps its number. */
+/** A composite row is titled by what it holds (a section's title, a line's ingredient, a
+ * conversion's `A = B`), so a long list reads without opening each row; an empty row keeps its
+ * number. A referenced record titles the row by its name, resolved through the same cached detail
+ * read its picker uses, never by its code. */
 function ArrayRowTitle({
   form,
   path,
@@ -675,9 +765,22 @@ function ArrayRowTitle({
   const value = z
     .json()
     .safeParse(useWatch({ control: form.control, name: path }));
+  const reference = value.success ? rowReference(value.data, item) : null;
+  const pickable =
+    reference !== null && isReferencePickerEntity(reference.entity)
+      ? reference.entity
+      : undefined;
+  const [record] = useSelectedPickerItems(
+    pickable,
+    pickable && reference ? [reference.id] : [],
+    [],
+  );
+  const referenceName = () =>
+    record && !record.pending && record.name !== record.id ? record.name : null;
   return (
     <h4 className="my-0 truncate text-xs font-medium text-muted-foreground">
-      {(value.success ? rowTitle(value.data, item) : null) ?? fallback}
+      {(value.success ? rowTitle(value.data, item, referenceName) : null) ??
+        fallback}
     </h4>
   );
 }

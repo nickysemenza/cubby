@@ -284,17 +284,12 @@ export function isDrawn(schema: StructuredValueSchema): boolean {
   return true;
 }
 
-/**
- * A composite array row's heading from its own content: the first drawn text a person typed, else
- * the chosen label of its first enum or variant case, else `null` (the caller numbers the row).
- * A reference is a code, never a title, so it is skipped; the picker already names its record.
- */
-export function rowTitle(
-  value: Json | undefined,
+/** A composite value's drawn fields: an object's, or its chosen variant case's. */
+const drawnFieldsOf = (
+  value: JsonObject,
   schema: StructuredValueSchema,
-): string | null {
+): readonly StructuredField[] => {
   const { node } = schema;
-  if (!isObject(value)) return null;
   const fields =
     "object" in node
       ? node.object.fields
@@ -302,14 +297,86 @@ export function rowTitle(
         ? (caseOf(value, node.variant.discriminator, node.variant.cases)?.match
             .fields ?? [])
         : [];
+  return fields.filter((field) => isDrawn(field.schema));
+};
+
+/** A record a composite value names: its first filled reference, for a resolved row title. */
+export type RowReference = { entity: string; id: string };
+
+/** The first filled reference among a composite value's drawn fields, or null. */
+export function rowReference(
+  value: Json | undefined,
+  schema: StructuredValueSchema,
+): RowReference | null {
+  if (!isObject(value)) return null;
+  for (const field of drawnFieldsOf(value, schema)) {
+    const child = value[field.key];
+    if ("reference" in field.schema.node && typeof child === "string" && child)
+      return { entity: field.schema.node.reference.entity, id: child };
+  }
+  return null;
+}
+
+const amountText = (value: Json | undefined) => {
+  if (!isObject(value)) return null;
+  const quantity = z.number().safeParse(value.value);
+  if (!quantity.success) return null;
+  const upper = z.number().safeParse(value.upperValue);
+  const unit = z.string().catch("").parse(value.unit).trim();
+  const amount = upper.success
+    ? `${quantity.data}–${upper.data}`
+    : `${quantity.data}`;
+  return unit ? `${amount} ${unit}` : amount;
+};
+
+/**
+ * The fields a `pair` layout joins as `A = B`: an object's first two drawn fields. Null for any
+ * other schema, or a pair whose sides are not both drawn.
+ */
+export function pairFields(
+  schema: StructuredValueSchema,
+): readonly [StructuredField, StructuredField] | null {
+  if (schema.layout !== "pair" || !("object" in schema.node)) return null;
+  const [left, right] = schema.node.object.fields.filter((field) =>
+    isDrawn(field.schema),
+  );
+  return left && right ? [left, right] : null;
+}
+
+/** A `pair` value as `1 cup = 120 g`, once both sides are amounts with a quantity. */
+const pairTitle = (value: JsonObject, schema: StructuredValueSchema) => {
+  const pair = pairFields(schema);
+  if (pair === null) return null;
+  const [left, right] = pair.map((field) => amountText(value[field.key]));
+  return left && right ? `${left} = ${right}` : null;
+};
+
+/**
+ * A composite array row's heading from its own content: a `pair` value's equation, else the first
+ * drawn text a person typed, else the name of the first record it references (when
+ * `referenceName` knows it), else the chosen label of its first enum or variant case, else `null`
+ * (the caller numbers the row). A reference's code is never a title.
+ */
+export function rowTitle(
+  value: Json | undefined,
+  schema: StructuredValueSchema,
+  referenceName?: (reference: RowReference) => string | null | undefined,
+): string | null {
+  const { node } = schema;
+  if (!isObject(value)) return null;
+  const pair = pairTitle(value, schema);
+  if (pair !== null) return pair;
+  const fields = drawnFieldsOf(value, schema);
   for (const field of fields) {
-    if (!isDrawn(field.schema)) continue;
     const child = value[field.key];
     if ("text" in field.schema.node && typeof child === "string") {
       const text = child.trim();
       if (text) return text;
     }
   }
+  const reference = rowReference(value, schema);
+  const name = reference === null ? null : referenceName?.(reference)?.trim();
+  if (name) return name;
   for (const field of fields) {
     const child = value[field.key];
     if ("enum" in field.schema.node && typeof child === "string") {
@@ -325,4 +392,18 @@ export function rowTitle(
         .label ?? null
     );
   return null;
+}
+
+/** The schema of `key` inside an object schema, so one nested value draws on its own. */
+export function childSchema(
+  schema: StructuredValueSchema,
+  key: string,
+): StructuredValueSchema {
+  const field =
+    "object" in schema.node
+      ? schema.node.object.fields.find((candidate) => candidate.key === key)
+      : undefined;
+  if (field === undefined)
+    throw new Error(`The structured schema has no "${key}" field.`);
+  return field.schema;
 }

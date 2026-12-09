@@ -300,8 +300,158 @@ struct StructuredValueTests {
         #expect(model.draft["unitMappings"]?.arrayValue?.count == 1)
     }
 
+    // MARK: - References, variants and row titles
+
+    private static let text = ValueSchema(node: .text(format: nil))
+    private static let optionalText = ValueSchema(nullable: true, node: .text(format: nil))
+
+    /// A recipe line shaped like web's: a kind, the record it names (read nested, sent flat), and
+    /// what the person typed. Synthetic, built here because native hands recipe sections to web.
+    private static let line = ValueSchema(
+        node: .object(fields: [
+            .init(
+                key: "type", label: "Type", required: true,
+                schema: ValueSchema(
+                    node: .enum(options: [
+                        LabeledOption(value: "ingredient", label: "Ingredient"),
+                        LabeledOption(value: "recipe", label: "Recipe"),
+                    ]))),
+            .init(
+                key: "ingredientId", label: "Ingredient", required: false,
+                schema: ValueSchema(nullable: true, node: .reference(entity: .ingredient)),
+                readPath: "ingredient.id"),
+            .init(
+                key: "recipeId", label: "Recipe", required: false,
+                schema: ValueSchema(nullable: true, node: .reference(entity: .recipe)),
+                readPath: "recipe.id"),
+            .init(key: "rawLine", label: "Raw line", required: false, schema: optionalText),
+        ]))
+
+    /// An account identity shaped like web's: a variant over `kind`.
+    private static let identity = ValueSchema(
+        node: .variant(
+            discriminator: "kind",
+            cases: [
+                .init(
+                    value: "credit_card", label: "Credit card",
+                    fields: [
+                        .init(key: "issuer", label: "Issuer", required: true, schema: text),
+                        .init(key: "network", label: "Network", required: false, schema: optionalText),
+                    ]),
+                .init(
+                    value: "cash", label: "Cash",
+                    fields: [.init(key: "note", label: "Note", required: false, schema: text)]),
+            ]))
+
+    @Test func aReferenceIsReadFromItsNestedRecordAndSentAsItsCode() {
+        let read: JSONValue = [
+            "type": "ingredient", "rawLine": .null,
+            "ingredient": ["id": "ING-2222", "name": "vector flour"],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+        ]
+        let projected = StructuredValue.project(read, to: Self.line)
+        #expect(projected == ["type": "ingredient", "ingredientId": "ING-2222", "rawLine": .null])
+        #expect(StructuredValue.wireValue(projected, schema: Self.line) == projected)
+        #expect(StructuredValue.blank(Self.line.fieldSchema("ingredientId")) == .null)
+        #expect(!StructuredValue.draws(path: ["ingredientId", "id"], in: projected, schema: Self.line))
+        #expect(StructuredValue.draws(path: ["ingredientId"], in: projected, schema: Self.line))
+    }
+
+    @Test func aVariantKeepsOnlyItsChosenCasesKeys() {
+        let read: JSONValue = [
+            "kind": "credit_card", "issuer": "Synthetic Bank", "note": "stale", "createdAt": "x",
+        ]
+        let projected = StructuredValue.project(read, to: Self.identity)
+        #expect(projected == ["kind": "credit_card", "issuer": "Synthetic Bank"])
+        // An emptied optional key of the case is `null` where it takes it; the tag always rides.
+        let edited = StructuredValue.setting("", at: ["network"], in: projected)
+        #expect(
+            StructuredValue.wireValue(edited, schema: Self.identity)
+                == ["kind": "credit_card", "issuer": "Synthetic Bank", "network": .null])
+        // No case is chosen until the person picks one; picking starts that case over.
+        #expect(StructuredValue.blank(Self.identity) == .null)
+        guard case .variant(_, let cases) = Self.identity.node else { return }
+        let card: JSONValue = ["kind": "credit_card", "issuer": ""]
+        #expect(StructuredValue.blankCase(discriminator: "kind", cases[0]) == card)
+        #expect(StructuredValue.draws(path: ["kind"], in: projected, schema: Self.identity))
+        #expect(StructuredValue.draws(path: ["issuer"], in: projected, schema: Self.identity))
+        #expect(!StructuredValue.draws(path: ["note"], in: projected, schema: Self.identity))
+        #expect(!StructuredValue.draws(path: ["issuer"], in: .null, schema: Self.identity))
+    }
+
+    @Test func rowsAreTitledByTheirContentAndNeverByACode() throws {
+        let names = ["ING-3333": "vector water", "RCP-2222": "Vector starter"]
+        let named: (StructuredValue.RowReference) -> String? = { names[$0.id] }
+        let unparsed: JSONValue = ["type": "ingredient", "ingredientId": "ING-3333", "rawLine": .null]
+        #expect(
+            StructuredValue.rowTitle(unparsed, schema: Self.line, referenceTitle: named) == "vector water")
+        #expect(
+            StructuredValue.rowReference(unparsed, schema: Self.line)
+                == .init(entity: .ingredient, id: "ING-3333"))
+        let subRecipe: JSONValue = ["type": "recipe", "recipeId": "RCP-2222"]
+        #expect(
+            StructuredValue.rowTitle(subRecipe, schema: Self.line, referenceTitle: named) == "Vector starter")
+        // Unresolved, the kind titles the line; typed text wins over the record's name.
+        #expect(StructuredValue.rowTitle(unparsed, schema: Self.line) == "Ingredient")
+        #expect(
+            StructuredValue.rowTitle(
+                StructuredValue.setting("1 cup water", at: ["rawLine"], in: unparsed), schema: Self.line,
+                referenceTitle: named) == "1 cup water")
+        #expect(StructuredValue.rowTitle(["kind": "cash"], schema: Self.identity) == "Cash")
+        #expect(StructuredValue.rowTitle(.null, schema: Self.identity) == nil)
+
+        // A unit mapping is a declared `pair`: its row reads as the equation.
+        guard case .array(let mapping) = try schema(.product, "unitMappings").node else {
+            throw Failure("unitMappings is not a list")
+        }
+        #expect(mapping.layout == .pair)
+        let row = StructuredValue.project(Self.readMapping, to: mapping)
+        #expect(StructuredValue.rowTitle(row, schema: mapping) == "1 cup = 120 g")
+        let range = StructuredValue.setting(2, at: ["a", "upperValue"], in: row)
+        #expect(StructuredValue.rowTitle(range, schema: mapping) == "1–2 cup = 120 g")
+        // Half-filled, the pair falls back to the row's typed text.
+        let unfilled = StructuredValue.setting(.null, at: ["b", "value"], in: row)
+        #expect(StructuredValue.rowTitle(unfilled, schema: mapping) == "manual")
+    }
+
+    @Test func collectionCopyIsNamedFromTheFieldLabel() {
+        #expect(StructuredValue.rowNoun("External IDs") == "external ID")
+        #expect(StructuredValue.rowNoun("Unit mappings") == "unit mapping")
+        #expect(StructuredValue.inSentence("External IDs") == "external IDs")
+    }
+
+    @Test func redundantTagsMatchTheSharedRule() {
+        let matches = RedundantTokens.matches(
+            values: ["Synthetic-Brand", "pants", "accessories", "M18", "1/4-hex", "ecosystem", "Alias One"],
+            restating: [
+                ("brandName", ["Synthetic Brand"]),
+                ("classification", ["Apparel", "Pant", "Accessory"]),
+                ("feature", []),
+                ("alias", ["alias-one"]),
+            ])
+        #expect(
+            matches == [
+                .init(value: "Synthetic-Brand", reason: "brandName", matched: "Synthetic Brand"),
+                .init(value: "pants", reason: "classification", matched: "Pant"),
+                .init(value: "accessories", reason: "classification", matched: "Accessory"),
+                .init(value: "Alias One", reason: "alias", matched: "alias-one"),
+            ])
+        #expect(
+            matches.first.map(RedundantTokens.warning) == "Restates the brand: Synthetic Brand")
+        #expect(RedundantTokens.matches(values: ["pants"], restating: []).isEmpty)
+    }
+
     private struct Failure: Error, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
+    }
+}
+
+extension ValueSchema {
+    fileprivate func fieldSchema(_ key: String) -> ValueSchema {
+        guard case .object(let fields) = node, let field = fields.first(where: { $0.key == key }) else {
+            return ValueSchema(node: .constant(value: .null))
+        }
+        return field.schema
     }
 }

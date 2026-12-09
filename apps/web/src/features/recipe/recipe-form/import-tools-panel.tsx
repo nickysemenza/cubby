@@ -7,9 +7,11 @@ import { LinkIcon } from "@phosphor-icons/react/dist/csr/Link";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { cn } from "cn";
-import { useId } from "react";
-import { type Control, Controller } from "react-hook-form";
+import { type FieldValues, useFormContext } from "react-hook-form";
 
+import { useStructuredSchema } from "~/entity/editing/structured-schema";
+import { childSchema } from "~/entity/editing/structured-value";
+import { StructuredValueField } from "~/entity/editing/structured-value-field";
 import { roundTo } from "~/lib/round-to";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
@@ -28,7 +30,6 @@ import {
   IngredientPreviewTable,
   type useIngredientImport,
 } from "./ingredient-preview-table";
-import type { RecipeFormValues } from "./types";
 
 const TEXT_IMPORT_MODES = [
   {
@@ -111,8 +112,31 @@ function ImportToolToolbar({
   );
 }
 
+/**
+ * The recipe's source URL: `meta.url` drawn from `meta`'s structured schema, so an invalid URL is
+ * refused inline. The import tools read and fill the same `meta.url` form value.
+ */
+function RecipeUrlField({
+  label,
+  placeholder,
+}: {
+  label: string;
+  placeholder: string;
+}) {
+  const form = useFormContext<FieldValues>();
+  const meta = useStructuredSchema("recipe", "meta");
+  return (
+    <StructuredValueField
+      form={form}
+      name="meta.url"
+      label={label}
+      schema={childSchema(meta, "url")}
+      placeholder={placeholder}
+    />
+  );
+}
+
 function ScrapeImportPanel({
-  control,
   open,
   urlValue,
   scrapePending,
@@ -120,7 +144,6 @@ function ScrapeImportPanel({
   progress,
   onScrape,
 }: {
-  control: Control<RecipeFormValues>;
   open: boolean;
   urlValue: string | null | undefined;
   scrapePending: boolean;
@@ -128,7 +151,6 @@ function ScrapeImportPanel({
   progress: { done: number; total: number };
   onScrape: () => void;
 }) {
-  const urlId = useId();
   return (
     <div
       className={cn(
@@ -136,21 +158,14 @@ function ScrapeImportPanel({
         !open && "hidden",
       )}
     >
-      <FormFieldGroup label="Recipe URL (optional)" htmlFor={urlId}>
-        <Row gap="sm">
-          <Controller
-            control={control}
-            name="meta.url"
-            render={({ field }) => (
-              <Input
-                id={urlId}
-                placeholder="Enter recipe URL"
-                value={field.value ?? ""}
-                onChange={(event) => field.onChange(event.target.value || null)}
-                className="flex-1"
-              />
-            )}
-          />
+      <Stack gap="sm">
+        <Row gap="sm" align="end">
+          <div className="min-w-0 flex-1">
+            <RecipeUrlField
+              label="Recipe URL (optional)"
+              placeholder="Enter recipe URL"
+            />
+          </div>
           <Button
             type="button"
             variant="outline"
@@ -172,7 +187,7 @@ function ScrapeImportPanel({
             Resolving ingredients {progress.done}/{progress.total}…
           </Description>
         ) : null}
-      </FormFieldGroup>
+      </Stack>
     </div>
   );
 }
@@ -369,7 +384,6 @@ function PdfImportPanel({
  */
 export function ImportToolsPanel({
   mode,
-  control,
   openTool,
   onToggleTool,
   urlValue,
@@ -411,7 +425,6 @@ export function ImportToolsPanel({
   onImportAll,
 }: {
   mode: "create" | "edit";
-  control: Control<RecipeFormValues>;
   openTool: OpenTool;
   onToggleTool: (tool: ImportToolTab) => void;
   urlValue: string | null | undefined;
@@ -452,7 +465,6 @@ export function ImportToolsPanel({
   onExtractPdf: () => void;
   onImportAll: () => void;
 }) {
-  const sourceUrlId = useId();
   return (
     <>
       <ImportToolToolbar
@@ -462,7 +474,6 @@ export function ImportToolsPanel({
       />
 
       <ScrapeImportPanel
-        control={control}
         open={openTool === "scrape"}
         urlValue={urlValue}
         scrapePending={scrapePending}
@@ -663,20 +674,10 @@ export function ImportToolsPanel({
           openTool !== "html" && "hidden",
         )}
       >
-        <FormFieldGroup label="Source URL" htmlFor={sourceUrlId}>
-          <Controller
-            control={control}
-            name="meta.url"
-            render={({ field }) => (
-              <Input
-                id={sourceUrlId}
-                placeholder="https://example.com/the-recipe (auto-detected from pasted HTML if blank)"
-                value={field.value ?? ""}
-                onChange={(e) => field.onChange(e.target.value || null)}
-              />
-            )}
-          />
-        </FormFieldGroup>
+        <RecipeUrlField
+          label="Source URL"
+          placeholder="https://example.com/the-recipe (auto-detected from pasted HTML if blank)"
+        />
         <FormFieldGroup label="Page HTML">
           {htmlInput.length > 0 &&
           (parseHtmlPending ||

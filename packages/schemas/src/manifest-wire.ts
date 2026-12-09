@@ -530,9 +530,19 @@ export const manifestWire = {
       node: "ValueSchema.Node",
       createOnly: "boolean?",
       notice: "string?",
+      layout: "ValueSchema.Layout?",
     },
-    { defaults: { nullable: "false", createOnly: "nil", notice: "nil" } },
+    {
+      defaults: {
+        nullable: "false",
+        createOnly: "nil",
+        notice: "nil",
+        layout: "nil",
+      },
+    },
   ),
+  /** `pair`: an object's first two drawn values read as one equation, `A = B` (a unit mapping). */
+  "ValueSchema.Layout": raw({ pair: "pair" }),
   "ValueSchema.Node": tagged(
     {
       text: { format: "StructuredTextFormat~" },

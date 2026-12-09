@@ -29,3 +29,30 @@ describe("ChipsInput Enter handling", () => {
     expect(onEmptyEnter).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ChipsInput chip warnings", () => {
+  it("flags the whole chip and names the reason to assistive tech", () => {
+    const { getByRole, getByText } = render(
+      <ChipsInput
+        value={["synthetic-brand", "M18"]}
+        onChange={vi.fn()}
+        chipWarning={(tag) =>
+          tag === "synthetic-brand"
+            ? "Restates the brand: Synthetic Brand"
+            : undefined
+        }
+      />,
+    );
+    const flagged = getByText("synthetic-brand").closest("[title]");
+    expect(flagged).toHaveAttribute(
+      "title",
+      "Restates the brand: Synthetic Brand",
+    );
+    expect(
+      getByRole("button", { name: "Remove synthetic-brand" }),
+    ).toHaveAccessibleDescription("Restates the brand: Synthetic Brand");
+    expect(
+      getByRole("button", { name: "Remove M18" }),
+    ).not.toHaveAccessibleDescription();
+  });
+});

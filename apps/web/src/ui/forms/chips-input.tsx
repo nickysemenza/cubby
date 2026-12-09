@@ -1,4 +1,5 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
+import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -50,6 +51,11 @@ export interface ChipsInputProps {
   /** Per-chip inline style (e.g. recipe tag prefix border/tint colors, which
    * are computed at runtime — not expressible as a static className). */
   chipStyle?: (value: string) => CSSProperties | undefined;
+  /** Why a chip deserves a second look (a tag restating a sibling field), or
+   * undefined. A flagged chip takes the warning tone and glyph across its whole
+   * body, shows the reason on hover, and gives it to assistive tech as its remove
+   * button's description, so the flag is never color alone. */
+  chipWarning?: (value: string) => string | undefined;
   /**
    * Suggestions to show below the input while typing, recomputed from the
    * current input value on every keystroke. The base component filters out
@@ -104,6 +110,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   renderChip,
   chipClassName,
   chipStyle,
+  chipWarning,
   getSuggestions,
   renderSuggestion,
   onSuggestionClick,
@@ -242,31 +249,46 @@ export const ChipsInput: FC<ChipsInputProps> = ({
     <Stack ref={containerRef} gap="sm" className={className}>
       {tags.length > 0 && (
         <Row wrap gap="xs">
-          {tags.map((tag, index) => (
-            <Badge
-              key={tag}
-              variant="outline"
-              className={cn(
-                // Free-form user-entered chips — opt out of the mono-uppercase stamp.
-                "gap-1 pe-0.5 font-sans font-normal tracking-normal normal-case",
-                chipClassName?.(tag),
-              )}
-              style={chipStyle?.(tag)}
-            >
-              {renderChip ? renderChip(tag) : <span>{tag}</span>}
-              <RemoveButton
-                type="button"
-                data-chip-remove=""
-                aria-label={`Remove ${tag}`}
-                disabled={disabled}
-                onClick={() => removeTag(index)}
-                // Drawn at 16px so it fits the 22px chip; `::after` grows the
-                // hit target to 24px on desktop and 44px on phones.
-                mobileSize="compact"
-                className="relative size-4 rounded-chip after:absolute after:-inset-1 hover:bg-well max-md:after:-inset-3.5 [&_svg]:size-2.5"
-              />
-            </Badge>
-          ))}
+          {tags.map((tag, index) => {
+            const warning = chipWarning?.(tag);
+            const warningId = `${listboxId}-warning-${index}`;
+            return (
+              <Badge
+                key={tag}
+                variant={warning ? "warning" : "outline"}
+                title={warning}
+                className={cn(
+                  // Free-form user-entered chips — opt out of the mono-uppercase stamp.
+                  "gap-1 pe-0.5 font-sans font-normal tracking-normal normal-case",
+                  warning && "border-warning/60",
+                  chipClassName?.(tag),
+                )}
+                style={chipStyle?.(tag)}
+              >
+                {warning ? (
+                  <WarningIcon aria-hidden className="size-3" />
+                ) : null}
+                {renderChip ? renderChip(tag) : <span>{tag}</span>}
+                {warning ? (
+                  <span id={warningId} className="sr-only">
+                    {warning}
+                  </span>
+                ) : null}
+                <RemoveButton
+                  type="button"
+                  data-chip-remove=""
+                  aria-label={`Remove ${tag}`}
+                  aria-describedby={warning ? warningId : undefined}
+                  disabled={disabled}
+                  onClick={() => removeTag(index)}
+                  // Drawn at 16px so it fits the 22px chip; `::after` grows the
+                  // hit target to 24px on desktop and 44px on phones.
+                  mobileSize="compact"
+                  className="relative size-4 rounded-chip after:absolute after:-inset-1 hover:bg-well max-md:after:-inset-3.5 [&_svg]:size-2.5"
+                />
+              </Badge>
+            );
+          })}
         </Row>
       )}
 

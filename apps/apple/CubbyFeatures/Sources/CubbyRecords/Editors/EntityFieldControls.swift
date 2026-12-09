@@ -355,7 +355,7 @@ package struct EntityFieldControl: View {
     @ViewBuilder
     private var specialized: some View {
         if let schema = field.valueSchema {
-            StructuredValueControl(field: field, schema: schema, model: model)
+            StructuredValueControl(field: field, schema: schema, model: model, pickedTitles: $pickedTitles)
         } else if let renderer = field.controlRenderer, let drawing = Self.drawing(for: renderer) {
             switch drawing {
             case .entityReference:
@@ -642,14 +642,60 @@ package struct EntityFieldControl: View {
         ) { model.draft[key] = .array($0.map(JSONValue.string)) }
     }
 
-    /// Compatibility tags share the ordinary token editor.
+    /// Compatibility tags share the ordinary token editor; a tag that only restates the brand,
+    /// category or an alias carries the same warning web draws on its chip.
     private var productTagsControl: some View {
-        TokenListRow(
+        let tokens = value.arrayValue?.compactMap(\.stringValue) ?? []
+        let redundant = Dictionary(
+            RedundantTokens.matches(values: tokens, restating: productTagRestating).map { ($0.value, $0) },
+            uniquingKeysWith: { first, _ in first })
+        return TokenListRow(
             title: "Tags", singular: "tag",
             entryID: "editor.\(model.descriptor.key.rawValue).\(key).add",
-            tokens: value.arrayValue?.compactMap(\.stringValue) ?? [], draft: $newToken,
-            normalize: { $0.trimmingCharacters(in: .whitespaces) }
+            tokens: tokens, draft: $newToken,
+            normalize: { $0.trimmingCharacters(in: .whitespaces) },
+            warning: { redundant[$0].map(RedundantTokens.warning) }
         ) { model.draft[key] = .array($0.map(JSONValue.string)) }
+    }
+
+    /// What a Product tag may restate, read from the draft: the chosen brand's and category's
+    /// names (the saved record's when unchanged, else the picker's), the category's path and
+    /// family, and the aliases.
+    private var productTagRestating: [(reason: String, values: [String])] {
+        let original = model.original
+        func unchanged(_ key: String) -> Bool {
+            model.draft[key]?.stringValue == original?[key]?.stringValue
+        }
+        let brandID = model.draft["brandId"]?.stringValue
+        let brand = brandID.flatMap { id in
+            (unchanged("brandId") ? original?.pathText("brandName") : nil) ?? pickedTitles[id]
+        }
+        var classification: [String] = []
+        var feature: String?
+        if let categoryID = model.draft["categoryId"]?.stringValue {
+            if unchanged("categoryId"), let category = original?["category"], category != .null {
+                let path =
+                    category["path"]?.arrayValue
+                    ?? FieldEnvelope.of(category, key: "path")?.effectiveValue?.arrayValue ?? []
+                classification = path.compactMap { $0["name"]?.stringValue }
+                if classification.isEmpty, let name = category["name"]?.stringValue {
+                    classification = [name]
+                }
+                feature =
+                    original.flatMap {
+                        FieldEnvelope.of($0, key: "categoryFeature")?.effectiveValue?.stringValue
+                    }
+                    ?? original?["categoryFeature"]?.stringValue
+            } else if let title = pickedTitles[categoryID] {
+                classification = [title]
+            }
+        }
+        return [
+            ("brandName", brand.map { [$0] } ?? []),
+            ("classification", classification),
+            ("feature", feature.map { [$0] } ?? []),
+            ("alias", model.draft["aliases"]?.arrayValue?.compactMap(\.stringValue) ?? []),
+        ]
     }
 
     // MARK: - Dates
@@ -756,14 +802,27 @@ private struct TokenListRow: View {
     let tokens: [String]
     @Binding var draft: String
     let normalize: (String) -> String
+    /// Why a token deserves a second look (a tag restating the brand), or nil.
+    var warning: (String) -> String? = { _ in nil }
     let commit: ([String]) -> Void
     @State private var expanded = false
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             ForEach(tokens, id: \.self) { token in
+                let note = warning(token)
                 HStack {
-                    Text(token)
+                    if let note {
+                        // The whole token takes the warning tone, glyph and reason, never color alone.
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(token, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(CubbyTokens.warningInk)
+                            Text(note).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else {
+                        Text(token)
+                    }
                     Spacer()
                     Button("Remove", systemImage: "xmark.circle.fill") {
                         commit(tokens.filter { $0 != token })
@@ -772,8 +831,16 @@ private struct TokenListRow: View {
                     .foregroundStyle(.secondary)
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove \(token)")
+                    .accessibilityHint(note ?? "")
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
+                .padding(.horizontal, note == nil ? 0 : CubbyTokens.Space.xs)
+                .background {
+                    if note != nil {
+                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.control)
+                            .fill(CubbyTokens.warningSurface)
+                    }
+                }
             }
             TextField("Add \(singular)", text: $draft)
                 .accessibilityIdentifier(entryID)

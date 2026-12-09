@@ -143,14 +143,17 @@ const recipeMetaDraft = z
   })
   .nullable();
 
-// Draft shape for the optional yield, edited via two separate inputs. Either part
-// may be blank (nullish) so an untouched yield doesn't block submission; the refine
-// requires a unit once a value is entered. handleSubmit normalizes this to the
-// strict recipeYieldSchema (or null) before sending to the API.
+// Draft shape for the optional yield, drawn by the structured editor (value, optional
+// range end, unit). Either part may be blank (nullish) so an untouched yield doesn't
+// block submission; the refine requires a unit once a value is entered. Loose, so the
+// parser's carried `raw`/`equivalents`/`servings` survive an unrelated edit.
+// handleSubmit normalizes this to the strict recipeYieldSchema (or null) before
+// sending to the API.
 const recipeYieldDraft = z
-  .object({
+  .looseObject({
     value: z.number().positive().nullish(),
     unit: z.string().nullish(),
+    upperValue: z.number().positive().nullish(),
   })
   .nullable()
   .refine((y) => y == null || y.value == null || !!y.unit, {
@@ -166,9 +169,9 @@ export const formSchema = z.object({
   // sub-recipe elsewhere (e.g., store-bought garam masala for GARAM MASALA).
   defaultSubstituteIngredient: ComboboxItem.nullable().optional(),
   meta: recipeMetaDraft,
-  // Yield is edited as two separate optional inputs, and react-hook-form
-  // materializes `yield` into an object ({ value: undefined, unit: undefined }) the
-  // moment those inputs render — even when left blank. Modeling it with the strict
+  // Yield's inputs are optional, and react-hook-form materializes `yield` into an
+  // object ({ value: undefined, unit: undefined }) the moment they render — even when
+  // left blank. Modeling it with the strict
   // recipeYieldSchema would fail that value-less object and silently block the
   // whole form. So hold a "draft" shape where either part may be blank (kept
   // transform-free so z.input === z.output and the form generics stay simple), and

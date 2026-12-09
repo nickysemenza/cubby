@@ -75,6 +75,14 @@ function useSelectedBrandName(
   return label ?? (isLoading ? undefined : null);
 }
 
+/** How a redundant tag's warning names the field it restates. */
+const restatedLabel: Readonly<Record<string, string>> = {
+  brandName: "the brand",
+  classification: "the category",
+  feature: "the category family",
+  alias: "an alias",
+};
+
 /** Compatibility tags with redundant-token suggestions. */
 export function ProductTagsField({
   form,
@@ -125,22 +133,11 @@ export function ProductTagsField({
           value={tags}
           onChange={write}
           placeholder="e.g. grinder-4.5in, M18"
-          chipClassName={(tag) =>
-            redundant.has(tag) ? "border-warning text-warning-ink" : undefined
-          }
-          renderChip={(tag) => {
+          chipWarning={(tag) => {
             const match = redundant.get(tag);
-            return (
-              <span
-                title={
-                  match
-                    ? `Restates ${match.reason}: ${match.matched}`
-                    : undefined
-                }
-              >
-                {tag}
-              </span>
-            );
+            return match
+              ? `Restates ${restatedLabel[match.reason] ?? match.reason}: ${match.matched}`
+              : undefined;
           }}
         />
       </FormFieldGroup>

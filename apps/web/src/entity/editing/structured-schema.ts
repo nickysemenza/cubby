@@ -2,7 +2,12 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { StructuredValueSchema } from "@cubby/schemas/structured-value-schema";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { entityMetadata } from "~/entity/metadata";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+
+const schemaIn = (
+  schemas: Readonly<Record<string, StructuredValueSchema>>,
+  field: string,
+) => Object.entries(schemas).find(([key]) => key === field)?.[1];
 
 /** Only the requested entity's serialized structured schemas enter an editor. */
 export const structuredSchemaFor = (
@@ -10,6 +15,17 @@ export const structuredSchemaFor = (
   entity: Entity,
   field: string,
 ): StructuredValueSchema | undefined =>
-  Object.entries(entityMetadata(queryClient, entity).structuredSchemas).find(
-    ([key]) => key === field,
-  )?.[1];
+  schemaIn(entityMetadata(queryClient, entity).structuredSchemas, field);
+
+/** A bespoke form's structured field, read once its entity's metadata is admitted. */
+export function useStructuredSchema(
+  entity: Entity,
+  field: string,
+): StructuredValueSchema {
+  const schema = schemaIn(useEntityMetadata(entity).structuredSchemas, field);
+  if (schema === undefined)
+    throw new Error(
+      `${entity}.${field} is a structured field with no valueSchema.`,
+    );
+  return schema;
+}

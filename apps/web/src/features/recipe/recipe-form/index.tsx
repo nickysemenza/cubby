@@ -627,7 +627,6 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         <Stack>
           <ImportToolsPanel
             mode={mode}
-            control={form.control}
             openTool={openTool}
             onToggleTool={toggleTool}
             urlValue={urlValue}
@@ -679,7 +678,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             />
             {mode === "edit" && <RecipeCookbookField form={form} />}
             <RecipeDefaultSubstituteField form={form} />
-            <YieldServingsFields form={form} mode={mode} />
+            <YieldServingsFields mode={mode} />
             <Controller
               control={form.control}
               name="tags"

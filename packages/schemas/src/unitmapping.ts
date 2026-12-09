@@ -24,19 +24,22 @@ const mappingTargetAmount = amount.refine((a) => a.value >= 0, {
   path: ["value"],
 });
 
-export const unitMappingInput = z.object({
-  a: positiveAmount
-    .describe('left side of the pair, e.g. { value: 8, unit: "oz" }')
-    .meta({ title: "From" }),
-  b: mappingTargetAmount
-    .describe('right side of the pair, e.g. { value: 10, unit: "dollar" }')
-    .meta({ title: "Equivalent to" }),
-  source: z
-    .string()
-    .nullable()
-    .describe('provenance note (null if unknown), e.g. "manual"'),
-  id: z.uuid().optional(),
-});
+export const unitMappingInput = z
+  .object({
+    a: positiveAmount
+      .describe('left side of the pair, e.g. { value: 8, unit: "oz" }')
+      .meta({ title: "From" }),
+    b: mappingTargetAmount
+      .describe('right side of the pair, e.g. { value: 10, unit: "dollar" }')
+      .meta({ title: "Equivalent to" }),
+    source: z
+      .string()
+      .nullable()
+      .describe('provenance note (null if unknown), e.g. "manual"'),
+    id: z.uuid().optional(),
+  })
+  // Structured editors draw `a` and `b` as one compact `A = B` equation.
+  .meta({ layout: "pair" });
 
 export type UnitMappingInput = z.infer<typeof unitMappingInput>;
 
