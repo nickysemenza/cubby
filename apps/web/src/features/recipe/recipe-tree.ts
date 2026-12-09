@@ -14,6 +14,7 @@ import {
   joinLinePath,
   type ResolvedLineChoice,
   resolveLineChoice,
+  resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
 
 import {
@@ -120,6 +121,12 @@ export const buildRecipeTree = (
   decisions?: RecipeDecisions,
   substituteNames?: Map<string, string> | Readonly<Record<string, string>>,
 ): RecipeTreeNode => {
+  const { resolvedByPath } = resolveRecipeDecisions(
+    root,
+    recipeMap,
+    decisions,
+    substituteNames,
+  );
   const buildNode = (
     recipe: RecipeTreeRecipe,
     depth: number,
@@ -141,13 +148,15 @@ export const buildRecipeTree = (
       }));
       const rows: RecipeTreeRow[] = section.ingredients.map((ing) => {
         const linePath = joinLinePath(pathPrefix, ing.id);
-        const resolved = resolveLineChoice(
-          ing,
-          linePath,
-          recipeMap,
-          decisions,
-          substituteNames,
-        );
+        const resolved =
+          resolvedByPath.get(linePath) ??
+          resolveLineChoice(
+            ing,
+            linePath,
+            recipeMap,
+            decisions,
+            substituteNames,
+          );
         const grams = resolved.excluded ? null : numericGrams(costing, ing.id);
         const pct = resolved.excluded ? null : (pctMap.get(ing.id) ?? null);
         // Prune nested sub-recipe children when switched to an ingredient

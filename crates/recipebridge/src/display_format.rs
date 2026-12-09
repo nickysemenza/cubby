@@ -423,6 +423,9 @@ pub fn format_fx_rate(rate: f64, source_currency: &str, quote_currency: &str) ->
         return format!("1 {source} = {int}.{frac} {quote}");
     }
     let inverse = 1.0 / rate;
+    if !inverse.is_finite() {
+        return String::new();
+    }
     let integer_digits = inverse.log10().floor() as i32 + 1;
     let decimals = usize::try_from((4 - integer_digits).max(0)).unwrap_or(0);
     let (int, frac) = round_half_away(inverse, decimals);
@@ -437,27 +440,43 @@ pub fn format_fx_rate(rate: f64, source_currency: &str, quote_currency: &str) ->
 }
 
 /// Micro-dollars as the machinery panel's cost: `"$0"`, `"$0.004"`, `"$1.20"`.
+/// Uses exact integer micro-dollar arithmetic (half away from zero) so web and
+/// Apple agree on every sub-dollar half-way boundary and negative value.
 pub fn format_machinery_cost(micros: i64) -> String {
     if micros == 0 {
         return "$0".to_string();
     }
     let sign = if micros < 0 { "-" } else { "" };
-    let dollars = (micros.unsigned_abs() as f64) / 1_000_000.0;
-    if dollars >= 1.0 {
-        let (int, mut frac) = round_half_away(dollars, 2);
-        while frac.len() < 2 {
-            frac.push('0');
-        }
-        return format!("{sign}${int}.{frac}");
+    let abs = micros.unsigned_abs();
+    if abs >= 1_000_000 {
+        let cents = (abs + 5_000) / 10_000;
+        let whole = cents / 100;
+        let frac = cents % 100;
+        return format!("{sign}${whole}.{frac:02}");
     }
-    let decimals = usize::try_from((-dollars.log10().floor() as i32 + 1).max(0)).unwrap_or(2);
-    let (int, frac) = round_half_away(dollars, decimals);
-    let trimmed = frac.trim_end_matches('0');
-    if trimmed.is_empty() {
-        format!("{sign}${int}")
+    // Two significant decimal digits below $1.00, rounded half away from zero.
+    let step: u64 = if abs >= 100_000 {
+        10_000
+    } else if abs >= 10_000 {
+        1_000
+    } else if abs >= 1_000 {
+        100
+    } else if abs >= 100 {
+        10
     } else {
-        format!("{sign}${int}.{trimmed}")
+        1
+    };
+    let rounded = if step > 1 {
+        ((abs + step / 2) / step) * step
+    } else {
+        abs
+    };
+    if rounded >= 1_000_000 {
+        return format!("{sign}$1");
     }
+    let frac = format!("{rounded:06}");
+    let trimmed = frac.trim_end_matches('0');
+    format!("{sign}$0.{trimmed}")
 }
 
 #[cfg(test)]

@@ -173,27 +173,27 @@ fn normalize_mime(raw: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn read_be_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice = bytes.get(offset..offset + 2)?;
+    let slice = bytes.get(offset..offset.checked_add(2)?)?;
     Some(u16::from_be_bytes([slice[0], slice[1]]))
 }
 
 fn read_le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice = bytes.get(offset..offset + 2)?;
+    let slice = bytes.get(offset..offset.checked_add(2)?)?;
     Some(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset + 4)?;
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
     Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset + 4)?;
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
     Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn read_le_u24(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset + 3)?;
+    let slice = bytes.get(offset..offset.checked_add(3)?)?;
     Some(u32::from(slice[0]) | (u32::from(slice[1]) << 8) | (u32::from(slice[2]) << 16))
 }
 
@@ -298,11 +298,18 @@ fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     {
         return None;
     }
-    if bytes.get(12..16) != Some(b"IHDR") {
+    // Standard PNG puts IHDR at offset 12; Apple CgBI-crushed PNGs prepend a
+    // 16-byte CgBI chunk (4 len + 4 tag + 4 data + 4 CRC), placing IHDR at 28.
+    let ihdr_offset: usize = if bytes.get(12..16) == Some(b"CgBI") {
+        28
+    } else {
+        12
+    };
+    if bytes.get(ihdr_offset..ihdr_offset.checked_add(4)?) != Some(b"IHDR") {
         return None;
     }
-    let width = read_be_u32(bytes, 16)?;
-    let height = read_be_u32(bytes, 20)?;
+    let width = read_be_u32(bytes, ihdr_offset.checked_add(4)?)?;
+    let height = read_be_u32(bytes, ihdr_offset.checked_add(8)?)?;
     if width == 0 || height == 0 {
         return None;
     }
@@ -340,20 +347,25 @@ fn read_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         if marker == 0xD9 || marker == 0xDA {
             break;
         }
-        let length = usize::from(read_be_u16(bytes, offset + 2)?);
-        if length < 2 || offset + 2 + length > bytes.len() {
+        let length = usize::from(read_be_u16(bytes, offset.checked_add(2)?)?);
+        let next_offset = offset.checked_add(2)?.checked_add(length)?;
+        if length < 2 || next_offset > bytes.len() {
             break;
         }
         // SOF0–SOF15, excluding DHT (0xC4), JPG (0xC8), DAC (0xCC).
+        // SOF layout: 2-byte length + 1-byte precision + 2-byte height + 2-byte width (>= 7 bytes).
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            let height = u32::from(read_be_u16(bytes, offset + 5)?);
-            let width = u32::from(read_be_u16(bytes, offset + 7)?);
+            if length < 7 {
+                return None;
+            }
+            let height = u32::from(read_be_u16(bytes, offset.checked_add(5)?)?);
+            let width = u32::from(read_be_u16(bytes, offset.checked_add(7)?)?);
             if width > 0 && height > 0 {
                 return Some((width, height));
             }
             return None;
         }
-        offset += 2 + length;
+        offset = next_offset;
     }
     None
 }
@@ -534,34 +546,48 @@ fn read_ispe(bytes: &[u8], ispe: IsobmffBox) -> Option<(u32, u32)> {
 }
 
 fn read_ipma_indices(bytes: &[u8], ipma: IsobmffBox, target_item_id: u32) -> Option<Vec<usize>> {
-    if ipma.payload_start + 8 > ipma.end {
+    if ipma
+        .payload_start
+        .checked_add(8)
+        .is_none_or(|e| e > ipma.end)
+    {
         return None;
     }
-    let version = *bytes.get(ipma.payload_start)?;
-    let flags = u32::from(*bytes.get(ipma.payload_start + 3)?);
+    let slice = bytes.get(..ipma.end)?;
+    let version = *slice.get(ipma.payload_start)?;
+    let flags = u32::from(*slice.get(ipma.payload_start + 3)?);
     let large_index = (flags & 1) != 0;
-    let entry_count = read_be_u32(bytes, ipma.payload_start + 4)? as usize;
+    let entry_count = read_be_u32(slice, ipma.payload_start + 4)? as usize;
     let mut pos = ipma.payload_start + 8;
+    let item_id_size = if version < 1 { 2 } else { 4 };
+    let assoc_size = if large_index { 2 } else { 1 };
     for _ in 0..entry_count {
+        if pos.checked_add(item_id_size)?.checked_add(1)? > ipma.end {
+            break;
+        }
         let item_id = if version < 1 {
-            let v = u32::from(read_be_u16(bytes, pos)?);
+            let v = u32::from(read_be_u16(slice, pos)?);
             pos += 2;
             v
         } else {
-            let v = read_be_u32(bytes, pos)?;
+            let v = read_be_u32(slice, pos)?;
             pos += 4;
             v
         };
-        let assoc_count = usize::from(*bytes.get(pos)?);
+        let assoc_count = usize::from(*slice.get(pos)?);
         pos += 1;
+        let assoc_bytes = assoc_count.checked_mul(assoc_size)?;
+        if pos.checked_add(assoc_bytes).is_none_or(|e| e > ipma.end) {
+            break;
+        }
         let mut indices = Vec::new();
         for _ in 0..assoc_count {
             let idx = if large_index {
-                let raw = read_be_u16(bytes, pos)?;
+                let raw = read_be_u16(slice, pos)?;
                 pos += 2;
                 usize::from(raw & 0x7FFF)
             } else {
-                let raw = *bytes.get(pos)?;
+                let raw = *slice.get(pos)?;
                 pos += 1;
                 usize::from(raw & 0x7F)
             };
@@ -571,9 +597,6 @@ fn read_ipma_indices(bytes: &[u8], ipma: IsobmffBox, target_item_id: u32) -> Opt
         }
         if item_id == target_item_id {
             return Some(indices);
-        }
-        if pos > ipma.end {
-            break;
         }
     }
     None
@@ -614,7 +637,7 @@ fn tiff_type_size(field_type: u16) -> usize {
 
 impl<'a> TiffContext<'a> {
     fn read_u16(&self, offset: usize) -> Option<u16> {
-        let s = self.bytes.get(offset..offset + 2)?;
+        let s = self.bytes.get(offset..offset.checked_add(2)?)?;
         Some(match self.order {
             ByteOrder::Le => u16::from_le_bytes([s[0], s[1]]),
             ByteOrder::Be => u16::from_be_bytes([s[0], s[1]]),
@@ -622,7 +645,7 @@ impl<'a> TiffContext<'a> {
     }
 
     fn read_u32(&self, offset: usize) -> Option<u32> {
-        let s = self.bytes.get(offset..offset + 4)?;
+        let s = self.bytes.get(offset..offset.checked_add(4)?)?;
         Some(match self.order {
             ByteOrder::Le => u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
             ByteOrder::Be => u32::from_be_bytes([s[0], s[1], s[2], s[3]]),
@@ -630,7 +653,7 @@ impl<'a> TiffContext<'a> {
     }
 
     fn read_i32(&self, offset: usize) -> Option<i32> {
-        let s = self.bytes.get(offset..offset + 4)?;
+        let s = self.bytes.get(offset..offset.checked_add(4)?)?;
         Some(match self.order {
             ByteOrder::Le => i32::from_le_bytes([s[0], s[1], s[2], s[3]]),
             ByteOrder::Be => i32::from_be_bytes([s[0], s[1], s[2], s[3]]),
@@ -865,10 +888,10 @@ fn parse_tiff(
     tiff_start: usize,
     max_captured_at_ms: Option<f64>,
 ) -> Option<WImageEmbeddedMetadata> {
-    if tiff_start + 8 > bytes.len() {
+    if tiff_start.checked_add(8).is_none_or(|e| e > bytes.len()) {
         return None;
     }
-    let order = match bytes.get(tiff_start..tiff_start + 2)? {
+    let order = match bytes.get(tiff_start..tiff_start.checked_add(2)?)? {
         b"II" => ByteOrder::Le,
         b"MM" => ByteOrder::Be,
         _ => return None,
@@ -878,10 +901,10 @@ fn parse_tiff(
         order,
         tiff_start,
     };
-    if ctx.read_u16(tiff_start + 2)? != 42 {
+    if ctx.read_u16(tiff_start.checked_add(2)?)? != 42 {
         return None;
     }
-    let ifd0_offset = ctx.read_u32(tiff_start + 4)? as usize;
+    let ifd0_offset = ctx.read_u32(tiff_start.checked_add(4)?)? as usize;
     let ifd0 = ctx.read_ifd(ifd0_offset);
 
     let make = ctx.read_ascii(ifd0.get(&TAG_MAKE));
@@ -972,22 +995,24 @@ fn find_tiff_start_in_png(bytes: &[u8]) -> Option<usize> {
     {
         return None;
     }
-    let mut offset = 8;
-    while offset + 8 <= bytes.len() {
+    let mut offset = 8_usize;
+    while offset.checked_add(8).is_some_and(|e| e <= bytes.len()) {
         let length = read_be_u32(bytes, offset)? as usize;
         let kind = bytes.get(offset + 4..offset + 8)?;
         let data_start = offset + 8;
         if kind == b"eXIf" {
             return Some(data_start);
         }
-        if kind == b"IDAT"
-            || data_start
-                .checked_add(length + 4)
-                .is_none_or(|e| e > bytes.len())
-        {
+        let Some(next) = data_start
+            .checked_add(length)
+            .and_then(|e| e.checked_add(4))
+        else {
+            break;
+        };
+        if kind == b"IDAT" || next > bytes.len() {
             break;
         }
-        offset = data_start + length + 4;
+        offset = next;
     }
     None
 }
@@ -996,21 +1021,27 @@ fn find_tiff_start_in_webp(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < 12 || bytes.get(0..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return None;
     }
-    let mut offset = 12;
-    while offset + 8 <= bytes.len() {
+    let mut offset = 12_usize;
+    while offset.checked_add(8).is_some_and(|e| e <= bytes.len()) {
         let fourcc = bytes.get(offset..offset + 4)?;
         let size = read_le_u32(bytes, offset + 4)? as usize;
         let data_start = offset + 8;
         if fourcc == b"EXIF" {
-            if size >= 6 && bytes.get(data_start..data_start + 6) == Some(b"Exif\0\0") {
-                return Some(data_start + 6);
+            if size >= 6 && bytes.get(data_start..data_start.checked_add(6)?) == Some(b"Exif\0\0") {
+                return data_start.checked_add(6);
             }
             return Some(data_start);
         }
-        if data_start.checked_add(size).is_none_or(|e| e > bytes.len()) {
+        let Some(end) = data_start.checked_add(size) else {
+            break;
+        };
+        if end > bytes.len() {
             break;
         }
-        offset = data_start + size + (size % 2);
+        let Some(next) = end.checked_add(size % 2) else {
+            break;
+        };
+        offset = next;
     }
     None
 }
@@ -1075,7 +1106,8 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
         0
     };
     let item_id_size = if version == 2 { 4 } else { 2 };
-    let mut pos = iloc.payload_start + 6;
+    let extent_record_size = index_size + offset_size + length_size;
+    let mut pos = iloc.payload_start.checked_add(6)?;
     let item_count = read_sized_be(bytes, iloc.end, &mut pos, item_id_size)? as usize;
 
     for _ in 0..item_count {
@@ -1086,20 +1118,39 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
         pos = pos.checked_add(2)?; // data_reference_index
         let base_offset = read_sized_be(bytes, iloc.end, &mut pos, base_offset_size)?;
         let extent_count = read_sized_be(bytes, iloc.end, &mut pos, 2)? as usize;
-        let mut first_extent = None;
-        for e in 0..extent_count {
-            if (version == 1 || version == 2) && index_size > 0 {
+        // Crafted HEIC files can set all extent field sizes to 0 with huge
+        // `extent_count`; avoid spinning when extents consume zero bytes.
+        if extent_record_size == 0 {
+            if item_id == exif_item_id {
+                return if extent_count > 0 {
+                    usize::try_from(base_offset).ok()
+                } else {
+                    None
+                };
+            }
+            continue;
+        }
+        let total_extent_bytes = extent_count.checked_mul(extent_record_size)?;
+        if pos
+            .checked_add(total_extent_bytes)
+            .is_none_or(|e| e > iloc.end)
+        {
+            return None;
+        }
+        if item_id == exif_item_id {
+            if extent_count == 0 {
+                return None;
+            }
+            if index_size > 0 {
                 read_sized_be(bytes, iloc.end, &mut pos, index_size)?;
             }
             let extent_offset = read_sized_be(bytes, iloc.end, &mut pos, offset_size)?;
             let _extent_length = read_sized_be(bytes, iloc.end, &mut pos, length_size)?;
-            if item_id == exif_item_id && e == 0 {
-                first_extent = base_offset.checked_add(extent_offset);
-            }
+            return base_offset
+                .checked_add(extent_offset)
+                .and_then(|v| usize::try_from(v).ok());
         }
-        if item_id == exif_item_id {
-            return first_extent.and_then(|v| usize::try_from(v).ok());
-        }
+        pos = pos.checked_add(total_extent_bytes)?;
     }
     None
 }

@@ -12,8 +12,20 @@ export const wasmServerFormat = {
 };
 
 // Route Worker diagnostic/error scrubbing through Rust's linear-time regex
-// engine (`recipebridge::scrub`), keeping the browser initial shell WASM-free.
+// engine (`recipebridge::scrub`) once WASM is already instantiated, so logging
+// never triggers cold-start WASM instantiation on unrelated Worker paths and
+// automatically falls back to TS on any trap.
+const checkWasmInstantiated: unknown = Reflect.get(
+  instance,
+  "isWasmInstantiated",
+);
 registerScrubBackend({
+  isReady: () => {
+    if (typeof checkWasmInstantiated === "function") {
+      return Boolean(Reflect.apply(checkWasmInstantiated, undefined, []));
+    }
+    return true;
+  },
   isCredentialProperty: instance.is_credential_property,
   redactQueryString: instance.redact_query_string,
   redactUrlQueryParts: instance.redact_url_query_parts,

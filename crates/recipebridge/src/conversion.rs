@@ -366,10 +366,16 @@ pub fn conv_amount_explain_kinds(
 }
 
 /// Primitive unit classification without allocating a `{ value, unit }` serde
-/// object or throwing on unknown units.
+/// object or throwing on unknown units. Returns `None` for unclassified (`Other`)
+/// units so callers get a nullable kind directly.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
-pub fn unit_kind(unit: &str) -> String {
-    Measure::new(unit, 1.0).kind().to_str().into_owned()
+pub fn unit_kind(unit: &str) -> Option<String> {
+    let kind = Measure::new(unit, 1.0).kind();
+    if matches!(kind, MeasureKind::Other(_)) {
+        None
+    } else {
+        Some(kind.to_str().into_owned())
+    }
 }
 
 #[cfg_attr(feature = "wasm", wasm_bindgen)]

@@ -22,6 +22,8 @@ package struct PhotoAttachment: Identifiable {
     package var isCover: Bool = false
     package var isBorrowed: Bool = false
     package var sourceClass: String? = nil
+    package var purpose: String? = nil
+    package var imageSource: String? = nil
     package var ownerEntity: EntityKey? = nil
     package var ownerID: String? = nil
     package var ownerLabel: String? = nil
@@ -42,6 +44,8 @@ package struct PhotoAttachment: Identifiable {
         isCover: Bool = false,
         isBorrowed: Bool = false,
         sourceClass: String? = nil,
+        purpose: String? = nil,
+        imageSource: String? = nil,
         ownerEntity: EntityKey? = nil,
         ownerID: String? = nil,
         ownerLabel: String? = nil,
@@ -61,6 +65,8 @@ package struct PhotoAttachment: Identifiable {
         self.isCover = isCover
         self.isBorrowed = isBorrowed
         self.sourceClass = sourceClass
+        self.purpose = purpose
+        self.imageSource = imageSource
         self.ownerEntity = ownerEntity
         self.ownerID = ownerID
         self.ownerLabel = ownerLabel

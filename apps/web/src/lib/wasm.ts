@@ -7,7 +7,7 @@ export const wasm: ImmutableWasm<typeof instance> = instrumentWasm(instance);
 
 /** Unknown units are not classified by the engine. */
 export function unitKindOrNull(unit: string): string | null {
-  return wasm.unit_kind(unit);
+  return wasm.unit_kind(unit) ?? null;
 }
 
 /** Cheap formatters bypass tracing and JSON-keyed memoization. */

@@ -9,6 +9,8 @@ const log = createLogger("image-integrity");
 
 /** The Rust probe copies its input into WASM; matches `MAX_PROBE_SOURCE`. */
 const MAX_RENDER_PROBE_BYTES = 16 * 1024 * 1024;
+/** Header/dimension inspection never needs more than 4 MiB copied into WASM. */
+const MAX_HEADER_INSPECT_BYTES = 4 * 1024 * 1024;
 
 /**
  * `verified`: every pixel row decoded with a visible pixel. `unverified`: only
@@ -47,21 +49,45 @@ export const examineImageFile = async (
     .trim();
 
   const probeRender = bytes.length <= MAX_RENDER_PROBE_BYTES;
+  const headerSlice =
+    bytes.length > MAX_HEADER_INSPECT_BYTES
+      ? bytes.subarray(0, MAX_HEADER_INSPECT_BYTES)
+      : bytes;
   let inspected;
-  try {
-    inspected = wasm.inspect_image_bytes(bytes, {
-      declared_content_type: declaredType,
-      read_dimensions: true,
-      probe_render: probeRender,
-      extract_metadata: false,
-      check_blank_capture: false,
-    });
-  } catch (error) {
-    log.warn("image-inspect-unavailable", { error });
-    throw createAppError(
-      "IMAGE_ATTACH_FAILED",
-      "Image inspection could not read file bytes",
-    );
+  let probeUnavailable = false;
+  if (probeRender) {
+    try {
+      inspected = wasm.inspect_image_bytes(bytes, {
+        declared_content_type: declaredType,
+        read_dimensions: true,
+        probe_render: true,
+        extract_metadata: false,
+        check_blank_capture: false,
+      });
+    } catch (error) {
+      // A WASM trap or OOM during pixel rasterization says nothing about the
+      // file itself: retry header-only inspection and mark `unverified` so
+      // attach and re-verification preserve prior failure semantics.
+      log.warn("render-probe-unavailable", { error });
+      probeUnavailable = true;
+    }
+  }
+  if (!inspected) {
+    try {
+      inspected = wasm.inspect_image_bytes(headerSlice, {
+        declared_content_type: declaredType,
+        read_dimensions: true,
+        probe_render: false,
+        extract_metadata: false,
+        check_blank_capture: false,
+      });
+    } catch (error) {
+      log.warn("image-inspect-unavailable", { error });
+      throw createAppError(
+        "IMAGE_ATTACH_FAILED",
+        "Image inspection could not read file bytes",
+      );
+    }
   }
 
   const signature = inspected.signature_content_type;
@@ -109,13 +135,14 @@ export const examineImageFile = async (
     );
 
   const detectedContentType = inspected.detected_content_type ?? signature;
-  const renderStatus: InspectedImageFile["renderStatus"] = !probeRender
-    ? "unverified"
-    : inspected.render_status === "decoded"
-      ? "verified"
-      : inspected.render_status === "failed"
-        ? "failed"
-        : "unverified";
+  const renderStatus: InspectedImageFile["renderStatus"] =
+    !probeRender || probeUnavailable
+      ? "unverified"
+      : inspected.render_status === "decoded"
+        ? "verified"
+        : inspected.render_status === "failed"
+          ? "failed"
+          : "unverified";
 
   return {
     file: {

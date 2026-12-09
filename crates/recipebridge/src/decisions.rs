@@ -18,8 +18,10 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+use ingredient::Quantity;
+
+use crate::WAmount;
 use crate::costing::WRowKind;
-use crate::{WAmount, WQuantity};
 
 #[cfg(feature = "wasm")]
 #[wasm_bindgen(typescript_custom_section)]
@@ -37,8 +39,8 @@ pub struct WLineOption {
     #[serde(default)]
     pub amounts: Vec<WAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<Quantity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
@@ -136,7 +138,7 @@ pub struct PrimaryLine<'a> {
     pub target_id: &'a str,
     pub name: &'a str,
     pub amounts: &'a [WAmount],
-    pub quantity: Option<&'a WQuantity>,
+    pub quantity: Option<&'a Quantity>,
     pub modifier: Option<&'a str>,
     pub density_qualifier: Option<DensityQualifier>,
     pub retained_fraction: Option<f64>,
@@ -150,7 +152,7 @@ pub struct ResolvedLine {
     pub target_id: String,
     pub name: String,
     pub amounts: Vec<WAmount>,
-    pub quantity: Option<WQuantity>,
+    pub quantity: Option<Quantity>,
     pub modifier: Option<String>,
     pub density_qualifier: Option<DensityQualifier>,
     pub retained_fraction: Option<f64>,
@@ -198,9 +200,9 @@ impl ResolvedLine {
 /// amounts/quantity when the option carries neither.
 pub(crate) fn option_amounts_or_primary(
     opt: &WLineOption,
-    primary_quantity: Option<&WQuantity>,
+    primary_quantity: Option<&Quantity>,
     primary_amounts: &[WAmount],
-) -> (Vec<WAmount>, Option<WQuantity>) {
+) -> (Vec<WAmount>, Option<Quantity>) {
     let opt_has_qty = opt
         .quantity
         .as_ref()
@@ -427,7 +429,7 @@ pub struct WDecisionLineInput {
     #[serde(default)]
     pub amounts: Vec<WAmount>,
     #[serde(default)]
-    pub quantity: Option<WQuantity>,
+    pub quantity: Option<Quantity>,
     #[serde(default)]
     pub modifier: Option<String>,
     #[serde(default)]
@@ -474,7 +476,7 @@ pub struct WResolvedLineChoice {
     pub target_id: String,
     pub name: String,
     pub amounts: Vec<WAmount>,
-    pub quantity: Option<WQuantity>,
+    pub quantity: Option<Quantity>,
     pub modifier: Option<String>,
     pub density_qualifier: Option<DensityQualifier>,
     pub excluded: bool,

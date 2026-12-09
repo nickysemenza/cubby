@@ -45,7 +45,7 @@ import {
   findToolsUsedOutsideOwnership,
   findWeightSoldProducts,
 } from "~/server/generic/problems/repo/detectors-product";
-import { proposeSizeFromTitle } from "~/server/lib/title-unit-size";
+import { proposeSizesFromTitles } from "~/server/lib/title-unit-size";
 
 type DiagnosticStatus =
   | { state: "healthy" }
@@ -118,8 +118,9 @@ const runTitleSizeProposals = async (
   db: Database,
 ): Promise<ProblemItem<"productsWithTitleDerivableSize">[]> => {
   const candidates = await findProductsWithoutUnitMappings(db);
-  return candidates.flatMap((row) => {
-    const proposal = proposeSizeFromTitle(row.name);
+  const proposals = proposeSizesFromTitles(candidates.map((row) => row.name));
+  return candidates.flatMap((row, idx) => {
+    const proposal = proposals[idx] ?? null;
     return proposal
       ? [
           {

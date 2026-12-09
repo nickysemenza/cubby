@@ -58,11 +58,13 @@ mod isbn;
 mod model_image;
 mod needs;
 mod parse;
+#[cfg(not(feature = "wasm"))]
 mod photo_hash;
 mod reconcile;
 #[cfg(feature = "model-images")]
 mod render_probe;
 mod scaling;
+#[cfg(any(not(feature = "wasm"), feature = "worker"))]
 mod scrub;
 #[cfg(feature = "worker")]
 mod title_size;
@@ -85,10 +87,12 @@ pub use isbn::*;
 pub use model_image::*;
 pub use needs::*;
 pub use parse::*;
+#[cfg(not(feature = "wasm"))]
 pub use photo_hash::*;
 #[cfg(feature = "model-images")]
 pub use render_probe::*;
 pub use scaling::*;
+#[cfg(any(not(feature = "wasm"), feature = "worker"))]
 pub use scrub::*;
 #[cfg(feature = "worker")]
 pub use title_size::*;
@@ -99,20 +103,11 @@ pub use title_size::*;
 pub fn init() {
     console_error_panic_hook::set_once();
     let mut config = wasm_tracing::WasmLayerConfig::new();
-    // The costing engine's per-conversion hot path
-    // (ingredient::unit::convert_measure_with_graph_explained) is
-    // `#[tracing::instrument]` at INFO, so at an INFO subscriber level EVERY
-    // conversion builds a span that Debug-formats the whole MeasureGraph. One
-    // `cost_recipes` call does thousands of conversions → thousands of such spans
-    // through this GLOBAL subscriber. In a browser that's a short-lived page and
-    // harmless; on the REUSED workerd isolate the subscriber's span registry
-    // accumulates across calls and per-call CPU climbs without bound — a recompute
-    // drain measured 47ms → 53s on identical 10-recipe chunks until it tripped the
-    // 45s CPU limit. (The cost was invisible because workerd freezes
-    // performance.now() during the pure-CPU WASM call, so it mis-attributed to the
-    // next DB write.) Cap workerd at WARN so those INFO spans are never created
-    // (tracing short-circuits at the level check); the multi-priced `warn!`
-    // tripwire still fires. Browsers / Node keep INFO for devtools spans.
+    // Release builds compile out INFO/DEBUG/TRACE spans statically via
+    // `tracing/release_max_level_warn`, keeping hot costing conversions free of
+    // span allocation and MeasureGraph Debug formatting on both browser and
+    // workerd. In debug builds, still cap workerd at WARN so reused isolates
+    // never accumulate span registries while browsers/Node keep INFO for devtools.
     config.set_max_level(if is_workerd() {
         tracing::Level::WARN
     } else {

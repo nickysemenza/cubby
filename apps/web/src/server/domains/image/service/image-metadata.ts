@@ -26,12 +26,18 @@ export interface ImageEmbeddedMetadata {
  * caps the inspected prefix to 4 MiB, and returns `null` rather than throwing
  * on unrecognized, missing, or malformed metadata.
  */
+const MAX_METADATA_PREFIX_BYTES = 4 * 1024 * 1024;
+
 export function extractImageMetadata(
   bytes: Uint8Array,
   contentType: string,
 ): ImageEmbeddedMetadata | null {
   try {
-    const inspected = wasm.inspect_image_bytes(bytes, {
+    const prefix =
+      bytes.length > MAX_METADATA_PREFIX_BYTES
+        ? bytes.subarray(0, MAX_METADATA_PREFIX_BYTES)
+        : bytes;
+    const inspected = wasm.inspect_image_bytes(prefix, {
       declared_content_type: contentType,
       read_dimensions: false,
       probe_render: false,

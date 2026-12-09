@@ -611,13 +611,13 @@ package final class PhotoMatchStore {
     nonisolated private static func match(
         entries: [ImageHashEntry], queries: [String: HashQuery]
     ) async throws -> [String: [DedupCandidate]] {
-        let index = try HashIndex(entries: entries)
         let pairs = Array(queries)
         guard !pairs.isEmpty else { return [:] }
         let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, pairs.count / 16))
         let chunkSize = 2_048
         let task = Task.detached(priority: .utility) {
-            try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
+            let index = try HashIndex(entries: entries)
+            return try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
                 let perLane = (pairs.count + lanes - 1) / lanes
                 for lane in 0..<lanes {
                     let start = lane * perLane

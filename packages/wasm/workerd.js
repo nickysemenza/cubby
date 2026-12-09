@@ -30,4 +30,8 @@ bindings.__wbg_set_wasm(
   ),
 );
 
+export function isWasmInstantiated() {
+  return instance !== undefined;
+}
+
 export * from "./worker/recipebridge_bg.js";

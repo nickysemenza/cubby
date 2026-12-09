@@ -4,6 +4,7 @@ import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   buildNutrients,
   type FoodSummary,
+  getNutrientKey,
   getNutrientUnitString,
   isNutrientKey,
   isTier1Nutrient,
@@ -53,30 +54,32 @@ export const labelNutritionMappings = (
     value: number;
     inferred_zero?: boolean;
   }> = [];
-  const seenKeys = new Set<NutrientKey>();
+  const rawNutrients: Partial<Record<NutrientKey, number>> = {};
   for (const [key, value] of Object.entries(label.nutrients)) {
-    if (value == null || !isNutrientKey(key)) continue;
-    seenKeys.add(key);
-    const code = buildNutrients({ [key]: value });
-    const [fdcCode] = Object.keys(code);
-    if (!fdcCode || !isTier1Nutrient(fdcCode)) continue;
+    if (value != null && isNutrientKey(key)) {
+      rawNutrients[key] = value;
+    }
+  }
+  const inferredKeys = new Set<NutrientKey>();
+  if (label.inferenceEvidence) {
+    for (const key of label.inferredZeroNutrients ?? []) {
+      if (label.nutrients[key] === undefined) {
+        rawNutrients[key] = 0;
+        inferredKeys.add(key);
+      }
+    }
+  }
+  // Iterate through `buildNutrients` so mapping order and tier-1 filtering
+  // match `labelNutrientsPer100` verbatim.
+  for (const [fdcCode, value] of Object.entries(buildNutrients(rawNutrients))) {
+    if (!isTier1Nutrient(fdcCode)) continue;
+    const key = getNutrientKey(fdcCode);
+    const inferred = inferredKeys.has(key);
     nutrients.push({
       unit: getNutrientUnitString(key),
       value,
+      ...(inferred ? { inferred_zero: true } : {}),
     });
-  }
-  if (label.inferenceEvidence) {
-    for (const key of label.inferredZeroNutrients ?? []) {
-      if (seenKeys.has(key)) continue;
-      const code = buildNutrients({ [key]: 0 });
-      const [fdcCode] = Object.keys(code);
-      if (!fdcCode || !isTier1Nutrient(fdcCode)) continue;
-      nutrients.push({
-        unit: getNutrientUnitString(key),
-        value: 0,
-        inferred_zero: true,
-      });
-    }
   }
   // SAFETY: `label_nutrition_mappings` emits `Vec<WUnitMapping>` via wasm-bindgen
   // whose runtime shape is `WUnitMapping[]` (`readonly` in the generated d.ts).

@@ -284,15 +284,31 @@ const plural = (n: number, one: string, many: string) =>
 /** @public Micro-dollars as the panel's cost: "$0.004", "$1.20", "$0". */
 export function machineryCostLabel(micros: number): string {
   if (micros === 0) return "$0";
-  if (Math.abs(micros) >= 1_000_000) {
-    const sign = micros < 0 ? "-" : "";
-    const cents = Math.floor((Math.abs(micros) + 5_000) / 10_000);
+  const sign = micros < 0 ? "-" : "";
+  const abs = Math.abs(Math.trunc(micros));
+  if (abs === 0) return "$0";
+  if (abs >= 1_000_000) {
+    const cents = Math.floor((abs + 5_000) / 10_000);
     const whole = Math.floor(cents / 100);
     const frac = String(cents % 100).padStart(2, "0");
     return `${sign}$${whole}.${frac}`;
   }
-  const dollars = micros / 1_000_000;
-  return `$${Number(dollars.toPrecision(2))}`;
+  // Exact integer micro-dollar rounding (2 significant decimal digits, half
+  // away from zero) matching `recipebridge::format_machinery_cost`.
+  const step =
+    abs >= 100_000
+      ? 10_000
+      : abs >= 10_000
+        ? 1_000
+        : abs >= 1_000
+          ? 100
+          : abs >= 100
+            ? 10
+            : 1;
+  const rounded = step > 1 ? Math.floor((abs + step / 2) / step) * step : abs;
+  if (rounded >= 1_000_000) return `${sign}$1`;
+  const trimmed = String(rounded).padStart(6, "0").replace(/0+$/u, "");
+  return `${sign}$0.${trimmed}`;
 }
 
 /**

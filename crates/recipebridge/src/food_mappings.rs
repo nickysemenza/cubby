@@ -472,11 +472,17 @@ pub fn serving_basis_unit(serving_size_unit: Option<String>) -> String {
 /// non-finite/negative guards as `nutrition_mappings`.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn label_nutrition_mappings(product_id: &str, label: WLabelNutritionInput) -> WUnitMappings {
+    if !label.serving_grams.is_finite() || label.serving_grams <= 0.0 {
+        return WUnitMappings(Vec::new());
+    }
     let mut mappings = Vec::new();
     for entry in label.nutrients {
         let per_100 = if entry.inferred_zero {
             0.0
         } else {
+            if !entry.value.is_finite() || entry.value < 0.0 {
+                continue;
+            }
             (entry.value / label.serving_grams) * 100.0
         };
         if !per_100.is_finite() || per_100 < 0.0 {

@@ -375,7 +375,7 @@ const buildAvailabilityGroupInput = (
     products: (ingMap.get(ingredientId)?.product ?? []).map((p) => ({
       product: toWProductInput({
         ...p,
-        price: p.pricing?.effectivePrice ?? p.price,
+        price: p.pricing?.effectivePrice ?? null,
       }),
       on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
     })),

@@ -2,6 +2,14 @@ import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
 import { measureEstimate } from "@cubby/schemas/nutrition";
 import { formatFxRate, formatSourceMoney } from "@cubby/shared";
 import vectors from "@cubby/shared/golden-vectors/display-format.json";
+import {
+  isCredentialProperty,
+  redactQueryString,
+  redactUrlQueryParts,
+  registerScrubBackend,
+  scrubCredentialValues,
+  scrubErrorMessage,
+} from "@cubby/worker-tracing/scrub-error-message";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -17,7 +25,7 @@ import {
   formatEstimate,
   formatKcal,
 } from "~/lib/nutrition-format";
-import { wasmServerFormat } from "~/server/wasm";
+import { wasm as workerWasm, wasmServerFormat } from "~/server/wasm";
 
 const estimateMeasure = z.enum(["cost", "kcal", "macro", "share"]);
 
@@ -134,6 +142,100 @@ describe("formatText edge combinations", () => {
       expect(formatText(value, undefined, true)).toBe("Not recorded");
       expect(formatText(value, "Unknown", false)).toBe("Unknown");
       expect(formatText(value, "", true)).toBe("");
+    }
+  });
+});
+
+describe("worker scrubber TS-vs-Rust parity and fallback", () => {
+  const credentialSamples = [
+    "Authorization: Bearer synthetic-bearer-0000",
+    "Cookie: session=synthetic-cookie-value",
+    "upstream said Basic dXNlcjpwYXNz",
+    "Basic Tee",
+    "password: hunter",
+    "a=1&x-amz-signature=abc123&sig=xyz&key=secretval",
+    "https://api.invalid/?access_token=synthetic&page=2&page_token=p2",
+    "GET https://x.invalid/api/import/agent/oauth/callback?code=synthetic-code failed",
+    "https://shop.invalid/cart?code=SAVE10&page=2",
+    "Secret: password: alphabeticonly",
+    "select * from session where token = $1 and secret=$2",
+    "UPDATE service SET client_secret = NULL WHERE id = $1",
+    'INSERT ... ON CONFLICT DO UPDATE SET "clientSecret" = "excluded"."clientSecret"',
+    "postgres://user:synthetic@db.invalid/x",
+    "id AKIA0000000000000000 denied",
+    "sk-ultrawide-monitor-27in-2026",
+  ];
+
+  it("produces identical output across TS fallback and Rust WASM backend", () => {
+    const rustBackend = {
+      isCredentialProperty: workerWasm.is_credential_property,
+      redactQueryString: workerWasm.redact_query_string,
+      redactUrlQueryParts: workerWasm.redact_url_query_parts,
+      scrubCredentialValues: workerWasm.scrub_credential_values,
+      scrubErrorMessage: workerWasm.scrub_error_message,
+    };
+    try {
+      for (const sample of credentialSamples) {
+        registerScrubBackend(null);
+        const tsVal = scrubCredentialValues(sample);
+        const tsErr = scrubErrorMessage(sample);
+        registerScrubBackend(rustBackend);
+        expect(scrubCredentialValues(sample)).toBe(tsVal);
+        expect(scrubErrorMessage(sample)).toBe(tsErr);
+      }
+
+      for (const prop of [
+        "password",
+        "client_secret",
+        "apiKey",
+        "access_token",
+        "page_token",
+        "name",
+      ]) {
+        registerScrubBackend(null);
+        const tsProp = isCredentialProperty(prop);
+        registerScrubBackend(rustBackend);
+        expect(isCredentialProperty(prop)).toBe(tsProp);
+      }
+
+      registerScrubBackend(null);
+      const tsQuery = redactQueryString(
+        "token=abc&page_token=p2&code=xyz",
+        "/api/auth/callback",
+      );
+      const tsUrl = redactUrlQueryParts(
+        "https://cubby.invalid/api/auth/callback?code=xyz&page=1#access_token=tok",
+      );
+      registerScrubBackend(rustBackend);
+      expect(
+        redactQueryString(
+          "token=abc&page_token=p2&code=xyz",
+          "/api/auth/callback",
+        ),
+      ).toBe(tsQuery);
+      expect(
+        redactUrlQueryParts(
+          "https://cubby.invalid/api/auth/callback?code=xyz&page=1#access_token=tok",
+        ),
+      ).toEqual(tsUrl);
+
+      // Verify throwing backend falls back cleanly to TS instead of dropping logs.
+      const boom = () => {
+        throw new Error("simulated wasm trap");
+      };
+      registerScrubBackend({
+        isCredentialProperty: boom,
+        redactQueryString: boom,
+        redactUrlQueryParts: boom,
+        scrubCredentialValues: boom,
+        scrubErrorMessage: boom,
+      });
+      expect(scrubCredentialValues("password: hunter")).toBe(
+        "password: [REDACTED]",
+      );
+      expect(isCredentialProperty("client_secret")).toBe(true);
+    } finally {
+      registerScrubBackend(rustBackend);
     }
   });
 });

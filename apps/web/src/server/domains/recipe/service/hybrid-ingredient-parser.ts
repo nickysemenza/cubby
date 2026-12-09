@@ -1,9 +1,9 @@
 import type {
+  AmountExpr,
   IngredientItem,
+  Quantity,
   WAmount,
-  WAmountExpr,
   WIngredient,
-  WQuantity,
 } from "@cubby/recipebridge/worker";
 import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
@@ -86,14 +86,14 @@ const cloneAmount = (amount: ReadonlyDeep<WAmount>): WAmount => ({
     : {}),
 });
 
-const cloneAmountExpr = (expr: ReadonlyDeep<WAmountExpr>): WAmountExpr => ({
+const cloneAmountExpr = (expr: ReadonlyDeep<AmountExpr>): AmountExpr => ({
   terms: expr.terms.map((term) => ({
     measure: cloneAmount(term.measure),
     ...(term.per_unit ? { per_unit: cloneAmount(term.per_unit) } : {}),
   })),
 });
 
-const cloneQuantity = (quantity: ReadonlyDeep<WQuantity>): WQuantity =>
+const cloneQuantity = (quantity: ReadonlyDeep<Quantity>): Quantity =>
   quantity.kind === "none"
     ? { kind: "none" }
     : {
@@ -281,7 +281,7 @@ const convertUnitValue = (
  * additive terms within each equivalent expression.
  */
 export function computeEffectiveAmounts(
-  equivalents: readonly WAmountExpr[],
+  equivalents: readonly AmountExpr[],
 ): WAmount[] {
   const resolved: WAmount[] = [];
   for (const expr of equivalents) {
@@ -375,7 +375,7 @@ function mergeRepairedLine(
     return cloneWIngredient(passA);
   }
 
-  const cleanEquivalents: WAmountExpr[] = repaired.equivalents
+  const cleanEquivalents: AmountExpr[] = repaired.equivalents
     .map((expr) => ({
       terms: expr.terms
         .map((term) => {
@@ -393,7 +393,7 @@ function mergeRepairedLine(
     }))
     .filter((expr) => expr.terms.length > 0);
 
-  const quantity: WQuantity =
+  const quantity: Quantity =
     cleanEquivalents.length === 0
       ? { kind: "none" }
       : {

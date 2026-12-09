@@ -128,8 +128,8 @@ const amountFormatCacheKey = (
   if (!isAmountLike(amount)) return undefined;
   const upper = amount.upper_value ?? "";
   const label =
-    name === "format_amount_labeled" ? `|${String(args[1] ?? "")}` : "";
-  const key = `${name}:${amount.value}|${amount.unit}|${upper}${label}`;
+    name === "format_amount_labeled" ? `\0${String(args[1] ?? "")}` : "";
+  const key = `${name}\0${amount.value}\0${amount.unit}\0${upper}${label}`;
   if (SERVER_RUNTIME && key.length > SERVER_CACHE_KEY_LIMIT) return undefined;
   return key;
 };

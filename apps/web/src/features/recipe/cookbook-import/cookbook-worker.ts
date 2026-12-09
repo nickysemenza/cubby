@@ -72,6 +72,8 @@ const stripUndefined = <T>(value: T): T => {
     return value.map((item: unknown) => stripUndefined(item)) as T;
   }
   if (value !== null && typeof value === "object") {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
       if (v !== undefined) out[k] = stripUndefined(v);

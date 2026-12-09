@@ -36,6 +36,13 @@ fn ascii_re(pat: &str) -> Regex {
         .unwrap_or_else(|_| unreachable!())
 }
 
+fn try_ascii_re(pat: &str) -> Regex {
+    RegexBuilder::new(pat)
+        .unicode(false)
+        .build()
+        .unwrap_or_else(|_| ascii_re(r"$^"))
+}
+
 static PACK_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
     ascii_re(
         r"(?i)\b(?:pack\s+of\s+\d+|case\s+of\s+\d+|box\s+of\s+\d+|set\s+of\s+\d+|\d+\s*-?\s*(?:pack|pk)s?\b|\d+\s*-?\s*(?:ct|count)\b|\d+\s+snack\s+packs?\b|\d+\s*servings?\b)",
@@ -125,7 +132,10 @@ struct Vocabulary {
 }
 
 static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
-    let aliases = crate::conversion::size_unit_aliases();
+    let aliases: Vec<String> = crate::conversion::size_unit_aliases()
+        .into_iter()
+        .filter(|a| a.is_ascii())
+        .collect();
     let alternation = alternation_of(&aliases);
     let matched: Vec<String> = aliases
         .into_iter()
@@ -157,8 +167,8 @@ static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
         })
         .collect::<Vec<_>>()
         .join("|");
-    let worded = ascii_re(&format!(r"(?i)\b(\d+(?:\.\d+)?)\s*({worded_pattern})"));
-    let bare = ascii_re(&format!(
+    let worded = try_ascii_re(&format!(r"(?i)\b(\d+(?:\.\d+)?)\s*({worded_pattern})"));
+    let bare = try_ascii_re(&format!(
         r"\b(\d+(?:\.\d+)?)\s*({})\b",
         alternation_of(&bare_aliases)
     ));
@@ -174,7 +184,7 @@ static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
         })
         .collect::<Vec<_>>()
         .join("|");
-    let range = ascii_re(&format!(r"(?i)\d+\s*-\s*\d+\s*(?:{range_pattern})"));
+    let range = try_ascii_re(&format!(r"(?i)\d+\s*-\s*\d+\s*(?:{range_pattern})"));
 
     Vocabulary {
         worded,

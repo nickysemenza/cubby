@@ -71,6 +71,18 @@ static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// Matches `X-Authorization: Bearer …` / `Proxy-Authorization: Bearer …` in Apple diagnostics
+/// (including CLI preserve mode where short bearer tokens still must be redacted).
+static APPLE_AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    ascii_re(r#"(?im)(\bauthorization\s*:\s*)(?:Bearer|Token|OAuth|Negotiate)\s+[^\s;,"']+"#)
+});
+
+static QUERY_FRAGMENT_RE: LazyLock<Regex> =
+    LazyLock::new(|| ascii_re(r#"(?i)([?&])([A-Za-z0-9_.-]+)=[^\s&#"'<>]*"#));
+
+static APPLE_QUERY_FIELD_RE: LazyLock<Regex> =
+    LazyLock::new(|| ascii_re(r#"[?&][^=&\s"'<>#{}]+=[^&#\s"'<>{}]*"#));
+
 static COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     ascii_re(r#"(?i)(^|[\s"'{,])((?:set-)?cookie["']?\s*:\s*["']?)[^\s=;"']+=[^\r\n"']*"#)
 });
@@ -96,6 +108,12 @@ static VENDOR_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
 static LABELLED_HEAD_RE: LazyLock<Regex> = LazyLock::new(|| {
     ascii_re(
         r#"(?i)(password|passwd|secret|client[_-]?secret|code[_-]?verifier|(?:[A-Za-z0-9_-]*[_-])?api[_-]?key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|authorization|(?:set-)?cookie|set-auth-token)(["']?[ \t]*([:=])[ \t]*)"#,
+    )
+});
+
+static LABELLED_HEAD_MULTILINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    ascii_re(
+        r#"(?i)(password|passwd|secret|client[_-]?secret|code[_-]?verifier|(?:[A-Za-z0-9_-]*[_-])?api[_-]?key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|authorization|(?:set-)?cookie|set-auth-token)(["']?\s*([:=])\s*)"#,
     )
 });
 
@@ -386,13 +404,6 @@ fn is_sql_literal(value: &str) -> bool {
         || value.eq_ignore_ascii_case("false")
 }
 
-fn is_likely_token_value(value: &str) -> bool {
-    value.chars().count() >= 6
-        && value
-            .bytes()
-            .any(|b| b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'+' | b'/' | b'=' | b'-'))
-}
-
 fn is_excluded_column(label: &str, value: &str) -> bool {
     let strip_quotes = |s: &str| -> String {
         s.strip_prefix('"')
@@ -407,14 +418,23 @@ fn is_excluded_column(label: &str, value: &str) -> bool {
     strip_quotes(table) == "excluded" && strip_quotes(col) == strip_quotes(label)
 }
 
-fn scrub_labelled_values(message: &str) -> String {
+fn scrub_labelled_values(message: &str, allow_multiline_ws: bool) -> String {
     let bytes = message.as_bytes();
+    let head_re = if allow_multiline_ws {
+        &*LABELLED_HEAD_MULTILINE_RE
+    } else {
+        &*LABELLED_HEAD_RE
+    };
     let mut out = String::with_capacity(message.len());
     let mut copied = 0_usize;
     let mut cursor = 0_usize;
+    // Memoize the current maximal `is_value_char` run so chains of unredacted
+    // labels (`token:token:token:...`) run in strictly O(N) time instead of O(N^2).
+    let mut cached_span_end = 0_usize;
+    let mut cached_last_token_char: Option<usize> = None;
 
     while cursor < bytes.len() {
-        let Some(caps) = LABELLED_HEAD_RE.captures_at(bytes, cursor) else {
+        let Some(caps) = head_re.captures_at(bytes, cursor) else {
             break;
         };
         let whole = caps.get(0).unwrap_or_else(|| unreachable!());
@@ -487,18 +507,32 @@ fn scrub_labelled_values(message: &str) -> String {
                 cursor = value_start.max(whole.start() + 1);
             }
         } else if is_value_char(first) {
-            let mut i = value_start;
-            while i < bytes.len() && is_value_char(bytes[i]) {
-                i += 1;
+            if value_start >= cached_span_end {
+                let mut i = value_start;
+                let mut last_tok = None;
+                while i < bytes.len() && is_value_char(bytes[i]) {
+                    let b = bytes[i];
+                    if b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'+' | b'/' | b'=' | b'-') {
+                        last_tok = Some(i);
+                    }
+                    i += 1;
+                }
+                cached_span_end = i;
+                cached_last_token_char = last_tok;
             }
+            let i = cached_span_end;
             let value = &message[value_start..i];
+            let byte_len = i - value_start;
+            let likely_token = byte_len >= 6
+                && cached_last_token_char.is_some_and(|p| p >= value_start)
+                && (byte_len >= 24 || value.chars().count() >= 6);
             let sql = starts_with_sql_placeholder(value)
                 || (delimiter == "="
                     && (is_sql_literal(value) || is_excluded_column(label, value)));
             let should_redact = !sql
                 && (delimiter == "="
                     || ANY_VALUE_LABEL_RE.is_match(label.as_bytes())
-                    || is_likely_token_value(value));
+                    || likely_token);
             if should_redact {
                 out.push_str(&message[copied..whole.start()]);
                 out.push_str(label);
@@ -659,11 +693,79 @@ fn replace_bytes_regex(re: &Regex, text: &str, rep: impl regex::bytes::Replacer)
     String::from_utf8_lossy(&replaced).into_owned()
 }
 
+fn replace_secret_query_fragments(text: &str) -> String {
+    if !text.contains('?') && !text.contains('&') {
+        return text.to_owned();
+    }
+    replace_bytes_regex(&QUERY_FRAGMENT_RE, text, |caps: &Captures<'_>| {
+        let whole = caps.get(0).unwrap_or_else(|| unreachable!()).as_bytes();
+        let delim = caps.get(1).unwrap_or_else(|| unreachable!()).as_bytes();
+        let name = caps.get(2).unwrap_or_else(|| unreachable!()).as_bytes();
+        if !PAGINATION_TOKEN_RE.is_match(name) && SECRET_QUERY_PARAM_RE.is_match(name) {
+            let mut out = Vec::with_capacity(delim.len() + name.len() + 11);
+            out.extend_from_slice(delim);
+            out.extend_from_slice(name);
+            out.extend_from_slice(b"=[REDACTED]");
+            out
+        } else {
+            whole.to_vec()
+        }
+    })
+}
+
+/// Apple diagnostic query-field pass: redacts any `[?&]name=value` where the
+/// percent-decoded ASCII-letter-normalized name ends with a credential suffix
+/// (e.g. `?authToken=`, `?subscription-key=`, `?sharedaccesssignature=`),
+/// while preserving pagination tokens (`page_token`, `next_token`, etc.).
+fn replace_apple_query_fields(text: &str) -> String {
+    const SUFFIXES: [&str; 9] = [
+        "token",
+        "key",
+        "secret",
+        "password",
+        "passwd",
+        "signature",
+        "credential",
+        "cookie",
+        "sig",
+    ];
+    if !text.contains('?') && !text.contains('&') {
+        return text.to_owned();
+    }
+    replace_bytes_regex(&APPLE_QUERY_FIELD_RE, text, |caps: &Captures<'_>| {
+        let whole = caps.get(0).unwrap_or_else(|| unreachable!()).as_bytes();
+        let Some(eq_pos) = whole.iter().position(|&b| b == b'=') else {
+            return whole.to_vec();
+        };
+        let encoded = String::from_utf8_lossy(&whole[1..eq_pos]);
+        let decoded = percent_decode_lossy(&encoded).to_ascii_lowercase();
+        if PAGINATION_TOKEN_RE.is_match(decoded.as_bytes()) {
+            return whole.to_vec();
+        }
+        let letters: String = decoded
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .collect();
+        if SUFFIXES.iter().any(|suffix| letters.ends_with(suffix)) {
+            let mut out = Vec::with_capacity(eq_pos + 11);
+            out.extend_from_slice(&whole[..=eq_pos]);
+            out.extend_from_slice(b"[REDACTED]");
+            out
+        } else {
+            whole.to_vec()
+        }
+    })
+}
+
 /// Redact credential-shaped values in plain text (URL userinfo, headers,
 /// Bearer/Basic tokens, query parameters & OAuth callback `code`/`state`,
 /// vendor keys/JWTs, and labelled secrets).
 #[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
 pub fn scrub_credential_values(message: &str) -> String {
+    scrub_credential_values_inner(message, false)
+}
+
+fn scrub_credential_values_inner(message: &str, allow_multiline_ws: bool) -> String {
     let s = replace_bytes_regex(&AUTH_HEADER_RE, message, |caps: &Captures<'_>| {
         let mut out = Vec::new();
         if let Some(g1) = caps.get(1) {
@@ -689,9 +791,10 @@ pub fn scrub_credential_values(message: &str) -> String {
     let s = replace_url_userinfo(&s);
     let s = replace_bytes_regex(&BEARER_RE, &s, &b"$1 [REDACTED]"[..]);
     let s = replace_basic_credentials(&s);
+    let s = replace_secret_query_fragments(&s);
     let s = replace_url_tokens(&s);
     let s = replace_vendor_keys(&s);
-    scrub_labelled_values(&s)
+    scrub_labelled_values(&s, allow_multiline_ws)
 }
 
 /// Scan JSON-quoted string literals (`"..."`) linearly and recursively scrub
@@ -1008,8 +1111,14 @@ fn scrub_diagnostic_text_depth(
     } else {
         redact_echoed_fields(&decoded)
     };
+    let fields = if preserving_response_fields {
+        fields
+    } else {
+        replace_apple_query_fields(&fields)
+    };
 
-    let s = scrub_credential_values(&fields);
+    let s = replace_bytes_regex(&APPLE_AUTH_HEADER_RE, &fields, &b"$1[REDACTED]"[..]);
+    let s = scrub_credential_values_inner(&s, true);
     let s = replace_bytes_regex(&REQUEST_BODY_LINE_RE, &s, &b"$1[REDACTED]"[..]);
     if preserving_response_fields {
         s
@@ -1131,6 +1240,44 @@ mod tests {
                 "https://example.invalid/file?token=synthetic-secret&access%54oken=synthetic-encoded"
             ),
             "https://example.invalid/file?token=[REDACTED]&access%54oken=[REDACTED]"
+        );
+        // Bare query fragments without `?` or `#`.
+        assert_eq!(
+            scrub_credential_values("a=1&x-amz-signature=abc123&sig=xyz&key=secretval"),
+            "a=1&x-amz-signature=[REDACTED]&sig=[REDACTED]&key=[REDACTED]"
+        );
+        // Linear-time guard against pathological unredacted label chains.
+        let chain = "token:".repeat(20_000);
+        assert_eq!(scrub_credential_values(&chain), chain);
+    }
+
+    #[test]
+    fn apple_diagnostic_scrubber_broad_query_multiline_and_preserve_headers() {
+        for q in [
+            "https://example.invalid/x?authToken=s1",
+            "https://example.invalid/x?authtoken=s1",
+            "https://example.invalid/x?private_key=s1",
+            "https://example.invalid/x?subscription-key=s1",
+            "https://example.invalid/x?accesskey=s1",
+            "https://example.invalid/x?apiSecret=s1",
+            "https://example.invalid/x?sessionKey=s1",
+            "https://example.invalid/x?sharedaccesssignature=s1",
+        ] {
+            let clean = scrub_diagnostic_text(q, false);
+            assert!(!clean.contains("=s1"), "leaked secret in {q}: {clean}");
+            assert!(clean.contains("=[REDACTED]"));
+        }
+        assert_eq!(
+            scrub_diagnostic_text("password:\n  hunter2", false),
+            "password:\n  [REDACTED]"
+        );
+        assert_eq!(
+            scrub_diagnostic_text("X-Authorization: Bearer short", true),
+            "X-Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            scrub_diagnostic_text("Proxy-Authorization: Bearer abc", true),
+            "Proxy-Authorization: [REDACTED]"
         );
     }
 

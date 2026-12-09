@@ -10,6 +10,7 @@ import {
   type DecisionRecipeGraph,
   joinLinePath,
   resolveLineChoice,
+  resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
 
 import { getIngredientName } from "../../entity/presentation/recipe-utils";
@@ -25,6 +26,7 @@ const collectSubRecipePrefixes = (
   recipeMap: Readonly<Record<string, DecisionRecipeGraph>>,
   decisions?: RecipeDecisions,
 ): Map<string, string> => {
+  const { resolvedByPath } = resolveRecipeDecisions(root, recipeMap, decisions);
   const prefixes = new Map<string, string>();
   const walk = (
     recipe: DecisionRecipeGraph,
@@ -34,7 +36,9 @@ const collectSubRecipePrefixes = (
     for (const section of recipe.sections) {
       for (const row of section.ingredients) {
         const linePath = joinLinePath(prefix, row.id);
-        const resolved = resolveLineChoice(row, linePath, recipeMap, decisions);
+        const resolved =
+          resolvedByPath.get(linePath) ??
+          resolveLineChoice(row, linePath, recipeMap, decisions);
         if (
           resolved.excluded ||
           resolved.kind !== "recipe" ||

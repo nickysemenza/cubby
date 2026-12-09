@@ -111,6 +111,8 @@ export function queryStringNames(query: string): Set<string> {
  * browser shell (`sentry-scrub.ts`) remains WASM-free before WASM loads.
  */
 export interface ScrubBackend {
+  /** Optional readiness gate so lazy Worker isolates never instantiate WASM for logging alone. */
+  isReady?(): boolean;
   isCredentialProperty(name: string): boolean;
   redactQueryString(
     query: string,
@@ -130,6 +132,12 @@ export function registerScrubBackend(backend: ScrubBackend | null): void {
   activeBackend = backend;
 }
 
+function readyBackend(): ScrubBackend | null {
+  if (!activeBackend) return null;
+  if (activeBackend.isReady && !activeBackend.isReady()) return null;
+  return activeBackend;
+}
+
 /**
  * Redact credential values in a query string or parameter-shaped fragment (no
  * leading `?` or `#`), keeping every other field and each separator's
@@ -142,13 +150,18 @@ export function redactQueryString(
   contextNames: Iterable<string> = [],
   options: { fragment?: boolean } = {},
 ): string {
-  if (activeBackend) {
-    return activeBackend.redactQueryString(
-      query,
-      path,
-      [...contextNames],
-      Boolean(options.fragment),
-    );
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.redactQueryString(
+        query,
+        path,
+        [...contextNames],
+        Boolean(options.fragment),
+      );
+    } catch {
+      // SILENT: a WASM trap/instantiation failure must never break logging or error scrubbing.
+    }
   }
   const oauth = isOAuthQuery(
     new Set([...contextNames, ...queryStringNames(query)]),
@@ -197,8 +210,13 @@ export function redactUrlQueryParts(
   url: string,
   contextNames: Iterable<string> = [],
 ): UrlParts {
-  if (activeBackend) {
-    return activeBackend.redactUrlQueryParts(url, [...contextNames]);
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.redactUrlQueryParts(url, [...contextNames]);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
   }
   const { path, query, fragment } = splitUrl(url);
   // An anchor's names never make the query OAuth; the query's can make the fragment.
@@ -225,7 +243,14 @@ function redactUrlToken(token: string): string {
 
 /** Whether a structured field or JSON property name labels a credential value. */
 export function isCredentialProperty(name: string): boolean {
-  if (activeBackend) return activeBackend.isCredentialProperty(name);
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.isCredentialProperty(name);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   return CREDENTIAL_PROPERTY.test(name);
 }
 
@@ -318,7 +343,14 @@ function isBasicCredential(value: string): boolean {
 }
 
 export function scrubCredentialValues(message: string): string {
-  if (activeBackend) return activeBackend.scrubCredentialValues(message);
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.scrubCredentialValues(message);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   return scrubLabelledValues(
     message
       .replace(
@@ -362,7 +394,14 @@ export function scrubCredentialValues(message: string): string {
 
 /** Preserve complete diagnostics while redacting credential-shaped values. */
 export function scrubErrorMessage(message: string): string {
-  if (activeBackend) return activeBackend.scrubErrorMessage(message);
+  const backend = readyBackend();
+  if (backend) {
+    try {
+      return backend.scrubErrorMessage(message);
+    } catch {
+      // SILENT: fall back to the TS scrubber if WASM is unavailable or trapped.
+    }
+  }
   const scrubStrings = (text: string): string =>
     text.replace(/"(?:[^"\\]|\\[\s\S])*"/gu, (encoded) => {
       try {

@@ -8,10 +8,9 @@ import type {
   WResolvedLineChoice,
 } from "@cubby/recipebridge";
 import type { Amount } from "@cubby/schemas/codec";
-import {
-  type IngredientShortcode,
-  parseShortcodeFor,
-  type RecipeShortcode,
+import type {
+  IngredientShortcode,
+  RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
   DensityQualifier,
@@ -312,12 +311,14 @@ const fromWResolvedLineChoice = (
     ? {
         ...common,
         kind: "ingredient",
-        targetId: parseShortcodeFor("ingredient", resolved.target_id),
+        // SAFETY: round-tripped verbatim from the caller's typed input row or stored decision.
+        targetId: resolved.target_id as IngredientShortcode,
       }
     : {
         ...common,
         kind: "recipe",
-        targetId: parseShortcodeFor("recipe", resolved.target_id),
+        // SAFETY: round-tripped verbatim from the caller's typed input row or stored decision.
+        targetId: resolved.target_id as RecipeShortcode,
       };
 };
 
@@ -359,6 +360,24 @@ export const resolveLineChoice = (
   return fromWResolvedLineChoice(resolved);
 };
 
+type CachedDecisionResult = {
+  recipeMap: Readonly<Record<string, DecisionRecipeGraph>>;
+  decisions: RecipeDecisions | null | undefined;
+  substituteNames:
+    | Map<string, string>
+    | Readonly<Record<string, string>>
+    | undefined;
+  result: {
+    resolvedByPath: Map<string, ResolvedLineChoice>;
+    subRecipePaths: Map<RecipeShortcode, string[]>;
+  };
+};
+
+const recipeDecisionsCache = new WeakMap<
+  DecisionRecipeGraph,
+  CachedDecisionResult
+>();
+
 /**
  * Resolve every active line in a recipe tree and collect sub-recipe occurrence
  * paths in ONE Rust/WASM crossing (`recipebridge::resolve_recipe_decisions`).
@@ -372,6 +391,15 @@ export const resolveRecipeDecisions = (
   resolvedByPath: Map<string, ResolvedLineChoice>;
   subRecipePaths: Map<RecipeShortcode, string[]>;
 } => {
+  const cached = recipeDecisionsCache.get(root);
+  if (
+    cached &&
+    cached.recipeMap === recipeMap &&
+    cached.decisions === decisions &&
+    cached.substituteNames === substituteNames
+  ) {
+    return cached.result;
+  }
   const recipesById = new Map<string, DecisionRecipeGraph>();
   recipesById.set(root.id, root);
   for (const recipe of Object.values(recipeMap)) {
@@ -391,11 +419,19 @@ export const resolveRecipeDecisions = (
   }
   const subRecipePaths = new Map<RecipeShortcode, string[]>();
   for (const entry of output.sub_recipe_paths) {
-    subRecipePaths.set(parseShortcodeFor("recipe", entry.sub_recipe_id), [
+    // SAFETY: round-tripped verbatim from the caller's typed recipe graph.
+    subRecipePaths.set(entry.sub_recipe_id as RecipeShortcode, [
       ...entry.paths,
     ]);
   }
-  return { resolvedByPath, subRecipePaths };
+  const result = { resolvedByPath, subRecipePaths };
+  recipeDecisionsCache.set(root, {
+    recipeMap,
+    decisions,
+    substituteNames,
+    result,
+  });
+  return result;
 };
 
 /**

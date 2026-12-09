@@ -29,7 +29,62 @@ public enum DiagnosticScrubber {
         {
             return parsed
         }
+        // Fallback for containers holding non-JSON Foundation leaves (URL, Date, UUID, etc.)
+        // so one non-JSON leaf can never leak sibling secrets in the same dictionary or array.
+        if let object = value as? [String: Any] {
+            return object.reduce(into: [String: Any]()) { result, entry in
+                let key = entry.key.lowercased()
+                    .replacingOccurrences(of: "_", with: "")
+                    .replacingOccurrences(of: "-", with: "")
+                if Self.shouldRedactKey(
+                    key, inRequest: inRequest, preservingResponseFields: preservingResponseFields)
+                {
+                    result[entry.key] = "[REDACTED]"
+                } else {
+                    let isReq = key == "request" || key == "httprequest"
+                    if isReq && entry.value is String {
+                        result[entry.key] = "[REDACTED]"
+                    } else {
+                        result[entry.key] = scrubDiagnosticValue(
+                            entry.value,
+                            inRequest: inRequest || isReq,
+                            preservingResponseFields: preservingResponseFields)
+                    }
+                }
+            }
+        }
+        if let array = value as? [Any] {
+            return array.map {
+                scrubDiagnosticValue(
+                    $0, inRequest: inRequest, preservingResponseFields: preservingResponseFields)
+            }
+        }
+        if let url = value as? URL {
+            return DiagnosticScrubberFFI.scrubText(
+                url.absoluteString, preservingResponseFields: preservingResponseFields)
+        }
         return value
+    }
+
+    private static let alwaysRedactedKeys: Set<String> = [
+        "password", "passwd", "secret", "clientsecret", "codeverifier", "apikey", "token",
+        "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "authorization", "cookie",
+        "setcookie", "setauthtoken", "credential", "credentials", "requestbody", "requestpayload",
+        "jsonbody",
+    ]
+    private static let unpreservedRedactedKeys: Set<String> = [
+        "input", "payload", "xapikey", "proxyauthorization",
+    ]
+    private static let inRequestRedactedKeys: Set<String> = [
+        "body", "input", "payload", "headers",
+    ]
+
+    private static func shouldRedactKey(
+        _ normalizedKey: String, inRequest: Bool, preservingResponseFields: Bool
+    ) -> Bool {
+        alwaysRedactedKeys.contains(normalizedKey)
+            || (!preservingResponseFields && unpreservedRedactedKeys.contains(normalizedKey))
+            || (inRequest && inRequestRedactedKeys.contains(normalizedKey))
     }
 
     public static func scrubDiagnosticText(_ text: String, preservingResponseFields: Bool = false) -> String {

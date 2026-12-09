@@ -441,9 +441,13 @@ extension FieldEnvelopePresentation {
         }
     }
     public static func instant(_ date: Date, timeZone: TimeZone = .current) -> String {
-        var style = Date.FormatStyle(locale: Locale(identifier: "en_US"), timeZone: timeZone)
-            .month(.abbreviated).day().hour().minute()
-        style.timeZone = timeZone
+        let locale = Locale(identifier: "en_US")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        calendar.timeZone = timeZone
+        let style = Date.FormatStyle(
+            locale: locale, calendar: calendar, timeZone: timeZone
+        ).month(.abbreviated).day().hour().minute()
         return date.formatted(style)
     }
     private static func plural(_ n: Int, _ one: String, _ many: String) -> String {

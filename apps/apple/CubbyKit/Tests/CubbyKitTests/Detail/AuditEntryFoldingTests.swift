@@ -51,6 +51,19 @@ struct AuditEntryFoldingTests {
         #expect(effects.first?.contains("GTIN: 09780306406158") == true)
     }
 
+    @Test func entriesWithProvenanceDoNotFold() throws {
+        var rawA = try #require(try JSONValue(encoding: audit("a", minute: 0)).objectValue)
+        rawA["provenance"] = [
+            "scope": ["kind": "record", "key": "PRD-4K7M"],
+            "version": 1,
+            "inputs": [],
+        ]
+        let a = try JSONValue.object(rawA).decoded(AuditLogEntryOut.self)
+        let b = try audit("b", minute: 1)
+        let groups = AuditEntryFolding.fold([a, b])
+        #expect(groups.count == 2)
+    }
+
     private func audit(
         _ key: String, minute: Int, action: String = "update", id: String = "PRD-4K7M",
         user: String = "user-a", channel: String = "web", field: String = "name"

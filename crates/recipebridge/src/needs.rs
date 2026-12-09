@@ -22,12 +22,13 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+use crate::WAmount;
 use crate::costing::WRowKind;
 use crate::decisions::{
     PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
     has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
 };
-use crate::{WAmount, WQuantity};
+use ingredient::Quantity;
 
 /// One flattened section-ingredient row. Sections carry no meaning here, so the
 /// caller flattens them away.
@@ -48,8 +49,8 @@ pub struct WNeedsRow {
     /// `per_unit` container sizes). When present and measured, overrides
     /// `amounts` via `effective_measures()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<Quantity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
@@ -268,8 +269,8 @@ pub struct WYieldFractionInput {
     #[serde(default)]
     pub amounts: Vec<WAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional, type = "WQuantity | null"))]
-    pub quantity: Option<WQuantity>,
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "Quantity | null"))]
+    pub quantity: Option<Quantity>,
 }
 
 /// Exactly one of `fraction` / `reason` is present. `fraction` is batches of the
@@ -309,7 +310,7 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 /// Resolve effective `WAmount`s for a row or yield-fraction input: structured
 /// v2 `quantity` (summing additive terms & multiplying `count * per_unit`) when
 /// measured, else flat `amounts`.
-fn resolve_row_amounts(quantity: Option<&WQuantity>, amounts: &[WAmount]) -> Vec<WAmount> {
+fn resolve_row_amounts(quantity: Option<&Quantity>, amounts: &[WAmount]) -> Vec<WAmount> {
     if let Some(q) = quantity {
         let eff = q.effective_measures();
         if !eff.is_empty() {

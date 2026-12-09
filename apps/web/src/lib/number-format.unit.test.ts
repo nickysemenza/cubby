@@ -27,9 +27,24 @@ describe("formatCurrency", () => {
     expect(formatCurrency(-0.004)).toBe("-<$0.01");
     expect(formatCurrency(0.005)).toBe("<$0.01");
     expect(formatCurrency(-0.005)).toBe("-<$0.01");
+    expect(formatCurrency(0.0099)).toBe("<$0.01");
+    expect(formatCurrency(0.01)).toBe("$0.01");
+    expect(formatCurrency(-0.01)).toBe("-$0.01");
     expect(formatCurrency(1.005)).toBe("$1.01");
+    expect(formatCurrency(2.675)).toBe("$2.68");
+    expect(formatCurrency(-2.675)).toBe("-$2.68");
+    expect(formatCurrency(1.995)).toBe("$2.00");
+    expect(formatCurrency(9.995)).toBe("$10.00");
+    expect(formatCurrency(99.995)).toBe("$100.00");
+    expect(formatCurrency(999.995)).toBe("$1,000.00");
+    expect(formatCurrency(999_999.995)).toBe("$1,000,000.00");
     expect(formatCurrency(0.0004, 4)).toBe("$0.0004");
     expect(formatCurrency(0.00001, 4)).toBe("<$0.0001");
+    expect(formatCurrency(Number.MIN_VALUE)).toBe("<$0.01");
+    expect(formatCurrency(Number.EPSILON)).toBe("<$0.01");
+    expect(formatCurrency(1e21)).toBe("$1,000,000,000,000,000,000,000.00");
+    expect(formatCurrency(1.5e21)).toBe("$1,500,000,000,000,000,000,000.00");
+    expect(formatCurrency(Number.MIN_VALUE, 324)).toMatch(/^\$0\.0+5$/);
   });
 
   it("respects custom decimals and minimumFractionDigits", () => {
@@ -39,6 +54,13 @@ describe("formatCurrency", () => {
     expect(formatCurrency(1.23456, 6, { minimumFractionDigits: 4 })).toBe(
       "$1.23456",
     );
+    expect(formatCurrency(1.2, 1, { minimumFractionDigits: 3 })).toBe("$1.200");
+    expect(formatCurrency(1.2, 0, { minimumFractionDigits: 2 })).toBe("$1.20");
+    // Quantum boundaries: every 10^-d quantum stays >= quantum, never "<".
+    for (let digits = 0; digits <= 6; digits += 1) {
+      const quantum = Number(`1e-${digits}`);
+      expect(formatCurrency(quantum, digits)).not.toContain("<");
+    }
   });
 });
 

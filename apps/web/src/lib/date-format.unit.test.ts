@@ -128,4 +128,49 @@ describe("formatPlainDate edge cases", () => {
   ])("leaves invalid %j unchanged", (value) => {
     expect(formatPlainDate(value)).toBe(value);
   });
+
+  it("handles every day of leap and common years consistently", () => {
+    const months = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    for (const year of [2024, 2026, 1900, 2000]) {
+      const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+      const daysInMonth = [
+        31,
+        leap ? 29 : 28,
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+      ];
+      for (let month = 1; month <= 12; month += 1) {
+        const maxDay = daysInMonth[month - 1]!;
+        for (let day = 0; day <= 32; day += 1) {
+          const value = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+          const expected =
+            day >= 1 && day <= maxDay
+              ? `${months[month - 1]} ${day}, ${year}`
+              : value;
+          expect(formatPlainDate(value)).toBe(expected);
+        }
+      }
+    }
+  });
 });

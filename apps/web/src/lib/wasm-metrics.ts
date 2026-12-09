@@ -74,13 +74,3 @@ export function recordWasmMeasurementTo(
   metrics.durationMs += durationMs;
   metrics.methods.set(name, (metrics.methods.get(name) ?? 0) + 1);
 }
-
-export function recordWasmMeasurement(
-  name: string,
-  durationMs: number,
-  failed: boolean,
-): void {
-  const metrics = store?.getStore()?.metrics;
-  if (!metrics) return;
-  recordWasmMeasurementTo(metrics, name, durationMs, failed);
-}

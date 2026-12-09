@@ -30,6 +30,7 @@ import {
   type DecisionRecipeGraph,
   type ResolvedLineChoice,
   resolveLineChoice,
+  resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
 import type { RecipeTotalsGap } from "~/lib/recipe-totals-gaps";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
@@ -235,6 +236,16 @@ export const RecipeIngredientList: React.FC<{
     [costing, baseId],
   );
 
+  const resolvedByPath = useMemo(() => {
+    if (!rootRecipe) return null;
+    return resolveRecipeDecisions(
+      rootRecipe,
+      recipeMap,
+      decisions,
+      substituteNames,
+    ).resolvedByPath;
+  }, [rootRecipe, recipeMap, decisions, substituteNames]);
+
   // Bake the scaling % + base flag + resolved choice into each row so
   // re-anchoring or option toggling changes `row.original` and re-renders the
   // memoized RTable rows.
@@ -245,19 +256,16 @@ export const RecipeIngredientList: React.FC<{
         nutrition: scaleNutrition(r.nutrition, nutritionFactor),
         scalingPct: scalingPct.get(r.id) ?? null,
         isScalingBase: r.id === baseId,
-        resolved: resolveLineChoice(
-          r,
-          r.id,
-          recipeMap,
-          decisions,
-          substituteNames,
-        ),
+        resolved:
+          resolvedByPath?.get(r.id) ??
+          resolveLineChoice(r, r.id, recipeMap, decisions, substituteNames),
       })),
     [
       costing,
       scalingPct,
       baseId,
       nutritionFactor,
+      resolvedByPath,
       recipeMap,
       decisions,
       substituteNames,

@@ -3,8 +3,10 @@
 //!
 //! Algorithm parity with `PerceptualHash64` / `HashIndex` (revision 1):
 //! - 32×32 sRGB RGBA -> BT.601 luminance (`0.299 R + 0.587 G + 0.114 B`)
-//! - 8×8 low-frequency unnormalized 2D DCT-II computed via separable 1D+1D passes
-//!   (10,240 multiply-adds instead of 65,536)
+//! - 8×8 low-frequency unnormalized 2D DCT-II using the exact 4-loop summation
+//!   order (`gray[y*32 + x] * cos[u][x] * cos[v][y]`) so floating-point rounding
+//!   noise on symmetric/solid images stays 100% bit-for-bit identical to rev-1
+//!   stored hashes
 //! - Median threshold `(sorted[31] + sorted[32]) / 2.0`, MSB-first 64-bit mask
 //! - Candidate matching uses `MAX_CANDIDATE_DISTANCE = 6` with 7 disjoint bit
 //!   slices (`10 + 9*6 = 64` bits). By the pigeonhole principle, any two 64-bit
@@ -42,35 +44,28 @@ pub fn perceptual_hash_rgba32(rgba: &[u8]) -> Option<u64> {
     }
     let cos = &*COSINE_TABLE;
 
-    // Pass 1: luminance + horizontal 1D DCT (32 rows × 8 horizontal freqs).
-    let mut row_dct = [[0.0_f64; DCT_SIZE]; SAMPLE_SIZE];
-    for (y, row_out) in row_dct.iter_mut().enumerate() {
-        let mut gray_row = [0.0_f64; SAMPLE_SIZE];
-        let row_base = y * SAMPLE_SIZE * 4;
-        for (x, gray) in gray_row.iter_mut().enumerate() {
-            let px = row_base + x * 4;
-            *gray = 0.299 * f64::from(rgba[px])
-                + 0.587 * f64::from(rgba[px + 1])
-                + 0.114 * f64::from(rgba[px + 2]);
-        }
-        for (u, cell) in row_out.iter_mut().enumerate() {
-            let cos_u = &cos[u];
-            let mut sum = 0.0_f64;
-            for x in 0..SAMPLE_SIZE {
-                sum += gray_row[x] * cos_u[x];
-            }
-            *cell = sum;
-        }
+    let mut gray = [0.0_f64; SAMPLE_SIZE * SAMPLE_SIZE];
+    for (idx, cell) in gray.iter_mut().enumerate() {
+        let px = idx * 4;
+        *cell = 0.299 * f64::from(rgba[px])
+            + 0.587 * f64::from(rgba[px + 1])
+            + 0.114 * f64::from(rgba[px + 2]);
     }
 
-    // Pass 2: vertical 1D DCT (8 vertical freqs × 8 horizontal freqs).
-    let mut coefficients = [0.0_f64; 64];
+    // Preserve the exact rev-1 4-loop summation order (`gray * cos[u][x] * cos[v][y]`)
+    // so near-zero coefficients on flat/step/symmetric images hash bit-for-bit identically.
+    let mut coefficients = [0.0_f64; DCT_SIZE * DCT_SIZE];
     for v in 0..DCT_SIZE {
         let cos_v = &cos[v];
         for u in 0..DCT_SIZE {
+            let cos_u = &cos[u];
             let mut sum = 0.0_f64;
             for y in 0..SAMPLE_SIZE {
-                sum += row_dct[y][u] * cos_v[y];
+                let row = &gray[y * SAMPLE_SIZE..(y + 1) * SAMPLE_SIZE];
+                let cv = cos_v[y];
+                for x in 0..SAMPLE_SIZE {
+                    sum += row[x] * cos_u[x] * cv;
+                }
             }
             coefficients[v * DCT_SIZE + u] = sum;
         }
@@ -248,6 +243,17 @@ impl MihTable {
     #[inline]
     fn for_each_within(&self, query_hash: u64, max_dist: u32, mut visit: impl FnMut(u32, u32)) {
         if self.hashes.is_empty() {
+            return;
+        }
+        // Pigeonhole exactness holds for 7 disjoint slices up to `MAX_CANDIDATE_DISTANCE` (6);
+        // fall back to linear scan for larger radii so callers never get silent under-recall.
+        if max_dist > MAX_CANDIDATE_DISTANCE {
+            for (pos, &h) in self.hashes.iter().enumerate() {
+                let dist = (query_hash ^ h).count_ones();
+                if dist <= max_dist {
+                    visit(self.entry_indices[pos], dist);
+                }
+            }
             return;
         }
         // Check each of the 7 slices; deduplicate multi-slice hits cheaply by
@@ -527,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn separable_dct_matches_naive_4_loop_dct() {
+    fn dct_matches_rev1_golden_and_edge_images() {
         let mut rgba = vec![255_u8; 32 * 32 * 4];
         for y in 0..32 {
             for x in 0..32 {
@@ -537,9 +543,32 @@ mod tests {
                 rgba[idx + 2] = ((x * 11 + y * 5 + 90) % 256) as u8;
             }
         }
-        let fast = perceptual_hash_rgba32(&rgba).unwrap();
-        let naive = brute_force_dct(&rgba);
-        assert_eq!(fast, naive);
+        assert_eq!(
+            perceptual_hash_rgba32(&rgba).unwrap(),
+            brute_force_dct(&rgba)
+        );
+
+        // Sharp 32x32 step, solid white, and mirror-symmetric inputs must match
+        // the rev-1 naive 4-loop summation order bit-for-bit.
+        let mut step = vec![255_u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..16 {
+                let idx = (y * 32 + x) * 4;
+                step[idx] = 0;
+                step[idx + 1] = 0;
+                step[idx + 2] = 0;
+            }
+        }
+        assert_eq!(
+            perceptual_hash_rgba32(&step).unwrap(),
+            brute_force_dct(&step)
+        );
+
+        let solid = vec![255_u8; 32 * 32 * 4];
+        assert_eq!(
+            perceptual_hash_rgba32(&solid).unwrap(),
+            brute_force_dct(&solid)
+        );
     }
 
     #[test]

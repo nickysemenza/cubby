@@ -14,11 +14,10 @@
 //! `ServingsRange`, and `RecipeTimes`.
 
 use ingredient::{
-    AmountExpr, Confidence, Decomposition, DensityQualifier, DriftField, Field, IngredientItem,
-    ItemsRelation, MeasuredQuantity, PARSER_VERSION, ParseDrift, ParseNotes, ParsedRecipeYield,
-    PlusExtra, Quantity, QuantityTerm, SubRecipeHint, YieldUnitKind as IngYieldUnitKind,
-    canonicalize_ingredient_name as canonicalize_name_str, decompose as decompose_str,
-    default_parser, from_str as parse_ingredient_str,
+    Confidence, Decomposition, DensityQualifier, DriftField, Field, IngredientItem, ItemsRelation,
+    PARSER_VERSION, ParseDrift, ParseNotes, ParsedRecipeYield, Quantity, SubRecipeHint,
+    YieldUnitKind as IngYieldUnitKind, canonicalize_ingredient_name as canonicalize_name_str,
+    decompose as decompose_str, default_parser, from_str as parse_ingredient_str,
     ingredient::Ingredient,
     parse_drift as compute_parse_drift, parse_yield as parse_yield_raw,
     rich_text::{Chunk, RichParser},
@@ -97,172 +96,6 @@ impl WParseNotes {
     }
 }
 
-/// One term inside an additive [`WAmountExpr`] (mirrors `QuantityTerm`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WQuantityTerm {
-    pub measure: WAmount,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub per_unit: Option<WAmount>,
-}
-
-impl From<QuantityTerm> for WQuantityTerm {
-    fn from(t: QuantityTerm) -> Self {
-        let QuantityTerm { measure, per_unit } = t;
-        Self {
-            measure: WAmount::from(measure),
-            per_unit: per_unit.map(WAmount::from),
-        }
-    }
-}
-
-impl WQuantityTerm {
-    pub(crate) fn to_quantity_term(&self) -> QuantityTerm {
-        QuantityTerm {
-            measure: self.measure.to_measure(),
-            per_unit: self.per_unit.as_ref().map(WAmount::to_measure),
-        }
-    }
-}
-
-/// One measurement expression composed of additive [`WQuantityTerm`]s (mirrors `AmountExpr`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WAmountExpr {
-    pub terms: Vec<WQuantityTerm>,
-}
-
-impl From<AmountExpr> for WAmountExpr {
-    fn from(e: AmountExpr) -> Self {
-        let AmountExpr { terms } = e;
-        Self {
-            terms: terms.into_iter().map(WQuantityTerm::from).collect(),
-        }
-    }
-}
-
-impl WAmountExpr {
-    pub(crate) fn to_amount_expr(&self) -> AmountExpr {
-        AmountExpr {
-            terms: self
-                .terms
-                .iter()
-                .map(WQuantityTerm::to_quantity_term)
-                .collect(),
-        }
-    }
-}
-
-/// Structured trailing extra/surplus phrase (mirrors `PlusExtra`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WPlusExtra {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub amount: Option<WAmountExpr>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
-}
-
-impl From<PlusExtra> for WPlusExtra {
-    fn from(p: PlusExtra) -> Self {
-        let PlusExtra {
-            text,
-            amount,
-            purpose,
-        } = p;
-        Self {
-            text,
-            amount: amount.map(WAmountExpr::from),
-            purpose,
-        }
-    }
-}
-
-impl WPlusExtra {
-    pub(crate) fn to_plus_extra(&self) -> PlusExtra {
-        PlusExtra {
-            text: self.text.clone(),
-            amount: self.amount.as_ref().map(WAmountExpr::to_amount_expr),
-            purpose: self.purpose.clone(),
-        }
-    }
-}
-
-/// A measured ingredient quantity (mirrors `MeasuredQuantity`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-pub struct WMeasuredQuantity {
-    pub equivalents: Vec<WAmountExpr>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub divided: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plus_extra: Option<WPlusExtra>,
-}
-
-impl From<MeasuredQuantity> for WMeasuredQuantity {
-    fn from(m: MeasuredQuantity) -> Self {
-        let MeasuredQuantity {
-            equivalents,
-            divided,
-            plus_extra,
-        } = m;
-        Self {
-            equivalents: equivalents.into_iter().map(WAmountExpr::from).collect(),
-            divided,
-            plus_extra: plus_extra.map(WPlusExtra::from),
-        }
-    }
-}
-
-impl WMeasuredQuantity {
-    pub(crate) fn to_measured_quantity(&self) -> MeasuredQuantity {
-        MeasuredQuantity {
-            equivalents: self
-                .equivalents
-                .iter()
-                .map(WAmountExpr::to_amount_expr)
-                .collect(),
-            divided: self.divided,
-            plus_extra: self.plus_extra.as_ref().map(WPlusExtra::to_plus_extra),
-        }
-    }
-}
-
-/// Top-level typed v2 quantity (`none` | `measured`) mirroring `ingredient::Quantity`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum WQuantity {
-    #[default]
-    None,
-    Measured(WMeasuredQuantity),
-}
-
-impl From<Quantity> for WQuantity {
-    fn from(q: Quantity) -> Self {
-        match q {
-            Quantity::None => Self::None,
-            Quantity::Measured(m) => Self::Measured(WMeasuredQuantity::from(m)),
-        }
-    }
-}
-
-impl WQuantity {
-    pub(crate) fn to_quantity(&self) -> Quantity {
-        match self {
-            Self::None => Quantity::None,
-            Self::Measured(m) => Quantity::Measured(m.to_measured_quantity()),
-        }
-    }
-
-    /// Resolve effective measures (summing additive terms and multiplying
-    /// container counts by `per_unit`).
-    pub(crate) fn effective_measures(&self) -> Vec<Measure> {
-        self.to_quantity().effective_measures()
-    }
-}
-
 /// A parsed v2 ingredient (mirrors `ingredient::Ingredient` plus resolved `effective_amounts`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
@@ -271,7 +104,7 @@ pub struct WIngredient {
     pub raw: String,
     pub items: Vec<IngredientItem>,
     pub items_relation: ItemsRelation,
-    pub quantity: WQuantity,
+    pub quantity: Quantity,
     /// Resolved measures computed via `ingredient.effective_measures()` (summing
     /// additive terms and multiplying container counts by `per_unit`).
     pub effective_amounts: Vec<WAmount>,
@@ -313,7 +146,7 @@ impl WIngredient {
             raw: self.raw.clone(),
             items: self.items.clone(),
             items_relation: self.items_relation,
-            quantity: self.quantity.to_quantity(),
+            quantity: self.quantity.clone(),
             modifier: self.modifier.clone(),
             optional: self.optional,
             usage: self.usage,
@@ -346,7 +179,7 @@ impl From<Ingredient> for WIngredient {
             raw,
             items,
             items_relation,
-            quantity: WQuantity::from(quantity),
+            quantity,
             effective_amounts,
             modifier,
             optional,

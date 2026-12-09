@@ -50,6 +50,132 @@ public enum RecipeScaling {
         return CubbyFFI.scaleAndFormatAmountGroups(
             groups: groups.map { $0.map(\.ffi) }, factor: factor)
     }
+
+    /// Scale a single nutrition/cost estimate by `factor` (or `[factor, upperFactor]`) via Rust
+    /// (`recipebridge::scale_estimate`).
+    public static func scaleEstimate(
+        _ estimate: MeasureEstimate, by factor: Double, upperFactor: Double? = nil
+    ) -> MeasureEstimate {
+        guard let record = estimate.ffiRecord else { return estimate }
+        return MeasureEstimate(
+            ffiRecord: CubbyFFI.scaleEstimate(
+                estimate: record, lowerFactor: factor, upperFactor: upperFactor))
+    }
+
+    /// Scale a cost + nutrition totals map by `factor` (or `[factor, upperFactor]`) in one FFI
+    /// crossing (`recipebridge::scale_nutrition_totals`).
+    public static func scaleNutritionTotals(
+        cost: MeasureEstimate,
+        nutrition: [String: MeasureEstimate],
+        by factor: Double,
+        upperFactor: Double? = nil
+    ) -> (cost: MeasureEstimate, nutrition: [String: MeasureEstimate]) {
+        guard let costRecord = cost.ffiRecord else { return (cost, nutrition) }
+        let named: [NamedEstimateRecord] = nutrition.compactMap { code, est in
+            est.ffiRecord.map { NamedEstimateRecord(code: code, estimate: $0) }
+        }
+        let scaled = CubbyFFI.scaleNutritionTotals(
+            totals: NutritionTotalsRecord(cost: costRecord, nutrition: named),
+            lowerFactor: factor,
+            upperFactor: upperFactor)
+        var outNutrition = nutrition
+        for item in scaled.nutrition {
+            outNutrition[item.code] = MeasureEstimate(ffiRecord: item.estimate)
+        }
+        return (MeasureEstimate(ffiRecord: scaled.cost), outNutrition)
+    }
+}
+
+extension MeasureEstimate {
+    fileprivate var ffiRecord: MeasureEstimateRecord? {
+        switch self {
+        case .complete(let known):
+            .complete(
+                lower: known.lower,
+                upper: known.upper,
+                coverage: EstimateCoverage(
+                    covered: UInt32(known.coverage.covered),
+                    total: UInt32(known.coverage.total),
+                    inferredZero: UInt32(known.coverage.inferredZero ?? 0)))
+        case .partial(let known):
+            .partial(
+                lower: known.lower,
+                upper: known.upper,
+                coverage: EstimateCoverage(
+                    covered: UInt32(known.coverage.covered),
+                    total: UInt32(known.coverage.total),
+                    inferredZero: UInt32(known.coverage.inferredZero ?? 0)))
+        case .unavailable(let unavailable):
+            .unavailable(
+                reason: {
+                    switch unavailable.reason {
+                    case .noData: .noData
+                    case .yieldMissing: .yieldMissing
+                    case .empty: .empty
+                    case .notApplicable: .notApplicable
+                    case .unrecognized: .noData
+                    }
+                }(),
+                coverage: unavailable.coverage.map {
+                    EstimateCoverage(
+                        covered: UInt32($0.covered),
+                        total: UInt32($0.total),
+                        inferredZero: UInt32($0.inferredZero ?? 0))
+                })
+        case .pending(let pending):
+            .pending(reason: pending.reason == .totalsStale ? .totalsStale : .totalsMissing)
+        case .unrecognized:
+            nil
+        }
+    }
+
+    fileprivate init(ffiRecord: MeasureEstimateRecord) {
+        switch ffiRecord {
+        case .complete(let lower, let upper, let cov):
+            self = .complete(
+                .init(
+                    status: .complete,
+                    lower: lower,
+                    upper: upper,
+                    coverage: .init(
+                        covered: Int(cov.covered),
+                        total: Int(cov.total),
+                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero))))
+        case .partial(let lower, let upper, let cov):
+            self = .partial(
+                .init(
+                    status: .partial,
+                    lower: lower,
+                    upper: upper,
+                    coverage: .init(
+                        covered: Int(cov.covered),
+                        total: Int(cov.total),
+                        inferredZero: cov.inferredZero == 0 ? nil : Int(cov.inferredZero))))
+        case .unavailable(let reason, let cov):
+            let mappedReason: MeasureEstimateUnavailableReason =
+                switch reason {
+                case .noData: .noData
+                case .yieldMissing: .yieldMissing
+                case .empty: .empty
+                case .notApplicable: .notApplicable
+                }
+            self = .unavailable(
+                .init(
+                    status: .unavailable,
+                    reason: mappedReason,
+                    coverage: cov.map {
+                        .init(
+                            covered: Int($0.covered),
+                            total: Int($0.total),
+                            inferredZero: $0.inferredZero == 0 ? nil : Int($0.inferredZero))
+                    }))
+        case .pending(let reason):
+            self = .pending(
+                .init(
+                    status: .pending,
+                    reason: reason == .totalsStale ? .totalsStale : .totalsMissing))
+        }
+    }
 }
 
 /// A recipe detail row read for cooking: ingredient lines per section and the instructions as one
@@ -127,7 +253,32 @@ public struct RecipeCookPlan: Sendable, Equatable {
 
     /// One ingredient line at `factor`: `4 cup (500 g) flour, sifted`.
     public func line(_ line: IngredientLine, factor: Double) -> String {
-        let printed = RecipeScaling.scaleAndFormat(line.amounts, by: factor)
+        Self.formatLine(line, printedAmounts: RecipeScaling.scaleAndFormat(line.amounts, by: factor))
+    }
+
+    /// Format every ingredient line in `section` in ONE FFI crossing.
+    public func lines(for section: Section, factor: Double) -> [String] {
+        let printedGroups = RecipeScaling.scaleAndFormatGroups(
+            section.ingredients.map(\.amounts), by: factor)
+        return zip(section.ingredients, printedGroups).map { line, printed in
+            Self.formatLine(line, printedAmounts: printed)
+        }
+    }
+
+    /// Format every ingredient line across all sections in ONE FFI crossing, keyed by `line.id`.
+    public func allLines(factor: Double) -> [Int: String] {
+        let allIngredients = sections.flatMap(\.ingredients)
+        let printedGroups = RecipeScaling.scaleAndFormatGroups(
+            allIngredients.map(\.amounts), by: factor)
+        var out: [Int: String] = [:]
+        out.reserveCapacity(allIngredients.count)
+        for (line, printed) in zip(allIngredients, printedGroups) {
+            out[line.id] = Self.formatLine(line, printedAmounts: printed)
+        }
+        return out
+    }
+
+    private static func formatLine(_ line: IngredientLine, printedAmounts printed: [String]) -> String {
         var parts: [String] = []
         if let primary = printed.first { parts.append(primary) }
         if printed.count > 1 { parts.append("(\(printed.dropFirst().joined(separator: ", ")))") }
