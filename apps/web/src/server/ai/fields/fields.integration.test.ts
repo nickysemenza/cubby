@@ -67,7 +67,7 @@ import {
   fieldsReconciler,
   loadFieldPrecedents,
 } from "./reconciler";
-import { applyFieldAuthorityAction } from "./repo/field-actions";
+import { applyDirectFieldAuthorityAction } from "./repo/direct-field-actions";
 import { fieldAnswer, type FieldAnswer } from "./repo/field-answer";
 import { readFieldGuess } from "./repo/field-origin";
 import { fieldsPlans } from "./repo/plan";
@@ -576,7 +576,7 @@ describe("fields scope", () => {
       VALUES (${scope.kind}, ${scope.key}, ${"catalog"}, 'synthetic exhaustion', 5, now() + interval '1 hour')
       ON CONFLICT ("scopeKind", "scopeKey") DO UPDATE SET attempts = 5, "availableAt" = excluded."availableAt"
     `);
-    await applyFieldAuthorityAction(ctx.db, ctx.actor, {
+    await applyDirectFieldAuthorityAction(ctx.db, ctx.actor, {
       ...field,
       action: "clear",
     });
@@ -618,7 +618,7 @@ describe("fields scope", () => {
     // answer never replaces it.
     expect(await stored(id)).toEqual({ kind: "household", emoji: "🛠️" });
 
-    await applyFieldAuthorityAction(ctx.db, ctx.actor, {
+    await applyDirectFieldAuthorityAction(ctx.db, ctx.actor, {
       entity: "project",
       id: created.output.id,
       field: "emoji",

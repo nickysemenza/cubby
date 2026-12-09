@@ -194,11 +194,11 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   machinery_read: {
     description:
-      "Read the household work schedule, grouped backlog and next eligible targets, or inspect a record’s gaps, Answers, Decisions and owed Asks.",
+      "Read the household pulse, background work, scheduled jobs and open Needs you questions.",
   },
   machinery: {
     description:
-      "Record the Decisions offered by a record's gaps or approve its exact drift proposal.",
+      "Answer open Needs you questions with one of their offered actions, or run one ready background work item now.",
   },
   activity: { description: "What changed recently, and what needs fixing." },
   ai: {

@@ -1,5 +1,4 @@
 import { machineryCostLabel } from "@cubby/schemas/field-envelope-presentation";
-import type { RunWork } from "@cubby/schemas/kernel/work";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import type { RunWorkPhase } from "@cubby/schemas/run-work-progress";
 import { useMutation } from "@tanstack/react-query";
@@ -56,12 +55,10 @@ const jumpTo = (id: string) =>
  */
 export function RunHealthHeader({
   run,
-  machinery,
   workPhase,
   now,
 }: {
   run: RunDetail;
-  machinery: RunWork | undefined;
   /** The record's current work phase, for the active-work estimate. */
   workPhase: RunWorkPhase | null;
   now: number;
@@ -104,7 +101,7 @@ export function RunHealthHeader({
         facts={livenessFacts(health, workPhase, now)}
       />
       <RunCostStrip cost={health.cost} />
-      <RunRecovery run={run} machinery={machinery} />
+      <RunRecovery run={run} />
     </div>
   );
 }
@@ -261,7 +258,7 @@ interface Recovery {
   preflight: string;
 }
 
-function recoveriesFor(run: RunDetail, machinery: RunWork | undefined) {
+function recoveriesFor(run: RunDetail) {
   const { health } = run;
   const recoveries: Recovery[] = [];
   if (run.status.startsWith("paused"))
@@ -289,24 +286,11 @@ function recoveriesFor(run: RunDetail, machinery: RunWork | undefined) {
             : "Wakes this Run's waiting work now; nothing already finished runs again.",
     });
   const passes = failedPasses(health).length;
-  const asks =
-    machinery?.asks.filter((ask) => ask.stage === "stuck").length ?? 0;
-  if (health.verdict !== "ended" && passes + asks > 0)
+  if (health.verdict !== "ended" && passes > 0)
     recoveries.push({
       action: "retry_failed_slice",
       label: "Retry failed slice",
-      preflight: `Re-admits ${[
-        passes
-          ? `${formatCount(passes)} failed ${passes === 1 ? "pass" : "passes"}`
-          : null,
-        asks
-          ? `${formatCount(asks)} failed ${asks === 1 ? "ask" : "asks"}`
-          : null,
-      ]
-        .filter((part) => part !== null)
-        .join(
-          " and ",
-        )} for this Run with fresh attempts; finished work is kept.`,
+      preflight: `Re-admits ${formatCount(passes)} failed ${passes === 1 ? "pass" : "passes"} for this Run with fresh attempts; finished work is kept.`,
     });
   return recoveries;
 }
@@ -330,13 +314,7 @@ function errorText(run: RunDetail): string | null {
  * One-click recovery, each preflighted: the first click says exactly what
  * will happen and the second runs it. Inspect and Copy change nothing.
  */
-function RunRecovery({
-  run,
-  machinery,
-}: {
-  run: RunDetail;
-  machinery: RunWork | undefined;
-}) {
+function RunRecovery({ run }: { run: RunDetail }) {
   const [armed, setArmed] = useState<RecoveryAction | null>(null);
   const control = useMutation(
     runOperations.control.mutationOptions({
@@ -346,7 +324,7 @@ function RunRecovery({
       },
     }),
   );
-  const recoveries = recoveriesFor(run, machinery);
+  const recoveries = recoveriesFor(run);
   const pending = recoveries.find((item) => item.action === armed);
   const error = errorText(run);
   const tool = run.health.lastTool;

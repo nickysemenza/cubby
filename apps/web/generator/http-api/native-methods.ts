@@ -9,10 +9,11 @@ export const CLIENT_PASSTHROUGH_METHODS = {
   "observability.recordTrace": { method: "recordTrace", doc: null },
   "search.photos": { method: "searchPhotos", doc: null },
   "search.documents": { method: "searchDocuments", doc: null },
-  "machinery.read": { method: "readMachinery", doc: null },
   "machinery.decide": { method: "decideMachinery", doc: null },
-  "machinery.previewDrift": { method: "previewMachineryDrift", doc: null },
-  "machinery.approveDrift": { method: "approveMachineryDrift", doc: null },
+  "fieldAuthority.apply": {
+    method: "applyFieldAuthority",
+    doc: "Keep Cubby's value, clear a wrong one, or let Cubby decide a field.",
+  },
   "fieldExplanation.imageChain": {
     method: "displayImageChain",
     doc: "View a record's display-image sources in precedence order without editing them.",

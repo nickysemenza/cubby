@@ -1,5 +1,5 @@
 import { fieldAuthorityContract } from "~/contracts/field-authority.contract";
-import { applyFieldAuthorityAction } from "~/server/ai/fields/repo/field-actions";
+import { applyDirectFieldAuthorityAction } from "~/server/ai/fields/repo/direct-field-actions";
 import { readFieldGuess } from "~/server/ai/fields/repo/field-origin";
 import {
   readResearchBasis,
@@ -23,7 +23,7 @@ export const fieldAuthorityHandlers = implementOperationDomain(
       ),
     }),
     apply: (context, input) =>
-      applyFieldAuthorityAction(context.db, context.actorContext, input),
+      applyDirectFieldAuthorityAction(context.db, context.actorContext, input),
     researchBasis: (context, input) => readResearchBasis(context.db, input),
     research: (context, input) =>
       recordFieldResearch(

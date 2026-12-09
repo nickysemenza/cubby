@@ -1,6 +1,5 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { shortcode } from "@cubby/schemas/identifiers";
-import type { RunWork } from "@cubby/schemas/kernel/work";
 import type { RunHealth } from "@cubby/schemas/run-health";
 import {
   fireEvent,
@@ -145,13 +144,6 @@ const detailRun: RunDetail = {
   health: heldHealth,
 };
 
-const machinery: RunWork = {
-  scopes: [],
-  asks: [],
-  passes: [],
-  totalCostMicros: 0,
-};
-
 const record = entityReadFixture(entityFieldEnvelopeSchemas.run.detail, {
   id: "RUN-4K7M",
   status: "running",
@@ -167,7 +159,6 @@ beforeEach(() => {
   controls.length = 0;
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "run.work") return { ok: true, data: detailRun };
-    if (operation === "machinery.runWork") return { ok: true, data: machinery };
     if (operation.startsWith("entityDetail."))
       return { ok: true, data: record };
     if (operation === "run.control") {

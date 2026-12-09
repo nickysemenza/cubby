@@ -12,9 +12,9 @@ Read back stored results and provenance.
 
 Direct member MCP edits need no leased Member session; for multi-worker sweeps, assign disjoint record sets (optionally grouping a batch via [record-work](../record-work/SKILL.md)).
 
-For member-input triage, `machinery_read.needs_you` pages the kernel's record
-gaps with `pageSize` and `cursor`; `machinery_read.read` shows a record's complete
-evidence and actions. Research backlog uses the entity's `research-queue` saved
+For member-input triage, `machinery_read.needs_you` pages open Needs you
+questions with `limit` and `offset` (pass `clusterKey` for one cluster); each
+question names its record(s) and offered action ids. Research backlog uses the entity's `research-queue` saved
 view. Use the [open work rules](../../../docs/guide/work-queue.md#open-work) for unsettled facts.
 
 Use supplied `PRD-` IDs regardless of stock. Enrichment never turns import lines into Products, receives stock, or invents prices or dates (unknown cost is an Expense with `cost: null` and no `date`). Pass `{ action, input }` with `{ entity, id }` selectors to `entity_read`, `entity_graph_read`, and `field_explanation` (discover schemas with `action: "describe"`). Page backlogs with `entity_read` (`action: "list"`, `entity: "product"`, `sort: [{ orderBy: "dataQuality", direction: "asc" }]`, `resultDetail: "compact"`, `pageSize: 25`), filtering `filters.dataGap` (`product_brand`, `product_external_id`, `product_category`, `product_price`, `product_image`, `amazon_asin`) to prioritize identity over photos. Deduplicate batch lookups via `product_enrichment_read.bulk_product_candidates` (with per-target `targetProductId`), `cubby call --batch`, or Code Mode. Fetch full records only for active candidates. Any nonblank `model` or live external ID satisfies `product_external_id`.

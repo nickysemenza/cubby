@@ -370,7 +370,7 @@ async function checkMailScope(
           ),
         )
     : [];
-  if (action === "field_authority.research" || action === "machinery.decide") {
+  if (action === "field_authority.research") {
     requireAssigned(!args.run || args.run === owner.shortcode);
     return checkMailRecord(args);
   }
@@ -475,7 +475,7 @@ async function checkPhotoScope(
     );
     return;
   }
-  if (action === "field_authority.research" || action === "machinery.decide") {
+  if (action === "field_authority.research") {
     requireAssigned(
       args.entity === "image" &&
         typeof args.id === "string" &&

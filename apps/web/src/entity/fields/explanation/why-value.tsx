@@ -17,10 +17,6 @@ import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
 import { ExceptionControls } from "~/entity/fields/field-explanation-exception";
-import {
-  MachineryPanelFor,
-  useMachinery,
-} from "~/entity/machinery/record-machinery";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useListQuery } from "~/entity/table/list-query-context";
 import { entityRipple } from "~/integrations/tanstack-query/cache-tags";
@@ -492,7 +488,6 @@ export function WhyValueContents({
   });
   const metadata = useEntityMetadata(entity);
   const listQuery = useListQuery(entity);
-  const kernel = useMachinery({ entity, id, field });
   const bindings = z
     .object({ scopeFilters: z.record(z.string(), z.string()).optional() })
     .parse(
@@ -566,23 +561,9 @@ export function WhyValueContents({
         field={field}
         envelope={result.data?.envelope ?? resolution ?? null}
         data={result.data}
-        machinery={kernel.data?.machinery}
         pending={pendingSuggestion}
         onSet={onSet}
       />
-      {kernel.data?.machinery ? (
-        <MachineryPanelFor
-          target={{ entity, id, field }}
-          read={kernel.data.machinery}
-          scope="field"
-        />
-      ) : kernel.isError ? (
-        <ErrorDisplay
-          error={kernel.error}
-          title="how Cubby worked this out"
-          onRetry={() => void kernel.refetch()}
-        />
-      ) : null}
       {result.isPending ? (
         <p className="text-xs text-muted-foreground">Loading evidence…</p>
       ) : result.isError && result.data === undefined ? (

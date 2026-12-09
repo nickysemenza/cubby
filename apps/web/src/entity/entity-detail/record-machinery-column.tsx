@@ -6,12 +6,6 @@ import {
   isAuditableEntity,
 } from "@cubby/schemas/entity-manifest";
 import {
-  kernelActorLabel,
-  kernelStageLabel,
-  machineryCountLine,
-} from "@cubby/schemas/field-envelope-presentation";
-import type { Machinery } from "@cubby/schemas/kernel/machinery";
-import {
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -24,15 +18,8 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { readRecordField } from "~/entity/entity-references";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
-import { MemberSessionAction } from "~/entity/machinery/member-session-action";
-import {
-  MachineryStage,
-  RecordMachineryPanel,
-  useMachinery,
-  useMachineryActions,
-} from "~/entity/machinery/record-machinery";
+import { RecordNeedsYouQuestion } from "~/entity/machinery/record-needs-you";
 import { entityMetadata } from "~/entity/metadata";
-import { RecordWorkQueueRow } from "~/entity/work-queue/record-work-queue";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -43,7 +30,6 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Badge } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -75,34 +61,8 @@ const heading =
   "flex items-baseline justify-between gap-2 text-xs font-semibold text-foreground-strong";
 
 /**
- * Crisp 1-line status for the right rail's Gaps section. Never prints awkward
- * self-referential sentences like "Waiting for Cubby's answer from Cubby.".
- */
-function formatRailMachineryStatus(read: Machinery): string | null {
-  const first = read.gaps.items[0];
-  if (!first) return read.stage === "done" ? "Up to date" : null;
-  const actorLabel = kernelActorLabel(first.actor);
-  const input = first.input.trim();
-  const lowerInput = input.toLocaleLowerCase();
-  const lowerActor = actorLabel.toLocaleLowerCase();
-  if (first.actor === "member") {
-    return read.stage === "needs_you"
-      ? "Ready for review"
-      : "Waiting on household input";
-  }
-  if (
-    first.actor === "cubby" ||
-    first.actor === "agent" ||
-    lowerInput.includes(lowerActor)
-  ) {
-    return read.stage === "needs_you" ? "Ready for review" : "Waiting on Cubby";
-  }
-  return `Waiting for ${input} from ${actorLabel}`;
-}
-
-/**
- * The declared `presentation.state` for an entity without a machinery
- * capability. A reason the Needs you bar already states is not repeated.
+ * The record's declared `presentation.state`. A reason the Needs you bar
+ * already states is not repeated.
  */
 function DeclaredState<E extends GenericDetailEntity>({
   entity,
@@ -278,8 +238,8 @@ function RecordProvenance<E extends GenericDetailEntity>({
 
 /**
  * Single merged Gaps section in the flat right rail: combines declared needs,
- * work-queue rows, machinery status/action, and open
- * quality checks once without duplicating across multiple cards.
+ * open Needs you questions, the declared state, and open quality checks once
+ * without duplicating across multiple cards.
  */
 function RecordGapsSection<E extends GenericDetailEntity>({
   entity,
@@ -291,26 +251,9 @@ function RecordGapsSection<E extends GenericDetailEntity>({
   includeNeeds: boolean;
 }) {
   const headingId = useId();
-  const target = { entity, id: record.id };
-  const read = useMachinery(target);
-  const actions = useMachineryActions(target);
   const assessment = useQualityAssessment();
   const needs = useNeedsYou(entity, record);
-  const machinery = read.data?.machinery ?? null;
-  const firstGap = machinery?.gaps.items[0];
-  const singleAction =
-    firstGap?.actions.length === 1 ? firstGap.actions[0] : null;
-  const statusLine = machinery ? formatRailMachineryStatus(machinery) : null;
-
-  // Dedupe quality checks already named by work-queue rows.
-  const workQueueGapChecks = new Set(
-    includeNeeds
-      ? needs.rows.flatMap((row) => row.gaps.map((gap): string => gap.check))
-      : [],
-  );
-  const qualityChecks = (assessment?.all ?? []).filter(
-    (check) => !workQueueGapChecks.has(check.check),
-  );
+  const qualityChecks = assessment?.all ?? [];
   const openQualityCount = qualityChecks.filter(
     (check) => check.state === "gap",
   ).length;
@@ -323,11 +266,7 @@ function RecordGapsSection<E extends GenericDetailEntity>({
     !placed.has(check);
 
   const hasContent =
-    machinery !== null ||
-    assessment !== null ||
-    totalGaps > 0 ||
-    read.isError ||
-    needs.error !== null;
+    assessment !== null || totalGaps > 0 || needs.error !== null;
 
   return (
     <section
@@ -353,65 +292,7 @@ function RecordGapsSection<E extends GenericDetailEntity>({
         ) : null}
       </div>
 
-      {machinery ? (
-        <div data-machinery-state className="grid min-w-0 gap-1 break-words">
-          {(() => {
-            const stageWord = kernelStageLabel(machinery.stage);
-            const merged =
-              statusLine !== null &&
-              statusLine.toLowerCase().startsWith(stageWord.toLowerCase());
-            return (
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <MachineryStage
-                  read={machinery}
-                  label={merged ? statusLine : undefined}
-                />
-                {statusLine && !merged ? (
-                  <span className="text-xs text-muted-foreground">
-                    {statusLine}
-                  </span>
-                ) : null}
-              </div>
-            );
-          })()}
-          {singleAction ? (
-            <div>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={actions.pending}
-                onClick={() => actions.act(singleAction)}
-              >
-                {singleAction.label}
-              </Button>
-            </div>
-          ) : null}
-          {firstGap?.actor === "agent" ? (
-            <MemberSessionAction record={record.id} />
-          ) : null}
-          {actions.notice ? (
-            <output className="text-xs text-muted-foreground">
-              {actions.notice}
-            </output>
-          ) : null}
-          {actions.error ? (
-            <ErrorDisplay
-              live="alert"
-              error={actions.error}
-              title="this decision"
-              onRetry={actions.retry}
-            />
-          ) : null}
-        </div>
-      ) : read.isError ? (
-        <ErrorDisplay
-          error={read.error}
-          title="record status"
-          onRetry={() => void read.refetch()}
-        />
-      ) : (
-        <DeclaredState entity={entity} record={record} />
-      )}
+      <DeclaredState entity={entity} record={record} />
 
       {includeNeeds && needs.error ? (
         <ErrorDisplay error={needs.error} title="Needs you" />
@@ -456,12 +337,12 @@ function RecordGapsSection<E extends GenericDetailEntity>({
           {includeNeeds
             ? needs.rows.map((row) => (
                 <li
-                  key={row.key}
+                  key={row.id}
                   data-needs-item
                   tabIndex={-1}
                   className="min-w-0 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <RecordWorkQueueRow row={row} inline />
+                  <RecordNeedsYouQuestion item={row} recordId={record.id} />
                 </li>
               ))
             : null}
@@ -490,9 +371,9 @@ function RecordGapsSection<E extends GenericDetailEntity>({
             </li>
           ))}
         </ul>
-      ) : !statusLine ? (
+      ) : (
         <p className="text-xs text-muted-foreground">No open gaps</p>
-      ) : null}
+      )}
 
       {assessment ? (
         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
@@ -509,16 +390,12 @@ function RecordGapsSection<E extends GenericDetailEntity>({
   );
 }
 
-/** Collapsed technical details: machinery telemetry, ID, timestamps, diagnostics. */
+/** Collapsed technical details: ID and timestamps. */
 function TechnicalDetailsSection<E extends GenericDetailEntity>({
-  entity,
   record,
 }: {
-  entity: E;
   record: DetailRecordOf<E>;
 }) {
-  const read = useMachinery({ entity, id: record.id });
-  const machinery = read.data?.machinery ?? null;
   const updatedAt = readRecordField(record, "updatedAt", instant);
   const techFacts: Fact[] = [
     {
@@ -543,17 +420,11 @@ function TechnicalDetailsSection<E extends GenericDetailEntity>({
         }
       >
         <div className="mt-2 grid min-w-0 gap-3">
-          {machinery ? (
-            <p className="font-mono text-2xs text-muted-foreground tabular-nums">
-              {machineryCountLine(machinery)}
-            </p>
-          ) : null}
           {techFacts.length > 0 ? (
             <FactsDensityProvider density="compact">
               <Facts layout="list" facts={techFacts} />
             </FactsDensityProvider>
           ) : null}
-          <RecordMachineryPanel entity={entity} id={record.id} />
         </div>
       </Disclosure>
     </div>
@@ -612,14 +483,14 @@ export function RecordMachineryColumn<E extends GenericDetailEntity>({
           <DetailActivity entity={entity} id={record.id} />
         </section>
       ) : null}
-      <TechnicalDetailsSection entity={entity} record={record} />
+      <TechnicalDetailsSection record={record} />
     </div>
   );
 }
 
 /**
- * The narrow pane's status line: the state, the machinery counts and the
- * quality tally, wrapping at most once. Null when there is nothing to say.
+ * The narrow pane's status line: the declared state and the quality tally,
+ * wrapping at most once. Null when there is nothing to say.
  */
 export function RecordMachineryStrip<E extends GenericDetailEntity>({
   entity,
@@ -629,33 +500,21 @@ export function RecordMachineryStrip<E extends GenericDetailEntity>({
   record: DetailRecordOf<E>;
 }) {
   const queryClient = useQueryClient();
-  const read = useMachinery({ entity, id: record.id });
   const tally = useQualityTally();
-  const machinery = read.data?.machinery;
-  const declared =
-    read.isSuccess && !machinery
-      ? recordStateOf(queryClient, entity, record)
-      : null;
-  if (!machinery && !declared && !tally) return null;
+  const declared = recordStateOf(queryClient, entity, record);
+  if (!declared && !tally) return null;
   return (
     <div
       data-machinery-strip
       className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5"
     >
-      {machinery ? (
-        <MachineryStage read={machinery} />
-      ) : declared ? (
+      {declared ? (
         <StateBadge
           option={declared.option}
           phase={declared.phase}
           wait={declared.wait}
           stalled={declared.stalled}
         />
-      ) : null}
-      {machinery ? (
-        <span className="min-w-0 font-mono text-muted-foreground tabular-nums">
-          {machineryCountLine(machinery)}
-        </span>
       ) : null}
       {tally ? (
         <span className="ms-auto">

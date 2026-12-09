@@ -1,41 +1,19 @@
-import {
-  kernelStageLabel,
-  machineryCostLabel,
-} from "@cubby/schemas/field-envelope-presentation";
-import { kernelStage } from "@cubby/schemas/kernel/stage";
-import type { RunWork } from "@cubby/schemas/kernel/work";
 import type { ProgressValue } from "@cubby/schemas/progress";
 import type { RunHealth } from "@cubby/schemas/run-health";
-import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import type { CSSProperties } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { machinery as machineryOperations } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { ProgressMeter } from "~/ui/primitives/progress-meter";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { clockTime, isHoldCause, waitCauseLabel } from "./run-health-model";
-import { runHealthPollInterval } from "./run-polling";
 import {
   humanizeKey,
   type RunOverview,
   STEP_PHASE_LABEL,
   type StepSegment,
 } from "./run-view-model";
-
-/** The kernel scopes, asks and passes carrying a Run, on the health cadence. */
-export function useRunMachinery(
-  runId: string,
-  health: Pick<RunHealth, "verdict"> | undefined,
-) {
-  return useQuery({
-    ...machineryOperations.runWork.queryOptions({ runId }),
-    refetchInterval: () => runHealthPollInterval(health),
-  });
-}
 
 type SpanKind = "computing" | "active" | "stalled" | "hold";
 interface Span {
@@ -124,19 +102,16 @@ const SPAN_LABEL: Record<SpanKind, string> = {
 };
 
 /**
- * The Run's phase and machinery waterfall: the step strip for step-ledger
- * Runs, one lane per phase with compute drawn solid and holds hatched, and
- * the kernel scopes, asks and passes behind it.
+ * The Run's phase waterfall: the step strip for step-ledger Runs and one
+ * lane per phase with compute drawn solid and holds hatched.
  */
 export function RunPhaseWaterfall({
   health,
-  machinery,
   overview,
   waitUntil,
   now,
 }: {
   health: RunHealth;
-  machinery: RunWork | undefined;
   overview?: RunOverview | null;
   /** When the open hold lifts, for its lane's trailing text. */
   waitUntil: string | null;
@@ -202,7 +177,6 @@ export function RunPhaseWaterfall({
           No phase timing recorded for this Run yet.
         </p>
       )}
-      <MachineryList machinery={machinery} />
     </div>
   );
 }
@@ -300,90 +274,5 @@ function StepSummary({ overview }: { overview: RunOverview }) {
         </span>
       ) : null}
     </div>
-  );
-}
-
-/** The kernel scopes, asks and passes carrying the Run, grouped by stage. */
-function MachineryList({ machinery }: { machinery: RunWork | undefined }) {
-  if (!machinery) return null;
-  const rows = [
-    ...machinery.scopes.map((scope) => ({
-      key: `scope:${scope.kind}:${scope.key}`,
-      label: scope.label,
-      stage: scope.stage,
-      detail: scope,
-      record: scope.record,
-    })),
-    ...machinery.asks.map((ask) => ({
-      key: `ask:${ask.inputHash}`,
-      label: ask.label,
-      stage: ask.stage,
-      detail: ask,
-      record: ask.record,
-    })),
-    ...machinery.passes.map((pass) => ({
-      key: `pass:${pass.name}:${pass.key}`,
-      label: pass.label,
-      stage: pass.stage,
-      detail: pass,
-      record: null,
-    })),
-  ];
-  const meta = `${formatCount(machinery.scopes.length)} scopes · ${formatCount(machinery.asks.length)} asks · ${formatCount(machinery.passes.length)} passes · ${machineryCostLabel(machinery.totalCostMicros)}`;
-  if (!rows.length)
-    return (
-      <p className="text-sm text-muted-foreground">
-        Cubby has recorded no work for this Run yet.
-      </p>
-    );
-  return (
-    <Disclosure trace summary="Scopes, asks and passes" meta={meta}>
-      <div className="grid min-w-0 gap-3 pt-2 text-sm break-words">
-        {kernelStage.options.map((stage) => {
-          const group = rows.filter((row) => row.stage === stage);
-          return group.length ? (
-            <section
-              key={stage}
-              aria-label={kernelStageLabel(stage)}
-              className="grid min-w-0 gap-1"
-            >
-              <h3 className="font-medium tabular-nums">
-                {kernelStageLabel(stage)} · {group.length}
-              </h3>
-              <ul>
-                {group.map((row) => (
-                  <li
-                    key={row.key}
-                    className="grid min-w-0 gap-0.5 border-b border-border py-1.5"
-                  >
-                    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                      <span className="min-w-0">{row.label}</span>
-                      {row.record ? (
-                        <EntityRefLink
-                          entity={row.record.entity}
-                          id={row.record.id}
-                        />
-                      ) : null}
-                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        {formatCount(row.detail.attempts)} attempts ·{" "}
-                        {machineryCostLabel(row.detail.costMicros)}
-                        {"waitCause" in row.detail && row.detail.waitCause
-                          ? ` · ${waitCauseLabel(row.detail.waitCause)}`
-                          : ""}
-                      </span>
-                    </span>
-                    {row.detail.lastError ? (
-                      <pre className="font-mono text-xs break-words whitespace-pre-wrap text-destructive">
-                        {row.detail.lastError}
-                      </pre>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null;
-        })}
-      </div>
-    </Disclosure>
   );
 }

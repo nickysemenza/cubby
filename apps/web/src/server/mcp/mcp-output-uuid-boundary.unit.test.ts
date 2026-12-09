@@ -48,6 +48,10 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "nutrition_read.preparations[].mealRecipeId",
   "nutrition_read.items[].perMeal[].mealRecipeId",
   "nutrition_read.decisionNodes[].mealRecipeId",
+  // A Needs you question has no shortcode; machinery.decide takes this row id.
+  "machinery_read.items[].id",
+  "machinery_read.groups[].sample.id",
+  "machinery.questionId",
   // An Ask row has no public shortcode; activity.retry takes this exact handle.
   "activity_read.failures[].target.id",
   // Import findings and accepted source orders use opaque review handles.

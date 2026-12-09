@@ -161,8 +161,10 @@ struct WhyThisValueView: View {
     let onClose: () -> Void
 
     @Environment(AppModel.self) private var appModel
-    @State private var machinery = MachineryModel()
     @State private var resolved: FieldExplanationOutput?
+    @State private var authorityPending = false
+    @State private var authorityNotice: String?
+    @State private var authorityError: ErrorDiagnostic?
     @State private var loadError: ErrorDiagnostic?
     @State private var editor: EditorRequest?
 
@@ -177,13 +179,7 @@ struct WhyThisValueView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 header
-                if machinery.read == nil, machinery.error != nil {
-                    MachineryPanel(
-                        model: machinery, subject: subject, field: field.key, allowsActions: allowsActions)
-                }
-                if let read = machinery.read {
-                    machineryContent(read)
-                } else if notAssessed {
+                if notAssessed {
                     notAssessedContent
                 } else if let resolved {
                     content(resolved)
@@ -208,8 +204,8 @@ struct WhyThisValueView: View {
         .presentationCompactAdaptation(.sheet)
         .restorePresentationColorScheme()
         .task(id: subject.stableKey + field.key) {
-            machinery = MachineryModel()
-            await machinery.load(appModel, subject: subject, field: field.key)
+            authorityNotice = nil
+            authorityError = nil
             await load()
         }
         .sheet(item: $editor) { request in
@@ -239,55 +235,81 @@ struct WhyThisValueView: View {
         }
     }
 
-    @ViewBuilder private func machineryContent(_ read: Machinery) -> some View {
-        if let resolved,
-            let envelope = (try? JSONValue(encoding: resolved.envelope)).flatMap(FieldEnvelope.init)
-        {
-            explainedResult(envelope, origin: resolved.origin)
-        }
-        if let preview = read.resetPreview {
-            Text("If you let Cubby decide").font(.caption).foregroundStyle(.secondary)
-            if let result = try? JSONValue(encoding: preview.result) {
-                let envelope: JSONValue = [
-                    "current": (try? resolved.map { try JSONValue(encoding: $0.envelope) })?["current"]
-                        ?? .null,
-                    "result": result,
-                ]
-                if let value = result["decision"]?["outcome"]?["value"], value != .null {
-                    ExplanationEvidenceValue(value: value)
-                } else if let resultEnvelope = FieldEnvelope(envelope) {
-                    Text(resultEnvelope.emptyLabel(field: field))
+    /// Hands a suggested field over through `fieldAuthority.apply`: Keep or "Wrong, clear it" on
+    /// Cubby's value, Let Cubby decide on a person's (web `FieldOriginLine`).
+    @ViewBuilder
+    private func authorityActions(_ origin: FieldOrigin) -> some View {
+        let actions = Self.authorityActions(origin)
+        if allowsActions, !actions.isEmpty, authorityNotice == nil {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                ForEach(actions, id: \.self) { action in
+                    Button(Self.authorityLabel(action)) {
+                        Task { await applyAuthority(action) }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .disabled(authorityPending)
+                    .accessibilityIdentifier("field.explanation.authority.\(action.rawValue)")
                 }
             }
-            if let note = FieldEnvelopePresentation.resetPendingNote(preview.pendingAnswers) {
-                Text(note).font(.caption)
-            }
-            if allowsActions {
-                Button(FieldEnvelopePresentation.resetLabel) {
-                    Task { await decideMachinery(channel: .assignment, kind: .release) }
-                }.disabled(machinery.pending || !machinery.supported)
-            }
         }
-        if allowsActions, resolved?.origin?.holder == .cubby {
-            Button(FieldEnvelopePresentation.vetoLabel) {
-                Task { await decideMachinery(channel: .veto, kind: .veto) }
-            }.disabled(machinery.pending || !machinery.supported)
+        if let authorityNotice {
+            Text(authorityNotice).font(.caption).foregroundStyle(.secondary)
         }
-        MachineryPanel(model: machinery, subject: subject, field: field.key, allowsActions: allowsActions)
-        if let resolved {
-            DisclosureGroup("Field details") { content(resolved, showsChoice: false) }
-        }
-        if let loadError {
-            InlineLoadFailure(diagnostic: loadError) { await load() }
+        if let authorityError {
+            DiagnosticMessage(diagnostic: authorityError)
         }
     }
 
-    private func decideMachinery(channel: DecisionChannel, kind: DecisionKind) async {
-        await machinery.decide(
-            appModel, subject: subject, field: field.key,
-            decision: .init(channel: channel, kind: kind, field: .value(field.key)))
-        resolved = nil
-        await load()
+    enum AuthorityAction: String, Hashable {
+        case keep, clear, release
+    }
+
+    /// The actions a field's origin offers, mirroring web `FieldOriginLine`.
+    static func authorityActions(_ origin: FieldOrigin) -> [AuthorityAction] {
+        switch origin.holder {
+        case .cubby:
+            // A handed-back value is the member's: Keep takes it back, there is nothing to clear.
+            return origin.released ? [.keep] : [.keep, .clear]
+        case .person:
+            return origin.apply == .auto && !origin.fillOnly ? [.release] : []
+        case .open, .unrecognized:
+            return []
+        }
+    }
+
+    static func authorityLabel(_ action: AuthorityAction) -> String {
+        switch action {
+        case .keep: "Keep"
+        case .clear: FieldEnvelopePresentation.vetoLabel
+        case .release: FieldEnvelopePresentation.resetLabel
+        }
+    }
+
+    static func authorityNotice(_ action: AuthorityAction) -> String {
+        switch action {
+        case .keep: "Kept."
+        case .clear: "Cleared. Cubby will try again."
+        case .release: "Cubby decides this now. Your value stays until it finds a better one."
+        }
+    }
+
+    private func applyAuthority(_ action: AuthorityAction) async {
+        authorityPending = true
+        authorityError = nil
+        defer { authorityPending = false }
+        do {
+            _ = try await appModel.client.applyFieldAuthority(
+                .init(
+                    entity: .init(rawValue: subject.entity.rawValue), id: subject.id, field: field.key,
+                    action: .init(rawValue: action.rawValue)))
+            authorityNotice = Self.authorityNotice(action)
+            appModel.recordEntityMutation(keys: [subject.entity])
+            reload()
+        } catch  where error.isCancellation {
+        } catch {
+            authorityError = appModel.handleInlineError(error, context: "fieldAuthority.apply")
+        }
     }
 
     // MARK: Content
@@ -426,6 +448,7 @@ struct WhyThisValueView: View {
             Text(line).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("field.explanation.origin")
         }
+        if let origin { authorityActions(origin) }
     }
 
     private func effectiveResult(_ envelope: FieldEnvelope) -> some View {

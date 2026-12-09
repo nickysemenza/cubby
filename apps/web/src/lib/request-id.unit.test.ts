@@ -20,9 +20,9 @@ describe("request correlation header", () => {
             status: 503,
             headers: { "cf-ray": "synthetic-body-ray" },
           }),
-        "/api/operations/workQueue.queue",
+        "/api/operations/workQueue.status",
         undefined,
-        { operation: "workQueue.queue" },
+        { operation: "workQueue.status" },
       ),
     ).rejects.toMatchObject({
       message: expect.stringContaining("Synthetic response disconnected"),
@@ -44,9 +44,9 @@ describe("request correlation header", () => {
     });
     const error = await fetchWithRequestDiagnostics(
       async () => new Response(body, { status: 502 }),
-      "/api/operations/workQueue.queue",
+      "/api/operations/workQueue.status",
       undefined,
-      { operation: "workQueue.queue" },
+      { operation: "workQueue.status" },
     ).catch((error: unknown) => error);
     expect(error).toMatchObject({
       message: expect.stringContaining("[REDACTED]"),
@@ -70,15 +70,15 @@ describe("request correlation header", () => {
             status: 503,
             headers: { "cf-ray": "synthetic-ray-SJC" },
           }),
-        "/api/operations/workQueue.queue",
-        { headers: { "x-cubby-operation": "workQueue.queue" } },
+        "/api/operations/workQueue.status",
+        { headers: { "x-cubby-operation": "workQueue.status" } },
       ),
     ).rejects.toMatchObject({
       message: expect.stringContaining("SQLSTATE 53300"),
       data: {
         code: "HTTP_ERROR",
         diagnostics: {
-          operation: "workQueue.queue",
+          operation: "workQueue.status",
           stage: "http",
           cfRayId: "synthetic-ray-SJC",
           http: { status: 503, body },
@@ -95,8 +95,8 @@ describe("request correlation header", () => {
             status: 503,
             headers: { "cf-ray": "synthetic-empty-SJC" },
           }),
-        "/api/operations/workQueue.queue",
-        { headers: { "x-cubby-operation": "workQueue.queue" } },
+        "/api/operations/workQueue.status",
+        { headers: { "x-cubby-operation": "workQueue.status" } },
       ),
     ).rejects.toMatchObject({
       message: expect.stringContaining("empty response body"),

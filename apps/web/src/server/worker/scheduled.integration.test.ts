@@ -1,5 +1,4 @@
 import { kernelWaitCause } from "@cubby/schemas/kernel/machinery";
-import { BACKGROUND_TASK_MESSAGE_VERSION } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { sql } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -9,22 +8,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { quietHoursEnd } from "~/lib/household-date";
 import { setCfEnv } from "~/server/cf-env";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { machineryHandlers } from "~/server/domains/work/operations/machinery.server";
 import { workQueueHandlers } from "~/server/domains/work/operations/work-queue.server";
 import { readBackgroundWork } from "~/server/domains/work/repo/background-work-read";
 import { readKernelHealth } from "~/server/domains/work/repo/kernel-diagnostics";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { systemPrincipal } from "~/server/http/authenticate";
-import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
+import { runDispatchedPass } from "~/server/kernel/api";
 import { claimScopes, nextWakeSql } from "~/server/kernel/claim";
 import { defineModule, defineReconciler } from "~/server/kernel/declare";
 import { productionKernel } from "~/server/kernel/kernel";
 import { createKernel } from "~/server/kernel/kernel";
-import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
-import { handleBackgroundQueueBatch } from "~/server/workflows/background-tasks/consume";
-import { drainPass, readDrainProgress } from "~/server/workflows/drain-pass";
 
 import { startMailCheck } from "./mail-check";
 import { handleScheduledInvocation } from "./scheduled";
@@ -120,109 +115,6 @@ it("delegates daytime cron ticks to HouseholdMachineryDO.watchdogTick and dedupl
     "due",
   );
   vi.useRealTimers();
-});
-
-it("joins one explicit overnight drain, then leaves new routine work for daylight", async () => {
-  night();
-  const machinery = new HouseholdMachineryFake();
-  const sendBatch = vi.fn(async () => {});
-  setCfEnv(
-    fromPartial<Env>({
-      BACKGROUND_QUEUE: { sendBatch },
-      DB_FRESHNESS: new DatabaseFreshnessFake().namespace,
-      HOUSEHOLD_MACHINERY: machinery.namespace,
-    }),
-  );
-  await machinery.schedulePass({
-    name: "retention",
-    key: "synthetic-first",
-    routine: true,
-  });
-  expect(await runProductionKernel(ctx.db, { budgetMs: 1_000 })).toEqual({
-    ran: 0,
-    exhausted: false,
-  });
-  const call = (agentId?: string) => {
-    const context = buildKernelContext(ctx.db, ctx.actor.userId);
-    return machineryHandlers.operations.drainNow({
-      data: {},
-      request: {
-        principal: systemPrincipal({
-          ...context,
-          actorContext: { ...context.actorContext, agentId },
-        }),
-        headers: new Headers(),
-        signal: new AbortController().signal,
-      },
-    });
-  };
-  expect(await call("pi:synthetic")).toMatchObject({ ok: false });
-  expect(await readDrainProgress(ctx.db)).toBeNull();
-  const first = await call();
-  const second = await call();
-  const requests = [first, second];
-  const progress = await readDrainProgress(ctx.db);
-  expect(progress).toMatchObject({ phase: "admitting", processed: 0 });
-  expect(requests).toContainEqual(
-    expect.objectContaining({
-      ok: true,
-      data: { id: progress?.id, existing: false },
-    }),
-  );
-  expect(requests).toContainEqual(
-    expect.objectContaining({
-      ok: true,
-      data: { id: progress?.id, existing: true },
-    }),
-  );
-
-  // Claim and dispatch the drain pass through the background queue consumer.
-  const due = machinery.claimDuePasses();
-  const drainTarget = due.find((item) => item.name === drainPass.name);
-  expect(drainTarget).toBeDefined();
-  expect(
-    machinery.claimDuePasses().find((item) => item.name === drainPass.name),
-  ).toBeUndefined();
-
-  const ack = vi.fn();
-  await handleBackgroundQueueBatch(
-    ctx.db,
-    {
-      queue: "cubby-background",
-      messages: [
-        {
-          body: {
-            version: BACKGROUND_TASK_MESSAGE_VERSION,
-            queueType: "background",
-            admitted: true,
-            dispatchPasses: [drainTarget!],
-          },
-          ack,
-          retry: vi.fn(),
-        },
-      ],
-    },
-    {
-      captureException: (error) => {
-        throw error;
-      },
-    },
-  );
-  expect(ack).toHaveBeenCalledTimes(1);
-  expect(await readDrainProgress(ctx.db)).toMatchObject({
-    id: progress?.id,
-    phase: "idle",
-  });
-
-  // New routine work scheduled afterward remains gated until daylight.
-  await machinery.schedulePass({
-    name: "retention",
-    key: "synthetic-later",
-    routine: true,
-  });
-  expect(
-    machinery.claimDuePasses().find((item) => item.key === "synthetic-later"),
-  ).toBeUndefined();
 });
 
 it("surfaces exhausted snapshot retry state and runs member-promoted passes during quiet hours", async () => {

@@ -11,9 +11,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
-import { useMachinery } from "~/entity/machinery/record-machinery";
 import { fieldAuthority } from "~/integrations/tanstack-query/generated/domains/fieldAuthority.gen";
-import { machinery as machineryApi } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { authClient } from "~/lib/auth-client";
 import { formatInstant } from "~/lib/date-format";
 import { Button } from "~/ui/primitives/button";
@@ -60,8 +58,7 @@ function originText(origin: FieldOrigin, viewer: string | undefined) {
 /**
  * Who set a suggested field's value and the actions that hand it over:
  * Keep or "Wrong, clear it" on Cubby's value, Let Cubby decide on a person's.
- * For an entity with machinery, "Wrong, clear it" records a veto and Let
- * Cubby decide a release; otherwise they go through field authority.
+ * Every action goes through field authority.
  */
 export function FieldOriginLine({
   data,
@@ -83,11 +80,6 @@ export function FieldOriginLine({
       onSuccess: (_, input) => setDone(input.action),
     }),
   );
-  const decide = useMutation(machineryApi.decide.mutationOptions());
-  const kernel = useMachinery({
-    entity: data.subject.entityKind,
-    id: data.subject.entityId,
-  });
   const entity = suggestable.safeParse(data.subject.entityKind).data;
   const assignment = data.envelope.current.assignment;
   const saved = assignment?.kind === "value";
@@ -96,26 +88,6 @@ export function FieldOriginLine({
   const run = (action: Action) => {
     if (!entity) return;
     setDone(null);
-    if (kernel.data?.machinery && action !== "keep") {
-      decide.mutate(
-        {
-          entity: data.subject.entityKind,
-          id: data.subject.entityId,
-          decisions: [
-            action === "clear"
-              ? {
-                  channel: "veto",
-                  kind: "veto",
-                  field: data.field,
-                  value: z.json().parse(saved ? assignment.value : null),
-                }
-              : { channel: "assignment", kind: "release", field: data.field },
-          ],
-        },
-        { onSuccess: () => setDone(action) },
-      );
-      return;
-    }
     authority.mutate({
       entity,
       id: data.subject.entityId,
@@ -147,7 +119,7 @@ export function FieldOriginLine({
           <Button
             variant="link"
             size="xs"
-            disabled={authority.isPending || decide.isPending}
+            disabled={authority.isPending}
             onClick={() => run("keep")}
           >
             Keep
@@ -157,7 +129,7 @@ export function FieldOriginLine({
             <Button
               variant="link"
               size="xs"
-              disabled={authority.isPending || decide.isPending}
+              disabled={authority.isPending}
               onClick={() => run("clear")}
             >
               {FIELD_VETO_LABEL}
@@ -175,7 +147,7 @@ export function FieldOriginLine({
           <Button
             variant="link"
             size="xs"
-            disabled={authority.isPending || decide.isPending}
+            disabled={authority.isPending}
             onClick={() => run("release")}
           >
             {FIELD_RESET_LABEL}
@@ -186,10 +158,10 @@ export function FieldOriginLine({
       <output className="text-muted-foreground">
         {done ? RESULT[done] : null}
       </output>
-      {authority.error || decide.error ? (
+      {authority.error ? (
         <ErrorDisplay
           live="alert"
-          error={authority.error ?? decide.error}
+          error={authority.error}
           title="this change"
         />
       ) : null}

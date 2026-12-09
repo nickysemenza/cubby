@@ -504,7 +504,9 @@ private struct DispatchStatusCard: View {
         .accessibilityIdentifier("sidebar.dispatch")
         .task(id: model.host) {
             while !Task.isCancelled {
-                if let page = try? await model.client.todayNeedsYou() { model.needsYouCount = page.count }
+                if let page = try? await model.client.todayNeedsYou() {
+                    model.needsYouCount = page.totalCount
+                }
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
             }
         }
