@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { refileUnregisteredImageAsks } from "~/server/domains/image-processing/repo/image-processing";
 import {
   readImageEventPrunePage,
   pruneImageProcessingEvents,
@@ -19,9 +18,6 @@ export const retentionPass = definePass({
   name: "retention",
   gateLane: "media",
   async run(db, cursor) {
-    const repairLimit = passPageLimit(8);
-    const repaired = await refileUnregisteredImageAsks(db, repairLimit);
-    if (repaired === repairLimit) return { cursor, done: false };
     const after = imageEventPruneCursor.safeParse(cursor).data ?? null;
     const page = await readImageEventPrunePage(
       db,

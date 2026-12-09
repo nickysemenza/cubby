@@ -1,4 +1,4 @@
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import type { RecordStage } from "~/ui/primitives/record-stage";
 import type { EnumIcon } from "@cubby/shared/enum-palette";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { cn } from "cn";
@@ -26,7 +26,7 @@ const CHIP = "overflow-hidden border-transparent whitespace-nowrap";
  * A declared stage draws from `StateBadge`'s one stage table: the exception
  * stages fill, every other stage reads in its label tone.
  */
-const stageTone = (stage: KernelStage) => {
+const stageTone = (stage: RecordStage) => {
   const { fill, tone } = STAGE_PRESENTATION[stage];
   return cn(fill, tone);
 };
@@ -45,7 +45,7 @@ const STATUS_TONES: Record<string, string> = {
   "var(--neutral-status)": STAGE_PRESENTATION.waiting.tone,
 };
 
-function statusTone(stage: KernelStage | undefined, color: string | undefined) {
+function statusTone(stage: RecordStage | undefined, color: string | undefined) {
   if (stage) return { className: stageTone(stage) };
   if (color === undefined) return { className: stageTone("waiting") };
   const known = STATUS_TONES[color];
@@ -58,7 +58,7 @@ function optionTint(color: string) {
 }
 
 type ValueProps = {
-  stage?: KernelStage;
+  stage?: RecordStage;
   /** Option color: a condition tone for status, a category tint otherwise. */
   color?: string;
   /** The option's compiled glyph (Phosphor name). */

@@ -8,7 +8,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { ask } from "~/server/db/kernel-schema";
 import { aiUsage, imageProcessingJob, run } from "~/server/db/schema";
-import { imageProcessAsk } from "~/server/domains/image-processing/module";
 import * as companionDoorbellModule from "~/server/domains/image-processing/repo/companion-doorbell";
 import { claimImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing";
 import { deferImageProcessingJob } from "~/server/domains/image-processing/repo/image-processing-history";
@@ -17,7 +16,7 @@ import {
   createUploadedImageRecord,
 } from "~/server/domains/image/repo/image";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { claimAsks, settleFailure } from "~/server/kernel/claim";
+import { settleFailure } from "~/server/kernel/claim";
 import { WorkDeferredError } from "~/server/kernel/work-errors";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
@@ -243,7 +242,7 @@ describe("AI funding availability", () => {
     }
   });
 
-  it("updates cloud and device image Asks and rings parked devices on funding reset (#4181 #8)", async () => {
+  it("wakes cloud and device image jobs and rings parked devices on funding reset (#4181 #8)", async () => {
     const ring = vi.fn(async () => 1);
     const doorbellSpy = vi
       .spyOn(companionDoorbellModule, "companionDoorbell")
@@ -274,15 +273,10 @@ describe("AI funding availability", () => {
 
       const future = new Date(Date.now() + 6 * 60 * 60_000);
       // Park cloud job via deferImageProcessingJob
-      const cloudClaims = await claimAsks(ctx.db, [imageProcessAsk], 2);
-      const cloudRunnerClaim = cloudClaims.find(
-        (c) => c.id === cloudJob.askId,
-      )!;
       const cloudClaimed = await claimImageProcessingJob(ctx.db, {
         kinds: ["describe_image"],
         jobId: parseEntityId("imageJob", cloudJob.id),
         leaseMs: 60_000,
-        runnerClaim: cloudRunnerClaim,
       });
       expect(cloudClaimed).not.toBeNull();
       expect(
@@ -292,7 +286,6 @@ describe("AI funding availability", () => {
           until: future,
           reason: "Synthetic cloud funding wait",
           waitReason: "ai_funding_window",
-          wakeVersion: cloudClaimed!.askWakeVersion,
         }),
       ).toBe(true);
 
@@ -311,7 +304,6 @@ describe("AI funding availability", () => {
           until: future,
           reason: "Synthetic device funding wait",
           waitReason: "ai_funding_window",
-          wakeVersion: deviceClaimed!.askWakeVersion,
         }),
       ).toBe(true);
       ring.mockClear();
@@ -322,10 +314,7 @@ describe("AI funding availability", () => {
       );
       expect(ring).toHaveBeenCalled();
 
-      for (const [jobId, askId] of [
-        [cloudJob.id, cloudClaimed!.id],
-        [deviceJob.id, deviceClaimed!.id],
-      ] as const) {
+      for (const jobId of [cloudJob.id, deviceJob.id]) {
         const [jobRow] = await getDb(ctx.db)
           .select()
           .from(imageProcessingJob)
@@ -334,70 +323,18 @@ describe("AI funding availability", () => {
         expect(jobRow!.runAt.getTime()).toBeLessThanOrEqual(
           now.getTime() + 1_000,
         );
-        const [askRow] = await getDb(ctx.db)
-          .select()
-          .from(ask)
-          .where(eq(ask.id, askId));
-        expect(askRow?.waitCause).toBeNull();
-        expect(askRow!.availableAt.getTime()).toBeLessThanOrEqual(
-          now.getTime() + 1_000,
-        );
       }
     } finally {
       doorbellSpy.mockRestore();
     }
   });
 
-  it("releases funding waits immediately when a funding reset lands between refusal and wait recording across image, evaluation, and embedding Pass paths (#4025)", async () => {
+  it("releases funding waits immediately when a funding reset lands between refusal and wait recording across evaluation and embedding Pass paths (#4025)", async () => {
     const queue = captureBackgroundQueue();
-    const ring = vi.fn(async () => 1);
-    const doorbellSpy = vi
-      .spyOn(companionDoorbellModule, "companionDoorbell")
-      .mockReturnValue(fromPartial({ ring }));
     try {
       const future = new Date(Date.now() + 6 * 60 * 60_000);
 
-      // 1. Image paths (cloud + device): claim -> funding reset -> deferImageProcessingJob releases immediately.
-      const uploaded = await createUploadedImageRecord(ctx.db, {
-        key: `tests/${crypto.randomUUID()}.jpg`,
-        filename: "funding-race.jpg",
-        contentType: "image/jpeg",
-        size: 512,
-        sha256: "d".repeat(64),
-      });
-      const product = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Synthetic funding race image" }),
-        ctx.actor,
-      );
-      await associateImagesWithProduct(ctx.db, product.entityId, [
-        uploaded.shortcode,
-      ]);
-      const imageId = parseEntityId("image", uploaded.id);
-      const jobs = await getDb(ctx.db)
-        .select()
-        .from(imageProcessingJob)
-        .where(eq(imageProcessingJob.imageId, imageId));
-      const cloudJob = jobs.find((j) => j.kind === "describe_image")!;
-      const deviceJob = jobs.find((j) => j.kind === "subject_lift")!;
-
-      const cloudClaims = await claimAsks(ctx.db, [imageProcessAsk], 2);
-      const cloudClaimed = await claimImageProcessingJob(ctx.db, {
-        kinds: ["describe_image"],
-        jobId: parseEntityId("imageJob", cloudJob.id),
-        leaseMs: 60_000,
-        runnerClaim: cloudClaims.find((c) => c.id === cloudJob.askId)!,
-      });
-      const deviceClaimed = await claimImageProcessingJob(ctx.db, {
-        kinds: ["subject_lift"],
-        jobId: parseEntityId("imageJob", deviceJob.id),
-        leaseMs: 60_000,
-        processorRevisions: [deviceJob.processorRevision],
-      });
-      expect(cloudClaimed).not.toBeNull();
-      expect(deviceClaimed).not.toBeNull();
-
-      // 2. Evaluation Ask path: claim -> funding reset -> settleFailure releases immediately.
+      // 1. Evaluation Ask path: claim -> funding reset -> settleFailure releases immediately.
       const evalToken = crypto.randomUUID();
       const [racedEvalAsk, unracedEvalAsk] = await getDb(ctx.db)
         .insert(ask)
@@ -427,7 +364,7 @@ describe("AI funding availability", () => {
         ])
         .returning();
 
-      // 3. Embedding Pass path: running `embedding.sync` -> funding reset -> settlePass releases immediately.
+      // 2. Embedding Pass path: running `embedding.sync` -> funding reset -> settlePass releases immediately.
       await queue.machinery.schedulePass({
         name: "embedding.sync",
         key: "default",
@@ -439,51 +376,7 @@ describe("AI funding availability", () => {
       expect(claimedPass?.name).toBe("embedding.sync");
 
       // Interleave: funding reset lands AFTER refusal and BEFORE wait recording!
-      ring.mockClear();
       await resumeFundingPausedRuns(ctx.db, new Date());
-
-      // Now record waits on all three paths with the pre-reset wakeVersion / claim token.
-      expect(
-        await deferImageProcessingJob(ctx.db, {
-          jobId: cloudClaimed!.id,
-          attemptId: cloudClaimed!.attemptId,
-          until: future,
-          reason: "Synthetic cloud funding refusal",
-          waitReason: "ai_funding_window",
-          wakeVersion: cloudClaimed!.askWakeVersion,
-        }),
-      ).toBe(true);
-      expect(
-        await deferImageProcessingJob(ctx.db, {
-          jobId: deviceClaimed!.id,
-          attemptId: deviceClaimed!.attemptId,
-          until: future,
-          reason: "Synthetic device funding refusal",
-          waitReason: "ai_funding_window",
-          wakeVersion: deviceClaimed!.askWakeVersion,
-        }),
-      ).toBe(true);
-      expect(ring).toHaveBeenCalled();
-
-      for (const [jobId, askId] of [
-        [cloudJob.id, cloudClaimed!.id],
-        [deviceJob.id, deviceClaimed!.id],
-      ] as const) {
-        const [jobRow] = await getDb(ctx.db)
-          .select()
-          .from(imageProcessingJob)
-          .where(eq(imageProcessingJob.id, jobId));
-        expect(jobRow?.waitReason).toBeNull();
-        expect(jobRow!.runAt.getTime()).toBeLessThan(future.getTime() - 60_000);
-        const [askRow] = await getDb(ctx.db)
-          .select()
-          .from(ask)
-          .where(eq(ask.id, askId));
-        expect(askRow?.waitCause).toBeNull();
-        expect(askRow!.availableAt.getTime()).toBeLessThan(
-          future.getTime() - 60_000,
-        );
-      }
 
       // Evaluation Ask raced path releases immediately.
       await settleFailure(
@@ -589,7 +482,6 @@ describe("AI funding availability", () => {
         waitCause: "funding",
       });
     } finally {
-      doorbellSpy.mockRestore();
       queue.restore();
     }
   });

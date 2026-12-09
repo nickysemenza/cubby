@@ -17,18 +17,16 @@ const STATE = imageProcessingJobState.enum;
 const column = (alias: string, name: string) =>
   sql`${sql.identifier(alias)}.${sql.identifier(name)}`;
 
-/** Read the outcome and the current Ask's live claim together. */
+/** Read the outcome and the row's live lease together. */
 export const imageJobDisplayStateSql = (alias = "ImageProcessingJob") => {
   const c = (name: string) => column(alias, name);
   return sql<ImageProcessingJobState>`(CASE
   WHEN ${c("state")} <> ${STATE.pending} THEN ${c("state")}
-  WHEN EXISTS (SELECT 1 FROM "Ask" a WHERE a.id = ${c("askId")}
-    AND a."claimToken" IS NOT NULL AND a."claimDeadline" > now() AND a."cancelledAt" IS NULL)
-    THEN ${STATE.leased}
+  WHEN ${c("leaseUntil")} > now() THEN ${STATE.leased}
   ELSE ${STATE.pending} END)`;
 };
 
-/** Commands may refer to the job by its own id or the current Ask id. */
+/** Commands refer to the job by its id; in-flight legacy commands carry its retired Ask id. */
 export const imageJobReference = (id: ImageJobId) =>
   or(eq(imageProcessingJob.id, id), eq(imageProcessingJob.askId, id));
 

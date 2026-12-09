@@ -2,7 +2,6 @@ import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
 import { describeRunWait, type RunWaitingOn } from "@cubby/schemas/execution";
 import { TARGETED_MAIL_SEARCH_WAIT_KIND } from "@cubby/schemas/execution";
 import { kernelStageLabel } from "@cubby/schemas/field-envelope-presentation";
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import { countLabel } from "@cubby/shared/pluralize";
 import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
@@ -13,6 +12,7 @@ import { formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { Pill } from "~/ui/primitives/pill";
+import type { RecordStage } from "~/ui/primitives/record-stage";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
@@ -66,7 +66,7 @@ export const STAGE_PRESENTATION = {
     fill: null,
   },
 } as const satisfies Record<
-  KernelStage,
+  RecordStage,
   {
     glyph: "needs" | "failed" | "dot" | "ring";
     tone: string;
@@ -80,7 +80,7 @@ export function StageGlyph({
   stage,
   className,
 }: {
-  stage: KernelStage;
+  stage: RecordStage;
   className?: string;
 }) {
   const { glyph, mark } = STAGE_PRESENTATION[stage];
@@ -109,7 +109,7 @@ export function StageGlyph({
  * working, waiting, done and ended are a glyph and a label. `paused` is a
  * waiting state drawn with the pause glyph.
  */
-type StateRole = KernelStage | "paused";
+type StateRole = RecordStage | "paused";
 
 /**
  * The declared stage, else the phase's (needs is Needs you, finished is
@@ -123,7 +123,7 @@ function stateRole({
   wait,
 }: {
   phase: EntityPhase;
-  stage?: KernelStage;
+  stage?: RecordStage;
   stalled?: boolean;
   wait?: RunWaitingOn;
 }): StateRole {
@@ -214,7 +214,7 @@ export function StateBadge({
   stalled,
   size = "row",
 }: {
-  option: { label: string; stage?: KernelStage };
+  option: { label: string; stage?: RecordStage };
   phase: EntityPhase;
   reason?: string | null;
   wait?: RunWaitingOn;

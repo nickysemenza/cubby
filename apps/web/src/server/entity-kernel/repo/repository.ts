@@ -77,6 +77,7 @@ import {
 } from "~/server/db/helpers/core";
 import { galleryBinding, updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock, isMoneyEntity } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type {
   EntityKernelContext,
@@ -112,11 +113,6 @@ import {
   insertWithShortcode,
   type ShortcodeInsertValues,
 } from "~/server/generic/shortcode/repo/shortcode-utils";
-import {
-  enterHouseholdGate,
-  entityGateLane,
-  changed,
-} from "~/server/kernel/api";
 
 import {
   defineMutationWriter,
@@ -298,14 +294,6 @@ export function createEntityReader<
               action: "create",
             });
           }
-          await emitEntityWrite(tx, {
-            entity: config.entity,
-            table: entityManifest[config.entity].dbTable,
-            id: entityId,
-            columns: Object.keys(inserted),
-            created: true,
-            after: row,
-          });
           await fields.settle(tx, actor, { ...row, id: entityId });
           const detachedImageKeys = await syncOrdinaryGallery(
             tx,
@@ -385,50 +373,12 @@ const withDetachedImages = <Full>(
     ? { ...full, detachedImageKeys }
     : full;
 
-/** Take the entity's lane write gate before locking rows, when the entity is gated. */
+/** Money entities serialize under the money lock before locking rows. */
 async function enterKernelWrite(
   tx: DrizzleTransaction,
   entity: string,
 ): Promise<void> {
-  const lane = entityGateLane(entity);
-  if (lane)
-    await enterHouseholdGate(
-      databaseForTransaction(tx),
-      "member",
-      undefined,
-      lane,
-    );
-}
-
-/**
- * Kernel keys for what an ordinary entity writer just wrote, in its own
- * transaction: a reconciler that reads one of these columns runs again, and
- * a created record starts its `fields` and `quality` scopes (ADR 0029
- * section 5). Loaded on use, so repositories do not load the kernel graph.
- */
-async function emitEntityWrite(
-  tx: DrizzleTransaction,
-  write: {
-    entity: string;
-    table: PgTable | string | null;
-    id: string;
-    columns: readonly string[];
-    created: boolean;
-    /** The row before an update; its read-index keys are raised as it left them. */
-    before?: object;
-    after: object;
-  },
-): Promise<void> {
-  if (!write.table) return;
-  await changed(databaseForTransaction(tx), {
-    table: write.table,
-    ids: [write.id],
-    columns: write.columns,
-    entity: write.entity,
-    created: write.created,
-    before: write.before ? [{ ...write.before }] : [],
-    after: [{ ...write.after }],
-  });
+  if (isMoneyEntity(entity)) await acquireMoneyLock(tx);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -527,7 +477,7 @@ export function createEntityCrud<
     ) => Promise<TResult>,
   ): Promise<TOut | TResult> {
     return withTransactionOn(db, async (tx) => {
-      // Take the entity's lane write gate before locking rows, when gated.
+      // Money entities take the money lock before locking rows.
       await enterKernelWrite(tx, config.entity);
       await config.prepare?.(tx, id, data);
       const before = await fetchStoredRow(tx, id);
@@ -552,16 +502,6 @@ export function createEntityCrud<
       const updated = written.length
         ? await updateLiveAndReturn(tx, config.table, values, id)
         : before;
-      if (written.length)
-        await emitEntityWrite(tx, {
-          entity: config.entity,
-          table: config.table,
-          id,
-          columns: written,
-          created: false,
-          after: updated,
-          before,
-        });
       if (entityManifest[config.entity].auditable) {
         const relationsAfter: RelationSnapshot<TRelKey> =
           (await config.relations?.read(tx, id, data)) ?? {};

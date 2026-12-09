@@ -28,10 +28,8 @@ import { z } from "zod";
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
-import {
-  runAfterCommit,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { runAfterCommit } from "~/server/db/helpers/core";
+import { withEntityWrite } from "~/server/db/money-lock";
 import {
   canUpdateColumns,
   updateColumns,
@@ -62,7 +60,6 @@ import {
   withDisplayImages,
 } from "~/server/generic/list/repo/list-read-adapters";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { entityGateLane, householdWrite } from "~/server/kernel/gate";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 import type {
@@ -170,10 +167,7 @@ const writeWithChange = async <
     return result;
   };
   if (alreadyGated) return apply(context.db);
-  const lane = entityGateLane(binding.entity);
-  return lane
-    ? householdWrite(context.db, apply, { lane })
-    : withTransactionDatabase(context.db, apply);
+  return withEntityWrite(context.db, binding.entity, apply);
 };
 
 /**
@@ -765,7 +759,6 @@ const buildEntityOperations = <
         skipped: { entity: E; id: string; message: string }[];
       };
       try {
-        const lane = entityGateLane(binding.entity);
         const runBulk = async (db: EntityKernelContext["db"]) => {
           const writeContext = {
             ...context,
@@ -830,8 +823,7 @@ const buildEntityOperations = <
                   );
                   await updateRow(rowContext, { id, data });
                 };
-                if (lane) await householdWrite(db, runRow, { lane });
-                else await withTransactionDatabase(db, runRow);
+                await withEntityWrite(db, binding.entity, runRow);
                 updatedReferences.push({ entity: binding.entity, id });
               } catch (error) {
                 const refusal = isPolicyRefusal(error)
@@ -853,9 +845,7 @@ const buildEntityOperations = <
             });
           return { updatedReferences, skipped };
         };
-        updated = lane
-          ? await householdWrite(context.db, runBulk, { lane })
-          : await withTransactionDatabase(context.db, runBulk);
+        updated = await withEntityWrite(context.db, binding.entity, runBulk);
       } catch (error) {
         const pg = findPgError(error);
         const message = `Bulk ${binding.entity} update failed${offending ? ` at row ${offending}` : ""}; ${input.ids.length} selected rows. ${pg ? `SQLSTATE ${pg.code}: ${pg.message ?? ""} ${pg.detail ?? ""}. ` : ""}${getErrorMessage(error)}`;

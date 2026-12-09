@@ -3,7 +3,6 @@ import type { LocationId, RunId } from "@cubby/schemas/identifiers";
 
 import type { Database } from "~/server/db";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { changed } from "~/server/kernel/api";
 import {
   type PublishOptions,
   publishInBackground,
@@ -29,13 +28,6 @@ export async function registerLocationImageChange(
   ports: LocationImageChangePorts = productionPorts,
 ): Promise<void> {
   await recordChange(db, { kind: "source", categories: ["location"] });
-  await changed(db, {
-    table: "Location",
-    entity: "location",
-    ids: [change.locationId],
-    columns: ["updatedAt"],
-    discovers: [{ kind: "fields", key: `location:${change.locationId}` }],
-  });
   const requestedAt = new Date().toISOString();
   await ports.publishTasks(
     db,

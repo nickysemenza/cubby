@@ -1,9 +1,9 @@
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
 import { parseShortcode } from "@cubby/shared";
 import type React from "react";
 import { createElement } from "react";
 
 import { OPTION_GLYPH_NAMES, OptionGlyph } from "~/ui/domain/option-glyph";
+import type { RecordStage } from "~/ui/primitives/record-stage";
 
 import type { ComboboxItem } from "./combobox-types";
 
@@ -14,7 +14,7 @@ import type { ComboboxItem } from "./combobox-types";
  * `ComboboxItem` rows at the boundary.
  */
 export interface PickerOption {
-  stage?: KernelStage;
+  stage?: RecordStage;
   value: string;
   label: string;
   /** Leading glyph — a trade icon, a category mark, a vendor's brand logo. */

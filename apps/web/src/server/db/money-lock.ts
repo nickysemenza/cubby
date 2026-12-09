@@ -35,3 +35,30 @@ export async function withMoneyLock<T>(
     return fn(tx);
   });
 }
+
+const MONEY_ENTITIES: ReadonlySet<string> = new Set([
+  "purchase",
+  "expense",
+  "financialTransaction",
+  "ledgerTransfer",
+  "shipment",
+  "sourceTransactionRecord",
+]);
+
+/** True when CRUD on `entity` must serialize under the money lock. */
+export const isMoneyEntity = (entity: string): boolean =>
+  MONEY_ENTITIES.has(entity);
+
+/**
+ * Runs `fn` in one transaction: money entities serialize under the money
+ * lock, everything else opens an ordinary transaction.
+ */
+export function withEntityWrite<T>(
+  db: Database,
+  entity: string,
+  fn: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return isMoneyEntity(entity)
+    ? withMoneyLock(db, fn)
+    : repositoryTransactionDatabase(db, fn);
+}

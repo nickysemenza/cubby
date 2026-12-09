@@ -11,6 +11,8 @@ import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
 import {
   describeUnresolvableCode,
   isShortcodeEntity,
+  resolveEntityIdentity,
+  resolveEntityIdentityById,
 } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -20,7 +22,6 @@ import {
 import { detailBreadcrumb } from "~/server/generic/entity-detail/repo/detail-breadcrumb";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
-import { resolveForRead } from "~/server/kernel/resolve";
 
 import type {
   EntityBindingSchemas,
@@ -40,6 +41,8 @@ const DETAIL_MEDIA_FIELDS = new Set([
   "attachments",
 ]);
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
 /** Read one live record by code with absorbed-code fallback (ADR 0029 section 9). */
 async function readDetailRow<
   const E extends EntityKernelEntity,
@@ -56,11 +59,22 @@ async function readDetailRow<
   const id = parseSchema<S["id"], string>(binding.schemas.id, input.id);
   let page = await binding.repository.read(context, [id], projection);
   if (page.data[0] === undefined && isShortcodeEntity(binding.entity)) {
-    const survivor = await resolveForRead(context.db, input.id);
-    if (survivor?.absorbed && survivor.entity === binding.entity)
+    const survivor = UUID.test(input.id)
+      ? await resolveEntityIdentityById(context.db, input.id)
+      : await resolveEntityIdentity(context.db, input.id);
+    if (
+      survivor.state === "redirected" &&
+      survivor.canonicalDeletedAt === null &&
+      survivor.kind === binding.entity
+    )
       page = await binding.repository.read(
         context,
-        [parseSchema<S["id"], string>(binding.schemas.id, survivor.shortcode)],
+        [
+          parseSchema<S["id"], string>(
+            binding.schemas.id,
+            survivor.canonicalShortcode,
+          ),
+        ],
         projection,
       );
   }
