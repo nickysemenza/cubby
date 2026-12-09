@@ -37,7 +37,7 @@ import { historyDeferredEmailSql } from "~/server/domains/email/repo/email-sql";
 import { vendorSearchTerms } from "~/server/domains/purchase-import/repo/gmail/vendor-identity";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/server/domains/purchase-import/repo/mail-source-identity";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 type ControlledMailScope = z.infer<typeof mailboxDiscoveryInput> & {
   vendorId: VendorId;

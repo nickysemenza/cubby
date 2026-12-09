@@ -7,7 +7,6 @@ import {
   type financialTransactionShortcode,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
-import { decisionActorKind } from "@cubby/schemas/kernel/stage";
 import type { MailSettlementReview } from "@cubby/schemas/mailbox-research";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
@@ -76,10 +75,7 @@ const reviewedRefundAssociations = (
     .where(
       and(
         isNull(emailFinancialAssociationsRead.match),
-        inArray(emailFinancialAssociationsRead.actorKind, [
-          decisionActorKind.enum.member,
-          decisionActorKind.enum.agent,
-        ]),
+        inArray(emailFinancialAssociationsRead.actorKind, ["member", "agent"]),
         eq(emailFinancialAssociationsRead.emailId, input.emailId),
         eq(emailFinancialAssociationsRead.evidenceChecksum, input.checksum),
       ),
@@ -417,9 +413,7 @@ export async function recordMailFinancialEvidence(
   const reviews = associations.filter(
     (row) =>
       !row.match &&
-      (!refund ||
-        row.actorKind === decisionActorKind.enum.member ||
-        row.actorKind === decisionActorKind.enum.agent),
+      (!refund || row.actorKind === "member" || row.actorKind === "agent"),
   );
   const automatedRun = Boolean(
     actor.runId && (!input.review || actor.agentId?.startsWith("pi:")),

@@ -50,6 +50,7 @@ import {
   findPgError,
   isTransientConnectionError,
 } from "~/server/errors/db-errors";
+import { WorkSupersededError } from "~/server/errors/work-errors";
 import {
   delegatedMcpPrincipal,
   delegatedRunHolds,
@@ -60,9 +61,6 @@ import {
   requireActor,
 } from "~/server/http/request-context";
 import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
-import { ClaimLapsedError } from "~/server/kernel/claim";
-import { retryWriteAdmission } from "~/server/kernel/gate";
-import { WorkSupersededError } from "~/server/kernel/work-errors";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import { getRunStub } from "~/server/machinery/client";
@@ -90,6 +88,11 @@ import { stopRunForReview, reconcileSettledRun } from "./run-review";
 
 /** The MCP endpoint the delegation bearer's audience names. */
 const MCP_URL = "https://cubby.internal/api/mcp";
+
+/** Thrown when a coordinator dispatch fence observes a superseded or retired Run. */
+export class ClaimLapsedError extends WorkSupersededError {
+  override name = "ClaimLapsedError";
+}
 
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -667,18 +670,16 @@ export function runServicesFor(
         operation.executeLeasedOperation(
           db,
           { ...payload, kind: "stop_for_review", payload },
-          async () =>
-            retryWriteAdmission(async () =>
-              stopRunForReview(db, {
-                runId,
-                operationId: payload.operationId,
-                kind:
-                  payload.reason === "navigation_ambiguity"
-                    ? "expected_order_not_found"
-                    : "other",
-                summary: payload.detail ?? payload.reason.replaceAll("_", " "),
-              }),
-            ),
+          () =>
+            stopRunForReview(db, {
+              runId,
+              operationId: payload.operationId,
+              kind:
+                payload.reason === "navigation_ambiguity"
+                  ? "expected_order_not_found"
+                  : "other",
+              summary: payload.detail ?? payload.reason.replaceAll("_", " "),
+            }),
         ),
       );
     },
@@ -701,9 +702,7 @@ export function runServicesFor(
         runId,
         receivedEventIds: new Set(parsed.receivedEventIds),
       };
-      return retryWriteAdmission(() =>
-        withDatabase(async (db) => reconcileSettledRun(db, payload)),
-      );
+      return withDatabase(async (db) => reconcileSettledRun(db, payload));
     },
   };
 }

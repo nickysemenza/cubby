@@ -1,5 +1,3 @@
-import { entitySchema } from "@cubby/schemas/entity";
-import { bindingBasis } from "@cubby/schemas/kernel/machinery";
 import { sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -24,17 +22,6 @@ export const pricedOrderLinesWait =
   "priced order lines that conserve the accepted total";
 export const missingPurchasePaperwork =
   "priced paperwork lines that explain the recorded Purchase total";
-
-export const purchaseHasOrderOwner = (id: SQL) => sql<boolean>`EXISTS (
-  SELECT FROM "RecordKey" owner
-  WHERE owner."scopeKind" = 'purchaseEvent' AND owner.entity = ${entitySchema.enum.purchase}
-    AND owner."entityId" = ${id} AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
-    AND (starts_with(owner."scopeKey", 'order:') OR EXISTS (
-      SELECT FROM "EvidenceBinding" b WHERE b."factKind" = 'orderObservation'
-        AND (b."eventKey" = owner."scopeKey" OR
-          (b.basis = ${bindingBasis.enum.baseline} AND b."scopeKind" = 'purchaseEvent' AND b."scopeKey" = owner."scopeKey"))
-    ))
-)`;
 
 export const settlementCohort = "purchaseFinancialSettlementMismatches";
 export const duplicateSpendCohort = "duplicateSpendCandidates";

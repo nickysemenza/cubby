@@ -1,15 +1,14 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { SourceTransactionRecordId } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { isTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import { enterHouseholdGate } from "~/server/kernel/gate";
 
 import { auditEvidenceRows } from "./intake-audit";
 
@@ -35,11 +34,11 @@ export async function assertSourceTransactionRecordDeletionAllowed(
       UNION ALL
       SELECT 1 FROM (
         SELECT DISTINCT ON (subject,slot) subject,field,value,kind FROM "Decision"
-        WHERE channel=${decisionChannel.enum.assignment} AND field IN ('supersededByObservationId','supersededByRowId','currentObservationId')
+        WHERE channel=${"assignment"} AND field IN ('supersededByObservationId','supersededByRowId','currentObservationId')
         ORDER BY subject,slot,at DESC,id DESC
       ) choice JOIN "SourceTransactionRecord" predecessor ON choice.subject='sourceObservation:' || predecessor.id
         OR choice.subject='bank:' || predecessor."eventId"
-      WHERE choice.kind=${decisionKind.enum.set} AND choice.value #>> '{}' = ANY(${uuidArrayParam(ids)}::text[])
+      WHERE choice.kind=${"set"} AND choice.value #>> '{}' = ANY(${uuidArrayParam(ids)}::text[])
         AND predecessor.id <> ALL(${uuidArrayParam(ids)}) AND ${notDeleted("predecessor")}
       UNION ALL
       -- Historical bindings remain evidence blockers; they never choose a current owner.
@@ -71,14 +70,14 @@ export async function lockSourceObservationRemoval(
     })
     .from(sourceTransactionRecord)
     .where(inArray(sourceTransactionRecord.id, [...ids]));
-  await enterHouseholdGate(tx);
+  await acquireMoneyLock(tx);
   const ownerIds = [...new Set(observations.map((row) => row.eventId))];
   if (!ownerIds.length) return;
   const before = await db
     .select()
     .from(sourceTransactionRecord)
     .where(inArray(sourceTransactionRecord.id, ownerIds));
-  await enterHouseholdGate(tx);
+  await acquireMoneyLock(tx);
   const locked = await db
     .select()
     .from(sourceTransactionRecord)

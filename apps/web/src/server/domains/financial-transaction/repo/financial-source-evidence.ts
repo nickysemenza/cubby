@@ -37,6 +37,7 @@ import {
   recordKey,
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   financialEvidenceAmountMinor,
   lockFinancialEvidenceKeys,
@@ -837,4 +838,26 @@ export async function retireTransactionRefClaims(
         AND a."historicalTransactionId" <> ${answer.keeperId}::uuid AND ${notDeleted("a")}
       RETURNING a.id, a."historicalTransactionId" AS "transactionId"`);
   return rows;
+}
+
+export async function recordTransactionRefKeeperDecision(
+  tx: RepositoryQueryInput,
+  key: string,
+  field: string,
+  answer: z.output<typeof transactionRefKeeper>,
+  actorUserId: string,
+): Promise<void> {
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values({
+      channel: "assignment",
+      kind: "set",
+      subject: `bank:${key}`,
+      slot: field,
+      field,
+      value: answer,
+      other: null,
+      actorKind: "member",
+      actorId: actorUserId,
+    });
 }

@@ -88,17 +88,9 @@ import {
 import { recordRunProgress } from "~/server/domains/run/repo/run-progress";
 import { createAppError } from "~/server/errors/app-error";
 import {
-  type PassPageTransaction,
-  householdWrite,
-  enterHouseholdGate,
-  lockWrites,
-  changed,
-} from "~/server/kernel/api";
-import type { Json } from "~/server/kernel/define";
-import {
   WorkDeferredError,
   WorkPausedError,
-} from "~/server/kernel/work-errors";
+} from "~/server/errors/work-errors";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
   assertWorkflowEffect,
@@ -139,6 +131,11 @@ import type { MailRelevance } from "../../service/gmail/relevance";
 import type { MailTriage } from "../../service/gmail/triage";
 import { isIsolatedClassificationException } from "../../service/gmail/uncertain-mail-decision";
 
+type PassPageTransaction = <T>(
+  work: (tx: Database) => Promise<T>,
+) => Promise<T>;
+type Json = z.infer<ReturnType<typeof z.json>>;
+
 /** A history deletion only handles an identity Cubby already knows. */
 export async function recordDeletedHistoryEvent(
   db: Database,
@@ -149,45 +146,41 @@ export async function recordDeletedHistoryEvent(
     messageId: string;
   },
 ) {
-  return householdWrite(
-    db,
-    async (tx) => {
-      const [existing] = await getDb(tx)
-        .select()
-        .from(emailTable)
-        .where(
-          and(
-            eq(
-              emailTable.ledgerPartyId,
-              parseEntityId("ledgerParty", input.ledgerPartyId),
-            ),
-            eq(emailTable.provider, "gmail"),
-            eq(emailTable.mailboxId, input.mailboxId),
-            eq(emailTable.messageId, input.messageId),
+  return withTransactionDatabase(db, async (tx) => {
+    const [existing] = await getDb(tx)
+      .select()
+      .from(emailTable)
+      .where(
+        and(
+          eq(
+            emailTable.ledgerPartyId,
+            parseEntityId("ledgerParty", input.ledgerPartyId),
           ),
-        )
-        .for("update")
-        .limit(1);
-      if (!existing) return false;
-      const frozen =
-        existing.classificationVersion ===
-        HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
-      if (!frozen && existing.status !== "deleted") {
-        await getDb(tx)
-          .update(emailTable)
-          .set({ status: "deleted" })
-          .where(eq(emailTable.id, existing.id));
-        await emitEmailRunAssignment(tx, [existing.id]);
-      }
-      await recordDiscoveryEmailReceipt(tx, {
-        ...input,
-        expected: existing,
-        outcome: frozen ? "frozen" : "removed",
-      });
-      return true;
-    },
-    { lane: "mail" },
-  );
+          eq(emailTable.provider, "gmail"),
+          eq(emailTable.mailboxId, input.mailboxId),
+          eq(emailTable.messageId, input.messageId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (!existing) return false;
+    const frozen =
+      existing.classificationVersion ===
+      HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
+    if (!frozen && existing.status !== "deleted") {
+      await getDb(tx)
+        .update(emailTable)
+        .set({ status: "deleted" })
+        .where(eq(emailTable.id, existing.id));
+      await emitEmailRunAssignment(tx, [existing.id]);
+    }
+    await recordDiscoveryEmailReceipt(tx, {
+      ...input,
+      expected: existing,
+      outcome: frozen ? "frozen" : "removed",
+    });
+    return true;
+  });
 }
 
 type DiscoveryMode = "new_mail" | "targeted";
@@ -1314,10 +1307,6 @@ export async function saveMailDiscoveryBatch(
     if (importing && !more)
       await admitDiscoveryOriginals(db, params, claimed, retained, ports);
     return withTransactionDatabase(db, async (tx) => {
-      // History events raise their originals' kernel keys; the gate precedes
-      // the Run lock, the order a kernel apply and cancellation take.
-      if (!more && page.events.length)
-        await enterHouseholdGate(tx, "member", undefined, "mail");
       const [locked] = await getDb(tx)
         .select({ id: runTable.id, progress: runTable.progress })
         .from(runTable)
@@ -1521,12 +1510,6 @@ export async function finishMailDiscovery(
   if (!claimed) return { kind: "stopped" };
   if (claimed.progress.page)
     throw new Error("Cannot complete discovery with an unprocessed page");
-  const write = {
-    table: runTable,
-    entity: "run",
-    ids: [runEntityId.parse(params.runId)],
-    columns: ["status", "endedAt"],
-  };
   await recordRunProgress(
     db,
     {
@@ -1540,8 +1523,6 @@ export async function finishMailDiscovery(
     now,
   );
   const finished = await withTransactionDatabase(db, async (tx) => {
-    // The gate before the Run row, the order a kernel apply takes.
-    await lockWrites(tx, write);
     const [row] = await getDb(tx)
       .update(runTable)
       .set({
@@ -1554,9 +1535,6 @@ export async function finishMailDiscovery(
       .where(eligibleAttempt(params))
       .returning({ id: runTable.id });
     if (row) {
-      await changed(tx, write);
-      // The gate is this transaction's first lock, so the freed slot is
-      // announced under the admission lock after commit.
       await announceMailDiscoveryVacancy(tx, row.id);
     }
     return row;

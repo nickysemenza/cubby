@@ -35,6 +35,7 @@ import {
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { piPublicationCheck } from "~/server/db/pi-write-context";
 import {
   expense,
@@ -64,7 +65,6 @@ import { assertClassificationPolicies } from "~/server/domains/spending-category
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
   assertAllocationInvariance,
@@ -523,7 +523,7 @@ export async function reviewImportEvidence(
 ) {
   const input = reviewImportEvidenceInput.parse(rawInput);
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     await lockFindingSettlement(tx, input.id, actor);
     const [finding] = await tx
       .select({
@@ -716,7 +716,7 @@ export async function resolveArrivedFindingsForPurchase(
   actor: ActorContext,
 ): Promise<{ resolved: number }> {
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const satisfied = await tx
       .select({ id: runFinding.id })
       .from(runFinding)

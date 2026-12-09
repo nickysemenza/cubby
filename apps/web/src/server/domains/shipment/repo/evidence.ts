@@ -23,6 +23,7 @@ import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   piPublicationCheck,
   PiCohortEvidenceWait,
@@ -51,9 +52,6 @@ import { constraintViolation, createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
-import { householdWrite, withPassPageTransaction } from "~/server/kernel/api";
-import { passPageLimit } from "~/server/kernel/context";
-import type { Claim } from "~/server/kernel/declare";
 
 import {
   deduplicateShipmentTrackingReferences,
@@ -105,7 +103,7 @@ async function writeShipmentEvidence(
   actor: ActorContext,
   authority?: "discovery",
 ) {
-  return householdWrite(db, async (tdb) => {
+  return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const { capture, sourceKey, emailId, ownerId, notificationDate } =
       await retainSourceCapture(tdb, input, actor, authority);
@@ -301,27 +299,23 @@ async function linkShipmentsByOrderId(
 export async function linkShipmentsByOrderIdPage(
   db: Database,
   after: ShipmentId | null,
-  claim?: Pick<Claim, "deadline">,
+  _claim?: { deadline?: Date },
 ) {
-  return withPassPageTransaction(
-    db,
-    async (tx) => {
-      const size = passPageLimit(50);
-      // includes-deleted: page by primary key before evaluating linking eligibility.
-      const page = await getDb(tx)
-        .select({ id: shipment.id })
-        .from(shipment)
-        .where(after ? gt(shipment.id, after) : undefined)
-        .orderBy(shipment.id)
-        .limit(size);
-      await linkShipmentsByOrderId(
-        tx,
-        page.map(({ id }) => id),
-      );
-      return page.length === size ? page.at(-1)!.id : null;
-    },
-    claim,
-  );
+  return withMoneyLock(db, async (tx) => {
+    const size = 50;
+    // includes-deleted: page by primary key before evaluating linking eligibility.
+    const page = await getDb(tx)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(after ? gt(shipment.id, after) : undefined)
+      .orderBy(shipment.id)
+      .limit(size);
+    await linkShipmentsByOrderId(
+      tx,
+      page.map(({ id }) => id),
+    );
+    return page.length === size ? page.at(-1)!.id : null;
+  });
 }
 
 export async function editShipmentObservation(
@@ -334,7 +328,7 @@ export async function editShipmentObservation(
       "Observation edits require an interactive member decision.",
     );
   const input = editShipmentObservationInput.parse(raw);
-  return householdWrite(db, async (tdb) => {
+  return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const database = getDb(tdb);
@@ -481,7 +475,7 @@ export async function associateShipment(
   if (actor.agentId?.startsWith("pi:") && !check)
     return constraintViolation("The Run has no approved Shipment assignment.");
   const input = associateShipmentInput.parse(raw);
-  return householdWrite(db, async (tdb) => {
+  return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
@@ -561,7 +555,7 @@ export async function mergeShipment(
       "Shipment merging requires an interactive member decision.",
     );
   const input = mergeShipmentInput.parse(raw);
-  return householdWrite(db, async (tdb) => {
+  return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const source = await canonicalShipment(tdb, input.sourceId);
     const target = await canonicalShipment(tdb, input.targetId);
@@ -685,7 +679,7 @@ export async function reassignShipmentEvidence(
       "Shipment evidence reassignment requires an interactive member decision.",
     );
   const input = reassignShipmentEvidenceInput.parse(raw);
-  return householdWrite(db, async (tdb) => {
+  return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const target = await canonicalShipment(tdb, input.targetShipmentId);
     const [binding] = await getDb(tdb)
@@ -769,7 +763,7 @@ export async function editShipmentReferences(
     return constraintViolation(
       "Carrier and tracking reference edits require an interactive member request; automated changes use source intake.",
     );
-  return householdWrite(db, async (tdb) => {
+  return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
     const row = await canonicalShipment(tdb, input.shipmentId);
     const carrierId =

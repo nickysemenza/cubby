@@ -1,5 +1,4 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { KernelGap } from "@cubby/schemas/kernel/stage";
 
 import type { Database } from "~/server/db";
 import type { sourceOrderObservation } from "~/server/db/schema";
@@ -9,12 +8,26 @@ import {
   type ReconcilePurchaseOrderResult,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 
+export type SettleOrderGap = {
+  kind: "decision" | "unsupported" | "evidence" | "time";
+  input: string;
+  actor: string;
+  workClass: string;
+  holdKind: string | null;
+  cause: string;
+  roster: string;
+  since: string;
+  until: string | null;
+  actions: readonly unknown[];
+  inputHash: string | null;
+};
+
 export type SettleOrderOutcome = {
   scope: { kind: "purchaseEvent"; key: string };
   observationId: string;
   purchaseId: string | null;
   status: "settled" | "waiting" | "failed" | "conflict";
-  gaps: KernelGap[];
+  gaps: SettleOrderGap[];
   error?: string;
   disagreements?: string[];
   result: ReconcilePurchaseOrderResult;

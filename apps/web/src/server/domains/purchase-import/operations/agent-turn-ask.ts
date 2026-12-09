@@ -2,7 +2,12 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { fundingResumeAt } from "~/server/ai/budget-window";
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { gatewayProviderStop } from "~/server/ai/gateway-egress-client";
+import {
+  declaredRefusal,
+  refusedBeforeSending,
+} from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db/database";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
@@ -10,13 +15,7 @@ import {
   hostedTurnCanPublish,
   PURCHASE_AGENT_TURN_FEATURE,
 } from "~/server/domains/run/repo/run-work-retirement";
-import { AskUnknownError, withAsk } from "~/server/kernel/api";
-import { defineAsk } from "~/server/kernel/declare";
-import {
-  declaredRefusal,
-  refusedBeforeSending,
-} from "~/server/kernel/produce-ledger";
-import { WorkDeferredError } from "~/server/kernel/work-errors";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 const agentTurnResponse = z.object({
   status: z.number().int(),
@@ -25,9 +24,11 @@ const agentTurnResponse = z.object({
 });
 
 /** The host supplies the producer while its durable Pi task is executing. */
-export const agentTurnAsk = defineAsk({
+export const agentTurnAsk = {
+  type: "ask" as const,
   feature: PURCHASE_AGENT_TURN_FEATURE,
-  producer: "model",
+  label: PURCHASE_AGENT_TURN_FEATURE,
+  producer: "model" as const,
   hosted: true,
   canPublish: hostedTurnCanPublish,
   promptVersion: "1",
@@ -37,7 +38,9 @@ export const agentTurnAsk = defineAsk({
     request: z.json(),
   }),
   output: agentTurnResponse,
-});
+  policy: {},
+  maxAttempts: 4,
+};
 
 /** The error types Cubby's agent transport answers with before sending. */
 const CUBBY_LOCAL_REFUSAL =
@@ -181,16 +184,11 @@ export async function runAgentTurn(
     },
   };
   try {
-    const answer = await withAsk(
+    const answer = await withDirectAnswer(
       db,
       kind,
       { runId, generation, request },
-      {
-        runId,
-        pass: { name: "run.execute", key: runId },
-        initialOutcome: input.recovery,
-        waitForUnknown: true,
-      },
+      { runId: runEntityId.parse(runId) },
     );
     return new Response(answer.body, {
       status: answer.status,
@@ -199,19 +197,18 @@ export async function runAgentTurn(
   } catch (failure) {
     // A provider replied. Keep its status and funding fallback even when the
     // send ledger cannot prove that the request incurred no charge.
-    const error = failure instanceof AskUnknownError ? failure.cause : failure;
-    if (error instanceof ModelTurnResponseError)
-      return new Response(error.response.body, {
-        status: error.response.status,
-        headers: error.response.headers,
+    if (failure instanceof ModelTurnResponseError)
+      return new Response(failure.response.body, {
+        status: failure.response.status,
+        headers: failure.response.headers,
       });
     if (
-      error instanceof WorkDeferredError &&
-      error.reason === "ai_funding_window"
+      failure instanceof WorkDeferredError &&
+      failure.reason === "ai_funding_window"
     )
       return Response.json(
         {
-          error: { type: "cubby_admission_refused", message: error.message },
+          error: { type: "cubby_admission_refused", message: failure.message },
         },
         { status: 403 },
       );

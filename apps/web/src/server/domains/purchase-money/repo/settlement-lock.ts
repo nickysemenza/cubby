@@ -2,13 +2,13 @@ import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
-import { enterWriteTransaction } from "~/server/kernel/gate";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 
-/** Serialize source acceptance and settlement for one member, after the household gate. */
+/** Serialize source acceptance and settlement for one member, under the money lock. */
 export async function lockPartySettlement(
   tx: Pick<DrizzleTransaction, "execute">,
   ledgerPartyId: LedgerPartyId,
 ): Promise<void> {
-  await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  await acquireMoneyLock(tx);
   await advisoryXactLock(tx, "purchase-settlement", ledgerPartyId);
 }

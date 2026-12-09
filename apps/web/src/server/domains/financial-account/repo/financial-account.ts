@@ -37,6 +37,7 @@ import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   financialAccount,
@@ -69,8 +70,6 @@ import { loadFinancialAccountTransactionEvidence } from "~/server/generic/field-
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { enterHouseholdGate } from "~/server/kernel/gate";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import { accountPartyPeriodItemsSql } from "./funding-sql";
 
@@ -442,7 +441,7 @@ export const createFinancialAccount = defineMutationWriter({
         ? withCardIdentityFields(data.identity, data)
         : data.identity;
     const id = await withTransaction(db, async (tx) => {
-      await enterHouseholdGate(tx);
+      await acquireMoneyLock(tx);
       await assertAliasesAvailable(tx, data.sourceAliases);
       const {
         ledgerPartyId,
@@ -535,7 +534,8 @@ export const updateFinancialAccount = defineMutationWriter({
   ) => {
     const accountId = await resolveOrThrow(db, "financialAccount", id);
     // The gate before the account row: the entity writers below take it.
-    const output = await withHouseholdWrite(db, async (tx) => {
+    const output = await withTransaction(db, async (tx) => {
+      await acquireMoneyLock(tx);
       const [before] = await tx
         .select()
         .from(financialAccount)
@@ -554,7 +554,6 @@ export const updateFinancialAccount = defineMutationWriter({
         data.primaryCardholderId,
       );
       if (data.sourceAliases !== undefined) {
-        await enterHouseholdGate(tx);
         await assertAliasesAvailable(tx, data.sourceAliases, accountId);
       }
       const ledgerPartyId =

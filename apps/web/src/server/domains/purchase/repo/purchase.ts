@@ -91,7 +91,9 @@ import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
   expense,
@@ -107,6 +109,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { reconcileEmailOrderInputs } from "~/server/domains/email/repo/email-purchase-decision";
 import {
   emptySpendingCategorySummary,
@@ -157,7 +160,6 @@ import {
   updatePurchaseEventRecords,
   updatePurchaseEventWhere,
 } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
-import { purchaseRecords } from "~/server/domains/financial-transaction/repo/purchase-event-records";
 import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
 import {
@@ -254,9 +256,7 @@ import {
   resolveOrThrow,
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { merge, decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
-import { enterWriteTransaction } from "~/server/kernel/gate";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 /** Actual spend is always `SUM(Expense.cost)`, never `statedTotal`. */
 const purchaseExpenses = () =>
@@ -800,7 +800,7 @@ export const reclassifyPurchaseDocument = async (
   const id = await resolveOrThrow(db, "purchase", input.purchaseId);
   const imageId = await resolveOrThrow(db, "image", input.imageId);
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const before = await getRelationalDb(tx).query.entityAttachment.findFirst({
       where: {
         RAW: (table: PgTable) =>
@@ -951,7 +951,7 @@ export async function createPurchases(
   actor: ActorContext,
 ) {
   if (!inputs.length) return [];
-  await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  await acquireMoneyLock(tx);
   const vendorIds = await resolveAllOrThrow(
     tx,
     "vendor",
@@ -1089,7 +1089,7 @@ export const updatePurchase = defineMutationWriter({
     let detachedImageKeys: string[] = [];
 
     await withTransaction(db, async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       const before = await getRelationalDb(tx).query.purchase.findFirst({
         where: {
           RAW: (table: PgTable) =>
@@ -1294,7 +1294,7 @@ export const linkExpensesToPurchase = async (
   });
 
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const target = await getRelationalDb(tx).query.purchase.findFirst({
       where: {
         RAW: (table: PgTable) =>
@@ -1484,7 +1484,7 @@ export const splitExpense = async (
   const { createdIds, priceAffectedProductIds } = await withTransaction(
     db,
     async (tx) => {
-      await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+      await acquireMoneyLock(tx);
       const original = await getRelationalDb(tx).query.expense.findFirst({
         where: {
           RAW: (table: PgTable) =>
@@ -2366,20 +2366,15 @@ export const foldChargeInto = async (
   actor: ActorContext,
   options: PurchaseFoldOptions = {},
 ): Promise<void> => {
-  const result = await merge(databaseForTransaction(tx), {
-    target: {
-      ...purchaseRecords,
-      merge: async () =>
-        foldChargeContents(tx, deadId, survivorId, actor, options),
-    },
-    a: deadId,
-    b: survivorId,
-    keepId: survivorId,
-    basis: "decision",
-    actor,
-  });
-  if (!result.merged)
+  const live = await tx
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(inArray(purchase.id, [deadId, survivorId]), notDeleted(purchase)),
+    );
+  if (live.length !== 2)
     throw new Error("Purchase fold requires two live records");
+  await foldChargeContents(tx, deadId, survivorId, actor, options);
 };
 
 export const foldChargeContents = async (
@@ -2389,7 +2384,7 @@ export const foldChargeContents = async (
   actor: ActorContext,
   options: PurchaseFoldOptions = {},
 ): Promise<void> => {
-  await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  await acquireMoneyLock(tx);
   // Implicit folds from Expense corrections must read notes after concurrent edits commit.
   await lockAndValidateForDelete(
     tx,
@@ -2418,19 +2413,29 @@ export const foldChargeContents = async (
         .map(({ to, values }) => ({ id: to.id, values })),
       actor,
     );
-    await decide(
-      database,
-      actor,
+    const vetoRows = await Promise.all(
       options.lineCarries.flatMap(({ to, vetoes }) =>
-        vetoes.map(({ field, value }) => ({
-          channel: "veto",
-          kind: "veto",
-          subject: recordSubject("expense", to.id),
+        vetoes.map(async ({ field, value }) => ({
+          channel: "veto" as const,
+          kind: "veto" as const,
+          subject: `expense:${to.id}`,
+          slot: `${field}\u001f${await sha256CanonicalJson(value ?? null)}`,
           field,
-          value,
+          value: value ?? null,
+          other: null,
+          actorKind:
+            actor.channel === "system"
+              ? ("system" as const)
+              : actor.agentId
+                ? ("agent" as const)
+                : ("member" as const),
+          actorId: actor.agentId ?? actor.userId,
         })),
       ),
     );
+    if (vetoRows.length) {
+      await repositoryQueries(database).insert(decision).values(vetoRows);
+    }
     await createPurchaseEventRecords(
       tx,
       "ExpenseAttribution",
@@ -2589,7 +2594,7 @@ export const mergePurchases = async (
   });
   let mergedCount = 0;
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     // Lock every row first so a concurrent merge can't interleave and leave the
     // unique index deciding the outcome.
     await lockAndValidateForDelete(
@@ -2741,7 +2746,7 @@ export const deletePurchases = (
   actor: ActorContext,
 ) =>
   withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const ids = await resolveAllOrThrow(tx, "purchase", shortcodes);
     const result = await removePurchases(tx, ids, actor);
     await rejectPurchaseEventWhere(

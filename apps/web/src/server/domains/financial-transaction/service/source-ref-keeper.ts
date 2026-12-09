@@ -4,6 +4,7 @@ import type { Database } from "~/server/db/database";
 import {
   financialSourceRefsFor,
   loadTransactionRefKeeper,
+  recordTransactionRefKeeperDecision,
   retireTransactionRefClaims,
   transactionRefKeeper,
 } from "~/server/domains/financial-transaction/repo/financial-source-evidence";
@@ -14,7 +15,6 @@ import {
 import { transactionRefKeeperField } from "~/server/domains/financial-transaction/repo/work-facts";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
-import { changed, decide } from "~/server/kernel/api";
 
 /** A keeper answer removes only other claims in the reviewed group. */
 export async function keepTransactionReference(
@@ -49,11 +49,6 @@ export async function keepTransactionReference(
     const touched = [
       ...new Set(retired.map(({ transactionId }) => transactionId)),
     ];
-    await changed(tx, {
-      table: "FinancialEvidenceAlias",
-      ids: retired.map(({ id }) => id),
-      columns: [],
-    });
     const after = await financialSourceRefsFor(tx, touched);
     await logAuditEntries(
       tx,
@@ -70,15 +65,13 @@ export async function keepTransactionReference(
         },
       })),
     );
-    await decide(tx, actor, [
-      {
-        channel: "assignment",
-        kind: "set",
-        subject: `bank:${key}`,
-        field: transactionRefKeeperField,
-        value: answer,
-      },
-    ]);
+    await recordTransactionRefKeeperDecision(
+      tx,
+      key,
+      transactionRefKeeperField,
+      answer,
+      actor.userId,
+    );
     await reconcileAcceptedRecordsForTransactions(tx, touched, actor);
   });
 }

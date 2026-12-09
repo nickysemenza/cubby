@@ -60,6 +60,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
   entityAttachment,
@@ -145,13 +146,6 @@ import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-r
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide, changed } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
-import {
-  householdWrite,
-  HouseholdWriteBusyError,
-  enterHouseholdGate,
-} from "~/server/kernel/gate";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
@@ -965,13 +959,6 @@ async function linkOrderMail(
       ledgerPartyId: input.mail.ledgerPartyId,
       eventIds: [created.id],
     });
-  // A new event joins its original's read-index membership.
-  if (created)
-    await changed(db, {
-      table: orderMailEvent,
-      ids: [created.id],
-      columns: [],
-    });
   const emailPurchaseDecision = emailLinkDecisionsReadForOrderMail(
     sql`${input.mail.id}::uuid`,
   );
@@ -1129,7 +1116,6 @@ export async function settleMail(
       "A delegated Email settlement requires its retained source.",
     );
   return withTransaction(db, async (tx) => {
-    await enterHouseholdGate(tx);
     const identity = and(
       eq(emailTable.ledgerPartyId, input.mail.ledgerPartyId),
       inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
@@ -1299,7 +1285,7 @@ export async function settleMail(
       outcomeActKey = await sha256Hex(crypto.randomUUID());
     if (!input.importRunId && actor)
       for (const { id } of settledEmails) {
-        const subject = recordSubject("email", id);
+        const subject = `email:${id}`;
         const field = `outcome:${input.mail.rawChecksum}`;
         const [prior] = standaloneJudgment
           ? []
@@ -1316,38 +1302,34 @@ export async function settleMail(
               .orderBy(desc(decision.at), desc(decision.id))
               .limit(1);
         if (!standaloneJudgment && prior?.kind !== "set") continue;
-        await decide(databaseForTransaction(tx), actor, [
-          {
-            channel: "assignment",
-            kind: standaloneJudgment ? "set" : "release",
-            subject,
-            field,
-            value: standaloneJudgment
-              ? {
-                  // Preserve the canonical outcome fields read by the Email
-                  // projection while attaching exact provenance for history.
-                  ...standaloneJudgment,
-                  mailOutcomeProjection: {
-                    actKey: outcomeActKey,
-                    judgment: standaloneJudgment,
-                  },
-                }
-              : null,
-            scopes: [{ kind: "emailState", key: id }],
-          },
-        ]);
+        await tx.insert(decision).values({
+          channel: "assignment",
+          kind: standaloneJudgment ? "set" : "release",
+          subject,
+          slot: field,
+          field,
+          other: null,
+          value: standaloneJudgment
+            ? {
+                // Preserve the canonical outcome fields read by the Email
+                // projection while attaching exact provenance for history.
+                ...standaloneJudgment,
+                mailOutcomeProjection: {
+                  actKey: outcomeActKey,
+                  judgment: standaloneJudgment,
+                },
+              }
+            : null,
+          actorKind:
+            actor.channel === "system"
+              ? "system"
+              : actor.agentId
+                ? "agent"
+                : "member",
+          actorId: actor.agentId ?? actor.userId,
+        });
       }
-    const scopes = settledEmails.map(({ id }) => ({
-      kind: "emailState",
-      key: id,
-    }));
     const txDb = databaseForTransaction(tx);
-    await changed(txDb, {
-      table: runOperation,
-      ids: outcomes,
-      columns: ["result", "completedAt"],
-      discovers: scopes,
-    });
     for (const { id } of settledEmails) {
       await reconcileEmail(txDb, id);
     }
@@ -2423,9 +2405,8 @@ export async function resolveMail(
     );
     return { mail, purchaseIds: [], status: "completed" as const };
   };
-  // The gate before the Purchase rows this locks; shipment intake takes it.
   // An operation id's receipt commits with the disposition it records.
-  const settled = await householdWrite(db, async (tdb) => {
+  const settled = await withMoneyLock(db, async (tdb) => {
     await checkPiWriteScope(tdb);
     const receipt = execution
       ? await resolveReceiptRun(tdb, actor, execution, true)
@@ -2510,7 +2491,7 @@ async function assertNoMemberMailDecisions(db: Database, emailId: EmailId) {
       kind: decision.kind,
     })
     .from(decision)
-    .where(eq(decision.subject, recordSubject("email", emailId)))
+    .where(eq(decision.subject, `email:${emailId}`))
     .orderBy(
       decision.channel,
       decision.slot,
@@ -2774,19 +2755,12 @@ export async function searchMail(
     // with each retained original, so a funding stop has durable work to resume.
     if (actor.runId) ingest.runId = actor.runId;
     else ingest.searchActor = actor;
-    // One message at a time: a write that times out behind the household gate
-    // skips only that message instead of failing the whole search.
     const retryableMessageIds: string[] = [];
     for (const messageId of messageIds) {
-      try {
-        await ingestGmailMessages(db, provider, {
-          ...ingest,
-          messageIds: [messageId],
-        });
-      } catch (error) {
-        if (!(error instanceof HouseholdWriteBusyError)) throw error;
-        retryableMessageIds.push(messageId);
-      }
+      await ingestGmailMessages(db, provider, {
+        ...ingest,
+        messageIds: [messageId],
+      });
     }
     const retained = messageIds.length
       ? await database

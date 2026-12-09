@@ -20,7 +20,6 @@ import {
   unwrapDb,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
@@ -33,6 +32,7 @@ import {
   financialTransactionAllocation,
   purchase,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { allocationSetViolation } from "~/server/domains/financial-transaction/policy/allocation-set";
 import type {
   purchaseEventTables,

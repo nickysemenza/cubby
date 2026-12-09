@@ -42,9 +42,9 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
-  financialEvidenceAlias,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
@@ -121,8 +121,6 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { changed } from "~/server/kernel/api";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 const accountName = sql<string | null>`(
   SELECT fa.name FROM "FinancialAccount" fa
@@ -485,7 +483,7 @@ export async function createFinancialTransactionRows(
   actor: ActorContext,
 ) {
   if (!inputs.length) return [];
-  await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+  await acquireMoneyLock(tx);
   // One locked occurrence FK owns acceptance; retained aliases never grant it.
   const proof = await lockFreshFinancialSources(
     tx,
@@ -533,12 +531,6 @@ export async function insertFreshFinancialTransactions(
     })),
     owners,
   );
-  if (acceptedSourceChanges.aliasIds.length)
-    await changed(databaseForTransaction(layer.tx), {
-      table: financialEvidenceAlias,
-      ids: acceptedSourceChanges.aliasIds,
-      columns: [],
-    });
   layer.audit(actor, [
     ...evidenceAuditEntries(
       "sourceTransactionRecord",
@@ -998,7 +990,7 @@ export async function updateFinancialTransactions(
     updates.map((update) => update.shortcode),
   );
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     await lockFinancialEvidenceKeys(
       tx,
       "reviewed-booking",
@@ -1215,12 +1207,6 @@ export async function updateFinancialTransactions(
           : [{ transactionId: ids[index]!, refs: data.sourceRefs }],
       ),
     );
-    if (acceptedSourceChanges.aliasIds.length)
-      await changed(databaseForTransaction(tx), {
-        table: financialEvidenceAlias,
-        ids: acceptedSourceChanges.aliasIds,
-        columns: [],
-      });
     const audits = evidenceAuditEntries(
       "sourceTransactionRecord",
       acceptedSourceChanges.before,

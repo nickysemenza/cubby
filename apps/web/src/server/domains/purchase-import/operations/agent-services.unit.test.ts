@@ -8,9 +8,12 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
 import { createAppError } from "~/server/errors/app-error";
-import { ClaimLapsedError } from "~/server/kernel/claim";
 
-import { admissionRead, retryTransientHostRead } from "./agent-services";
+import {
+  admissionRead,
+  ClaimLapsedError,
+  retryTransientHostRead,
+} from "./agent-services";
 
 const queryFailure = (code: string, message: string) =>
   new Error('Failed query: select "purpose" from "Run"', {

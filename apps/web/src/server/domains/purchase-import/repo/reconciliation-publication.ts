@@ -17,6 +17,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   ledgerParty,
   email,
@@ -25,6 +26,7 @@ import {
   importSourceOrder,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { itemiseRecordedSourceOrder } from "~/server/domains/purchase-import/repo/reconciliation";
 import {
   reconciliationFingerprint,
@@ -57,10 +59,10 @@ import {
   importReviewRows,
 } from "~/server/domains/run/repo/import-review-read";
 import { reportServerError } from "~/server/errors/report-error";
-import { decide, scheduleMachineryPass } from "~/server/kernel/api";
-import { classifyWorkFailure, stopsPage } from "~/server/kernel/failure";
-import { enterWriteTransaction } from "~/server/kernel/gate";
-import { RECORDED_ORDER_HISTORY_PASS } from "~/server/workflows/pass-names";
+import {
+  WorkDeferredError,
+  WorkPausedError,
+} from "~/server/errors/work-errors";
 
 export { refreshPurchaseReviews } from "./reconciliation-historical-publication";
 
@@ -266,9 +268,7 @@ async function identityFindings(db: Database, partyId: string) {
 export async function retainedOrderIdentityOffers(
   db: Database,
   partyId: string,
-): Promise<
-  NonNullable<import("~/server/kernel/work").NeedsYouOptions["additional"]>
-> {
+) {
   const groups = new Set<string>();
   return (await identityFindings(db, partyId)).flatMap((row) => {
     const key = row.identity;
@@ -325,7 +325,7 @@ export async function answerRetainedOrderIdentity(
   choice: z.infer<typeof retainedOrderIdentityChoice>,
 ) {
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     await lockPartySettlement(tx, parseEntityId("ledgerParty", partyId));
     const rows = await identityFindings(databaseForTransaction(tx), partyId);
     const selected = rows.find(
@@ -350,20 +350,31 @@ export async function answerRetainedOrderIdentity(
     const metadata = {
       retainedOrderIdentity: selected.choices.map((row) => row.pairKey),
     };
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const actorId = actor.agentId ?? actor.userId;
     const decisions =
-      choice.kind === "use_order_key"
-        ? await decide(
-            databaseForTransaction(tx),
-            actor,
-            group.map((row) => ({
-              channel: "assignment" as const,
-              kind: "set" as const,
-              subject: `orderObservation:${row.observation}`,
-              field: reviewedOrderPurchaseField,
-              value: chosen!.id,
-              scopes: [{ kind: "purchaseEvent", key: row.scope }],
-            })),
-          )
+      choice.kind === "use_order_key" && group.length > 0
+        ? await tx
+            .insert(decision)
+            .values(
+              group.map((row) => ({
+                channel: "assignment" as const,
+                kind: "set" as const,
+                subject: `orderObservation:${row.observation}`,
+                slot: reviewedOrderPurchaseField,
+                field: reviewedOrderPurchaseField,
+                other: null,
+                value: chosen!.id,
+                actorKind,
+                actorId,
+              })),
+            )
+            .returning({ id: decision.id, subject: decision.subject })
         : [];
     for (const row of group) {
       if (choice.kind === "keep_recorded")
@@ -392,8 +403,9 @@ export async function answerRetainedOrderIdentity(
 export async function keepRecordedOrderReviewPage(
   db: Database,
   after?: string,
-  pageTransaction: import("~/server/kernel/api").PassPageTransaction = (work) =>
-    work(db),
+  pageTransaction: <T>(work: (tx: Database) => Promise<T>) => Promise<T> = (
+    work,
+  ) => work(db),
 ) {
   const limit = 20;
   const { rows } = await getDb(db).execute<{ id: string; partyId: string }>(sql`
@@ -410,10 +422,7 @@ export async function keepRecordedOrderReviewPage(
     try {
       await pageTransaction((pageDb) =>
         withTransaction(pageDb, async (tx) => {
-          await enterWriteTransaction(tx, {
-            lane: "money",
-            mode: "background",
-          });
+          await acquireMoneyLock(tx);
           await lockPartySettlement(
             tx,
             parseEntityId("ledgerParty", row.partyId),
@@ -502,7 +511,11 @@ export async function keepRecordedOrderReviewPage(
         }),
       );
     } catch (error) {
-      if (stopsPage(classifyWorkFailure(error))) throw error;
+      if (
+        error instanceof WorkDeferredError ||
+        error instanceof WorkPausedError
+      )
+        throw error;
       reportServerError(error, {
         operation: "recorded-order-history.review-finding",
       });
@@ -578,7 +591,7 @@ export async function publishSourceOrderReconciliation(
   actor: ActorContext,
 ) {
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const [owned] = await tx
       .select({ observation: sourceOrderObservation })
       .from(sourceOrderObservation)
@@ -675,12 +688,6 @@ export async function publishSourceOrderReconciliation(
       },
       disposition === "keep",
     );
-    if (publication.created) {
-      await scheduleMachineryPass(
-        databaseForTransaction(tx),
-        RECORDED_ORDER_HISTORY_PASS,
-      );
-    }
     return publication;
   });
 }

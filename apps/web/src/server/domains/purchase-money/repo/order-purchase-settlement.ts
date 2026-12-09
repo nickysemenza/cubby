@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import {
   commitPurchaseImportOut,
   importOperationStatusOut,
@@ -12,7 +11,6 @@ import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { evidenceBinding } from "~/server/db/kernel-schema";
 import {
   auditLog,
   expense,
@@ -20,6 +18,7 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import { verifyDeletedPurchaseReimport } from "~/server/domains/purchase-money/repo/deleted-purchase-reimport";
@@ -27,23 +26,28 @@ import {
   orderEventKey,
   orderPaymentKeys,
 } from "~/server/domains/purchase-money/repo/order-evidence";
-import { orderSettlementRoutes } from "~/server/domains/purchase-money/repo/order-identity";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-money/repo/payment-match";
 import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
 import { planFallbackExpenses } from "~/server/domains/purchase-money/repo/writer-plan";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
-import { decide } from "~/server/kernel/api";
-import { isDriftGap, type DecisionInput } from "~/server/kernel/declare";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
 
 type Observation = typeof sourceOrderObservation.$inferSelect;
+
+export type OrderCommitDecision = {
+  channel: "assignment" | "identity" | "rejection" | "veto";
+  kind: "set" | "none" | "release" | "same" | "distinct" | "reject" | "veto";
+  subject: string;
+  field?: string;
+  value?: typeof decision.$inferInsert.value;
+};
 
 export async function commitOrderEvidence(
   database: Database,
   actor: ActorContext,
   input: {
     observations: Observation[];
-    decisions: DecisionInput[];
+    decisions: OrderCommitDecision[];
     acceptedReplayObservations: Set<string>;
     reimportProofs: Parameters<typeof verifyDeletedPurchaseReimport>[1];
     applyDefaultTrade: boolean;
@@ -63,7 +67,7 @@ export async function commitOrderEvidence(
         kind: string;
         value: unknown;
       }>(sql`SELECT DISTINCT ON (subject,slot) subject,field,kind,value FROM "Decision"
-    WHERE channel=${decisionChannel.enum.assignment} AND subject=ANY(${textArrayParam([...new Set(decisions.map((row) => row.subject))])})
+    WHERE channel=${"assignment"} AND subject=ANY(${textArrayParam([...new Set(decisions.map((row) => row.subject))])})
     ORDER BY subject,slot,at DESC,id DESC`)
     : { rows: [] };
   const changedSubjects = new Set(
@@ -97,8 +101,6 @@ export async function commitOrderEvidence(
         )
     ).map((row) => row.id),
   );
-  // A successful command receipt proves acceptance independently of a
-  // later held proposal. Ambiguous preparation handles prove nothing.
   const acceptedCaptures = await getDb(database).execute<{
     id: string;
   }>(sql`
@@ -123,7 +125,48 @@ export async function commitOrderEvidence(
           AND other.id<>prepared.id)`);
   for (const row of acceptedCaptures.rows)
     acceptedReplayObservations.add(row.id);
-  await decide(database, actor, decisions);
+
+  if (decisions.length) {
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const actorId = actor.agentId ?? actor.userId;
+    await getDb(database)
+      .insert(decision)
+      .values(
+        decisions.map((item) => {
+          if (item.channel === "identity" && item.field) {
+            const [subject, other] = [item.subject, item.field].sort();
+            return {
+              channel: "identity" as const,
+              kind: item.kind,
+              subject: subject!,
+              slot: other!,
+              field: null,
+              value: item.value ?? null,
+              other: other!,
+              actorKind,
+              actorId,
+            };
+          }
+          return {
+            channel: item.channel,
+            kind: item.kind,
+            subject: item.subject,
+            slot: item.channel === "rejection" ? "" : (item.field ?? ""),
+            field: item.channel === "rejection" ? null : (item.field ?? null),
+            value: item.value ?? null,
+            other: null,
+            actorKind,
+            actorId,
+          };
+        }),
+      );
+  }
+
   const { result: outcomes, auditIds } = await withAuditReceipts(() =>
     settleOrderEvidence(database, observations, { actor }),
   );
@@ -154,7 +197,6 @@ export async function commitOrderEvidence(
         planFallbackExpenses(createdExpenses.map((row) => row.id)).where,
       );
   }
-  // A foreign order's USD figures follow its money from the moment it books.
   if (settledPurchaseIds.length > 0) {
     const foreignOrders = await getDb(database)
       .selectDistinct({ id: purchase.id })
@@ -199,19 +241,6 @@ export async function readOrderSettlement(
     changedSubjects,
     acceptedReplayObservations,
   } = input.settlement;
-  const bindings = await getDb(database)
-    .select()
-    .from(evidenceBinding)
-    .where(
-      and(
-        eq(evidenceBinding.factKind, "orderObservation"),
-        inArray(
-          evidenceBinding.factId,
-          observations.map((row) => row.id),
-        ),
-      ),
-    );
-  const routes = orderSettlementRoutes(observations, bindings);
   const observationPurchaseId = new Map<string, string>();
   for (const outcome of outcomes) {
     if (outcome.purchaseId) {
@@ -261,8 +290,7 @@ export async function readOrderSettlement(
     if (!pid) return [];
     const row = purchaseRowById.get(parseEntityId("purchase", pid));
     if (!row) return [];
-    const scopeKey = routes.get(obs.id) ?? orderEventKey(obs);
-    return [{ scopeKey, ...row }];
+    return [{ scopeKey: orderEventKey(obs), ...row }];
   });
   const bookedPurchases = new Set(
     auditIds.length &&
@@ -294,13 +322,9 @@ export async function readOrderSettlement(
     const observation = observations.find(
       (row) => row.id === prepared.observationId,
     )!;
-    const key = routes.get(observation.id) ?? orderEventKey(observation);
+    const key = orderEventKey(observation);
     const saved = purchases.find((row) => row.scopeKey === key);
-    const relatedScopes = new Set([
-      key,
-      orderEventKey(observation),
-      ...orderPaymentKeys(observation),
-    ]);
+    const relatedScopes = new Set([key, ...orderPaymentKeys(observation)]);
     const relatedOutcomes = outcomes.filter((row) =>
       relatedScopes.has(row.scope.key),
     );
@@ -311,16 +335,11 @@ export async function readOrderSettlement(
           .map((gap) => [`${gap.kind}:${gap.input}`, gap] as const),
       ).values(),
     ];
-    // A disagreement whose question an agent owns (equal totals, only
-    // the line mapping open) still needs the source-order review; its
-    // Drift's own approval gap is not that question.
     const disagrees = relatedOutcomes.some(
       (row) => !!row.disagreements?.length,
     );
     const decisionGaps = gaps.filter(
-      (gap) =>
-        (gap.kind === "decision" || gap.kind === "unsupported") &&
-        !(disagrees && isDriftGap(gap)),
+      (gap) => gap.kind === "decision" || gap.kind === "unsupported",
     );
     const needsDecision =
       decisionGaps.length > 0 ||
@@ -328,8 +347,6 @@ export async function readOrderSettlement(
       relatedOutcomes.some(
         (row) => row.status === "failed" || row.status === "conflict",
       );
-    // Choosing among bank charges can wait after the order books its
-    // Expenses. Ownership disputes still block source acceptance.
     const bookedWithReview =
       saved &&
       needsDecision &&
@@ -348,7 +365,6 @@ export async function readOrderSettlement(
               (gap.kind !== "decision" && gap.kind !== "unsupported") ||
               (row.scope.key.startsWith("payment:") &&
                 row.scope.key !== key &&
-                row.scope.key !== orderEventKey(observation) &&
                 gap.kind === "decision" &&
                 gap.input.startsWith(PAYMENT_REVIEW_QUESTIONS.chargeChoice)),
           ),
@@ -357,8 +373,8 @@ export async function readOrderSettlement(
       !!saved &&
       retainedFacts.has(observation.id) &&
       acceptedReplayObservations.has(observation.id) &&
-      !changedSubjects.has(`purchaseEvent:${orderEventKey(observation)}`) &&
-      !changedSubjects.has(orderEventKey(observation)) &&
+      !changedSubjects.has(`purchaseEvent:${key}`) &&
+      !changedSubjects.has(key) &&
       !outcomes.some(
         (row) =>
           row.scope.key === key &&
@@ -373,7 +389,6 @@ export async function readOrderSettlement(
         (disagrees && !decisionGaps.length))
     )
       sourceReviews.add(observation.id);
-    // Count these PurchaseEvent gaps on the receipt without filing more work.
     const gapCount =
       includeAgentGaps && !acceptedReplay && needsDecision
         ? new Set([
@@ -400,10 +415,8 @@ export async function readOrderSettlement(
           ? saved.createdThisCommit
             ? "created"
             : retainedFacts.has(observation.id) &&
-                !changedSubjects.has(
-                  `purchaseEvent:${orderEventKey(observation)}`,
-                ) &&
-                !changedSubjects.has(orderEventKey(observation))
+                !changedSubjects.has(`purchaseEvent:${key}`) &&
+                !changedSubjects.has(key)
               ? "replayed"
               : "updated"
           : "conflict",

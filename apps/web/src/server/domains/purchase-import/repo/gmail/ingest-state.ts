@@ -36,7 +36,6 @@ import { resolveOrderMailContent } from "~/server/domains/mail/repo/retained-mai
 import { retainedEmailImportContentCondition } from "~/server/domains/purchase-import/repo/email-content";
 import { deleteRetiredContentKey } from "~/server/domains/purchase-import/repo/gmail/persistence";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { enterHouseholdGate, changed } from "~/server/kernel/api";
 
 /** Gmail ingest's own reads and writes on Email and its retained original. */
 
@@ -145,7 +144,6 @@ export async function restoreMissingOrderMailBody(
   const storage = input.storage ?? productionOrderMailContentStorage;
   return withTransaction(db, async (tx) => {
     const transaction = databaseForTransaction(tx);
-    await enterHouseholdGate(transaction, "member", undefined, "mail");
     const [existing] = await tx
       .select({
         id: orderMail.id,
@@ -189,11 +187,6 @@ export async function restoreMissingOrderMailBody(
         }),
       );
     }
-    await changed(transaction, {
-      table: orderMail,
-      ids: [restored.id],
-      columns: ["contentObjectKey", "hasRetainedText", "hasRetainedBody"],
-    });
     await writeEmailStateWhere(
       tx,
       { contentClearedAt: null, searchExpiresAt: null },

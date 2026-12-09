@@ -2,7 +2,7 @@ import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { normalizeEvidenceText } from "@cubby/shared/evidence-text";
 
-import { canonicalJson } from "~/server/kernel/keys";
+import { canonicalJson } from "~/server/lib/canonical-json";
 
 type Candidate = ExtractedOrderCandidate | null | undefined;
 

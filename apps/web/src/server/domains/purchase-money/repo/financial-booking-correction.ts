@@ -16,6 +16,7 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import { financialTransaction, purchase } from "~/server/db/schema";
 import {
@@ -33,7 +34,6 @@ import {
 import { loadFinancialBookingLineage } from "~/server/domains/purchase-money/repo/financial-booking";
 import { constraintViolation } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite } from "~/server/kernel/api";
 
 async function reimbursementDestination(
   db: Database,
@@ -246,7 +246,7 @@ export async function commitFinancialBookingCorrection(
   review: FinancialBookingCorrectionPreview,
   actor: ActorContext,
 ) {
-  return householdWrite(db, async (txDb) => {
+  return withMoneyLock(db, async (txDb) => {
     const decisionDigest = await digestValue(
       financialBookingCorrectionPreview.parse(review),
     );

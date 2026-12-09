@@ -5,7 +5,6 @@ import { generateShortcode, moneyToMinor } from "@cubby/shared";
 import { eq, inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
@@ -16,6 +15,7 @@ import {
   financialTransaction,
   sourceTransactionRecord,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { reconcileBankTransaction } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";

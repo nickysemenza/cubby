@@ -1,12 +1,5 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
-import {
-  decisionActorKind,
-  decisionChannel,
-  decisionKind,
-  kernelGapKind,
-  kernelGap,
-} from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { runStatus } from "@cubby/schemas/run-fields";
@@ -29,11 +22,11 @@ export const PURCHASE_LINK_QUESTION_REASON =
 const currentDistinctChoice = sql`EXISTS (
   SELECT 1 FROM "Decision" distinct_choice
   WHERE distinct_choice.subject = 'email:' || "Email".id::text
-    AND distinct_choice.channel = ${decisionChannel.enum.assignment}
+    AND distinct_choice.channel = ${"assignment"}
     AND distinct_choice.slot LIKE 'link:%'
-    AND distinct_choice.kind = ${decisionKind.enum.set}
-    AND distinct_choice.value->>${kernelGapKind.enum.decision}::text = ${emailLinkEvidenceKind.enum.distinct}
-    AND distinct_choice."actorKind" = ${decisionActorKind.enum.member}
+    AND distinct_choice.kind = ${"set"}
+    AND distinct_choice.value->>'decision' = ${emailLinkEvidenceKind.enum.distinct}
+    AND distinct_choice."actorKind" = ${"member"}
     AND distinct_choice.value->>'evidenceChecksum' = "Email".checksum
     AND NOT EXISTS (
       SELECT 1 FROM "Decision" newer_choice
@@ -46,9 +39,9 @@ const currentDistinctChoice = sql`EXISTS (
 const currentPurchaserChoice = sql`EXISTS (
   SELECT 1 FROM "Decision" purchaser
   WHERE purchaser.subject = 'email:' || "Email".id::text
-    AND purchaser.channel = ${decisionChannel.enum.assignment}
+    AND purchaser.channel = ${"assignment"}
     AND purchaser.slot = ${"purchaser"}
-    AND purchaser.kind = ${decisionKind.enum.set}
+    AND purchaser.kind = ${"set"}
     AND purchaser.value->>'checksum' = "Email".checksum
 )`;
 const unansweredPurchaseLinkQuestion = sql`(
@@ -63,9 +56,9 @@ const unansweredPurchaseLinkQuestion = sql`(
       AND NOT EXISTS (
         SELECT 1 FROM "Decision" purchaser
         WHERE purchaser.subject = 'email:' || "Email".id::text
-          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.channel = ${"assignment"}
           AND purchaser.slot = ${"purchaser"}
-          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.kind = ${"set"}
           AND purchaser.value->>'checksum' = "Email".checksum
           AND purchaser.at >= question."completedAt"
       )
@@ -79,16 +72,16 @@ const unansweredPurchaseLinkQuestion = sql`(
   ) OR EXISTS (
     SELECT 1 FROM "Decision" explicit_question
     WHERE explicit_question.subject = 'email:' || "Email".id::text
-      AND explicit_question.channel = ${decisionChannel.enum.assignment}
+      AND explicit_question.channel = ${"assignment"}
       AND explicit_question.slot = 'outcome:' || "Email".checksum
-      AND explicit_question.kind = ${decisionKind.enum.set}
+      AND explicit_question.kind = ${"set"}
       AND explicit_question.value->>'question' = ${PURCHASE_LINK_QUESTION}
       AND NOT EXISTS (
         SELECT 1 FROM "Decision" purchaser
         WHERE purchaser.subject = explicit_question.subject
-          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.channel = ${"assignment"}
           AND purchaser.slot = ${"purchaser"}
-          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.kind = ${"set"}
           AND purchaser.value->>'checksum' = "Email".checksum
           AND purchaser.at >= explicit_question.at
       )
@@ -97,7 +90,7 @@ const unansweredPurchaseLinkQuestion = sql`(
         WHERE newer.subject = explicit_question.subject
           AND newer.channel = explicit_question.channel
           AND newer.slot = explicit_question.slot
-          AND newer.kind = ${decisionKind.enum.set}
+          AND newer.kind = ${"set"}
           AND newer.at > explicit_question.at
       )
       AND NOT EXISTS (
@@ -191,9 +184,9 @@ const emailImportQuestionReason = sql`CASE
               AND NOT EXISTS (
                 SELECT 1 FROM "Decision" purchaser
                 WHERE purchaser.subject = 'email:' || "Email".id::text
-                  AND purchaser.channel = ${decisionChannel.enum.assignment}
+                  AND purchaser.channel = ${"assignment"}
                   AND purchaser.slot = ${"purchaser"}
-                  AND purchaser.kind = ${decisionKind.enum.set}
+                  AND purchaser.kind = ${"set"}
                   AND purchaser.value->>'checksum' = "Email".checksum
                   AND purchaser.at >= op."completedAt"
               )
@@ -227,34 +220,26 @@ export async function readEmailImportQuestionReasons(
   return rows;
 }
 
+export type EmailImportHoldAction = {
+  channel: "assignment" | "veto" | "identity" | "rejection";
+  kind: string;
+  subject: string;
+  field?: string | null;
+  value?: unknown;
+  label: string;
+};
+
+export type EmailImportHold = {
+  input: string;
+  since: string;
+  actions?: EmailImportHoldAction[];
+};
+
+/** Retired under ADR 0036: `ScopeState` email holds are replaced by `NeedsYouQuestion`. */
 export async function readPublishedEmailImportHold(
-  db: Database,
-  memberPartyId: LedgerPartyId,
-  shortcode: string,
-) {
-  const { rows } = await repositoryQueries(db).execute<{
-    id: string;
-    gap: unknown;
-  }>(sql`
-    SELECT e.id, offered.gap
-    FROM "Email" e
-    JOIN "ScopeState" s ON s."scopeKind" = 'emailState' AND s."scopeKey" = e.id::text
-    CROSS JOIN LATERAL jsonb_array_elements(s.gaps) offered(gap)
-    WHERE e.shortcode = ${shortcode} AND e."ledgerPartyId" = ${memberPartyId}::uuid
-      AND ${notDeleted("e")} AND s."mergedIntoKey" IS NULL
-      AND (offered.gap @> '{"workClass":"member_hold","holdKind":"identity_ambiguity"}'::jsonb
-        OR (offered.gap @> '{"actor":"agent","cohort":"email:import-gap"}'::jsonb
-          AND starts_with(offered.gap->>'input', ${PURCHASER_QUESTION_REASON})))
-  `);
-  if (!rows.length) return null;
-  const gaps = rows.flatMap((row) => {
-    const parsed = kernelGap.safeParse(row.gap);
-    return parsed.success ? [parsed.data] : [];
-  });
-  const link = gaps.find((gap) => gap.input === PURCHASE_LINK_QUESTION_REASON);
-  if (link) return link;
-  const [question] = await readEmailImportQuestionReasons(db, {
-    ids: [rows[0]!.id],
-  });
-  return gaps.find((gap) => gap.input === question?.reason) ?? null;
+  _db: Database,
+  _memberPartyId: LedgerPartyId,
+  _shortcode: string,
+): Promise<EmailImportHold | null> {
+  return null;
 }

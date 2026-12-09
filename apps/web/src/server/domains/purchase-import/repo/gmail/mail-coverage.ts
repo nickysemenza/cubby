@@ -1,6 +1,5 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
-import { bindingBasis } from "@cubby/schemas/kernel/machinery";
 import {
   mailCoverage,
   mailCoverageRow,
@@ -56,7 +55,6 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/retained-tables";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { emailLinkDecisionsSql } from "~/server/domains/email/repo/email-decision-sql";
 import { completedControlledSearches } from "~/server/domains/purchase-import/repo/controlled-mail-import";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
@@ -116,34 +114,6 @@ async function loadEmailPurchaseEvidence(db: Database) {
         AND decision.decision IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
         AND (event."supersededAt" IS NULL OR decision.authority = ${feedbackAuthority.enum.member})
         AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-      UNION ALL
-      SELECT e.id AS "emailId", p.id AS "purchaseId", false AS "isAccepted"
-      FROM "EvidenceBinding" binding
-      JOIN "OrderMailEvent" event ON event.id::text = binding."factId"
-        AND event."supersededAt" IS NULL
-      JOIN "Email" e ON e.id::text = binding."scopeKey"
-        AND e."orderMailId" = event."orderMailId"
-        AND e.checksum = split_part(binding."eventKey", ':', 2)
-        AND ${notDeleted("e")}
-      JOIN "Entity" target ON target.id::text = split_part(binding."eventKey", ':', 1)
-      JOIN "Purchase" p ON p.id = coalesce(target."mergedIntoId", target.id)
-        AND ${notDeleted("p")}
-      LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId"
-        AND ${notDeleted("account")}
-      WHERE binding."scopeKind" = 'emailState'
-        AND binding."factKind" = 'email.order-event'
-        AND binding.basis = ${sqlEnumConstant(bindingBasis, bindingBasis.enum.proven)}
-        AND (account."ledgerPartyId" IS NULL OR account."ledgerPartyId" = e."ledgerPartyId")
-        AND NOT EXISTS (
-          SELECT 1 FROM link_decisions choice
-          WHERE choice."originalId" = event."orderMailId"
-            AND choice.active
-            AND (
-              (choice."eventId" = event.id AND choice.decision = ${emailLinkEvidenceKind.enum.linked})
-              OR ((choice."eventId" IS NULL OR choice."eventId" = event.id)
-                AND choice."purchaseId" = p.id)
-            )
-        )
     )
     SELECT "emailId"::text AS "emailId", "purchaseId"::text AS "purchaseId",
       bool_or("isAccepted") AS "isAccepted"

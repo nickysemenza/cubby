@@ -26,7 +26,6 @@ import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
@@ -41,6 +40,7 @@ import {
   spendingCategory,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { decision } from "~/server/db/tables/field-provenance";
 import { readExpenseAttributionParties } from "~/server/domains/expense/repo/expense-attribution";
 import {
   expenseSpendingCategoryResolutionSql,
@@ -79,7 +79,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide } from "~/server/kernel/api";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const reimbursementRole = sqlEnumConstant(
@@ -1118,7 +1117,6 @@ export async function commitFinancialBooking(
       "financialTransaction",
       review.transactionId,
     );
-    const scope = { kind: "purchaseEvent", key: id };
     const [held] = await getDb(database)
       .select()
       .from(decision)
@@ -1145,6 +1143,13 @@ export async function commitFinancialBooking(
       return constraintViolation(
         "Booking changed after review; preview it again",
       );
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const actorId = actor.agentId ?? actor.userId;
     const choices = Object.entries({
       ...financialBookingInput.parse({
         ...review,
@@ -1158,11 +1163,16 @@ export async function commitFinancialBooking(
         channel: "assignment" as const,
         kind: value === null ? ("none" as const) : ("set" as const),
         subject: `purchaseEvent:${id}`,
+        slot: field,
         field,
         value: jsonSnapshot.parse(value),
-        scopes: [scope],
+        other: null,
+        actorKind,
+        actorId,
       }));
-    await decide(database, actor, choices);
+    if (choices.length) {
+      await getDb(database).insert(decision).values(choices);
+    }
     const targetId = review.purchaseId
       ? await resolveOrThrow(database, "purchase", review.purchaseId)
       : null;

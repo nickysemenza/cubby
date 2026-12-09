@@ -10,7 +10,6 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -19,6 +18,7 @@ import {
   ledgerParty,
   ledgerTransfer,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
 import {
   transferEvidenceLegFields,

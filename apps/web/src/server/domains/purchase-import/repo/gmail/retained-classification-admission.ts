@@ -1,4 +1,3 @@
-import { RETAINED_MAIL_CLASSIFICATION_FEATURE } from "@cubby/schemas/mailbox-research";
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -10,7 +9,6 @@ import {
   retainedMailClassificationAwaitingAnswer,
   retainedMailClassificationPending,
 } from "~/server/domains/purchase-import/repo/gmail/session-classification-read";
-import { settledWithoutAnswerSql } from "~/server/kernel/ask-rejection";
 
 const CACHED_ANSWERS_PER_DAY = 512;
 const MODEL_REQUESTS_PER_DAY = 256;
@@ -21,23 +19,17 @@ type Target = Parameters<typeof startReclassifyRun>[3][number] & {
   cached: boolean;
 };
 
-/** A stop fences new classifier calls, including before the original filed an Ask. */
+/** A stop fences new classifier calls. */
 // includes-deleted: disposing a Run cannot restore its cancelled work.
-const stoppedClassification = (askId: SQL, sourceRunId: SQL) => sql`EXISTS (
-  SELECT FROM (
-    SELECT ${sourceRunId} AS id WHERE ${sourceRunId} IS NOT NULL
-    UNION ALL
-    SELECT s."runId" FROM "AskScope" s WHERE s."askId"=${askId}
-  ) requester
-  JOIN "Run" producer ON producer.id=requester.id
+const stoppedClassification = (sourceRunId: SQL) => sql`EXISTS (
+  SELECT 1
+  FROM "Run" producer
   LEFT JOIN "Run" history ON history.id=producer."parentRunId"
-  WHERE producer."failureCode" IN (${"user_cancelled"}, ${"run_cancelled"}, ${"dispatch_aborted"})
-    OR (history.purpose=${"mail_discovery"} AND history.progress #>> '{discoveryScope,mode}'=${"broad"}
-      AND history."failureCode" IN (${"user_cancelled"}, ${"run_cancelled"}, ${"dispatch_aborted"}))
+  WHERE producer.id=${sourceRunId}
+    AND (producer."failureCode" IN (${"user_cancelled"}, ${"run_cancelled"}, ${"dispatch_aborted"})
+      OR (history.purpose=${"mail_discovery"} AND history.progress #>> '{discoveryScope,mode}'=${"broad"}
+        AND history."failureCode" IN (${"user_cancelled"}, ${"run_cancelled"}, ${"dispatch_aborted"})))
 )`;
-
-const terminalSent = (a: SQL) =>
-  sql`${a}."cancelledAt" IS NULL AND ${a}."sentAt" IS NOT NULL AND ${settledWithoutAnswerSql(a)}`;
 
 export async function readRetainedClassificationQuestion(
   db: Database,
@@ -53,11 +45,10 @@ export async function readRetainedClassificationQuestion(
   }>(sql`
     SELECT CASE WHEN b.output->>'disposition'=${"classified"} OR ${retainedMailClassificationAwaitingAnswer()}
       THEN b.output END AS output,
-      (b."inputHash" IS NULL AND ${retainedMailClassificationAwaitingAnswer()} AND a."cancelledAt" IS NULL
-      AND NOT ${stoppedClassification(sql`a.id`, sql`${email.runId}`)}) AS "mayRequest",
-      (${retainedMailClassificationAwaitingAnswer()} AND ${terminalSent(sql`a`)}) AS "sentWithoutAnswer"
+      (b."inputHash" IS NULL AND ${retainedMailClassificationAwaitingAnswer()}
+      AND (${email.runId} IS NULL OR NOT ${stoppedClassification(sql`${email.runId}`)})) AS "mayRequest",
+      false AS "sentWithoutAnswer"
     FROM ${email}
-    LEFT JOIN "Ask" a ON a."inputHash"=${inputHash}
     LEFT JOIN "Answer" b ON b."inputHash"=${inputHash}
     WHERE ${email.id}=${original.id} AND ${email.checksum}=${original.checksum}
       AND ${retainedMailClassificationPending()}
@@ -84,12 +75,8 @@ export async function hasDailyRetainedClassificationRoster(
 
 export async function selectRetainedClassificationTargets(
   db: Database,
-  promptVersion: string,
+  _promptVersion: string,
 ) {
-  // includes-deleted: a disposed recovery or member stop still fences that Ask.
-  const alreadyHandled = sql`EXISTS (
-    SELECT FROM "AskScope" s JOIN "Run" previous ON previous.id=s."runId"
-    WHERE s."askId"=a.id AND previous.input->>'retained'='true')`;
   const { rows } = await getDb(db).execute<Target>(sql`
     WITH candidates AS MATERIALIZED (
       SELECT "Email".id, "Email".shortcode, "Email"."ledgerPartyId", "Email"."mailboxId", "Email"."messageId",
@@ -99,28 +86,10 @@ export async function selectRetainedClassificationTargets(
       WHERE ${retainedMailClassificationPending()} AND owner."userId" IS NOT NULL
         AND "Email".checksum ~ '^[a-f0-9]{64}$'
     ), ready AS MATERIALIZED (
-      SELECT DISTINCT ON (c.id) c.*, (ans."inputHash" IS NOT NULL OR (${terminalSent(sql`a`)})) AS cached,
-        coalesce(ans.output->>'disposition'=${"classified"}, false) AS verdict,
-        coalesce(ans.output->>'relevance'=${"related"}, false) AS related
+      SELECT c.*, false AS cached, false AS verdict, false AS related
       FROM candidates c
-      LEFT JOIN LATERAL (
-        SELECT a.id, a."inputHash", a."sentAt", a."cancelledAt", a."lastError"
-        FROM "Ask" a
-        WHERE a.feature=${RETAINED_MAIL_CLASSIFICATION_FEATURE}
-          AND a."promptVersion"=${promptVersion}
-          AND a.input #>> '{input,owner,ledgerPartyId}' = c."ledgerPartyId"::text
-          AND a.input #>> '{input,owner,mailboxId}' = c."mailboxId"
-          AND a.input #>> '{input,message,messageId}' = c."messageId"
-          AND a.input #>> '{input,message,checksum}' = c.checksum
-      ) a ON true
-      LEFT JOIN "Answer" ans ON ans."inputHash"=a."inputHash"
-      WHERE ans.output->>'disposition'=${"classified"}
-        OR (c.awaiting AND (
-          ans."inputHash" IS NOT NULL OR (${terminalSent(sql`a`)})
-          OR (a."cancelledAt" IS NULL AND NOT ${stoppedClassification(sql`a.id`, sql`c."runId"`)}
-            AND (a.id IS NULL OR (
-              a."sentAt" IS NULL AND ${settledWithoutAnswerSql(sql`a`)} AND NOT ${alreadyHandled})))))
-      ORDER BY c.id, (ans."inputHash" IS NOT NULL) DESC, a.id
+      WHERE c.awaiting
+        AND (c."runId" IS NULL OR NOT ${stoppedClassification(sql`c."runId"`)})
     )
     SELECT * FROM (SELECT * FROM ready WHERE cached ORDER BY verdict DESC, related DESC, "receivedAt" DESC NULLS LAST, shortcode DESC LIMIT ${CACHED_ANSWERS_PER_DAY}) cached
     UNION ALL

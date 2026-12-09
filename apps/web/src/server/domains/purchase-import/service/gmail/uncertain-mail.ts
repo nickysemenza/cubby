@@ -13,7 +13,10 @@ import { z } from "zod";
 
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { fundingResumeAt } from "~/server/ai/budget-window";
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { readOpenAiCreditRefusal } from "~/server/ai/funding";
+import { refusedBeforeSending } from "~/server/ai/produce-ledger";
+import type { DirectAnswerProduceSpec } from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database } from "~/server/db";
 import {
@@ -37,21 +40,11 @@ import {
   unreadableMailImages,
 } from "~/server/domains/purchase-import/service/gmail/triage";
 import {
-  AskUnknownError,
-  AskAbandonedError,
-  AskExhaustedError,
-  withAsk,
-  type AskWaiters,
-} from "~/server/kernel/api";
-import { defineAsk } from "~/server/kernel/declare";
-import { refusedBeforeSending } from "~/server/kernel/produce-ledger";
-import {
   WorkDeferredError,
   WorkEvidenceObsoleteError,
-  WorkPausedError,
   WorkRetainedOriginalPendingError,
   WorkRetryableError,
-} from "~/server/kernel/work-errors";
+} from "~/server/errors/work-errors";
 import { wasm } from "~/server/wasm";
 
 import { mailRelevanceRule } from "./mail-relevance-rules";
@@ -204,167 +197,170 @@ function classificationWait(message: string) {
   return new WorkDeferredError(message, fundingResumeAt(), "ai_funding_window");
 }
 
-export const uncertainMailAsk = defineAsk({
+export const uncertainMailAsk = {
   feature: uncertainMailFeature.feature,
   promptVersion: uncertainMailFeature.promptVersion,
-  producer: "model",
-  label: "Classification of an original Email",
+  producer: "model" as const,
   policy: { tier: uncertainMailFeature.tier, outputRevision: "offsets.v1" },
   input: askInput,
   output: retainedMailDecision,
-  claimLimit: { partition: "uncertain-mail", slots: 4 },
-  gateLane: "mail",
-  schedulingWeight: 2,
-  runOwner: "retained_mail",
-  stopAfterAutomaticRetry: true,
-  async admitRoute(db, { owner }, { runId, inputHash }) {
-    const ownerRun = await retainedClassificationOwner(
-      db,
-      owner,
-      inputHash,
-      runId,
-    );
-    if (!ownerRun)
-      throw new WorkPausedError(
-        "Waiting for the classification Run to resume.",
+};
+
+function makeUncertainMailProduceSpec(
+  db: Database,
+): DirectAnswerProduceSpec<
+  z.infer<typeof askInput>,
+  z.infer<typeof retainedMailDecision>
+> {
+  return {
+    ...uncertainMailAsk,
+    async produce({ owner, message }, { runId: requester }) {
+      const ownerRun = await retainedClassificationOwner(
+        db,
+        owner,
+        "",
+        requester ?? null,
       );
-    return (await readOpenAiCreditRefusal()) ? null : "openai_credit";
-  },
-  async produce(
-    { owner, message },
-    { db, runId: requester, ask, includedRoute, signal },
-  ) {
-    const ownerRun = await retainedClassificationOwner(
-      db,
-      owner,
-      ask.inputHash,
-      requester,
-    );
-    if (!ownerRun)
-      throw refusedBeforeSending(
-        new WorkEvidenceObsoleteError("Classification lost its owning Run."),
-      );
-    const { id: runId, askCreatedAtMs, retained: retainedRoster } = ownerRun;
-    const { current, evidence, changed } = await (async () => {
-      const identity = { ...owner, messageId: message.messageId };
-      const current = await readEmail(db, identity);
-      if (
-        current?.deletedAt ||
-        current?.contentClearedAt ||
-        (current?.classification && current.classification !== "uncertain")
-      )
-        throw new WorkEvidenceObsoleteError(
-          "The classification original is unavailable or changed.",
+      if (!ownerRun)
+        throw refusedBeforeSending(
+          new WorkEvidenceObsoleteError("Classification lost its owning Run."),
         );
-      const mailbox = (await listMemberMailboxes(db)).find(
-        (row) =>
-          row.ledgerPartyId === owner.ledgerPartyId &&
-          row.mailboxId === owner.mailboxId,
-      );
-      if (!mailbox?.userId)
-        throw new WorkEvidenceObsoleteError(
-          "The classification original is unavailable or changed.",
-        );
-      const prepared = preparedEvidence.getStore();
-      const inline =
-        prepared?.owner.ledgerPartyId === owner.ledgerPartyId &&
-        prepared.owner.mailboxId === owner.mailboxId
-          ? prepared.byOriginal.get(
-              JSON.stringify([message.messageId, message.checksum]),
-            )
-          : undefined;
-      if (inline) return { current, evidence: inline };
-      const [retained] = await readRetainedMail(db, {
-        ledgerPartyIds: [owner.ledgerPartyId],
-        mailboxId: owner.mailboxId,
-        messageId: message.messageId,
-      });
-      if (!retained) {
+      const { id: runId, askCreatedAtMs, retained: retainedRoster } = ownerRun;
+      const { current, evidence, changed } = await (async () => {
+        const identity = { ...owner, messageId: message.messageId };
+        const current = await readEmail(db, identity);
         if (
-          current?.checksum &&
-          current.checksum !== message.checksum &&
-          current.updatedAt.getTime() > askCreatedAtMs
+          current?.deletedAt ||
+          current?.contentClearedAt ||
+          (current?.classification && current.classification !== "uncertain")
         )
-          return { current, evidence: null, changed: true };
-        throw new WorkRetainedOriginalPendingError();
-      }
-      if (retained.rawChecksum !== message.checksum) {
-        // Each retained checksum has its own immutable original row.
-        if (retained.createdAt.getTime() > askCreatedAtMs)
-          return { current, evidence: null, changed: true };
-        throw new WorkRetainedOriginalPendingError();
-      }
-      const filenames = await readRetainedMailAttachmentNames(db, retained.id);
-      signal.throwIfAborted();
+          throw new WorkEvidenceObsoleteError(
+            "The classification original is unavailable or changed.",
+          );
+        const mailbox = (await listMemberMailboxes(db)).find(
+          (row) =>
+            row.ledgerPartyId === owner.ledgerPartyId &&
+            row.mailboxId === owner.mailboxId,
+        );
+        if (!mailbox?.userId)
+          throw new WorkEvidenceObsoleteError(
+            "The classification original is unavailable or changed.",
+          );
+        const prepared = preparedEvidence.getStore();
+        const inline =
+          prepared?.owner.ledgerPartyId === owner.ledgerPartyId &&
+          prepared.owner.mailboxId === owner.mailboxId
+            ? prepared.byOriginal.get(
+                JSON.stringify([message.messageId, message.checksum]),
+              )
+            : undefined;
+        if (inline) return { current, evidence: inline };
+        const [retained] = await readRetainedMail(db, {
+          ledgerPartyIds: [owner.ledgerPartyId],
+          mailboxId: owner.mailboxId,
+          messageId: message.messageId,
+        });
+        if (!retained) {
+          if (
+            current?.checksum &&
+            current.checksum !== message.checksum &&
+            current.updatedAt.getTime() > askCreatedAtMs
+          )
+            return { current, evidence: null, changed: true };
+          throw new WorkRetainedOriginalPendingError();
+        }
+        if (retained.rawChecksum !== message.checksum) {
+          if (retained.createdAt.getTime() > askCreatedAtMs)
+            return { current, evidence: null, changed: true };
+          throw new WorkRetainedOriginalPendingError();
+        }
+        const filenames = await readRetainedMailAttachmentNames(
+          db,
+          retained.id,
+        );
+        return {
+          current,
+          evidence: classificationEvidence(
+            {
+              ...retained.content,
+              headers: { subject: retained.subject ?? "" },
+            },
+            filenames,
+          ),
+        };
+      })().catch((error: unknown) => {
+        if (
+          error instanceof WorkDeferredError ||
+          error instanceof WorkEvidenceObsoleteError
+        )
+          throw refusedBeforeSending(error);
+        throw refusedBeforeSending(
+          new WorkRetryableError(
+            "Could not prepare the original for classification.",
+            { cause: error },
+          ),
+        );
+      });
+      if (!evidence) return { output: changed ? originalChanged : ambiguous };
+      if (!(await retainedClassificationOwner(db, owner, "", runId)))
+        throw refusedBeforeSending(
+          new WorkEvidenceObsoleteError("Classification lost its owning Run."),
+        );
+      if (
+        retainedRoster &&
+        (!current ||
+          current.checksum !== message.checksum ||
+          !(await readRetainedClassificationQuestion(db, current, ""))
+            ?.mayRequest)
+      )
+        throw refusedBeforeSending(
+          new WorkEvidenceObsoleteError(
+            "The original is no longer eligible for a classifier request.",
+          ),
+        );
+      const includedRoute = (await readOpenAiCreditRefusal())
+        ? null
+        : ("openai_credit" as const);
       return {
-        current,
-        evidence: classificationEvidence(
-          { ...retained.content, headers: { subject: retained.subject ?? "" } },
-          filenames,
+        output: await decideUncertainMail(
+          evidence.text,
+          (request) =>
+            runStructuredFeature(uncertainMailFeature, request, {
+              db,
+              operation: uncertainMailFeature.feature,
+              runId: runEntityId.parse(runId),
+              ownAsk: true,
+              applicationCache: false,
+              ...(includedRoute === "openai_credit" && {
+                funding: "openai_credit" as const,
+              }),
+              beforePaidRequest: async () => {
+                if (includedRoute !== null)
+                  throw classificationWait(
+                    "Waiting for OpenAI credit for uncertain mail classification.",
+                  );
+              },
+              entity: current
+                ? { entityKind: "email", entityId: current.id }
+                : null,
+            }),
+          evidence.unavailableEvidence,
         ),
       };
-    })().catch((error: unknown) => {
-      if (
-        error instanceof WorkDeferredError ||
-        error instanceof WorkEvidenceObsoleteError
-      )
-        throw refusedBeforeSending(error);
-      throw refusedBeforeSending(
-        new WorkRetryableError(
-          "Could not prepare the original for classification.",
-          { cause: error },
-        ),
-      );
-    });
-    if (!evidence) return { output: changed ? originalChanged : ambiguous };
-    if (!(await retainedClassificationOwner(db, owner, ask.inputHash, runId)))
-      throw refusedBeforeSending(
-        new WorkEvidenceObsoleteError("Classification lost its owning Run."),
-      );
-    if (
-      retainedRoster &&
-      (!current ||
-        current.checksum !== message.checksum ||
-        !(await readRetainedClassificationQuestion(db, current, ask.inputHash))
-          ?.mayRequest)
-    )
-      throw refusedBeforeSending(
-        new WorkEvidenceObsoleteError(
-          "The original is no longer eligible for a classifier request.",
-        ),
-      );
-    signal.throwIfAborted();
-    return {
-      output: await decideUncertainMail(
-        evidence.text,
-        (request) =>
-          runStructuredFeature(uncertainMailFeature, request, {
-            db,
-            operation: uncertainMailFeature.feature,
-            runId: runEntityId.parse(runId),
-            ownAsk: true,
-            applicationCache: false,
-            // An unpinned send runs the whole funding ladder: Claude credit
-            // and the ChatGPT plan come before paid.
-            ...(includedRoute === "openai_credit" && {
-              funding: "openai_credit" as const,
-            }),
-            beforePaidRequest: async () => {
-              signal.throwIfAborted();
-              if (includedRoute !== null)
-                throw classificationWait(
-                  "Waiting for OpenAI credit for uncertain mail classification.",
-                );
-            },
-            entity: current
-              ? { entityKind: "email", entityId: current.id }
-              : null,
-          }),
-        evidence.unavailableEvidence,
-      ),
-    };
-  },
-});
+    },
+  };
+}
+
+export async function runUncertainMailClassification(
+  db: Database,
+  question: z.infer<typeof askInput>,
+  options: { runId: RunId; record?: { entity: string; id: string } },
+): Promise<UncertainMailDecision> {
+  return withDirectAnswer(db, makeUncertainMailProduceSpec(db), question, {
+    runId: options.runId,
+    record: options.record,
+  });
+}
 
 /** The post-routing consumer supplies one mailbox's undecided references. */
 type MessageRef = z.input<typeof messageRefSchema>;
@@ -372,7 +368,7 @@ type PreparedMessageRef = MessageRef & { evidence?: ClassificationEvidence };
 
 export function classifyUncertainMailFor(
   db: Database,
-  waiters: AskWaiters & { runId: RunId },
+  waiters: { runId: RunId; record?: { entity: string; id: string } },
 ) {
   return async function classifyUncertainMail(
     owner: z.input<typeof ownerSchema>,
@@ -392,9 +388,9 @@ export function classifyUncertainMailFor(
     return preparedEvidence.run({ owner: mailbox, byOriginal }, () =>
       mapConcurrently(questions, 4, async (question) => ({
         ...question.message,
-        decision: await withAsk(db, uncertainMailAsk, question, {
-          ...waiters,
-          waitForUnknown: true,
+        decision: await runUncertainMailClassification(db, question, {
+          runId: waiters.runId,
+          record: waiters.record,
         }).catch((error: unknown): UncertainMailDecision => {
           if (error instanceof WorkEvidenceObsoleteError)
             return originalChanged;
@@ -405,15 +401,6 @@ export function classifyUncertainMailFor(
             error instanceof WorkRetryableError
           )
             throw error;
-          if (
-            error instanceof AskUnknownError ||
-            error instanceof AskExhaustedError ||
-            error instanceof AskAbandonedError
-          )
-            return {
-              disposition: "exception",
-              reason: "classifier_unavailable",
-            };
           throw error;
         }),
       })),

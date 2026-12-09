@@ -13,7 +13,21 @@ import {
   runPurpose,
   runTrigger,
 } from "@cubby/schemas/run-fields";
-import { and, eq, inArray, sql, or, isNull, notExists } from "drizzle-orm";
+import {
+  HOUSEHOLD_TIMEZONE,
+  QUIET_HOURS_END,
+  QUIET_HOURS_START,
+} from "@cubby/shared/client-constants";
+import {
+  and,
+  eq,
+  inArray,
+  sql,
+  or,
+  isNull,
+  notExists,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
@@ -23,8 +37,17 @@ import { run } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { historicalMailImportEnabledSql } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { runHasLivePass } from "~/server/domains/run/repo/run-execution";
-import { PASS_MEMBER_KEY } from "~/server/kernel/pass-timing";
-import { firstStartAtSql } from "~/server/kernel/quiet-hours";
+
+const PASS_MEMBER_KEY = "memberRequestedAt";
+
+function firstStartAtSql(free: SQL, automatic: SQL): SQL {
+  const local = sql`timezone(${HOUSEHOLD_TIMEZONE}, greatest(${free} AT TIME ZONE 'UTC', statement_timestamp()))`;
+  return sql`(CASE WHEN ${free} IS NULL OR NOT (${automatic}) OR NOT isfinite(${free}) THEN ${free}
+    WHEN extract(hour FROM ${local}) < ${QUIET_HOURS_END} OR extract(hour FROM ${local}) >= ${QUIET_HOURS_START}
+    THEN (((${local})::date + (extract(hour FROM ${local}) >= ${QUIET_HOURS_START})::int
+      + make_interval(hours => ${QUIET_HOURS_END})) AT TIME ZONE ${HOUSEHOLD_TIMEZONE}) AT TIME ZONE 'UTC'
+    ELSE ${free} END)`;
+}
 
 const clock = sql`statement_timestamp() AT TIME ZONE 'UTC'`;
 const memberCause = sqlEnumConstant(runCause, "member_request");

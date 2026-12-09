@@ -30,7 +30,6 @@ import {
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
@@ -57,6 +56,7 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   financialAccountPurchaser,
   soleCardAccess,

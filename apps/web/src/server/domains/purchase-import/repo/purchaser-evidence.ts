@@ -7,8 +7,6 @@ import {
   type VendorAccountId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
-import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -22,7 +20,6 @@ import { user } from "~/server/db/auth.schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 /**
  * The writer's purchaser check: inside the writer transaction, after the
  * household gate, before any Vendor Account upsert or link-derived binding.
@@ -39,6 +36,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 import { orderMail, runOperation } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   hydrateRetainedMailRow,
   hydrateRetainedMailRows,
@@ -56,9 +54,8 @@ import {
   offerStandingFact,
   standingFactKey,
 } from "~/server/domains/work/repo/standing-fact-keys";
+import { resolveEntityIdentityById } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
-import { resolveForWrite } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
 
 import {
   purchaserProof,
@@ -93,8 +90,8 @@ async function readPurchaserDecision(
     .from(decision)
     .where(
       and(
-        eq(decision.subject, recordSubject("email", email.emailId)),
-        eq(decision.channel, decisionChannel.enum.assignment),
+        eq(decision.subject, `email:${email.emailId}`),
+        eq(decision.channel, "assignment"),
         eq(decision.slot, PURCHASER_DECISION_FIELD),
       ),
     )
@@ -277,7 +274,15 @@ export async function assertPurchaserBinding(
       "A signed-in vendor account proves only the calling member's own purchase.",
     );
   // An absorbed Vendor refuses: the binding belongs to its survivor.
-  await resolveForWrite(tx, "vendor", input.vendorId);
+  const vendorIdentity = await resolveEntityIdentityById(tx, input.vendorId);
+  if (vendorIdentity.state !== "live" || vendorIdentity.kind !== "vendor") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      vendorIdentity.state === "redirected"
+        ? `Vendor ${input.vendorId} was merged into ${vendorIdentity.canonicalShortcode}; bind the survivor instead.`
+        : `Vendor ${input.vendorId} is no longer live.`,
+    );
+  }
   const accountId =
     input.accountId ??
     (proof.basis === "standing_vendor_account" ? proof.accountId : null);
@@ -404,11 +409,13 @@ export async function runVendorAccountFor(
  * establish the standing answer from the original, regardless of when the
  * question was recorded.
  */
+type PurchaserQuestionAction = ReturnType<typeof offerStandingFact>;
+
 export async function purchaserQuestionActions(
   db: Database,
   shortcodes: readonly string[],
   trackAccounts?: (keys: readonly string[]) => Promise<void>,
-): Promise<Map<string, KernelGapAction[]>> {
+): Promise<Map<string, PurchaserQuestionAction[]>> {
   if (!shortcodes.length) return new Map();
   const database = getDb(db);
   const emails = await database
@@ -497,7 +504,7 @@ export async function purchaserQuestionActions(
       account,
     ]),
   );
-  const questions = new Map<string, KernelGapAction[]>();
+  const questions = new Map<string, PurchaserQuestionAction[]>();
   for (const row of emails) {
     if (!row.checksum) continue;
     const outcome = outcomes.get(row.id);
@@ -512,11 +519,11 @@ export async function purchaserQuestionActions(
     }
     questions.set(
       row.shortcode,
-      members.flatMap((member): KernelGapAction[] => {
-        const exact: KernelGapAction = {
-          channel: decisionChannel.enum.assignment,
+      members.flatMap((member): PurchaserQuestionAction[] => {
+        const exact: PurchaserQuestionAction = {
+          channel: "assignment",
           kind: "set",
-          subject: recordSubject("email", row.id),
+          subject: `email:${row.id}`,
           field: PURCHASER_DECISION_FIELD,
           value: { partyId: member.partyId, checksum: row.checksum },
           label: `Bought by ${member.name}`,

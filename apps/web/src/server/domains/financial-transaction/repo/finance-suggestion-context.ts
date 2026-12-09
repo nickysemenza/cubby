@@ -17,6 +17,7 @@ import type { Database } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   expenseSpendingCategoryResolutionSql,
   parseExpenseCategoryResolution,
@@ -32,7 +33,6 @@ import { createAppError } from "~/server/errors/app-error";
 import { generatedEntityUpdateCommandSchema } from "~/server/generated/entity-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { householdWrite } from "~/server/kernel/gate";
 
 const evidenceRow = z.record(z.string(), z.json());
 const rowsSchema = z.array(evidenceRow);
@@ -384,7 +384,7 @@ export async function applyFinanceCategorySuggestion(
     .unwrap()
     .options.filter((key) => input[key] !== undefined);
   if (isFinanceReviewEntity(review.entity, "vendor")) {
-    return householdWrite(context.db, async (db) => {
+    return withMoneyLock(context.db, async (db) => {
       const current = await loadVendorSuggestionContext(db, review.entityId);
       if (current.truncated || current.fingerprint !== review.fingerprint)
         throw createAppError(
@@ -440,7 +440,7 @@ export async function applyFinanceCategorySuggestion(
     );
   const financeEntity = review.entity;
   const spendingCategoryId = input.spendingCategoryId;
-  return householdWrite(context.db, async (db) => {
+  return withMoneyLock(context.db, async (db) => {
     const current = await loadFinanceSuggestionContext(
       db,
       financeEntity,

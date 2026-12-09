@@ -12,7 +12,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { email as emailTable, ledgerParty, run } from "~/server/db/schema";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { lockWrites, changed } from "~/server/kernel/api";
 import { launchWorkflowRun } from "~/server/workflows/runs/lifecycle";
 
 /** Member-owned Gmail Emails and the Runs that hold a member-requested rerun. */
@@ -73,15 +72,7 @@ export async function finishReclassifyRun(
   notes: readonly string[],
   receiptFailure = false,
 ) {
-  const write = {
-    table: run,
-    entity: "run",
-    ids: [runId],
-    columns: ["status", "endedAt", "failureCode"],
-  };
   await withTransactionDatabase(db, async (tx) => {
-    // The gate before the Run row, the order a kernel apply takes.
-    await lockWrites(tx, write);
     // A budget pause (`needs_review`) keeps its status and failure code.
     await getDb(tx)
       .update(run)
@@ -92,7 +83,6 @@ export async function finishReclassifyRun(
         updatedAt: new Date(),
       })
       .where(and(eq(run.id, runId), eq(run.status, "running")));
-    await changed(tx, write);
   });
 }
 

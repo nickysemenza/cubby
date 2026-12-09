@@ -11,10 +11,7 @@ import { and, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  withTransaction,
-  databaseForTransaction,
-} from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run as runTable, runOperation } from "~/server/db/schema";
@@ -33,7 +30,6 @@ import {
 import { presentedReviewStatus } from "~/server/domains/run/repo/import-review-read";
 import { readMailRunOutcomeCounts } from "~/server/domains/run/repo/run-target";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { enterHouseholdGate, changed } from "~/server/kernel/api";
 
 /** Admitted Email outcomes a settled Mail import accepts as final. */
 const SETTLED_MAIL_STATUSES = new Set(["completed", "excluded", "unsettled"]);
@@ -150,8 +146,6 @@ export async function finishEmptyMailRun(
   const peek = await readMailRunSources(repositoryQueries(db), runId, true);
   if (peek.some(researchingMailSource)) return;
   await withTransaction(db, async (tx) => {
-    const database = databaseForTransaction(tx);
-    await enterHouseholdGate(database);
     const [locked] = await tx
       .select({ party: runTable.ledgerPartyId, input: runTable.input })
       .from(runTable)
@@ -200,12 +194,6 @@ export async function finishEmptyMailRun(
       tx,
       (await releaseUnsettledMailRunSources(tx, runId)).map(({ id }) => id),
     );
-    await changed(database, {
-      table: runTable,
-      entity: "run",
-      ids: [runId],
-      columns: ["status", "endedAt", "updatedAt"],
-    });
     await recordChange(tx, { kind: "source", categories: ["run", "email"] });
   });
 }
@@ -272,20 +260,6 @@ export async function completeSettledMailRun(
       updatedAt: now,
     })
     .where(eq(runTable.id, runId));
-  await changed(databaseForTransaction(tx), {
-    table: runTable,
-    entity: "run",
-    ids: [runId],
-    columns: [
-      "status",
-      "endedAt",
-      "ordersSeen",
-      "imported",
-      "updated",
-      "skipped",
-      "updatedAt",
-    ],
-  });
   await emitEmailRunAssignment(
     tx,
     (await releaseRetryableMailRunWaits(tx, runId)).map(({ id }) => id),
@@ -350,8 +324,6 @@ export async function settleReviewedMailRun(
   actorUserId: ActorContext["userId"],
 ) {
   await withTransaction(db, async (tx) => {
-    // The gate before the Run row lock; completing the Run dirties it.
-    await enterHouseholdGate(databaseForTransaction(tx));
     const [row] = await tx
       .select({ id: runTable.id })
       .from(importReviewHistory)

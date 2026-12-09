@@ -9,9 +9,10 @@ import { z } from "zod";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { sourceHistoricalTransactionRows } from "~/server/db/computed/source-occurrence-history-sql";
-import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { transactionImportRecord } from "~/server/db/retained-tables";
 import {
   financialAccount,
@@ -31,11 +32,8 @@ import {
 import { providerIdentityClaims } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { changed } from "~/server/kernel/api";
-import { enterHouseholdGate } from "~/server/kernel/gate";
 
 import { auditEvidenceRows } from "./intake-audit";
-import { dirtySourceOccurrences } from "./source-event-dirty";
 
 const sameSet = (left: readonly string[], right: readonly string[]) =>
   JSON.stringify([...new Set(left)].sort()) ===
@@ -56,7 +54,7 @@ export async function lockAndLoadSourceIdentity(
     return constraintViolation(
       "The reviewed source observation is no longer live.",
     );
-  await enterHouseholdGate(tx);
+  await acquireMoneyLock(tx);
   const initialOwners = await db
     .select()
     .from(sourceTransactionRecord)
@@ -76,7 +74,7 @@ export async function lockAndLoadSourceIdentity(
           .where(eq(financialTransaction.shortcode, input.transactionId))
           .then((rows) => rows.map(transactionDollars))
       : [];
-  await enterHouseholdGate(tx);
+  await acquireMoneyLock(tx);
   const owners = initialOwners.length
     ? await db
         .select()
@@ -326,16 +324,10 @@ export async function applySourceIdentity(
   for (const write of plan.writes) {
     switch (write.kind) {
       case "release_accepted_owner": {
-        const [alias] = await db
+        await db
           .insert(financialEvidenceAlias)
           .values(write.alias)
           .returning({ id: financialEvidenceAlias.id });
-        if (alias)
-          await changed(databaseForTransaction(tx), {
-            table: financialEvidenceAlias,
-            ids: [alias.id],
-            columns: [],
-          });
         break;
       }
       case "retire_owner": {
@@ -349,23 +341,10 @@ export async function applySourceIdentity(
         break;
       }
       case "move_evidence": {
-        const moved = await db
+        await db
           .update(sourceTransactionRecord)
           .set({ eventId: write.to })
-          .where(eq(sourceTransactionRecord.eventId, write.from))
-          .returning({ id: sourceTransactionRecord.id });
-        const movedIds = [
-          ...new Set([
-            ...moved.map((row) => row.id),
-            ...(retired ? [retired.id] : []),
-          ]),
-        ];
-        if (movedIds.length)
-          await changed(databaseForTransaction(tx), {
-            table: sourceTransactionRecord,
-            ids: movedIds,
-            columns: ["eventId"],
-          });
+          .where(eq(sourceTransactionRecord.eventId, write.from));
         await db
           .update(financialEvidenceAlias)
           .set({ eventId: write.to })
@@ -403,16 +382,6 @@ export async function applySourceIdentity(
           })
           .where(eq(sourceTransactionRecord.id, write.id))
           .returning();
-        await changed(databaseForTransaction(tx), {
-          table: sourceTransactionRecord,
-          ids: [write.id],
-          columns: [
-            "acceptedTransactionId",
-            "reviewState",
-            "currentObservationId",
-            "accountId",
-          ],
-        });
         break;
       }
       case "audit_resolution": {
@@ -487,9 +456,5 @@ export async function applySourceIdentity(
       }
     }
   }
-  await dirtySourceOccurrences(
-    tx,
-    [retired?.id, updatedOwner?.id].flatMap((id) => (id ? [id] : [])),
-  );
   return plan.result;
 }

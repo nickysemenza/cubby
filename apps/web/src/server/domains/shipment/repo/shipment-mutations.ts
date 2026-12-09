@@ -7,10 +7,10 @@ import {
   databaseForTransaction,
   isTransaction,
 } from "~/server/db/helpers/core";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { shipment, shipmentPackageObservation } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { reconcileShipment } from "~/server/domains/shipment/repo/reconcile-shipment";
 import {
   computeChanges,

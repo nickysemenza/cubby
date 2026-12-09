@@ -5,7 +5,6 @@ import type {
   TransactionImportId,
   FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import type {
   SourceTransactionRecordDisposition,
@@ -44,23 +43,19 @@ const assignmentChoices = (
   owner: SQL,
   alias: string,
 ): SQL => {
-  const assignment = sqlEnumConstant(
-    decisionChannel,
-    decisionChannel.enum.assignment,
-  );
   const name = sql.identifier(alias);
   return scope === "point"
     ? sql`LEFT JOIN LATERAL (
     SELECT jsonb_object_agg(field,value) AS values, max(at) AS "updatedAt" FROM (
       SELECT DISTINCT ON (slot) field,value,at FROM "Decision"
-      WHERE subject=${prefix}::text || ${owner} AND channel=${assignment}
+      WHERE subject=${prefix}::text || ${owner} AND channel=${"assignment"}
       ORDER BY slot,at DESC,id DESC
     ) choices
   ) ${name} ON true`
     : sql`LEFT JOIN (
     SELECT subject, jsonb_object_agg(field,value) AS values, max(at) AS "updatedAt" FROM (
       SELECT DISTINCT ON (subject,slot) subject,field,value,at FROM "Decision"
-      WHERE starts_with(subject, ${prefix}::text) AND channel=${assignment}
+      WHERE starts_with(subject, ${prefix}::text) AND channel=${"assignment"}
       ORDER BY subject,slot,at DESC,id DESC
     ) choices GROUP BY subject
   ) ${name} ON ${name}.subject=${prefix}::text || ${owner}`;

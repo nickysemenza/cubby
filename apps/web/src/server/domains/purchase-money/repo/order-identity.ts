@@ -1,35 +1,24 @@
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import { and, asc, between, eq, sql, type SQLWrapper } from "drizzle-orm";
 
-import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
+import { shiftPlainDate } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
-import type { evidenceBinding } from "~/server/db/kernel-schema";
 import { expense, purchase, vendorAccount } from "~/server/db/schema";
 import {
   normalizeOrderKey,
-  ORDER_ID_REUSE_DAYS,
   RECEIPT_DAYS,
   resolvePurchaseOwner,
   type PurchaseOwnerRequest,
 } from "~/server/domains/purchase-money/policy/order-identity";
-import {
-  orderEventKey,
-  reviewedOrderPurchaseField,
-} from "~/server/domains/purchase-money/policy/payment-keys";
 import { normalizedOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import {
   orderObservationKeysLikeSql,
   orderObservationNamesKeySql,
 } from "~/server/domains/purchase-money/repo/order-observation-keys";
-import type { Input } from "~/server/domains/purchase-money/repo/purchase-event-input";
-import {
-  effectiveBindings,
-  type Binding,
-  type Pure,
-} from "~/server/kernel/declare";
+
 export {
   canonicalOrderId,
   normalizeOrderKey,
@@ -88,7 +77,7 @@ export const vendorOrderOwners = (owner: VendorOrderOwner) =>
       ? [owner.purchase]
       : owner.purchases;
 
-/** Commit callers run under the household money gate. Prepare reads the same proof. */
+/** Commit callers run under the household money lock. Prepare reads the same proof. */
 export async function purchaseOwnerFor(
   db: Database | DrizzleTransaction,
   request: PurchaseOwnerRequest,
@@ -179,138 +168,6 @@ export async function purchaseOwnerFor(
   });
 }
 
-export function orderBindingScope(binding: Binding | undefined) {
-  return binding?.basis === "baseline" && binding.scope.kind === "purchaseEvent"
-    ? binding.scope.key
-    : binding?.eventKey;
-}
-
-/** One settlement destination per capture, using kernel binding precedence. */
-export function orderSettlementRoutes(
-  orders: readonly (Parameters<typeof orderEventKey>[0] & { id: string })[],
-  bindings: readonly (typeof evidenceBinding.$inferSelect)[],
-) {
-  const owners = new Map(
-    effectiveBindings(
-      bindings.map((row) => ({
-        fact: { kind: row.factKind, id: row.factId },
-        basis: row.basis,
-        eventKey: row.eventKey,
-        scope: { kind: row.scopeKind, key: row.scopeKey },
-      })),
-    ).map((binding) => [binding.fact.id, orderBindingScope(binding)]),
-  );
-  return new Map(
-    orders.map((order) => [
-      order.id,
-      owners.get(order.id) ?? orderEventKey(order),
-    ]),
-  );
-}
-
-/** When a printed ID names competing occurrences, an answer addresses one capture. */
-export function resolveOrderOccurrence(
-  input: Input,
-  c: Pure,
-  heads: readonly Input["orders"][number][],
-  ownerOf: (id: string) => string | undefined,
-  existingPurchaseIds: () => readonly (string | null)[],
-) {
-  if (!input.key.startsWith("order:vendor:")) return false;
-  const peers = heads.filter(
-    (row) => !row.cancelled && orderEventKey(row.observation) === input.key,
-  );
-  const owners = new Set(
-    peers.flatMap(({ purchaseOwner }) => purchaseOwner?.id ?? []),
-  );
-  let visited = false;
-  for (const row of peers) {
-    const subject = `orderObservation:${row.observation.id}`;
-    const reviewed = c.decision(
-      "assignment",
-      subject,
-      reviewedOrderPurchaseField,
-    );
-    const choice = reviewed ?? c.decision("assignment", subject, "purchaseId");
-    const current = ownerOf(row.observation.id);
-    if (current && reviewed?.kind !== "set") continue;
-    const conflicting = peers.some(
-      (peer) =>
-        peer.observation.ledgerPartyId !== row.observation.ledgerPartyId ||
-        (!!peer.date &&
-          !!row.date &&
-          Math.abs(plainDateDaysBetween(peer.date, row.date)) >
-            ORDER_ID_REUSE_DAYS),
-    );
-    if (!conflicting && owners.size < 2 && reviewed?.kind !== "set") continue;
-    const targets = new Map(
-      peers.flatMap((peer) =>
-        peer.purchaseOwner &&
-        peer.observation.ledgerPartyId === row.observation.ledgerPartyId
-          ? [[peer.purchaseOwner.id, peer.purchaseOwner] as const]
-          : [],
-      ),
-    );
-    for (const id of reviewed?.kind === "set" ? existingPurchaseIds() : []) {
-      if (
-        id &&
-        input.purchases.some(
-          (purchase) =>
-            purchase.id === id &&
-            !purchase.deletedAt &&
-            purchase.vendorId === row.observation.vendorId &&
-            normalizeOrderKey(purchase.orderId ?? "") ===
-              normalizeOrderKey(
-                row.observation.extraction.candidate?.orderId ?? "",
-              ),
-        )
-      )
-        targets.set(id, { id, scope: input.key });
-    }
-    const chosen =
-      typeof choice?.value === "string" ? targets.get(choice.value) : undefined;
-    const scope =
-      choice?.kind === "none"
-        ? `order:occurrence:${row.observation.id}`
-        : chosen?.scope;
-    if (scope) {
-      if (scope === current) continue;
-      visited = true;
-      c.bind(
-        { kind: "orderObservation", id: row.observation.id },
-        scope,
-        "decision",
-      );
-      if (scope !== input.key) c.emit({ kind: "purchaseEvent", key: scope });
-      continue;
-    }
-    if (current) continue;
-    visited = true;
-    c.gap.choose("which occurrence the printed order number identifies", {
-      cause: "orderIdentity.which-occurrence-printed-order-number-identifies",
-      holdKind: "duplicate",
-      actions: [
-        ...[...targets.keys()].map((id) => ({
-          channel: "assignment" as const,
-          kind: "set" as const,
-          subject,
-          field: "purchaseId",
-          value: id,
-          label: `Use ${input.purchases.find((purchase) => purchase.id === id)?.shortcode ?? "recorded Purchase"}`,
-        })),
-        {
-          channel: "assignment",
-          kind: "none",
-          subject,
-          field: "purchaseId",
-          label: "Record a separate order",
-        },
-      ],
-    });
-  }
-  return visited;
-}
-
 /** The Vendor merge has already resolved every shared booking before moving keys. */
 export async function rekeyMergedVendorOrders(
   tx: DrizzleTransaction,
@@ -320,18 +177,8 @@ export async function rekeyMergedVendorOrders(
   if (!retired.length) return;
   const prefixes = retired.map((id) => `order:vendor:${id}:%`);
   const survivingPrefix = `order:vendor:${survivor}:`;
-  // includes-merged-record-key -- vendor merge retires every RecordKey under the old vendor prefix
   await tx.execute(sql`
     WITH retired_keys(old_key) AS (
-      SELECT "scopeKey" FROM "ScopeState" WHERE "scopeKind" = 'purchaseEvent'
-        AND "scopeKey" LIKE ANY (${textArrayParam(prefixes)})
-      UNION
-      SELECT "scopeKey" FROM "ScopeDirty" WHERE "scopeKind" = 'purchaseEvent'
-        AND "scopeKey" LIKE ANY (${textArrayParam(prefixes)})
-      UNION
-      SELECT "scopeKey" FROM "RecordKey" WHERE "scopeKind" = 'purchaseEvent'
-        AND "scopeKey" LIKE ANY (${textArrayParam(prefixes)})
-      UNION
       SELECT key FROM ${orderObservationKeysLikeSql(prefixes)} observed
       UNION
       SELECT substr(subject, length('purchaseEvent:') + 1) FROM "Decision"
@@ -341,9 +188,7 @@ export async function rekeyMergedVendorOrders(
       FROM retired_keys
     ), present AS (
       SELECT DISTINCT tuple_key FROM requested r
-      WHERE EXISTS (SELECT 1 FROM "ScopeState" s WHERE s."scopeKind" = 'purchaseEvent' AND s."scopeKey" = r.tuple_key)
-         OR EXISTS (SELECT 1 FROM "ScopeDirty" d WHERE d."scopeKind" = 'purchaseEvent' AND d."scopeKey" = r.tuple_key)
-         OR ${orderObservationNamesKeySql(sql`r.tuple_key`)}
+      WHERE ${orderObservationNamesKeySql(sql`r.tuple_key`)}
     ), roster AS (
       SELECT old_key, tuple_key FROM requested UNION ALL
       SELECT tuple_key, tuple_key FROM present

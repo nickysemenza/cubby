@@ -10,6 +10,7 @@ import { and, eq, or, sql } from "drizzle-orm";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   importSourceClaim,
   importSourceOrder,
@@ -27,7 +28,6 @@ import {
   importReviewHistory as runFinding,
   presentedReviewStatus,
 } from "~/server/domains/run/repo/import-review-read";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 
 import {
   HistoricalOriginalUnavailable,
@@ -49,7 +49,7 @@ export async function publishHistoricalDiscrepancy(
   actor: ActorContext,
 ) {
   return withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, { lane: "money", mode: "member" });
+    await acquireMoneyLock(tx);
     const authority = await lockHistoricalSettlement(tx, sourceOrderId, actor);
     if (!authority) return null;
     await refreshPurchaseReviews(tx, authority.id, authority.purchaseId, actor);

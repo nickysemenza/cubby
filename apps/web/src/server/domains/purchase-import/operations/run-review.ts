@@ -35,7 +35,6 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { outer } from "~/server/db/helpers/related";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   photoGroupProposal,
   run as runTable,
@@ -55,9 +54,6 @@ import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { enterHouseholdGate, changed } from "~/server/kernel/api";
-import { isHouseholdWriteBusy } from "~/server/kernel/gate";
-import { openHouseholdWriteTransaction } from "~/server/kernel/gate";
 import { retryDoCall } from "~/server/lib/do-retry";
 import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
@@ -135,13 +131,6 @@ async function reconcileSettledRunOnce(
     scope.public.purpose === "mail_import"
   ) {
     await withTransaction(db, async (tx) => {
-      // The gate before the Run row lock; releasing its Emails dirties them.
-      await enterHouseholdGate(
-        databaseForTransaction(tx),
-        "member",
-        undefined,
-        "mail",
-      );
       const [current] = await tx
         .select({
           status: runTable.status,
@@ -272,13 +261,6 @@ async function reconcileSettledRunOnce(
   // ended early.
   if (scope.public.purpose === "mail_import") {
     const settled = await withTransaction(db, async (tx) => {
-      // The gate before the Run row lock; completing the Run dirties it.
-      await enterHouseholdGate(
-        databaseForTransaction(tx),
-        "member",
-        undefined,
-        "mail",
-      );
       const [locked] = await tx
         .select({
           status: runTable.status,
@@ -460,13 +442,6 @@ export async function expireStaleRunsPage(
         reconciled = await withTransactionDatabase(
           db,
           async (transactionDb) => {
-            // The gate before the Run row lock; failing the Run dirties it.
-            await enterHouseholdGate(
-              transactionDb,
-              "member",
-              undefined,
-              "mail",
-            );
             const database = getDb(transactionDb);
             const [locked] = await database
               .select({
@@ -505,10 +480,6 @@ export async function expireStaleRunsPage(
       if (reconciled) expired += 1;
       lastCompleted = { updatedAt: run.updatedAt, id: run.id };
     } catch (error) {
-      if (isHouseholdWriteBusy(error)) {
-        gateBusy = true;
-        break;
-      }
       failures.push({
         runId: run.id,
         error: error instanceof Error ? error.message : String(error),
@@ -582,12 +553,6 @@ async function stopRunForReviewOnce(
   }
   const auditedAt = new Date();
   return withTransaction(db, async (tx) => {
-    // The gate before the Run row lock; releasing its Emails dirties them.
-    await openHouseholdWriteTransaction(
-      repositoryQueries(databaseForTransaction(tx)),
-      "member",
-      "mail",
-    );
     const [current] = await tx
       .select({
         generation: runTable.dispatchEventId,
@@ -644,13 +609,6 @@ async function stopRunForReviewOnce(
     if (stopped) {
       await requestHostedTurnRetirement(databaseForTransaction(tx));
       await recordChange(tx, { kind: "source", categories: ["run"] });
-      // An Email kept on the stopped Run reads its outcome from the Run's status.
-      await changed(databaseForTransaction(tx), {
-        table: runTable,
-        entity: "run",
-        ids: [runId],
-        columns: ["status", "endedAt"],
-      });
     }
     // A Run without a roster (erased, or a legacy/manual Mail import) has no
     // Email to return, and stopping it for review must never fail on parsing one.

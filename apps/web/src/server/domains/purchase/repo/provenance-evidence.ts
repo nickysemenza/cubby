@@ -16,7 +16,6 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
-import { orderEvidence } from "~/server/domains/purchase-money/repo/order-evidence";
 import { purchasePurchasersSql } from "~/server/domains/purchase/repo/purchase-purchaser";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
@@ -25,7 +24,6 @@ import {
   type SettlementSummary,
   opaqueRef,
 } from "~/server/generic/field-explanation/repo/provenance-kit";
-import { evidenceVisibleTo } from "~/server/kernel/define";
 
 export async function loadPurchasersForPurchaseIds(
   db: EntityKernelContext["db"],
@@ -218,7 +216,7 @@ export async function loadAuthorizedObservationsForPurchases(
       id: sourceOrderObservation.id,
       sourceKind: sourceOrderObservation.sourceKind,
       createdAt: sourceOrderObservation.createdAt,
-      visible: evidenceVisibleTo(orderEvidence.ownership, actorUserId),
+      visible: sql<boolean>`coalesce((${sourceOrderObservation.ledgerPartyId} IS NULL OR (SELECT owner."userId" FROM "LedgerParty" owner WHERE owner.id=${sourceOrderObservation.ledgerPartyId} AND ${notDeleted("owner")}) = ${actorUserId}), false)`,
       purchaseShortcode: purchase.shortcode,
     })
     .from(sourceOrderObservation)

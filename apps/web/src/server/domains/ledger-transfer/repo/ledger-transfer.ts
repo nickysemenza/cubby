@@ -16,9 +16,13 @@ import {
 } from "~/entity/generated/entity-schema-bindings.ledgerTransfer.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { databaseForTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   financialAccount,
   financialTransaction,
@@ -51,7 +55,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
 
 import { updateTransferEvent } from "./transfer-mutations";
 import { createTransferEvent } from "./transfer-mutations";
@@ -255,7 +258,8 @@ export const createLedgerTransfer = defineMutationWriter({
     data: LedgerTransferCreateInput,
     actor: ActorContext,
   ) => {
-    const id = await withHouseholdWrite(db, async (tx) => {
+    const id = await withTransaction(db, async (tx) => {
+      await acquireMoneyLock(tx);
       const parties = await resolvePartyIds(tx, data);
       const evidence = await resolveAllOrThrow(
         tx,
@@ -308,7 +312,8 @@ export const updateLedgerTransfer = defineMutationWriter({
   ) => {
     const id = await resolveOrThrow(db, "ledgerTransfer", shortcode);
     // The gate before the transfer row: the entity writer below takes it.
-    await withHouseholdWrite(db, async (tx) => {
+    await withTransaction(db, async (tx) => {
+      await acquireMoneyLock(tx);
       const [locked] = await tx
         .select({
           id: ledgerTransfer.id,

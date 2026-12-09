@@ -1,14 +1,8 @@
 import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
-import {
-  FIELDS_SCOPE,
-  QUALITY_SCOPE,
-  recordScopeKey,
-} from "@cubby/schemas/kernel/capability";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { drift, recordKey } from "~/server/db/kernel-schema";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -115,39 +109,6 @@ export async function readPurchaseBookings(
       .orderBy(financialTransaction.shortcode),
     (row) => row.purchaseId,
   );
-  const held = await q
-    .selectDistinct({ id: recordKey.entityId })
-    .from(recordKey)
-    .innerJoin(
-      drift,
-      and(
-        eq(drift.scopeKind, recordKey.scopeKind),
-        eq(drift.scopeKey, recordKey.scopeKey),
-      ),
-    )
-    .where(
-      and(
-        eq(recordKey.entity, "purchase"),
-        inArray(recordKey.entityId, ids),
-        isNull(recordKey.mergedAt),
-        isNull(recordKey.rejectedAt),
-      ),
-    );
-  const directHolds = await q
-    .select({ key: drift.scopeKey })
-    .from(drift)
-    .where(
-      and(
-        inArray(drift.scopeKind, [FIELDS_SCOPE, QUALITY_SCOPE]),
-        inArray(
-          drift.scopeKey,
-          ids.map((id) => recordScopeKey("purchase", id)),
-        ),
-      ),
-    );
-  const heldRecords = new Set(directHolds.map((row) => row.key));
-  const heldIds = new Set(held.map((row) => row.id));
-
   return new Map(
     headers.map((row) => [
       row.id,
@@ -169,9 +130,7 @@ export async function readPurchaseBookings(
           retirementBlockers: facts.blockers[line.id] ?? [],
         })),
         allocations: allocations[row.id] ?? [],
-        hasDrift:
-          heldIds.has(row.id) ||
-          heldRecords.has(recordScopeKey("purchase", row.id)),
+        hasDrift: false,
       },
     ]),
   );

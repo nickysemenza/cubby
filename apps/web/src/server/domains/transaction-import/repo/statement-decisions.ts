@@ -9,7 +9,6 @@ import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -18,6 +17,7 @@ import {
   sourceTransactionRecord,
   transactionImport,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
 import {
   mergeTwinFinancialTransactions,
@@ -32,12 +32,84 @@ import {
   type ReconcilePurchaseOrderResult,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { sourceOccurrenceReview } from "~/server/domains/transaction-import/policy/source-occurrence-review";
+import {
+  resolveEntityIdentity,
+  resolveEntityIdentityById,
+} from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide, resolveForRead } from "~/server/kernel/api";
-import { type DecisionInput, recordSubject } from "~/server/kernel/declare";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+async function resolveLiveRecord(db: Database, codeOrId: string) {
+  const resolved = UUID_RE.test(codeOrId)
+    ? await resolveEntityIdentityById(db, codeOrId)
+    : await resolveEntityIdentity(db, codeOrId);
+  if (resolved.state === "live") {
+    return { entity: resolved.kind, id: resolved.id };
+  }
+  if (resolved.state === "redirected" && resolved.canonicalDeletedAt === null) {
+    return { entity: resolved.kind, id: resolved.canonicalId };
+  }
+  return null;
+}
+
+type DirectDecision = {
+  channel: "assignment" | "identity";
+  kind: "set" | "none" | "same" | "distinct";
+  subject: string;
+  field: string;
+  value?: typeof decision.$inferInsert.value;
+};
+
+async function insertDecisions(
+  tx: Database,
+  actor: ActorContext,
+  items: readonly DirectDecision[],
+): Promise<void> {
+  if (!items.length) return;
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  const actorId = actor.agentId ?? actor.userId;
+  await repositoryQueries(tx)
+    .insert(decision)
+    .values(
+      items.map((item) => {
+        if (item.channel === "identity") {
+          const [subject, other] = [item.subject, item.field].sort();
+          return {
+            channel: "identity" as const,
+            kind: item.kind,
+            subject: subject!,
+            slot: other!,
+            field: null,
+            value: null,
+            other: other!,
+            actorKind,
+            actorId,
+          };
+        }
+        return {
+          channel: "assignment" as const,
+          kind: item.kind,
+          subject: item.subject,
+          slot: item.field,
+          field: item.field,
+          value: item.value ?? null,
+          other: null,
+          actorKind,
+          actorId,
+        };
+      }),
+    );
+}
 
 function bankOutcomeGapMessage(
   outcome: ReconcileBankTransactionResult,
@@ -71,15 +143,14 @@ function purchaseOutcomeGaps(outcome: ReconcilePurchaseOrderResult): string[] {
 /** The bank acceptance slot grants first creation. Bulk authority is pinned to the reviewed head and account. */
 export function statementAcceptance(
   occurrenceId: string,
-  value: DecisionInput["value"] = true,
-): DecisionInput {
+  value: typeof decision.$inferInsert.value = true,
+): DirectDecision {
   return {
     channel: "assignment",
     kind: "set",
     subject: `bank:${occurrenceId}`,
     field: "accept",
     value,
-    scopes: [{ kind: "bankEvent", key: occurrenceId }],
   };
 }
 
@@ -193,7 +264,7 @@ export async function decideStatement(
       if (transaction && removable) {
         await q.insert(decision).values({
           channel: "rejection",
-          subject: recordSubject("financialTransaction", transaction.id),
+          subject: `financialTransaction:${transaction.id}`,
           slot: "",
           field: null,
           kind: "reject",
@@ -255,7 +326,7 @@ export async function decideStatement(
       };
     }
 
-    const assignments: DecisionInput[] = [];
+    const assignments: DirectDecision[] = [];
     if (input.accountId)
       assignments.push({
         channel: "assignment",
@@ -274,7 +345,7 @@ export async function decideStatement(
       });
     if (["create", "book", "void"].includes(input.application.action))
       assignments.push(statementAcceptance(occurrence.id));
-    await decide(tx, actor, assignments);
+    await insertDecisions(tx, actor, assignments);
 
     const action = input.application.action;
     const attaching = action === "attach" || action === "supersede";
@@ -282,7 +353,7 @@ export async function decideStatement(
 
     if (attaching) {
       const target = input.application.transactionId
-        ? await resolveForRead(tx, input.application.transactionId)
+        ? await resolveLiveRecord(tx, input.application.transactionId)
         : null;
       if (!target || target.entity !== "financialTransaction")
         throw createAppError(
@@ -292,7 +363,7 @@ export async function decideStatement(
       const targetTxId = parseEntityId("financialTransaction", target.id);
       if (!occurrence.acceptedTransactionId) {
         attachedExisting = true;
-        await decide(tx, actor, [
+        await insertDecisions(tx, actor, [
           {
             channel: "assignment",
             kind: "set",
@@ -394,12 +465,12 @@ export async function decideStatement(
     }
 
     if (id !== targetId) {
-      await decide(tx, actor, [
+      await insertDecisions(tx, actor, [
         {
           channel: "identity",
           kind: "same",
-          subject: recordSubject("financialTransaction", id),
-          field: recordSubject("financialTransaction", targetId),
+          subject: `financialTransaction:${id}`,
+          field: `financialTransaction:${targetId}`,
         },
       ]);
       await mergeTwinFinancialTransactions(tx, targetId, id, actor);
@@ -422,7 +493,7 @@ export async function decideStatement(
       })
       .where(eq(sourceTransactionRecord.id, occurrence.id));
 
-    const booking: DecisionInput[] = [];
+    const booking: DirectDecision[] = [];
     for (const [field, value] of Object.entries(
       input.application.booking ?? {},
     )) {
@@ -444,16 +515,16 @@ export async function decideStatement(
         value: true,
       });
     for (const code of input.application.rejectedCandidateIds) {
-      const other = await resolveForRead(tx, code);
+      const other = await resolveLiveRecord(tx, code);
       if (other?.entity === "financialTransaction" && other.id !== id)
         booking.push({
           channel: "identity",
           kind: "distinct",
-          subject: recordSubject("financialTransaction", id),
-          field: recordSubject("financialTransaction", other.id),
+          subject: `financialTransaction:${id}`,
+          field: `financialTransaction:${other.id}`,
         });
     }
-    await decide(tx, actor, booking);
+    await insertDecisions(tx, actor, booking);
 
     const [finalTx] = await q
       .select()

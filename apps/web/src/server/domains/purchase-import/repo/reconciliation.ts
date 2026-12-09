@@ -9,7 +9,6 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel } from "@cubby/schemas/kernel/stage";
 import {
   commitAcceptedSourceOrderReconciliationInput,
   commitAcceptedSourceOrderReconciliationOut,
@@ -44,15 +43,9 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { activeRecordKeySql } from "~/server/db/helpers/record-key";
 import { outer } from "~/server/db/helpers/related";
 import { requested } from "~/server/db/helpers/requested";
-import {
-  decision,
-  evidenceBinding,
-  recordKey,
-} from "~/server/db/kernel-schema";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -72,6 +65,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import {
   createPurchaseEventRecord,
@@ -111,7 +105,6 @@ import {
   appendOrderEvidence,
   appendOrderPayments,
   orderEventKey,
-  orderPaymentKeys,
 } from "~/server/domains/purchase-money/repo/order-evidence";
 import {
   findVendorOrderOwner,
@@ -151,14 +144,6 @@ import {
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide, changed } from "~/server/kernel/api";
-import {
-  effectiveBindings,
-  recordIdentity,
-  recordSubject,
-  type DecisionInput,
-} from "~/server/kernel/declare";
-import { enterWriteTransaction } from "~/server/kernel/gate";
 import {
   canonicalJson,
   jsonSnapshot,
@@ -242,32 +227,86 @@ class ItemCorrespondenceMismatch extends Error {}
 // Shared reconciliation helpers
 // ---------------------------------------------------------------------------
 
-/** Resolve the live `purchaseEvent` reconciliation owner for a Purchase. */
-async function resolvePurchaseEventOwner(
-  q: ReturnType<typeof repositoryQueries>,
-  purchaseId: PurchaseId,
-  options: { lock?: boolean; requireUnique?: boolean } = {},
+type ReconciliationDecisionInput =
+  | {
+      channel: "assignment";
+      kind: "set" | "none";
+      subject: string;
+      field: string;
+      value: unknown;
+    }
+  | {
+      channel: "identity";
+      kind: "same";
+      subject: string;
+      field: string;
+    }
+  | {
+      channel: "rejection";
+      kind: "reject";
+      subject: string;
+    };
+
+async function insertReconciliationDecisions(
+  db: Database,
+  actor: ActorContext,
+  entries: readonly ReconciliationDecisionInput[],
 ) {
-  const query = q
-    .select({ scopeKey: recordKey.scopeKey })
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.entity, "purchase"),
-        eq(recordKey.entityId, purchaseId),
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        activeRecordKeySql(),
-      ),
+  if (entries.length === 0) return;
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  const actorId = actor.agentId ?? actor.userId;
+  await repositoryQueries(db)
+    .insert(decision)
+    .values(
+      entries.map((entry) => {
+        if (entry.channel === "identity") {
+          const subject =
+            entry.subject <= entry.field ? entry.subject : entry.field;
+          const other =
+            entry.subject <= entry.field ? entry.field : entry.subject;
+          return {
+            channel: "identity" as const,
+            kind: "same" as const,
+            subject,
+            slot: other,
+            field: null,
+            other,
+            value: null,
+            actorKind,
+            actorId,
+          };
+        }
+        if (entry.channel === "rejection") {
+          return {
+            channel: "rejection" as const,
+            kind: "reject" as const,
+            subject: entry.subject,
+            slot: "",
+            field: null,
+            other: null,
+            value: null,
+            actorKind,
+            actorId,
+          };
+        }
+        return {
+          channel: "assignment" as const,
+          kind: entry.kind,
+          subject: entry.subject,
+          slot: entry.field,
+          field: entry.field,
+          other: null,
+          value: entry.kind === "none" ? null : jsonSnapshot.parse(entry.value),
+          actorKind,
+          actorId,
+        };
+      }),
     );
-  const owners = await (options.lock ? query.for("update") : query);
-  const [owner] = owners;
-  if (!owner || (options.requireUnique && owners.length !== 1))
-    throw new Error(
-      options.requireUnique
-        ? "The accepted Purchase has no unique live reconciliation owner"
-        : "The accepted Purchase has no live reconciliation owner",
-    );
-  return owner.scopeKey;
 }
 
 /** Shared identity decision factory for reviewed new-product promotions. */
@@ -385,15 +424,13 @@ function expenseMatchesImportedLine(
 function purchaseIdentityDecision(
   eventKey: string,
   purchaseId: PurchaseId,
-  scope: { kind: string; key: string },
-): DecisionInput {
+): ReconciliationDecisionInput {
   return {
     channel: "assignment",
     kind: "set",
     subject: eventKey,
     field: "purchaseId",
     value: purchaseId,
-    scopes: [scope],
   };
 }
 
@@ -1063,10 +1100,7 @@ export async function prepareSourceOrderReconciliation(
   const publication = prepared.publication;
   if (!publication) return prepared.out;
   await withTransaction(db, async (tx) => {
-    await enterWriteTransaction(tx, {
-      lane: "money",
-      mode: "member",
-    });
+    await acquireMoneyLock(tx);
     await lockFindingSettlement(tx, input.id, actor);
     const [current] = await tx
       .select({
@@ -1385,11 +1419,7 @@ async function applySourceOrderReconciliation(
   const prior = state.observation;
   const target = state.target;
   const database = databaseForTransaction(tx);
-  const scopeKey = await resolvePurchaseEventOwner(
-    repositoryQueries(database),
-    target.id,
-    { lock: true, requireUnique: automaticItemisation },
-  );
+  const scopeKey = `purchase:${target.id}`;
   const scope = { kind: "purchaseEvent", key: scopeKey };
   const plan = planSourceOrderReconciliation(state, fix, current.resolution);
   const resolvedProducts = await resolveReviewedLineProducts(
@@ -1413,7 +1443,7 @@ async function applySourceOrderReconciliation(
     .from(decision)
     .where(
       and(
-        eq(decision.channel, decisionChannel.enum.assignment),
+        eq(decision.channel, "assignment"),
         inArray(decision.subject, [
           `purchaseEvent:${key}`,
           `purchaseEvent:${orderEventKey(prior)}`,
@@ -1422,8 +1452,8 @@ async function applySourceOrderReconciliation(
       ),
     )
     .orderBy(decision.field, desc(decision.at), desc(decision.id));
-  const decisions: DecisionInput[] = [
-    purchaseIdentityDecision(key, target.id, scope),
+  const decisions: ReconciliationDecisionInput[] = [
+    purchaseIdentityDecision(key, target.id),
   ];
   if (
     state.association?.acceptedObservationId &&
@@ -1448,13 +1478,6 @@ async function applySourceOrderReconciliation(
           ]),
         ],
       },
-      scopes: [
-        scope,
-        ...orderPaymentKeys(head).map((paymentKey) => ({
-          kind: "purchaseEvent",
-          key: paymentKey,
-        })),
-      ],
     });
   }
   // Preserve unchanged bank allocations and their payment facts even when cost changes.
@@ -1463,8 +1486,7 @@ async function applySourceOrderReconciliation(
       channel: "identity",
       kind: "same",
       subject: key,
-      field: recordSubject("financialTransaction", allocation.transactionId),
-      scopes: [scope],
+      field: `financialTransaction:${allocation.transactionId}`,
     });
   const assign = (subject: string, field: string, value: unknown) =>
     decisions.push({
@@ -1473,14 +1495,12 @@ async function applySourceOrderReconciliation(
       subject,
       field,
       value: jsonSnapshot.parse(value),
-      scopes: [scope],
     });
   const reject = (entity: string, id: string) =>
     decisions.push({
       channel: "rejection",
       kind: "reject",
-      subject: recordSubject(entity, id),
-      scopes: [scope],
+      subject: `${entity}:${id}`,
     });
   const lineExpenses = new Map<number, string>();
   const reused = new Set<typeof expense.$inferSelect.id>();
@@ -1573,8 +1593,7 @@ async function applySourceOrderReconciliation(
       action.kind === "attach" || action.reuse ? entry.existing : undefined;
     if (existing) reused.add(existing.id);
     const naturalKey = `line:${stableLine}`;
-    const expenseId =
-      existing?.id ?? recordIdentity(scope, "Expense", naturalKey);
+    const expenseId = existing?.id ?? crypto.randomUUID();
     lineExpenses.set(entry.binding.lineIndex, expenseId);
     assign(
       `purchaseEvent:${key}`,
@@ -1592,7 +1611,7 @@ async function applySourceOrderReconciliation(
       const typedFields = toExpenseColumns(action.fields);
       if (existing) {
         for (const [field, value] of Object.entries(fields))
-          assign(recordSubject("expense", existing.id), field, value);
+          assign(`expense:${existing.id}`, field, value);
         directExpenseUpdates.push({ id: existing.id, values: typedFields });
       } else {
         assign(`purchaseEvent:${scope.key}`, `record:Expense:${naturalKey}`, {
@@ -1641,21 +1660,17 @@ async function applySourceOrderReconciliation(
   const headerPatch: Partial<typeof purchase.$inferInsert> = {};
   if (plan.header.statedTotal) {
     assign(
-      recordSubject("purchase", target.id),
+      `purchase:${target.id}`,
       "statedTotal",
       plan.header.statedTotal.value?.toString() ?? null,
     );
     headerPatch.statedTotal = plan.header.statedTotal.value;
   }
   if (plan.header.orderId !== null) {
-    assign(
-      recordSubject("purchase", target.id),
-      "orderId",
-      plan.header.orderId,
-    );
+    assign(`purchase:${target.id}`, "orderId", plan.header.orderId);
     headerPatch.orderId = plan.header.orderId;
   }
-  await decide(database, actor, decisions);
+  await insertReconciliationDecisions(database, actor, decisions);
   if (directExpenseUpdates.length > 0) {
     await updatePurchaseEventRecords(
       database,
@@ -1857,29 +1872,6 @@ async function applySourceOrderReconciliation(
     observationId: head.id,
     runId: prior.runId,
   });
-  if (
-    plan.resolution.kind === "replace_lines" &&
-    fix.proposedExtraction.candidate?.currency === "USD" &&
-    current.spend.delta === 0 &&
-    outcomes.some(
-      (outcome) =>
-        outcome.scope.kind === scope.kind &&
-        outcome.scope.key === scope.key &&
-        outcome.status === "waiting" &&
-        outcome.gaps.some(
-          (gap) =>
-            gap.input ===
-            "how the new source corresponds to recorded item spending",
-        ),
-    )
-  ) {
-    await changed(database, {
-      table: importSourceOrder,
-      ids: [],
-      columns: [],
-      discovers: [scope],
-    });
-  }
   await convergePhysicalCopyLinksForPurchases(tx, [state.target.id], actor);
 }
 
@@ -2256,40 +2248,7 @@ async function acceptedState(
     resolution,
     preparation,
   );
-  const observationId = fact.id;
-  const bindings = await q
-    .select()
-    .from(evidenceBinding)
-    .where(
-      and(
-        eq(evidenceBinding.factKind, "orderObservation"),
-        eq(evidenceBinding.factId, observationId),
-      ),
-    );
-  const binding = effectiveBindings(
-    bindings.map((row) => ({
-      fact: { kind: row.factKind, id: row.factId },
-      basis: row.basis,
-      eventKey: row.eventKey,
-      scope: { kind: row.scopeKind, key: row.scopeKey },
-    })),
-  )[0];
-  let scope =
-    binding?.basis === "baseline" && binding.scope.kind === "purchaseEvent"
-      ? binding.scope.key
-      : (binding?.eventKey ?? policyOrderEventKey(fact));
-  const records = await q
-    .select()
-    .from(recordKey)
-    .where(
-      and(
-        eq(recordKey.scopeKind, "purchaseEvent"),
-        eq(recordKey.scopeKey, scope),
-        eq(recordKey.entity, "purchase"),
-        activeRecordKeySql(),
-      ),
-    );
-  const purchaseId = records[0]?.entityId ?? fact.purchaseId;
+  const purchaseId = fact.purchaseId;
   if (!purchaseId)
     throw new Error("The order is waiting for its purchase identity");
   const [target] = await q
@@ -2306,13 +2265,8 @@ async function acceptedState(
       ),
     );
   if (!target) throw new Error("The accepted Purchase is not live");
-  scope = await resolvePurchaseEventOwner(q, target.id, {
-    requireUnique: true,
-  });
-  const baseline =
-    binding?.basis === "baseline" &&
-    binding.scope.kind === "purchaseEvent" &&
-    binding.scope.key === scope;
+  const scope = policyOrderEventKey(fact);
+  const baseline = false;
   const [latestSource] =
     baseline && fact.ledgerPartyId
       ? await q
@@ -2650,9 +2604,8 @@ async function retainAcceptedCorrespondence(
   actor: ActorContext,
 ) {
   const event = policyOrderEventKey(state.fact);
-  const scope = { kind: "purchaseEvent", key: state.scope };
-  const decisions: DecisionInput[] = [
-    purchaseIdentityDecision(event, state.target.id, scope),
+  const decisions: ReconciliationDecisionInput[] = [
+    purchaseIdentityDecision(event, state.target.id),
   ];
   for (const binding of state.correspondence) {
     if (!binding.expenseId)
@@ -2666,10 +2619,9 @@ async function retainAcceptedCorrespondence(
       subject: `purchaseEvent:${event}`,
       field: `line-record:${line?.stableLineId ?? binding.lineIndex}`,
       value: binding.expenseId,
-      scopes: [scope],
     });
   }
-  await decide(db, actor, decisions);
+  await insertReconciliationDecisions(db, actor, decisions);
 }
 
 /** A member review appends binding evidence; it never edits the original source observation. */
@@ -2743,9 +2695,8 @@ async function recordAcceptedProductReview(
       ]);
   if (!head) throw new Error("The reviewed accepted source is missing");
   const key = orderEventKey(head);
-  const scope = { kind: "purchaseEvent", key: state.scope };
-  const decisions: DecisionInput[] = [
-    purchaseIdentityDecision(key, state.target.id, scope),
+  const decisions: ReconciliationDecisionInput[] = [
+    purchaseIdentityDecision(key, state.target.id),
   ];
   for (const binding of state.correspondence) {
     const line = head.productBindings.find(
@@ -2767,7 +2718,6 @@ async function recordAcceptedProductReview(
         subject: `purchaseEvent:${key}`,
         field: `line-record:${stableLine}`,
         value: selected.id,
-        scopes: [scope],
       },
       {
         channel: "assignment",
@@ -2777,11 +2727,10 @@ async function recordAcceptedProductReview(
         value: selected.productId
           ? { kind: "existing", productId: selected.productId }
           : { kind: "expense_only" },
-        scopes: [scope],
       },
     );
   }
-  await decide(db, actor, decisions);
+  await insertReconciliationDecisions(db, actor, decisions);
   await settleOrderEvidence(db, [head]);
   await assertBoundPurchaseIdentity(
     q,

@@ -18,7 +18,6 @@ import { z } from "zod";
 import { distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -29,6 +28,7 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   foldScopedEmailPurchaseFacts,
   strongestLinkState,

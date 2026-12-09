@@ -11,8 +11,6 @@ import {
   type LedgerPartyId,
   type PurchaseId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
-import type { KernelGapAction } from "@cubby/schemas/kernel/stage";
 import type { MailResolveInput } from "@cubby/schemas/mailbox-research";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
 import { sha256Hex } from "@cubby/shared/sha256";
@@ -62,8 +60,20 @@ import {
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { decide } from "~/server/kernel/api";
-import { recordSubject } from "~/server/kernel/declare";
+
+type PurchaseLinkGapAction = {
+  channel: "assignment";
+  kind: "set";
+  subject: string;
+  field: string;
+  value: {
+    purchaseId: string;
+    choiceBasis: string;
+    expectedChecksum: string;
+    decision: "linked" | "distinct";
+  };
+  label: string;
+};
 
 type OrderedMailOutcome = {
   checksum: string;
@@ -144,8 +154,8 @@ async function mailOutcomeHistory(db: Database, emailId: EmailId) {
       .from(decision)
       .where(
         and(
-          eq(decision.subject, recordSubject("email", emailId)),
-          eq(decision.channel, decisionChannel.enum.assignment),
+          eq(decision.subject, `email:${emailId}`),
+          eq(decision.channel, "assignment"),
           sql`${decision.field} LIKE 'outcome:%'`,
         ),
       )
@@ -354,7 +364,7 @@ export async function reopenAmbiguousAgentLink(
     .from(decision)
     .where(
       and(
-        eq(decision.subject, recordSubject("email", input.mail.emailId)),
+        eq(decision.subject, `email:${input.mail.emailId}`),
         eq(decision.channel, "assignment"),
         inArray(decision.slot, [outcome, "purchaser"]),
       ),
@@ -575,6 +585,45 @@ export async function assertMemberDistinctForImport(
 }
 
 /** The reviewed checksum guards the member's root decision against stale source evidence. */
+async function loadOwnedMailForDecision(
+  q: ReturnType<typeof repositoryQueries>,
+  input: z.infer<typeof emailPurchaseDecisionInput>,
+  actor: ActorContext,
+  originalId?: string | null,
+) {
+  const [mail] = await q
+    .select({ row: email, owner: ledgerParty.userId })
+    .from(email)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, email.ledgerPartyId),
+        isNull(ledgerParty.deletedAt),
+      ),
+    )
+    .where(
+      and(
+        eq(email.shortcode, parseShortcodeFor("email", input.id)),
+        isNull(email.deletedAt),
+      ),
+    )
+    .limit(1);
+  if (!mail || mail.owner !== actor.userId)
+    throw createAppError(
+      "EMAIL_NOT_FOUND",
+      "Only the Email's owner can review its Purchase link.",
+    );
+  if (
+    mail.row.checksum !== input.expectedChecksum ||
+    (originalId && mail.row.orderMailId !== originalId)
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email evidence changed; refresh before deciding.",
+    );
+  return mail;
+}
+
 export async function decideEmailPurchase(
   db: Database,
   raw: EmailPurchaseDecisionInput,
@@ -593,36 +642,12 @@ export async function decideEmailPurchase(
       "purchase",
       input.purchaseId,
     );
-    const [mail] = await q
-      .select({ row: email, owner: ledgerParty.userId })
-      .from(email)
-      .innerJoin(
-        ledgerParty,
-        and(
-          eq(ledgerParty.id, email.ledgerPartyId),
-          isNull(ledgerParty.deletedAt),
-        ),
-      )
-      .where(
-        and(
-          eq(email.shortcode, parseShortcodeFor("email", input.id)),
-          isNull(email.deletedAt),
-        ),
-      )
-      .limit(1);
-    if (!mail || mail.owner !== actor.userId)
-      throw createAppError(
-        "EMAIL_NOT_FOUND",
-        "Only the Email's owner can review its Purchase link.",
-      );
-    if (
-      mail.row.checksum !== input.expectedChecksum ||
-      (options.originalId && mail.row.orderMailId !== options.originalId)
-    )
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "Email evidence changed; refresh before deciding.",
-      );
+    const mail = await loadOwnedMailForDecision(
+      q,
+      input,
+      actor,
+      options.originalId,
+    );
     const historyView = emailLinkDecisionHistoryReadForEmail(
       sql`${mail.row.id}::uuid`,
     );
@@ -827,17 +852,27 @@ export async function decideEmailPurchase(
         ledgerPartyId: mail.row.ledgerPartyId,
         orders: [{ orderId: target.row.orderId, vendorId: target.vendorId }],
       });
+    const decisionActorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    const decisionActorId = actor.agentId ?? actor.userId;
     if (input.decision === "linked")
-      await decide(database, actor, [
-        {
+      await repositoryQueries(database)
+        .insert(decision)
+        .values({
           channel: "assignment",
           kind: "set",
-          subject: recordSubject("email", mail.row.id),
+          subject: `email:${mail.row.id}`,
+          slot: "classification",
           field: "classification",
           value: "related",
-          scopes: [{ kind: "emailState", key: mail.row.id }],
-        },
-      ]);
+          other: null,
+          actorKind: decisionActorKind,
+          actorId: decisionActorId,
+        });
     if (input.decision === "distinct") {
       const judgment = {
         kind: "unresolved" as const,
@@ -846,24 +881,32 @@ export async function decideEmailPurchase(
         reason:
           "A member marked this order distinct from the selected Purchase; resume research from the retained Email.",
       };
-      await decide(database, actor, [
-        {
-          channel: "assignment",
-          kind: "set",
-          subject: recordSubject("email", mail.row.id),
-          field: `outcome:${input.expectedChecksum}`,
-          value: judgment,
-          scopes: [{ kind: "emailState", key: mail.row.id }],
-        },
-        {
-          channel: "assignment",
-          kind: "set",
-          subject: recordSubject("email", mail.row.id),
-          field: "classification",
-          value: "related",
-          scopes: [{ kind: "emailState", key: mail.row.id }],
-        },
-      ]);
+      await repositoryQueries(database)
+        .insert(decision)
+        .values([
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `email:${mail.row.id}`,
+            slot: `outcome:${input.expectedChecksum}`,
+            field: `outcome:${input.expectedChecksum}`,
+            value: judgment,
+            other: null,
+            actorKind: decisionActorKind,
+            actorId: decisionActorId,
+          },
+          {
+            channel: "assignment",
+            kind: "set",
+            subject: `email:${mail.row.id}`,
+            slot: "classification",
+            field: "classification",
+            value: "related",
+            other: null,
+            actorKind: decisionActorKind,
+            actorId: decisionActorId,
+          },
+        ]);
       await writeEmailStateWhere(
         database,
         { status: "unsettled" },
@@ -884,7 +927,7 @@ export async function purchaseLinkQuestionActions(
   db: Database,
   shortcodes: readonly string[],
   memberPartyId?: LedgerPartyId,
-): Promise<Map<string, KernelGapAction[]>> {
+): Promise<Map<string, PurchaseLinkGapAction[]>> {
   if (!shortcodes.length) return new Map();
   const q = repositoryQueries(db);
   const emails = await q
@@ -896,9 +939,9 @@ export async function purchaseLinkQuestionActions(
         SELECT floor(extract(epoch from max(purchaser.at)) * 1000000)::bigint::text
         FROM "Decision" purchaser
         WHERE purchaser.subject = 'email:' || "Email".id::text
-          AND purchaser.channel = ${decisionChannel.enum.assignment}
+          AND purchaser.channel = ${"assignment"}
           AND purchaser.slot = ${"purchaser"}
-          AND purchaser.kind = ${decisionKind.enum.set}
+          AND purchaser.kind = ${"set"}
           AND purchaser.value->>'checksum' = "Email".checksum
       )`,
     })
@@ -1066,7 +1109,7 @@ export async function purchaseLinkQuestionActions(
           const common = {
             channel: "assignment" as const,
             kind: "set" as const,
-            subject: recordSubject("email", row.id),
+            subject: `email:${row.id}`,
             field: "emailPurchaseLink",
           };
           const valueFor = (decision: "linked" | "distinct") => ({
