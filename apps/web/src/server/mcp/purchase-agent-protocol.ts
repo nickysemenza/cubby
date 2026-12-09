@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
 import {
@@ -22,7 +23,6 @@ import {
   bindWriteContext,
   selectOperationContext,
 } from "~/server/http/request-context";
-import { householdWrite } from "~/server/kernel/gate";
 
 /**
  * Writers that enforce the purchase agent's run protocol themselves (stable
@@ -58,18 +58,15 @@ export async function inPurchaseAgentTransaction<T>(
   run: (transactional: Principal, db: Database) => Promise<T>,
 ): Promise<T> {
   const selected = await selectOperationContext(principal.context, "strong");
-  return householdWrite(
-    selected.db,
-    (transactionDb) =>
-      run(
-        {
-          ...principal,
-          budget: null,
-          context: bindWriteContext(selected, transactionDb),
-        },
-        transactionDb,
-      ),
-    { mode: "queued" },
+  return withMoneyLock(selected.db, (transactionDb) =>
+    run(
+      {
+        ...principal,
+        budget: null,
+        context: bindWriteContext(selected, transactionDb),
+      },
+      transactionDb,
+    ),
   ).catch((error: unknown) => {
     throw translateDatabaseWriteFailure(error) ?? error;
   });

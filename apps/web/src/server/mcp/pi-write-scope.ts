@@ -1,4 +1,7 @@
-import { decisionActorKind } from "@cubby/schemas/field-provenance";
+import {
+  decisionActorKind,
+  recordScopeKey,
+} from "@cubby/schemas/field-provenance";
 import { financialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { RunId, EmailId, ProductId } from "@cubby/schemas/identifiers";
 import { runEntityId } from "@cubby/schemas/identifiers";
@@ -67,7 +70,6 @@ import {
   resolveLiveShortcode,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { RunDelegation } from "~/server/http/authenticate";
-import { recordSubject } from "~/server/kernel/keys";
 
 const notAssigned = () =>
   createAppError(
@@ -589,7 +591,7 @@ async function checkProductMerge(
       "identity_ambiguity",
       "The claimed Products lack a shared, verified variant identifier. Review the possible duplicate.",
     );
-  const subject = recordSubject("product", retire);
+  const subject = recordScopeKey("product", retire);
   const [choice] = await q
     .select({ id: decision.id })
     .from(decision)

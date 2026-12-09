@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
 import type {
   PgAsyncDatabase,
@@ -113,21 +114,29 @@ export function repositoryTransactionDatabase<T>(
   return withTransactionDatabase(db, run, config);
 }
 
-/** Keep repository-layer modules off kernel/gate.ts and cf-env.ts. */
+const MONEY_LOCK_KEY = "cubby:money";
+
+/** Serialize money/mail writes under the transaction-scoped Postgres money lock. */
 export async function repositoryHouseholdWriteDatabase<T>(
   db: Database,
   run: (transactionDb: Database) => Promise<T>,
-  mode: "member" | "background" | "queued" = "member",
+  _mode: "member" | "background" | "queued" = "member",
   lane: "money" | "mail" | "catalog" = "money",
 ): Promise<T> {
-  const { withHouseholdWriteDatabase } =
-    await import("~/server/kernel/household-write");
-  return withHouseholdWriteDatabase(db, run, mode, lane);
+  return withTransactionDatabase(db, async (transactionDb) => {
+    if (lane !== "catalog") {
+      await repositoryQueries(transactionDb).execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+      );
+    }
+    return run(transactionDb);
+  });
 }
 
 export async function repositoryAdmitHouseholdGate(
   q: Pick<RepositoryQueryClient, "execute">,
 ): Promise<void> {
-  const { admitHouseholdGate } = await import("~/server/kernel/gate");
-  await admitHouseholdGate(q);
+  await q.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${MONEY_LOCK_KEY}))`,
+  );
 }
