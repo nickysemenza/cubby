@@ -421,3 +421,120 @@ export async function matchTransferPair(
     };
   });
 }
+
+/**
+ * Directly links two member-confirmed opposite-sign transactions into a
+ * `LedgerTransfer` inside the caller's money-locked transaction (ADR 0036).
+ */
+export async function linkConfirmedTransferPair(
+  tx: Database,
+  input: {
+    firstTransactionId: string;
+    secondTransactionId: string;
+  },
+  actor: ActorContext,
+): Promise<{
+  transferId: string;
+  transferShortcode: string;
+  outflowId: string;
+  inflowId: string;
+}> {
+  const q = repositoryQueries(tx);
+  const firstId = parseEntityId(
+    "financialTransaction",
+    input.firstTransactionId,
+  );
+  const secondId = parseEntityId(
+    "financialTransaction",
+    input.secondTransactionId,
+  );
+  const rows = await q
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(
+        inArray(financialTransaction.id, [firstId, secondId]),
+        notDeleted(financialTransaction),
+      ),
+    );
+  if (rows.length !== 2) {
+    throw new Error("Both transfer transactions must be live.");
+  }
+  const outflow = rows.find((r) => r.amount > 0n);
+  const inflow = rows.find((r) => r.amount < 0n);
+  if (!outflow || !inflow || outflow.amount !== -inflow.amount) {
+    throw new Error("Transfer legs must have equal and opposite amounts.");
+  }
+  if (outflow.ledgerTransferId || inflow.ledgerTransferId) {
+    throw new Error("One of the transfer legs is already linked.");
+  }
+  const accounts = await q
+    .select()
+    .from(financialAccount)
+    .where(
+      and(
+        inArray(financialAccount.id, [outflow.accountId, inflow.accountId]),
+        notDeleted(financialAccount),
+      ),
+    );
+  const outAcc = accounts.find((a) => a.id === outflow.accountId);
+  const inAcc = accounts.find((a) => a.id === inflow.accountId);
+  if (!outAcc?.ledgerPartyId || !inAcc?.ledgerPartyId) {
+    throw new Error("Both accounts must have an owner party.");
+  }
+  const transferDate = txDate(outflow) ?? txDate(inflow);
+  if (!transferDate) {
+    throw new Error("Transfer legs must carry a date.");
+  }
+
+  const shortcode = generateShortcode("ledgerTransfer");
+  const created = await insertPayloadWithIdentity(
+    repositoryTransaction(tx),
+    ledgerTransfer,
+    {
+      shortcode,
+      fromPartyId: outAcc.ledgerPartyId,
+      toPartyId: inAcc.ledgerPartyId,
+      amount: outflow.amount,
+      date: transferDate,
+      notes: null,
+    },
+  );
+
+  await q
+    .update(financialTransaction)
+    .set({ ledgerTransferId: created.id, updatedAt: new Date() })
+    .where(inArray(financialTransaction.id, [outflow.id, inflow.id]));
+
+  const pairKey = [outflow.id, inflow.id].sort().join("|");
+  await Promise.all([
+    logAuditEntry(tx, actor, {
+      entityKind: "ledgerTransfer",
+      entityId: created.id,
+      action: "create",
+      changes: computeChanges(null, created),
+    }),
+    logAuditEntry(tx, actor, {
+      entityKind: "financialTransaction",
+      entityId: outflow.id,
+      action: "update",
+      changes: { ledgerTransferId: { from: null, to: created.id } },
+    }),
+    logAuditEntry(tx, actor, {
+      entityKind: "financialTransaction",
+      entityId: inflow.id,
+      action: "update",
+      changes: { ledgerTransferId: { from: null, to: created.id } },
+    }),
+    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`),
+    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${outflow.id}`),
+    dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${inflow.id}`),
+  ]);
+
+  return {
+    transferId: created.id,
+    transferShortcode: created.shortcode,
+    outflowId: outflow.id,
+    inflowId: inflow.id,
+  };
+}
