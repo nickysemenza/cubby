@@ -403,6 +403,31 @@ describe("Picker segmented and multiple", () => {
     expect(onValueChange).toHaveBeenCalledWith("board");
   });
 
+  it("starts unselected and keeps a disabled segment visible but unpickable", () => {
+    const onValueChange = vi.fn();
+    render(
+      <Picker
+        mode="segmented"
+        label="Order fold"
+        options={[
+          { value: "same", label: "Same", disabledReason: "Cannot fold" },
+          { value: "distinct", label: "Separate" },
+        ]}
+        value={null}
+        onValueChange={onValueChange}
+      />,
+    );
+    const group = screen.getByRole("group", { name: "Order fold" });
+    const same = within(group).getByRole("button", { name: /^Same/ });
+    const separate = within(group).getByRole("button", { name: "Separate" });
+    expect(same).toBeDisabled();
+    expect(separate).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(same);
+    expect(onValueChange).not.toHaveBeenCalled();
+    fireEvent.click(separate);
+    expect(onValueChange).toHaveBeenCalledWith("distinct");
+  });
+
   // Regression: the open-on-mount effect re-ran whenever the caller's
   // search callback changed identity (as its results loaded), wiping the
   // typed query.

@@ -705,6 +705,7 @@ function PathsTab({
               <Button
                 key={routeKey}
                 variant={index === pathIndex ? "secondary" : "ghost"}
+                aria-pressed={index === pathIndex}
                 size="sm"
                 className="justify-between"
                 onClick={() => onSelectPathIndex(index)}

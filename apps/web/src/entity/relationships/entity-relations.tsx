@@ -960,18 +960,18 @@ function GraphPathPanel({
             </Description>
           )}
         {destination && paths.data && paths.data.paths.length > 0 && (
-          <Row wrap gap="sm">
-            {paths.data.paths.slice(0, 3).map((item, index) => (
-              <Button
-                key={item.nodeRefs.map(graphRefKey).join("→")}
-                size="sm"
-                variant={index === pathIndex ? "default" : "outline"}
-                onClick={() => setPathIndex(index)}
-              >
-                Path {index + 1} · {item.edgeIds.length} hops
-              </Button>
-            ))}
-          </Row>
+          <Picker
+            mode="segmented"
+            label="Candidate path"
+            options={paths.data.paths.slice(0, 3).map((item, index) => ({
+              value: String(index),
+              label: `Path ${index + 1} · ${item.edgeIds.length} hops`,
+            }))}
+            value={String(pathIndex)}
+            onValueChange={(value) => {
+              if (value) setPathIndex(Number(value));
+            }}
+          />
         )}
         {destination && (
           <Button
