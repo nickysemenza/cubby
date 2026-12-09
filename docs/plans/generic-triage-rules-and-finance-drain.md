@@ -1,13 +1,13 @@
 # Generic Triage Rules, AI Funnel, and Finance Backfill Drain
 
-Locked design from the 4-round interactive interview (Q1–Q17). Consolidates all backend primitives, 3 server bug fixes, AI-assisted classification/dedup, first-class P2P stored-value handling, and Web + Apple SwiftUI triage/rules UI into **one PR** with zero file overlap on `#4882` (`Email` / `Shipment` / `EntityReport`), followed by live deploy, TestFlight trigger, and live `#4132` drain.
+Locked design from the 4-round interactive interview (Q1–Q17). Consolidates all backend primitives, 3 server bug fixes, AI-assisted classification/dedup, first-class P2P stored-value handling, and Web + Apple SwiftUI triage/rules UI into **one PR** with zero file overlap on the email/shipment tracking PR (`Email` / `Shipment` / `EntityReport`), followed by live deploy, TestFlight trigger, and the live finance backfill drain.
 
 ## Principles and Boundaries
 
 - **Zero bespoke queue or job tables.** Build directly on Cubby's existing `NeedsYouQuestion`, `Answer` (AI response cache), `runFeature`, and `backgroundQueue` + `Run`.
-- **Cross-domain by construction.** One `StandingRule` primitive and one `ai/triage-funnel` serve Finance today and expose clean typed hook points for Email noise pruning (`#4882`), Package tracking, and Purchase categorization without adding a second rule system.
-- **Zero overlap with `#4882` / PR 2 Operator Inspector.** Do not edit `EntityReport`, `ReportSlotView.swift`, or email/shipment files. Document the `StandingRule` and `NeedsYouQuestion` hook points for `<entity>.operator` to adopt once PR 2 lands.
-- **Safety guardrails on AI auto-apply.** Fast/cheap model tier via `runFeature` + `Answer` cache; `$2` hard spend ceiling for the `#4132` historical drain with a dry-run cost estimate before firing. Auto-apply only high-confidence results under `< $1,000` for spending/P2P outflows and `< $5,000` for non-spending (`account_transfer`, `credit_card_payment`, `income`, `interest`, `adjustment`, `other`); hold anything above those caps or low-confidence as a `NeedsYouQuestion` with the AI recommendation for 1-click approval. AI never deletes accepted money.
+- **Cross-domain by construction.** One `StandingRule` primitive and one `ai/triage-funnel` serve Finance today and expose clean typed hook points for Email noise pruning, Package tracking, and Purchase categorization without adding a second rule system.
+- **Zero overlap with Email/Shipment / PR 2 Operator Inspector.** Do not edit `EntityReport`, `ReportSlotView.swift`, or email/shipment files. Document the `StandingRule` and `NeedsYouQuestion` hook points for `<entity>.operator` to adopt once PR 2 lands.
+- **Safety guardrails on AI auto-apply.** Fast/cheap model tier via `runFeature` + `Answer` cache; `$2` hard spend ceiling for the historical finance drain with a dry-run cost estimate before firing. Auto-apply only high-confidence results under `< $1,000` for spending/P2P outflows and `< $5,000` for non-spending (`account_transfer`, `credit_card_payment`, `income`, `interest`, `adjustment`, `other`); hold anything above those caps or low-confidence as a `NeedsYouQuestion` with the AI recommendation for 1-click approval. AI never deletes accepted money.
 - **Mechanical implementation.** Use `model:claudeAgent/claude-opus-5-5` (`effort: high`, `fastMode: false`) across disjoint file slices.
 
 ## Architecture
@@ -18,7 +18,7 @@ Locked design from the 4-round interactive interview (Q1–Q17). Consolidates al
   - `StandingRule` table: `id`, `shortcode` (`RUL-...`), `domain` (`"finance" | "email" | "purchase"`), `status` (`"proposed" | "active" | "disabled"`), `source` (`"member" | "ai"`), `priority`, `label`, `match` (typed JSON discriminated by `domain`), `outcome` (typed JSON discriminated by `domain`), `confidence`, `hitCount`, `lastMatchedAt`, `createdAt`, `updatedAt`, `deletedAt`.
   - Finance `match`: `{ accountId?, accountKind?, source?, direction: "inflow" | "outflow" | "either", field: "descriptor" | "merchant" | "category", patternKind: "exact" | "contains" | "regex", pattern: string }`.
   - Finance `outcome`: `{ kind?: FinancialTransactionKind, disposition?: "ignored", dispositionReason?: SourceTransactionRecordDispositionReason, spendingCategoryId?: string }`.
-  - Email / Purchase union branches declared in `@cubby/schemas` so `#4882` / future domains plug straight in without a schema rewrite.
+  - Email / Purchase union branches declared in `@cubby/schemas` so email tracking and future domains plug straight in without a schema rewrite.
 - **Evaluation order in `reconcileBankTransaction`:** explicit member `kind` Decision -> `movementClass` (`loan_payment`, `escrow_*`) -> active `StandingRule` (highest priority / most specific match; bumps `hitCount`/`lastMatchedAt`) -> `CATEGORY_RULES` -> cached AI triage funnel.
 - **Operations & MCP:** CRUD (`list`, `create`, `update`, `delete`, `approve` proposed rule) + `preview_clusters` (groups open held rows by `(account, normalizedDescriptor, direction)` and shows match counts before activating a rule).
 
@@ -78,15 +78,15 @@ Locked design from the 4-round interactive interview (Q1–Q17). Consolidates al
   - Parity `NeedsYou` cluster triage sheet/view (1 card per record with AI suggestion + bulk cluster approve + Save-as-Rule toggle) and `StandingRules` list/approval view consuming the generated OpenAPI/Swift client.
   - Verify with `pnpm apple check lint`, CI host tests + simulator build, and trigger TestFlight on `main` after merge.
 
-## Live Verification & `#4132` Drain (Post-Merge)
+## Live Verification & Finance Backfill Drain (Post-Merge)
 
 1. Verify Cloudflare deploy + Drizzle migration + Sentry (`0` new errors) + trigger TestFlight on `main`.
 2. Add the missing credit-card symbol alias on the primary card account; verify the 28 Mint `"Cash"` rows against Apple Card exports before attaching/ignoring.
 3. Run dry-run AI cost estimate (`< $2` cap); confirm expected spend and trigger the self-paging background drain across remaining open heads (`~4,000 -> ~0` non-member-held rows).
 4. Book the two unbooked property-tax loan escrow disbursements, refresh pending credit-card transactions, and resolve the duplicate utility expense and credit-card airline credit spot-checks.
-5. Verify final `SUM(Expense.costMinor)` invariant, `NeedsYou` open count, Sentry (`CUBBY-37Y` resolved), and close `#4132` (or post final aggregate-only summary if any genuine member holds remain).
+5. Verify final `SUM(Expense.costMinor)` invariant, `NeedsYou` open count, Sentry (`CUBBY-37Y` resolved), and close the backfill issue (or post final aggregate-only summary if any genuine member holds remain).
 
-## Hook Points for `#4882` / Universal Operator Inspector
+## Hook Points for Email Tracking / Universal Operator Inspector
 
 - `StandingRule` (`domain: "email"`, `domain: "purchase"`): email noise-pruning rules and carrier/vendor overrides can read/write `StandingRule` directly with zero new schema.
-- `<entity>.operator` (`EntityReport` + `ReportSlotView.swift`): can surface matched `StandingRule` shortcode (`RUL-...`), AI `Answer` rationale/cost, and linked `NeedsYouQuestion` cluster straight from the shared tables once PR 2 of `#4882` lands.
+- `<entity>.operator` (`EntityReport` + `ReportSlotView.swift`): can surface matched `StandingRule` shortcode (`RUL-...`), AI `Answer` rationale/cost, and linked `NeedsYouQuestion` cluster straight from the shared tables once PR 2 of the email/shipment stack lands.
