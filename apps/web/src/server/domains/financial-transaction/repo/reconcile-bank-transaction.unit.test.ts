@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  bankPurchaseReconcileNeeded,
   computeObservationAliasKey,
   decideBankCreateKind,
   evaluateBankDedup,
@@ -647,5 +648,45 @@ describe("decideBankCreateKind (#4870)", () => {
         amountMinor: 4_210n,
       }),
     ).toEqual({ kind: "create", transactionKind: "purchase" });
+  });
+});
+
+describe("bankPurchaseReconcileNeeded", () => {
+  const open = {
+    kind: "purchase" as const,
+    status: "posted",
+    ledgerTransferId: null,
+    amount: 4_210n,
+    hasAllocation: false,
+    hasBookedExpense: false,
+    hasOpenQuestion: false,
+  };
+
+  it("runs for an unallocated, unbooked spending transaction", () => {
+    expect(bankPurchaseReconcileNeeded(open)).toBe(true);
+  });
+
+  it("skips the purchase reconciler's no-op exits", () => {
+    for (const over of [
+      { kind: "credit_card_payment" as const },
+      { kind: "income" as const },
+      { status: "void" },
+      { status: "expected" },
+      { ledgerTransferId: "00000000-0000-4000-8000-000000000301" },
+      { amount: 0n },
+      { hasBookedExpense: true },
+      { hasAllocation: true },
+    ])
+      expect(bankPurchaseReconcileNeeded({ ...open, ...over })).toBe(false);
+  });
+
+  it("still runs for an allocated transaction an open question names", () => {
+    expect(
+      bankPurchaseReconcileNeeded({
+        ...open,
+        hasAllocation: true,
+        hasOpenQuestion: true,
+      }),
+    ).toBe(true);
   });
 });

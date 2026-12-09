@@ -15,11 +15,11 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
-import { financialAccount, vendor } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
+  loadLiveEnrichedAccounts,
   reconcileBankTransaction,
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
@@ -27,11 +27,11 @@ import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/rec
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 
 /** Candidate heads per page. */
-const PAGE_SIZE = 32;
+const PAGE_SIZE = 100;
 /** Raw occurrences read per query while filling a page. */
-const SCAN_BATCH = 128;
+const SCAN_BATCH = 256;
 /** Raw occurrences one call may scan before returning a cursor. */
-const SCAN_CAP = 512;
+const SCAN_CAP = 1024;
 
 type HistoryRow = {
   id: string;
@@ -187,8 +187,22 @@ export async function acceptStatementHistory(
       ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
       ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
 
+    // `filter` narrows `o` (and may read `r`) before the per-row Decision and
+    // history probes, so they run only for the page instead of every
+    // actionable occurrence. Without an `r` predicate Postgres drops the
+    // page CTE's unique `r` join entirely.
+    const currentObservation = sql`LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."eventId"=o.id AND ${notDeleted("r")}`;
     const readRows = (filter: SQL) =>
       q.execute<HistoryRow>(sql`
+      WITH page AS MATERIALIZED (
+        SELECT o.id, o.shortcode, o."accountId", o."acceptedTransactionId", o."withdrawnAt",
+          o."supersededByEventId", o."replacementObservationId", o.disposition, o."reviewState",
+          o."currentObservationId"
+        FROM "SourceTransactionRecord" o
+        ${currentObservation}
+        WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
+        ${filter}
+      )
       SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,
         r."providerAccountId" AS provider, r."providerData" AS "providerData",
         r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount,
@@ -203,16 +217,15 @@ export async function acceptStatementHistory(
           WHEN (SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"} THEN ${"rejected"}
           WHEN ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} THEN ${"ownership_conflict"}
           END AS reason
-      FROM "SourceTransactionRecord" o
-      LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."eventId"=o.id AND ${notDeleted("r")}
+      FROM page o
+      ${currentObservation}
       LEFT JOIN LATERAL (
         SELECT d.id, d.value, d.kind FROM "Decision" d
         WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
           AND d.channel=${"assignment"} AND d.slot='accountId'
         ORDER BY d.at DESC, d.id DESC LIMIT 1
       ) account ON account.kind <> ${"release"}
-      WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
-      ${filter}`);
+      ORDER BY o.shortcode`);
 
     // Apply only books open, ready, unbooked occurrences; preview also counts the rest.
     const actionable = history.preview
@@ -228,28 +241,8 @@ export async function acceptStatementHistory(
         )
       ).rows;
 
-    const accounts = await q
-      .select({
-        id: financialAccount.id,
-        shortcode: financialAccount.shortcode,
-        name: financialAccount.name,
-        identity: financialAccount.identity,
-        sourceAliases: financialAccount.sourceAliases,
-        cardNumbers: financialAccount.cardNumbers,
-        institution: vendor.name,
-        aliases: vendor.aliases,
-      })
-      .from(financialAccount)
-      .leftJoin(
-        vendor,
-        sql`${vendor.id}=${financialAccount.providerVendorId} AND ${notDeleted(vendor)}`,
-      )
-      .where(notDeleted(financialAccount));
-
-    const roster = accounts.map((a) => ({
-      ...a,
-      institutions: a.institution ? [a.institution, ...(a.aliases ?? [])] : [],
-    }));
+    // One roster serves account resolution here and every head's reconcile.
+    const roster = await loadLiveEnrichedAccounts(tx);
 
     const resolveAccount = (row: HistoryRow) => {
       let account = roster.find(
@@ -390,8 +383,10 @@ export async function acceptStatementHistory(
         reconcileBankTransaction(tx, head.observationId, {
           actor,
           skipDownstream: true,
+          preloadedAccounts: roster,
         }),
       async (_head, outcome) => {
+        if (!outcome.needsPurchaseReconcile) return;
         await reconcilePurchaseOrder(
           tx,
           { kind: "transaction", transactionId: outcome.transactionId },
