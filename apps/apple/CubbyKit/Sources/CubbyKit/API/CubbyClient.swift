@@ -570,8 +570,7 @@ public actor CubbyClient {
 
     public func todayBriefing() async throws -> EntityReportOut {
         try await entityReport(
-            slot: .taskBriefing,
-            scope: .object(["kind": .string("list"), "entity": .string("task"), "filters": .object([:])]))
+            slot: .taskBriefing, scope: .list(.init(kind: .list, entity: .task, filters: [:])))
     }
 
     /// Every location, by name, for the sweep's bin picker.
@@ -633,17 +632,14 @@ public actor CubbyClient {
     public func entityReport(slot: ReportSlot, id: String, cursor: String? = nil) async throws
         -> EntityReportOut
     {
-        try await entityReport(
-            slot: slot, scope: .object(["kind": .string("record"), "id": .string(id)]), cursor: cursor)
+        try await entityReport(slot: slot, scope: .record(.init(kind: .record, id: id)), cursor: cursor)
     }
 
     /// The scope is validated by the chosen report, including its accepted filters.
-    public func entityReport(slot: ReportSlot, scope: JSONValue, cursor: String? = nil) async throws
-        -> EntityReportOut
+    public func entityReport(slot: ReportSlot, scope: EntityReportInputScope, cursor: String? = nil)
+        async throws -> EntityReportOut
     {
-        var fields: [String: JSONValue] = ["slot": .string(slot.rawValue), "scope": scope]
-        if let cursor { fields["cursor"] = .string(cursor) }
-        return try await request("entityReport.get", body: JSONValue.object(fields))
+        try await native_entityReport_get(body: .init(slot: slot, scope: scope, cursor: cursor))
     }
 
     /// Several slots of one record in one read; the server loads the record once for all of them.

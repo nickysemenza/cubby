@@ -1,6 +1,10 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
-import { displayGtin } from "@cubby/schemas/external-id";
+import {
+  displayGtin,
+  GTIN_KIND,
+  GTIN_SOURCE,
+} from "@cubby/schemas/external-id";
 /**
  * Product-centric Problems detectors.
  *
@@ -21,6 +25,7 @@ import {
 } from "@cubby/schemas/problems-raw-read";
 import type { RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import { isMiscProduct } from "@cubby/shared";
+import { isGtin } from "@cubby/shared/upc";
 import { createLogger } from "@cubby/worker-tracing";
 import {
   and,
@@ -331,13 +336,15 @@ export const findProductsWithUpcGaps = async (
 
   // No-network candidate filter: only gappy, non-misc products need a lookup.
   // `displayGtin`, not the stored GTIN-14: this value is handed to the UPC
-  // provider, which indexes the printed encoding.
+  // provider, which indexes the printed encoding. A barcode failing its check
+  // digit would look up some other product; `productsWithInvalidBarcodes`
+  // owns it instead.
   const candidates = rows
     .map((r) => {
       const stored = gtins.get(r.id) ?? null;
       return {
         ...r,
-        upc: stored === null ? null : displayGtin(stored),
+        upc: stored === null || !isGtin(stored) ? null : displayGtin(stored),
         effectivePrice: pricing.get(r.id)?.effectivePrice ?? null,
       };
     })
@@ -630,4 +637,32 @@ export const findProductIdentifiersOutsideIssuer = async (
   return rows.rows.map((row) =>
     problemDetectors.productIdentifiersOutsideIssuer.item.parse(row),
   );
+};
+
+/** Stored barcodes (canonical `gtin` rows and any `gtin_14` kind) that fail
+ * the GS1 check digit, verbatim. Reads report these values as stored; the
+ * correction is a reviewed identifier replace, never a recomputed digit. */
+export const findProductsWithInvalidBarcodes = async (
+  db: Database,
+): Promise<ProblemItem<"productsWithInvalidBarcodes">[]> => {
+  const rows = await getDb(db).execute<{
+    id: string;
+    name: string;
+    source: string;
+    kind: string;
+    barcode: string;
+    isPrimary: boolean;
+  }>(sql`
+    SELECT p.shortcode AS id, p.name, e.source, e.kind,
+      e."externalId" AS barcode, e."isPrimary" AS "isPrimary"
+    FROM "EntityExternalId" e
+    JOIN "Product" p ON p.id = e."entityId" AND ${notDeleted("p")}
+    WHERE e."entityKind" = ${entitySchema.enum.product}
+      AND (e.source = ${GTIN_SOURCE} OR e.kind = ${GTIN_KIND})
+      AND ${notDeleted("e")}
+    ORDER BY p.name, p.shortcode, e."externalId"
+  `);
+  return rows.rows
+    .filter((row) => !isGtin(row.barcode))
+    .map((row) => problemDetectors.productsWithInvalidBarcodes.item.parse(row));
 };

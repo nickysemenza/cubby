@@ -149,7 +149,8 @@ export async function findReusableImagesBySha256(
         and(
           inArray(image.sha256, remaining),
           eq(image.status, "UPLOADED"),
-          eq(image.renderStatus, "verified"),
+          // Inspected bytes (sha256 present) that rendered or were header-only.
+          inArray(image.renderStatus, ["verified", "unverified"]),
           eq(image.storageStatus, "available"),
           notDeleted(image),
         ),
@@ -249,7 +250,7 @@ export async function activateImportImages(
       height: number | null;
       detectedContentType: string;
       sha256: string;
-      renderStatus: "verified" | "failed";
+      renderStatus: "verified" | "unverified" | "failed";
       storageStatus: "available";
       verifiedAt: Date;
     };

@@ -566,7 +566,10 @@ export const productHandlers = implementOperationDomain(productContract, {
     if (
       runId &&
       verified.length &&
-      verified.every((row) => row.storageStatus === "available")
+      verified.every(
+        (row) =>
+          row.storageStatus === "available" && row.renderStatus !== "failed",
+      )
     ) {
       const fingerprint = await sha256Hex(JSON.stringify(verified));
       await withImageVerificationScope(context.db, async (tx, delegated) => {

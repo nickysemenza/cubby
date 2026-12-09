@@ -419,6 +419,30 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "productsWithInvalidBarcodes",
+    problemClass: PROBLEM_CLASS.productsWithInvalidBarcodes,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason: "Each result is one stored barcode on a Product.",
+    },
+    freshness: { kind: "live" },
+    title: "Invalid stored barcodes",
+    description:
+      "Product barcodes recorded before the check-digit rule that fail it. Correct each from label or retailer evidence; never recompute the check digit.",
+    emptyMessage: "Every stored Product barcode passes its check digit.",
+    source: {
+      kind: "derived",
+      diagnostic: "products-with-invalid-barcodes",
+      grain: "edge",
+      inputs: [{ entity: "product", filters: [] }],
+      operations: [
+        { label: "Load live Product barcode identifiers" },
+        { label: "Keep values failing the GS1 check digit" },
+      ],
+    },
+  }),
+  defineProblem({
     key: "invalidFinancialJson",
     problemClass: PROBLEM_CLASS.invalidFinancialJson,
     executionLane: "fast",

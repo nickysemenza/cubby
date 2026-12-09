@@ -53,6 +53,7 @@ export type DiagnosticKey =
   | "dependency-cycles"
   | "products-with-better-upc-data"
   | "product-identifiers-outside-issuer"
+  | "products-with-invalid-barcodes"
   | "invalid-financial-json"
   | "incomplete-transaction-imports"
   | "duplicate-settled-money"

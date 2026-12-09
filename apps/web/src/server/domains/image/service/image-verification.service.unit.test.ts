@@ -2,6 +2,7 @@ import { testEntityId } from "@cubby/schemas/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { createDatabase } from "~/server/db/database-runtime";
+import type { ImageFileExamination } from "~/server/domains/image/repo/image-integrity";
 
 import {
   type ImageVerificationPorts,
@@ -49,7 +50,10 @@ class InMemoryImageVerificationPorts {
       this.updates.push({ imageId, integrity });
     },
     getObject: async () => this.response.clone(),
-    inspectImageFile: async () => inspected,
+    examineImageFile: async (): Promise<ImageFileExamination> => ({
+      file: inspected,
+      renderFailure: null,
+    }),
   } satisfies ImageVerificationPorts;
 }
 
@@ -65,7 +69,9 @@ describe("verifyProductImages", () => {
 
     await expect(
       verifyProductImages(db, testEntityId("product", "missing"), memory.ports),
-    ).resolves.toEqual([{ imageId: stored.id, storageStatus: "missing" }]);
+    ).resolves.toEqual([
+      { imageId: stored.id, storageStatus: "missing", renderStatus: "failed" },
+    ]);
     expect(memory.updates[0]).toMatchObject({
       imageId: stored.id,
       integrity: { renderStatus: "failed", storageStatus: "missing" },
@@ -79,7 +85,13 @@ describe("verifyProductImages", () => {
         testEntityId("product", "backfill"),
         memory.ports,
       ),
-    ).resolves.toEqual([{ imageId: stored.id, storageStatus: "available" }]);
+    ).resolves.toEqual([
+      {
+        imageId: stored.id,
+        storageStatus: "available",
+        renderStatus: "verified",
+      },
+    ]);
     expect(memory.updates).toEqual([
       { imageId: stored.id, integrity: inspected },
     ]);
@@ -94,10 +106,9 @@ describe("verifyProductImages", () => {
     "repairs swapped dimensions only with a matching original hash ($hash)",
     async ({ hash, expected }) => {
       memory.rows = [{ ...stored, width: 3, height: 2, sha256: hash }];
-      memory.ports.inspectImageFile = async () => ({
-        ...inspected,
-        width: 2,
-        height: 3,
+      memory.ports.examineImageFile = async () => ({
+        file: { ...inspected, width: 2, height: 3 },
+        renderFailure: null,
       });
       await expect(
         verifyProductImages(
@@ -105,7 +116,13 @@ describe("verifyProductImages", () => {
           testEntityId("product", "orientation"),
           memory.ports,
         ),
-      ).resolves.toEqual([{ imageId: stored.id, storageStatus: expected }]);
+      ).resolves.toEqual([
+        {
+          imageId: stored.id,
+          storageStatus: expected,
+          renderStatus: expected === "available" ? "verified" : "failed",
+        },
+      ]);
       expect(memory.updates[0]).toMatchObject({
         integrity:
           expected === "available"
@@ -128,7 +145,13 @@ describe("verifyProductImages", () => {
         testEntityId("product", "charset-param"),
         memory.ports,
       ),
-    ).resolves.toEqual([{ imageId: stored.id, storageStatus: "available" }]);
+    ).resolves.toEqual([
+      {
+        imageId: stored.id,
+        storageStatus: "available",
+        renderStatus: "verified",
+      },
+    ]);
     expect(memory.updates).toEqual([
       { imageId: stored.id, integrity: inspected },
     ]);
@@ -144,13 +167,37 @@ describe("verifyProductImages", () => {
         memory.ports,
       ),
     ).resolves.toEqual([
-      { imageId: stored.id, storageStatus: "metadata_mismatch" },
+      {
+        imageId: stored.id,
+        storageStatus: "metadata_mismatch",
+        renderStatus: "failed",
+      },
     ]);
     expect(memory.updates[0]).toMatchObject({
       integrity: {
         renderStatus: "failed",
         storageStatus: "metadata_mismatch",
       },
+    });
+  });
+
+  it("records bytes that do not render without refusing the attached file", async () => {
+    memory.ports.examineImageFile = async () => ({
+      file: { ...inspected, renderStatus: "failed" },
+      renderFailure: "Image has no visible pixel",
+    });
+
+    await expect(
+      verifyProductImages(db, testEntityId("product", "blank"), memory.ports),
+    ).resolves.toEqual([
+      {
+        imageId: stored.id,
+        storageStatus: "available",
+        renderStatus: "failed",
+      },
+    ]);
+    expect(memory.updates[0]).toMatchObject({
+      integrity: { renderStatus: "failed", storageStatus: "available" },
     });
   });
 });

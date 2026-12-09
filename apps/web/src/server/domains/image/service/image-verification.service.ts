@@ -9,13 +9,18 @@ import {
   updateImageIntegrity,
   withImageVerificationScope,
 } from "~/server/domains/image/repo/image";
-import { inspectImageFile } from "~/server/domains/image/repo/image-integrity";
+import {
+  examineImageFile,
+  type InspectedImageFile,
+} from "~/server/domains/image/repo/image-integrity";
 
 const log = createLogger("image-verification");
 
 export type ImageVerificationResult = {
   imageId: string;
   storageStatus: "available" | "missing" | "metadata_mismatch";
+  /** `verified` only when every pixel row decoded; see `InspectedImageFile`. */
+  renderStatus: InspectedImageFile["renderStatus"];
 };
 export type ImageVerificationRow = Pick<
   Awaited<ReturnType<typeof getImagesAttachedToEntity>>[number],
@@ -36,14 +41,14 @@ export interface ImageVerificationPorts {
   ) => Promise<ImageVerificationRow[]>;
   readonly updateImageIntegrity: typeof updateImageIntegrity;
   readonly getObject: typeof getS3Object;
-  readonly inspectImageFile: typeof inspectImageFile;
+  readonly examineImageFile: typeof examineImageFile;
 }
 
 const productionImageVerificationPorts: ImageVerificationPorts = {
   getImagesAttachedToEntity,
   updateImageIntegrity,
   getObject: getS3Object,
-  inspectImageFile,
+  examineImageFile,
 };
 
 const normalizeMimeType = (value: string): string =>
@@ -56,7 +61,7 @@ export const verifyImageRows = async (
   rows: ImageVerificationRow[],
   ports: Pick<
     ImageVerificationPorts,
-    "updateImageIntegrity" | "getObject" | "inspectImageFile"
+    "updateImageIntegrity" | "getObject" | "examineImageFile"
   > = productionImageVerificationPorts,
 ): Promise<ImageVerificationResult[]> => {
   const results: ImageVerificationResult[] = [];
@@ -68,7 +73,11 @@ export const verifyImageRows = async (
         storageStatus: "missing",
         verifiedAt: new Date(),
       });
-      results.push({ imageId: row.id, storageStatus: "missing" });
+      results.push({
+        imageId: row.id,
+        storageStatus: "missing",
+        renderStatus: "failed",
+      });
       continue;
     }
     if (!response.ok)
@@ -80,12 +89,14 @@ export const verifyImageRows = async (
         ? normalizeMimeType(rawStoredContentType)
         : undefined;
     const expectedContentType = normalizeMimeType(row.contentType);
-    const inspected = await ports
-      .inspectImageFile(bytes, row.contentType)
+    // Unrenderable bytes are recorded, not refused: the file is already attached.
+    const examined = await ports
+      .examineImageFile(bytes, row.contentType)
       .catch((error) => {
         log.error("inspect-failed", { id: row.id, error });
         return null;
       });
+    const inspected = examined?.file ?? null;
     // Legacy upright dimensions are safe to normalize only when the exact bytes are proven.
     const swappedDimensions =
       inspected &&
@@ -113,11 +124,21 @@ export const verifyImageRows = async (
         storageStatus: "metadata_mismatch",
         verifiedAt: new Date(),
       });
-      results.push({ imageId: row.id, storageStatus: "metadata_mismatch" });
+      results.push({
+        imageId: row.id,
+        storageStatus: "metadata_mismatch",
+        renderStatus: "failed",
+      });
       continue;
     }
+    if (examined?.renderFailure)
+      log.warn("render-failed", { id: row.id, reason: examined.renderFailure });
     await ports.updateImageIntegrity(db, row.id, inspected);
-    results.push({ imageId: row.id, storageStatus: "available" });
+    results.push({
+      imageId: row.id,
+      storageStatus: "available",
+      renderStatus: inspected.renderStatus,
+    });
   }
   return results;
 };

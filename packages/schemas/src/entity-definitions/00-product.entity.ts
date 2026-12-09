@@ -40,7 +40,7 @@ import {
   externalIdInputs,
   externalIdOut,
   externalIdUpdate,
-  gtin,
+  storedGtin,
 } from "@cubby/schemas/external-id";
 import {
   imageShortcode,
@@ -2138,7 +2138,7 @@ Rules:
               { path: "externalIds", label: "Product identifiers" },
             ],
           },
-          validation: readOnly(gtin.nullable()),
+          validation: readOnly(storedGtin.nullable()),
         },
         hiddenField("labelImages", "json", z.array(productAttachmentImageOut)),
         galleryImagesField(

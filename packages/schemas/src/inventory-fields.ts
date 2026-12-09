@@ -28,7 +28,7 @@ export const inventoryValuationStatus = z.enum([
 
 import { fdcId } from "@cubby/usda";
 import { productShortcode } from "./identifier-fields";
-import { gtin, externalIdOut } from "./external-id";
+import { storedGtin, externalIdOut } from "./external-id";
 import { timestampedFields } from "./base-entity";
 import { rawProductCategory } from "./product-fields";
 import { imageOut } from "./entity-definitions/field-primitives";
@@ -38,7 +38,7 @@ import { displayImagesField } from "./display-images";
 const productInventoryEmbedFields = {
   id: productShortcode,
   name: z.string(),
-  primaryGtin: gtin.nullable(),
+  primaryGtin: storedGtin.nullable(),
   fdc_id: fdcId.nullable(),
   brandName: z.string().nullable(),
   model: z.string().nullable(),
@@ -58,7 +58,7 @@ const rawInventoryListProduct = z.object({
   id: productShortcode,
   name: z.string(),
   brandName: z.string().nullable(),
-  primaryGtin: gtin.nullable(),
+  primaryGtin: storedGtin.nullable(),
   fdc_id: fdcId.nullable(),
   category: rawProductCategory.nullable(),
   categoryFeature: productCategoryFeature.nullable(),

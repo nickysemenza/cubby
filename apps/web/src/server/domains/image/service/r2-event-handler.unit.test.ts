@@ -47,7 +47,11 @@ describe("handleR2EventNotifications", () => {
     const ports: R2EventHandlerPorts = {
       getImageForR2EventByKey: vi.fn(async () => row),
       verifyImageRows: vi.fn(async () => [
-        { imageId: row.id, storageStatus: "available" as const },
+        {
+          imageId: row.id,
+          storageStatus: "available" as const,
+          renderStatus: "verified" as const,
+        },
       ]),
       publishImageMetadataExtraction: vi.fn(async () => undefined),
     };
@@ -208,7 +212,11 @@ describe("handleR2EventNotifications", () => {
         return key === pdfRow.key ? pdfRow : null;
       }),
       verifyImageRows: vi.fn(async () => [
-        { imageId: pdfRow.id, storageStatus: "available" as const },
+        {
+          imageId: pdfRow.id,
+          storageStatus: "available" as const,
+          renderStatus: "verified" as const,
+        },
       ]),
       publishImageMetadataExtraction: vi.fn(async () => undefined),
       triggerDocumentSearchSync,

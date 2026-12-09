@@ -265,6 +265,31 @@ const attachExistingWithBinding = async <
   return false;
 };
 
+/** Verification already found these bytes unrenderable or gone; attaching
+ * them would add (or swap a cover/logo for) an image nothing can display. */
+const refuseUnrenderableImage = (
+  row: {
+    renderStatus: "unverified" | "verified" | "failed" | null;
+    storageStatus:
+      | "unverified"
+      | "available"
+      | "missing"
+      | "metadata_mismatch"
+      | null;
+  },
+  imageId: string,
+): void => {
+  if (
+    row.renderStatus === "failed" ||
+    row.storageStatus === "missing" ||
+    row.storageStatus === "metadata_mismatch"
+  )
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      `Image ${imageId} failed verification (render ${row.renderStatus}, storage ${row.storageStatus})`,
+    );
+};
+
 /** Attach an existing uploaded image without moving or re-uploading its bytes. */
 export const attachExistingImageToEntity = async (
   db: Database,
@@ -304,6 +329,8 @@ export const attachExistingImageToEntity = async (
         id: image.id,
         status: image.status,
         contentType: image.contentType,
+        renderStatus: image.renderStatus,
+        storageStatus: image.storageStatus,
       })
       .from(image)
       .where(
@@ -323,6 +350,8 @@ export const attachExistingImageToEntity = async (
         `Image ${input.imageId} is not a live uploaded image`,
       );
     }
+    // Under the lock, before any slot replacement can reap a working image.
+    refuseUnrenderableImage(source, input.imageId);
 
     if (
       attachmentRoleForEntity(entity.entity) !== "attachment" &&
@@ -2875,7 +2904,12 @@ export const attachExistingImageToProduct = async (
     const entity = parseEntityRef("product", productId);
     await lockAttachableEntity(tx, entity);
     const [source] = await tx
-      .select({ status: image.status, contentType: image.contentType })
+      .select({
+        status: image.status,
+        contentType: image.contentType,
+        renderStatus: image.renderStatus,
+        storageStatus: image.storageStatus,
+      })
       .from(image)
       .where(and(eq(image.id, imageId), notDeleted(image)))
       .for("update");
@@ -2889,6 +2923,7 @@ export const attachExistingImageToProduct = async (
         `Image ${imageId} is not a live uploaded image`,
       );
     }
+    refuseUnrenderableImage(source, imageId);
     const binding = galleryBinding("product");
     await associatePendingImages(
       tx,
