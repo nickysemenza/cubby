@@ -36,7 +36,7 @@ const historyDates = {
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
   preview: z.boolean().optional(),
-  previewAfter: shortcodeSchema("sourceTransactionRecord").optional(),
+  after: shortcodeSchema("sourceTransactionRecord").optional(),
 };
 export const statementHistorySelector = z
   .union([
@@ -46,22 +46,15 @@ export const statementHistorySelector = z
   .refine(
     ({ from, to }) => !from || !to || from <= to,
     "The start date must precede the end date.",
-  )
-  .refine(
-    (s) => !s.previewAfter || s.preview,
-    "A preview cursor requires preview mode.",
   );
 export const statementHistoryInput = z.strictObject({
-  history: z.union([
-    statementHistorySelector,
-    z.strictObject({ continuation: z.uuid() }),
-  ]),
+  history: statementHistorySelector,
 });
 export const statementHistoryOut = z.object({
   accepted: z.number().int(),
   alreadyBooked: z.number().int(),
   skipped: z.record(z.string(), z.number().int()),
-  continuation: z.string().nullable(),
+  nextAfter: shortcodeSchema("sourceTransactionRecord").nullable(),
   preview: z
     .object({
       accounts: z.record(

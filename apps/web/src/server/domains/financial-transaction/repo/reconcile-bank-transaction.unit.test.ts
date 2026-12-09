@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   computeObservationAliasKey,
+  decideBankCreateKind,
   evaluateBankDedup,
   evaluateBankRecordCurrentGuard,
   resolveDeterministicBankAccount,
@@ -527,5 +528,124 @@ describe("validateTwinTransactionMerge (#2655)", () => {
         loserAllocationCount: 1,
       }),
     ).toMatchObject({ ok: false, code: "CONSTRAINT_VIOLATION" });
+  });
+});
+
+describe("decideBankCreateKind (#4870)", () => {
+  const base: Parameters<typeof decideBankCreateKind>[0] = {
+    explicitKind: null,
+    amountMinor: 185_000n,
+    sourceCategory: null,
+    rawDescription: "SYNTHETIC LENDER AUTOPAY",
+    merchant: "Synthetic Lender",
+    accountKind: "bank_account",
+    movementClass: "standard",
+    historyKind: null,
+    transfer: null,
+  };
+
+  it.each([
+    ["PAYMENT", "Loan Repayment"],
+    ["PAYMENT", null],
+  ])(
+    "books a loan statement's %s entry (%s) as an account transfer",
+    (rawDescription, sourceCategory) => {
+      expect(
+        decideBankCreateKind({
+          ...base,
+          accountKind: "loan",
+          movementClass: "loan_payment",
+          amountMinor: -185_000n,
+          rawDescription,
+          sourceCategory,
+          merchant: null,
+        }),
+      ).toEqual({ kind: "create", transactionKind: "account_transfer" });
+    },
+  );
+
+  it("books a checking mortgage autopay as an account transfer, not spending", () => {
+    expect(
+      decideBankCreateKind({
+        ...base,
+        sourceCategory: "Mortgage",
+        historyKind: "purchase",
+      }),
+    ).toEqual({ kind: "create", transactionKind: "account_transfer" });
+  });
+
+  it.each([
+    ["escrow_interest", -312n, "interest"],
+    ["escrow_refund", -22_000n, "adjustment"],
+    ["escrow_disbursement", 240_000n, "purchase"],
+  ] as const)(
+    "books a loan's %s movement as %s",
+    (movementClass, amountMinor, transactionKind) => {
+      expect(
+        decideBankCreateKind({
+          ...base,
+          accountKind: "loan",
+          movementClass,
+          amountMinor,
+          merchant: null,
+        }),
+      ).toEqual({ kind: "create", transactionKind });
+    },
+  );
+
+  it.each([
+    ["Cash & ATM", 40_000n],
+    ["Mortgage & Rent", 185_000n],
+    [null, 2_500n],
+    [null, -2_500n],
+  ])(
+    "holds a sign-only %s row at %d for review instead of booking it",
+    (sourceCategory, amountMinor) => {
+      expect(
+        decideBankCreateKind({ ...base, sourceCategory, amountMinor }),
+      ).toEqual({ kind: "hold", reason: "unclassified_statement_kind" });
+    },
+  );
+
+  it("holds an unclassified loan movement even when merchant history says purchase", () => {
+    expect(
+      decideBankCreateKind({
+        ...base,
+        accountKind: "loan",
+        movementClass: "loan_unknown",
+        sourceCategory: "Groceries",
+        historyKind: "purchase",
+      }),
+    ).toEqual({ kind: "hold", reason: "unclassified_statement_kind" });
+  });
+
+  it("books a sign-only row when a member chose its kind or allowed it", () => {
+    const ambiguous = { ...base, sourceCategory: "Cash & ATM" };
+    expect(
+      decideBankCreateKind({ ...ambiguous, explicitKind: "account_transfer" }),
+    ).toEqual({ kind: "create", transactionKind: "account_transfer" });
+    expect(
+      decideBankCreateKind({
+        ...ambiguous,
+        options: { kindHint: "purchase" },
+      }),
+    ).toEqual({ kind: "create", transactionKind: "purchase" });
+    expect(
+      decideBankCreateKind({
+        ...ambiguous,
+        options: { allowSignKind: true },
+      }),
+    ).toEqual({ kind: "create", transactionKind: "purchase" });
+  });
+
+  it("still books a categorized card purchase", () => {
+    expect(
+      decideBankCreateKind({
+        ...base,
+        accountKind: "credit_card",
+        sourceCategory: "Groceries",
+        amountMinor: 4_210n,
+      }),
+    ).toEqual({ kind: "create", transactionKind: "purchase" });
   });
 });

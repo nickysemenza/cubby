@@ -8,7 +8,10 @@ import type {
   StatementKindVotes,
 } from "@cubby/schemas/statement-answers";
 
-import { statementEffectiveMovement } from "~/server/domains/transaction-import/policy/statement-effective-movement";
+import {
+  statementEffectiveMovement,
+  type StatementEffectiveMovement,
+} from "~/server/domains/transaction-import/policy/statement-effective-movement";
 
 type KindRule = {
   kind: FinancialTransactionKind;
@@ -40,6 +43,14 @@ const CATEGORY_RULES = new Map<string, KindRule>(
     transfer: { kind: "account_transfer" },
     transfers: { kind: "account_transfer" },
     "internal transfer": { kind: "account_transfer" },
+    // A loan or mortgage payment moves money onto a liability account.
+    "loan repayment": { kind: "account_transfer" },
+    mortgage: { kind: "account_transfer" },
+    "mortgage payment": { kind: "account_transfer" },
+    "student loans": { kind: "account_transfer" },
+    "student loan": { kind: "account_transfer" },
+    "auto loan": { kind: "account_transfer" },
+    "car loan": { kind: "account_transfer" },
     "credit card payment": { kind: "credit_card_payment" },
     payment: { kind: "credit_card_payment" },
     payments: { kind: "credit_card_payment" },
@@ -49,6 +60,30 @@ const CATEGORY_RULES = new Map<string, KindRule>(
     fees: { kind: "fee", inflow: "adjustment" },
   } satisfies Record<string, KindRule>),
 );
+
+/**
+ * Categories that mix spending with money moves (rent vs. a mortgage
+ * payment, cash withdrawn vs. spent, a check to anyone), so they never imply
+ * a kind in either direction.
+ */
+const AMBIGUOUS_CATEGORIES = new Set([
+  "mortgage rent",
+  "cash atm",
+  "atm",
+  "check",
+  "checks",
+]);
+
+/** What each recognized loan-statement movement records. */
+const LOAN_MOVEMENT_KINDS: Partial<
+  Record<StatementEffectiveMovement["movementClass"], FinancialTransactionKind>
+> = {
+  loan_payment: "account_transfer",
+  escrow_interest: "interest",
+  escrow_refund: "adjustment",
+  // Property tax or homeowners insurance paid out of escrow is real spending.
+  escrow_disbursement: "purchase",
+};
 
 const foldProviderCategory = (category: string) =>
   category
@@ -69,10 +104,27 @@ export function statementTransactionKind(input: {
   rawDescription?: string | null;
   /** Cubby convention: positive is money out of the account. */
   amountMinor: bigint;
+  /** The loan-statement class `statementEffectiveMovement` read off the row. */
+  movementClass?: StatementEffectiveMovement["movementClass"];
 }): StatementTransactionKind {
   const direction = input.amountMinor > 0n ? "outflow" : "inflow";
   const signKind: FinancialTransactionKind =
     direction === "outflow" ? "purchase" : "refund";
+  const ruled = (kind: FinancialTransactionKind): StatementTransactionKind =>
+    // A rule never proposes a kind the transaction schema would refuse.
+    financialTransactionSettlementViolation({
+      linked: false,
+      kind,
+      amount: input.amountMinor < 0n ? -1 : input.amountMinor > 0n ? 1 : 0,
+    })
+      ? { kind: signKind, kindSource: "sign" }
+      : { kind, kindSource: "rule" };
+  const loanKind = input.movementClass
+    ? LOAN_MOVEMENT_KINDS[input.movementClass]
+    : undefined;
+  if (loanKind) return ruled(loanKind);
+  // A loan row whose movement went unread is never spending by default.
+  const loan = input.accountKind === "loan";
   if (
     direction === "inflow" &&
     input.accountKind === "bank_account" &&
@@ -80,28 +132,22 @@ export function statementTransactionKind(input: {
   )
     return { kind: "interest", kindSource: "rule" };
   if (!input.sourceCategory) return { kind: signKind, kindSource: "sign" };
-  const rule = CATEGORY_RULES.get(foldProviderCategory(input.sourceCategory));
-  if (rule && (!rule.direction || rule.direction === direction)) {
-    const kind =
-      direction === "inflow" && rule.inflow ? rule.inflow : rule.kind;
-    // A rule never proposes a kind the transaction schema would refuse.
-    if (
-      !financialTransactionSettlementViolation({
-        linked: false,
-        kind,
-        amount: input.amountMinor < 0n ? -1 : input.amountMinor > 0n ? 1 : 0,
-      })
-    )
-      return { kind, kindSource: "rule" };
+  const category = foldProviderCategory(input.sourceCategory);
+  if (AMBIGUOUS_CATEGORIES.has(category))
     return { kind: signKind, kindSource: "sign" };
-  }
+  const rule = CATEGORY_RULES.get(category);
+  if (rule && (!rule.direction || rule.direction === direction))
+    return ruled(
+      direction === "inflow" && rule.inflow ? rule.inflow : rule.kind,
+    );
   if (rule) return { kind: signKind, kindSource: "sign" };
   // Any other category is read as spending, which settles an outflow as a
-  // purchase. An inflow under one may still be a payment, transfer or income
-  // the provider filed under a generic category, so it waits for a label.
+  // purchase, except on a loan. An inflow under one may still be a payment,
+  // transfer or income the provider filed under a generic category, so it
+  // waits for a label.
   return {
     kind: signKind,
-    kindSource: direction === "outflow" ? "rule" : "sign",
+    kindSource: direction === "outflow" && !loan ? "rule" : "sign",
   };
 }
 

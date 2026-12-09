@@ -115,7 +115,11 @@ import {
 import {
   completePaymentMatches,
   matchesPaymentCharge,
+  matchesPaymentEvidenceCharge,
+  paymentEvidenceMerchant,
+  paymentEvidenceTarget,
   type ChargeMatchRead,
+  type PaymentEvidenceMatchRead,
   type PaymentMatchRead,
 } from "~/server/domains/purchase-money/policy/payment-match";
 import {
@@ -356,6 +360,49 @@ export function canInsertAllocationExpense(
   liveExpenses: readonly { lineBasis: string }[],
 ): boolean {
   return !liveExpenses.some((line) => line.lineBasis === "item_line");
+}
+
+/**
+ * Reconciles recorded adjustment Expenses (tax, shipping, discounts) against
+ * a refined source's adjustment lines. A recorded line with the same kind,
+ * title and amount is kept as is, so re-running a refinement never deletes
+ * and recreates an identical line (and never drops its booking code).
+ */
+export function planAdjustmentRefinement<
+  Id extends string,
+  Line extends { title: string; amountMinor: bigint | null; lineKind: string },
+>(
+  existing: readonly {
+    id: Id;
+    name: string;
+    cost: bigint | null;
+    lineKind: string;
+  }[],
+  refined: readonly Line[],
+) {
+  const used = new Set<Id>();
+  const kept: Array<{ expenseId: Id; line: Line }> = [];
+  const inserted: Line[] = [];
+  for (const line of refined) {
+    const match = existing.find(
+      (e) =>
+        !used.has(e.id) &&
+        e.lineKind === line.lineKind &&
+        e.cost === line.amountMinor &&
+        sameLineTitle(e.name, line.title),
+    );
+    if (match) {
+      used.add(match.id);
+      kept.push({ expenseId: match.id, line });
+    } else {
+      inserted.push(line);
+    }
+  }
+  return {
+    kept,
+    removedIds: existing.filter((e) => !used.has(e.id)).map((e) => e.id),
+    inserted,
+  };
 }
 
 export type BankLumpExpenseCheck = {
@@ -1172,11 +1219,19 @@ function merchantMatchesNames(
   });
 }
 
+/**
+ * Stored payment evidence that could settle this bank charge. Undated
+ * evidence is dated by its order (`orderedAt`, else its Purchase date) and
+ * must still fall inside the posting window; evidence naming another Vendor
+ * never matches. Only observations no Purchase holds are offered for
+ * re-reconcile; a linked observation contributes its Purchase as a candidate.
+ */
 async function findPaymentEvidenceMatches(
   tx: Database,
   ft: typeof financialTransaction.$inferSelect,
   account: typeof financialAccount.$inferSelect,
   txDate: string,
+  resolvedVendor: typeof vendor.$inferSelect | null,
 ): Promise<{
   purchaseIds: PurchaseId[];
   unlinkedObservationIds: string[];
@@ -1194,11 +1249,23 @@ async function findPaymentEvidenceMatches(
       observationPurchaseId: sourceOrderObservation.purchaseId,
       observationVendorId: sourceOrderObservation.vendorId,
       observationExtraction: sourceOrderObservation.extraction,
+      purchaseDate: purchase.date,
+      purchaseVendorId: purchase.vendorId,
+      vendorName: vendor.name,
+      vendorAliases: vendor.aliases,
     })
     .from(purchasePaymentEvidence)
     .leftJoin(
       sourceOrderObservation,
       eq(purchasePaymentEvidence.orderObservationId, sourceOrderObservation.id),
+    )
+    .leftJoin(
+      purchase,
+      sql`${purchase.id} = coalesce(${purchasePaymentEvidence.purchaseId}, ${sourceOrderObservation.purchaseId})`,
+    )
+    .leftJoin(
+      vendor,
+      sql`${vendor.id} = coalesce(${sourceOrderObservation.vendorId}, ${purchase.vendorId})`,
     )
     .where(
       and(
@@ -1224,23 +1291,53 @@ async function findPaymentEvidenceMatches(
     cardLastFours: cardLastFoursOn(account.cardNumbers, txDate),
     storedValue: account.identity.kind === "stored_value",
   };
+  const chargeHasMerchantText = Boolean(
+    ft.merchant?.trim() || ft.rawDescription?.trim(),
+  );
   const ids = new Set<PurchaseId>();
   const matchingObservationIds = new Set<string>();
   for (const row of rows) {
-    const payment: PaymentMatchRead = {
+    const candidate = row.observationExtraction?.candidate;
+    const fallbackOn =
+      candidate?.orderedAt?.slice(0, 10) ?? row.purchaseDate ?? null;
+    const rawEvidenceVendorId =
+      row.observationVendorId ?? row.purchaseVendorId ?? null;
+    const evidenceVendorId =
+      rawEvidenceVendorId &&
+      resolvedVendor &&
+      rawEvidenceVendorId !== resolvedVendor.id
+        ? await resolveCanonicalEntityId(tx, rawEvidenceVendorId)
+        : rawEvidenceVendorId;
+    const merchant = paymentEvidenceMerchant({
+      chargeVendorId: resolvedVendor?.id ?? null,
+      evidenceVendorId,
+      chargeHasMerchantText,
+      merchantNamesMatch: merchantMatchesNames(ft.merchant, ft.rawDescription, [
+        candidate?.merchant,
+        row.vendorName,
+        ...(row.vendorAliases ?? []),
+      ]),
+    });
+    const payment: PaymentEvidenceMatchRead = {
       amountMinor: row.payment.amountMinor,
       chargedAt: row.payment.chargedAt,
       cardLastFour: row.payment.cardLastFour,
       tender: row.payment.tender,
+      fallbackDate: fallbackOn ? new Date(`${fallbackOn}T12:00:00.000Z`) : null,
+      merchant,
     };
-    if (!matchesPaymentCharge(payment, charge)) continue;
-    if (row.observationId) {
-      matchingObservationIds.add(row.observationId);
+    if (!matchesPaymentEvidenceCharge(payment, charge)) continue;
+    const target = paymentEvidenceTarget({
+      paymentPurchaseId: row.payment.purchaseId,
+      observationId: row.observationId,
+      observationPurchaseId: row.observationPurchaseId,
+      merchant,
+    });
+    if (target.unlinkedObservationId) {
+      matchingObservationIds.add(target.unlinkedObservationId);
     }
-    const rawPurchaseId =
-      row.payment.purchaseId ?? row.observationPurchaseId ?? null;
-    if (rawPurchaseId) {
-      const canonical = await resolveCanonicalEntityId(tx, rawPurchaseId);
+    if (target.purchaseId) {
+      const canonical = await resolveCanonicalEntityId(tx, target.purchaseId);
       ids.add(parseEntityId("purchase", canonical));
     }
   }
@@ -1405,20 +1502,17 @@ async function tryReconcileUnlinkedObservationForBankTx(
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const { unlinkedObservationIds, ft, actor, windowDays } = input;
   const q = repositoryQueries(tx);
+  // Callers pass only observations whose own date and Vendor match `ft`
+  // (`findPaymentEvidenceMatches`); the bank scope keeps the observation's
+  // reconcile from touching any Purchase but its own.
   for (const unlinkedObsId of unlinkedObservationIds) {
-    const revResult = await reconcileOrderObservationTarget(
+    await reconcileOrderObservationTarget(
       tx,
       unlinkedObsId,
       actor,
       windowDays,
+      { bankTransactionId: ft.id },
     );
-    const mayHaveAllocated =
-      revResult.kind === "created_from_order" ||
-      revResult.kind === "enriched_bank_purchase" ||
-      revResult.kind === "merged_duplicate" ||
-      (revResult.kind === "noop" &&
-        revResult.reason === "bank_proven_revision_applied");
-    if (!mayHaveAllocated) continue;
 
     const [nowAllocated] = await q
       .select({
@@ -1720,15 +1814,14 @@ async function reconcileBankTransactionTarget(
   if (!account) return { kind: "noop", reason: "missing_account" };
 
   const purchaserId = await resolveAccountPurchaserId(tx, account, txDate);
-  const [resolvedVendor, paymentEvidenceMatches, identityDecisions] =
-    await Promise.all([
-      resolveTransactionVendor(tx, ft, account),
-      findPaymentEvidenceMatches(tx, ft, account, txDate),
-      loadPurchaseIdentityDecisions(tx, [
-        `financialTransaction:${ft.id}`,
-        `purchaseEvent:${ft.id}`,
-      ]),
-    ]);
+  const resolvedVendor = await resolveTransactionVendor(tx, ft, account);
+  const [paymentEvidenceMatches, identityDecisions] = await Promise.all([
+    findPaymentEvidenceMatches(tx, ft, account, txDate, resolvedVendor),
+    loadPurchaseIdentityDecisions(tx, [
+      `financialTransaction:${ft.id}`,
+      `purchaseEvent:${ft.id}`,
+    ]),
+  ]);
   const { purchaseIds: evidencePurchaseIds, unlinkedObservationIds } =
     paymentEvidenceMatches;
   const { distinctIds: distinctPurchaseIds, sameIds: samePurchaseIds } =
@@ -5114,7 +5207,17 @@ async function tryHandleMultiSourceRefinement(
       }
     }
 
-    const adjIdsToDelete = existingAdjustments.map((e) => e.id);
+    const adjustmentPlan = planAdjustmentRefinement(
+      existingAdjustments,
+      booking.lines.filter((l) => l.lineKind !== "principal"),
+    );
+    for (const { expenseId, line } of adjustmentPlan.kept) {
+      lineEntries.push({
+        stableLine: line.binding?.stableLineId ?? String(line.lineIndex),
+        expenseId,
+      });
+    }
+    const adjIdsToDelete = adjustmentPlan.removedIds;
     if (adjIdsToDelete.length > 0) {
       await q
         .update(expense)
@@ -5122,16 +5225,13 @@ async function tryHandleMultiSourceRefinement(
         .where(inArray(expense.id, adjIdsToDelete));
       await softDeleteEntityRows(tx, "expense", adjIdsToDelete, now);
     }
-    const refinedAdjustments = booking.lines.filter(
-      (l) => l.lineKind !== "principal",
-    );
-    if (refinedAdjustments.length > 0) {
+    if (adjustmentPlan.inserted.length > 0) {
       const createdAdjEntries = await insertItemizedOrderExpenses(tx, {
         purchaseId: existingRow.id,
         date: orderDate ?? existingRow.date,
         defaultTrade:
           scopeDecisions.headerDefaultTrade ?? existingRow.defaultTrade,
-        booking: { ...booking, lines: refinedAdjustments },
+        booking: { ...booking, lines: adjustmentPlan.inserted },
         eventKey,
         observationId: observation.id,
         lineChoices: scopeDecisions.lineChoices,
@@ -6588,11 +6688,42 @@ function collectPriorAcceptedObservations(
   ];
 }
 
+function orderMatchPurchaseId(match: OrderMatchDecision): string | null {
+  switch (match.kind) {
+    case "existing_order":
+    case "enrich_bank_purchase":
+      return match.purchase.id;
+    case "merge_bank_into_itemized":
+      return match.survivor.id;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A bank charge may only book an observation onto its own order Purchase or
+ * a new one, where that charge can settle it. Merging, enriching or
+ * cancelling other Purchases waits for the observation's own reconcile.
+ */
+function outsideBankTriggerScope(
+  bankTrigger: { bankTransactionId: string } | undefined,
+  cancelled: boolean,
+  match: OrderMatchDecision,
+): boolean {
+  if (!bankTrigger) return false;
+  return (
+    cancelled ||
+    (match.kind !== "existing_order" && match.kind !== "create_new")
+  );
+}
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
   actor: ActorContext,
   windowDays: number,
+  /** Set when a bank charge, not the observation, started this reconcile. */
+  bankTrigger?: { bankTransactionId: string },
 ): Promise<ReconcilePurchaseOrderResult> {
   const q = repositoryQueries(tx);
   const [observation] = await q
@@ -6660,6 +6791,8 @@ async function reconcileOrderObservationTarget(
   const purchaserOverrideId = scopeDecisions.headerPurchaserId;
 
   if (reimportPriorPurchaseId !== null) {
+    if (bankTrigger)
+      return { kind: "noop", reason: "outside_bank_trigger_scope" };
     return executeDeletedPurchaseReimport(tx, {
       observation,
       effectiveVendorId,
@@ -6703,12 +6836,10 @@ async function reconcileOrderObservationTarget(
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.
-  const matchedPurchaseRow =
-    match.kind === "existing_order" || match.kind === "enrich_bank_purchase"
-      ? (graph.purchaseRowById.get(match.purchase.id) ?? null)
-      : match.kind === "merge_bank_into_itemized"
-        ? (graph.purchaseRowById.get(match.survivor.id) ?? null)
-        : null;
+  const matchedPurchaseId = orderMatchPurchaseId(match);
+  const matchedPurchaseRow = matchedPurchaseId
+    ? (graph.purchaseRowById.get(matchedPurchaseId) ?? null)
+    : null;
 
   const booking =
     matchedPurchaseRow && matchedPurchaseRow.id !== preLinkedPurchase?.id
@@ -6720,6 +6851,10 @@ async function reconcileOrderObservationTarget(
 
   const postBlock = validateOrderBooking(observation.id, booking);
   if (postBlock) return postBlock;
+
+  if (outsideBankTriggerScope(bankTrigger, booking.cancelled, match)) {
+    return { kind: "noop", reason: "outside_bank_trigger_scope" };
+  }
 
   const orderDate = booking.date;
   const orderTotalMinor = booking.totalMinor;

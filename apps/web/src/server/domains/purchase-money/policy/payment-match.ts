@@ -35,6 +35,77 @@ export function matchesPaymentCharge(
   );
 }
 
+/**
+ * How a stored payment's Vendor relates to a bank charge's merchant.
+ * `unmatched`: the charge names no Vendor and its statement text does not
+ * name the payment's. `unknown`: the charge carries no merchant text at all.
+ */
+export type PaymentEvidenceMerchant =
+  | "same"
+  | "different"
+  | "unmatched"
+  | "unknown";
+
+export function paymentEvidenceMerchant(read: {
+  chargeVendorId: string | null;
+  evidenceVendorId: string | null;
+  chargeHasMerchantText: boolean;
+  merchantNamesMatch: boolean;
+}): PaymentEvidenceMerchant {
+  if (read.chargeVendorId && read.evidenceVendorId)
+    return read.chargeVendorId === read.evidenceVendorId ? "same" : "different";
+  if (read.merchantNamesMatch) return "same";
+  return read.chargeHasMerchantText ? "unmatched" : "unknown";
+}
+
+/** A stored `PurchasePaymentEvidence` row read against one bank charge. */
+export type PaymentEvidenceMatchRead = PaymentMatchRead & {
+  /** The order's own date (`orderedAt`, else its Purchase date) when the payment prints no instant. */
+  fallbackDate: Date | null;
+  merchant: PaymentEvidenceMerchant;
+};
+
+/**
+ * Stored evidence settles a charge only inside the posting window of its own
+ * date, falling back to its order's date. Evidence with no date at all needs
+ * both the card and the Vendor to agree; amount alone never matches. Evidence
+ * naming another Vendor never matches.
+ */
+export function matchesPaymentEvidenceCharge(
+  payment: PaymentEvidenceMatchRead,
+  charge: ChargeMatchRead,
+) {
+  if (payment.merchant === "different") return false;
+  if (payment.merchant === "unmatched" && payment.cardLastFour === null)
+    return false;
+  const chargedAt = payment.chargedAt ?? payment.fallbackDate;
+  if (
+    chargedAt === null &&
+    (payment.cardLastFour === null || payment.merchant !== "same")
+  )
+    return false;
+  return matchesPaymentCharge({ ...payment, chargedAt }, charge);
+}
+
+/**
+ * Where matched stored evidence points. Only an observation no Purchase holds
+ * may be reconciled for a bank charge, and only when its Vendor names that
+ * charge; a linked observation's Purchase is a candidate instead.
+ */
+export function paymentEvidenceTarget(row: {
+  paymentPurchaseId: string | null;
+  observationId: string | null;
+  observationPurchaseId: string | null;
+  merchant: PaymentEvidenceMerchant;
+}) {
+  const purchaseId = row.paymentPurchaseId ?? row.observationPurchaseId;
+  return {
+    purchaseId,
+    unlinkedObservationId:
+      purchaseId === null && row.merchant === "same" ? row.observationId : null,
+  };
+}
+
 /** Reads: the whole retained payment set and eligible charge candidate set; missing candidates reject the entire match. Input order is retained. */
 export function completePaymentMatches(
   payments: readonly PaymentMatchRead[],

@@ -1,4 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import type { FinancialAccountIdentity } from "@cubby/schemas/financial-account-fields";
 import {
   financialTransactionKind,
   type FinancialTransactionKind,
@@ -85,6 +86,7 @@ import { statementProviderAccountId } from "~/server/domains/transaction-import/
 import {
   statementEffectiveMovement,
   statementLoanInput,
+  type StatementEffectiveMovement,
 } from "~/server/domains/transaction-import/policy/statement-effective-movement";
 import {
   decideStatementKind,
@@ -121,6 +123,11 @@ export type ReconcileBankTransactionOptions = {
   kindHint?: FinancialTransactionKind | null;
   /** Optional counterparty hint ("person" | "business"). */
   counterpartyHint?: "person" | "business" | null;
+  /**
+   * A member explicitly booked this row as suggested, so a kind read only from
+   * the amount's sign may be created instead of held for review.
+   */
+  allowSignKind?: boolean;
   /** Skip downstream `matchTransferPair` / `reconcilePurchaseOrder` convergence. */
   skipDownstream?: boolean;
 };
@@ -1453,6 +1460,67 @@ async function loadBankDedupContext(
   };
 }
 
+export type BankCreateKind =
+  | { kind: "create"; transactionKind: FinancialTransactionKind }
+  | { kind: "hold"; reason: "unclassified_statement_kind" };
+
+/**
+ * The kind a new bank transaction is created with, or a hold when only the
+ * amount's sign spoke to it and no member chose or allowed a kind.
+ */
+export function decideBankCreateKind(input: {
+  /** A member's `kind` Decision for this row. */
+  explicitKind: FinancialTransactionKind | null;
+  /** Cubby convention: positive is money out of the account. */
+  amountMinor: bigint;
+  sourceCategory: string | null;
+  rawDescription: string;
+  merchant: string | null;
+  accountKind: FinancialAccountIdentity["kind"];
+  movementClass: StatementEffectiveMovement["movementClass"];
+  historyKind: FinancialTransactionKind | "mixed" | null;
+  transfer: ReturnType<typeof ownAccountNamed>;
+  options?: Pick<
+    ReconcileBankTransactionOptions,
+    "kindHint" | "counterpartyHint" | "allowSignKind"
+  >;
+}): BankCreateKind {
+  if (input.explicitKind)
+    return { kind: "create", transactionKind: input.explicitKind };
+  const ruleResult = statementTransactionKind({
+    amountMinor: input.amountMinor,
+    sourceCategory: input.sourceCategory,
+    rawDescription: input.rawDescription,
+    accountKind: input.accountKind,
+    movementClass: input.movementClass,
+  });
+  const kindOutcome = decideStatementKind({
+    amountMinor: input.amountMinor,
+    votes: {
+      rule: ruleResult.kindSource === "rule" ? ruleResult.kind : null,
+      label: input.options?.kindHint ?? null,
+      history: input.historyKind,
+    },
+    counterparty: {
+      label: input.options?.counterpartyHint ?? null,
+      history: null,
+      storedValue: input.accountKind === "stored_value",
+    },
+    transfer: input.transfer,
+    descriptor: {
+      rawDescription: input.rawDescription,
+      merchant: input.merchant,
+    },
+  });
+  if (
+    kindOutcome.kindSource === "sign" &&
+    !input.options?.kindHint &&
+    !input.options?.allowSignKind
+  )
+    return { kind: "hold", reason: "unclassified_statement_kind" };
+  return { kind: "create", transactionKind: kindOutcome.kind };
+}
+
 async function attachOrCreateBankTransaction(
   tx: Database,
   input: {
@@ -1462,6 +1530,7 @@ async function attachOrCreateBankTransaction(
     accounts: readonly EnrichedAccount[];
     observationDescription: string;
     effectiveAmount: bigint;
+    movementClass: StatementEffectiveMovement["movementClass"];
     dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
     decisions: readonly (typeof decision.$inferSelect)[];
     options?: ReconcileBankTransactionOptions;
@@ -1475,6 +1544,7 @@ async function attachOrCreateBankTransaction(
     accounts,
     observationDescription,
     effectiveAmount,
+    movementClass,
     dateKind,
     decisions,
     options,
@@ -1609,16 +1679,10 @@ async function attachOrCreateBankTransaction(
       ? financialTransactionKind.safeParse(kindDecision.value)
       : null;
 
-  let derivedKind: FinancialTransactionKind;
+  let createKind: BankCreateKind;
   if (explicitKind?.success) {
-    derivedKind = explicitKind.data;
+    createKind = { kind: "create", transactionKind: explicitKind.data };
   } else {
-    const ruleResult = statementTransactionKind({
-      amountMinor: effectiveAmount,
-      sourceCategory: record.sourceCategory,
-      rawDescription: observationDescription,
-      accountKind: resolvedAccount.identity.kind,
-    });
     const ownAccounts: OwnAccount[] = accounts.map((acc) => ({
       id: acc.id,
       kind: acc.identity.kind,
@@ -1644,26 +1708,28 @@ async function attachOrCreateBankTransaction(
       effectiveAmount,
       null,
     );
-    const kindOutcome = decideStatementKind({
+    createKind = decideBankCreateKind({
+      explicitKind: null,
       amountMinor: effectiveAmount,
-      votes: {
-        rule: ruleResult.kindSource === "rule" ? ruleResult.kind : null,
-        label: options?.kindHint ?? null,
-        history: historyKind,
-      },
-      counterparty: {
-        label: options?.counterpartyHint ?? null,
-        history: null,
-        storedValue: resolvedAccount.identity.kind === "stored_value",
-      },
+      sourceCategory: record.sourceCategory,
+      rawDescription: observationDescription,
+      merchant: record.merchant,
+      accountKind: resolvedAccount.identity.kind,
+      movementClass,
+      historyKind,
       transfer: transferMove,
-      descriptor: {
-        rawDescription: observationDescription,
-        merchant: record.merchant,
-      },
+      options,
     });
-    derivedKind = kindOutcome.kind;
   }
+  if (createKind.kind === "hold") {
+    await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id);
+    return {
+      kind: "needs_review",
+      sourceRecordId: record.id,
+      reason: createKind.reason,
+    };
+  }
+  const derivedKind = createKind.transactionKind;
 
   const transactionDate = dateKind === "posted" ? null : record.statementDate;
   const postedDate = dateKind === "posted" ? record.statementDate : null;
@@ -2007,6 +2073,7 @@ export async function reconcileBankTransaction(
       accounts,
       observationDescription,
       effectiveAmount,
+      movementClass: movement.movementClass,
       dateKind,
       decisions,
       options,

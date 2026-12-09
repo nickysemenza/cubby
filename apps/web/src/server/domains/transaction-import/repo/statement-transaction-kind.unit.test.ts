@@ -115,6 +115,11 @@ describe("statementTransactionKind", () => {
       "Financial Fees",
       "Fees",
       "Groceries",
+      "Loan Repayment",
+      "Mortgage",
+      "Mortgage & Rent",
+      "Cash & ATM",
+      "Checks",
     ];
     for (const sourceCategory of [...categories, null])
       for (const amount of [12.5, -12.5]) {
@@ -134,6 +139,73 @@ describe("statementTransactionKind", () => {
     expect(
       statementTransactionKind({ sourceCategory: "Paychecks", amount: 100 }),
     ).toEqual({ kind: "purchase", kindSource: "sign" });
+  });
+
+  // #4870: a mortgage or loan payment from checking was booked as spending.
+  it.each([
+    "Loan Repayment",
+    "Mortgage",
+    "Mortgage Payment",
+    "Student Loans",
+    "Student Loan",
+    "Auto Loan",
+    "Car Loan",
+  ])("books a checking payment under %s as an account transfer", (category) => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: category,
+        amount: 1850,
+        accountKind: "bank_account",
+        rawDescription: "SYNTHETIC LENDER AUTOPAY",
+      }),
+    ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+  });
+
+  it.each(["Mortgage & Rent", "Cash & ATM", "ATM", "Check", "Checks"])(
+    "holds an outflow under the ambiguous %s category for a label",
+    (category) => {
+      expect(
+        statementTransactionKind({ sourceCategory: category, amount: 400 }),
+      ).toEqual({ kind: "purchase", kindSource: "sign" });
+      expect(
+        statementTransactionKind({ sourceCategory: category, amount: -400 }),
+      ).toEqual({ kind: "refund", kindSource: "sign" });
+    },
+  );
+
+  it.each([
+    ["loan_payment", -1850, "account_transfer"],
+    ["escrow_interest", -3.12, "interest"],
+    ["escrow_refund", -220, "adjustment"],
+    ["escrow_disbursement", 2400, "purchase"],
+  ] as const)(
+    "reads a loan statement's %s movement as %s",
+    (movementClass, amount, kind) => {
+      expect(
+        statementTransactionKind({
+          sourceCategory: "Loan Repayment",
+          amount,
+          accountKind: "loan",
+          movementClass,
+        }),
+      ).toEqual({ kind, kindSource: "rule" });
+    },
+  );
+
+  it("never books an unclassified loan movement as spending", () => {
+    for (const movementClass of [undefined, "loan_unknown"] as const)
+      for (const sourceCategory of [null, "Groceries", "Mortgage & Rent"])
+        for (const amount of [125, -125])
+          expect(
+            statementTransactionKind({
+              sourceCategory,
+              amount,
+              accountKind: "loan",
+              rawDescription: "PAYMENT",
+              movementClass,
+            }).kindSource,
+            `${movementClass} ${sourceCategory} ${amount}`,
+          ).toBe("sign");
   });
 });
 
