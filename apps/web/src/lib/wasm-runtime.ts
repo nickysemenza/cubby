@@ -136,8 +136,8 @@ const amountFormatCacheKey = (
 
 type WasmWrapper = (...args: WasmParameters) => WasmResult;
 
-/** Cache and trace both typed capability surfaces with the same policy. */
-export function instrumentWasm<T extends WasmType>(instance: T): T {
+/** Cache and trace every typed WASM capability surface with the same policy. */
+export function instrumentWasm<T extends object>(instance: T): T {
   /**
    * Materialize a plain module object once rather than paying a Proxy get trap
    * on every `wasm.method` lookup. Iterating `Object.keys(instance)` only reads

@@ -128,7 +128,7 @@ pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits
 
 /// A bare numeric field: the shortest round-trip decimal, no grouping and no
 /// rounding (`0.1` -> `0.1`, `1234567` -> `1234567`, `-0` -> `0`).
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn format_number(value: f64) -> String {
     if value.is_nan() {
         "NaN".to_string()

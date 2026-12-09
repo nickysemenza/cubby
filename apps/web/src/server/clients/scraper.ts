@@ -2,7 +2,7 @@ import type {
   BrowserRun,
   BrowserRunResourceType,
 } from "@cloudflare/workers-types";
-import type { WScrapedRecipe } from "@cubby/recipebridge/worker";
+import type { WScrapedRecipe } from "@cubby/recipebridge/html";
 import { sanitizeSectionName } from "@cubby/schemas/codec";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 import type {
@@ -24,7 +24,7 @@ import { z } from "zod";
 
 import { wRecipeYieldToRecipeYield } from "~/lib/import-recipe-normalizer";
 import { getBrowser } from "~/server/cf-env";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 const log = createLogger("scraper");
 
@@ -79,7 +79,7 @@ export type BrowserRunBinding = Pick<BrowserRun, "quickAction">;
 export interface ScraperFetchOptions {
   fetchResponse?: typeof fetchExternalResponse;
   browser?: BrowserRunBinding | null;
-  parseRecipe?: typeof wasm.parse_scraped_recipe;
+  parseRecipe?: typeof htmlWasm.parse_scraped_recipe;
   directTimeoutMs?: number;
   browserTimeoutMs?: number;
 }
@@ -387,7 +387,7 @@ export const fetchRecipePageOrScrape = async (
 ): Promise<RecipePageFetchOutcome> => {
   const validatedUrl = validateExternalHttpUrl(url);
   const fetchResponse = options?.fetchResponse ?? fetchExternalResponse;
-  const parseRecipe = options?.parseRecipe ?? wasm.parse_scraped_recipe;
+  const parseRecipe = options?.parseRecipe ?? htmlWasm.parse_scraped_recipe;
   const directTimeoutMs =
     options?.directTimeoutMs ?? DEFAULT_DIRECT_FETCH_TIMEOUT_MS;
   const browserTimeoutMs =
@@ -818,7 +818,6 @@ export const scrapedToImportRecipe = (w: WScrapedRecipe): ImportRecipe => {
     sections: w.sections.map((section) => ({
       name: sanitizeSectionName(section.name) ?? undefined,
       ingredients: section.ingredients,
-      parsedIngredients: section.parsed_ingredients,
       instructions: section.instructions,
     })),
     servings: w.servings ?? recipeYield?.servings?.min,

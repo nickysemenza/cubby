@@ -51,7 +51,7 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/server/domains/shipment/repo/carrier-recognition";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { mailReadContent } from "./gmail/read-content";
 import {
@@ -285,7 +285,7 @@ export function extractMailKeys(input: {
   const body = `${input.subject ?? ""}\n${input.text}`;
   const tracking = trackingKeys(body, input.links);
   const numbers = new Set(tracking.map((key) => key.number));
-  const { cues } = wasm.purchase_cues(body);
+  const { cues } = htmlWasm.purchase_cues(body);
   const orderKeys = [
     ...new Set(
       cues
@@ -319,7 +319,7 @@ function retainedMailEvidence(
   const content = mailReadContent(mail.content, {});
   const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
   const links = mail.content.bodyHtml
-    ? wasm.compact_email_html(mail.content.bodyHtml).links
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
     : content.links;
   return {
     ...extractMailKeys({
@@ -346,7 +346,7 @@ export function retainedTrackingLinks(
   mail: Pick<RetainedMail, "content">,
 ): { href: string; text: string; wrapped: boolean }[] {
   const links = mail.content.bodyHtml
-    ? wasm.compact_email_html(mail.content.bodyHtml).links
+    ? htmlWasm.compact_email_html(mail.content.bodyHtml).links
     : mailReadContent(mail.content, {}).links;
   return selectTrackingLinks(links);
 }

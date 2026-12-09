@@ -3,7 +3,7 @@ import CubbyFFI
 import Foundation
 
 /// UniFFI bridge for perceptual photo hashing and Multi-Index Hash lookup
-/// (`crates/recipebridge/src/photo_hash.rs`). Kept inside `FFI/` so `Photo/` files never
+/// (`crates/cubby-media/src/photo_hash.rs`). Kept inside `FFI/` so `Photo/` files never
 /// import `CubbyFFI` directly.
 enum PhotoHashFFI {
     static func perceptualHashRGBA32(_ rgba: [UInt8]) -> UInt64? {

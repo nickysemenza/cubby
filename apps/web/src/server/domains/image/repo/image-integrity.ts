@@ -3,7 +3,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { createLogger } from "@cubby/worker-tracing";
 
 import { createAppError } from "~/server/errors/app-error";
-import { wasm } from "~/server/wasm";
+import { mediaWasm } from "~/server/wasm-media";
 
 const log = createLogger("image-integrity");
 
@@ -57,7 +57,7 @@ export const examineImageFile = async (
   let probeUnavailable = false;
   if (probeRender) {
     try {
-      inspected = wasm.inspect_image_bytes(bytes, {
+      inspected = mediaWasm.inspect_image_bytes(bytes, {
         declared_content_type: declaredType,
         read_dimensions: true,
         probe_render: true,
@@ -74,7 +74,7 @@ export const examineImageFile = async (
   }
   if (!inspected) {
     try {
-      inspected = wasm.inspect_image_bytes(headerSlice, {
+      inspected = mediaWasm.inspect_image_bytes(headerSlice, {
         declared_content_type: declaredType,
         read_dimensions: true,
         probe_render: false,

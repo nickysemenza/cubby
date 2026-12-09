@@ -5,7 +5,7 @@ import type {
   WAvailabilityNeed,
   WDerivedNeedItem,
   WNeedsRecipe,
-} from "@cubby/recipebridge/worker";
+} from "@cubby/recipebridge";
 import type {
   AggregatedNeed,
   BlockedSubRecipe,

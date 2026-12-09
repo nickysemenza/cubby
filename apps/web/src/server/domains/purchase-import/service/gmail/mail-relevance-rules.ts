@@ -1,5 +1,5 @@
 import { parseCarrierEmail } from "~/server/domains/purchase-import/repo/gmail/carrier-email-parsers";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 /**
  * Deterministic relevance verdicts for mail that is never household purchase
@@ -234,7 +234,9 @@ export function mailRelevanceRule(
   // The compactor decodes entities and flattens markup; collapsing whitespace
   // lets phrases split by tags or line breaks still match.
   const readable = (text: string) => text.replace(/\s+/gu, " ");
-  const compact = mail.bodyHtml ? wasm.compact_email_html(mail.bodyHtml) : null;
+  const compact = mail.bodyHtml
+    ? htmlWasm.compact_email_html(mail.bodyHtml)
+    : null;
   const body = readable(`${mail.bodyText ?? ""} ${compact?.text ?? ""}`);
   const sender = {
     address,

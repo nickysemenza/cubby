@@ -85,6 +85,8 @@
     // channel, so the compiler version is keyed too.
     "rustGate": [
       "{workspaceRoot}/crates/recipebridge/**/*",
+      "{workspaceRoot}/crates/cubby-media/**/*",
+      "{workspaceRoot}/crates/cubby-html/**/*",
       "{workspaceRoot}/crates/cookbook-wasm/**/*",
       "{workspaceRoot}/crates/cubby-ffi/**/*",
       "{workspaceRoot}/Cargo.{toml,lock}",

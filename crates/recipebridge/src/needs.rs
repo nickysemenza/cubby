@@ -815,7 +815,7 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
     })
 }
 
-#[cfg_attr(all(feature = "wasm", feature = "worker"), wasm_bindgen)]
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn expand_recipe_needs(input: WNeedsInput) -> Result<WNeedsResult, String> {
     expand_recipe_needs_impl(&input)
 }

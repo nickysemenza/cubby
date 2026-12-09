@@ -82,7 +82,11 @@ export function targetPath(
   filename: string,
   source: string,
 ): string | undefined {
-  if (source === "@cubby/recipebridge/worker") return `${SERVER}wasm`;
+  if (
+    source === "@cubby/recipebridge/media" ||
+    source === "@cubby/recipebridge/html"
+  )
+    return `${SERVER}wasm`;
   if (source.startsWith("~/")) return posix.join(SRC, source.slice(2));
   if (source.startsWith("#web/"))
     return posix.join("apps/web", source.slice(5));
@@ -129,7 +133,12 @@ export function violation(
     if (isDb(from) && toRole) return "upward";
     return;
   }
-  if (/^apps\/web\/src\/server\/wasm(?:\.ts)?$/u.test(to)) return "workerWasm";
+  if (
+    /^apps\/web\/src\/server\/wasm(?:-(?:media|html|telemetry))?(?:\.ts)?$/u.test(
+      to,
+    )
+  )
+    return "workerWasm";
   if (typeOnly) return;
   if (
     from.startsWith(`${SRC}ui/`) &&

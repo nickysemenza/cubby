@@ -1,4 +1,7 @@
 *
 !.gitignore
 !package.json
+!workerd-loader.js
 !workerd.js
+!media-workerd.js
+!html-workerd.js

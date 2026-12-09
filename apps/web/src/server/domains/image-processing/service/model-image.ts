@@ -1,4 +1,4 @@
-import { wasm } from "~/server/wasm";
+import { mediaWasm } from "~/server/wasm-media";
 
 /** An unsupported, invalid or oversized input leaves purchase evidence missing. */
 export class ModelImageInputError extends Error {}
@@ -28,7 +28,7 @@ export async function prepareModelImage(
     return detail === "detail" ? null : { bytes, mimeType: "image/jpeg" };
   try {
     return {
-      bytes: wasm.prepare_model_image(bytes, detail === "detail"),
+      bytes: mediaWasm.prepare_model_image(bytes, detail === "detail"),
       mimeType: "image/jpeg",
     };
   } catch (error) {

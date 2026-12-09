@@ -1,4 +1,4 @@
-import type { WCompactEmail } from "@cubby/recipebridge/worker";
+import type { WCompactEmail } from "@cubby/recipebridge/html";
 import type {
   MailboxClassification,
   MailboxClassificationDecision,
@@ -18,7 +18,7 @@ import type {
   GmailMessagePart,
   GmailNormalizedMessage,
 } from "~/server/domains/purchase-import/repo/gmail/types";
-import { wasm } from "~/server/wasm";
+import { htmlWasm } from "~/server/wasm-html";
 
 import { mailRelevanceRule } from "./mail-relevance-rules";
 
@@ -78,12 +78,12 @@ const READABLE_CHARS = 64;
 export function unreadableMailImages(html: WCompactEmail, plain: string) {
   if (html.unresolved_images || html.images_omitted) return true;
   if (!html.images.length) return false;
-  if (html.readable_chars + wasm.readable_chars(plain) >= READABLE_CHARS)
+  if (html.readable_chars + htmlWasm.readable_chars(plain) >= READABLE_CHARS)
     return false;
   return !(
     html.cue_images_omitted === 0 &&
     html.images.every((image) => image.alt.trim() && !image.cue) &&
-    wasm.readable_chars(html.images.map((image) => image.alt).join("\n")) >=
+    htmlWasm.readable_chars(html.images.map((image) => image.alt).join("\n")) >=
       READABLE_CHARS
   );
 }
@@ -106,7 +106,7 @@ const clippedCue = <T extends { cue: boolean }>(
  */
 function purchaseCueCheck(
   html: WCompactEmail | null,
-  plainCues: ReturnType<typeof wasm.purchase_cues>,
+  plainCues: ReturnType<typeof htmlWasm.purchase_cues>,
   preheader: string | null,
 ) {
   const cuesOmitted = (html?.cues_omitted ?? 0) + plainCues.omitted > 0;
@@ -156,14 +156,14 @@ function bodyRendering(
     return { text: `${plain}\n\n${htmlText}`, droppedAlternative: false };
   if (htmlLacks) return { text: plain, droppedAlternative: true };
   if (plainLacks) return { text: htmlText, droppedAlternative: true };
-  const plainReadable = wasm.readable_chars(plain);
+  const plainReadable = htmlWasm.readable_chars(plain);
   const preferPlain = unreadableMailImages(html, plain)
     ? plainReadable >= html.readable_chars
     : plainReadable > 2 * html.readable_chars;
   return { text: preferPlain ? plain : htmlText, droppedAlternative: true };
 }
 
-/** Footer boilerplate is stripped in one WASM pass via `wasm.strip_footer_lines`. */
+/** Footer boilerplate is stripped in one WASM pass via `htmlWasm.strip_footer_lines`. */
 
 const urlHost = (href: string) => {
   try {
@@ -190,9 +190,9 @@ function triageView(
   senderHistory: SenderHistory | null = null,
 ) {
   const bodyHtml = normalized.mail.bodyHtml;
-  const html = bodyHtml ? wasm.compact_email_html(bodyHtml) : null;
+  const html = bodyHtml ? htmlWasm.compact_email_html(bodyHtml) : null;
   const plain = normalized.mail.bodyText ?? "";
-  const plainCues = wasm.purchase_cues(plain);
+  const plainCues = htmlWasm.purchase_cues(plain);
   const { text: body, droppedAlternative } = bodyRendering(
     html,
     plain,
@@ -355,7 +355,9 @@ function triageView(
   const fits = (source: string, length: number) =>
     decisionChoiceFitsContext(prompt(encode(source, length).content));
   // A clipped body drops footer lines first, so its kept tail is content.
-  const source = fits(body, body.length) ? body : wasm.strip_footer_lines(body);
+  const source = fits(body, body.length)
+    ? body
+    : htmlWasm.strip_footer_lines(body);
   let low = 0;
   let high = source.length;
   while (low < high) {

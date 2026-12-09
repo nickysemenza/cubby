@@ -32,6 +32,7 @@ import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { shiftPlainDate } from "~/lib/household-date";
+import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -116,7 +117,9 @@ export type BankAttachmentRule =
   | "legacy_provider_upgrade"
   | "renamed_account_reexport"
   | "historical_evidence_alias"
-  | "exact_twin";
+  | "exact_twin"
+  | "unowned_copy"
+  | "same_source_reexport";
 
 export type ReconcileBankTransactionOptions = {
   actor?: ActorContext;
@@ -136,6 +139,12 @@ export type ReconcileBankTransactionOptions = {
    * by a caller that reconciles many rows in one money-locked transaction.
    */
   preloadedAccounts?: readonly EnrichedAccount[];
+  /**
+   * Occurrence carries unresolved historical alias bindings: allow only a
+   * proven 1:1 attachment that clears every unresolved binding, never creating
+   * a new transaction or attaching elsewhere.
+   */
+  requireHistoricalAttach?: boolean;
 };
 
 export type ReconcileBankTransactionResult =
@@ -389,6 +398,14 @@ export function resolveDeterministicBankAccount<
   };
 }
 
+/** A live statement event that already books a candidate transaction. */
+type BankDedupOwner = {
+  source: string;
+  /** The import of its current observation; null when that head is gone. */
+  batchId: string | null;
+  physicalImportId: string | null;
+};
+
 export type BankDedupCandidate = {
   id: string;
   shortcode: string;
@@ -399,6 +416,7 @@ export type BankDedupCandidate = {
   transactionDate: string | null;
   rawDescription: string | null;
   merchant: string | null;
+  owners: readonly BankDedupOwner[];
 };
 
 export type BankDedupPeer = {
@@ -433,6 +451,7 @@ export type BankDedupInput = {
     merchant: string | null;
     accountDescriptor: string | null;
     batchId: string;
+    physicalImportId: string | null;
   };
   candidates: readonly BankDedupCandidate[];
   peers: readonly BankDedupPeer[];
@@ -440,7 +459,14 @@ export type BankDedupInput = {
   independentTargetIds: ReadonlySet<string>;
   acceptedCandidateIds: ReadonlySet<string>;
   historicalTargetIds: ReadonlySet<string>;
-  legacyProviderPartnerTxId: string | null;
+  /**
+   * The `#2809` strict v1 partner: the one other export of this source that
+   * keys the same charge, and the transaction it books, if any.
+   */
+  legacyProviderPartner: {
+    occurrenceId: string;
+    transactionId: string | null;
+  } | null;
   sameDecisionTxIds: ReadonlySet<string>;
   distinctDecisionTxIds: ReadonlySet<string>;
 };
@@ -479,6 +505,83 @@ function asStatementCopy(
       !peer.deferredToProviderId &&
       peer.onSameAccount,
   };
+}
+
+type ExportOf = {
+  source: string;
+  batchId: string | null;
+  physicalImportId: string | null;
+};
+
+/**
+ * Two rows of one source that one import (or one physical file) may list as
+ * separate charges. An unknown import counts as the same one.
+ */
+function sameExport(left: ExportOf, right: ExportOf): boolean {
+  return (
+    left.source === right.source &&
+    (left.batchId === null ||
+      right.batchId === null ||
+      left.batchId === right.batchId ||
+      (left.physicalImportId !== null &&
+        left.physicalImportId === right.physicalImportId))
+  );
+}
+
+/**
+ * The rule that attaches this row to the only candidate when every statement
+ * export saw exactly one such charge: the row names the candidate's date and
+ * descriptor, no export lists the charge twice, and no other open row of the
+ * row's own source (bar its strict v1 partner) could be the same charge.
+ * Owners from another import of the row's own source make it a re-export;
+ * two owners from one import, or one from the row's own import, may be two
+ * real purchases and stay for a member. Null without that proof.
+ */
+function soleStatementCopyRule(
+  input: BankDedupInput,
+  row: BankDedupCandidate,
+  activePeers: readonly BankDedupPeer[],
+): BankAttachmentRule | null {
+  const { owner, observation } = input;
+  if (owner.reviewState !== "ready" || owner.disposition !== "open") {
+    return null;
+  }
+  const partner = input.legacyProviderPartner;
+  if (partner?.transactionId && partner.transactionId !== row.id) return null;
+  const self = { ...observation, source: owner.source };
+  if (
+    row.owners.some(
+      (booked, index) =>
+        sameExport(booked, self) ||
+        row.owners.slice(index + 1).some((other) => sameExport(booked, other)),
+    ) ||
+    !matchesExactTwin(observation, row)
+  ) {
+    return null;
+  }
+  const rivals = activePeers.filter(
+    (p) =>
+      p.transactionId === null &&
+      p.occurrenceId !== partner?.occurrenceId &&
+      p.reviewState === "ready" &&
+      p.disposition === "open" &&
+      p.providerAmount === observation.providerAmount &&
+      (p.onSameAccount ||
+        (p.source === owner.source &&
+          p.accountDescriptor === observation.accountDescriptor)),
+  );
+  const rivalSources = rivals.map((p) => p.source);
+  if (
+    rivalSources.includes(owner.source) ||
+    new Set(rivalSources).size !== rivalSources.length ||
+    row.owners.some((booked) => rivalSources.includes(booked.source))
+  ) {
+    return null;
+  }
+  if (row.owners.length === 0) return "unowned_copy";
+  return row.owners.some((booked) => booked.source === owner.source)
+    ? "same_source_reexport"
+    : "one_to_one_copy";
 }
 
 /**
@@ -592,10 +695,9 @@ export function evaluateBankDedup(
   }
 
   // 3. `#2809` legacy/positioned <-> provider unique v1 alias upgrade.
-  if (input.legacyProviderPartnerTxId) {
-    const partnerTarget = open.find(
-      (row) => row.id === input.legacyProviderPartnerTxId,
-    );
+  const partnerTxId = input.legacyProviderPartner?.transactionId ?? null;
+  if (partnerTxId) {
+    const partnerTarget = open.find((row) => row.id === partnerTxId);
     if (partnerTarget) {
       return {
         kind: "attach",
@@ -685,6 +787,15 @@ export function evaluateBankDedup(
     if (!claimed && !contestedByPeer) {
       return { kind: "attach", candidate: twin, rule: "exact_twin" };
     }
+  }
+
+  // 7. Sole statement copy of the one candidate.
+  const soleRule =
+    open.length === 1
+      ? soleStatementCopyRule(input, open[0]!, activePeers)
+      : null;
+  if (soleRule) {
+    return { kind: "attach", candidate: open[0]!, rule: soleRule };
   }
 
   // Remaining open candidates could not be proven 1:1 -> ask member via NeedsYouQuestion.
@@ -846,10 +957,10 @@ function latestDecision(
   return rows.find((d) => d.channel === channel && d.slot === slot);
 }
 
-async function loadLegacyProviderPartnerTxId(
+async function loadLegacyProviderPartner(
   tx: Database,
   owner: typeof sourceTransactionRecord.$inferSelect,
-): Promise<string | null> {
+): Promise<BankDedupInput["legacyProviderPartner"]> {
   const isLegacy =
     owner.identityKind === sourceOccurrenceIdentityKind.enum.legacy ||
     owner.identityKind === sourceOccurrenceIdentityKind.enum.positioned;
@@ -929,8 +1040,10 @@ async function loadLegacyProviderPartnerTxId(
     WHERE "partnerId" IS NOT NULL
   `);
 
-  if (rows.length !== 1) return null;
-  return rows[0]?.partnerTxId ?? null;
+  const [partner] = rows;
+  return rows.length === 1 && partner
+    ? { occurrenceId: partner.partnerId, transactionId: partner.partnerTxId }
+    : null;
 }
 
 async function loadHistoricalAliasTargets(
@@ -1287,7 +1400,7 @@ async function loadBankDedupContext(
   const [
     acceptingOwners,
     nearbyObs,
-    legacyProviderPartnerTxId,
+    legacyProviderPartner,
     historicalTargetIds,
   ] = await Promise.all([
     candidateIds.length > 0
@@ -1327,7 +1440,7 @@ async function loadBankDedupContext(
           lte(sourceTransactionRecord.statementDate, maxDate),
         ),
       ),
-    loadLegacyProviderPartnerTxId(tx, owner),
+    loadLegacyProviderPartner(tx, owner),
     candidateIds.length > 0
       ? loadHistoricalAliasTargets(tx, owner.id)
       : Promise.resolve(new Set<string>()),
@@ -1374,10 +1487,23 @@ async function loadBankDedupContext(
   const sameSourceTargetIds = new Set<string>();
   const independentTargetIds = new Set<string>();
   const acceptedCandidateIds = new Set<string>();
+  const ownersByTxId = new Map<string, BankDedupOwner[]>();
 
   for (const accOwner of acceptingOwners) {
     if (!accOwner.acceptedTransactionId) continue;
     acceptedCandidateIds.add(accOwner.acceptedTransactionId);
+    if (!accOwner.withdrawnAt && !accOwner.supersededByEventId) {
+      const head = accOwner.currentObservationId
+        ? acceptingHeadById.get(accOwner.currentObservationId)
+        : undefined;
+      const booked = ownersByTxId.get(accOwner.acceptedTransactionId) ?? [];
+      booked.push({
+        source: accOwner.source,
+        batchId: head?.batchId ?? null,
+        physicalImportId: head?.physicalImportId ?? null,
+      });
+      ownersByTxId.set(accOwner.acceptedTransactionId, booked);
+    }
     if (
       accOwner.source === owner.source &&
       !accOwner.withdrawnAt &&
@@ -1474,6 +1600,7 @@ async function loadBankDedupContext(
       merchant: observation.merchant,
       accountDescriptor: observation.accountDescriptor,
       batchId: observation.batchId,
+      physicalImportId: observation.physicalImportId,
     },
     candidates: windowCandidates.map((c) => ({
       id: c.id,
@@ -1485,13 +1612,14 @@ async function loadBankDedupContext(
       transactionDate: c.transactionDate,
       rawDescription: c.rawDescription,
       merchant: c.merchant,
+      owners: ownersByTxId.get(c.id) ?? [],
     })),
     peers,
     sameSourceTargetIds,
     independentTargetIds,
     acceptedCandidateIds,
     historicalTargetIds,
-    legacyProviderPartnerTxId,
+    legacyProviderPartner,
     sameDecisionTxIds,
     distinctDecisionTxIds,
   };
@@ -1597,6 +1725,26 @@ async function attachOrCreateBankTransaction(
     decisions,
   });
   const dedup = evaluateBankDedup(dedupContext);
+
+  if (options?.requireHistoricalAttach) {
+    if (dedup.kind !== "attach") {
+      return {
+        kind: "needs_review",
+        sourceRecordId: record.id,
+        reason: "ownership_conflict",
+      };
+    }
+    const stillUnresolved = await q.execute<{ held: boolean }>(sql`
+      SELECT ${sourceOccurrenceHasUnresolvedHistory(sql`${owner.id}::uuid`, sql`${dedup.candidate.id}::uuid`)} AS held
+    `);
+    if (stillUnresolved.rows[0]?.held) {
+      return {
+        kind: "needs_review",
+        sourceRecordId: record.id,
+        reason: "ownership_conflict",
+      };
+    }
+  }
 
   if (dedup.kind === "attach") {
     const targetTxId = parseEntityId(

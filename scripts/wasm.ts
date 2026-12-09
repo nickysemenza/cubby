@@ -17,6 +17,15 @@ function requireWasmToolchain() {
     );
 }
 
+const ADAPTER_FILES = [
+  "packages/wasm/package.json",
+  "packages/wasm/.gitignore",
+  "packages/wasm/workerd-loader.js",
+  "packages/wasm/workerd.js",
+  "packages/wasm/media-workerd.js",
+  "packages/wasm/html-workerd.js",
+] as const;
+
 export function prepareWasm(mode: string | undefined, runTarget: () => void) {
   // wasm-pack accepts only --release; workspace member profiles are ignored.
   // Fingerprinting and building use these same settings.
@@ -33,9 +42,7 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
       command("wasm-pack", ["--version"]),
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
       readFileSync(join(ROOT, "scripts/ensure.ts"), "utf8"),
-      readFileSync(join(ROOT, "packages/wasm/package.json"), "utf8"),
-      readFileSync(join(ROOT, "packages/wasm/.gitignore"), "utf8"),
-      readFileSync(join(ROOT, "packages/wasm/workerd.js"), "utf8"),
+      ...ADAPTER_FILES.map((file) => readFileSync(join(ROOT, file), "utf8")),
     ];
     try {
       tools.push(command("wasm-opt", ["--version"]));
@@ -44,9 +51,9 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     }
     return rustFingerprint(
       join(ROOT, "Cargo.toml"),
-      ["recipebridge", "recipebridge-cookbook"],
+      ["recipebridge", "cubby-media", "cubby-html", "recipebridge-cookbook"],
       tools,
-      ["recipebridge/default", "recipebridge/wasm"],
+      ["recipebridge/wasm", "cubby-media/wasm", "cubby-html/wasm"],
     );
   };
   // Check before delegating too: a nested Nx run hides its task's output. Inside
@@ -56,12 +63,13 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
   if (mode === "--fingerprint") console.log(fingerprint());
   else if (mode === "--build") {
     for (const [output, source, flags] of [
-      ["worker", "crates/recipebridge", ["--", "--features", "wasm"]],
-      [
-        "browser",
-        "crates/recipebridge",
-        ["--", "--no-default-features", "--features", "wasm"],
-      ],
+      // Unified core WASM shared by browser and Cloudflare Worker.
+      ["recipebridge", "crates/recipebridge", ["--", "--features", "wasm"]],
+      // Worker-only image codecs (`cubby-media`).
+      ["media", "crates/cubby-media", ["--", "--features", "wasm"]],
+      // Worker-only HTML compaction and recipe scraping (`cubby-html`).
+      ["html", "crates/cubby-html", ["--", "--features", "wasm"]],
+      // Browser cookbook Web Worker only.
       ["cookbook", "crates/cookbook-wasm", []],
     ] as const) {
       execFileSync(

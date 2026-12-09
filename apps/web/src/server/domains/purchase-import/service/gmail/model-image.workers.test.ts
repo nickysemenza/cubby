@@ -5,6 +5,7 @@ import {
   ModelImageInputError,
   prepareModelImage,
 } from "~/server/domains/image-processing/service/model-image";
+import { getMediaWasmMemoryBytes } from "~/server/wasm-media";
 
 import { INLINE_EMAIL_PNG_BASE64 } from "./email-html.fixtures";
 import animatedWebp from "./fixtures/synthetic-animated.webp?inline";
@@ -104,5 +105,14 @@ describe("private local image transformation in workerd", () => {
     );
     expect(result!.mimeType).toBe("image/jpeg");
     expect(result!.bytes.slice(0, 3)).toEqual(new Uint8Array([255, 216, 255]));
+  });
+
+  it("reports live linear memory telemetry after decoding in workerd", async () => {
+    const heavy = await prepareModelImage(
+      inlineBytes(nearLimitPortrait),
+      "detail",
+    );
+    expect(heavy!.bytes.byteLength).toBeLessThanOrEqual(128 * 1024);
+    expect(getMediaWasmMemoryBytes()).toBeGreaterThan(4 * 1024 * 1024);
   });
 });

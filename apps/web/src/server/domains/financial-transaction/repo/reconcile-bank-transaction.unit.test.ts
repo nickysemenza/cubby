@@ -314,6 +314,7 @@ describe("evaluateBankDedup", () => {
     transactionDate: "2026-03-09",
     rawDescription: "PINECONE COFFEE #12",
     merchant: "Pinecone Coffee",
+    owners: [],
   };
   const tx2: BankDedupCandidate = {
     id: "00000000-0000-4000-8000-000000000302",
@@ -325,6 +326,7 @@ describe("evaluateBankDedup", () => {
     transactionDate: "2026-03-10",
     rawDescription: "OAK BAKERY",
     merchant: "Oak Bakery",
+    owners: [],
   };
 
   const baseInput = (): BankDedupInput => ({
@@ -342,6 +344,7 @@ describe("evaluateBankDedup", () => {
       merchant: "Pinecone Coffee",
       accountDescriptor: "Pine Bank Sapphire 4421",
       batchId: "00000000-0000-4000-8000-000000000501",
+      physicalImportId: null,
     },
     candidates: [tx1],
     peers: [],
@@ -349,7 +352,7 @@ describe("evaluateBankDedup", () => {
     independentTargetIds: new Set(),
     acceptedCandidateIds: new Set(),
     historicalTargetIds: new Set(),
-    legacyProviderPartnerTxId: null,
+    legacyProviderPartner: null,
     sameDecisionTxIds: new Set(),
     distinctDecisionTxIds: new Set(),
   });
@@ -388,7 +391,10 @@ describe("evaluateBankDedup", () => {
     input.owner.identityKind = "legacy";
     input.acceptedCandidateIds = new Set([tx1.id]);
     input.sameSourceTargetIds = new Set([tx1.id]);
-    input.legacyProviderPartnerTxId = tx1.id;
+    input.legacyProviderPartner = {
+      occurrenceId: "00000000-0000-4000-8000-000000000409",
+      transactionId: tx1.id,
+    };
 
     expect(evaluateBankDedup(input)).toEqual({
       kind: "attach",
@@ -458,6 +464,261 @@ describe("evaluateBankDedup", () => {
     const distinctInput = baseInput();
     distinctInput.distinctDecisionTxIds = new Set([tx1.id]);
     expect(evaluateBankDedup(distinctInput)).toEqual({ kind: "create_new" });
+  });
+
+  describe("sole statement copy", () => {
+    const BATCH_CSV = "00000000-0000-4000-8000-000000000511";
+    const BATCH_API = "00000000-0000-4000-8000-000000000512";
+    const BATCH_OTHER = "00000000-0000-4000-8000-000000000513";
+
+    const peer = (overrides: Partial<BankDedupPeer>): BankDedupPeer => ({
+      occurrenceId: "00000000-0000-4000-8000-000000000420",
+      source: "monarch",
+      identityKind: "provider",
+      reviewState: "ready",
+      disposition: "open",
+      statementDate: "2026-03-10",
+      providerAmount: -2450n,
+      rawDescription: "PINECONE COFFEE #12",
+      merchant: "Pinecone Coffee",
+      accountDescriptor: "Pine Bank Sapphire 4421",
+      batchId: BATCH_API,
+      transactionId: null,
+      onSameAccount: true,
+      deferredToProviderId: null,
+      ...overrides,
+    });
+
+    /** A CSV row whose API twin (its strict v1 partner) is still unbooked. */
+    const csvWithUnbookedApiTwin = (): BankDedupInput => {
+      const input = baseInput();
+      input.owner.source = "monarch";
+      input.owner.identityKind = "legacy";
+      input.observation.batchId = BATCH_CSV;
+      const apiTwin = peer({});
+      input.peers = [apiTwin];
+      input.legacyProviderPartner = {
+        occurrenceId: apiTwin.occurrenceId,
+        transactionId: null,
+      };
+      return input;
+    };
+
+    it("attaches an unowned transaction its CSV and API twins both copy", () => {
+      expect(evaluateBankDedup(csvWithUnbookedApiTwin())).toEqual({
+        kind: "attach",
+        candidate: tx1,
+        rule: "unowned_copy",
+      });
+    });
+
+    it("attaches an unowned transaction when each other export holds one copy", () => {
+      const input = baseInput();
+      input.owner.source = "copilot";
+      input.owner.identityKind = "legacy";
+      input.peers = [
+        peer({ statementDate: "2026-03-11" }),
+        peer({
+          occurrenceId: "00000000-0000-4000-8000-000000000421",
+          source: "apple-card",
+          identityKind: "positioned",
+          statementDate: "2026-03-11",
+          rawDescription: "PINECONE COFFEE 12 SEATTLE WA",
+          merchant: null,
+          batchId: BATCH_OTHER,
+        }),
+      ];
+
+      expect(evaluateBankDedup(input)).toEqual({
+        kind: "attach",
+        candidate: tx1,
+        rule: "unowned_copy",
+      });
+    });
+
+    it("attaches an API row to its CSV re-export from another import", () => {
+      const booked: BankDedupCandidate = {
+        ...tx1,
+        owners: [
+          {
+            source: "monarch",
+            batchId: BATCH_CSV,
+            physicalImportId: null,
+          },
+        ],
+      };
+      const input = baseInput();
+      input.owner.source = "monarch";
+      input.owner.identityKind = "provider";
+      input.observation.batchId = BATCH_API;
+      input.candidates = [booked];
+      input.sameSourceTargetIds = new Set([tx1.id]);
+      input.acceptedCandidateIds = new Set([tx1.id]);
+      input.peers = [
+        peer({
+          identityKind: "legacy",
+          batchId: BATCH_CSV,
+          transactionId: tx1.id,
+        }),
+      ];
+
+      expect(evaluateBankDedup(input)).toEqual({
+        kind: "attach",
+        candidate: booked,
+        rule: "same_source_reexport",
+      });
+    });
+
+    it("attaches a cross-source copy past an unrelated charge booked elsewhere", () => {
+      const booked: BankDedupCandidate = {
+        ...tx1,
+        owners: [
+          {
+            source: "apple-card",
+            batchId: BATCH_CSV,
+            physicalImportId: null,
+          },
+          {
+            source: "apple-card",
+            batchId: BATCH_OTHER,
+            physicalImportId: null,
+          },
+        ],
+      };
+      const input = baseInput();
+      input.owner.source = "monarch";
+      input.owner.identityKind = "provider";
+      input.observation.batchId = BATCH_API;
+      input.candidates = [booked];
+      input.acceptedCandidateIds = new Set([tx1.id]);
+      input.peers = [
+        peer({
+          occurrenceId: "00000000-0000-4000-8000-000000000422",
+          source: "apple-card",
+          identityKind: "positioned",
+          batchId: BATCH_CSV,
+          transactionId: tx1.id,
+        }),
+        peer({
+          occurrenceId: "00000000-0000-4000-8000-000000000423",
+          source: "apple-card",
+          identityKind: "positioned",
+          batchId: BATCH_OTHER,
+          transactionId: tx1.id,
+        }),
+        peer({
+          occurrenceId: "00000000-0000-4000-8000-000000000424",
+          statementDate: "2026-03-08",
+          rawDescription: "CEDAR STREAMING",
+          merchant: "Cedar Streaming",
+          transactionId: "00000000-0000-4000-8000-000000000399",
+        }),
+      ];
+
+      expect(evaluateBankDedup(input)).toEqual({
+        kind: "attach",
+        candidate: booked,
+        rule: "one_to_one_copy",
+      });
+    });
+
+    it("never collapses two same-amount charges from one import", () => {
+      const booked: BankDedupCandidate = {
+        ...tx1,
+        owners: [
+          {
+            source: "copilot",
+            batchId: BATCH_CSV,
+            physicalImportId: null,
+          },
+        ],
+      };
+      const sameBatch = baseInput();
+      sameBatch.owner.identityKind = "legacy";
+      sameBatch.observation.batchId = BATCH_CSV;
+      sameBatch.candidates = [booked];
+      sameBatch.sameSourceTargetIds = new Set([tx1.id]);
+      sameBatch.acceptedCandidateIds = new Set([tx1.id]);
+      expect(evaluateBankDedup(sameBatch)).toEqual({
+        kind: "ambiguous",
+        candidates: [booked],
+      });
+
+      const sameFile = baseInput();
+      sameFile.owner.identityKind = "positioned";
+      sameFile.observation.batchId = BATCH_OTHER;
+      sameFile.observation.physicalImportId = "file-1";
+      sameFile.candidates = [
+        {
+          ...booked,
+          owners: [{ ...booked.owners[0]!, physicalImportId: "file-1" }],
+        },
+      ];
+      sameFile.sameSourceTargetIds = new Set([tx1.id]);
+      expect(evaluateBankDedup(sameFile).kind).toBe("ambiguous");
+
+      const repeatedPurchase = baseInput();
+      repeatedPurchase.owner.identityKind = "legacy";
+      repeatedPurchase.peers = [
+        peer({
+          source: "copilot",
+          identityKind: "legacy",
+          batchId: repeatedPurchase.observation.batchId,
+        }),
+      ];
+      expect(evaluateBankDedup(repeatedPurchase).kind).toBe("ambiguous");
+    });
+
+    it("keeps two candidate transactions ambiguous", () => {
+      const input = csvWithUnbookedApiTwin();
+      const twin = { ...tx2, rawDescription: tx1.rawDescription };
+      input.candidates = [tx1, twin];
+
+      expect(evaluateBankDedup(input)).toEqual({
+        kind: "ambiguous",
+        candidates: [tx1, twin],
+      });
+    });
+
+    it("keeps a candidate naming another merchant ambiguous", () => {
+      const input = csvWithUnbookedApiTwin();
+      const other = { ...tx1, rawDescription: "OAK BAKERY", merchant: "Oak" };
+      input.candidates = [other];
+
+      expect(evaluateBankDedup(input)).toEqual({
+        kind: "ambiguous",
+        candidates: [other],
+      });
+    });
+
+    it("keeps a copy ambiguous when its API twin booked another transaction", () => {
+      const input = csvWithUnbookedApiTwin();
+      input.legacyProviderPartner = {
+        occurrenceId: input.peers[0]!.occurrenceId,
+        transactionId: "00000000-0000-4000-8000-000000000399",
+      };
+
+      expect(evaluateBankDedup(input).kind).toBe("ambiguous");
+    });
+
+    it("keeps two copies from one other export ambiguous", () => {
+      const input = baseInput();
+      input.owner.source = "copilot";
+      input.owner.identityKind = "legacy";
+      input.peers = [
+        peer({}),
+        peer({ occurrenceId: "00000000-0000-4000-8000-000000000425" }),
+      ];
+
+      expect(evaluateBankDedup(input).kind).toBe("ambiguous");
+    });
+
+    it("honors an explicit distinct decision", () => {
+      const input = csvWithUnbookedApiTwin();
+      input.distinctDecisionTxIds = new Set([tx1.id]);
+
+      expect(evaluateBankDedup(input)).toEqual({ kind: "create_new" });
+    });
   });
 });
 

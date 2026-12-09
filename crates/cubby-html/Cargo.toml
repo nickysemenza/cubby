@@ -1,0 +1,43 @@
+[package]
+name = "cubby-html"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# Worker-only HTML processing: email HTML compaction/footer stripping (`email`)
+# and recipe page structured scraping / readable Markdown extraction (`scrape`).
+# Kept out of `recipebridge` so `html5ever`/`scraper`/`cssparser`/`selectors`
+# never ship to the browser or instantiate on non-HTML Worker isolates.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+recipe-scraper.workspace = true
+recipe-types.workspace = true
+scraper = "0.29.0"
+serde.workspace = true
+serde_json = "1.0"
+tracing = { version = "0.1.44", features = ["release_max_level_off"] }
+url = "2"
+
+# The JavaScript boundary, all behind `wasm`.
+wasm-bindgen = { workspace = true, optional = true }
+tsify-next = { version = "0.5", features = ["js"], optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+console_error_panic_hook = { workspace = true, optional = true }
+
+[features]
+default = []
+wasm = [
+  "dep:wasm-bindgen",
+  "dep:tsify-next",
+  "dep:serde-wasm-bindgen",
+  "dep:console_error_panic_hook",
+  "recipe-types/wasm",
+]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+
+[lints]
+workspace = true
