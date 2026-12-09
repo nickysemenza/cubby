@@ -8,9 +8,8 @@
  * Cubby's to revise. A value a person vetoed is never applied, and Cubby
  * clears it when it is the stored value.
  */
+import { decisionKind, FIELDS_SCOPE } from "@cubby/schemas/field-provenance";
 import type { SuggestApplyPolicy } from "@cubby/schemas/field-suggestion-policy";
-import { FIELDS_SCOPE } from "@cubby/schemas/kernel/capability";
-import { decisionKind, kernelGapKind } from "@cubby/schemas/kernel/stage";
 import { sql, type SQL } from "drizzle-orm";
 
 export function emptyFieldProposal(value: unknown): boolean {
@@ -28,7 +27,7 @@ export const emptyFieldProposalSql = (value: SQL) =>
 
 // These schema constants are fixed. Inline them to preserve page query budgets.
 const fieldScopeSql = sql.raw(`'${FIELDS_SCOPE}'`);
-const decisionGapSql = sql.raw(`'${kernelGapKind.enum.decision}'`);
+const decisionGapSql = sql.raw("'decision'");
 const proposalActionKindsSql = sql.raw(
   `'${decisionKind.enum.set}', '${decisionKind.enum.veto}'`,
 );
