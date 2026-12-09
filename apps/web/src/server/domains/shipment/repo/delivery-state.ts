@@ -151,7 +151,20 @@ export async function loadShipmentDeliveryStates(
       t."latestKind", t."lastEventDay"::text AS "lastEventDay", t."etaDay"::text AS "etaDay", t.delivered, t.closed
     FROM "Shipment" s
     CROSS JOIN LATERAL (
-      SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST, e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
+      SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
+        CASE e.kind
+          WHEN ${shipmentEventKind.enum.delivered} THEN 8
+          WHEN ${shipmentEventKind.enum.out_for_delivery} THEN 7
+          WHEN ${shipmentEventKind.enum.exception} THEN 6
+          WHEN ${shipmentEventKind.enum.delayed} THEN 5
+          WHEN ${shipmentEventKind.enum.delivery_attempt} THEN 4
+          WHEN ${shipmentEventKind.enum.in_transit} THEN 3
+          WHEN ${shipmentEventKind.enum.carrier_possession} THEN 2
+          WHEN ${shipmentEventKind.enum.vendor_shipped} THEN 1
+          WHEN ${shipmentEventKind.enum.label_created} THEN 0
+          ELSE -1
+        END DESC,
+        e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         (array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1] AS "etaDay",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,

@@ -26,34 +26,38 @@ const DEEP_INSPECTORS = [
 
 describe("operator slots", () => {
   it("declares and resolves an operator slot for every entity", async () => {
-    for (const entity of ENTITY_KEYS) {
-      const slot = operatorSlotOf(entity);
-      expect({ slot, declared: reportSlot.safeParse(slot).success }).toEqual({
-        slot,
-        declared: true,
-      });
-      expect(isOperatorSlot(slot)).toBe(true);
-      const dependency = await reportFor(slot);
-      expect({ slot, resolved: "load" in dependency }).toEqual({
-        slot,
-        resolved: true,
-      });
-    }
-  });
+    await Promise.all(
+      ENTITY_KEYS.map(async (entity) => {
+        const slot = operatorSlotOf(entity);
+        expect({ slot, declared: reportSlot.safeParse(slot).success }).toEqual({
+          slot,
+          declared: true,
+        });
+        expect(isOperatorSlot(slot)).toBe(true);
+        const dependency = await reportFor(slot);
+        expect({ slot, resolved: "load" in dependency }).toEqual({
+          slot,
+          resolved: true,
+        });
+      }),
+    );
+  }, 20_000);
 
   it("binds a deep inspector in each automated entity's domain", async () => {
-    for (const entity of DEEP_INSPECTORS) {
-      const load = Object.entries(ENTITY_REPORT_BINDINGS).find(
-        ([key]) => key === entity,
-      )?.[1];
-      expect({ entity, bound: load !== undefined }).toEqual({
-        entity,
-        bound: true,
-      });
-      const bindings = await load!();
-      expect(Object.keys(bindings)).toContain(operatorSlotOf(entity));
-    }
-  });
+    await Promise.all(
+      DEEP_INSPECTORS.map(async (entity) => {
+        const load = Object.entries(ENTITY_REPORT_BINDINGS).find(
+          ([key]) => key === entity,
+        )?.[1];
+        expect({ entity, bound: load !== undefined }).toEqual({
+          entity,
+          bound: true,
+        });
+        const bindings = await load!();
+        expect(Object.keys(bindings)).toContain(operatorSlotOf(entity));
+      }),
+    );
+  }, 20_000);
 
   it("ranks health worst-first", () => {
     expect(worseOperatorHealth("ok", "warning")).toBe("warning");

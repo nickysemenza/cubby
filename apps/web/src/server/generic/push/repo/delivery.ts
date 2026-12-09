@@ -35,11 +35,11 @@ import {
 } from "~/server/db/schema";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
-
 import {
   SHIPMENT_MILESTONE_KEY_PREFIX,
   shipmentMilestoneKind,
-} from "./admission";
+} from "~/server/generic/push/repo/admission";
+
 import {
   apnsJwt,
   fetchApns,
