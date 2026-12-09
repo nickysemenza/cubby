@@ -3,7 +3,7 @@ import {
   flattenCookbookRecipes,
 } from "@cubby/schemas/cookbook";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
-import { entitySchema, entityRefKey, type Entity } from "@cubby/schemas/entity";
+import { entityRefKey, type Entity } from "@cubby/schemas/entity";
 /**
  * Referential-liveness audit: finds every LIVE row whose foreign key points at
  * a SOFT-DELETED target, for every incoming edge whose `liveness` rule in
@@ -105,10 +105,6 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { findDirectedDependencyCycles } from "~/server/db/helpers/dependency-graph";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  activeRecordKeySql,
-  mergedRecordKeySql,
-} from "~/server/db/helpers/record-key";
 import {
   cookbook,
   entityExternalId,
@@ -542,13 +538,8 @@ export async function findDuplicateSettledMoney(
           ft.shortcode AS "transactionShortcode",
           ft."amountMinor"
         FROM "SourceTransactionRecord" o
-        LEFT JOIN "RecordKey" rk
-          ON rk."scopeKind" = 'bankEvent'
-         AND rk."scopeKey" = o.id::text
-         AND rk.entity = ${entitySchema.enum.financialTransaction}
-         AND ${activeRecordKeySql("rk")}
         JOIN "FinancialTransaction" ft
-          ON ft.id = coalesce(o."acceptedTransactionId", rk."entityId")
+          ON ft.id = o."acceptedTransactionId"
          AND ${notDeleted("ft")}
          AND ft.status <> ${financialTransactionStatus.enum.void}
         WHERE o.id = o."eventId"
@@ -601,105 +592,6 @@ export async function findDuplicateSettledMoney(
       description,
     });
   });
-}
-
-type RecordKeyLivenessRow = {
-  kind: "active_key_dead_target" | "retired_key_active_binding";
-  scopeKind: string;
-  scopeKey: string;
-  entity: string;
-  naturalKey: string;
-  entityId: string;
-  entityHandle: string | null;
-};
-
-const AUDITED_RECORD_KEY_TARGETS = [
-  { entity: "purchase", table: "Purchase" },
-  { entity: "expense", table: "Expense" },
-  { entity: "financialTransaction", table: "FinancialTransaction" },
-  { entity: "vendor", table: "Vendor" },
-] as const;
-
-/**
- * Bounded read-only detector for `RecordKey` liveness violations:
- * (1) active keys (`mergedAt IS NULL AND rejectedAt IS NULL`) pointing at a
- *     missing or soft-deleted entity row, and
- * (2) retired bankEvent keys (`mergedAt IS NOT NULL OR rejectedAt IS NOT NULL`)
- *     still left without an active survivor for a live open occurrence.
- */
-export async function findRecordKeyLivenessViolations(
-  db: Database,
-): Promise<ProblemItem<"recordKeyLivenessViolations">[]> {
-  const kinds =
-    problemDetectors.recordKeyLivenessViolations.item.shape.kind.enum;
-  const activeKeyBranches = AUDITED_RECORD_KEY_TARGETS.map(
-    ({ entity, table }) => sql`(
-      -- includes-deleted: auditing active RecordKeys against soft-deleted or missing targets.
-      SELECT
-        ${kinds.active_key_dead_target}::text AS kind,
-        rk."scopeKind",
-        rk."scopeKey",
-        rk.entity,
-        rk."naturalKey",
-        rk."entityId"::text AS "entityId",
-        t.shortcode AS "entityHandle"
-      FROM "RecordKey" rk
-      LEFT JOIN ${sql.identifier(table)} t ON t.id = rk."entityId"
-      WHERE rk.entity = ${entity}
-        AND ${activeRecordKeySql("rk")}
-        AND (t.id IS NULL OR t."deletedAt" IS NOT NULL)
-      ORDER BY rk."createdAt" DESC, rk."scopeKey"
-      LIMIT ${ROW_CAP}
-    )`,
-  );
-  const retiredBankBranch = sql`(
-    -- includes-deleted: auditing merged bank RecordKeys whose survivor target is missing or deleted.
-    SELECT
-      ${kinds.retired_key_active_binding}::text AS kind,
-      rk."scopeKind",
-      rk."scopeKey",
-      rk.entity,
-      rk."naturalKey",
-      rk."entityId"::text AS "entityId",
-      ft.shortcode AS "entityHandle"
-    FROM "RecordKey" rk
-    JOIN "SourceTransactionRecord" o
-      ON o.id::text = rk."scopeKey"
-     AND o.id = o."eventId"
-     AND o."retiredAt" IS NULL
-     AND o."withdrawnAt" IS NULL
-     AND o."supersededByEventId" IS NULL
-     AND o.disposition <> ${sourceTransactionRecordDisposition.enum.ignored}
-     AND o."acceptedTransactionId" IS NULL
-    LEFT JOIN "FinancialTransaction" ft ON ft.id = rk."entityId"
-    WHERE rk."scopeKind" = 'bankEvent'
-      AND rk.entity = ${entitySchema.enum.financialTransaction}
-      AND ${mergedRecordKeySql("rk")}
-      AND (ft.id IS NULL OR ft."deletedAt" IS NOT NULL)
-      AND NOT EXISTS (
-        SELECT 1 FROM "RecordKey" active_rk
-        WHERE active_rk."scopeKind" = rk."scopeKind"
-          AND active_rk."scopeKey" = rk."scopeKey"
-          AND active_rk.entity = rk.entity
-          AND ${activeRecordKeySql("active_rk")}
-      )
-    ORDER BY rk."createdAt" DESC, rk."scopeKey"
-    LIMIT ${ROW_CAP}
-  )`;
-
-  const result = await getDb(db).execute<RecordKeyLivenessRow>(
-    sql.join([...activeKeyBranches, retiredBankBranch], sql` UNION ALL `),
-  );
-
-  return result.rows.slice(0, ROW_CAP).map((row) =>
-    problemDetectors.recordKeyLivenessViolations.item.parse({
-      ...row,
-      description:
-        row.kind === "active_key_dead_target"
-          ? `Active ${row.scopeKind} RecordKey (${row.naturalKey}) targets missing or deleted ${row.entity} ${row.entityHandle ?? row.entityId}.`
-          : `Retired bankEvent RecordKey for live open occurrence ${row.scopeKey} has no active survivor.`,
-    }),
-  );
 }
 
 type DuplicateIssuerOrderIdRow = {

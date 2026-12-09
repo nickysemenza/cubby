@@ -125,7 +125,6 @@ function lastFinished(
 const PUBLISHED_INTEGRITY = [
   "cancellationConservationViolations",
   "duplicateSettledMoney",
-  "recordKeyLivenessViolations",
 ] as const satisfies readonly ProblemKey[];
 /** Referential liveness is not published, so it is counted live within this budget. */
 const LIVE_INTEGRITY_BUDGET_MS = 1_000;
