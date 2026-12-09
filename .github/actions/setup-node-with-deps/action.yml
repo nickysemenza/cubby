@@ -103,4 +103,14 @@ runs:
     - name: Restore or build packages/wasm
       if: inputs.wasm == 'restore'
       shell: bash
-      run: pnpm exec nx run cubby-checks:wasm --outputStyle=stream
+      run: |
+        # The shared Nx cache can fail transiently mid-request after /healthz
+        # passed; retry once, then fall back to the local cache instead of
+        # failing the job on a remote-cache hiccup.
+        pnpm exec nx run cubby-checks:wasm --outputStyle=stream || {
+          sleep 5
+          pnpm exec nx run cubby-checks:wasm --outputStyle=stream || {
+            echo "::warning::Shared Nx cache failed while restoring wasm; falling back to local cache."
+            NX_SKIP_REMOTE_CACHE=true pnpm exec nx run cubby-checks:wasm --outputStyle=stream
+          }
+        }

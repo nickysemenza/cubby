@@ -90,7 +90,9 @@ async function ensureDatabase(reseed = false): Promise<void> {
 async function ready(reseed = false): Promise<number> {
   await up();
   await ensureDatabase(reseed);
-  const migrated = await runInWebWorkspace("db-migrate.ts", ["--target=dev"]);
+  const migrated = await runInWebWorkspace("db/db-migrate.ts", [
+    "--target=dev",
+  ]);
   if (migrated !== 0) {
     console.error(
       "[dev-db] Migration failed. `pnpm dev reset` discards this synthetic local database and rebuilds it from the migrations.",
@@ -120,7 +122,7 @@ async function main(): Promise<number> {
     case "migrate":
       await assertRunningOwnedContainer();
       await ensureDatabase();
-      return runInWebWorkspace("db-migrate.ts", ["--target=dev"]);
+      return runInWebWorkspace("db/db-migrate.ts", ["--target=dev"]);
     case "ready":
       return ready();
     case "reset":
