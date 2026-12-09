@@ -58,14 +58,20 @@ const log = createLogger("background-v4");
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
 
-function makeDirectClaim(db: Database): Claim {
+function makeDirectClaim(db: Database, name = "direct"): Claim {
+  const controller = new AbortController();
   return {
-    id: crypto.randomUUID(),
     token: crypto.randomUUID(),
+    name,
+    key: name,
+    workClass: "routine",
+    deadline: new Date(Date.now() + 25_000),
+    signal: controller.signal,
     fence: async () => {},
     renew: async () => true,
     fenced: async (work) =>
       withTransaction(db, async (tx) => work(databaseForTransaction(tx))),
+    checkpoint: async () => {},
   };
 }
 
