@@ -21,6 +21,7 @@ import {
   insertOperation,
   setOperationResult,
 } from "~/server/domains/run/repo/run-operation";
+import { createAppError } from "~/server/errors/app-error";
 
 const fencedOwnerStatuses = runStatus.extract([
   "completed",
@@ -55,7 +56,10 @@ export async function recordMailAttempt(
       owner.deletedAt ||
       owner.dispatchEventId !== input.generation
     )
-      throw new Error("Mail attempt generation is no longer active");
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "Mail attempt generation is no longer active",
+      );
     const [source] = await tx
       .select()
       .from(email)

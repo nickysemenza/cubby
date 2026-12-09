@@ -196,6 +196,13 @@
       }
     },
     {
+      "files": ["apps/web/src/server/**/operations/**/*.ts"],
+      "excludeFiles": ["**/*.test.ts", "**/*.fixtures.ts"],
+      "rules": {
+        "cubby/no-plain-error-refusal": "error"
+      }
+    },
+    {
       "files": ["apps/web/src/server/**/*-mutations.ts"],
       "excludeFiles": ["**/*.test.ts"],
       "rules": {

@@ -285,7 +285,10 @@ export async function loadRunScope(db: Database, runId: RunId) {
     .limit(1);
   // Only runs that group AI work lack a party, and they have no import scope.
   if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
-    throw new Error("Import run ownership is unavailable");
+    throw createAppError(
+      "RUN_CONTROL_UNSUPPORTED",
+      "Import run ownership is unavailable",
+    );
   return {
     public: runScope.parse({
       runId: row.runId,
@@ -383,7 +386,10 @@ export async function loadAgentMcpAuth(
     .limit(1);
   // Only runs that group AI work lack a party, and they have no import scope.
   if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
-    throw new Error("Import run ownership is unavailable");
+    throw createAppError(
+      "RUN_CONTROL_UNSUPPORTED",
+      "Import run ownership is unavailable",
+    );
   return {
     runId: row.runId,
     agentId: row.agentId,

@@ -925,7 +925,10 @@ async function assertLiveImportScope(
 ) {
   const live = await loadImportScope(db, expected.runId, actor);
   if (live.status !== "running")
-    throw new Error(`Purchase import run is fenced in ${live.status}`);
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      `Purchase import run is fenced in ${live.status}`,
+    );
   if (
     live.ledgerPartyId !== expected.ledgerPartyId ||
     live.vendorAccountId !== expected.vendorAccountId ||
@@ -1826,7 +1829,10 @@ async function commitInRun(
           thumbnailWork: [],
         };
       if (scope.status !== "running")
-        throw new Error(`Purchase import run is fenced in ${scope.status}`);
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          `Purchase import run is fenced in ${scope.status}`,
+        );
       await checkPiWriteScope(db);
       const preparedAttachments = new Map<
         string,

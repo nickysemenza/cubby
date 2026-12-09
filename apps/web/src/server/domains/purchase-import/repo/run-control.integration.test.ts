@@ -22,6 +22,7 @@ import type {
 import {
   expireStaleRuns,
   reconcileSettledRun,
+  stopRunForReview,
 } from "~/server/domains/purchase-import/operations/run-review";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { executeLeasedOperation } from "~/server/domains/run/repo/operation";
@@ -866,6 +867,37 @@ describe("purchase import run admission", () => {
     ).rejects.toMatchObject({
       reason: "RUN_CONTROL_REFUSED",
       code: "CONFLICT",
+    });
+  });
+
+  // #4826: fences and missing import scope reach callers as typed refusals,
+  // not unclassified 500s.
+  it("refuses a fenced or scopeless import Run with typed refusals", async () => {
+    const subject = await startAgentRun(await createMember());
+    const set = (values: Partial<typeof runTable.$inferInsert>) =>
+      getDb(ctx.db)
+        .update(runTable)
+        .set(values)
+        .where(eq(runTable.id, subject.id));
+    await set({ status: "completed" });
+    await expect(
+      stopRunForReview(ctx.db, {
+        runId: subject.id,
+        operationId: "synthetic-fenced-stop",
+        kind: "other",
+        summary: "Synthetic stop after completion",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "RUN_CONTROL_REFUSED",
+      message: "Import run is fenced in status completed",
+    });
+    await expect(
+      loadRunScope(ctx.db, runEntityId.parse(crypto.randomUUID())),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      reason: "RUN_CONTROL_UNSUPPORTED",
+      message: "Import run ownership is unavailable",
     });
   });
 
