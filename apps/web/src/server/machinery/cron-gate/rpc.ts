@@ -80,7 +80,7 @@ export type CronGateTickResult =
     };
 
 /** Where a singleton sweep chain stands, recorded as each page acquires its slot. */
-export type CronGateSweepProgressInput = {
+type CronGateSweepProgressInput = {
   /** True for a chain's first page: the page count restarts. */
   fresh: boolean;
   phase: string | null;

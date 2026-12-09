@@ -393,7 +393,7 @@ export async function compactFinishedMailDiscoveryProgress(
  * Clear `raw` from Answers older than a week whose feature has no `raw`
  * reader; image cost attribution keeps its features' payloads.
  */
-export async function clearUnreadAnswerRaw(
+async function clearUnreadAnswerRaw(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {
@@ -449,7 +449,7 @@ const compactClaimResult = (result: ReturnType<typeof sql>) => sql`
  * Delete legacy `execution_authorization` RunOperations, then compact the
  * Email claims of Runs that ended over two weeks ago.
  */
-export async function compactEndedRunOperations(
+async function compactEndedRunOperations(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {
@@ -499,7 +499,7 @@ export async function compactEndedRunOperations(
 }
 
 /** Delete the mail handling receipts of Runs that ended over 30 days ago. */
-export async function pruneEndedMailHandlingReceipts(
+async function pruneEndedMailHandlingReceipts(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {
@@ -534,7 +534,7 @@ export async function pruneEndedMailHandlingReceipts(
  * Run still in flight, and any a Decision (`subjectId`, `observationId`) or
  * retained handling receipt (`observationId`) names.
  */
-export async function pruneSupersededClassificationObservations(
+async function pruneSupersededClassificationObservations(
   db: Database,
   options: { now?: Date; batchSize?: number } = {},
 ): Promise<RetentionBatchOutcome> {

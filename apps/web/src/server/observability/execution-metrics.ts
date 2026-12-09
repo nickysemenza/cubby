@@ -43,7 +43,7 @@ const isQuietPacificHour = (at: Date) => {
  * The last day's Pacific quiet hours as UTC timestamp ranges, computed here so
  * the Analytics Engine filter needs no time-zone support.
  */
-export function quietWindowSql(now: Date): string {
+function quietWindowSql(now: Date): string {
   const end = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS + HOUR_MS;
   const ranges: [number, number][] = [];
   for (let at = end - 24 * HOUR_MS; at < end; at += HOUR_MS) {
