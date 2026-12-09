@@ -29,6 +29,14 @@ export function getCronGateStubFromNamespace(
   });
 }
 
+/**
+ * Returns the singleton `CronGateDO` stub from the active Worker env.
+ * Wired to `getCronGateNamespace()` once `CRON_GATE` is bound in `cloudflare.config.ts`.
+ */
+export function getCronGateStub(): CronGateRpc | null {
+  return getCronGateStubFromNamespace(undefined);
+}
+
 export async function tickCronGate(
   stub: CronGateRpc | null,
   scheduledTimeMs: number,
