@@ -3,8 +3,10 @@ import {
   columnClassificationPolicy,
 } from "@cubby/schemas/classification-field-policy";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { isGalleryEntity } from "@cubby/schemas/entity-manifest";
 import { entityMutationItem } from "@cubby/schemas/entity-mutation";
 import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
+import { attachableImageEntity } from "@cubby/schemas/image";
 import {
   EMPTY_MUTATION_SIDE_EFFECTS,
   mutationSideEffectsWithWarnings,
@@ -30,6 +32,7 @@ import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { withEntityWrite } from "~/server/db/money-lock";
+import { withStagedUploads } from "~/server/domains/image/repo/staged-upload-promotion";
 import {
   canUpdateColumns,
   updateColumns,
@@ -168,6 +171,37 @@ const writeWithChange = async <
   };
   if (alreadyGated) return apply(context.db);
   return withEntityWrite(context.db, binding.entity, apply);
+};
+
+const galleryUploads = z.object({
+  pendingImageIds: z.array(z.string()).nullish(),
+});
+
+/**
+ * A gallery write's client-staged `pendingImageIds` are verified and bound to
+ * server-owned keys before its transaction opens, because the bytes live in
+ * R2 and no I/O may run under the write's locks. The write hands its
+ * transaction-bound database to `adopt` before any repository associates
+ * those images; nothing else may turn a staged upload UPLOADED.
+ */
+const withGalleryUploads = async <T>(
+  context: EntityKernelContext,
+  entity: EntityKernelEntity,
+  data: unknown,
+  write: (
+    adopt: (transactionDb: EntityKernelContext["db"]) => Promise<void>,
+  ) => Promise<T>,
+): Promise<T> => {
+  const codes = isGalleryEntity(entity)
+    ? galleryUploads.safeParse(data).data?.pendingImageIds
+    : undefined;
+  if (!codes?.length) return write(async () => {});
+  return withStagedUploads(
+    context.db,
+    codes,
+    { entityKind: attachableImageEntity.parse(entity), folder: entity },
+    write,
+  );
 };
 
 /**
@@ -376,88 +410,95 @@ const buildUpdateOperation =
     );
     const authoredInput = repositoryRecordInput(binding.entity, validatedData);
     const repositoryData = parseSchema(updateSchema, authoredInput);
-    const updated = await writeWithChange(
+    const updated = await withGalleryUploads(
       context,
-      binding,
-      async (writeContext) => {
-        const existingId = await resolveLiveShortcode(
-          writeContext.db,
-          z.string().parse(id),
-          binding.entity,
-        );
-        const before = existingId
-          ? await savedFields(
+      binding.entity,
+      repositoryData,
+      (adoptStagedUploads) =>
+        writeWithChange(
+          context,
+          binding,
+          async (writeContext) => {
+            await adoptStagedUploads(writeContext.db);
+            const existingId = await resolveLiveShortcode(
+              writeContext.db,
+              z.string().parse(id),
+              binding.entity,
+            );
+            const before = existingId
+              ? await savedFields(
+                  writeContext,
+                  binding,
+                  existingId,
+                  submittedFields,
+                )
+              : null;
+            const previousEmoji = await recordEmojiBeforeUpdate(
+              writeContext.db,
+              binding.entity,
+              z.string().parse(id),
+              validatedData,
+            );
+            const patches = await resolveCollectionPatches(
               writeContext,
               binding,
-              existingId,
-              submittedFields,
-            )
-          : null;
-        const previousEmoji = await recordEmojiBeforeUpdate(
-          writeContext.db,
-          binding.entity,
-          z.string().parse(id),
-          validatedData,
-        );
-        const patches = await resolveCollectionPatches(
-          writeContext,
-          binding,
-          id,
-          validatedData,
-        );
-        const result = await runUpdate(
-          writeContext,
-          id,
-          patches.size
-            ? parseSchema(updateSchema, {
-                ...authoredInput,
-                ...Object.fromEntries(patches),
-              })
-            : repositoryData,
-        );
-        await writeRecordEmoji(
-          writeContext.db,
-          writeContext.actorContext,
-          binding.entity,
-          result.entityId,
-          validatedData,
-          previousEmoji ?? null,
-        );
-        await auditRecordEmoji(
-          writeContext.db,
-          writeContext.actorContext,
-          binding.entity,
-          result.entityId,
-          previousEmoji,
-          validatedData,
-        );
-        // Read back, never echo: a writer can accept an edit it did not apply.
-        const unapplied = before
-          ? unappliedFields(
+              id,
+              validatedData,
+            );
+            const result = await runUpdate(
+              writeContext,
+              id,
+              patches.size
+                ? parseSchema(updateSchema, {
+                    ...authoredInput,
+                    ...Object.fromEntries(patches),
+                  })
+                : repositoryData,
+            );
+            await writeRecordEmoji(
+              writeContext.db,
+              writeContext.actorContext,
               binding.entity,
-              submitted,
-              before,
-              await savedFields(
+              result.entityId,
+              validatedData,
+              previousEmoji ?? null,
+            );
+            await auditRecordEmoji(
+              writeContext.db,
+              writeContext.actorContext,
+              binding.entity,
+              result.entityId,
+              previousEmoji,
+              validatedData,
+            );
+            // Read back, never echo: a writer can accept an edit it did not apply.
+            const unapplied = before
+              ? unappliedFields(
+                  binding.entity,
+                  submitted,
+                  before,
+                  await savedFields(
+                    writeContext,
+                    binding,
+                    result.entityId,
+                    submittedFields,
+                  ),
+                )
+              : [];
+            return {
+              ...result,
+              unapplied,
+              output: await mutationOutput(
                 writeContext,
                 binding,
-                result.entityId,
+                result,
                 submittedFields,
+                responseFields,
               ),
-            )
-          : [];
-        return {
-          ...result,
-          unapplied,
-          output: await mutationOutput(
-            writeContext,
-            binding,
-            result,
-            submittedFields,
-            responseFields,
-          ),
-        };
-      },
-      alreadyGated,
+            };
+          },
+          alreadyGated,
+        ),
     );
     await deleteDetachedObjects(context, updated.detachedImageKeys);
     const item = entityMutationItem.parse(updated.output);
@@ -640,40 +681,43 @@ const buildEntityOperations = <
         presentSchema<S["createInput"]>(schema),
         repositoryRecordInput(binding.entity, validatedData),
       );
-      const created = await writeWithChange(
+      const created = await withGalleryUploads(
         context,
-        binding,
-        async (writeContext) => {
-          const result = await runCreate(writeContext, repositoryData);
-          await writeRecordEmoji(
-            writeContext.db,
-            writeContext.actorContext,
-            binding.entity,
-            result.entityId,
-            validatedData,
-          );
-          return {
-            ...result,
-            unapplied: unappliedFields(
+        binding.entity,
+        repositoryData,
+        (adoptStagedUploads) =>
+          writeWithChange(context, binding, async (writeContext) => {
+            await adoptStagedUploads(writeContext.db);
+            const result = await runCreate(writeContext, repositoryData);
+            await writeRecordEmoji(
+              writeContext.db,
+              writeContext.actorContext,
               binding.entity,
-              submitted,
-              null,
-              await savedFields(
+              result.entityId,
+              validatedData,
+            );
+            return {
+              ...result,
+              unapplied: unappliedFields(
+                binding.entity,
+                submitted,
+                null,
+                await savedFields(
+                  writeContext,
+                  binding,
+                  result.entityId,
+                  submittedFields,
+                ),
+              ),
+              output: await mutationOutput(
                 writeContext,
                 binding,
-                result.entityId,
+                result,
                 submittedFields,
+                responseFields,
               ),
-            ),
-            output: await mutationOutput(
-              writeContext,
-              binding,
-              result,
-              submittedFields,
-              responseFields,
-            ),
-          };
-        },
+            };
+          }),
       );
       await deleteDetachedObjects(context, created.detachedImageKeys);
       const item = entityMutationItem.parse(created.output);

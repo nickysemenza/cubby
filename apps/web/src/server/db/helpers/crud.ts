@@ -333,32 +333,30 @@ export const touchUpdatedAt = async <
 };
 
 /**
- * Associates pending images with an entity by creating join table records
- * and updating image statuses to UPLOADED.
+ * Associates already-uploaded images with an entity by creating join table
+ * records. It never changes an Image's status: a client-staged PENDING upload
+ * becomes UPLOADED only through verified promotion — its bytes inspected and
+ * bound to a server-owned key (`bindStagedImageUpload` +
+ * `adoptBoundImageUpload`, which the entity kernel runs for every
+ * `pendingImageIds` write) or the attachment pipeline's own
+ * `persistVerifiedUpload`. A PENDING row reaching this helper is refused,
+ * except under `pendingActivatedByCaller`, for a caller that holds the row
+ * locks and activates the verified rows itself before its transaction commits
+ * (the photo-import commit).
  *
- * This helper consolidates the pattern of:
- * 1. Creating records in a join table (productImage, recipeImage, locationImage)
- * 2. Updating image statuses from PENDING to UPLOADED
+ * `imageIds` must already be raw `Image.id` uuids — NOT public `IMG-`
+ * shortcodes. The create/update `pendingImageIds` flows receive public
+ * shortcodes over the wire and must resolve them via
+ * `resolveAllPresent(tx, "image", …)` BEFORE calling this; the internal
+ * attach paths (`associateImageWithEntity`, `associateImagesWithProduct`/
+ * `associateImagesWithRecipe`) pass a row's own `Image.id` straight from an
+ * insert and were never shortcodes, so resolving inside this function would
+ * silently no-op every one of them.
  *
- * `pendingImageIds` (despite the name) must already be raw `Image.id` uuids —
- * NOT public `IMG-` shortcodes. This function has two families of callers:
- * the create/update `pendingImageIds` flows (product/location/recipe/purchase),
- * which now receive public shortcodes over the wire and must resolve them via
- * `resolveAllPresent(tx, "image", …)` BEFORE calling this (the same pattern
- * already used for `imageOrder`/`removeImageIds` in `repo/location/crud.ts`);
- * and the internal attach paths (`associateImageWithEntity`,
- * `associateImagesWithProduct`/`associateImagesWithRecipe` below), which pass
- * a row's own `Image.id` straight from an insert and were NEVER shortcodes.
- * Resolving inside this function would silently no-op every one of those
- * internal callers — including `image.attach_file`, the MCP attachment path — since
- * a raw uuid never matches the `IMG-` shortcode pattern.
- *
- * `pendingImageIds` is typed `ImageId[]`, not `string[]`, for the same reason
+ * `imageIds` is typed `ImageId[]`, not `string[]`, for the same reason
  * `applyImageOrder`/`detachImagesFromEntity` are: it turns a caller that
  * forgets to resolve a public shortcode first into a compile error instead of
- * a runtime `invalid input syntax for type uuid`. That gap was real —
- * `repo/location/crud.ts`'s two `pendingImageIds` call sites shipped without
- * the resolve step and only surfaced via a failing integration test.
+ * a runtime `invalid input syntax for type uuid`.
  */
 export type ImageJoinTable = PgTable & {
   id: AnyColumn;
@@ -410,18 +408,18 @@ export const galleryBinding = (entityKind: GalleryEntity) =>
     sortOrderUpdate: (sortOrder) => ({ sortOrder }),
   });
 
-export async function associatePendingImages<
+export async function associateUploadedImages<
   TTable extends ImageJoinTable,
   TParentColumn extends AnyColumn,
 >(
   dbOrTx: RepositoryQueryClient,
   binding: ImageJoinBinding<TTable, TParentColumn>,
   parentId: GetColumnData<TParentColumn>,
-  pendingImageIds: ImageId[],
+  imageIds: ImageId[],
   startSortOrder = 0,
-  options: { activate?: boolean } = {},
+  options: { pendingActivatedByCaller?: true } = {},
 ): Promise<void> {
-  const requestedIds = [...new Set(pendingImageIds)];
+  const requestedIds = [...new Set(imageIds)];
   if (requestedIds.length === 0) {
     return;
   }
@@ -434,12 +432,11 @@ export async function associatePendingImages<
     })
     .from(image)
     .where(and(inArray(image.id, requestedIds), notDeleted(image)));
-  const availableIds = new Set(availableRows.map(({ id }) => id));
   const unavailableIds = requestedIds.filter((id) => {
     const row = availableRows.find((candidate) => candidate.id === id);
     return (
       row === undefined ||
-      (row.status !== "PENDING" && row.status !== "UPLOADED") ||
+      row.status === "FAILED" ||
       row.storageStatus === "missing" ||
       row.storageStatus === "metadata_mismatch"
     );
@@ -448,6 +445,17 @@ export async function associatePendingImages<
     throw createAppError(
       "REFERENCED_RECORD_MISSING",
       `Cannot attach unavailable images: ${unavailableIds.join(", ")}`,
+    );
+  }
+  const unverifiedIds = options.pendingActivatedByCaller
+    ? []
+    : availableRows
+        .filter((row) => row.status !== "UPLOADED")
+        .map((row) => row.id);
+  if (unverifiedIds.length > 0) {
+    throw createAppError(
+      "IMAGE_ATTACH_FAILED",
+      `Cannot attach staged uploads whose bytes were never verified: ${unverifiedIds.join(", ")}`,
     );
   }
 
@@ -463,9 +471,7 @@ export async function associatePendingImages<
       ),
     );
   const activeIds = new Set(activeRows.map(({ imageId }) => imageId));
-  const newIds = requestedIds.filter(
-    (imageId) => availableIds.has(imageId) && !activeIds.has(imageId),
-  );
+  const newIds = requestedIds.filter((imageId) => !activeIds.has(imageId));
 
   if (newIds.length > 0) {
     const appendSortOrder = Math.max(
@@ -480,21 +486,6 @@ export async function associatePendingImages<
         ),
       )
       .onConflictDoNothing();
-  }
-
-  // Import commits hold the image row locks and activate every new image in
-  // one final bulk update. Existing callers retain the historical promotion
-  // behavior unless they explicitly opt out here.
-  if (options.activate !== false && availableRows.length > 0) {
-    await dbOrTx
-      .update(image)
-      .set({ status: "UPLOADED" })
-      .where(
-        inArray(
-          image.id,
-          availableRows.map(({ id }) => id),
-        ),
-      );
   }
 }
 

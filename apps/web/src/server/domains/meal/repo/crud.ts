@@ -24,7 +24,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { trimTextSql } from "~/server/db/computed/text-whitespace";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   insertAndReturn,
   updateAndReturn,
@@ -366,7 +366,7 @@ export const createMealWithEntityId = defineMutationWriter({
           "image",
           data.pendingImageIds,
         );
-        await associatePendingImages(
+        await associateUploadedImages(
           tx,
           galleryBinding("meal"),
           created.id,

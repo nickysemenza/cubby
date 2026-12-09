@@ -4,7 +4,7 @@
   "apps/web/src/server/domains/calendar/operations/durable-object.ts": 2,
   "apps/web/src/server/domains/expense/operations/expense.server.ts": 1,
   "apps/web/src/server/domains/image-processing/operations/image-processing.server.ts": 1,
-  "apps/web/src/server/domains/image/operations/image.server.ts": 7,
+  "apps/web/src/server/domains/image/operations/image.server.ts": 6,
   "apps/web/src/server/domains/observability/operations/observability.server.ts": 1,
   "apps/web/src/server/domains/photo-import/operations/photo-import.server.ts": 4,
   "apps/web/src/server/domains/product/operations/product.server.ts": 2,

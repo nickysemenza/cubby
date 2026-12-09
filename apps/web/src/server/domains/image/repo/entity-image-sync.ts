@@ -6,7 +6,7 @@ import type { AnyColumn, GetColumnData } from "drizzle-orm";
 import type { DrizzleTransaction } from "~/server/db";
 import {
   applyImageOrder,
-  associatePendingImages,
+  associateUploadedImages,
   nextImageSortOrder,
   type ImageJoinBinding,
   type ImageJoinTable,
@@ -77,7 +77,7 @@ export async function syncEntityImages<
   if (data.pendingImageIds?.length) {
     const pendingIds = await resolve(data.pendingImageIds);
     const startSortOrder = await nextImageSortOrder(tx, binding, parentId);
-    await associatePendingImages(
+    await associateUploadedImages(
       tx,
       binding,
       parentId,

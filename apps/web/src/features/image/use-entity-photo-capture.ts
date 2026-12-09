@@ -9,15 +9,19 @@ import { entityImageOf } from "@cubby/schemas/entity";
  * 1. `image.uploadImage` mints a PENDING row and a presigned R2 PUT.
  * 2. The PUT puts bytes at that key. A row left PENDING with no incoming edge is
  *    culled (row *and* object) after ~24h, so step 3 is not optional.
- * 3. `<entity>.update({ pendingImageIds })` inserts the join row and flips the
- *    row to UPLOADED — `associatePendingImages` does both. For location this is
- *    also what trips `locationImagesChanged` and re-enqueues its AI description
- *    and inventory refresh; never call `ai.describeLocation` alongside this,
- *    that bills a second vision pass for the same photo.
+ * 3. `<entity>.update({ pendingImageIds })` verifies the staged bytes, binds
+ *    them to a server-owned key (the row keeps its `IMG-` code), flips the row
+ *    to UPLOADED and inserts the join row, all in the update's transaction.
+ *    Corrupt or missing bytes refuse the update and leave the upload staged.
+ *    For location this is also what trips `locationImagesChanged` and
+ *    re-enqueues its AI description and inventory refresh; never call
+ *    `ai.describeLocation` alongside this, that bills a second vision pass for
+ *    the same photo.
  *
- * `markUploaded` is deliberately absent: `associatePendingImages`' status UPDATE
- * is unconditional, so finalizing separately would only open a window where an
- * UPLOADED-but-unreferenced row is eligible for the 1h unreferenced sweep.
+ * `markUploaded` is deliberately absent: the update already verifies and
+ * finalizes the upload, so finalizing separately would only open a window
+ * where an UPLOADED-but-unreferenced row is eligible for the 1h unreferenced
+ * sweep.
  *
  * ## Why the cover reorder is a second round trip
  *

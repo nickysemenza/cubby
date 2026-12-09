@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import type { ActorContext } from "@cubby/schemas/context";
 import type { ProjectShortcode } from "@cubby/schemas/identifiers";
 import {
@@ -16,18 +14,16 @@ import type { z } from "zod";
 
 import { imageUploadContract } from "~/contracts/image-upload.contract";
 import { imageContract } from "~/contracts/image.contract";
-import { getS3Object } from "~/server/clients/s3";
 import type { Database } from "~/server/db";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   attachExistingImageToEntity,
   readImageById,
   getImageHashIndex,
   getImagesByProjectIds,
-  markImageUploaded,
   setImagePerceptualHashes,
   cullPendingImageStorage,
 } from "~/server/domains/image/repo/image";
-import { publishImageMetadataExtraction } from "~/server/domains/image/repo/image-metadata-tasks";
 import { recordImageSightings } from "~/server/domains/image/repo/image-sighting";
 import {
   attachFileToEntity,
@@ -36,6 +32,7 @@ import {
   initiateDocumentUpload,
   initiateImageUploadWithoutEntity,
 } from "~/server/domains/image/repo/image-storage";
+import { withStagedUploads } from "~/server/domains/image/repo/staged-upload-promotion";
 import { readDocumentText } from "~/server/domains/image/service/document-text";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
@@ -53,42 +50,26 @@ import {
   recordImageAnalysis,
 } from "./image-analysis.server";
 
-async function streamedSha256(response: Response): Promise<string> {
-  const hash = createHash("sha256");
-  if (response.body)
-    for await (const chunk of response.body) hash.update(chunk);
-  return hash.digest("hex");
-}
-
+/**
+ * Finalize a standalone upload once the client's presigned PUT succeeded.
+ * The staged bytes are inspected and bound to a server-owned key exactly as
+ * an entity write binds `pendingImageIds`: the row keeps its `IMG-` code but
+ * stops pointing at the key its presigned PUT can still rewrite, and turns
+ * UPLOADED with the verified hash, dimensions and render status processing
+ * reads. Missing or unrenderable bytes leave the row PENDING for a retry.
+ */
 export async function markImageUploadedWorkflow(
   db: Database,
   input: z.output<typeof getImageByIdSchema>,
-  // Testability seam only: production reads the object from R2.
-  readStored: (key: string) => Promise<Response> = getS3Object,
 ) {
   const imageId = await resolveOrThrow(db, "image", input.id);
-  const pending = await readImageById(db, imageId);
-  // Record the stored bytes' hash before marking the upload: processing reads
-  // only hashed images, and a standalone upload had none, so scheduling
-  // refused it and every Mac screenshot upload failed with a 500. A failed
-  // read leaves the image PENDING, so the client can retry. Dimensions are not
-  // compared here: Apple clients report EXIF-oriented ones.
-  const stored = await readStored(pending.key);
-  if (!stored.ok)
-    throw new Error(
-      `Uploaded object ${pending.key} is unavailable: ${stored.status}`,
-    );
-  // Streamed: uploads reach 50 MiB, and buffering one would crowd the
-  // Worker's shared memory.
-  const sha256 = await streamedSha256(stored);
-  const uploaded = await markImageUploaded(db, imageId, sha256);
-  await publishImageMetadataExtraction(
-    db,
-    imageId,
-    uploaded.contentType,
-    "image.markUploaded",
+  const current = await readImageById(db, imageId);
+  // A retried call, or an upload an entity write already verified and adopted.
+  if (current.status === "UPLOADED") return current;
+  await withStagedUploads(db, [input.id], { folder: "uploads" }, (adopt) =>
+    withTransactionDatabase(db, adopt),
   );
-  return uploaded;
+  return readImageById(db, imageId);
 }
 
 /** Storage failures surface as one declared reason; `preserveAppError` keeps a

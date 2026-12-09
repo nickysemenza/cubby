@@ -98,7 +98,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import {
-  associatePendingImages,
+  associateUploadedImages,
   galleryBinding,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
@@ -1727,7 +1727,7 @@ export async function createProvenProduct(
       pendingImageIds,
     );
 
-    await associatePendingImages(
+    await associateUploadedImages(
       tx,
       galleryBinding("product"),
       newProduct.id,
