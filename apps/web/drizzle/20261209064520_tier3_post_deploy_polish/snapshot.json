@@ -1,0 +1,56 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9d7ea909-70ea-41bf-a453-2a89302e5659",
+  "prevIds": [
+    "3c6ba448-22ef-46fd-b2c0-33b31125a097"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_reimport_purchase_obs_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_reimport_purchase_obs_idx",
+        "n|idx|public.Decision_reimport_purchase_obs_idx",
+        "e|idx|public.Decision_reimport_purchase_obs_idx",
+        "n|rel|public.Decision_reimport_purchase_obs_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Decision",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Decision",
+        "name": "Decision_reimport_purchase_obs_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"value\" ->> 'observationId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"channel\" = 'assignment' AND \"field\" = 'reimport-purchase' AND \"kind\" = 'set'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

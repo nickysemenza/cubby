@@ -1,12 +1,10 @@
 import type { ScheduledJob } from "@cubby/schemas/scheduled-jobs";
 
-export const STALE_RUN_CHECK_INTERVAL_MS = 15 * 60_000;
 /** Offset daily maintenance past the 07:00 PT mail/Shop/embedding burst. */
 export const DAILY_MAINTENANCE_STAGGER_MINUTES = 30;
 
 const SCHEDULE_LABELS = {
   hourly: "Hourly 07:00–22:00 PT",
-  watchdog: "Every 15m 07:00–22:00 PT",
   twiceDaily: "07:00 & 19:00 PT",
   daily: "Daily 07:00 PT",
   dailyMaintenance: "Daily 07:30 PT",
@@ -31,9 +29,9 @@ export type ScheduledJobDescriptor = Pick<
 };
 
 /**
- * Live scheduled jobs admitted by `HouseholdMachineryDO` (`admitDaytimeSlot`
- * and `checkStaleRuns`) and `startMailCheck`. Keeping one descriptor table
- * prevents schedule, quiet-hours, and pass-name drift between admission and UI.
+ * Live scheduled jobs admitted by `CronGateDO` (`tick`) and dispatched onto
+ * `BACKGROUND_QUEUE`. Keeping one descriptor table prevents schedule,
+ * quiet-hours, and job-key drift between admission and `/system/pipelines`.
  */
 export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
   [
@@ -59,53 +57,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       quietHoursGated: true,
       passName: "shop.discovery",
       revive: true,
-    },
-    {
-      key: "order-history-sync",
-      label: "Order history sync",
-      description:
-        "Reviews retained order evidence against recorded orders in bounded pages.",
-      cadence: "twice_daily",
-      carrier: "pass",
-      schedule: SCHEDULE_LABELS.twiceDaily,
-      quietHoursGated: true,
-      passName: "purchase.recorded-order-history",
-      revive: true,
-    },
-    {
-      key: "parked-probe-release",
-      label: "Parked probe release",
-      description:
-        "Releases parked configuration, rendition and sweep probes in daylight; skipped when HouseholdMachineryDO reports no parked probes.",
-      cadence: "twice_daily",
-      carrier: "pass",
-      schedule: SCHEDULE_LABELS.twiceDaily,
-      quietHoursGated: true,
-      passName: "probe.release",
-      revive: true,
-    },
-    {
-      key: "funding-resume",
-      label: "Funding resume",
-      description:
-        "Wakes work paused for AI funding once a funding source is usable again; skipped when HouseholdMachineryDO reports no funding waiters.",
-      cadence: "twice_daily",
-      carrier: "pass",
-      schedule: SCHEDULE_LABELS.twiceDaily,
-      quietHoursGated: true,
-      passName: "funding.resume",
-      revive: true,
-    },
-    {
-      key: "stall-watchdog",
-      label: "Stall watchdog",
-      description:
-        "Nudges running Run actors whose progress stalled, driven by HouseholdMachineryDO alarms every 15 daytime minutes.",
-      cadence: "hourly",
-      carrier: "durable_object",
-      schedule: SCHEDULE_LABELS.watchdog,
-      quietHoursGated: true,
-      passName: null,
     },
     {
       key: "oauth-client-prune",
@@ -143,17 +94,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       revive: true,
     },
     {
-      key: "hosted-turn-retirement",
-      label: "Hosted turn retirement",
-      description: "Retires hosted agent turns whose Runs no longer need them.",
-      cadence: "daily_upkeep",
-      carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily,
-      quietHoursGated: true,
-      passName: "runs.retire-hosted-turns",
-      revive: true,
-    },
-    {
       key: "retention",
       label: "Retention",
       description:
@@ -163,18 +103,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       schedule: SCHEDULE_LABELS.daily,
       quietHoursGated: true,
       passName: "retention",
-      revive: true,
-    },
-    {
-      key: "recheck-cause",
-      label: "Cause recheck",
-      description:
-        "Rechecks records holding a gap from an older revision of its cause.",
-      cadence: "daily_upkeep",
-      carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily,
-      quietHoursGated: true,
-      passName: "kernel.recheck-cause",
       revive: true,
     },
     {

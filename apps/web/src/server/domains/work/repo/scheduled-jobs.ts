@@ -35,7 +35,6 @@ import type {
 import {
   DAILY_MAINTENANCE_STAGGER_MINUTES,
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
-  STALE_RUN_CHECK_INTERVAL_MS,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
   type ScheduledJobDescriptor,
 } from "~/server/machinery/schedule-descriptors";
@@ -221,7 +220,6 @@ function projectCronJob(record: CronGateJobRecord): JobProjection {
 
 export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const now = new Date();
-  const nowMs = now.getTime();
   const day = householdLocalDate(now);
   const [gate, recentRunsResult] = await Promise.all([
     readCronGate(),
@@ -268,14 +266,8 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const nextMaintenanceAt = new Date(
     nextUpkeepAt.getTime() + DAILY_MAINTENANCE_STAGGER_MINUTES * 60_000,
   );
-  const nextWatchdogAt = (() => {
-    const candidate = new Date(nowMs + STALE_RUN_CHECK_INTERVAL_MS);
-    return quietHoursEnd(candidate) ?? candidate;
-  })();
-
   const nextRunAt = (job: ScheduledJobDescriptor): string | null => {
     if (job.cadence === "event_driven") return null;
-    if (job.key === "stall-watchdog") return nextWatchdogAt.toISOString();
     if (job.key === "daily-maintenance") return nextMaintenanceAt.toISOString();
     if (job.cadence === "hourly") return nextHourlyTick(now).toISOString();
     return (

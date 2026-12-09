@@ -47,7 +47,6 @@ const ACTIVE_RUN_STATUSES = [
   runStatus.enum.paused,
   runStatus.enum.paused_auth,
   runStatus.enum.paused_offline,
-  runStatus.enum.needs_review,
 ];
 
 const md5 = (value: string) => createHash("md5").update(value).digest("hex");
@@ -75,8 +74,6 @@ function runReason(row: ActiveRunRow, quietHold: boolean): string {
       return "Waiting for sign-in to be renewed";
     case runStatus.enum.paused_offline:
       return "Waiting for its device to come online";
-    case runStatus.enum.needs_review:
-      return "Waiting for a member review";
     default:
       if (row.failureCode === RUN_ASK_OUTCOME_WAIT)
         return "Waiting for the provider result or a member decision on the Run";
