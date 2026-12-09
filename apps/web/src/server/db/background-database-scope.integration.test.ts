@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import pg from "pg";
+import { createPostgresPool } from "tooling/db/postgres-pool";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vitest";
 import { z } from "zod";
@@ -229,7 +229,7 @@ it("returns PostgreSQL's statement timeout to an interactive caller and keeps ba
 
   for (const role of ["strong", "bounded-stale"] as const) {
     const capped = tracePool(
-      new pg.Pool({
+      createPostgresPool({
         connectionString: ctx.databaseUrl,
         options: "-c statement_timeout=30000",
         max: 1,

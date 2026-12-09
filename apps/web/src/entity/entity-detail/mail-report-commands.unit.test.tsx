@@ -10,6 +10,7 @@ import {
   type ReferenceTitle,
 } from "~/entity/components/ref-link/reference-title";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { loadWorkflowCommandOptions } from "~/integrations/tanstack-query/workflow-commands";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { CommandButton, useReportCommands } from "./report-commands";
@@ -34,6 +35,9 @@ function ImportEmail({ command }: { command: ReportCommand }) {
 
 // Preserves the no-order-ID shipment interaction through the shared command renderer.
 it("imports a shipment without an order ID and links every server-created Run", async () => {
+  // Load the real command module before clicking so cold dynamic imports cannot
+  // outlast Testing Library's default 1s findByRole timeout under CI load.
+  await loadWorkflowCommandOptions("purchaseImport.emailImport");
   const harness = createBrowserTestHarness();
   const calls: unknown[] = [];
   // Keep names available so only refreshed source operands can clear the links.

@@ -39,7 +39,11 @@ import {
   orderMailContentKey,
   putOrderMailContent,
 } from "~/server/domains/mail/repo/order-mail-content-storage";
-import { gotoAuthenticatedPage } from "./support/e2e-helpers";
+import {
+  gotoAuthenticatedPage,
+  showDetailSection,
+  waitForAppHydration,
+} from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
 // Only external model judgment is scripted. Admission, Pi's tools, in-process
@@ -301,8 +305,9 @@ test("imports saved order mail from its Email page and follows the live Run to t
   ).toEqual([{ runId: null }]);
 
   await page.reload();
+  await waitForAppHydration(page);
   await importEmail.click();
-  const runLink = page.locator('a[href^="/runs/RUN-"]').first();
+  const runLink = page.locator('a[href^="/runs/RUN-"]:visible').first();
   await expect(runLink).toHaveAttribute("href", /^\/runs\/RUN-/u);
   const runShortcode = (await runLink.getAttribute("href"))?.replace(
     "/runs/",
@@ -387,13 +392,17 @@ test("imports saved order mail from its Email page and follows the live Run to t
   if (!purchase) throw new Error("No Purchase was committed");
   await gotoAuthenticatedPage(
     page,
-    `/purchases/${purchase.shortcode}#emails`,
-    page.getByText(seed.itemTitle).first(),
+    `/purchases/${purchase.shortcode}`,
+    page.getByRole("heading", { level: 1 }),
   );
-  await expect(page.getByText("SYN-CONFIRM-1").first()).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "SYN-CONFIRM-1",
+  );
   await expect(page.getByText("$5.00").first()).toBeVisible();
+  const expenses = await showDetailSection(page, "expenses");
+  await expect(expenses.getByText(seed.itemTitle).first()).toBeVisible();
   // The imported confirmation is the Purchase's linked Email.
-  const emails = page.locator("#emails");
+  const emails = await showDetailSection(page, "emails");
   await expect(
     emails.getByRole("link", { name: "Synthetic itemized confirmation" }),
   ).toBeVisible();

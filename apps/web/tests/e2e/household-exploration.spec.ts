@@ -5,7 +5,10 @@ import * as schema from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
 import { getRelationalDb } from "~/server/db/relational";
 import { getFixtureDb } from "./fixtures/core";
-import { gotoAuthenticatedPage } from "./support/e2e-helpers";
+import {
+  gotoAuthenticatedPage,
+  showDetailSection,
+} from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 import { seedHouseholdRuntime } from "./fixtures/household";
 
@@ -41,6 +44,7 @@ test("connected household supports wardrobe screenshots and garden exploration",
   await expect(
     page.getByRole("heading", { name: shirt.name, exact: true }).first(),
   ).toBeVisible({ timeout: 30_000 });
+  await showDetailSection(page, "stocked-at");
   await expect(
     page
       .getByRole("link", {
@@ -57,7 +61,6 @@ test("connected household supports wardrobe screenshots and garden exploration",
   });
   await gotoAuthenticatedPage(page, `/locations/${garden.shortcode}#plantings`);
   await expect(page.locator("#plantings")).toBeVisible();
-  await expect(page.locator("#garden-entries")).toBeVisible();
   await expect(
     page
       .locator("#plantings")
@@ -67,4 +70,5 @@ test("connected household supports wardrobe screenshots and garden exploration",
       })
       .first(),
   ).toBeVisible();
+  await showDetailSection(page, "garden-entries");
 });

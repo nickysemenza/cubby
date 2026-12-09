@@ -35,6 +35,14 @@ const runtimeForPool = (
   role: RequestDbRole,
   originStatementTimeoutMs?: number,
 ): DatabaseRuntime => {
+  const openSockets = new Set<Promise<void>>();
+  pool.on("connect", (client) => {
+    const closed = new Promise<void>((resolve) => client.once("end", resolve));
+    openSockets.add(closed);
+    void closed.then(() => {
+      openSockets.delete(closed);
+    });
+  });
   const tracedPool = tracePool(pool, role, originStatementTimeoutMs);
   const client = drizzleNodePostgres({
     client: tracedPool,
@@ -42,7 +50,12 @@ const runtimeForPool = (
   });
   return {
     client,
-    close: () => pool.end(),
+    close: async () => {
+      // pg-pool resolves end() as soon as idle clients are removed from its
+      // array, before their asynchronous Client.end() sockets actually close.
+      await pool.end();
+      await Promise.all(openSockets);
+    },
     withConnection: async (fn) => {
       const connection = await acquireTracedConnection(tracedPool, false);
       let failed: unknown;
