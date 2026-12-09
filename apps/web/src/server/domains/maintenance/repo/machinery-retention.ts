@@ -544,17 +544,7 @@ export async function pruneSupersededClassificationObservations(
     now.getTime() - CLASSIFICATION_OBSERVATION_RETENTION_DAYS * DAY_MS,
   );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
-    WITH referenced AS (
-      SELECT d.value->>'subjectId' AS id FROM "Decision" d
-      WHERE jsonb_typeof(d.value) = 'object' AND d.value ? 'subjectId'
-      UNION
-      SELECT d.value->>'observationId' FROM "Decision" d
-      WHERE jsonb_typeof(d.value) = 'object' AND d.value ? 'observationId'
-      UNION
-      SELECT m.receipt->>'observationId' FROM "MailHandlingReceipt" m
-      WHERE jsonb_typeof(m.receipt) = 'object' AND m.receipt ? 'observationId'
-    ),
-    doomed AS (
+    WITH doomed AS (
       SELECT o.id
       FROM "EmailClassificationObservation" o
       JOIN "Email" e ON e.id = o."emailId"
@@ -570,7 +560,32 @@ export async function pruneSupersededClassificationObservations(
           SELECT 1 FROM "Run" r
           WHERE r.id = o."runId" AND r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
         ))
-        AND NOT EXISTS (SELECT 1 FROM referenced ref WHERE ref.id = o.id::text)
+        AND NOT EXISTS (
+          SELECT 1 FROM "Decision" d
+          WHERE d.channel = ${"assignment"}
+            AND d.subject IN (
+              'email:' || o."emailId"::text,
+              'mailOriginal:' || coalesce(e."orderMailId"::text, '')
+            )
+            AND jsonb_typeof(d.value) = 'object'
+            AND (
+              d.value->>'subjectId' = o.id::text
+              OR d.value->>'observationId' = o.id::text
+            )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "Decision" d
+          WHERE d.channel = ${"assignment"}
+            AND d.field = 'reimport-purchase'
+            AND d.kind = ${"set"}
+            AND d.value->>'observationId' = o.id::text
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "MailHandlingReceipt" m
+          WHERE m."runId" = o."runId"
+            AND jsonb_typeof(m.receipt) = 'object'
+            AND m.receipt->>'observationId' = o.id::text
+        )
       LIMIT ${batchSize}
       FOR UPDATE OF o SKIP LOCKED
     ),

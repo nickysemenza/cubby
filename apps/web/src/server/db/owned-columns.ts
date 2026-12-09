@@ -222,6 +222,8 @@ export async function guardOwnedWrites(
 /** Observation columns; attribution, acceptance, processing and lifecycle remain state. */
 const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
   Object.entries({
+    // `raw` is a retention-stripable diagnostic payload (only image features read it);
+    // the structured answer and its provenance remain insert-only.
     Answer: [
       "inputHash",
       "feature",
@@ -231,7 +233,6 @@ const EVIDENCE_OBSERVATIONS = new Map<string, readonly string[] | "*">(
       "model",
       "tier",
       "costMicros",
-      "raw",
       "createdAt",
     ],
     Decision: "*",
