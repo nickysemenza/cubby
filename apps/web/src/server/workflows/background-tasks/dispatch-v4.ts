@@ -43,7 +43,6 @@ import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-syn
 import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-embedding-sync";
 import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
 import { pruneOrphanedOAuthClients } from "~/server/http/oauth/oauth-consent";
-import type { Claim } from "~/server/kernel/declare";
 import {
   getCronGateStub,
   recordCronJobOutcome,
@@ -53,6 +52,7 @@ import {
   enqueueBackgroundJob,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
+import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 import { discoverPurchases } from "~/server/workflows/catch-up";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
@@ -62,20 +62,15 @@ const log = createLogger("background-v4");
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
 
-function makeDirectClaim(db: Database, name = "direct"): Claim {
+function makeDirectClaim(db: Database): DirectPageClaim {
   const controller = new AbortController();
   return {
-    token: crypto.randomUUID(),
-    name,
-    key: name,
-    workClass: "routine",
     deadline: new Date(Date.now() + 25_000),
     signal: controller.signal,
     fence: async () => {},
     renew: async () => true,
     fenced: async (work) =>
       withTransaction(db, async (tx) => work(databaseForTransaction(tx))),
-    checkpoint: async () => {},
   };
 }
 

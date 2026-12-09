@@ -1,4 +1,4 @@
-import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
+import type { BackgroundWork } from "@cubby/schemas/background-work";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import type { WorkStatus } from "@cubby/schemas/work-status";
 import { countLabel } from "@cubby/shared/pluralize";

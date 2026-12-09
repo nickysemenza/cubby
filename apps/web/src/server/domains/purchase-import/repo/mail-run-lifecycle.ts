@@ -190,7 +190,6 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
       ),
     }),
     dispatchEventId,
-    commitSeq: 0,
     coordinatorModel: manifest.model,
     skillRevision: locked.skillRevision,
     runtimeRevision: locked.runtimeRevision,

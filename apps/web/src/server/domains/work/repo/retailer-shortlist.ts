@@ -1,11 +1,9 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   purchaseShortcode,
   vendorAccountShortcode,
   vendorShortcode,
 } from "@cubby/schemas/identifiers";
-import { gapWorkClass } from "@cubby/schemas/kernel/stage";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import {
   type RetailerShortlistInput,
@@ -67,19 +65,10 @@ export async function readRetailerShortlist(
     ? sql`AND (v."orderEvidence" IS NULL OR v."orderEvidence" <> ${sqlEnumConstant(vendorOrderEvidence, vendorOrderEvidence.enum.not_expected)})`
     : sql`AND (v."orderEvidence" IS NULL OR v."orderEvidence" = ${sqlEnumConstant(vendorOrderEvidence, vendorOrderEvidence.enum.online_account)})`;
 
-  const purchaseEntity = sqlEnumConstant(
-    entitySchema,
-    entitySchema.enum.purchase,
-  );
   const vendorRole = sqlEnumConstant(
     expenseEconomicRoleSchema,
     expenseEconomicRoleSchema.enum.vendor,
   );
-  const evidenceWait = sqlEnumConstant(
-    gapWorkClass,
-    gapWorkClass.enum.evidence_wait,
-  );
-  const agentWork = sqlEnumConstant(gapWorkClass, gapWorkClass.enum.agent_work);
 
   const result = await q.execute<ShortlistPurchaseRow>(sql`
     WITH candidate_purchases AS (
@@ -95,13 +84,7 @@ export async function readRetailerShortlist(
         p.date::text AS "purchaseDate",
         p."orderId" AS "orderNumber",
         p."displayLabel" AS description,
-        EXISTS (
-          SELECT 1 FROM "WorkItem" w
-          WHERE w.entity = ${purchaseEntity}
-            AND w."entityId" = p.id
-            AND w."scopeKind" = 'purchaseEvent'
-            AND w."workClass" IN (${evidenceWait}, ${agentWork})
-        ) AS "hasWorkItemGap",
+        false AS "hasWorkItemGap",
         coalesce(
           (SELECT sum(abs(e."costMinor"))::bigint FROM "Expense" e
             WHERE e."purchaseId" = p.id
@@ -118,16 +101,7 @@ export async function readRetailerShortlist(
         ${evidenceFilter}
         AND NOT ${purchaseListsItemsSql("p")}
         AND NOT ${purchaseHasPrimaryDocumentSql("p")}
-        AND (
-          ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
-          OR EXISTS (
-            SELECT 1 FROM "WorkItem" w
-            WHERE w.entity = ${purchaseEntity}
-              AND w."entityId" = p.id
-              AND w."scopeKind" = 'purchaseEvent'
-              AND w."workClass" IN (${evidenceWait}, ${agentWork})
-          )
-        )
+        AND ${purchaseItemizationExpectationSql("p")} = ${sqlEnumConstant(itemizationExpectation, itemizationExpectation.enum.required)}
     )
     SELECT
       "vendorUuid"::text AS "vendorUuid",

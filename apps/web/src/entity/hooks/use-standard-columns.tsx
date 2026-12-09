@@ -6,8 +6,10 @@ import {
   machineryCostLabel,
   machineryEtaLabel,
 } from "@cubby/schemas/field-envelope-presentation";
-import { machineryListFields } from "@cubby/schemas/kernel/machinery";
-import type { KernelActor } from "@cubby/schemas/kernel/stage";
+import {
+  machineryListFields,
+  type RecordActor as KernelActor,
+} from "@cubby/schemas/field-provenance";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CellData } from "@tanstack/react-table";

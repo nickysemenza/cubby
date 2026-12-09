@@ -1,4 +1,4 @@
-import { machineryListFields } from "./kernel/machinery";
+import { machineryListFields } from "./field-provenance";
 import { z } from "zod";
 
 import { displayCoverField, displayImagesField } from "./display-images";

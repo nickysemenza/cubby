@@ -6,7 +6,10 @@ import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
 
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
-import { getScheduledMachineryPassRpc } from "~/server/machinery/client";
+import {
+  getCronGateStub,
+  readCronGateStatus,
+} from "~/server/machinery/cron-gate/client";
 import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
 
 export const DERIVED_SNAPSHOT_PASS = "derived.snapshot";
@@ -89,19 +92,22 @@ export function catchUpCursor(
   );
 }
 
-/** Published observation and resumable position live on HouseholdMachineryDO. */
+/** Published observation lives on CronGateDO (`derived-rebuild`). */
 export async function readSnapshotState(
   _db?: RepositoryQueryInput,
 ): Promise<SnapshotProgress> {
-  const entry = await getScheduledMachineryPassRpc(
-    DERIVED_SNAPSHOT_PASS,
-    DERIVED_SNAPSHOT_KEY,
-  );
-  const cursor = snapshotCursor(entry?.cursor);
-  const running = entry !== null && entry.state !== "idle";
+  const status = await readCronGateStatus(getCronGateStub()).catch(() => null);
+  const job = status?.jobs.find((entry) => entry.jobKey === "derived-rebuild");
+  const cursor = snapshotCursor(null);
   return snapshotProgress.parse({
     ...cursor,
-    running,
-    error: cursor.error ?? entry?.lastError ?? null,
+    startedAt: job?.lastStartedAtMs
+      ? new Date(job.lastStartedAtMs).toISOString()
+      : null,
+    finishedAt: job?.lastFinishedAtMs
+      ? new Date(job.lastFinishedAtMs).toISOString()
+      : null,
+    running: job?.lastStatus === "running",
+    error: job?.lastError ?? null,
   });
 }

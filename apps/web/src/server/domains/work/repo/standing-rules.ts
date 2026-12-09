@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { financialAccountSourceAliases } from "@cubby/schemas/financial-account-fields";
 import {
   financialAccountShortcode,
@@ -7,7 +8,6 @@ import {
   vendorShortcode,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
-import { decisionChannel, decisionKind } from "@cubby/schemas/kernel/stage";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -19,13 +19,15 @@ import type {
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { decision } from "~/server/db/tables/field-provenance";
 import { cashPurchaserSubject } from "~/server/domains/financial-account/policy/purchaser";
 import { updateFinancialAccount } from "~/server/domains/financial-account/repo/financial-account";
 import { updateVendorAccount } from "~/server/domains/vendor-account/repo/vendor-account";
 import { updateVendor } from "~/server/domains/vendor/repo/vendor";
-import { decide } from "~/server/kernel/api";
-import { withHouseholdWriteDatabase } from "~/server/kernel/household-write";
-import { isoText } from "~/server/kernel/sql-time";
+
+const isoText = (expr: ReturnType<typeof sql>) =>
+  sql`to_char(${expr} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 type Rule = z.output<typeof standingRule>;
 type RuleRef = z.output<typeof standingRuleRef>;
@@ -106,7 +108,7 @@ export async function removeStandingRule(
   member: LedgerPartyId,
   ref: RuleRef,
 ): Promise<boolean> {
-  return withHouseholdWriteDatabase(db, async (tx) => {
+  return withMoneyLock(db, async (tx) => {
     const [rule] = (
       await getDb(tx).execute<{
         roster: unknown;
@@ -125,14 +127,21 @@ export async function removeStandingRule(
     switch (ref.entity) {
       case "financialAccount":
         if (rule.field === "cashPurchaser") {
-          await decide(tx, actor, [
-            {
-              channel: "assignment",
+          await getDb(tx)
+            .insert(decision)
+            .values({
+              channel: decisionChannel.enum.assignment,
               subject: cashPurchaserSubject(rule.id),
+              slot: "purchaserId",
               field: "purchaserId",
-              kind: "none",
-            },
-          ]);
+              kind: decisionKind.enum.none,
+              actorKind: actor.agentId
+                ? "agent"
+                : actor.channel === "system"
+                  ? "system"
+                  : "member",
+              actorId: actor.agentId ?? actor.userId ?? null,
+            });
           break;
         }
         await updateFinancialAccount(

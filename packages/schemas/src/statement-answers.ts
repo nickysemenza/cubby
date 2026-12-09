@@ -12,7 +12,7 @@ export const STATEMENT_ANSWER_VERSIONS = {
 } as const;
 
 import { vendorShortcode } from "./identifier-fields";
-import { groupAnswer } from "./kernel/stage";
+import { groupAnswer } from "./field-provenance";
 
 export const STATEMENT_SELLER_RESEARCH = "researchStatementSeller";
 export const STATEMENT_SELLER_UNKNOWN = "waitForStatementSellerEvidence";

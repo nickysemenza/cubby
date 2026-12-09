@@ -14,7 +14,7 @@ import {
 import type { ShortcodeFor, ShortcodeType } from "@cubby/shared";
 import { z } from "zod";
 import { dataQuality } from "../data-quality-shape";
-import { kernelStage } from "../kernel/stage";
+import { recordStage as kernelStage } from "../field-provenance";
 import { sortDirection, listGroupByDimensionsSchema } from "../pagination";
 import {
   dataQualityCheckKind,

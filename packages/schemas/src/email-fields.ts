@@ -1,4 +1,4 @@
-import type { KernelStage } from "./kernel/stage";
+import type { RecordStage as KernelStage } from "./field-provenance";
 import { z } from "zod";
 import {
   entityIdSchema,

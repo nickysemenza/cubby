@@ -53,11 +53,11 @@ const clock = sql`statement_timestamp() AT TIME ZONE 'UTC'`;
 const memberCause = sqlEnumConstant(runCause, "member_request");
 const manualTrigger = sqlEnumConstant(runTrigger, "manual");
 const foregroundTrigger = sqlEnumConstant(runTrigger, "foreground");
-const runMemberRequestedSql = sql<boolean>`(${run.commitSeq} IS NOT NULL AND (
+const runMemberRequestedSql = sql<boolean>`(
   (${run.progress}->>${PASS_MEMBER_KEY}) IS NOT NULL
   OR ${run.cause} = ${memberCause}
   OR ${run.trigger} IN (${manualTrigger}, ${foregroundTrigger})
-))`;
+)`;
 
 /** One transaction-scoped advisory lock per mailbox serializes discovery admission. */
 export async function lockMailDiscoveryAdmission(
@@ -232,9 +232,7 @@ async function readMailboxDiscoveryRuns(
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
       memberRequested: runMemberRequestedSql,
       live: sql<boolean>`(${notDeleted(run)} AND ${run.retiredAt} IS NULL AND ${runHasLivePass(execution)})`,
-      admissionReady: sql<boolean>`CASE WHEN ${run.commitSeq} IS NOT NULL
-        THEN ${firstStartAtSql(clock, sql`NOT ${runMemberRequestedSql}`)} <= ${clock}
-        ELSE true END`,
+      admissionReady: sql<boolean>`(${firstStartAtSql(clock, sql`NOT ${runMemberRequestedSql}`)} <= ${clock})`,
       pageScopedKey: sql<
         string | null
       >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,

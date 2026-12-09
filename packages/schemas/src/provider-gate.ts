@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { kernelWaitCause } from "./kernel/machinery";
+import { waitCause as kernelWaitCause } from "./field-provenance";
 
 const count = z.int().nonnegative();
 const timestamp = z.iso.datetime();

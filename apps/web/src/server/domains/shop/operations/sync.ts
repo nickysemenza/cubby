@@ -14,21 +14,13 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, run } from "~/server/db/schema";
-import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
-import { definePass } from "~/server/kernel/declare";
-import { registerShopSyncDomainPorts } from "~/server/machinery/run/shop-sync-runner";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
-import { intakeShopOrder, relinkUnlinkedShopOrdersPage } from "./order-intake";
-
-registerShopSyncDomainPorts({
-  intakeShopOrder,
-  attachShopOrderLineThumbnails,
-});
+import { relinkUnlinkedShopOrdersPage } from "./order-intake";
 
 async function findActiveShopSync(
   db: Database,
@@ -202,37 +194,6 @@ export async function runDirectShopDiscovery(db: Database): Promise<void> {
       }
     }
   }
+  // Re-link durable unlinked ShopOrders when late email or bank evidence landed.
+  await relinkUnlinkedShopOrdersPage(db, null);
 }
-
-export const shopSyncPass = definePass({
-  name: "shop.discovery",
-  async run(db, raw, claim) {
-    const namespace = getShopAccountNamespace();
-    if (namespace) {
-      const members = await getDb(db)
-        .select({ party: ledgerParty.id, user: ledgerParty.userId })
-        .from(ledgerParty)
-        .where(
-          and(
-            notDeleted(ledgerParty),
-            eq(ledgerParty.kind, "member"),
-            isNotNull(ledgerParty.userId),
-          ),
-        );
-      for (const member of members) {
-        if (
-          member.user &&
-          (await namespace.getByName(member.party).status()).connected
-        ) {
-          const actor = buildActorContext(member.user, "system");
-          await claim.fenced((tx) =>
-            startShopSync(tx, actor, member.party, "incremental", true),
-          );
-        }
-      }
-    }
-    // Re-link durable unlinked ShopOrders when late email or bank evidence landed.
-    await relinkUnlinkedShopOrdersPage(db, null, claim);
-    return { cursor: raw, done: true };
-  },
-});

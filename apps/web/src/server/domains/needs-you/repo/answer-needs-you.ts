@@ -5,7 +5,6 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { decision } from "~/server/db/kernel-schema";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -15,6 +14,7 @@ import {
   purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,

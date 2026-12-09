@@ -52,7 +52,6 @@ export async function stopHostedRunWork(
     id: RunId;
     shortcode: string | null;
     purpose: RunPurpose;
-    commitSeq?: number | null;
     actorUserId: string | null;
     ledgerPartyId: string | null;
   },

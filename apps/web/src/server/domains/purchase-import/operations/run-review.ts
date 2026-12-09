@@ -30,7 +30,6 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   getDb,
-  runAfterCommit,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
@@ -54,8 +53,6 @@ import { failOperationsForRun } from "~/server/domains/run/repo/run-operation";
 import { requestHostedTurnRetirement } from "~/server/domains/run/repo/run-work-retirement";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { retryDoCall } from "~/server/lib/do-retry";
-import { getRunStub, hasRunActorBinding } from "~/server/machinery/client";
 
 import {
   completeSettledMailRun,
@@ -359,17 +356,6 @@ export type ExpireStaleRunsCursor = {
   id: string;
 };
 
-async function wakeSettledRunActor(runId: RunId): Promise<void> {
-  if (!hasRunActorBinding()) return;
-  const stub = getRunStub(runId);
-  if (!stub) return;
-  await retryDoCall(() => stub.wake("neon_settled"), {
-    maxAttempts: 2,
-  }).catch(() => {
-    // SILENT: Best-effort wake so RunDO tears down promptly; its alarm also observes Neon settlement.
-  });
-}
-
 /**
  * Bounded page of stale-Run expiry. Activity is the newest of the Run row, its
  * operations and progress reports. Agent settlement retains its Mail/photo
@@ -397,7 +383,6 @@ export async function expireStaleRunsPage(
       purpose: runTable.purpose,
       generation: runTable.dispatchEventId,
       agentSessionId: runTable.agentSessionId,
-      commitSeq: runTable.commitSeq,
       updatedAt: sql<string>`${runTable.updatedAt}::text`,
     })
     .from(runTable)
@@ -435,9 +420,6 @@ export async function expireStaleRunsPage(
           detail: "No coordinator activity for two hours",
         });
         reconciled = result.reconciled;
-        if (reconciled && run.commitSeq !== null && hasRunActorBinding()) {
-          await runAfterCommit(db, () => wakeSettledRunActor(run.id));
-        }
       } else {
         reconciled = await withTransactionDatabase(
           db,
@@ -446,7 +428,6 @@ export async function expireStaleRunsPage(
             const [locked] = await database
               .select({
                 generation: runTable.dispatchEventId,
-                commitSeq: runTable.commitSeq,
               })
               .from(runTable)
               .where(eq(runTable.id, run.id))
@@ -467,11 +448,6 @@ export async function expireStaleRunsPage(
             });
             if (failed) {
               await failOperationsForRun(database, run.id, detail);
-              if (locked.commitSeq !== null && hasRunActorBinding()) {
-                await runAfterCommit(transactionDb, () =>
-                  wakeSettledRunActor(run.id),
-                );
-              }
             }
             return failed;
           },

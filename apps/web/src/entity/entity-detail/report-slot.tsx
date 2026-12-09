@@ -210,7 +210,7 @@ const TABLE_STATUS_STAGE = {
   not_reached: "waiting",
 } as const satisfies Record<
   ReportRowState,
-  import("@cubby/schemas/kernel/stage").KernelStage
+  import("@cubby/schemas/field-provenance").RecordStage
 >;
 
 type TableBlock = Extract<ReportBlock, { kind: "table" }>;

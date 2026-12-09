@@ -52,7 +52,6 @@ const QUALITY_CATEGORIES = new Set([
   "transactionImport",
   "vendor",
   "vendorAccount",
-  "workItem",
   "workQueue",
 ]);
 
@@ -90,7 +89,6 @@ const PULSE_CATEGORIES = new Set([
   "shopOrder",
   "sourceTransactionRecord",
   "task",
-  "workItem",
   "workQueue",
 ]);
 

@@ -230,13 +230,7 @@ export async function loadStoredDerived(
     )}) AS declared(key, reconciler))
     SELECT i.id AS "entityId", k.key, v.value,
            ${options.includeEvidence ? sql`v."decidedBy"` : sql`v."decidedBy" - ${storedFieldDecision.keyof().enum.evidence}`} AS "decidedBy", v."computedAt",
-           CASE
-             WHEN k.reconciler IS NULL THEN false
-             ELSE EXISTS (
-               SELECT 1 FROM "ScopeDirty" d
-               WHERE d."scopeKind" = k.reconciler AND d."scopeKey" = i.id::text
-             )
-           END AS stale
+           false AS stale
       FROM unnest(${uuidArrayParam(ids)}) AS i(id)
      CROSS JOIN keys k
       LEFT JOIN LATERAL (

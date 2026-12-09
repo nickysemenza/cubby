@@ -260,10 +260,6 @@ export const getAiResponseCacheNamespace = () =>
   currentEnv()?.AI_RESPONSE_CACHE;
 export const getShopAccountNamespace = () => currentEnv()?.SHOP_ACCOUNT;
 export const getChatGptPlanNamespace = () => currentEnv()?.CHATGPT_PLAN;
-export const getHouseholdMachineryNamespace = () =>
-  currentEnv()?.HOUSEHOLD_MACHINERY;
-export const getProviderGateNamespace = () => currentEnv()?.PROVIDER_GATE;
-export const getRunNamespace = () => currentEnv()?.RUN;
 export const getCronGateNamespace = () => currentEnv()?.CRON_GATE;
 
 export const getAiGatewayEgress = (gatewayId: string) =>

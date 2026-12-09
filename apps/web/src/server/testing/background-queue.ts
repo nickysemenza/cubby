@@ -27,12 +27,12 @@ import {
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
-import { runDispatchedPass, runProductionKernel } from "~/server/kernel/api";
-import { productionKernel } from "~/server/kernel/kernel";
-import { kernelNextSql } from "~/server/kernel/runner";
-import { withHostedRunExecution } from "~/server/machinery/run/fence";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
-import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
+import {
+  parseBackgroundJobMessage,
+  type BackgroundJobMessage,
+} from "~/server/worker/background-jobs";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 /** Database-only journeys have no Worker binding; configured USDA fixtures retain their exact port. */
@@ -222,44 +222,48 @@ export async function drainRecipeRefreshJobs(
   });
 }
 
-/** Permits wake the kernel; persisted Ask rows and HouseholdMachineryDO own work. */
+/** Direct v4 BACKGROUND_QUEUE capture and deterministic drain for tests (ADR 0036). */
 export function captureBackgroundQueue() {
-  const messages: BackgroundTaskMessage[] = [];
+  const messages: (BackgroundTaskMessage | BackgroundJobMessage)[] = [];
   const freshness = new DatabaseFreshnessFake();
-  const machinery = new HouseholdMachineryFake();
+  const enqueueOne = (body: unknown) => {
+    const v4 = parseBackgroundJobMessage(body);
+    if (v4) {
+      messages.push(v4);
+      return;
+    }
+    const legacy = backgroundTaskMessageSchema.safeParse(body);
+    if (legacy.success) messages.push(legacy.data);
+  };
   setCfEnv(
     fromPartial<Env>({
       BACKGROUND_QUEUE: {
+        send: async (body: unknown) => {
+          enqueueOne(body);
+        },
         sendBatch: async (batch: Iterable<{ body: unknown }>) => {
-          for (const { body } of batch)
-            messages.push(backgroundTaskMessageSchema.parse(body));
+          for (const { body } of batch) enqueueOne(body);
         },
       },
       DB_FRESHNESS: freshness.namespace,
-      HOUSEHOLD_MACHINERY: machinery.namespace,
     }),
   );
   return {
     messages,
     freshness,
-    machinery,
     async drain(
       db: Database,
       options: { maxTasks?: number } = {},
     ): Promise<number> {
-      const { ran } = await runProductionKernel(db, {
-        budgetMs: options.maxTasks ?? 20_000,
-      });
-      let total = ran;
-      const { registry } = await productionKernel();
-      for (let round = 0; round < 10; round++) {
-        const due = machinery.claimDuePasses();
-        if (!due.length) break;
-        for (const target of due) {
-          if (await runDispatchedPass(db, registry, target)) total++;
-        }
+      const limit = options.maxTasks ?? 200;
+      let total = 0;
+      while (messages.length > 0 && total < limit) {
+        const next = messages.shift();
+        const v4 = parseBackgroundJobMessage(next);
+        if (!v4) continue;
+        await executeBackgroundJobV4(db, v4);
+        total += 1;
       }
-      messages.length = 0;
       return total;
     },
     restore: () => setCfEnv(undefined),
@@ -279,41 +283,22 @@ export async function withTestRunExecution<T>(
 ): Promise<T> {
   const rows = (
     await repositoryQueries(db).execute<{
-      commitSeq: number | null;
       attempt: number | null;
     }>(
-      sql`SELECT "commitSeq", (progress->>'attempt')::int AS attempt FROM "Run" WHERE id = ${runId}::uuid`,
+      sql`SELECT (progress->>'attempt')::int AS attempt FROM "Run" WHERE id = ${runId}::uuid`,
     )
   ).rows;
   const row = rows[0];
   const generation = options.generation ?? Math.max(1, row?.attempt ?? 1);
-  if (row && row.commitSeq === null) {
+  if (row && row.attempt === null) {
     await repositoryQueries(db).execute(
-      sql`UPDATE "Run" SET "commitSeq" = 0, progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int) WHERE id = ${runId}::uuid`,
+      sql`UPDATE "Run" SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('attempt', ${generation}::int) WHERE id = ${runId}::uuid`,
     );
   }
-  return withHostedRunExecution(
-    {
-      runId,
-      generation,
-      memberRequested: options.memberRequested ?? true,
-      attempts: options.attempts ?? 0,
-      isCancelled: options.isCancelled ?? (() => false),
-    },
-    () => work(generation),
-  );
+  return work(generation);
 }
 
-/**
- * Whether a runner claim would select any kernel work now or at a known time,
- * read with the claim statements' own predicates. A write sends a queue permit
- * exactly when it leaves such work (ADR 0029 section 7).
- */
-export async function hasClaimableWork(db: Database): Promise<boolean> {
-  const { rows } = await repositoryQueries(db).execute<{
-    claimable: boolean;
-  }>(
-    sql`SELECT (${await kernelNextSql((await productionKernel()).registry)}) IS NOT NULL AS claimable`,
-  );
-  return rows[0]?.claimable ?? false;
+/** Legacy kernel check retained as a no-op stub for tests migrating off kernel polling. */
+export async function hasClaimableWork(_db: Database): Promise<boolean> {
+  return false;
 }

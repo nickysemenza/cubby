@@ -503,7 +503,6 @@ async function createDiscoveryPasses(
             .set({
               status: "paused",
               endedAt: null,
-              commitSeq: 0,
               failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
               dispatchError:
                 "Mail discovery is queued for shared search capacity",
@@ -1686,7 +1685,6 @@ async function releaseDiscoveryRoster(
       and(
         eq(runTable.id, previous.id),
         eq(runTable.status, "completed"),
-        sql`NOT EXISTS (SELECT 1 FROM "AskScope" s WHERE s."runId" = ${runTable.id})`,
         sql`NOT EXISTS (SELECT 1 FROM "RunStep" s WHERE s."runId" = ${runTable.id})`,
       ),
     );

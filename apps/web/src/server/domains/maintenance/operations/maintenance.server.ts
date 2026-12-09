@@ -117,28 +117,11 @@ function validateMcpDoName(
   binding: DoSqlOut["binding"],
   name: string,
 ): string | null {
-  if (binding === "HOUSEHOLD_MACHINERY" && name !== "household") {
-    return 'HOUSEHOLD_MACHINERY expects name "household".';
-  }
-  if (
-    binding === "PROVIDER_GATE" &&
-    !/^(?:shop|gmail|ai|caldav):[A-Za-z0-9_-]{1,120}$/u.test(name)
-  ) {
-    return "PROVIDER_GATE expects name formatted as <provider>:<scopeKey>.";
-  }
   if (
     binding === "PURCHASE_IMPORT_RUN" &&
     !/^import-run:[A-Za-z0-9_-]{1,120}$/u.test(name)
   ) {
     return "PURCHASE_IMPORT_RUN expects name formatted as import-run:<runId>.";
-  }
-  if (
-    binding === "RUN" &&
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
-      name,
-    )
-  ) {
-    return "RUN expects a Run UUID as name.";
   }
   return null;
 }

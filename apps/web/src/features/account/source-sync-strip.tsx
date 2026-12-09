@@ -1,4 +1,4 @@
-import type { KernelStage } from "@cubby/schemas/kernel/stage";
+import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 

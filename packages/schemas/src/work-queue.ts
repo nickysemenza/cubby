@@ -1,4 +1,4 @@
-import { gapCause } from "./kernel/stage";
+import { gapCause } from "./field-provenance";
 import { z } from "zod";
 
 import { incompleteWorkDiagnosticSource } from "./work-diagnostic-facts";

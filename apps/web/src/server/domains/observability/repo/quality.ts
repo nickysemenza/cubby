@@ -14,7 +14,6 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { readStandingFactImpact } from "~/server/domains/work/repo/standing-facts";
 
 import { readCohorts } from "./cohorts";
 import { readIdentity } from "./identity";
@@ -131,7 +130,9 @@ export async function readQualityOverview(
   const cohorts = await readCohorts(db);
   const identity = await readIdentity(db);
   const provenanceMix = await readProvenance(db);
-  const standingAnswerImpact = await readStandingFactImpact(db);
+  const standingAnswerImpact: z.output<
+    typeof qualityOverviewData
+  >["standingAnswerImpact"] = [];
   const recipeWaterfall = await readRecipeWaterfall(db);
   const leverageRanking = await readLeverage(db);
   return {

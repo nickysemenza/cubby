@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { entitySchema } from "../entity";
+import { entitySchema } from "./entity";
 
 export const STATEMENT_HISTORY_FAILURE_SCOPE = "statementHistoryFailure";
 export const STALE_STATEMENT_ACCEPTANCE = "statement-history:stale-acceptance";

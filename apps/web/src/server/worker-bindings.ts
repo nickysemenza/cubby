@@ -13,9 +13,6 @@ import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 // config-runtime-boundary.test.ts checks the entry module's actual re-export names.
 import type { DurableSqlRpc, DurableSqlEntrypointRpc } from "./durable-sql-rpc";
 import type { CronGateRpc } from "./machinery/cron-gate/rpc";
-import type { HouseholdMachineryRpc } from "./machinery/household/rpc";
-import type { ProviderGateRpc } from "./machinery/provider-gate/rpc";
-import type { RunActorRpc } from "./machinery/run/rpc";
 
 export type AiResponseCacheDurableObject = AiResponseCacheRpc &
   DurableSqlRpc &
@@ -37,15 +34,6 @@ export type PurchaseImportRunAgent = PurchaseImportRunAgentRpc &
   DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type UsdaReleaseDurableObject = UsdaReleaseRpc &
-  DurableSqlRpc &
-  Rpc.DurableObjectBranded;
-export type HouseholdMachineryDurableObject = HouseholdMachineryRpc &
-  DurableSqlRpc &
-  Rpc.DurableObjectBranded;
-export type ProviderGateDurableObject = ProviderGateRpc &
-  DurableSqlRpc &
-  Rpc.DurableObjectBranded;
-export type RunDurableObject = RunActorRpc &
   DurableSqlRpc &
   Rpc.DurableObjectBranded;
 export type CronGateDurableObject = CronGateRpc & Rpc.DurableObjectBranded;
@@ -70,9 +58,6 @@ export interface WorkerRpc {
   ImageProcessingDurableObject: ImageProcessingDurableObject;
   PurchaseImportRunAgent: PurchaseImportRunAgent;
   UsdaReleaseDurableObject: UsdaReleaseDurableObject;
-  HouseholdMachineryDurableObject: HouseholdMachineryDurableObject;
-  ProviderGateDurableObject: ProviderGateDurableObject;
-  RunDurableObject: RunDurableObject;
   CronGateDurableObject: CronGateDurableObject;
 }
 

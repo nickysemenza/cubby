@@ -11,10 +11,7 @@ import {
 import type { Database } from "~/server/db/database";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
-import {
-  hostedTurnCanPublish,
-  PURCHASE_AGENT_TURN_FEATURE,
-} from "~/server/domains/run/repo/run-work-retirement";
+import { PURCHASE_AGENT_TURN_FEATURE } from "~/server/domains/run/repo/run-work-retirement";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
 const agentTurnResponse = z.object({
@@ -30,7 +27,6 @@ export const agentTurnAsk = {
   label: PURCHASE_AGENT_TURN_FEATURE,
   producer: "model" as const,
   hosted: true,
-  canPublish: hostedTurnCanPublish,
   promptVersion: "1",
   input: z.object({
     runId: z.uuid(),

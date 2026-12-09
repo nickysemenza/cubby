@@ -50,17 +50,9 @@ export const testWorker = defineWorker({
       worker: "cubby-calendar-test",
       exportName: "PurchaseImportRunAgent",
     }),
-    HOUSEHOLD_MACHINERY: bindings.durableObject({
+    CRON_GATE: bindings.durableObject({
       worker: "cubby-calendar-test",
-      exportName: "HouseholdMachineryDurableObject",
-    }),
-    PROVIDER_GATE: bindings.durableObject({
-      worker: "cubby-calendar-test",
-      exportName: "ProviderGateDurableObject",
-    }),
-    RUN: bindings.durableObject({
-      worker: "cubby-calendar-test",
-      exportName: "RunDurableObject",
+      exportName: "CronGateDurableObject",
     }),
     LOADER: bindings.workerLoader(),
   },
@@ -77,12 +69,7 @@ export const testWorker = defineWorker({
     ShopAccountDurableObject: { type: "durable-object", storage: "sqlite" },
     UsdaReleaseDurableObject: { type: "durable-object", storage: "sqlite" },
     PurchaseImportRunAgent: { type: "durable-object", storage: "sqlite" },
-    HouseholdMachineryDurableObject: {
-      type: "durable-object",
-      storage: "sqlite",
-    },
-    ProviderGateDurableObject: { type: "durable-object", storage: "sqlite" },
-    RunDurableObject: { type: "durable-object", storage: "sqlite" },
+    CronGateDurableObject: { type: "durable-object", storage: "sqlite" },
   },
 });
 

@@ -23,14 +23,16 @@ import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/server/domains/purchase-money/repo/fulfillment-graph";
 import { linkShipmentsByOrderIdPage } from "~/server/domains/shipment/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/server/domains/shop/operations/order-intake";
-import { PassPageBudgetError } from "~/server/kernel/api";
-import type { Claim, PassResult } from "~/server/kernel/declare";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
 } from "~/server/worker/background-jobs";
-import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
+import type {
+  DirectPageClaim,
+  DirectPageResult,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 
 const log = createLogger("catch-up");
 const ORPHAN_HOSTED_RUN_AGE_MS = 2 * 60_000;
@@ -110,8 +112,8 @@ export async function retireCoordinators(db: Database, before: Date) {
 export async function discoverPurchases(
   db: Database,
   raw: PageJson | null,
-  claim: Claim,
-): Promise<PassResult> {
+  claim: DirectPageClaim,
+): Promise<DirectPageResult> {
   if (!gmailOAuthConfigured()) {
     log.info("Gmail discovery skipped: Google OAuth is not configured");
     return { cursor: raw, done: true };
@@ -126,119 +128,113 @@ export async function discoverPurchases(
       retained: retainedAdmissionCursor.nullable().default(null),
     })
     .parse(raw ?? {});
-  try {
-    if (
-      !cursor.emailAfter &&
-      !cursor.retained &&
-      !cursor.shopOrderAfter &&
-      !cursor.shipmentEmailAfter &&
-      !cursor.productsConverged
-    ) {
-      const shipmentAfter = await linkShipmentsByOrderIdPage(
-        db,
-        cursor.shipmentAfter
-          ? parseEntityId("shipment", cursor.shipmentAfter)
-          : null,
-        claim,
-      );
-      if (shipmentAfter)
-        return {
-          cursor: {
-            emailAfter: null,
-            shipmentAfter,
-            shopOrderAfter: null,
-            shipmentEmailAfter: null,
-            productsConverged: false,
-          },
-          done: false,
-        };
-    }
-    if (
-      !cursor.emailAfter &&
-      !cursor.retained &&
-      !cursor.shipmentEmailAfter &&
-      !cursor.productsConverged
-    ) {
-      const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
-        db,
-        cursor.shopOrderAfter
-          ? parseEntityId("shopOrder", cursor.shopOrderAfter)
-          : null,
-        claim,
-      );
-      if (shopOrderAfter)
-        return {
-          cursor: {
-            emailAfter: null,
-            shipmentAfter: null,
-            shopOrderAfter,
-            shipmentEmailAfter: null,
-            productsConverged: false,
-          },
-          done: false,
-        };
-    }
-    if (!cursor.emailAfter && !cursor.retained && !cursor.productsConverged) {
-      const shipmentEmailAfter =
-        await dirtyUnsettledEmailsForLinkedShipmentsPage(
-          db,
-          cursor.shipmentEmailAfter
-            ? parseEntityId("email", cursor.shipmentEmailAfter)
-            : null,
-        );
-      if (shipmentEmailAfter)
-        return {
-          cursor: {
-            emailAfter: null,
-            shipmentAfter: null,
-            shopOrderAfter: null,
-            shipmentEmailAfter,
-            productsConverged: false,
-          },
-          done: false,
-        };
-      const converged = await convergePhotoPurchaseDuplicatesPage(db);
-      if (converged.merged > 0 && converged.remaining > 0)
-        return {
-          cursor: {
-            emailAfter: null,
-            shipmentAfter: null,
-            shopOrderAfter: null,
-            shipmentEmailAfter: null,
-            productsConverged: false,
-          },
-          done: false,
-        };
-    }
-    const pending = await importPendingEmails(db, {
-      after: cursor.emailAfter,
-      learnSenders: true,
-      resume: cursor.retained,
+  if (
+    !cursor.emailAfter &&
+    !cursor.retained &&
+    !cursor.shopOrderAfter &&
+    !cursor.shipmentEmailAfter &&
+    !cursor.productsConverged
+  ) {
+    const shipmentAfter = await linkShipmentsByOrderIdPage(
+      db,
+      cursor.shipmentAfter
+        ? parseEntityId("shipment", cursor.shipmentAfter)
+        : null,
       claim,
-    });
-    return {
-      cursor: {
-        emailAfter: pending.after,
-        shipmentAfter: null,
-        shopOrderAfter: null,
-        shipmentEmailAfter: null,
-        productsConverged: true,
-        ...(pending.resume ? { retained: pending.resume } : {}),
-      },
-      done: !pending.after && !pending.resume,
-      ...(pending.errors.length
-        ? {
-            itemError: new AggregateError(
-              pending.errors,
-              "Retained Email admission failed.",
-            ),
-          }
-        : {}),
-    };
-  } catch (error) {
-    if (!(error instanceof PassPageBudgetError)) throw error;
-    return { cursor, done: false };
+    );
+    if (shipmentAfter)
+      return {
+        cursor: {
+          emailAfter: null,
+          shipmentAfter,
+          shopOrderAfter: null,
+          shipmentEmailAfter: null,
+          productsConverged: false,
+        },
+        done: false,
+      };
   }
+  if (
+    !cursor.emailAfter &&
+    !cursor.retained &&
+    !cursor.shipmentEmailAfter &&
+    !cursor.productsConverged
+  ) {
+    const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
+      db,
+      cursor.shopOrderAfter
+        ? parseEntityId("shopOrder", cursor.shopOrderAfter)
+        : null,
+      claim,
+    );
+    if (shopOrderAfter)
+      return {
+        cursor: {
+          emailAfter: null,
+          shipmentAfter: null,
+          shopOrderAfter,
+          shipmentEmailAfter: null,
+          productsConverged: false,
+        },
+        done: false,
+      };
+  }
+  if (!cursor.emailAfter && !cursor.retained && !cursor.productsConverged) {
+    const shipmentEmailAfter = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+      db,
+      cursor.shipmentEmailAfter
+        ? parseEntityId("email", cursor.shipmentEmailAfter)
+        : null,
+    );
+    if (shipmentEmailAfter)
+      return {
+        cursor: {
+          emailAfter: null,
+          shipmentAfter: null,
+          shopOrderAfter: null,
+          shipmentEmailAfter,
+          productsConverged: false,
+        },
+        done: false,
+      };
+    const converged = await convergePhotoPurchaseDuplicatesPage(db);
+    if (converged.merged > 0 && converged.remaining > 0)
+      return {
+        cursor: {
+          emailAfter: null,
+          shipmentAfter: null,
+          shopOrderAfter: null,
+          shipmentEmailAfter: null,
+          productsConverged: false,
+        },
+        done: false,
+      };
+  }
+  const pending = await importPendingEmails(db, {
+    after: cursor.emailAfter,
+    learnSenders: true,
+    resume: cursor.retained,
+    claim,
+  });
+  return {
+    cursor: {
+      emailAfter: pending.after,
+      shipmentAfter: null,
+      shopOrderAfter: null,
+      shipmentEmailAfter: null,
+      productsConverged: true,
+      ...(pending.resume ? { retained: pending.resume } : {}),
+    },
+    done: !pending.after && !pending.resume,
+    ...(pending.errors.length
+      ? {
+          itemError: new AggregateError(
+            pending.errors,
+            "Retained Email admission failed.",
+          ),
+        }
+      : {}),
+  };
 }
 
 /**

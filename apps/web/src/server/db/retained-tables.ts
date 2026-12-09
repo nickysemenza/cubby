@@ -3,18 +3,6 @@ export {
   qualitySnapshotCohort,
 } from "./observability-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
-export {
-  ask,
-  askScope,
-  drift,
-  evidenceBinding,
-  manualEntry,
-  recordKey,
-  scopeDirty,
-  scopeState,
-  statementHistorySelection,
-  workItem,
-} from "./kernel-schema";
 export { answer, decision } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";

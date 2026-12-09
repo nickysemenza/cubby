@@ -10,7 +10,7 @@ import {
 import { withQuiet } from "./select-control-options.js";
 import type { ColorToken, EnumIcon } from "@cubby/shared/enum-palette";
 import { sentenceCase } from "@cubby/shared/text-case";
-import type { KernelStage } from "../kernel/stage";
+import type { RecordStage as KernelStage } from "../field-provenance";
 import { z } from "zod";
 import { dateTime } from "../codec";
 import {
@@ -1567,8 +1567,6 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       // Stable queue generation; duplicate and late deliveries are fenced to it.
       { key: "dispatchEventId", kind: "text" },
-      // Monotonic commit sequence fenced by RunDurableObject; NULL when Pass-hosted.
-      { key: "commitSeq", kind: "integer" },
       { key: "agentSessionId", kind: "text" },
       // Caller attribution for the work the run groups (see `ActorContext`).
       {

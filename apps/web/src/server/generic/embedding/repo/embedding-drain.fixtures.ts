@@ -1,111 +1,63 @@
 import type { SearchableEntityRef } from "@cubby/schemas/search";
-import { fromPartial } from "@total-typescript/shoehorn";
 
-import {
-  getCoordinatorHostEnv,
-  getHouseholdMachineryNamespace,
-  withCfEnv,
-} from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   countUnembeddedSearchDocuments,
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
-import { HouseholdMachineryFake } from "~/server/testing/household-machinery";
+import type {
+  DirectPageClaim,
+  PageJson,
+} from "~/server/workflows/background-tasks/direct-page";
 import {
   scheduleEmbeddingSync,
   type EmbeddingRefreshPort,
 } from "~/server/workflows/background-tasks/embedding";
 
-const fallbackMachinery = new WeakMap<Database, HouseholdMachineryFake>();
+import { syncEmbeddings } from "../service/embedding-sync";
 
-function resolveMachinery(db: Database): {
-  fake: HouseholdMachineryFake;
-  bound: boolean;
-} {
-  const existing = getHouseholdMachineryNamespace()?.getByName("household");
-  if (existing instanceof HouseholdMachineryFake) {
-    return { fake: existing, bound: true };
-  }
-  let fake = fallbackMachinery.get(db);
-  if (!fake) {
-    fake = new HouseholdMachineryFake();
-    fallbackMachinery.set(db, fake);
-  }
-  return { fake, bound: false };
+function makeDirectClaim(db: Database): DirectPageClaim {
+  const controller = new AbortController();
+  return {
+    deadline: new Date(Date.now() + 25_000),
+    signal: controller.signal,
+    fence: async () => {},
+    renew: async () => true,
+    fenced: async (work) =>
+      withTransaction(db, async (tx) => work(databaseForTransaction(tx))),
+  };
 }
 
-function withMachinery<T>(
-  fake: HouseholdMachineryFake,
-  bound: boolean,
-  run: () => Promise<T>,
-): Promise<T> {
-  return bound
-    ? run()
-    : withCfEnv(
-        fromPartial<Env>({
-          ...getCoordinatorHostEnv(),
-          HOUSEHOLD_MACHINERY: fake.namespace,
-        }),
-        run,
-      );
-}
-
-/** Publish search documents and schedule the singleton `embedding.sync` pass. */
+/** Publish search documents and schedule the direct embedding sync job. */
 export async function markEmbeddingFixture(
   db: Database,
   refs: readonly SearchableEntityRef[],
 ) {
-  const { fake, bound } = resolveMachinery(db);
-  const run = async () => {
-    const prepared = await prepareSearchDocuments(db, refs);
-    await publishPreparedSearchDocuments(db, prepared);
-    await scheduleEmbeddingSync(db);
-  };
-  return withMachinery(fake, bound, run);
+  const prepared = await prepareSearchDocuments(db, refs);
+  await publishPreparedSearchDocuments(db, prepared);
+  await scheduleEmbeddingSync(db);
 }
 
-/** Run the singleton `embedding.sync` pass with only provider and vector storage faked. */
+/** Run `syncEmbeddings` directly in pages with only provider and vector storage faked. */
 export async function advanceEmbeddingFixture(
   db: Database,
   port: EmbeddingRefreshPort,
 ) {
-  const { createKernel } = await import("~/server/kernel/kernel");
-  const { defineModule } = await import("~/server/kernel/declare");
-  const { runDispatchedPass } = await import("~/server/kernel/api");
-  const { EMBEDDING_SYNC_PASS, embeddingSyncPass } =
-    await import("~/server/generic/embedding/module");
-  const { syncEmbeddings } = await import("../service/embedding-sync");
-  const { fake, bound } = resolveMachinery(db);
-  const run = async () => {
-    const kernel = createKernel([
-      defineModule({
-        name: "embedding",
-        passes: [
-          {
-            ...embeddingSyncPass,
-            run: (d, cursor, claim) => syncEmbeddings(d, cursor, claim, port),
-          },
-        ],
-      }),
-    ]);
-    for (let page = 0; page < 10; page++) {
-      const row = fake.passes.get(`${EMBEDDING_SYNC_PASS}\u0000default`);
-      if (!row || row.state === "idle" || row.state === "failed") break;
-      row.state = "due";
-      row.routine = false;
-      row.admittedAt = new Date().toISOString();
-      row.nextDueAt = new Date().toISOString();
-      row.waitCause = null;
-      row.claimToken = null;
-      const due = fake.claimDuePasses();
-      const target = due.find((item) => item.name === EMBEDDING_SYNC_PASS);
-      if (!target) break;
-      await runDispatchedPass(db, kernel.registry, target);
+  let cursor: PageJson | null = null;
+  for (let page = 0; page < 10; page++) {
+    const claim = makeDirectClaim(db);
+    const result = await syncEmbeddings(db, cursor, claim, port);
+    if (result.publish) {
+      await claim.fenced(result.publish);
     }
-  };
-  return withMachinery(fake, bound, run);
+    cursor = result.cursor;
+    if (result.done) break;
+  }
 }
 
 export async function embedFixtures(

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { entitySchema } from "@cubby/schemas/entity";
 import type { FinancialTransactionSourceRef } from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
@@ -34,9 +33,7 @@ import {
   sourceTransactionRecord,
   financialEvidenceAlias,
   financialTransaction,
-  recordKey,
 } from "~/server/db/retained-tables";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
   financialEvidenceAmountMinor,
@@ -104,17 +101,10 @@ const occurrenceCodes = (refs: readonly SourceRef[]) =>
  * its reserved bank key.
  */
 export const financialSourceReferenceRows = sql`(
-  -- includes-deleted: event reservations and accepted history survive source tombstones.
+  -- includes-deleted: accepted history survives source tombstones.
   SELECT occurrence."acceptedTransactionId" AS owner,occurrence.source,occurrence.shortcode AS "externalId"
   FROM "SourceTransactionRecord" occurrence
   WHERE occurrence."acceptedTransactionId" IS NOT NULL
-  UNION ALL
-  SELECT bank."entityId",occurrence.source,occurrence.shortcode
-  FROM "RecordKey" bank JOIN "SourceTransactionRecord" occurrence
-    ON occurrence.id = CASE WHEN pg_input_is_valid(bank."scopeKey", ${"uuid"}) THEN bank."scopeKey"::uuid END
-    AND occurrence.id::text = bank."scopeKey" AND occurrence."acceptedTransactionId" IS NULL
-  WHERE bank."scopeKind" = 'bankEvent' AND bank.entity = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
-    AND bank."rejectedAt" IS NULL AND bank."mergedAt" IS NULL
   UNION
   SELECT alias."historicalTransactionId",alias.source,alias.value FROM "FinancialEvidenceAlias" alias
   WHERE alias."historicalTransactionId" IS NOT NULL AND ${notDeleted("alias")}
@@ -140,16 +130,7 @@ export async function financialSourceRefsFor(
     }>(sql`
       SELECT occurrence."acceptedTransactionId" AS "transactionId", occurrence.source, occurrence.shortcode AS "externalId"
       FROM ${sourceTransactionRecord} occurrence
-      WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})
-      UNION ALL
-      SELECT bank."entityId", occurrence.source, occurrence.shortcode
-      FROM ${recordKey} bank
-      JOIN ${sourceTransactionRecord} occurrence
-        ON occurrence.id = CASE WHEN pg_input_is_valid(bank."scopeKey", ${"uuid"}) THEN bank."scopeKey"::uuid END
-        AND occurrence.id::text = bank."scopeKey" AND occurrence."acceptedTransactionId" IS NULL
-      WHERE bank.entity = ${sqlEnumConstant(entitySchema, entitySchema.enum.financialTransaction)}
-        AND bank."entityId" = ANY(${uuidArrayParam(ids)}) AND bank."scopeKind" = 'bankEvent'
-        AND bank."rejectedAt" IS NULL AND bank."mergedAt" IS NULL`)
+      WHERE occurrence."acceptedTransactionId" = ANY(${uuidArrayParam(ids)})`)
   ).rows.map((row) => ({
     ...row,
     transactionId: parseEntityId("financialTransaction", row.transactionId),

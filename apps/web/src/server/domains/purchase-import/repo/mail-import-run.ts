@@ -1363,7 +1363,6 @@ export async function admitMailImport(
           clientKey,
           startedAt,
           dispatchEventId: crypto.randomUUID(),
-          commitSeq: 0,
           agentSessionId: importRunAgentIdentity(id, "mail_import"),
         });
         if (transferFrom) {

@@ -118,7 +118,6 @@ export async function assertPiWriteScope(
       party: run.ledgerPartyId,
       generation: run.dispatchEventId,
       purpose: run.purpose,
-      commitSeq: run.commitSeq,
     })
     .from(run)
     .where(
@@ -132,7 +131,6 @@ export async function assertPiWriteScope(
     .for("no key update");
   if (
     !owner ||
-    owner.commitSeq === null ||
     (owner.purpose !== "mail_import" && owner.purpose !== "photo_inventory") ||
     !delegation.generation ||
     owner.generation !== delegation.generation

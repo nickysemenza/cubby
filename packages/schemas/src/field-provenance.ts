@@ -65,6 +65,39 @@ export const recordStage = z.enum([
 ]);
 export type RecordStage = z.infer<typeof recordStage>;
 
+const ACTOR_PATTERN = /^(?:you|cubby|agent|time|source:[^\s].{0,79})$/u;
+export const recordActor = z
+  .string()
+  .regex(ACTOR_PATTERN, "Unknown record actor");
+export type RecordActor = z.infer<typeof recordActor>;
+
+export const machineryListFields = z.object({
+  attempts: z.number().int().nonnegative(),
+  costMicros: z.number().nonnegative(),
+  stage: recordStage,
+  nextActor: recordActor.nullable(),
+  firstGap: z.string().nullable(),
+  eta: z.iso.datetime().nullable(),
+});
+
+export const groupAnswer = z.object({
+  groupKey: z.string().regex(/^[a-f0-9]{64}$/u),
+  answerTarget: z.enum(["financialAccount", "vendor", "vendorAccount"]),
+  choice: z.string().min(1),
+  revision: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+export type GroupAnswer = z.infer<typeof groupAnswer>;
+
+export const gapCause = z.object({
+  reconciler: z.string(),
+  gapKind: z.enum(["evidence", "answer", "decision", "time", "unsupported"]),
+  workClass: z.enum(["member_hold", "evidence_wait", "agent_work"]),
+  holdKind: z
+    .enum(["duplicate", "settlement_conflict", "identity_ambiguity"])
+    .nullable(),
+  since: z.iso.datetime(),
+});
+
 export const FIELDS_SCOPE = "fields";
 export const QUALITY_SCOPE = "quality";
 

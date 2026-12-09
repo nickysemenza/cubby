@@ -6,11 +6,8 @@ export const durableSqlBinding = z.enum([
   "CALENDAR_FEED",
   "CHATGPT_PLAN",
   "DB_FRESHNESS",
-  "HOUSEHOLD_MACHINERY",
   "IMAGE_PROCESSING",
-  "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
-  "RUN",
   "SHOP_ACCOUNT",
   "USDA_RELEASE",
 ]);

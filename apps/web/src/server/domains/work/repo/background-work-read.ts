@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 
+import {
+  backgroundWork,
+  type BackgroundWork,
+} from "@cubby/schemas/background-work";
 import type { ActorContext } from "@cubby/schemas/context";
 import { ImageStatus } from "@cubby/schemas/image";
 import {
   imageProcessingJobKind,
   imageProcessingJobState,
 } from "@cubby/schemas/image-processing";
-import {
-  backgroundWork,
-  type BackgroundWork,
-} from "@cubby/schemas/kernel/background-work";
 import { RUN_ASK_OUTCOME_WAIT, runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";

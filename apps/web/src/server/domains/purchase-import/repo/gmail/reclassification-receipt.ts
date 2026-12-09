@@ -1,5 +1,5 @@
 import { emailReclassifyResult } from "@cubby/schemas/email-actions";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import { type Database } from "~/server/db/database";
@@ -93,10 +93,6 @@ export async function saveReclassificationReceipt(
       receipt: z.json().parse(receipt),
     })
     .onConflictDoNothing();
-  await getDb(db)
-    .execute(sql`UPDATE "AskScope" s SET receipt=${JSON.stringify(receipt)}::jsonb
-    WHERE s."runId"=${runId}::uuid AND EXISTS (SELECT 1 FROM "AskScope" record
-      WHERE record."askId"=s."askId" AND record."scopeKind"=${"record"} AND record."scopeKey"=${`email:${before.id}`})`);
 }
 
 /** Point lookup for one Email's durable receipt via the unique `key` index. */

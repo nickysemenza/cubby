@@ -199,7 +199,6 @@ export async function ensureRun(
     parentRunId: input.parentRunId ?? null,
     cause,
     attempt: 1,
-    commitSeq: useRunActor ? 0 : null,
     trigger,
     status: completed ? runStatus.enum.completed : runStatus.enum.running,
     startedAt: now,
@@ -234,7 +233,7 @@ export async function ensureRun(
       const actorPurpose = input.purpose;
       const actorInput = buildRunActorInput(row);
       const actorTrigger = toRunActorTrigger(row.trigger);
-      const commitSeqBase = row.commitSeq ?? 0;
+      const commitSeqBase = 0;
       const storedGeneration = readProgressAttempt(row.progress);
       await runAfterCommit(tx, async () => {
         await startOrResumeRunActor({

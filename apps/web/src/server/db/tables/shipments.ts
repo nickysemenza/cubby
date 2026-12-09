@@ -1,6 +1,6 @@
+import type { ProvenanceJson as KernelJson } from "@cubby/schemas/field-provenance";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type { ShipmentId } from "@cubby/schemas/identifiers";
-import type { KernelJson } from "@cubby/schemas/kernel/machinery";
 import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
 import type {
   ShipmentEvidenceSource,

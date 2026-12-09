@@ -209,18 +209,6 @@ export const productionWorker = defineWorker({
       worker: "cubby",
       exportName: "UsdaReleaseDurableObject",
     }),
-    HOUSEHOLD_MACHINERY: bindings.durableObject({
-      worker: "cubby",
-      exportName: "HouseholdMachineryDurableObject",
-    }),
-    PROVIDER_GATE: bindings.durableObject({
-      worker: "cubby",
-      exportName: "ProviderGateDurableObject",
-    }),
-    RUN: bindings.durableObject({
-      worker: "cubby",
-      exportName: "RunDurableObject",
-    }),
     CRON_GATE: bindings.durableObject({
       worker: "cubby",
       exportName: "CronGateDurableObject",
@@ -264,13 +252,13 @@ export const productionWorker = defineWorker({
       storage: "sqlite",
     }),
     HouseholdMachineryDurableObject: exports.durableObject({
-      storage: "sqlite",
+      state: "deleted",
     }),
     ProviderGateDurableObject: exports.durableObject({
-      storage: "sqlite",
+      state: "deleted",
     }),
     RunDurableObject: exports.durableObject({
-      storage: "sqlite",
+      state: "deleted",
     }),
     CronGateDurableObject: exports.durableObject({
       storage: "sqlite",

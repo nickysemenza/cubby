@@ -1,4 +1,4 @@
-import { backgroundWork } from "@cubby/schemas/kernel/background-work";
+import { backgroundWork } from "@cubby/schemas/background-work";
 import { needsYouListResponseSchema } from "@cubby/schemas/needs-you";
 import { healthDigest } from "@cubby/schemas/observability";
 import { scheduledJobs } from "@cubby/schemas/scheduled-jobs";

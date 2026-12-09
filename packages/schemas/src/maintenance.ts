@@ -121,10 +121,7 @@ export type RepairImageDimensionsInput = z.infer<
 >;
 
 const mcpDurableSqlBindingSchema = z.enum([
-  "HOUSEHOLD_MACHINERY",
-  "PROVIDER_GATE",
   "PURCHASE_IMPORT_RUN",
-  "RUN",
   "SHOP_ACCOUNT",
 ]);
 

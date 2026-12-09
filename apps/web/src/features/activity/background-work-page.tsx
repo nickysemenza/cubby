@@ -1,4 +1,4 @@
-import type { BackgroundWork } from "@cubby/schemas/kernel/background-work";
+import type { BackgroundWork } from "@cubby/schemas/background-work";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";

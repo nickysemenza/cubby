@@ -76,7 +76,7 @@ const stateOptions = [
   label: string;
   color?: import("@cubby/shared/enum-palette").ColorToken;
   glyph?: import("@cubby/shared/enum-palette").EnumIcon;
-  stage?: import("../kernel/stage").KernelStage;
+  stage?: import("../field-provenance").RecordStage;
 }[];
 
 /**

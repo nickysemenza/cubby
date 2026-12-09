@@ -27,9 +27,7 @@ const sharedServerModules = new Set([
   "domains/shop/operations/rpc.ts",
   "domains/shop/policy/read.ts",
   "domains/usda-release/operations/rpc.ts",
-  "machinery/household/rpc.ts",
-  "machinery/provider-gate/rpc.ts",
-  "machinery/run/rpc.ts",
+  "machinery/cron-gate/rpc.ts",
   "workflows/runs/contract.ts",
   "ai/gateway-egress-contract.ts",
   "worker-bindings.ts",
@@ -108,7 +106,6 @@ export async function checkTypecheckBoundaries(
   const owned = new Set(repositoryOwners.map((file) => resolve(app, file)));
   const shared = new Set(
     [
-      "kernel/context.ts",
       "db/db-observability.ts",
       "db/database.ts",
       "db/external-id-schema.ts",

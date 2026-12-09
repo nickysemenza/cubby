@@ -1,4 +1,4 @@
-import { kernelAuditProvenance } from "./kernel/machinery";
+import { auditProvenance as kernelAuditProvenance } from "./field-provenance";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { auditChannelSchema } from "./context";

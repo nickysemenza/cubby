@@ -7,12 +7,11 @@ import {
   type VendorAccountId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
   distinctWebsiteDomain,
-  senderAddress,
   vendorWebsiteDomain,
 } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -39,21 +38,12 @@ import { orderMail, runOperation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
   hydrateRetainedMailRow,
-  hydrateRetainedMailRows,
   retainedMailRowProjection,
   retainedMailJoin,
-  type RetainedMailRow,
   type RetainedMail,
 } from "~/server/domains/mail/repo/retained-mail";
 import { normalizeOrderKey } from "~/server/domains/purchase-money/policy/order-identity";
-import {
-  senderProofVendors,
-  senderProofVendor,
-} from "~/server/domains/purchase-money/repo/sender-vendors";
-import {
-  offerStandingFact,
-  standingFactKey,
-} from "~/server/domains/work/repo/standing-fact-keys";
+import { senderProofVendor } from "~/server/domains/purchase-money/repo/sender-vendors";
 import { resolveEntityIdentityById } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -400,156 +390,6 @@ export async function runVendorAccountFor(
     .for("share")
     .limit(1);
   return account?.id ?? null;
-}
-
-/**
- * Needs you's answers to a purchaser question: one per live household member
- * with a user, each recording that member's purchaser decision for the Email
- * at its current checksum. A verified seller and direct recipient can also
- * establish the standing answer from the original, regardless of when the
- * question was recorded.
- */
-type PurchaserQuestionAction = ReturnType<typeof offerStandingFact>;
-
-export async function purchaserQuestionActions(
-  db: Database,
-  shortcodes: readonly string[],
-  trackAccounts?: (keys: readonly string[]) => Promise<void>,
-): Promise<Map<string, PurchaserQuestionAction[]>> {
-  if (!shortcodes.length) return new Map();
-  const database = getDb(db);
-  const emails = await database
-    .select({
-      id: email.id,
-      shortcode: email.shortcode,
-      checksum: email.checksum,
-      original: retainedMailRowProjection,
-    })
-    .from(email)
-    .leftJoin(
-      orderMail,
-      and(retainedMailJoin, eq(orderMail.rawChecksum, email.checksum)),
-    )
-    .where(and(inArray(email.shortcode, [...shortcodes]), notDeleted(email)));
-  const [members, outcomes] = await Promise.all([
-    database
-      .select({
-        partyId: ledgerParty.id,
-        name: ledgerParty.name,
-        shortcode: ledgerParty.shortcode,
-        address: user.email,
-        addressVerified: user.emailVerified,
-      })
-      .from(ledgerParty)
-      .innerJoin(user, eq(user.id, ledgerParty.userId))
-      .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)))
-      .orderBy(ledgerParty.name, ledgerParty.id),
-    currentPurchaserQuestions(
-      db,
-      emails.map((row) => row.id),
-    ),
-  ]);
-  // SAFETY: A retained Mail id comes from the matched OrderMail row, so
-  // every required OrderMail column in the nested projection is present.
-  const originalRows = emails.flatMap((row) =>
-    row.original?.id && outcomes.get(row.id)?.checksum === row.checksum
-      ? [row.original as RetainedMailRow]
-      : [],
-  );
-  const originals: RetainedMail[] = await hydrateRetainedMailRows(originalRows);
-  const sellers = await senderProofVendors(
-    db,
-    originals.map((mail) => mail.sender),
-  );
-  const groups = new Map(
-    originals.flatMap((mail) => {
-      const address = senderAddress(mail.sender);
-      const seller = address ? sellers.get(address) : undefined;
-      const group = provePurchaserGroup(mail, members, seller?.id);
-      const recorded = outcomes.get(mail.emailId)?.purchaserGroup;
-      return group &&
-        (!recorded ||
-          (recorded.partyId === group.partyId &&
-            recorded.vendorId === group.vendorId))
-        ? [[mail.emailId, group] as const]
-        : [];
-    }),
-  );
-  await trackAccounts?.(
-    [...groups.values()].map(({ partyId, vendorId }) =>
-      standingFactKey("mailPurchaser", { partyId, vendorId }),
-    ),
-  );
-  const accounts = groups.size
-    ? await database
-        .select({
-          partyId: vendorAccount.ledgerPartyId,
-          vendorId: vendorAccount.vendorId,
-          updatedAt: vendorAccount.updatedAt,
-        })
-        .from(vendorAccount)
-        .where(
-          and(
-            inArray(vendorAccount.vendorId, [
-              ...new Set([...groups.values()].map((group) => group.vendorId)),
-            ]),
-            eq(vendorAccount.standingMailPurchaser, true),
-            notDeleted(vendorAccount),
-          ),
-        )
-    : [];
-  const standingByGroup = new Map(
-    accounts.map((account) => [
-      standingFactKey("mailPurchaser", account),
-      account,
-    ]),
-  );
-  const questions = new Map<string, PurchaserQuestionAction[]>();
-  for (const row of emails) {
-    if (!row.checksum) continue;
-    const outcome = outcomes.get(row.id);
-    const question = outcome?.checksum === row.checksum ? outcome : undefined;
-    const group = groups.get(row.id);
-    const standing = group
-      ? standingByGroup.get(standingFactKey("mailPurchaser", group))
-      : undefined;
-    if (standing && question && standing.updatedAt > question.completedAt) {
-      questions.set(row.shortcode, []);
-      continue;
-    }
-    questions.set(
-      row.shortcode,
-      members.flatMap((member): PurchaserQuestionAction[] => {
-        const exact: PurchaserQuestionAction = {
-          channel: "assignment",
-          kind: "set",
-          subject: `email:${row.id}`,
-          field: PURCHASER_DECISION_FIELD,
-          value: { partyId: member.partyId, checksum: row.checksum },
-          label: `Bought by ${member.name}`,
-        };
-        return question &&
-          group &&
-          !standing &&
-          member.partyId === group.partyId
-          ? [
-              offerStandingFact(
-                "mailPurchaser",
-                standingFactKey("mailPurchaser", group),
-                member.shortcode,
-                { questionId: question.id },
-                {
-                  subject: exact.subject,
-                  label: `Use ${member.name} for this seller's own mail`,
-                },
-              ),
-              exact,
-            ]
-          : [exact];
-      }),
-    );
-  }
-  return questions;
 }
 
 /** The retained original, its direct recipient and its proven seller define the group. */

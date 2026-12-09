@@ -1,5 +1,4 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { entitySchema } from "@cubby/schemas/entity";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
   parseEntityId,
@@ -1236,11 +1235,6 @@ export async function itemiseRecordedSourceOrder(
           AND (newer."createdAt", newer.id) > (
             SELECT observed."createdAt", observed.id FROM "SourceOrderObservation" observed WHERE observed.id = ${observation.id}
           )
-      ) AND NOT EXISTS (
-        SELECT FROM "RecordKey" owner
-        WHERE owner."scopeKind" = 'purchaseEvent' AND owner."scopeKey" = ${policyOrderEventKey(observation)}
-          AND owner.entity = ${entitySchema.enum.purchase} AND owner."mergedAt" IS NULL AND owner."rejectedAt" IS NULL
-          AND owner."entityId" <> ${target}
       ) AND NOT EXISTS (
         SELECT FROM ${acceptedOrdersForEmailSql(sql`${observation.emailId}`, sql`${ownerId}`)} accepted
         WHERE accepted.id = ${observation.id}

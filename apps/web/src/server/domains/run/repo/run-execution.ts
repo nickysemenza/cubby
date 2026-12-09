@@ -129,7 +129,6 @@ export const runPassMemberRequestedSql = (
 ): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM "Run" rm
   WHERE rm.id = (${runId})::uuid
-    AND rm."commitSeq" IS NOT NULL
     AND (
       (rm.progress->>${PASS_MEMBER_KEY}) IS NOT NULL
       OR ${memberRunIdSql(sql`rm.id`)}
@@ -147,10 +146,9 @@ export async function runPassMemberRequested(
   return result.rows[0]?.member ?? false;
 }
 
-/** SQL true while `runId`'s RunDO host still owes execution. */
+/** SQL true while `runId` still owes background execution. */
 export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM "Run" r WHERE r.id = (${runId})::uuid
-    AND r."commitSeq" IS NOT NULL
     AND (
       r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
       OR (r.status = ${runStatus.enum.paused_auth} AND r."failureCode" = ${"execution_limit"})
@@ -158,7 +156,7 @@ export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`EXISTS (
     AND ${notDeleted("r")}
     AND r."retiredAt" IS NULL)`;
 
-/** SQL true while `runId`'s RunDO host is actively running. */
+/** SQL true while `runId` is actively running. */
 export const runPassWorking = (
   runId: SQL,
   population = false,
@@ -167,21 +165,19 @@ export const runPassWorking = (
   population
     ? sql<boolean>`(${runId})::uuid IN (
         SELECT r.id FROM "Run" r
-        WHERE r."commitSeq" IS NOT NULL
-          AND r.status = ${runStatus.enum.running}
+        WHERE r.status = ${runStatus.enum.running}
           AND ${notDeleted("r")}
           AND r."retiredAt" IS NULL
       )`
     : sql<boolean>`EXISTS (
         SELECT 1 FROM "Run" r
         WHERE r.id = (${runId})::uuid
-          AND r."commitSeq" IS NOT NULL
           AND r.status = ${runStatus.enum.running}
           AND ${notDeleted("r")}
           AND r."retiredAt" IS NULL
       )`;
 
-/** A mail admission owner must still owe this exact Run generation on RunDO. */
+/** A mail admission owner must still owe this exact Run generation. */
 export const runHasLivePass = (input: {
   id: SQL;
   purpose: SQL;
@@ -189,20 +185,18 @@ export const runHasLivePass = (input: {
   requireAttempt?: boolean;
 }): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM "Run" r WHERE r.id = (${input.id})::uuid
-    AND r."commitSeq" IS NOT NULL
     AND r.purpose = ${input.purpose}
     AND r.status IN (${runStatus.enum.running}, ${runStatus.enum.paused})
     AND ${notDeleted("r")}
     AND r."retiredAt" IS NULL
     AND coalesce((r.progress->>'attempt')::int, 0) >= 1
     AND (r.progress->>'attempt') = (${input.generation})::text
-    ${input.requireAttempt ? sql`AND (coalesce((r.progress->>'attempt')::int, 0) > 1 OR r."commitSeq" > 0)` : sql``})`;
+    ${input.requireAttempt ? sql`AND coalesce((r.progress->>'attempt')::int, 0) >= 1` : sql``})`;
 
-/** The frozen future funding deadline of a Run's RunDO work, or all work when unscoped. */
+/** The frozen future funding deadline of a Run's work, or all work when unscoped. */
 export const fundingWaitUntilSql = (runId?: SQL): SQL => sql`(
   (SELECT min(((r.progress->>'fundingWaitUntil')::timestamptz AT TIME ZONE 'UTC'))
-    FROM "Run" r WHERE r."commitSeq" IS NOT NULL
-    AND r.status = ${runStatus.enum.paused_auth}
+    FROM "Run" r WHERE r.status = ${runStatus.enum.paused_auth}
     AND r."failureCode" = ${"execution_limit"}
     AND ${notDeleted("r")}
     AND r."retiredAt" IS NULL

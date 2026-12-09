@@ -74,8 +74,7 @@ const loadFacts = async (
         coalesce(sum(a."costMicros"),0)/1000000.0 AS charged,
         coalesce(sum(coalesce((a.raw::jsonb->>'standardCostMicros')::bigint,a."costMicros")),0)/1000000.0 AS standard
       FROM "ImageProcessingJob" j
-      JOIN "Ask" owed ON owed.id = ANY(ARRAY[j."askId", j.id])
-      JOIN "Answer" a ON a."inputHash" = owed."inputHash"
+      JOIN "Answer" a ON a."askId" = ANY(ARRAY[j."askId", j.id])
         AND a.feature = ANY(${textArrayParam([IMAGE_CLOUD_ASK_FEATURE, IMAGE_DEVICE_ASK_FEATURE, "image.process", "image.process.lift"])})
       WHERE j.id = ANY(${uuidArrayParam(ids)})
       GROUP BY j.id
