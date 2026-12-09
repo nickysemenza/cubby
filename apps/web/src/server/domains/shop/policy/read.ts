@@ -9,10 +9,13 @@ export type ShopOrderSearch = {
   };
   pagination?: { cursor?: string; limit?: number };
 };
+export type ShopSyncMode = "incremental" | "backfill" | "tracking";
+/** A local admission-pacing wait: the gate is open, only the pace interval applies. */
+export const SHOP_PACING_DETAIL = "Shop admission pacing";
 export type ShopPendingFetchInput = {
   runId: string;
   generation: number;
-  mode: "incremental" | "backfill";
+  mode: ShopSyncMode;
   request: ShopOrderSearch;
   readyAt: number;
 };
@@ -35,3 +38,9 @@ export type ShopRead<T> =
       code: "upstream_response_rejected";
       detail?: string;
     };
+
+/** What the account DO holds for one Run's next page. */
+export type ShopPrefetchState =
+  | { state: "ready"; response: ShopRead<ShopOrders> }
+  | { state: "pending"; readyAt: number }
+  | { state: "none" };

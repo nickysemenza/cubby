@@ -31,6 +31,7 @@ import {
   type ProductPill,
   type ShipmentPill,
 } from "~/server/domains/purchase/repo/purchase-product-pills";
+import { loadShopOrderEffectiveDeliveryStatuses } from "~/server/domains/shipment/repo/delivery-state";
 import { defineRepository } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { listScaffold } from "~/server/generic/list/repo/list";
@@ -230,7 +231,16 @@ const shopOrderScaffold = listScaffold("shopOrder", shopOrder, {
       const emails = bind.ids(({ db, ids }) =>
         loadEmailsByShopOrderIds(db, ids),
       );
+      const delivery = bind.ids(({ db, ids }) =>
+        loadShopOrderEffectiveDeliveryStatuses(db, ids),
+      );
       return [
+        delivery.fields(
+          shopOrderRawOut.pick({ effectiveDeliveryStatus: true }),
+          (row, loaded) => ({
+            effectiveDeliveryStatus: loaded.get(row.id) ?? null,
+          }),
+        ),
         products.fields(
           shopOrderRawOut.pick({ products: true }),
           (row, loaded) => ({

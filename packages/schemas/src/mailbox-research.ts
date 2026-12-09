@@ -30,6 +30,8 @@ import { controlledMailDateRange } from "./mail-coverage-control";
 
 export const MAILBOX_RESEARCH_VERSION = "2026-10-11.1";
 export const RETAINED_MAIL_CLASSIFICATION_FEATURE = "uncertain-mail";
+/** A new version re-asks Emails whose earlier classifier proof failed. */
+export const UNCERTAIN_MAIL_PROMPT_VERSION = "4";
 export const MAIL_CLASSIFIER_UNAVAILABLE_REASON =
   "Isolated classification exception: The model call could not complete.";
 export const retainedMailClassificationWait = {

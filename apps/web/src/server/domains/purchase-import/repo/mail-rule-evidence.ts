@@ -40,7 +40,9 @@ import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/wri
 import {
   carrierFromHost,
   carrierFromNumber,
+  carrierFromNumberInContext,
   normalizeTrackingNumber,
+  prefixedTrackingInText,
   TRACKING_TOKEN,
   TRACKING_PARAMS,
   trackingIdentityNumber,
@@ -87,6 +89,11 @@ function trackingKeys(text: string, links: readonly string[]) {
   for (const match of text.matchAll(USPS_INTERNATIONAL_IN_TEXT))
     add(match[0], "USPS");
   for (const match of text.matchAll(ONTRAC_IN_TEXT)) add(match[0], "OnTrac");
+  const linkCarriers = links.flatMap((href) => carrierFromHost(href) ?? []);
+  for (const { number, carrier } of prefixedTrackingInText(
+    `${text}\n${linkCarriers.join(" ")}`,
+  ))
+    add(number, carrier);
   const fedexEmail =
     /fedex/iu.test(text) ||
     links.some((href) => carrierFromHost(href) === "FedEx");
@@ -101,20 +108,42 @@ function trackingKeys(text: string, links: readonly string[]) {
       add(number, "FedEx");
   }
   for (const href of links) {
-    let params: URLSearchParams;
+    let url: URL;
     try {
-      params = new URL(href).searchParams;
+      url = new URL(href);
     } catch {
       // SILENT: an unparseable link carries no tracking parameter.
       continue;
     }
-    for (const [name, value] of params)
+    const host = carrierFromHost(href);
+    for (const [name, value] of url.searchParams)
       if (TRACKING_PARAMS.has(name.toLowerCase()))
         for (const part of value.split(/[,\s]+/u)) {
           const number = normalizeTrackingNumber(part);
           if (TRACKING_TOKEN.test(number) && /\d/u.test(number))
-            add(number, carrierFromHost(href) ?? carrierFromNumber(number));
+            add(number, host ?? carrierFromNumber(number));
         }
+    // A carrier's own tracker names its parcel in the path or an `id`-style
+    // parameter; only a number that family's format proves counts.
+    if (host)
+      for (const part of [
+        ...url.pathname.split("/"),
+        ...url.searchParams.values(),
+      ]) {
+        let decoded = part;
+        try {
+          decoded = decodeURIComponent(part);
+        } catch {
+          // SILENT: a malformed escape is read as printed.
+        }
+        const number = normalizeTrackingNumber(decoded);
+        if (
+          TRACKING_TOKEN.test(number) &&
+          /\d/u.test(number) &&
+          carrierFromNumberInContext(number, host) === host
+        )
+          add(number, host);
+      }
   }
   return [...found].map(([number, carrier]) => ({ carrier, number }));
 }

@@ -573,7 +573,8 @@ type ConnectionDiscoveryRunInput = z.infer<typeof connectionDiscoveryRunInput>;
 
 export const shopSyncInput = z.object({
   kind: z.literal("shop_sync"),
-  mode: z.enum(["incremental", "backfill"]),
+  /** `tracking` polls in-progress orders only; the others page date windows. */
+  mode: z.enum(["incremental", "backfill", "tracking"]),
   from: z.iso.date(),
   to: z.iso.date(),
 });

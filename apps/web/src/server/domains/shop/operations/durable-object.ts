@@ -8,11 +8,13 @@ import {
 } from "~/server/machinery/cron-gate/policy";
 import { BACKGROUND_JOB_MESSAGE_VERSION } from "~/server/worker/background-jobs";
 
-import type {
-  ShopOrders,
-  ShopOrderSearch,
-  ShopPendingFetchInput,
-  ShopRead,
+import {
+  SHOP_PACING_DETAIL,
+  type ShopOrders,
+  type ShopOrderSearch,
+  type ShopPendingFetchInput,
+  type ShopPrefetchState,
+  type ShopRead,
 } from "../policy/read";
 import type {
   PendingShopFetch,
@@ -232,16 +234,16 @@ export class ShopAccountDurableObject
       const { store } = await this.getRuntime();
       const now = Date.now();
       const paceWait = await store.paceDelayMs(now);
-      if (paceWait > 0) {
-        await store.recordDeferral();
+      // Pacing is a short scheduled interval, not a rate limit: it never counts
+      // as a deferral or blocks the gate.
+      if (paceWait > 0)
         return {
           ok: false as const,
           code: "shop_rate_limited",
           source: "local_gate",
           retryAfterMs: paceWait,
-          detail: "Shop admission pacing",
+          detail: SHOP_PACING_DETAIL,
         };
-      }
       const result = await this.shopRead((shop) => shop.searchOrders(input));
       if (result.ok) {
         await store.recordPacedFetch(Date.now());
@@ -263,11 +265,18 @@ export class ShopAccountDurableObject
     runId: string,
     request: ShopOrderSearch,
     generation?: number,
-  ) {
+  ): Promise<ShopPrefetchState> {
     const { store } = await this.getRuntime();
     const result = await store.consumePrefetched(runId, request, generation);
+    const pending =
+      result || generation === undefined
+        ? null
+        : await store.pendingFetch(runId, generation, request);
     await this.rearmAlarm();
-    return result;
+    if (result) return { state: "ready", response: result };
+    return pending
+      ? { state: "pending", readyAt: pending.readyAt }
+      : { state: "none" };
   }
   async cancelPendingFetch(runId: string, generation?: number) {
     const { store } = await this.getRuntime();
@@ -277,7 +286,11 @@ export class ShopAccountDurableObject
   async alarm(): Promise<void> {
     const {
       store,
-      accountStore: { ALARM_FETCH_PACE_MS, shopSearchCacheKey },
+      accountStore: {
+        ALARM_FETCH_PACE_MS,
+        comparePendingFetches,
+        shopSearchCacheKey,
+      },
     } = await this.getRuntime();
     const now = Date.now();
     await this.ctx.storage.deleteAlarm();
@@ -297,7 +310,7 @@ export class ShopAccountDurableObject
       return;
     }
     const pending = await store.listPendingFetches();
-    const due = this.pickNextDueFetch(pending, now);
+    const due = this.pickNextDueFetch(pending, now, comparePendingFetches);
     if (!due) {
       await this.rearmAlarm(now);
       return;
@@ -344,13 +357,11 @@ export class ShopAccountDurableObject
   private pickNextDueFetch(
     entries: readonly PendingShopFetch[],
     now: number,
+    compare: (a: PendingShopFetch, b: PendingShopFetch) => number,
   ): PendingShopFetch | null {
     const due = entries.filter((entry) => entry.readyAt <= now);
     if (!due.length) return null;
-    due.sort((a, b) => {
-      if (a.mode !== b.mode) return a.mode === "incremental" ? -1 : 1;
-      return a.readyAt - b.readyAt;
-    });
+    due.sort(compare);
     return due[0] ?? null;
   }
   private async deliverStalePrefetched(now: number) {

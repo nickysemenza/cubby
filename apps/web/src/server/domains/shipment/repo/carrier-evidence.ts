@@ -7,6 +7,7 @@ import type {
 } from "@cubby/schemas/shipment-evidence";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
+  type ShipmentCarrierFamily,
   USPS_INTERNATIONAL_TRACKING_PATTERN,
 } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
@@ -26,6 +27,8 @@ import {
 import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy/order-source-descriptors";
 import {
   carrierFamilyName,
+  carrierFromHost,
+  carrierFromNumberInContext,
   normalizeTrackingNumber,
   trackingIdentityNumber,
   USPS_NUMBER,
@@ -135,6 +138,10 @@ const escapePattern = (value: string) =>
 const referencePattern = (value: string) =>
   `(?<![a-z0-9_-])${[...normalizeTrackingNumber(value)].map(escapePattern).join("\\s*")}(?![a-z0-9_-])`;
 
+/** Label wording before a carrier name: "Carrier:", "Shipped via", a table "Carrier" heading. */
+const CARRIER_ATTRIBUTION_LABEL =
+  "(?:shipping\\s+|delivery\\s+)?carrier(?:\\s*:\\s*|\\s+)|(?:shipped|shipping|delivered|delivery|sent|dispatched)\\s+(?:via|with|by)\\s+";
+
 /** Verify positive package attribution, not just a brand and number in the same excerpt. */
 export function retainedCarrierClaim(
   claim: ShipmentCarrierClaim,
@@ -168,7 +175,9 @@ export function retainedCarrierClaim(
   if (context.length > 1500) return false;
   const attributionText = context
     .replace(/https?:\/\/\S+/gi, "")
-    .replace(new RegExp(reference, "gi"), "");
+    .replace(new RegExp(reference, "gi"), "")
+    // A rebrand note ("GOFO (formerly Cirro)") names the same carrier.
+    .replace(/\(\s*(?:formerly|previously)\b[^)]{0,60}\)/gi, "");
   if (
     /\b(?:not|never|neither|wrong|incorrect|example|sample|instead|except|formerly|previously)\b/i.test(
       attributionText,
@@ -183,12 +192,26 @@ export function retainedCarrierClaim(
   const tracking = `(?:tracking(?:\\s*(?:number|no\\.?|id))?\\s*[:#]?|trk\\s*#)\\s*${reference}`;
   // Only complete, bounded attribution statements authorize writes. A clipped
   // quote such as "UPS tracking …" inside "Maybe UPS tracking …" is not proof.
-  const separator = "[\\s;,.·:—-]+";
-  const attribution = `(?:(?:shipping\\s+)?carrier\\s*:\\s*|(?:shipped|shipping|delivered|delivery|sent|dispatched)\\s+(?:via|with|by)\\s+)?${carrier}`;
-  return new RegExp(
-    `^\\s*${attribution}${separator}${tracking}\\s*[.;]?\\s*$`,
-    "i",
-  ).test(context);
+  const separator = "[\\s;,.·:—|-]+";
+  const attribution = `(?:${CARRIER_ATTRIBUTION_LABEL})?${carrier}`;
+  const rebrand = "(?:\\s*\\(\\s*(?:formerly|previously)\\b[^)]{0,60}\\))?";
+  if (
+    new RegExp(
+      `^\\s*${attribution}${rebrand}${separator}${tracking}\\s*[.;]?\\s*$`,
+      "i",
+    ).test(context)
+  )
+    return true;
+  // A table or card lays a known carrier family's name directly above or beside
+  // its number ("FedEx Ground" / "552726344800"). Only a recognized family
+  // name may stand without a tracking label; arbitrary words never do.
+  return (
+    carrierFamilyName(claim.carrierName) !== null &&
+    new RegExp(
+      `^\\s*${attribution}${rebrand}${separator}${reference}\\s*[.;]?\\s*$`,
+      "i",
+    ).test(context)
+  );
 }
 
 type StructuredCarrier = { carrierName: string; trackingNumber: string };
@@ -468,6 +491,19 @@ export function carrierClaimsConflict(
   for (const { claim, carrier } of claims) {
     const number = normalizeTrackingNumber(claim.trackingNumber);
     const identities = byReference.get(number) ?? new Set<string>();
+    // A literal of a known family ("FedEx Ground" beside the "FedEx" Vendor)
+    // is the same carrier, not a conflicting attribution.
+    const family = carrier ? null : carrierFamilyName(claim.carrierName);
+    const familyCarrier = family
+      ? claims.find(
+          (other) =>
+            other.carrier &&
+            normalizeTrackingNumber(other.claim.trackingNumber) === number &&
+            [other.carrier.name, ...other.carrier.aliases].some(
+              (name) => carrierFamilyName(name) === family,
+            ),
+        )?.carrier
+      : undefined;
     const serviceClaim = !carrier
       ? claims.find(
           (other) =>
@@ -481,8 +517,11 @@ export function carrierClaimsConflict(
       : undefined;
     identities.add(
       carrier?.id ??
+        familyCarrier?.id ??
         serviceClaim?.carrier?.id ??
-        `unresolved:${claim.carrierName.trim().toLowerCase()}`,
+        (family
+          ? `family:${family}`
+          : `unresolved:${claim.carrierName.trim().toLowerCase()}`),
     );
     byReference.set(number, identities);
   }
@@ -544,7 +583,7 @@ export function carrierCaptureEvidence(capture: {
 function carrierTrackingLink(
   href: string,
   number: string,
-): "UPS" | "FedEx" | null {
+): ShipmentCarrierFamily | null {
   let url: URL;
   try {
     url = new URL(href);
@@ -561,13 +600,30 @@ function carrierTrackingLink(
           /^\/(?:apps\/)?fedextrack\/?$/.test(url.pathname)
         ? ["trknbr", "tracknumbers"]
         : [];
-  const values = keys.flatMap((key) => url.searchParams.getAll(key));
-  if (
-    values.length !== 1 ||
-    normalizeTrackingNumber(values[0] ?? "") !== normalizeTrackingNumber(number)
-  )
+  if (keys.length) {
+    const values = keys.flatMap((key) => url.searchParams.getAll(key));
+    if (
+      values.length !== 1 ||
+      normalizeTrackingNumber(values[0] ?? "") !==
+        normalizeTrackingNumber(number)
+    )
+      return null;
+    return host === "ups.com" ? "UPS" : host === "fedex.com" ? "FedEx" : null;
+  }
+  // Last-mile carriers' public trackers (Swiship, GOFO, OnTrac, UniUni…) name
+  // the parcel once, in the path or a query value, in a format that family issues.
+  const family = carrierFromHost(href);
+  if (!family || family === "UPS" || family === "FedEx" || family === "USPS")
     return null;
-  return host === "ups.com" ? "UPS" : host === "fedex.com" ? "FedEx" : null;
+  const wanted = normalizeTrackingNumber(number);
+  const named = [
+    ...url.pathname.split("/"),
+    ...url.searchParams.values(),
+  ].filter((part) => normalizeTrackingNumber(part) === wanted);
+  return named.length === 1 &&
+    carrierFromNumberInContext(wanted, family) === family
+    ? family
+    : null;
 }
 
 const carrierHistoryWindow = z.object({
@@ -593,13 +649,23 @@ function sourceCarrierClaims(
             !new RegExp(referencePattern(number), "i").test(quote)
           )
             continue;
-          const attribution = quote.match(
-            new RegExp(
-              `^\\s*((?:shipping\\s+)?carrier\\s*:\\s*|(?:shipped|shipping|delivered|delivery|sent|dispatched)\\s+(?:via|with|by)\\s+)?(.+?)[\\s;,.·:—-]+(?:tracking(?:\\s*(?:number|no\\.?|id))?\\s*[:#]?|trk\\s*#)\\s*${referencePattern(number)}`,
-              "i",
-            ),
-          );
-          const name = attribution?.[2];
+          const attribution =
+            quote.match(
+              new RegExp(
+                `^\\s*(${CARRIER_ATTRIBUTION_LABEL})?(.+?)[\\s;,.·:—|-]+(?:tracking(?:\\s*(?:number|no\\.?|id))?\\s*[:#]?|trk\\s*#)\\s*${referencePattern(number)}`,
+                "i",
+              ),
+            ) ??
+            // A known carrier family laid out beside its number, without a label.
+            quote.match(
+              new RegExp(
+                `^\\s*(${CARRIER_ATTRIBUTION_LABEL})?([^\\n]+?)[\\s;,.·:—|-]+${referencePattern(number)}\\s*$`,
+                "i",
+              ),
+            );
+          const name = attribution?.[2]
+            ?.replace(/\s*\(\s*(?:formerly|previously)\b[^)]*\)\s*$/i, "")
+            .trim();
           if (
             !name ||
             (!attribution?.[1] && !readsAsCarrierName(name)) ||

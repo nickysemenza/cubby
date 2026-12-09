@@ -14,12 +14,14 @@ import { waitForMailImportPermission } from "~/server/domains/purchase-import/re
 import { emitEmailRunAssignment } from "~/server/domains/purchase-import/repo/mail-run-kernel";
 import {
   holdCancelledMailRunSources,
-  importAttemptsExhausted,
+  MAIL_TRANSIENT_RETRIES_PER_REVISION,
   mailRunEndedTransiently,
   readMailRunRoster,
   readMailSourceTransfers,
   releaseUnsettledMailRunSources,
   transferMailRunSources,
+  transientImportRetries,
+  transientRetryDelaySeconds,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { finishEmptyMailRun } from "~/server/domains/purchase-import/repo/mail-run-settlement";
 import type {
@@ -140,9 +142,10 @@ async function mailRunTargets(
  * A transiently failed Mail import retries its unsettled Emails as one
  * successor on the primary coordinator model; stronger models answer only
  * escalated questions (`escalation.ts`). Only Emails this Run still
- * owns with unchanged evidence and an admission attempt left at that checksum
- * move (`MAIL_IMPORT_ATTEMPTS_PER_REVISION`, three in total); settled ones
- * stay. Null when nothing is left to retry.
+ * owns with unchanged evidence and a transient retry left at that revision
+ * move (`MAIL_TRANSIENT_RETRIES_PER_REVISION`); the retry spends no admission,
+ * and it starts after a growing backoff so an outage is not retried hot.
+ * Settled ones stay. Null when nothing is left to retry.
  */
 async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
   const [locked] = await tx
@@ -156,7 +159,8 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
       source.owned &&
       source.unchanged &&
       // The successor attempts this Run's revision again.
-      !importAttemptsExhausted(source.email, roster.evidenceRevision) &&
+      transientImportRetries(source.email, roster.evidenceRevision) <
+        MAIL_TRANSIENT_RETRIES_PER_REVISION &&
       (source.email.status === "researching" ||
         source.email.status === "unsettled"),
   );
@@ -203,14 +207,24 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
       runId,
       successorId,
       unsettled.map((source) => source.orderMailId),
+      undefined,
+      { transient: true },
     ),
   );
+  const retry =
+    1 +
+    Math.max(
+      ...unsettled.map((source) =>
+        transientImportRetries(source.email, roster.evidenceRevision),
+      ),
+    );
   await scheduleCoordinatorExecution(databaseForTransaction(tx), {
     runId: successorId,
     purpose: locked.purpose,
     eventId: dispatchEventId,
     trigger: locked.trigger,
     isNewRun: true,
+    delaySeconds: transientRetryDelaySeconds(retry),
   });
   return successorId;
 }

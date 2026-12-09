@@ -7,6 +7,7 @@ import type {
   ShopOrders,
   ShopOrderSearch,
   ShopPendingFetchInput,
+  ShopPrefetchState,
 } from "../policy/read";
 
 export interface ShopAccountRpc {
@@ -31,7 +32,7 @@ export interface ShopAccountRpc {
     runId: string,
     request: ShopOrderSearch,
     generation?: number,
-  ): Promise<ShopRead<ShopOrders> | null>;
+  ): Promise<ShopPrefetchState>;
   cancelPendingFetch(runId: string, generation?: number): Promise<void>;
   getOrder(id: string): Promise<ShopRead<ShopOrders>>;
 }

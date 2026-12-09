@@ -95,6 +95,38 @@ export async function retainOrderAliases(
   });
 }
 
+/**
+ * Bridge order identities onto a Purchase without contesting ownership: an
+ * alias another record already holds stays where it is, the rest are added.
+ */
+export async function retainUnclaimedOrderAliases(
+  db: Database,
+  purchaseId: PurchaseId,
+  aliases: ExtractedOrderCandidate["orderAliases"],
+) {
+  if (!aliases?.length) return;
+  const held = await getDb(db)
+    .select({
+      entityId: entityExternalId.entityId,
+      source: entityExternalId.source,
+      kind: entityExternalId.kind,
+      externalId: entityExternalId.externalId,
+    })
+    .from(entityExternalId)
+    .where(and(notDeleted(entityExternalId), matchingAliases(aliases)));
+  const free = aliases.filter(
+    (alias) =>
+      !held.some(
+        (row) =>
+          row.entityId !== purchaseId &&
+          row.source === alias.source &&
+          row.kind === alias.kind &&
+          row.externalId === alias.value,
+      ),
+  );
+  if (free.length) await retainOrderAliases(db, purchaseId, free);
+}
+
 // Every strong identifier on an observation points to its first booking scope.
 // The caller holds the household money gate across the lookup and append.
 export async function resolveOrderScopeKeys(

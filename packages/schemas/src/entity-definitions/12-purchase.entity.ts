@@ -1321,6 +1321,32 @@ export const { definition, readSchemas } = defineEntityModel({
           },
         },
       ),
+      // Cross-source delivery progress from linked Shipments (directly or via
+      // a linked ShopOrder); stale parcels never decide it.
+      readField("effectiveDeliveryStatus", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Linked Shipments" }],
+        },
+        display: {
+          detail: false,
+          columnGroup: "Order",
+          columnLabel: "Delivery",
+          listHidden: true,
+          optionRole: "status",
+          optionColor: "neutral-status",
+          valueOptions: [
+            { value: "delivered", label: "Delivered" },
+            { value: "delivered_partially", label: "Partially delivered" },
+            { value: "out_for_delivery", label: "Out for delivery" },
+            { value: "in_transit", label: "In transit" },
+            { value: "delayed", label: "Delayed" },
+            { value: "exception", label: "Exception" },
+            { value: "pending", label: "Pending" },
+          ],
+        },
+      }),
       readField(
         "emails",
         "identifier",

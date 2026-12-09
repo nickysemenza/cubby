@@ -5,6 +5,7 @@ import {
   purchaseShortcode,
   shortcodeSchema,
 } from "./identifier-fields.js";
+import { shipmentCarrierFamily } from "./shipment-fields.js";
 
 /**
  * Persisted import gaps distinguish missing facts from execution and member
@@ -44,7 +45,7 @@ export type EmailOrderKeys = z.infer<typeof emailOrderKeys>;
 /** Carrier tracking numbers an Email prints, upper-cased without whitespace. */
 const emailTrackingKeys = z.array(
   z.object({
-    carrier: z.enum(["UPS", "FedEx", "USPS", "OnTrac"]).nullable(),
+    carrier: shipmentCarrierFamily.nullable(),
     number: z.string().min(1),
   }),
 );
@@ -58,6 +59,8 @@ export type EmailTrackingKeys = z.infer<typeof emailTrackingKeys>;
 export const emailImportAttempts = z.object({
   revision: z.string().min(1),
   count: z.number().int().nonnegative(),
+  /** Retries after a transient coordinator end; bounded apart from `count`. */
+  transient: z.number().int().nonnegative().optional(),
 });
 export type EmailImportAttempts = z.infer<typeof emailImportAttempts>;
 

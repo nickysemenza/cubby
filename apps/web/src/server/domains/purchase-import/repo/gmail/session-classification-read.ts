@@ -5,7 +5,11 @@ import type {
   mailClassificationQueueInput,
   mailClassificationQueueOut,
 } from "@cubby/schemas/mailbox-research";
-import { MAIL_CLASSIFIER_UNAVAILABLE_REASON } from "@cubby/schemas/mailbox-research";
+import {
+  MAIL_CLASSIFIER_UNAVAILABLE_REASON,
+  retainedMailClassificationWait,
+  UNCERTAIN_MAIL_PROMPT_VERSION,
+} from "@cubby/schemas/mailbox-research";
 import { ACTIVE_RUN_STATUSES } from "@cubby/shared/client-constants";
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
@@ -72,20 +76,27 @@ export const retainedMailClassificationPending = () => sql`
 
 const MAX_CLASSIFICATION_RETRY_ATTEMPTS = 2;
 
-/** A saved verdict can apply to held history. A new question cannot reopen it. */
+/**
+ * A saved verdict can apply to held history. A new question cannot reopen it.
+ * A classifier exception, or a proof the classifier could not verify, retries
+ * up to {@link MAX_CLASSIFICATION_RETRY_ATTEMPTS} times per prompt version, so
+ * a prompt fix re-asks what the old prompt failed to prove.
+ */
 export const retainedMailClassificationAwaitingAnswer = () => sql`
   NOT ${historyHeldEmailSql()}
   AND (
     ${email.classification} IS NULL
     OR ${email.classificationReason} = ${MAIL_CLASSIFIER_UNAVAILABLE_REASON}
     OR (
-      starts_with(coalesce(${email.classificationReason}, ''), ${"Isolated classification exception: "})
+      (starts_with(coalesce(${email.classificationReason}, ''), ${"Isolated classification exception: "})
+        OR ${email.classificationReason} = ${retainedMailClassificationWait.invalid_evidence})
       AND (
         SELECT count(*)::int
         FROM "EmailClassificationObservation" obs
         WHERE obs."emailId" = ${email.id}
           AND obs.checksum = ${email.checksum}
           AND obs.stage = ${"model"}
+          AND obs."promptVersion" IS NOT DISTINCT FROM ${UNCERTAIN_MAIL_PROMPT_VERSION}
       ) < ${MAX_CLASSIFICATION_RETRY_ATTEMPTS}
     )
   )
