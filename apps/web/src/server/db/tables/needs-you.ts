@@ -114,6 +114,10 @@ export const needsYouQuestion = pgTable(
         sql`, `,
       )})`,
     ),
+    check(
+      "NeedsYouQuestion_secondary_pair_check",
+      sql`(${table.kind} <> ${sqlEnumConstant(needsYouQuestionKind, "duplicate_or_conflict")}) OR (${table.secondaryEntity} IS NOT NULL AND ${table.secondaryEntityId} IS NOT NULL AND ${table.secondaryShortcode} IS NOT NULL)`,
+    ),
   ],
 );
 
