@@ -312,7 +312,8 @@ package final class PhotoClassificationSweep {
     }
 
     /// Vision classification is the sweep's bottleneck; thermal state and Low Power Mode already
-    /// stop the sweep outright (`shouldRun`), so a little more parallelism is safe.
+    /// stop the sweep outright (`shouldRun`), so a little more parallelism is safe. The Vision
+    /// step itself is further bounded by `PhotoVisionGate.shared`, shared with the review sheet.
     package nonisolated static let concurrentClassifications = 4
 
     /// Buffers a result and writes buffered results in one transaction every 50 photos or second,
@@ -387,13 +388,20 @@ package extension PhotoClassificationSweep {
                 }
                 let start = Date()
                 let thumbnail = try await PhotoLibraryIO.shared.classificationThumbnail(for: asset)
-                var request = ClassifyImageRequest(.revision2)
-                request.cropAndScaleAction = .scaleToFit
-                let observations = try await request.perform(on: thumbnail)
+                let fetchMs = Date().timeIntervalSince(start) * 1000
+                // Background lane: an open review sheet's analysis takes the next free Vision
+                // permit ahead of this. The wait is left out of `classifyMs`.
+                let (observations, visionMs) = try await PhotoVisionGate.shared.withPermit(.background) {
+                    let visionStart = Date()
+                    var request = ClassifyImageRequest(.revision2)
+                    request.cropAndScaleAction = .scaleToFit
+                    let observations = try await request.perform(on: thumbnail)
+                    return (observations, Date().timeIntervalSince(visionStart) * 1000)
+                }
                 let classifications = observations.map {
                     PhotoClassification(identifier: $0.identifier, confidence: Double($0.confidence))
                 }
-                let classifyMs = Date().timeIntervalSince(start) * 1000
+                let classifyMs = fetchMs + visionMs
                 return Outcome(
                     categories: PhotoCategoryHit.matchedCategories(for: classifications),
                     topLabels: PhotoCategoryHit.topLabels(for: classifications), classifyMs: classifyMs)

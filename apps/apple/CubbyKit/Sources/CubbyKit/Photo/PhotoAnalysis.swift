@@ -155,12 +155,26 @@ public struct LocalPhotoAnalyzer: Sendable {
     }
 
     public let limits: Limits
+    /// Each image's analysis holds one permit from `gate` for its whole run, so this analyzer and
+    /// the library's classification sweep share one Vision concurrency bound.
+    public let gate: PhotoVisionGate
+    public let lane: PhotoVisionGate.Lane
 
-    public init(limits: Limits = Limits()) {
+    public init(
+        limits: Limits = Limits(), gate: PhotoVisionGate = .shared, lane: PhotoVisionGate.Lane = .interactive
+    ) {
         self.limits = limits
+        self.gate = gate
+        self.lane = lane
     }
 
     @concurrent public func analyze(_ input: PhotoAnalysisInput) async throws -> PhotoLocalAnalysis {
+        try await gate.withPermit(lane) { try await analyzeHoldingPermit(input) }
+    }
+
+    @concurrent private func analyzeHoldingPermit(_ input: PhotoAnalysisInput) async throws
+        -> PhotoLocalAnalysis
+    {
         try Task.checkCancellation()
         let image = try input.file.thumbnail(maxPixelSize: limits.maximumAnalysisPixels)
         async let classifications = classifyIfAvailable(image)
