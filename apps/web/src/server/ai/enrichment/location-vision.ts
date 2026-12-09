@@ -26,6 +26,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { locationDescriptionInput } from "~/server/ai/fields/analysis";
 import { appendPhotoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence";
 import {
@@ -47,6 +48,7 @@ import {
   getDb,
   runBeforeCommitDatabase,
 } from "~/server/db/helpers/core";
+import { withTransaction } from "~/server/db/helpers/core";
 import {
   entityAttachment,
   image as imageTable,
@@ -74,10 +76,13 @@ import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { withAsk, reconcileNow } from "~/server/kernel/api";
-import { withHouseholdWrite } from "~/server/kernel/household-write";
-import { publishTransaction } from "~/server/kernel/publication";
-import type { Publication } from "~/server/kernel/publication";
+import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+
+type Publication = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
+const directPublish =
+  (db: Database): Publication =>
+  (work) =>
+    withTransaction(db, (tx) => work(databaseForTransaction(tx)));
 const log = createLogger("ai.analysis");
 
 const MAX_ANALYSIS_IMAGES = 5;
@@ -296,7 +301,7 @@ export async function describeLocation(
   owner: AiCallOwner,
   ai: LocationVisionAiPort = productionLocationVisionAiPort,
   /** The executing Job's fence; a member request owns no Job. */
-  fenced: Publication = publishTransaction(db),
+  fenced: Publication = directPublish(db),
 ): Promise<LocationDescriptionResult> {
   const location = await readLocationById(db, locationId);
 
@@ -313,12 +318,10 @@ export async function describeLocation(
   const kind = modelAskFor(LOCATION_DESCRIPTION_FEATURE);
   const input = locationDescriptionInput(location.name, images);
   const cached = await readModelAnswer(db, kind, input);
-  const answer = await withAsk(
+  const answer = await withDirectAnswer(
     db,
     {
       ...kind,
-      admit:
-        ai === productionLocationVisionAiPort ? kind.admit : async () => {},
       produce: async () => {
         const result = await ai.describeLocation(
           images.map((photo) => photo.url),
@@ -344,7 +347,7 @@ export async function describeLocation(
     input,
     {
       runId: owner.runId,
-      scopes: [{ kind: "fields", key: `location:${locationId}` }],
+      record: { entity: "location", id: locationId },
     },
   );
   const result = LOCATION_DESCRIPTION_FEATURE.schema.parse(answer.value);
@@ -361,9 +364,6 @@ export async function describeLocation(
     },
     inputFingerprint,
     async (tx) => {
-      await reconcileNow(tx, [
-        { kind: "fields", key: `location:${locationId}` },
-      ]);
       await recordChange(tx, { kind: "projection", categories: ["location"] });
     },
   );
@@ -534,7 +534,7 @@ export async function detectInventoryItems(
   imageIds?: readonly string[],
   ai: LocationVisionAiPort = productionLocationVisionAiPort,
   /** The executing Job's fence; a member request owns no Job. */
-  fenced: Publication = publishTransaction(db),
+  fenced: Publication = directPublish(db),
 ): Promise<DetectedInventoryResult> {
   const location = await readLocationById(db, locationId);
 
@@ -557,12 +557,10 @@ export async function detectInventoryItems(
     { inputFingerprint },
   );
   const cached = await readModelAnswer(db, kind, input);
-  const answer = await withAsk(
+  const answer = await withDirectAnswer(
     db,
     {
       ...kind,
-      admit:
-        ai === productionLocationVisionAiPort ? kind.admit : async () => {},
       produce: async () => {
         const result = await ai.detectInventoryItems(
           images.map((photo) => photo.url),
@@ -644,7 +642,7 @@ export async function approveDetectedInventoryItem(
   input: ApproveDetectedInventoryItemRequest,
   actor: ActorContext,
 ): Promise<ApproveDetectedInventoryItemOut> {
-  return withHouseholdWrite(db, async (tx) => {
+  return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
     const productName = itemProductName(input.item);
     let productId: ProductId | null = input.productId
@@ -724,14 +722,18 @@ export const selectLocationDescriptionBackfill = async (
   return locations.map((location) => location.id);
 };
 
-/** Owe each selected location's fields scope; Answers are shared with inline requests. */
+/** Enqueue each selected location's description analysis job onto BACKGROUND_QUEUE. */
 export const enqueueLocationDescriptionBackfill = async (
-  db: Database,
+  _db: Database,
   locationIds: readonly LocationId[],
 ): Promise<{ enqueued: number; total: number }> => {
-  await reconcileNow(
-    db,
-    locationIds.map((id) => ({ kind: "fields", key: `location:${id}` })),
-  );
+  for (const id of locationIds) {
+    await enqueueBackgroundJob({
+      version: 4,
+      kind: "record_analysis",
+      entity: "location",
+      recordId: id,
+    });
+  }
   return { enqueued: locationIds.length, total: locationIds.length };
 };
