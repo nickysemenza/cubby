@@ -90,7 +90,7 @@ package final class AppModel {
     package let featurePrints = FeaturePrintIndex()
     package let photoMatches = PhotoMatchStore()
     /// Names for references a payload sent as a bare code, shared by every pill.
-    package let referenceTitles = ReferenceTitleStore()
+    package let referenceTitles = ReferenceTitleStore.shared
     /// Browsing the system library is independent from Cubby's persisted analysis index. Keep it
     /// available immediately so opening persistent state cannot block the Photos tab.
     package let photoLibrary = PhotoLibraryStore()
@@ -333,6 +333,7 @@ package final class AppModel {
         configureCompanionImageWorker()
         configureBackgroundActivitySources()
         applyParticipationToGates()
+        referenceTitles.bind(client)
     }
 
     /// This install's identity, sent as `User-Agent`/`X-Cubby-Device` on every REST request
@@ -403,6 +404,7 @@ package final class AppModel {
         model.client = CubbyClient(
             baseURL: baseURL, credentials: model.credentials, identity: Self.identity,
             session: URLSession(configuration: configuration), requestObserver: model.requestTrace)
+        model.referenceTitles.bind(model.client)
         model.configureCompanionImageWorker()
         model.credential = signedIn ? credential : nil
         model.phase = signedIn ? .signedIn : .signedOut
@@ -678,7 +680,6 @@ package final class AppModel {
         stopAutomaticPhotoMatching()
         storedLibraryMetadataSync?.cancel()
         photoMatches.reset()
-        referenceTitles.reset()
         photoLibrary.reset()
         photoLibrary.matchHost = host
         let credentials = CredentialProvider(host: host, store: store)
@@ -686,6 +687,7 @@ package final class AppModel {
         client = CubbyClient(
             baseURL: baseURL, credentials: credentials, identity: Self.identity,
             requestObserver: requestTrace)
+        referenceTitles.bind(client)
         auth = AuthFlow(baseURL: baseURL, credentials: credentials, identity: Self.identity)
         configureCompanionImageWorker()
         // A new host means a new `CubbyClient`/`host` pair — rebuild rather than reuse, same as

@@ -20,6 +20,10 @@ public final class ReferenceTitleStore {
         let id: String
     }
 
+    /// The app's one store. Text built outside a view (a list row's fact, an allocation label)
+    /// has no environment to reach a store through, so pills and text share this one.
+    public static let shared = ReferenceTitleStore()
+
     private static let chunkSize = 100
 
     private var titles: [Key: Title] = [:]
@@ -27,6 +31,7 @@ public final class ReferenceTitleStore {
     @ObservationIgnored private var waiting: [EntityKey: Set<String>] = [:]
     @ObservationIgnored private var flush: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var client: CubbyClient?
 
     public init() {}
 
@@ -35,10 +40,20 @@ public final class ReferenceTitleStore {
         titles[Key(entity: entity, id: id)]
     }
 
+    /// The record's name when it is known. An unknown one is queued and reads nil for now, so
+    /// text that falls back to a placeholder names itself on the next pass. Reading this in a
+    /// view body is safe: queuing touches nothing a view observes.
+    public func name(for entity: EntityKey, id: String) -> String? {
+        if let found = title(for: entity, id: id) { return found.title }
+        request(entity, id: id)
+        return nil
+    }
+
     /// Queues one record's title. Repeat calls and entities without a kernel read do nothing.
-    public func request(_ entity: EntityKey, id: String, client: CubbyClient) {
+    public func request(_ entity: EntityKey, id: String) {
         let key = Key(entity: entity, id: id)
-        guard entity.nativeReadKind == .kernel, !id.isEmpty, asked.insert(key).inserted else { return }
+        guard let client, entity.nativeReadKind == .kernel, !id.isEmpty, asked.insert(key).inserted
+        else { return }
         waiting[entity, default: []].insert(id)
         guard flush == nil else { return }
         flush = Task { [weak self] in
@@ -48,8 +63,13 @@ public final class ReferenceTitleStore {
         }
     }
 
-    /// Forgets everything: the client now points at another host or member.
-    public func reset() {
+    /// Reads through `client` from now on, forgetting what another host or member answered.
+    public func bind(_ client: CubbyClient) {
+        reset()
+        self.client = client
+    }
+
+    private func reset() {
         generation += 1
         flush?.cancel()
         flush = nil

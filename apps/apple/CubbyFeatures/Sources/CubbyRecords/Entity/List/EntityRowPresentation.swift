@@ -256,7 +256,9 @@ package struct EntityRowPresentation: Sendable, Hashable {
                 names.isEmpty ? summary.classificationLabel : "\(summary.classificationLabel): \(names)"
             return Fact(id: key, label: field.label, value: text)
         }
-        if let names = FieldEnvelopePresentation.allocatedReferenceLabel(in: row.raw, field: field) {
+        if let names = FieldEnvelopePresentation.allocatedReferenceLabel(
+            in: row.raw, field: field, naming: ReferenceTitleStore.shared.name)
+        {
             return Fact(id: key, label: field.label, value: names)
         }
         // A declared `labelPath` is the text the server composed (or the name of the record
@@ -287,7 +289,9 @@ package struct EntityRowPresentation: Sendable, Hashable {
         if let reference = EntityFieldValue.reference(in: row.raw, field: field, surface: "list") {
             return Fact(
                 id: key, label: field.label,
-                value: reference.name ?? EntityCatalog[reference.entity].linkedRecordLabel,
+                value: reference.name
+                    ?? ReferenceTitleStore.shared.name(for: reference.entity, id: reference.id)
+                    ?? EntityCatalog[reference.entity].linkedRecordLabel,
                 inherited: inherited)
         } else if let value = EntityFieldValue.text(in: row.raw, field: field, surface: "list")
             ?? envelope?.visibleEmptyLabel(field: field)

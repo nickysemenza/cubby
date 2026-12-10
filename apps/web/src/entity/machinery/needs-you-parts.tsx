@@ -93,10 +93,13 @@ export function AiConfidenceBadge({
 export function AiSuggestionNote({
   suggestion,
   actions,
+  labelFor = (action) => action.label,
   className,
 }: {
   suggestion: NeedsYouAiSuggestion;
   actions: readonly NeedsYouActionWire[];
+  /** The answer's label as its button shows it (`useActionLabels`). */
+  labelFor?: (action: NeedsYouActionWire) => string;
   className?: string;
 }) {
   const action = actions.find(
@@ -113,7 +116,7 @@ export function AiSuggestionNote({
       <AiConfidenceBadge confidence={suggestion.confidence} />
       {action ? (
         <span className="font-medium text-foreground">
-          Suggests {action.label}
+          Suggests {labelFor(action)}
         </span>
       ) : null}
       <span className="min-w-0 basis-full sm:basis-auto">
