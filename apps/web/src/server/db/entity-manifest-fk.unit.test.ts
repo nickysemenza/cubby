@@ -135,6 +135,14 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "retains the requesting Run's Shop sync window receipt",
   },
+  "ParcelSyncReceipt.runId": {
+    classification: "metadata",
+    reason: "retains the requesting Run's Parcel sync receipt",
+  },
+  "ShipmentTrackingRegistration.shipmentId": {
+    classification: "metadata",
+    reason: "the Shipment a tracking API account polls for carrier scans",
+  },
   "MailHandlingReceipt.emailId": {
     classification: "metadata",
     reason: "retains the original Email addressed by a mail handling receipt",

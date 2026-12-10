@@ -50,7 +50,55 @@ function isOperationCancellation(error: ObservedFailure): boolean {
   );
 }
 
-const consoleEnabled = () => "window" in globalThis && FLAGS.queryLogger;
+let consoleOverride: boolean | null = null;
+
+const consoleEnabled = () =>
+  consoleOverride ?? ("window" in globalThis && FLAGS.queryLogger);
+
+/**
+ * Forces the browser console sink on or off, returning a restore function.
+ * Tests use it to observe exactly what the query logger would print.
+ */
+export function overrideOperationConsole(enabled: boolean): () => void {
+  const previous = consoleOverride;
+  consoleOverride = enabled;
+  return () => {
+    consoleOverride = previous;
+  };
+}
+
+/** Input keys that carry credentials, compared lowercase without separators. */
+const CREDENTIAL_KEYS = new Set([
+  "apikey",
+  "password",
+  "token",
+  "secret",
+  "clientsecret",
+  "accesstoken",
+  "refreshtoken",
+  "authorization",
+]);
+
+const REDACTED = "[redacted]";
+
+/**
+ * An operation input safe for console and trace sinks: every credential-named
+ * key (`apiKey`, `password`, `token`, `secret`, `accessToken`, `refreshToken`)
+ * at any depth reads `[redacted]`. The dispatched input is never changed.
+ */
+export function redactOperationInput(input: unknown, depth = 0): unknown {
+  if (depth > 8 || input === null || typeof input !== "object") return input;
+  if (Array.isArray(input))
+    return input.map((item) => redactOperationInput(item, depth + 1));
+  return Object.fromEntries(
+    Object.entries(input).map(([key, value]) => [
+      key,
+      CREDENTIAL_KEYS.has(key.toLowerCase().replace(/[^a-z]/gu, ""))
+        ? REDACTED
+        : redactOperationInput(value, depth + 1),
+    ]),
+  );
+}
 
 export function beginObservedOperation(options: {
   kind: ObservedKind;
@@ -74,7 +122,7 @@ export function beginObservedOperation(options: {
     console.log(`>> ${observed.id} ${observed.operation}`, {
       transport: observed.transport,
       entity: observed.entity,
-      input: options.input,
+      input: redactOperationInput(options.input),
     });
   }
   return observed;

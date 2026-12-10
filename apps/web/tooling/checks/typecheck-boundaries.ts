@@ -31,6 +31,7 @@ const sharedServerModules = new Set([
   "workflows/runs/contract.ts",
   "ai/gateway-egress-contract.ts",
   "generic/web-fetch/rpc.ts",
+  "generic/external-account/rpc.ts",
   "worker-bindings.ts",
   "durable-sql-rpc.ts",
 ]);

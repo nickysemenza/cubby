@@ -36,6 +36,10 @@ import {
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
 import { readMailImportSettings } from "~/server/domains/purchase-import/repo/mail-import-settings";
 import { admitRetainedMailClassification } from "~/server/domains/purchase-import/service/gmail/retained-classification-admission";
+import {
+  registerShipmentWithParcel,
+  runParcelSync,
+} from "~/server/domains/shipment/operations/parcel-sync";
 import { pollDueTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
 import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
 import { executeDrainStatementHistoryPage } from "~/server/domains/transaction-import/service/drain-statement-history";
@@ -266,6 +270,9 @@ async function runScheduledJob(
         await pollDueTrackingLinks(db, { limit: 6, budgetMs: 90_000 });
         break;
       }
+      case "parcel-sync":
+        await runParcelSync(db, "hourly");
+        break;
       case "shop-sync":
         await runDirectShopDiscovery(db);
         break;
@@ -590,6 +597,16 @@ async function runBackgroundJobV4(
       return;
     case "drain_statement_history":
       await executeDrainStatementHistoryPage(db, message);
+      return;
+    case "parcel_burst_sync":
+      // A delayed delivery can land in quiet hours; the morning poll covers it.
+      if (quietHoursEnd()) return;
+      await runParcelSync(db, "burst", {
+        ledgerPartyId: message.ledgerPartyId,
+      });
+      return;
+    case "parcel_register_shipment":
+      await registerShipmentWithParcel(db, message.shipmentId);
       return;
     default: {
       const unreachable: never = message;

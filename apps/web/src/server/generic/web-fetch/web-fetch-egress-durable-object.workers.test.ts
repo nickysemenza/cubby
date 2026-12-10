@@ -110,7 +110,7 @@ describe("web-fetch egress Durable Object", () => {
     );
   });
 
-  it("prunes to a rolling 30 days and at most 1,000 attempts", async () => {
+  it("prunes to a rolling 30 days and at most 5,000 attempts", async () => {
     await runInDurableObject(
       freshEgress(),
       (egress: WebFetchEgressDurableObject) => {
@@ -123,25 +123,25 @@ describe("web-fetch egress Durable Object", () => {
         });
         // Older than 30 days: gone on the next write.
         expect(egress.getAttempt(stale.id)).toBeNull();
-        for (let index = 0; index < 1_000; index += 1)
+        for (let index = 0; index < 5_000; index += 1)
           egress.recordAttempt(
             attempt({ host: `h${index % 3}.example.test` }),
             {
               now: NOW + index,
             },
           );
-        // The 1,001st newest falls off the row cap.
+        // The 5,001st newest falls off the row cap.
         expect(egress.getAttempt(first.id)).toBeNull();
         const summary = egress.getSummary(NOW);
-        expect(summary.total).toBe(1_000);
-        expect(summary.byOutcome).toEqual([{ key: "ok", count: 1_000 }]);
+        expect(summary.total).toBe(5_000);
+        expect(summary.byOutcome).toEqual([{ key: "ok", count: 5_000 }]);
         const listed = egress.listAttempts({
           entityType: "shipment",
           entityId: "00000000-0000-4000-8000-000000000001",
           limit: 5,
         });
         expect(listed).toHaveLength(5);
-        expect(listed[0]?.createdAt).toBe(new Date(NOW + 999).toISOString());
+        expect(listed[0]?.createdAt).toBe(new Date(NOW + 4_999).toISOString());
       },
     );
   });

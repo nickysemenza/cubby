@@ -1,0 +1,396 @@
+import {
+  PARCEL_STORED_DELIVERY_CAP,
+  type ParcelStatusOut,
+} from "@cubby/schemas/parcel";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useId, useState } from "react";
+
+import {
+  SourceSyncStrip,
+  type SourceSyncState,
+} from "~/features/account/source-sync-strip";
+import {
+  formatCountdown,
+  useSecondClock,
+} from "~/features/run/run-health-model";
+import { parcel } from "~/integrations/tanstack-query/generated/domains/parcel.gen";
+import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { formatCount } from "~/lib/number-format";
+import type { Fact } from "~/ui/domain/facts";
+import { Button } from "~/ui/primitives/button";
+import { Checkbox } from "~/ui/primitives/checkbox";
+import { Input } from "~/ui/primitives/input";
+import { Label } from "~/ui/primitives/label";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/load-failure";
+import { StatusText } from "~/ui/primitives/status-text";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
+const PARCEL_WEB = "https://web.parcelapp.net";
+
+function ParcelWebLink({ children }: { children: string }) {
+  return (
+    <a className="underline" href={PARCEL_WEB} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  );
+}
+
+/** Paste a key (new connection or replacement); Parcel checks it before Cubby keeps it. */
+function ParcelKeyForm({
+  connected,
+  householdDefault,
+  onDone,
+  onCancel,
+}: {
+  connected: boolean;
+  householdDefault: boolean;
+  onDone: (status: ParcelStatusOut) => void;
+  onCancel?: () => void;
+}) {
+  const keyId = useId();
+  const defaultId = useId();
+  const [apiKey, setApiKey] = useState("");
+  const [isDefault, setIsDefault] = useState(householdDefault);
+  const connect = useMutation(
+    parcel.connect.mutationOptions({
+      onSuccess: (status) => {
+        setApiKey("");
+        onDone(status);
+      },
+    }),
+  );
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    connect.mutate({
+      apiKey: apiKey.trim(),
+      ...(!connected && { isHouseholdDefault: isDefault }),
+    });
+  };
+  return (
+    <form onSubmit={submit}>
+      <Stack gap="sm">
+        <Stack gap="xs">
+          <Label htmlFor={keyId}>Parcel API key</Label>
+          <Input
+            id={keyId}
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={apiKey}
+            onChange={(event) => setApiKey(event.target.value)}
+            placeholder="Paste the key"
+          />
+          <StatusText>
+            Copy it from <ParcelWebLink>Parcel on the web</ParcelWebLink> under
+            Settings → API. Cubby checks it with one read and never shows it
+            again.
+          </StatusText>
+        </Stack>
+        {!connected && (
+          <Label htmlFor={defaultId}>
+            <Checkbox
+              id={defaultId}
+              checked={isDefault}
+              onCheckedChange={(checked) => setIsDefault(checked === true)}
+            />
+            Household default: register everyone's packages here
+          </Label>
+        )}
+        <Row align="center" gap="sm" wrap>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={connect.isPending || apiKey.trim().length < 16}
+          >
+            {connected ? "Save new key" : "Connect Parcel"}
+          </Button>
+          {onCancel && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onCancel}
+            >
+              Cancel
+            </Button>
+          )}
+        </Row>
+        {connect.isError && (
+          <ActionFailureNotice
+            title="Couldn't connect Parcel"
+            error={connect.error}
+          />
+        )}
+      </Stack>
+    </form>
+  );
+}
+
+function capFact(status: ParcelStatusOut): Fact {
+  const recent = status.recentDeliveryCount;
+  return {
+    label: "Deliveries",
+    value: `${recent === null ? "—" : formatCount(recent)} recent / ${PARCEL_STORED_DELIVERY_CAP} cap`,
+    className: "font-mono tabular-nums",
+    tone: status.capReachedAt
+      ? "destructive"
+      : status.capWarning
+        ? "warning"
+        : undefined,
+  };
+}
+
+export function ParcelConnection() {
+  const client = useQueryClient();
+  const defaultId = useId();
+  const options = parcel.status.queryOptions();
+  const status = useQuery(options);
+  const displayNow = useDisplayNow();
+  const [updatingKey, setUpdatingKey] = useState(false);
+  const onSuccess = (data: ParcelStatusOut) =>
+    client.setQueryData(options.queryKey, data);
+  const sync = useMutation(
+    parcel.syncNow.mutationOptions({
+      onSuccess: (data) => onSuccess(data.status),
+    }),
+  );
+  const setDefault = useMutation(
+    parcel.setHouseholdDefault.mutationOptions({ onSuccess }),
+  );
+  const clearLimit = useMutation(
+    parcel.clearRateLimit.mutationOptions({ onSuccess }),
+  );
+  const disconnect = useMutation(
+    parcel.disconnect.mutationOptions({ onSuccess }),
+  );
+  const delay = status.data?.retryAfterMs ?? 0;
+  const retryAtMs = delay > 0 ? status.dataUpdatedAt + delay : 0;
+  const now = useSecondClock(delay > 0);
+  const { refetch } = status;
+  useEffect(() => {
+    if (!delay) return;
+    const timer = setTimeout(() => void refetch(), delay);
+    return () => clearTimeout(timer);
+  }, [delay, refetch]);
+
+  if (status.isPending)
+    return <StatusText>Checking Parcel connection…</StatusText>;
+  if (status.isError)
+    return (
+      <InlineLoadFailure
+        title="the Parcel connection"
+        error={status.error}
+        onRetry={() => void refetch()}
+      />
+    );
+
+  const data = status.data;
+  if (!data.connected)
+    return (
+      <Stack gap="sm">
+        <StatusText>
+          Not connected. Parcel follows carrier tracking numbers and your Amazon
+          deliveries scan by scan.
+        </StatusText>
+        <ParcelKeyForm
+          connected={false}
+          householdDefault={data.isHouseholdDefault}
+          onDone={onSuccess}
+        />
+      </Stack>
+    );
+
+  const relative = (at: string, format: "monthDayTime" | "clock") =>
+    displayNow === undefined
+      ? formatInstant(at, format)
+      : formatCompactRelative(at, displayNow);
+
+  const stripStatus: SourceSyncState =
+    delay > 0
+      ? {
+          label: "Rate limited",
+          stage: "waiting",
+          reason: formatCountdown(retryAtMs, now),
+        }
+      : data.capReachedAt
+        ? {
+            label: "Cap paused",
+            stage: "needs_you",
+            reason: "Parcel's store is full",
+          }
+        : data.lastSyncedAt
+          ? { label: "Healthy", stage: "done" }
+          : { label: "Connected", stage: "ended" };
+
+  const facts: Fact[] = [
+    {
+      label: "Last sync",
+      value: data.lastSyncedAt
+        ? relative(data.lastSyncedAt, "monthDayTime")
+        : "Not yet",
+      title: data.lastSyncedAt
+        ? formatInstant(data.lastSyncedAt, "timestampExact")
+        : undefined,
+      className: "font-mono tabular-nums",
+    },
+    capFact(data),
+    {
+      label: "Read quota",
+      value: `${formatCount(data.quotas.read.used)}/${formatCount(data.quotas.read.limit)} hr`,
+      className: "font-mono tabular-nums",
+      tone: data.quotas.read.remaining === 0 ? "warning" : undefined,
+    },
+    {
+      label: "Add quota",
+      value: `${formatCount(data.quotas.add.used)}/${formatCount(data.quotas.add.limit)} day`,
+      className: "font-mono tabular-nums",
+      tone: data.quotas.add.remaining === 0 ? "warning" : undefined,
+    },
+    {
+      label: "Burst polling",
+      value:
+        data.burstActive && data.burstUntil
+          ? `Every 15 min, until ${relative(data.burstUntil, "clock")}`
+          : "Off",
+      title: data.burstUntil
+        ? formatInstant(data.burstUntil, "timestampExact")
+        : undefined,
+    },
+  ];
+  const gated = delay > 0 || data.capReachedAt !== null;
+
+  return (
+    <Stack gap="sm">
+      <Row align="center" justify="between" gap="sm" wrap>
+        <StatusText>
+          {data.accountLabel
+            ? `Connected as ${data.accountLabel}.`
+            : "Connected."}
+        </StatusText>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={disconnect.isPending}
+          onClick={() => disconnect.mutate()}
+        >
+          Disconnect Parcel
+        </Button>
+      </Row>
+
+      {data.issue && <StatusText tone="destructive">{data.issue}</StatusText>}
+
+      {data.capReachedAt ? (
+        <StatusText tone="destructive" as="p">
+          Parcel's 200-delivery store is full, so Cubby stopped adding packages.
+          Clear completed deliveries in{" "}
+          <ParcelWebLink>Parcel (web.parcelapp.net)</ParcelWebLink>, then clear
+          the rate limit here.
+        </StatusText>
+      ) : data.capWarning ? (
+        <StatusText tone="warning" as="p">
+          Parcel holds {formatCount(data.recentDeliveryCount ?? 0)} recent
+          deliveries, near its 200 cap. Clear completed deliveries in{" "}
+          <ParcelWebLink>Parcel (web.parcelapp.net)</ParcelWebLink>.
+        </StatusText>
+      ) : null}
+
+      <SourceSyncStrip
+        status={stripStatus}
+        facts={facts}
+        sourcesLinkLabel="Parcel sync log"
+        actions={
+          <>
+            <Button
+              size="sm"
+              disabled={sync.isPending}
+              onClick={() => sync.mutate({})}
+            >
+              Sync now
+            </Button>
+            {gated ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={clearLimit.isPending}
+                onClick={() => clearLimit.mutate()}
+              >
+                Clear rate limit
+              </Button>
+            ) : null}
+            {!updatingKey && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setUpdatingKey(true)}
+              >
+                Update key
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <Label htmlFor={defaultId}>
+        <Checkbox
+          id={defaultId}
+          checked={data.isHouseholdDefault}
+          disabled={setDefault.isPending}
+          onCheckedChange={(checked) =>
+            setDefault.mutate({ isHouseholdDefault: checked === true })
+          }
+        />
+        Household default: register everyone's packages here
+      </Label>
+
+      {updatingKey && (
+        <ParcelKeyForm
+          connected
+          householdDefault={data.isHouseholdDefault}
+          onDone={(next) => {
+            onSuccess(next);
+            setUpdatingKey(false);
+          }}
+          onCancel={() => setUpdatingKey(false)}
+        />
+      )}
+
+      {sync.data?.summary && (
+        <StatusText>
+          {sync.data.summary.error
+            ? `Parcel sync finished with an error: ${sync.data.summary.error}`
+            : `Synced ${formatCount(sync.data.summary.deliveriesSeen)} deliveries: ${formatCount(sync.data.summary.updatedShipments)} updated, ${formatCount(sync.data.summary.standaloneShipments)} new, ${formatCount(sync.data.summary.registeredCount)} registered.`}
+        </StatusText>
+      )}
+      {sync.isError && (
+        <ActionFailureNotice
+          title="Couldn't sync Parcel"
+          error={sync.error}
+          onRetry={() => sync.mutate({})}
+        />
+      )}
+      {setDefault.isError && (
+        <ActionFailureNotice
+          title="Couldn't change the household default"
+          error={setDefault.error}
+        />
+      )}
+      {clearLimit.isError && (
+        <ActionFailureNotice
+          title="Couldn't clear the limit"
+          error={clearLimit.error}
+        />
+      )}
+      {disconnect.isError && (
+        <ActionFailureNotice
+          title="Couldn't disconnect Parcel"
+          error={disconnect.error}
+        />
+      )}
+    </Stack>
+  );
+}

@@ -25,7 +25,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
   getDb,
@@ -80,6 +80,7 @@ import {
 import {
   carrierFamilyName,
   normalizeTrackingNumber,
+  parcelAmazonPackageKey,
   trackingIdentityNumber,
   vendorPackageLink,
 } from "~/server/domains/shipment/repo/carrier-recognition";
@@ -339,6 +340,62 @@ export async function assertShipmentAssociation(
     await assertPurchaseSourceOwner(db, purchaseId, ownerId);
 }
 
+/**
+ * Days a carrier's wall-clock (`local`) or day-only (`date`) event may run
+ * ahead of the household's own day: carriers print their local time without
+ * an offset, so a scan east of the household can land on a later day.
+ */
+const WALL_CLOCK_FUTURE_DAYS = 2;
+
+/**
+ * A forecast names a future moment; every completed event must be in the
+ * past. An `instant` is checked to the millisecond, a `local` or `date` event
+ * by its day against two days past the household's today.
+ */
+function assertObservedTimesPast(
+  input: Pick<ShipmentWriterInput, "shipments">,
+  now: Date = new Date(),
+) {
+  const latestDay = shiftPlainDate(
+    householdLocalDate(now),
+    WALL_CLOCK_FUTURE_DAYS,
+  );
+  for (const packet of input.shipments)
+    for (const observation of packet.observations) {
+      if (observation.timeBasis === "estimate") continue;
+      const time = observation.time;
+      if (time.kind === "instant")
+        assertNotFuture("observation.time", time.value, now);
+      else if (
+        (time.kind === "local" || time.kind === "date") &&
+        time.value.slice(0, 10) > latestDay
+      )
+        constraintViolation(
+          `observation.time ${time.value} is after ${latestDay}; only an estimate may name a future day.`,
+        );
+    }
+}
+
+/**
+ * A tracking API pull is the household's own carrier evidence, not a Run's
+ * write. One delivery on one provider account names its capture, and the
+ * content checksum makes an unchanged re-poll repeat rather than insert.
+ */
+async function carrierApiCaptureKey(
+  source: Extract<ShipmentWriterInput["source"], { kind: "carrier_api" }>,
+  actor: ActorContext,
+) {
+  if (actor.runId)
+    return constraintViolation(
+      "Tracking API evidence is recorded by its provider sync, not a Run.",
+    );
+  assertNotFuture("capturedAt", source.capturedAt);
+  return {
+    sourceKey: `carrier_api:${source.provider}:${source.externalAccountKey}:${source.carrierCode}:${source.trackingNumber}`,
+    checksum: await sha256Hex(source.content),
+  };
+}
+
 /** Retain the verified source capture and return its owner and notification date facts. */
 export async function retainSourceCapture(
   db: Database,
@@ -346,10 +403,7 @@ export async function retainSourceCapture(
   actor: ActorContext,
   authority?: "discovery",
 ) {
-  for (const packet of input.shipments)
-    for (const observation of packet.observations)
-      if (observation.time.kind === "instant")
-        assertNotFuture("observation.time", observation.time.value);
+  assertObservedTimesPast(input);
   const source = input.source;
   let emailId: EmailId | null = null;
   let shopOrderId: ShopOrderId | null = null;
@@ -483,6 +537,8 @@ export async function retainSourceCapture(
       carrier: source.carrierName,
       content: source.content,
     });
+  } else if (source.kind === "carrier_api") {
+    ({ sourceKey, checksum } = await carrierApiCaptureKey(source, actor));
   } else {
     if (actor.runId)
       return constraintViolation(
@@ -636,10 +692,40 @@ function retainedParcelItems(
   return null;
 }
 
+/**
+ * Parcel's exact `amazon:<order>:<shipment>` keys this packet's parcels can
+ * claim. Parcel keys a box by order and shipment id alone, so a key counts only
+ * when the retained original links exactly one `packageIndex` for that pair:
+ * several parcels sharing one shipment id stay distinct Shipments.
+ */
+function providerPackageKeys(
+  capture: Parameters<typeof carrierCaptureEvidence>[0],
+  packages: ReadonlyMap<
+    string,
+    NonNullable<ReturnType<typeof vendorPackageLink>>
+  >,
+) {
+  const indexes = new Map<string, Set<string>>();
+  for (const { href } of carrierCaptureEvidence(capture).links) {
+    const linked = vendorPackageLink(href);
+    if (!linked) continue;
+    const key = parcelAmazonPackageKey(linked.order, linked.shipmentId);
+    indexes.set(key, (indexes.get(key) ?? new Set()).add(linked.index));
+  }
+  return new Set(
+    [...packages.values()]
+      .map(({ order, shipmentId }) => parcelAmazonPackageKey(order, shipmentId))
+      .filter((key) => indexes.get(key)?.size === 1)
+      .map((key) => key.toLowerCase()),
+  );
+}
+
 /** The live Shipment another retained source links to the same parcel. Each candidate
  * must fit this packet before it counts: a parcel id reused in a separate period is no
  * rival. None fits: a separate Shipment. Several fit, or any fitting Shipment lists the
- * same items under another parcel number: "ambiguous", never a guess.
+ * same items under another parcel number: "ambiguous", never a guess. `providerKeyOnly`
+ * consults only Parcel's exact `amazon:<order>:<shipment>` key, for a packet whose own
+ * carrier number already settles every other match.
  */
 async function retainedPackageShipment(
   db: Database,
@@ -650,10 +736,13 @@ async function retainedPackageShipment(
     purpose: ShipmentPurpose;
     purchaseId: PurchaseId | null;
     window: IdentityWindow;
+    providerKeyOnly?: boolean;
   },
 ) {
   const packages = retainedPackages(input.capture, input.packageKey);
   if (!packages.size) return undefined;
+  const providerKeys = providerPackageKeys(input.capture, packages);
+  if (input.providerKeyOnly && !providerKeys.size) return undefined;
   const spelling = sourcePackageSpelling(input.packageKey);
   const packageIds = requestedRows(
     [...packages.values()].map(({ shipmentId }) => ({
@@ -691,11 +780,15 @@ async function retainedPackageShipment(
         ne(shipmentSourcePackage.sourceKey, input.capture.sourceKey),
       ),
     );
+  // A tracking API names an Amazon box by Parcel's exact `amazon:<order>:<shipment>`
+  // key, with no link to retain: that key alone proves the same parcel.
   const sameParcel = (row: (typeof bound)[number]) =>
-    sourcePackageSpelling(row.packageKey) === spelling &&
-    [...retainedPackages(row, row.packageKey).keys()].some((key) =>
-      packages.has(key),
-    );
+    providerKeys.has(row.packageKey.toLowerCase()) ||
+    (!input.providerKeyOnly &&
+      sourcePackageSpelling(row.packageKey) === spelling &&
+      [...retainedPackages(row, row.packageKey).keys()].some((key) =>
+        packages.has(key),
+      ));
   const listsSameItems = (row: (typeof bound)[number]) =>
     [...packages.values()].some((parcel) => {
       const items = retainedParcelItems(input.capture, parcel);
@@ -710,9 +803,9 @@ async function retainedPackageShipment(
       );
     });
   const proven = new Map(bound.filter(sameParcel).map((row) => [row.id, row]));
-  const reviewCandidates = bound.filter(
-    (row) => !proven.has(row.id) && listsSameItems(row),
-  );
+  const reviewCandidates = input.providerKeyOnly
+    ? []
+    : bound.filter((row) => !proven.has(row.id) && listsSameItems(row));
   const fits = async (candidate: (typeof bound)[number]) => {
     if (
       shipmentPurposesDisagree(input.purpose, candidate.purpose) ||
@@ -1631,7 +1724,9 @@ async function admitAndWriteShipment(
       row = proposed;
   }
   let retainedPackageAmbiguous = false;
-  if (!row && !number && packet.sourceShipmentKey) {
+  if (!row && packet.sourceShipmentKey) {
+    // A numbered notice still joins the box Parcel already tracks by its exact
+    // `amazon:<order>:<shipment>` key, which carries no carrier number to match.
     const retained = await retainedPackageShipment(tdb, {
       capture,
       ownerId,
@@ -1639,6 +1734,7 @@ async function admitAndWriteShipment(
       purpose: packet.purpose,
       purchaseId,
       window: identity.window,
+      providerKeyOnly: Boolean(number),
     });
     retainedPackageAmbiguous = retained === "ambiguous";
     if (retained !== "ambiguous") row = retained;

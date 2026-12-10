@@ -141,6 +141,10 @@ const amazonLink = (href: string) => {
     : null;
 };
 
+/** Parcel's own exact key for one Amazon box on one order. */
+export const parcelAmazonPackageKey = (orderId: string, shipmentId: string) =>
+  `amazon:${orderId}:${shipmentId}`;
+
 /** The one bounded vendor route known to name a parcel: Amazon's package tracker
  * identifies it by order, shipment and package index, directly or through its own
  * redirect. An Amazon shipment can span parcels, so the index is required.

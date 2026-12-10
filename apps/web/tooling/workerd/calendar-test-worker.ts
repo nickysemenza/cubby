@@ -26,7 +26,7 @@ export default {
 export { DatabaseFreshnessDurableObject } from "~/server/db/freshness/database-freshness-durable-object";
 export { AiResponseCacheDurableObject } from "~/server/ai/response-cache-durable-object";
 export { ChatGptPlanDurableObject } from "~/server/ai/chatgpt/durable-object";
-export { ShopAccountDurableObject } from "~/server/domains/shop/operations/durable-object";
+export { ExternalAccountDurableObject } from "~/server/worker/external-account-durable-object";
 export { UsdaReleaseDurableObject } from "~/server/domains/usda-release/operations/durable-object";
 
 export { AiGatewayEgressDurableObject } from "~/server/ai/gateway-egress-durable-object";

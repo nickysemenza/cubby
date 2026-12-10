@@ -50,6 +50,7 @@ import {
   deliveryFieldCodes,
 } from "~/server/domains/shipment/repo/carrier-evidence";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
+import { mergeTrackingRegistrations } from "~/server/domains/shipment/repo/tracking-registrations";
 import {
   AppError,
   constraintViolation,
@@ -726,6 +727,11 @@ export async function mergeShipment(
       .update(shipmentSourcePackage)
       .set({ shipmentId: target.id })
       .where(eq(shipmentSourcePackage.shipmentId, source.id));
+    await mergeTrackingRegistrations(tdb, {
+      sourceId: source.id,
+      targetId: target.id,
+      at: new Date(),
+    });
     await withTransaction(tdb, (tx) =>
       finalizeMerge(tx, {
         entity: "shipment",

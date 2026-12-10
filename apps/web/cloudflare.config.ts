@@ -193,9 +193,9 @@ export const productionWorker = defineWorker({
       worker: "cubby",
       exportName: "ChatGptPlanDurableObject",
     }),
-    SHOP_ACCOUNT: bindings.durableObject({
+    EXTERNAL_ACCOUNT: bindings.durableObject({
       worker: "cubby",
-      exportName: "ShopAccountDurableObject",
+      exportName: "ExternalAccountDurableObject",
     }),
     PURCHASE_IMPORT_RUN: bindings.durableObject({
       worker: "cubby",
@@ -248,7 +248,10 @@ export const productionWorker = defineWorker({
     ChatGptPlanDurableObject: exports.durableObject({
       storage: "sqlite",
     }),
-    ShopAccountDurableObject: exports.durableObject({
+    // Retired: Shop accounts moved to ExternalAccountDurableObject
+    // (`shop:<ledgerPartyId>`); members connect Shop once more.
+    ShopAccountDurableObject: exports.durableObject({ state: "deleted" }),
+    ExternalAccountDurableObject: exports.durableObject({
       storage: "sqlite",
     }),
     PurchaseImportRunAgent: exports.durableObject({

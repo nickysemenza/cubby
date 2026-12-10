@@ -178,6 +178,38 @@ const populated: SourcesOverview = {
       textVectorsStale: 10,
       textVectorsMissing: 5,
     },
+    parcelTimeline: {
+      connectedMembers: 1,
+      unavailableAccounts: 0,
+      activeRetryAt: null,
+      totalUpstream429s: 1,
+      totalLocalDeferrals: 2,
+      capWarningAccounts: [
+        {
+          ledgerPartyId: ledgerPartyShortcode.parse("LPY-2345"),
+          recentDeliveryCount: 172,
+          capReachedAt: null,
+        },
+      ],
+      activeQuota: { readUsed: 4, readLimit: 18, addUsed: 3, addLimit: 15 },
+      recentReceipts: [
+        {
+          runId: null,
+          ledgerPartyId: ledgerPartyShortcode.parse("LPY-2345"),
+          mode: "burst",
+          deliveriesSeen: 172,
+          registeredCount: 2,
+          updatedShipments: 5,
+          standaloneShipments: 1,
+          upstream429Count: 1,
+          localDeferralCount: 0,
+          capWarning: true,
+          error: null,
+          warning: null,
+          completedAt: at(-15),
+        },
+      ],
+    },
   },
 };
 
@@ -271,6 +303,16 @@ describe("SourcesObservability", () => {
     expect(
       screen.getByRole("table", { name: "Recent Shop sync windows" }),
     ).toBeInTheDocument();
+    const parcelSyncs = screen.getByRole("table", {
+      name: "Recent Parcel syncs",
+    });
+    expect(parcelSyncs).toHaveTextContent("Burst");
+    expect(parcelSyncs).toHaveTextContent("Cap");
+    const parcel = screen
+      .getByRole("heading", { name: /^Parcel sync/u })
+      .closest("section");
+    expect(parcel).toHaveTextContent("4/18 reads · 3/15 adds");
+    expect(parcel).toHaveTextContent("holds 172 of 200 deliveries");
     expect(
       await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
     ).toHaveAttribute("href", "/purchases/PUR-AAAA");

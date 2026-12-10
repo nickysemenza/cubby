@@ -4,5 +4,7 @@ import { reportBuilder } from "~/server/generic/entity-report/repo/dependency";
 
 export const reportBindings = {
   "shipment.tracking": reportBuilder(shipmentTrackingReport),
-  "shipment.operator": reportBuilder(shipmentOperatorReport),
+  "shipment.operator": reportBuilder((db, code) =>
+    shipmentOperatorReport(db, code),
+  ),
 };

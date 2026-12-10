@@ -7,9 +7,9 @@ export const durableSqlBinding = z.enum([
   "CHATGPT_PLAN",
   "CRON_GATE",
   "DB_FRESHNESS",
+  // EXTERNAL_ACCOUNT stays out: its SQLite holds provider credentials.
   "IMAGE_PROCESSING",
   "PURCHASE_IMPORT_RUN",
-  "SHOP_ACCOUNT",
   "USDA_RELEASE",
   "WEB_FETCH_EGRESS",
 ]);

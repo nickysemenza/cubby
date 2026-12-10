@@ -54,12 +54,18 @@ export const shopHandlers = implementOperationDomain(shopContract, {
   orderPayload: async (context, { id }) =>
     readShopOrderRawPayload(context.db, id),
   status: async (context) => (await memberShopAccount(context)).status(),
-  clearRateLimit: async (context) =>
-    (await memberShopAccount(context)).clearRateLimit(),
+  clearRateLimit: async (context) => {
+    const account = await memberShopAccount(context);
+    await account.clearRateLimit();
+    return account.status();
+  },
   startDevice: async (context) =>
     (await memberShopAccount(context)).startDevice(),
   pollDevice: async (context) =>
     (await memberShopAccount(context)).pollDevice(),
-  disconnect: async (context) =>
-    (await memberShopAccount(context)).disconnect(),
+  disconnect: async (context) => {
+    const account = await memberShopAccount(context);
+    await account.disconnect();
+    return account.status();
+  },
 });

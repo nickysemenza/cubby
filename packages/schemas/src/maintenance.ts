@@ -95,7 +95,7 @@ export const runtimeInfoSchema = z.object({
     backgroundQueue: z.boolean(),
     telemetryQueue: z.boolean(),
     telemetry: z.boolean(),
-    shopAccount: z.boolean(),
+    externalAccount: z.boolean(),
     cronGate: z.boolean().default(false),
     usdaRelease: z.boolean(),
     mediaBucket: z.boolean(),
@@ -120,10 +120,8 @@ export type RepairImageDimensionsInput = z.infer<
   typeof repairImageDimensionsInputSchema
 >;
 
-const mcpDurableSqlBindingSchema = z.enum([
-  "PURCHASE_IMPORT_RUN",
-  "SHOP_ACCOUNT",
-]);
+// Never EXTERNAL_ACCOUNT: its `account_state` holds provider API keys and OAuth tokens.
+const mcpDurableSqlBindingSchema = z.enum(["PURCHASE_IMPORT_RUN"]);
 
 const doSqlParam = z.union([z.string(), z.number(), z.null()]);
 const doSqlCell = z.union([

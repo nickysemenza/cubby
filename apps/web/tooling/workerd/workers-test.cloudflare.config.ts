@@ -33,9 +33,9 @@ export const testWorker = defineWorker({
       worker: "cubby-calendar-test",
       exportName: "ChatGptPlanDurableObject",
     }),
-    SHOP_ACCOUNT: bindings.durableObject({
+    EXTERNAL_ACCOUNT: bindings.durableObject({
       worker: "cubby-calendar-test",
-      exportName: "ShopAccountDurableObject",
+      exportName: "ExternalAccountDurableObject",
     }),
     USDA_RELEASE: bindings.durableObject({
       worker: "cubby-calendar-test",
@@ -70,7 +70,10 @@ export const testWorker = defineWorker({
     CalendarFeedDurableObject: { type: "durable-object", storage: "sqlite" },
     AiResponseCacheDurableObject: { type: "durable-object", storage: "sqlite" },
     ChatGptPlanDurableObject: { type: "durable-object", storage: "sqlite" },
-    ShopAccountDurableObject: { type: "durable-object", storage: "sqlite" },
+    ExternalAccountDurableObject: {
+      type: "durable-object",
+      storage: "sqlite",
+    },
     UsdaReleaseDurableObject: { type: "durable-object", storage: "sqlite" },
     PurchaseImportRunAgent: { type: "durable-object", storage: "sqlite" },
     CronGateDurableObject: { type: "durable-object", storage: "sqlite" },

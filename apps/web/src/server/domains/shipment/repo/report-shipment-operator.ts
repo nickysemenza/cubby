@@ -6,29 +6,43 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
+import {
+  ACTIVE_TRACKING_REGISTRATION_STATUSES,
+  type ShipmentTrackingRegistrationStatus,
+  type ShipmentTrackingRegistrationSummary,
+} from "@cubby/schemas/parcel";
 import { shipmentTrackingLinkStatus } from "@cubby/schemas/shipment-evidence";
 import { countLabel } from "@cubby/shared/pluralize";
-import { sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
+import { parcelContract } from "~/contracts/parcel.contract";
 import { shipmentContract } from "~/contracts/shipment.contract";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { ledgerParty } from "~/server/db/schema";
 import {
   carrierFamilyName,
   carrierFromNumber,
   carrierFromNumberInContext,
   trackingIdentityNumber,
 } from "~/server/domains/shipment/repo/carrier-recognition";
-import { loadShipmentDeliveryStates } from "~/server/domains/shipment/repo/delivery-state";
+import {
+  loadShipmentDeliveryStates,
+  type ShipmentDeliveryState,
+} from "~/server/domains/shipment/repo/delivery-state";
+import { registrableParcelCarrierCode } from "~/server/domains/shipment/repo/parcel-carrier-map";
+import { shipmentTrackingRegistrations } from "~/server/domains/shipment/repo/tracking-registrations";
 import { shopShipmentLineItems } from "~/server/domains/shop/policy/shipments";
 import {
   formatDuration,
   isoText,
   operatorRows,
 } from "~/server/generic/entity-report/repo/operator-baseline";
+import { externalAccountStub } from "~/server/generic/external-account/client";
 
 /** No new scan this long on an undelivered, unclosed parcel reads as stalled. */
 const QUIET_DAYS = 7;
@@ -119,6 +133,205 @@ export function trackingLinkRow(link: TrackingLink): ReportRecordRow {
   };
 }
 
+const REGISTRATION_STATE = {
+  pending: { kind: "not_reached", label: "Pending" },
+  uncertain: { kind: "warning", label: "Add unconfirmed" },
+  registered: { kind: "running", label: "Registered" },
+  synced_from_provider: { kind: "running", label: "Synced" },
+  unsupported: { kind: "skipped", label: "Unsupported" },
+  rejected: { kind: "failed", label: "Rejected" },
+  paused_cap: { kind: "warning", label: "Paused (200 cap)" },
+  disconnected: { kind: "skipped", label: "Disconnected" },
+} as const satisfies Record<
+  ShipmentTrackingRegistrationStatus,
+  NonNullable<ReportRecordRow["state"]>
+>;
+
+/** Parcel says it completed but listed no carrier scan, so Cubby recorded no delivery. */
+export const PARCEL_EMPTY_DELIVERED_WARNING =
+  "Parcel reports completed without carrier scan events; confirm delivery manually.";
+
+const ACTIVE_REGISTRATION = new Set<ShipmentTrackingRegistrationStatus>(
+  ACTIVE_TRACKING_REGISTRATION_STATUSES,
+);
+
+/** One Shipment's tracking-API registration: which account tracks it and how it last went. */
+function trackingRegistrationRow(
+  row: ShipmentTrackingRegistrationSummary,
+): ReportRecordRow {
+  return {
+    entity: null,
+    id: null,
+    key: `tracking-api:${row.provider}`,
+    title: row.carrierCode ? `Parcel · ${row.carrierCode}` : "Parcel",
+    trailing: row.trackingNumber,
+    at: row.lastSyncedAt ?? row.registeredAt ?? undefined,
+    state: REGISTRATION_STATE[row.status],
+    badges: [
+      ...(row.lastParcelStatusCode === null
+        ? []
+        : [
+            {
+              label: `Parcel status ${row.lastParcelStatusCode}`,
+              tone: "muted" as const,
+            },
+          ]),
+      ...(row.attemptCount
+        ? [
+            {
+              label: countLabel(row.attemptCount, "add attempt"),
+              tone: "muted" as const,
+            },
+          ]
+        : []),
+    ],
+    lines: [
+      ...(row.ledgerPartyId
+        ? [
+            {
+              text: "Tracked on this member's Parcel account",
+              ref: { entity: "ledgerParty", id: row.ledgerPartyId },
+              tone: "muted" as const,
+            },
+          ]
+        : []),
+      {
+        text: row.lastSyncedAt
+          ? `Last synced ${row.lastSyncedAt.slice(0, 16).replace("T", " ")} UTC`
+          : "Not synced from Parcel yet",
+        tone: "muted" as const,
+      },
+      ...(row.emptyDeliveredWarning
+        ? [{ text: PARCEL_EMPTY_DELIVERED_WARNING, tone: "warning" as const }]
+        : []),
+      ...(row.lastError
+        ? [{ text: row.lastError.slice(0, 400), tone: "warning" as const }]
+        : []),
+    ],
+  };
+}
+
+export type ShipmentOperatorPorts = {
+  /** Members whose Parcel account is connected right now. */
+  connectedParcelMembers?: (db: Database) => Promise<ReadonlySet<string>>;
+};
+
+/**
+ * Members whose Parcel account object says it is connected now, read live
+ * the way `/system/sources` reads them. An unreadable object counts as not
+ * connected, so the report never offers an add nobody can take.
+ */
+async function liveParcelMembers(db: Database): Promise<ReadonlySet<string>> {
+  const members = await getDb(db)
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        notDeleted(ledgerParty),
+        eq(ledgerParty.kind, "member"),
+        isNotNull(ledgerParty.userId),
+      ),
+    );
+  const connected = new Set<string>();
+  await Promise.all(
+    members.map(async ({ id }) => {
+      try {
+        const state = await externalAccountStub(
+          "parcel",
+          id,
+        )?.getAccountState();
+        if (state?.provider === "parcel" && state.connected) connected.add(id);
+      } catch {
+        // SILENT: an unreadable account object offers no add; the Sources page reports it.
+      }
+    }),
+  );
+  return connected;
+}
+
+/**
+ * The Shipment's tracking-API block, its operator problems and one command:
+ * "Sync Parcel now" (for the member whose account tracks it) while Parcel
+ * tracks it, else "Register in Parcel" while any member's Parcel account is
+ * connected and the open parcel's carrier is one Cubby may add.
+ */
+function trackingApiSection(input: {
+  code: string;
+  trackingNumber: string | null;
+  carrier: string | null;
+  registrations: readonly ShipmentTrackingRegistrationSummary[];
+  open: boolean;
+  parcelConnected: boolean;
+}): { block: ReportBlock; problems: string[] } {
+  const registration =
+    input.registrations.find((row) => row.provider === "parcel") ?? null;
+  const problems = [
+    ...(registration?.emptyDeliveredWarning
+      ? [PARCEL_EMPTY_DELIVERED_WARNING]
+      : []),
+    ...(registration?.status === "paused_cap"
+      ? ["Parcel paused: its 200-delivery store is full"]
+      : []),
+    ...(registration?.status === "rejected"
+      ? ["Parcel rejected the tracking number"]
+      : []),
+    ...(registration?.status === "uncertain"
+      ? ["Parcel add unconfirmed: the next sync checks it"]
+      : []),
+  ];
+  const carrierCode = input.trackingNumber
+    ? registrableParcelCarrierCode({
+        carrierName: input.carrier,
+        trackingNumber: input.trackingNumber,
+      })
+    : null;
+  const commands: ReportCommand[] =
+    registration && ACTIVE_REGISTRATION.has(registration.status)
+      ? [
+          {
+            id: `operator:parcel-sync:${input.code}`,
+            label: "Sync Parcel now",
+            prominent: registration.emptyDeliveredWarning,
+            confirm: null,
+            request: operationCommandRequest(
+              parcelContract,
+              "syncNow",
+              registration.ledgerPartyId
+                ? { ledgerPartyId: registration.ledgerPartyId }
+                : {},
+            ),
+          },
+        ]
+      : carrierCode && input.parcelConnected && input.open
+        ? [
+            {
+              id: `operator:parcel-register:${input.code}`,
+              label: "Register in Parcel",
+              prominent: false,
+              confirm: null,
+              request: operationCommandRequest(
+                parcelContract,
+                "registerShipment",
+                { shipmentId: input.code },
+              ),
+            },
+          ]
+        : [];
+  return {
+    problems,
+    block: {
+      kind: "records",
+      key: "operator:tracking-api",
+      title: "Tracking API",
+      empty: carrierCode
+        ? "Not registered with Parcel."
+        : "No Parcel carrier recognized for this tracking number.",
+      rows: input.registrations.map(trackingRegistrationRow),
+      commands,
+    },
+  };
+}
+
 const shipmentRow = z.object({
   id: z.uuid(),
   shortcode: z.string(),
@@ -201,6 +414,7 @@ const sourceLabel: Record<string, string> = {
   shop_order: "Shop order",
   tracking_page: "Tracking page",
   sms_export: "SMS export",
+  carrier_api: "Tracking API",
 };
 
 /**
@@ -266,6 +480,49 @@ function recognitionRow(
 }
 
 /**
+ * Delivery-state and tracking-page problems. `pollingLinks` excludes pages a
+ * Parcel registration covers, so those never read as overdue or failing.
+ */
+function deliveryProblems(
+  state: ShipmentDeliveryState | undefined,
+  pollingLinks: readonly TrackingLink[],
+): [OperatorHealth, string][] {
+  const problems: [OperatorHealth, string][] = [];
+  const overdue = pollingLinks.filter(
+    (link) =>
+      link.status === shipmentTrackingLinkStatus.enum.active &&
+      link.nextCheckAt !== null &&
+      Date.now() - Date.parse(link.nextCheckAt) > POLL_OVERDUE_MS,
+  );
+  if (overdue.length)
+    problems.push([
+      "stalled",
+      `${countLabel(overdue.length, "tracking page check")} overdue`,
+    ]);
+  if (
+    state?.lifecycle === "active" &&
+    (state.lastEventDay ?? "") <
+      shiftPlainDate(householdLocalDate(), -QUIET_DAYS)
+  )
+    problems.push([
+      "stalled",
+      `No scan since ${state.lastEventDay ?? "creation"}`,
+    ]);
+  if (state?.status === "exception")
+    problems.push(["warning", "Carrier exception"]);
+  if (state?.status === "delayed") problems.push(["warning", "Delayed"]);
+  if (state?.lifecycle === "stale")
+    problems.push(["warning", "Stale: archived from active views"]);
+  const failing = pollingLinks.filter(linkFailing).length;
+  if (failing)
+    problems.push([
+      "warning",
+      `${countLabel(failing, "tracking page")} failing`,
+    ]);
+  return problems;
+}
+
+/**
  * `shipment.operator`: where the parcel stands and why, which sources reported it, how its
  * carrier was recognized, the public tracking pages Cubby re-polls and when, its items and the
  * Purchase and Shop order it converged on.
@@ -273,6 +530,7 @@ function recognitionRow(
 export async function shipmentOperatorReport(
   db: Database,
   code: string,
+  ports: ShipmentOperatorPorts = {},
 ): Promise<EntityReportOut> {
   const [shipment] = await operatorRows(
     db,
@@ -288,7 +546,15 @@ export async function shipmentOperatorReport(
         { kind: "note", text: "This Shipment is deleted.", tone: "muted" },
       ],
     };
-  const [states, sources, links, items, shopOrders] = await Promise.all([
+  const [
+    states,
+    sources,
+    links,
+    items,
+    shopOrders,
+    registrations,
+    parcelMembers,
+  ] = await Promise.all([
     loadShipmentDeliveryStates(db, [shipment.id]),
     operatorRows(
       db,
@@ -322,19 +588,16 @@ export async function shipmentOperatorReport(
       JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")}
       WHERE o."shipmentId" = ${shipment.id}::uuid ORDER BY so.shortcode LIMIT 10`,
     ),
+    shipmentTrackingRegistrations(db, shipment.id),
+    // "Register" is worth offering only while a Parcel account is connected now.
+    (ports.connectedParcelMembers ?? liveParcelMembers)(db),
   ]);
+  // Same predicate as tracking-page polling: an active registration on a
+  // Shipment with its own number stands its public pages down to fallback.
+  const coveredByParcel =
+    shipment.trackingNumber !== null &&
+    registrations.some((row) => ACTIVE_REGISTRATION.has(row.status));
   const state = states.get(shipment.id);
-  const today = householdLocalDate();
-  const quiet =
-    state?.lifecycle === "active" &&
-    (state.lastEventDay ?? "") < shiftPlainDate(today, -QUIET_DAYS);
-  const overdue = links.filter(
-    (link) =>
-      link.status === shipmentTrackingLinkStatus.enum.active &&
-      link.nextCheckAt !== null &&
-      Date.now() - Date.parse(link.nextCheckAt) > POLL_OVERDUE_MS,
-  );
-  const failingLinks = links.filter(linkFailing);
 
   const numbers = [
     shipment.trackingNumber,
@@ -354,23 +617,21 @@ export async function shipmentOperatorReport(
     health = worseOperatorHealth(health, to);
     problems.push(problem);
   };
-  if (overdue.length)
-    raise(
-      "stalled",
-      `${countLabel(overdue.length, "tracking page check")} overdue`,
-    );
-  if (quiet)
-    raise("stalled", `No scan since ${state?.lastEventDay ?? "creation"}`);
-  if (state?.status === "exception") raise("warning", "Carrier exception");
-  if (state?.status === "delayed") raise("warning", "Delayed");
-  if (state?.lifecycle === "stale")
-    raise("warning", "Stale: archived from active views");
-  if (failingLinks.length)
-    raise(
-      "warning",
-      `${countLabel(failingLinks.length, "tracking page")} failing`,
-    );
+  for (const [to, problem] of deliveryProblems(
+    state,
+    coveredByParcel ? [] : links,
+  ))
+    raise(to, problem);
   if (missingCarrier) raise("warning", "Carrier not recognized");
+  const trackingApi = trackingApiSection({
+    code,
+    trackingNumber: shipment.trackingNumber,
+    carrier: shipment.carrier,
+    registrations,
+    open: state?.status !== "delivered" && state?.lifecycle !== "closed",
+    parcelConnected: parcelMembers.size > 0,
+  });
+  for (const problem of trackingApi.problems) raise("warning", problem);
   if (mismatch)
     raise("warning", "Carrier disagrees with tracking number format");
   const statusWord = state?.status
@@ -494,8 +755,17 @@ export async function shipmentOperatorReport(
       key: "operator:links",
       title: "Tracking pages",
       empty: "No public tracking page is registered.",
-      rows: links.map(trackingLinkRow),
+      rows: links.map((link) =>
+        coveredByParcel &&
+        link.status === shipmentTrackingLinkStatus.enum.active
+          ? {
+              ...trackingLinkRow(link),
+              state: { kind: "skipped", label: "Covered by Parcel" },
+            }
+          : trackingLinkRow(link),
+      ),
     },
+    trackingApi.block,
     {
       kind: "records",
       key: "operator:items",

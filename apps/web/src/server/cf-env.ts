@@ -258,7 +258,8 @@ export const getBackgroundDatabaseConnectionString = () =>
 
 export const getAiResponseCacheNamespace = () =>
   currentEnv()?.AI_RESPONSE_CACHE;
-export const getShopAccountNamespace = () => currentEnv()?.SHOP_ACCOUNT;
+/** Per-member provider accounts (`shop:<ledgerPartyId>`, `parcel:<ledgerPartyId>`). */
+export const getExternalAccountNamespace = () => currentEnv()?.EXTERNAL_ACCOUNT;
 export const getChatGptPlanNamespace = () => currentEnv()?.CHATGPT_PLAN;
 export const getCronGateNamespace = () => currentEnv()?.CRON_GATE;
 
@@ -350,7 +351,7 @@ export const getRuntimeInfo = (
       backgroundQueue: Boolean(env?.BACKGROUND_QUEUE),
       telemetryQueue: Boolean(env?.TELEMETRY_QUEUE),
       telemetry: Boolean(env?.TELEMETRY),
-      shopAccount: Boolean(env?.SHOP_ACCOUNT),
+      externalAccount: Boolean(env?.EXTERNAL_ACCOUNT),
       cronGate: Boolean(env?.CRON_GATE),
       usdaRelease: Boolean(env?.USDA_RELEASE),
       mediaBucket: Boolean(env?.MEDIA_BUCKET),

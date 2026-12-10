@@ -19,6 +19,8 @@ import { requireMemberControl } from "~/server/domains/run/repo/agent-capabiliti
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
 import { createAppError } from "~/server/errors/app-error";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
+import { externalAccountStub } from "~/server/generic/external-account/client";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   clearCronProviderGate,
   getCronGateStub,
@@ -80,6 +82,23 @@ export const maintenanceHandlers = implementOperationDomain(
           "PROVIDER_GATE_KEY_INVALID",
           `Invalid provider gate key "${input.gateKey}"; expected <provider>:<scope>.`,
         );
+      if (provider.data === "shop" || provider.data === "parcel") {
+        // Member provider accounts hold their own gate: `<provider>:<member shortcode>`.
+        const scope = input.gateKey.slice(provider.data.length + 1);
+        const partyId = await resolveOrThrow(context.db, "ledgerParty", scope);
+        const account = externalAccountStub(provider.data, partyId);
+        if (!account)
+          throw createAppError(
+            "PROVIDER_GATE_KEY_INVALID",
+            `No ${provider.data} account storage for "${input.gateKey}".`,
+          );
+        await account.clearRateLimit();
+        return account.providerGateState({
+          provider: provider.data,
+          gateKey: input.gateKey,
+          label: input.gateKey,
+        });
+      }
       const state = await clearCronProviderGate(
         getCronGateStub(),
         input.gateKey,

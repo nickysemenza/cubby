@@ -60,7 +60,7 @@ it("reads a Cloudflare deployment from the in-memory environment", () => {
       backgroundQueue: false,
       telemetryQueue: false,
       telemetry: false,
-      shopAccount: false,
+      externalAccount: false,
       cronGate: false,
       usdaRelease: false,
       mediaBucket: true,

@@ -30,12 +30,27 @@ describe("observability overview", () => {
       receivedAt: new Date(),
     });
     expect(await listGmailSyncTargets(ctx.db)).toEqual([]);
-    const data = await readSourcesOverview(ctx.db, async () => ({
-      connected: true,
-      retryAt: null,
-      upstream429Count: 2,
-      localDeferralCount: 3,
-    }));
+    const data = await readSourcesOverview(ctx.db, {
+      shopGate: async () => ({
+        provider: "shop",
+        connected: true,
+        status: "open",
+        retryAt: null,
+        streak: 0,
+        upstream429Count: 2,
+        localDeferralCount: 3,
+        lastErrorDetail: null,
+        updatedAt: null,
+      }),
+      // An unreadable account object counts as unavailable, never as disconnected.
+      parcelAccount: async () => {
+        throw new Error("synthetic account object unavailable");
+      },
+    });
+    expect(data.parcelTimeline).toMatchObject({
+      connectedMembers: 0,
+      unavailableAccounts: 1,
+    });
     expect(data.globalEmailFunnel).toMatchObject({
       known: 1,
       related: 1,

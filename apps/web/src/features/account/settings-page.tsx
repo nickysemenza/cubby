@@ -19,6 +19,7 @@ import { authAccountsQuery } from "~/features/account/account-queries";
 import { useAccountSettingsGroups } from "~/features/account/account-settings";
 import { AppearanceSettings } from "~/features/account/appearance-settings";
 import { ChatGptPlanSettings } from "~/features/account/chatgpt-plan-card";
+import { ParcelConnection } from "~/features/account/parcel-connection";
 import { PurchaseImportAgentConnection } from "~/features/account/purchase-import-agent-connection";
 import { ShopConnection } from "~/features/account/shop-connection";
 import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dialog";
@@ -89,6 +90,11 @@ export function SettingsPage({
                 content: <ChatGptPlanSettings />,
               },
               { id: "shop", title: "Shop", content: <ShopConnection /> },
+              {
+                id: "parcel",
+                title: "Parcel",
+                content: <ParcelConnection />,
+              },
             ],
           },
           {

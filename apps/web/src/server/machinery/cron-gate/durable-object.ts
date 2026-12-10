@@ -10,6 +10,7 @@ import type {
   CronGateProviderOutcome,
   CronGateProviderState,
   CronGateRpc,
+  CronGateSettingKey,
   CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
@@ -94,5 +95,17 @@ export class CronGateDurableObject
 
   async status(nowMs?: number): Promise<CronGateStatus> {
     return this.impl.status(nowMs);
+  }
+
+  async getSetting(key: CronGateSettingKey): Promise<string | null> {
+    return this.impl.getSetting(key);
+  }
+
+  async setSetting(
+    key: CronGateSettingKey,
+    value: string | null,
+    options?: { ifCurrent?: string | null; nowMs?: number },
+  ) {
+    return this.impl.setSetting(key, value, options);
   }
 }

@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/observability";
 
 import { observabilityContract } from "~/contracts/observability.contract";
-import { getShopAccountNamespace } from "~/server/cf-env";
 import {
   calendarFeedOrigin,
   externalCalendarFeedStateFor,
@@ -15,15 +14,53 @@ import { readFinanceAnomalies } from "~/server/domains/observability/repo/financ
 import { readHouseholdPulse } from "~/server/domains/observability/repo/household-pulse";
 import { readQualityOverview } from "~/server/domains/observability/repo/quality";
 import { readRecordTrace } from "~/server/domains/observability/repo/record-trace";
-import { readSourcesOverview } from "~/server/domains/observability/repo/sources";
+import {
+  readSourcesOverview,
+  type ParcelAccountSnapshot,
+} from "~/server/domains/observability/repo/sources";
+import {
+  PARCEL_QUOTAS,
+  readParcelMeta,
+} from "~/server/domains/shipment/service/parcel/client";
+import { externalAccountStub } from "~/server/generic/external-account/client";
+import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 function shopGate(id: string) {
-  const ns = getShopAccountNamespace();
-  if (!ns) throw new Error("Shop observability is unavailable");
-  return ns.getByName(id).gateState();
+  const account = externalAccountStub("shop", id);
+  if (!account) throw new Error("Shop observability is unavailable");
+  return account.gateState();
+}
+async function parcelAccount(
+  id: string,
+): Promise<ParcelAccountSnapshot | null> {
+  const account = externalAccountStub("parcel", id);
+  if (!account) return null;
+  const state = await account.getAccountState();
+  if (state.provider !== "parcel" || !state.connected) return null;
+  const [gate, quotas] = await Promise.all([
+    account.gateState(),
+    account.getQuotaStatus(PARCEL_QUOTAS),
+  ]);
+  const meta = readParcelMeta(state);
+  return {
+    connected: true,
+    retryAt: gate.retryAt,
+    upstream429Count: gate.upstream429Count,
+    localDeferralCount: gate.localDeferralCount,
+    recentDeliveryCount: meta.recentDeliveryCount ?? null,
+    capReachedAt:
+      meta.capReachedAtMs == null
+        ? null
+        : new Date(meta.capReachedAtMs).toISOString(),
+    quotas: quotas.map((quota: ExternalAccountQuotaStatus) => ({
+      bucketKey: quota.bucketKey,
+      used: quota.used,
+      limit: quota.limit,
+    })),
+  };
 }
 export function memberPulse(
   ctx: AuthenticatedOperationContext,
@@ -54,14 +91,17 @@ export const observabilityHandlers = implementOperationDomain(
         "sources",
         sourcesOverviewData,
         () =>
-          readSourcesOverview(ctx.db, shopGate, () =>
-            readAllProviderGates(ctx.db, async () => {
-              const origin = calendarFeedOrigin(ctx.headers);
-              const state =
-                origin && (await externalCalendarFeedStateFor(origin));
-              return state ? state.inspect() : null;
-            }),
-          ),
+          readSourcesOverview(ctx.db, {
+            shopGate,
+            parcelAccount,
+            readProviderGates: () =>
+              readAllProviderGates(ctx.db, async () => {
+                const origin = calendarFeedOrigin(ctx.headers);
+                const state =
+                  origin && (await externalCalendarFeedStateFor(origin));
+                return state ? state.inspect() : null;
+              }),
+          }),
         input?.forceRefresh,
       ),
     qualityOverview: (ctx, input) =>

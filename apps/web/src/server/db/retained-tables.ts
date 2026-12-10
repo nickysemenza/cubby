@@ -1,4 +1,5 @@
 export {
+  parcelSyncReceipt,
   shopSyncWindowReceipt,
   qualitySnapshotCohort,
 } from "./observability-schema";

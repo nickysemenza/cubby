@@ -1,5 +1,3 @@
-import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-
 import type { ShopStatus } from "~/contracts/shop.contract";
 
 import type {
@@ -10,19 +8,14 @@ import type {
   ShopPrefetchState,
 } from "../policy/read";
 
+/**
+ * Shop's RPC on its `ExternalAccountDurableObject` (`shop:<ledgerPartyId>`).
+ * The gate, `clearRateLimit` and `disconnect` are the account object's own.
+ */
 export interface ShopAccountRpc {
-  gateState(): Promise<{
-    connected: boolean;
-    retryAt: string | null;
-    upstream429Count: number;
-    localDeferralCount: number;
-  }>;
-  providerGateState(gateKey: string, label: string): Promise<ProviderGateState>;
   status(): Promise<ShopStatus>;
-  clearRateLimit(): Promise<ShopStatus>;
   startDevice(): Promise<ShopStatus>;
   pollDevice(): Promise<ShopStatus>;
-  disconnect(): Promise<ShopStatus>;
   searchOrders(
     input: ShopOrderSearch,
     options?: { paced?: boolean },

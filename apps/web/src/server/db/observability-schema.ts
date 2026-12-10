@@ -1,4 +1,7 @@
+import type { ParcelSyncMode } from "@cubby/schemas/parcel";
 import {
+  boolean,
+  index,
   integer,
   pgTable,
   primaryKey,
@@ -49,6 +52,35 @@ export const shopSyncWindowReceipt = pgTable(
       t.runId,
       t.windowFrom,
       t.windowTo,
+    ),
+  ],
+);
+
+/** One completed Parcel sync of a member's account (hourly, burst or manual). */
+export const parcelSyncReceipt = pgTable(
+  "ParcelSyncReceipt",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    runId: uuid().references(() => run.id, { onDelete: "set null" }),
+    ledgerPartyId: uuid().notNull(),
+    mode: text().notNull().$type<ParcelSyncMode>(),
+    deliveriesSeen: integer().notNull(),
+    registeredCount: integer().notNull(),
+    updatedShipments: integer().notNull(),
+    standaloneShipments: integer().notNull(),
+    upstream429Count: integer().notNull(),
+    localDeferralCount: integer().notNull(),
+    capWarning: boolean().notNull().default(false),
+    error: text(),
+    warning: text(),
+    completedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("ParcelSyncReceipt_completedAt_idx").on(t.completedAt),
+    index("ParcelSyncReceipt_runId_idx").on(t.runId),
+    index("ParcelSyncReceipt_ledgerPartyId_idx").on(
+      t.ledgerPartyId,
+      t.completedAt,
     ),
   ],
 );
