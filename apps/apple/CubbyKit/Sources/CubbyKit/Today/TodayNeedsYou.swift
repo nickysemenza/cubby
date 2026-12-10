@@ -188,6 +188,34 @@ extension NeedsYouQuestionWire {
     }
 }
 
+extension NeedsYouQuestionWire {
+    /// An answer's label with each compared record's code replaced by the name `name` gives for
+    /// it ("Matches PUR-0001" reads "Matches Corner Cafe"). The server writes the label with
+    /// codes; a code stays while its name is unknown, and beside a name two records share.
+    public func label(for action: NeedsYouAction, naming name: (NeedsYouEntityRef) -> String?) -> String {
+        let named = ([primaryRef].compactMap { $0 } + candidateRefs)
+            .compactMap { ref in name(ref).map { (id: ref.id, name: $0) } }
+        return named.reduce(action.label) { label, ref in
+            guard label.contains(ref.id) else { return label }
+            let shared = named.contains { $0.id != ref.id && $0.name == ref.name }
+            return label.replacingOccurrences(of: ref.id, with: shared ? "\(ref.name) · \(ref.id)" : ref.name)
+        }
+    }
+
+    /// An answer's label for the whole cluster. The sample's label names its own compared record,
+    /// but one tap answers every card against that card's own, so the code gives way to the kind
+    /// of record: "Different from the compared purchase".
+    public func clusterLabel(for action: NeedsYouAction) -> String {
+        candidateRefs.reduce(action.label) { label, ref in
+            guard label.contains(ref.id) else { return label }
+            let noun =
+                EntityKey(rawValue: ref.entity.rawValue).map { EntityCatalog[$0].singular.lowercased() }
+                ?? "record"
+            return label.replacingOccurrences(of: ref.id, with: "the compared \(noun)")
+        }
+    }
+}
+
 extension NeedsYouEntityRef {
     /// The record's display name, when the server sent one.
     public var displayLabel: String? {

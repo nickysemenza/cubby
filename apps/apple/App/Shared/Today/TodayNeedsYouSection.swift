@@ -33,13 +33,17 @@ struct TodayNeedsYouRows: View {
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(CubbyTokens.foreground)
                             if let primary {
-                                Text(
-                                    Self.refsLine(
-                                        primary: primary, candidates: group.sample.candidateRefs)
-                                )
-                                .font(.caption.monospaced())
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
+                                let candidates = group.sample.candidateRefs
+                                Text(refsLine(primary: primary, candidates: candidates))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    .lineLimit(1)
+                                    .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
+                                    .task(id: group.sample.id) {
+                                        for ref in [primary] + candidates.prefix(1) {
+                                            ref.recordReference?.requestTitle(in: appModel)
+                                        }
+                                    }
                             }
                         }
                         Spacer(minLength: CubbyTokens.Space.sm)
@@ -128,12 +132,21 @@ struct TodayNeedsYouRows: View {
     }
 
     /// "primary vs secondary", or "primary vs N candidates" for a multi-candidate duplicate.
-    private static func refsLine(primary: NeedsYouEntityRef, candidates: [NeedsYouEntityRef]) -> String {
+    private func refsLine(primary: NeedsYouEntityRef, candidates: [NeedsYouEntityRef]) -> String {
         switch candidates.count {
-        case 0: primary.id
-        case 1: "\(primary.id) vs \(candidates[0].id)"
-        default: "\(primary.id) vs \(candidates.count.formatted()) candidates"
+        case 0: refText(primary)
+        case 1: "\(refText(primary)) vs \(refText(candidates[0]))"
+        default: "\(refText(primary)) vs \(candidates.count.formatted()) candidates"
         }
+    }
+
+    /// A compared record as "Uber · $9.36"; its code only until the name has loaded.
+    private func refText(_ ref: NeedsYouEntityRef) -> String {
+        guard let reference = ref.recordReference?.resolved(in: appModel), reference.isNamed else {
+            return ref.id
+        }
+        return [reference.label, reference.shownQualifier, reference.fact]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private enum ReviewDestination: Identifiable {

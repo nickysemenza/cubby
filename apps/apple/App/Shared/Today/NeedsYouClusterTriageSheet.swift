@@ -78,7 +78,8 @@ final class NeedsYouClusterTriageModel {
         }
     }
 
-    func decide(_ card: Card, action: NeedsYouAction) async {
+    /// `label` is the answer as the card drew it, for the confirmation notice.
+    func decide(_ card: Card, action: NeedsYouAction, label: String) async {
         guard !answering.contains(card.id), !isApplyingCluster else { return }
         answering.insert(card.id)
         defer { answering.remove(card.id) }
@@ -87,7 +88,7 @@ final class NeedsYouClusterTriageModel {
             cards.removeAll { $0.id == card.id }
             openCount = max(0, openCount - 1)
             actionError = nil
-            notice = result.notice ?? "\(action.label) · \(card.question.primaryRef?.id ?? card.id)"
+            notice = result.notice ?? label
             // The page drained but the cluster still has open records: fetch the next page.
             if cards.isEmpty, openCount > 0 { await load() }
         } catch is CancellationError {
@@ -140,6 +141,7 @@ struct NeedsYouClusterTriageSheet: View {
     @State private var ruleLabel = ""
     @State private var confirmingBulk = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var appModel
 
     init(clusterKey: String, client: CubbyClient) {
         _model = State(initialValue: NeedsYouClusterTriageModel(clusterKey: clusterKey, client: client))
@@ -227,7 +229,8 @@ struct NeedsYouClusterTriageSheet: View {
                     isAnswering: model.answering.contains(card.id),
                     disabled: model.isApplyingCluster
                 ) { action in
-                    Task { await model.decide(card, action: action) }
+                    let label = card.question.label(for: action, naming: appModel.referenceName)
+                    Task { await model.decide(card, action: action, label: label) }
                 }
             }
             if model.openCount > model.cards.count || model.unrecognizedCount > 0 {
@@ -260,11 +263,9 @@ struct NeedsYouClusterTriageSheet: View {
             }
             Picker("Answer", selection: $bulkActionID) {
                 ForEach(model.clusterActions, id: \.id) { action in
-                    Text(
-                        action.id == model.suggestedClusterActionID
-                            ? "\(action.label) (AI pick)" : action.label
-                    )
-                    .tag(Optional(action.id))
+                    let label = model.sample?.clusterLabel(for: action) ?? action.label
+                    Text(action.id == model.suggestedClusterActionID ? "\(label) (AI pick)" : label)
+                        .tag(Optional(action.id))
                 }
             }
             .pickerStyle(.menu)
@@ -296,7 +297,8 @@ struct NeedsYouClusterTriageSheet: View {
     }
 
     private var confirmTitle: String {
-        "Answer \(model.openCount.formatted()) open records “\(bulkAction?.label ?? "")”?"
+        let label = bulkAction.map { model.sample?.clusterLabel(for: $0) ?? $0.label } ?? ""
+        return "Answer \(model.openCount.formatted()) open records “\(label)”?"
     }
 
     private var confirmButtonTitle: String {
@@ -333,6 +335,8 @@ private struct NeedsYouQuestionCard: View {
     let isAnswering: Bool
     let disabled: Bool
     let onAnswer: (NeedsYouAction) -> Void
+
+    @Environment(AppModel.self) private var appModel
 
     private var suggestion: NeedsYouAiSuggestion? { question.aiSuggestion }
 
@@ -407,7 +411,7 @@ private struct NeedsYouQuestionCard: View {
     private func actionLabel(_ action: NeedsYouAction, recommended: Bool) -> some View {
         HStack(spacing: 4) {
             if recommended { Image(systemName: "sparkles").accessibilityHidden(true) }
-            Text(action.label).lineLimit(1)
+            Text(question.label(for: action, naming: appModel.referenceName)).lineLimit(1)
         }
         .font(.subheadline)
     }
@@ -427,6 +431,26 @@ struct NeedsYouAIBadge: View {
     }
 }
 
+extension AppModel {
+    /// A compared record's name once it is known: the one the server sent, else the resolved one.
+    func referenceName(_ ref: NeedsYouEntityRef) -> String? {
+        guard let reference = ref.recordReference?.resolved(in: self), reference.isNamed else { return nil }
+        return reference.label
+    }
+}
+
+extension NeedsYouEntityRef {
+    /// The compared record as a reference; nil for an entity this build does not know. The
+    /// server sends most refs as a bare code, so the pill names them itself.
+    var recordReference: RecordReference? {
+        EntityKey(rawValue: entity.rawValue).map {
+            RecordReference(
+                entity: $0, id: id, title: displayLabel, qualifier: qualifier.valueIfPresent ?? nil,
+                fact: displayFact)
+        }
+    }
+}
+
 /// One compared record as an openable reference chip, or its plain shortcode when the entity is
 /// one this build cannot open.
 private struct NeedsYouRefChip: View {
@@ -434,12 +458,8 @@ private struct NeedsYouRefChip: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.xs) {
-            if let entity = EntityKey(rawValue: ref.entity.rawValue) {
-                RecordReferenceLink(
-                    ref: RecordReference(
-                        entity: entity, id: ref.id, title: ref.displayLabel,
-                        qualifier: ref.qualifier.valueIfPresent ?? nil),
-                    style: .chip)
+            if let reference = ref.recordReference {
+                RecordReferenceLink(ref: reference, style: .chip)
             } else {
                 Text(ref.displayLabel ?? ref.id)
                     .font(.subheadline)
@@ -449,12 +469,6 @@ private struct NeedsYouRefChip: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .textSelection(.enabled)
-            if let fact = ref.displayFact {
-                Text(fact)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(1)
-            }
         }
     }
 }

@@ -73,8 +73,17 @@ package struct RecordReferenceLink: View {
 struct RecordReferenceLabel: View {
     enum Chrome { case inline, markedInline, chip }
 
-    let ref: RecordReference
+    /// The reference as the caller built it; a bare code is named from `ReferenceTitleStore`.
+    let given: RecordReference
     var chrome: Chrome = .inline
+    @Environment(AppModel.self) private var appModel: AppModel?
+
+    init(ref: RecordReference, chrome: Chrome = .inline) {
+        self.given = ref
+        self.chrome = chrome
+    }
+
+    private var ref: RecordReference { given.resolved(in: appModel) }
 
     var body: some View {
         let face = HStack(spacing: CubbyTokens.Space.xs) {
@@ -84,6 +93,7 @@ struct RecordReferenceLabel: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ref.accessibilityLabel)
         .accessibilityAddTraits(ref.opens ? .isLink : [])
+        .task(id: given) { given.requestTitle(in: appModel) }
         if chrome == .chip {
             face.lineLimit(1).chipChrome()
         } else {
@@ -92,10 +102,16 @@ struct RecordReferenceLabel: View {
     }
 
     private var title: Text {
-        var name = Text(ref.label).foregroundStyle(tint)
-        if ref.state == .deleted { name = name.strikethrough() }
-        guard let qualifier = ref.shownQualifier else { return name }
-        return Text("\(name) \(Text("· \(qualifier)").foregroundStyle(.secondary))")
+        var text = Text(ref.label).foregroundStyle(tint)
+        if ref.state == .deleted { text = text.strikethrough() }
+        if let qualifier = ref.shownQualifier {
+            text = Text("\(text) \(Text("· \(qualifier)").foregroundStyle(.secondary))")
+        }
+        // Only a chip has room for the fact; an inline reference sits inside a sentence.
+        if chrome == .chip, let fact = ref.fact, !fact.isEmpty {
+            text = Text("\(text)  \(Text(fact).monospacedDigit().foregroundStyle(.secondary))")
+        }
+        return text
     }
 
     private var tint: Color {

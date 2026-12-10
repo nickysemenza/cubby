@@ -47,6 +47,7 @@ import {
 import { SECTION_ACTION_IDS } from "@cubby/schemas/entity-section-actions";
 import { presenceFilter } from "@cubby/schemas/pagination";
 import { generatedHeader } from "../../artifacts.ts";
+import { recordFact } from "./metadata.ts";
 import { parseRangeBounds } from "@cubby/shared/filter";
 import {
   type CompiledEntity,
@@ -928,6 +929,8 @@ const entityJSON = (
         ),
       ),
     },
+    recordQualifierField: entity.inspector.recordQualifierField,
+    recordFact: recordFact(entity),
     searchable,
     nativeBrowse: entity.inspector.nativeBrowse,
     hasRelatedness:

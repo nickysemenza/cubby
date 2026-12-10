@@ -43,12 +43,15 @@ package struct EntityRefPill: View {
 
     @Environment(AppModel.self) private var appModel
 
-    private var title: String { reference.title ?? EntityCatalog[reference.entity].linkedRecordLabel }
+    /// A reference offered without a name is named from `ReferenceTitleStore`.
+    private var shown: RecordReference { reference.resolved(in: appModel) }
+
+    private var title: String { shown.title ?? EntityCatalog[reference.entity].linkedRecordLabel }
 
     package var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 4) {
-                RecordMark(ref: reference, size: 16)
+                RecordMark(ref: shown, size: 16)
                 if showsTypeCode, let code = EntityCatalog[reference.entity].shortcodePrefix {
                     Text(code)
                         .font(.caption2.monospaced())
@@ -104,6 +107,7 @@ package struct EntityRefPill: View {
         .accessibilityLabel([title, fact, badge].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(title)
+        .task(id: reference) { if allowsOpenRecord { reference.requestTitle(in: appModel) } }
     }
 
     private var ink: Color { CubbyTokens.interaction }
