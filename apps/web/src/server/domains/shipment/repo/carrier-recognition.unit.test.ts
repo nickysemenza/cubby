@@ -71,10 +71,19 @@ describe("tracking number formats", () => {
     ["TBA123456789012", "Amazon Shipping"],
     ["1LS123456789012", "OnTrac"],
     ["GFUS01234567890", "GOFO"],
+    ["GFUS012345678901", "GOFO"],
+    ["GFUS01234567890123456", "GOFO"],
     ["UUS0123456789012345", "UniUni"],
     ["GM1234567890123456", "DHL"],
   ])("recognizes %s as %s", (number, carrier) => {
     expect(carrierFromNumber(number)).toBe(carrier);
+  });
+
+  it("proves GOFO from a GFUS number whatever carrier is recorded", () => {
+    expect(carrierFromNumberInContext("GFUS012345678901", "")).toBe("GOFO");
+    expect(carrierFamilyName("GOFO (formerly Cirro)")).toBe(
+      carrierFromNumber("GFUS012345678901"),
+    );
   });
 
   it("gates all-digit FedEx numbers on the carrier being named", () => {
@@ -105,6 +114,8 @@ describe("tracking number formats", () => {
     ["https://track.amazon.com/tracking/TBA123456789012", "Amazon Shipping"],
     ["https://www.lasership.com/track/1LS123456789012", "OnTrac"],
     ["https://www.uniuni.com/tracking/#tracking-detail", "UniUni"],
+    ["https://www.gofo.com/track?no=GFUS012345678901", "GOFO"],
+    ["https://cirrotrack.com/track/GFUS012345678901", "GOFO"],
     ["https://example.com/track", null],
   ])("reads the carrier of %s", (href, carrier) => {
     expect(carrierFromHost(href)).toBe(carrier);

@@ -313,6 +313,41 @@ export async function trackingLinkNumbers(
     );
 }
 
+/**
+ * The record a tracking-page fetch is logged against, by public shortcode:
+ * its Shipment when known, else the Email that linked it. The web-fetch
+ * attempt log never carries a raw UUID.
+ */
+export async function trackingFetchAttribution(
+  db: Database,
+  target: { shipmentId: string | null; emailId: string | null },
+): Promise<{ entityType: "shipment" | "email"; entityId: string } | null> {
+  if (target.shipmentId) {
+    const [row] = await getDb(db)
+      .select({ shortcode: shipment.shortcode })
+      .from(shipment)
+      .where(eq(shipment.id, parseEntityId("shipment", target.shipmentId)))
+      .limit(1);
+    if (row)
+      return {
+        entityType: "shipment",
+        entityId: parseShortcodeFor("shipment", row.shortcode),
+      };
+  }
+  if (!target.emailId) return null;
+  const [row] = await getDb(db)
+    .select({ shortcode: email.shortcode })
+    .from(email)
+    .where(eq(email.id, parseEntityId("email", target.emailId)))
+    .limit(1);
+  return row
+    ? {
+        entityType: "email",
+        entityId: parseShortcodeFor("email", row.shortcode),
+      }
+    : null;
+}
+
 /** The one live Shipment carrying any of these tracking numbers, else null. */
 export async function shipmentForTrackingNumbers(
   db: Database,

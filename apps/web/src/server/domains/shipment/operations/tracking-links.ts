@@ -41,6 +41,7 @@ import {
   shipmentForTrackingNumbers,
   shipmentIdForShortcode,
   trackingLinkNumbers,
+  trackingFetchAttribution,
   trackingLinkOut,
   trackingLinkOwnerUser,
   type TrackingLinkRow,
@@ -88,6 +89,7 @@ async function registerEmailTrackingLinks(
 ): Promise<{ unwrapped: Unwrapped[]; links: TrackingLinkRow[] }> {
   const [message] = await getDb(db)
     .select({
+      shortcode: emailTable.shortcode,
       orderMailId: emailTable.orderMailId,
       ledgerPartyId: emailTable.ledgerPartyId,
     })
@@ -114,7 +116,10 @@ async function registerEmailTrackingLinks(
   )) {
     const resolved = await resolveTrackingLink(candidate, {
       ...ports,
-      attribution: { entityType: "email", entityId: emailId },
+      attribution: {
+        entityType: "email",
+        entityId: parseShortcodeFor("email", message.shortcode),
+      },
     });
     unwrapped.push({
       href: redactTrackingUrl(resolved.href),
@@ -259,6 +264,10 @@ async function pollTrackingLink(
       (anchor.purchaseId ? parseEntityId("purchase", anchor.purchaseId) : null),
   };
   const owner = await trackingLinkOwnerUser(db, link.emailId);
+  const attribution = await trackingFetchAttribution(db, {
+    shipmentId: scoped.shipmentId,
+    emailId: link.emailId,
+  });
   const actor =
     ports.actor ??
     (owner ? buildActorContext(userId.parse(owner.userId), "system") : null);
@@ -309,12 +318,8 @@ async function pollTrackingLink(
         url: link.url,
         expectedNumbers: known.flatMap((row) => row.trackingNumber ?? []),
         today,
-        entityType: scoped.shipmentId
-          ? "shipment"
-          : link.emailId
-            ? "email"
-            : null,
-        entityId: scoped.shipmentId ?? link.emailId,
+        entityType: attribution?.entityType ?? null,
+        entityId: attribution?.entityId ?? null,
         bypassBudget: ports.bypassBudget,
         replayTarget: { kind: "tracking_link", trackingLinkId: link.id },
       },

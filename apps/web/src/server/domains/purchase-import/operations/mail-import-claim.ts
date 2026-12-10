@@ -34,7 +34,7 @@ import {
   mailReadOut,
 } from "@cubby/schemas/mailbox-research";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
@@ -91,7 +91,8 @@ import {
   type MailProductEvidence,
 } from "../repo/mail-rule-evidence";
 import {
-  carrierNotice,
+  carrierNoticePacket,
+  carrierNotices,
   decideMailByRule,
   mailHasReversal,
   mailLifecycleEvent,
@@ -136,57 +137,21 @@ type KnownForEmail = {
 } & Partial<MailClaimContext>;
 
 /**
- * Records a carrier notice's package and settles the Email: linked only to the
- * Purchase that exact Shipment already holds, otherwise unresolved naming the
- * gap. False hands it to the coordinator when the writer holds the package.
+ * Records every package a carrier notice states in one evidence write and
+ * settles the Email: linked to the Purchases those exact Shipments already
+ * hold when every one is held, otherwise completed on an unlinked Shipment
+ * it captured (each parcel's capture still names this Email). False hands it
+ * to the coordinator when the writer holds a package back.
  */
-async function settleCarrierNotice(
+async function settleCarrierNotices(
   db: Database,
   source: Pick<MailRunSource, "email">,
   ref: { mailboxId: string; messageId: string; checksum: string },
-  notice: CarrierNotice,
+  notices: readonly CarrierNotice[],
   actor: ActorContext,
   discovery?: true,
 ) {
-  const packet = {
-    shipmentId: null,
-    sourceShipmentKey: null,
-    distinctPackageEvidence: null,
-    carrierId: null,
-    carrierName: notice.carrierName,
-    trackingNumber: notice.trackingNumber,
-    extraTrackingNumbers: [],
-    purpose: "unknown" as const,
-    observations: [
-      {
-        sourceEventKey: null,
-        kind: notice.kind,
-        time: { kind: "date" as const, value: notice.day },
-        timeBasis: notice.timeBasis,
-        rawStatus: notice.rawStatus,
-        location: null,
-        carrierId: null,
-        carrierName: notice.carrierName,
-        trackingNumber: notice.trackingNumber,
-      },
-      // A delay or transit notice's printed (revised) delivery day.
-      ...(notice.expectedDay
-        ? [
-            {
-              sourceEventKey: `estimate:${notice.expectedDay}`,
-              kind: "delivered" as const,
-              time: { kind: "date" as const, value: notice.expectedDay },
-              timeBasis: "estimate" as const,
-              rawStatus: notice.rawStatus,
-              location: null,
-              carrierId: null,
-              carrierName: notice.carrierName,
-              trackingNumber: notice.trackingNumber,
-            },
-          ]
-        : []),
-    ],
-  };
+  if (!notices.length) return false;
   const recorded = await recordShipmentEvidence(
     db,
     {
@@ -196,41 +161,55 @@ async function settleCarrierNotice(
         checksum: ref.checksum,
       },
       purchaseId: null,
-      shipments: [packet],
+      shipments: notices.map(carrierNoticePacket),
     },
     actor,
     discovery ? "discovery" : undefined,
   );
-  const [shipmentCode] = recorded.shipmentIds;
+  const shipmentCodes = [...new Set(recorded.shipmentIds)];
   if (
     recorded.unresolvedPackages?.length ||
-    recorded.shipmentIds.length !== 1 ||
-    !shipmentCode
+    !shipmentCodes.length ||
+    shipmentCodes.length > notices.length
   )
     return false;
-  const [held] = await getDb(db)
-    .select({ purchaseCode: purchaseTable.shortcode })
+  const held = await getDb(db)
+    .select({
+      shipmentCode: shipmentTable.shortcode,
+      purchaseCode: purchaseTable.shortcode,
+    })
     .from(shipmentTable)
     .leftJoin(purchaseTable, eq(purchaseTable.id, shipmentTable.purchaseId))
-    .where(eq(shipmentTable.shortcode, shipmentCode))
-    .limit(1);
+    .where(inArray(shipmentTable.shortcode, shipmentCodes));
+  const purchaseCodes = [
+    ...new Set(
+      held.flatMap((row) => (row.purchaseCode ? [row.purchaseCode] : [])),
+    ),
+  ];
+  const unlinked = held.find((row) => !row.purchaseCode)?.shipmentCode;
+  const delivered = notices.every(
+    (notice) => notice.kind === "delivered" && notice.timeBasis !== "estimate",
+  );
   await resolveMail(
     db,
     {
       ...ref,
-      disposition: held?.purchaseCode
-        ? {
-            kind: "linked",
-            purchaseIds: [parseShortcodeFor("purchase", held.purchaseCode)],
-            event:
-              notice.kind === "delivered" && notice.timeBasis !== "estimate"
-                ? "delivered"
-                : "shipped",
-          }
-        : {
-            kind: "shipment",
-            shipmentId: shipmentCode,
-          },
+      disposition:
+        !unlinked && purchaseCodes.length
+          ? {
+              kind: "linked",
+              purchaseIds: purchaseCodes.map((code) =>
+                parseShortcodeFor("purchase", code),
+              ),
+              event: delivered ? "delivered" : "shipped",
+            }
+          : {
+              kind: "shipment",
+              shipmentId: parseShortcodeFor(
+                "shipment",
+                unlinked ?? shipmentCodes[0]!,
+              ),
+            },
     },
     actor,
     undefined,
@@ -834,7 +813,7 @@ export async function settleClassifiedMailLink(
 
 /**
  * The deterministic fast path for a fresh discovery Email no order id
- * settles: a carrier-direct notice of one package, or a notice whose
+ * settles: a carrier-direct notice of its packages, or a notice whose
  * tracking (printed or in its ParcelDelivery markup) names a Shipment an own
  * Purchase already holds. Either records the observation through evidence
  * intake and completes the Email without a Mail import Run. False leaves it
@@ -873,7 +852,7 @@ export async function settleDiscoveredMailFastPath(
     retainedAttachments: 0,
     candidates: [],
     orderKeys: keys.orderKeys,
-    carrierNotice: carrierNotice({
+    carrierNotices: carrierNotices({
       sender: mail.sender,
       subject: mail.subject,
       text,
@@ -883,11 +862,11 @@ export async function settleDiscoveredMailFastPath(
   });
   try {
     if (decision.kind === "package_notice")
-      return await settleCarrierNotice(
+      return await settleCarrierNotices(
         db,
         { email },
         ref,
-        decision.notice,
+        decision.notices,
         actor,
         true,
       );
@@ -1077,7 +1056,7 @@ async function settleByRule(
     retainedAttachments,
     candidates,
     orderKeys: keys.orderKeys,
-    carrierNotice: carrierNotice({
+    carrierNotices: carrierNotices({
       sender: mail.sender,
       subject: mail.subject,
       text,
@@ -1127,11 +1106,11 @@ async function settleByRule(
   }
   try {
     if (decision.kind === "package_notice")
-      return (await settleCarrierNotice(
+      return (await settleCarrierNotices(
         db,
         source,
         ref,
-        decision.notice,
+        decision.notices,
         actor,
       ))
         ? "settled"

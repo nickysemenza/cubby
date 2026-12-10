@@ -581,6 +581,11 @@ export function RecordWorkspace({
               sections={bands}
               states={sectionStates}
               shown={tabs ? shown : undefined}
+              soloId={
+                tabs && tabbed.some((section) => section.id === tab)
+                  ? tab
+                  : undefined
+              }
             />
             {activity != null ? (
               <section

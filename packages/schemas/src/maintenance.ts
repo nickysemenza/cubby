@@ -238,6 +238,16 @@ export const recoverMailTrackingInputSchema = z.object({
   requeueDays: z.number().int().min(0).max(90).default(30),
   /** Rows each step handles per call; rerun while `remaining` is non-zero. */
   batchSize: z.number().int().positive().max(500).default(200),
+  /** Seed ShipmentItems from linked Shop orders' parcel lines where a Shipment has none. */
+  backfillShopItems: z.boolean().default(false),
+  /** Re-derive Shipments whose event summary or quality predates their latest evidence. */
+  refreshStaleShipmentSnapshots: z.boolean().default(false),
+  /**
+   * Re-read carrier-feed Emails (USPS, UPS, FedEx, DHL) from the last
+   * `requeueDays` (14 when 0) that hold no structured signals, and record the
+   * parcels they list.
+   */
+  reprocessCarrierFeeds: z.boolean().default(false),
 });
 const recoveryStepSchema = z.object({
   matched: z.number().int().nonnegative(),
@@ -252,6 +262,15 @@ export const recoverMailTrackingOutSchema = z.object({
     missingVendors: z.array(z.string()),
   }),
   requeuedUnsettled: recoveryStepSchema,
+  /** Shipments that gained ShipmentItems from Shop parcel lines. */
+  shopItems: recoveryStepSchema,
+  /** Shipments whose derived snapshots were queued to refresh. */
+  staleSnapshots: recoveryStepSchema,
+  /** Carrier-feed Emails re-read; `applied` counts those whose parcels were recorded. */
+  carrierFeeds: recoveryStepSchema.extend({
+    /** Parcels recorded across the re-read Emails. */
+    parcels: z.number().int().nonnegative(),
+  }),
   /** Proof-failed classifications the daily retained roster re-asks under the current prompt. */
   proofRetryEligible: z.number().int().nonnegative(),
 });

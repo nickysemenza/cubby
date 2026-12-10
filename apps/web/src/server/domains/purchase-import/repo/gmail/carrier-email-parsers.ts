@@ -141,7 +141,7 @@ const FEEDS: readonly Feed[] = [
   {
     feed: "usps_informed_delivery",
     carrierName: "USPS",
-    sender: /@(?:[a-z0-9-]+\.)*informeddelivery\.usps\.com$/u,
+    sender: /@(?:[a-z0-9-]+\.)*(?:informeddelivery|tracking)\.usps\.com$/u,
     numbers: uspsNumbers,
   },
   {
@@ -319,22 +319,105 @@ function dayAfter(
 }
 
 export const EXPECTED_LABEL =
-  /\b(?:expected|scheduled|estimated|new estimated|new)\s+delivery(?:\s+(?:date|day|by))?|\barriving(?:\s+(?:on|by))?/iu;
+  /\b(?:expected|scheduled|estimated|new estimated|new)\s+delivery(?:\s+(?:date|day|by))?|\barriv(?:ing|es)(?:\s+(?:on|by))?/iu;
 export const DELIVERED_LABEL = /\bdelivered(?:\s+on)?/iu;
 
-/** The parcel's wording window: the text around its number, else the whole notice. */
-function packageWindow(text: string, number: string, many: boolean) {
-  if (!many) return text;
-  const compact = text.replace(/\s/gu, "");
-  const at = compact.indexOf(number);
-  if (at < 0) return "";
+/** Where a number is printed in the text, ignoring whitespace, else -1. */
+function printedOffset(text: string, number: string) {
+  const at = text.replace(/\s/gu, "").indexOf(number);
+  if (at < 0) return -1;
   // Map the whitespace-free offset back onto the printed text.
   let seen = 0;
   let index = 0;
   for (; index < text.length && seen < at; index += 1)
     if (!/\s/u.test(text[index]!)) seen += 1;
+  return index;
+}
+
+/** The parcel's wording window: the text around its number, else the whole notice. */
+function packageWindow(text: string, number: string, many: boolean) {
+  if (!many) return text;
+  const index = printedOffset(text, number);
+  if (index < 0) return "";
   return text.slice(Math.max(0, index - 160), index + number.length + 200);
 }
+
+type DigestSection = "today" | "soon" | "awaiting" | "outbound";
+
+const DIGEST_SECTIONS: readonly [DigestSection, RegExp][] = [
+  ["today", /\bexpected today\b/giu],
+  ["soon", /\bexpected 1\s*[-–]\s*2 days\b/giu],
+  ["awaiting", /\bawaiting (?:package )?from sender\b/giu],
+  ["outbound", /\boutbound\b/giu],
+];
+// The digest's own block headings, printed in capitals.
+const PACKAGES_HEADING = /\b(?:YOUR )?PACKAGES\b/gu;
+const MAIL_HEADING = /\b(?:YOUR )?MAIL\b/gu;
+
+/**
+ * The Informed Delivery digest section each printed offset falls under: the
+ * nearest preceding section heading inside the PACKAGES block (or anywhere,
+ * when the digest prints no PACKAGES heading). A MAIL block's headings
+ * describe letters and never apply to a package.
+ */
+function digestSections(text: string) {
+  const markers = [
+    ...[...text.matchAll(PACKAGES_HEADING)].map((match) => ({
+      at: match.index,
+      kind: "packages" as const,
+    })),
+    ...[...text.matchAll(MAIL_HEADING)].map((match) => ({
+      at: match.index,
+      kind: "mail" as const,
+    })),
+    ...DIGEST_SECTIONS.flatMap(([section, pattern]) =>
+      [...text.matchAll(pattern)].map((match) => ({
+        at: match.index,
+        kind: section,
+      })),
+    ),
+  ].sort((a, b) => a.at - b.at);
+  const scoped = markers.some((marker) => marker.kind === "packages");
+  return (offset: number): DigestSection | null => {
+    if (offset < 0) return null;
+    let inPackages = !scoped;
+    let section: DigestSection | null = null;
+    for (const marker of markers) {
+      if (marker.at > offset) break;
+      if (marker.kind === "packages") {
+        inPackages = true;
+        section = null;
+      } else if (marker.kind === "mail") {
+        inPackages = !scoped;
+        section = null;
+      } else if (inPackages) section = marker.kind;
+    }
+    return inPackages ? section : null;
+  };
+}
+
+/** What an Informed Delivery digest section states about its packages. */
+const SECTION_STATE: Record<
+  Exclude<DigestSection, "outbound">,
+  { status: ShipmentEventKind; rawStatus: string; expectedToday: boolean }
+> = {
+  // Expected Today is a forecast: it never asserts delivery.
+  today: {
+    status: "unknown",
+    rawStatus: "USPS Informed Delivery: Expected Today",
+    expectedToday: true,
+  },
+  soon: {
+    status: "in_transit",
+    rawStatus: "USPS Informed Delivery: Expected 1-2 Days",
+    expectedToday: false,
+  },
+  awaiting: {
+    status: "label_created",
+    rawStatus: "USPS Informed Delivery: Awaiting From Sender",
+    expectedToday: false,
+  },
+};
 
 /**
  * The carrier feed this Email belongs to and the parcels it states, or null
@@ -359,25 +442,44 @@ export function parseCarrierEmail(input: {
   const body = `${subject}\n${input.text}`;
   const numbers = feed.numbers(body, input.links);
   const many = numbers.length > 1;
-  const packages = numbers.map((trackingNumber) => {
+  const sectionAt =
+    feed.feed === "usps_informed_delivery" ? digestSections(input.text) : null;
+  const packages = numbers.flatMap((trackingNumber): CarrierFeedPackage[] => {
+    const section = sectionAt?.(printedOffset(input.text, trackingNumber));
+    // Outbound mail is the household's own, not an incoming delivery.
+    if (section === "outbound") return [];
+    if (section) {
+      const state = SECTION_STATE[section];
+      return [
+        {
+          trackingNumber,
+          status: state.status,
+          rawStatus: state.rawStatus,
+          eventDay: null,
+          expectedDay: state.expectedToday ? input.receivedDay : null,
+        },
+      ];
+    }
     const window = packageWindow(input.text, trackingNumber, many);
     const status =
       (many ? null : carrierWordingStatus(subject)) ??
       carrierWordingStatus(window);
-    return {
-      trackingNumber,
-      status,
-      rawStatus: (many ? window.trim().slice(0, 300) : subject) || subject,
-      eventDay:
-        status === "delivered"
-          ? labelledDay(window, DELIVERED_LABEL, input.receivedDay)
-          : null,
-      expectedDay: labelledDay(
-        many ? window : body,
-        EXPECTED_LABEL,
-        input.receivedDay,
-      ),
-    } satisfies CarrierFeedPackage;
+    return [
+      {
+        trackingNumber,
+        status,
+        rawStatus: (many ? window.trim().slice(0, 300) : subject) || subject,
+        eventDay:
+          status === "delivered"
+            ? labelledDay(window, DELIVERED_LABEL, input.receivedDay)
+            : null,
+        expectedDay: labelledDay(
+          many ? window : body,
+          EXPECTED_LABEL,
+          input.receivedDay,
+        ),
+      },
+    ];
   });
   const letterOnly =
     feed.feed === "usps_informed_delivery" &&
