@@ -585,8 +585,12 @@ export function GraphMapCanvas({
       setLayingOut(false);
       return;
     }
+    // A replaced worker can still deliver a reply or an error event before it
+    // terminates; ignore both once cleanup has run.
+    let active = true;
     setLayoutWorker(worker);
     worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (!active) return;
       const result = graphMapLayoutOutputSchema.safeParse(event.data);
       if (!result.success || result.data.revision !== requestID.current) return;
       setPositions(result.data.positions);
@@ -597,12 +601,14 @@ export function GraphMapCanvas({
       setReady(true);
     });
     worker.addEventListener("error", (event) => {
+      if (!active) return;
       setError(
         event.error ?? new Error(event.message || "Graph layout worker failed"),
       );
       setLayingOut(false);
     });
     return () => {
+      active = false;
       worker.terminate();
       setLayoutWorker(null);
     };
@@ -730,6 +736,7 @@ export function GraphMapCanvas({
 
     requestID.current++;
     setLayingOut(true);
+    setError(null);
     layoutWorker.postMessage(
       {
         revision: requestID.current,
