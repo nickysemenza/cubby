@@ -91,6 +91,11 @@ type SingletonSweepPool =
   | "embedding_sync"
   | "photo_embedding_sync";
 
+type ActiveSweepPool =
+  | SingletonSweepPool
+  | "purchase_discovery"
+  | `derived_target:${string}`;
+
 /** `PassTimings` names, matching the retired kernel Pass names. */
 const SWEEP_PASS_NAMES: Record<SingletonSweepPool, string> = {
   derived_snapshot: "derived.snapshot",
@@ -111,7 +116,17 @@ function cursorProgress(cursor: PageJson | null): {
       ? cursor.phase
       : typeof cursor.target === "string"
         ? cursor.target
-        : null;
+        : cursor.productsConverged === true ||
+            cursor.emailAfter != null ||
+            cursor.retained != null
+          ? "pending_emails"
+          : cursor.shipmentEmailAfter != null
+            ? "shipment_emails"
+            : cursor.shopOrderAfter != null
+              ? "shop_orders"
+              : cursor.shipmentAfter != null
+                ? "shipments"
+                : null;
   const processed =
     typeof cursor.processedRecords === "number"
       ? cursor.processedRecords
@@ -157,7 +172,7 @@ async function timedPage<T>(
  */
 async function runSingletonSweepPage(
   db: Database,
-  pool: SingletonSweepPool | `derived_target:${string}`,
+  pool: ActiveSweepPool,
   cursor: PageJson | null,
   runPage: (claim: DirectPageClaim) => Promise<DirectPageResult>,
   options: {
@@ -190,7 +205,29 @@ async function runSingletonSweepPage(
   );
   if (res.publish) await claim.fenced(res.publish);
   if (!res.done) {
-    await enqueueBackgroundJob(options.next(res.cursor ?? null));
+    const delaySeconds = res.availableAt
+      ? Math.max(0, Math.ceil((res.availableAt.getTime() - Date.now()) / 1000))
+      : 0;
+    if (delaySeconds > 0) {
+      await acquireCronGateSlot(
+        stub,
+        pool,
+        SWEEP_SLOT_HOLDER_ID,
+        SWEEP_SLOT_LEASE_TOKEN,
+        {
+          maxSlots: 1,
+          leaseMs: Math.max(
+            SWEEP_SLOT_LEASE_MS,
+            delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
+          ),
+          progress: { fresh: false, ...cursorProgress(res.cursor ?? null) },
+        },
+      );
+    }
+    await enqueueBackgroundJob(
+      options.next(res.cursor ?? null),
+      delaySeconds > 0 ? { delaySeconds } : undefined,
+    );
   } else {
     await releaseCronGateSlot(
       stub,
@@ -243,7 +280,8 @@ export async function handleZeroDbBackgroundJob(
 async function runScheduledJob(
   db: Database,
   jobKey: CronGateJobKey,
-  cursor: unknown = null,
+  cursor: PageJson | null = null,
+  manual = false,
 ): Promise<void> {
   const startedAtMs = Date.now();
   const stub = getCronGateStub();
@@ -336,15 +374,34 @@ async function runScheduledJob(
             kind: "scheduled_job",
             jobKey: "retention",
             cursor: page.next,
+            ...(manual ? { manual: true } : {}),
           });
         }
         break;
       }
       case "purchase-discovery": {
-        const claim = makeDirectClaim(db);
-        await snapUnsettledForeignPurchasesFx(db);
-        await admitRetainedMailClassification(db, claim.fenced);
-        await discoverPurchases(db, null, claim);
+        await runSingletonSweepPage(
+          db,
+          "purchase_discovery",
+          cursor,
+          async (claim) => {
+            if (cursor === null) {
+              await snapUnsettledForeignPurchasesFx(db);
+              await admitRetainedMailClassification(db, claim.fenced);
+            }
+            return discoverPurchases(db, cursor, claim);
+          },
+          {
+            passName: "purchase.discovery",
+            next: (nextCursor) => ({
+              version: 4,
+              kind: "scheduled_job",
+              jobKey: "purchase-discovery",
+              cursor: nextCursor,
+              ...(manual ? { manual: true } : {}),
+            }),
+          },
+        );
         break;
       }
       case "embedding-sync":
@@ -593,7 +650,12 @@ async function runBackgroundJobV4(
     }
     case "scheduled_job":
       await timedPage(`scheduled.${message.jobKey}`, () =>
-        runScheduledJob(db, message.jobKey, message.cursor ?? null),
+        runScheduledJob(
+          db,
+          message.jobKey,
+          message.cursor ?? null,
+          message.manual === true,
+        ),
       );
       return;
     case "device_ring":

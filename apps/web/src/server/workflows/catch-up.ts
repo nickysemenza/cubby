@@ -37,6 +37,8 @@ import type {
 const log = createLogger("catch-up");
 const ORPHAN_HOSTED_RUN_AGE_MS = 2 * 60_000;
 const ORPHAN_HOSTED_RUN_LIMIT = 50;
+const MAIL_CAPACITY_BACKOFF_MS = 30_000;
+const MAX_MAIL_CAPACITY_WAITS = 20;
 
 /**
  * Revive hosted `running` Runs whose post-commit `run_step` queue message was
@@ -126,6 +128,7 @@ export async function discoverPurchases(
       shopOrderAfter: z.uuid().nullable().default(null),
       shipmentEmailAfter: z.uuid().nullable().default(null),
       productsConverged: z.boolean().default(false),
+      capacityWaits: z.number().int().nonnegative().default(0),
       retained: retainedAdmissionCursor.nullable().default(null),
     })
     .parse(raw ?? {});
@@ -216,6 +219,31 @@ export async function discoverPurchases(
     resume: cursor.retained,
     claim,
   });
+  if (pending.capacityReached) {
+    if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS)
+      return { cursor: null, done: true };
+    return {
+      cursor: {
+        emailAfter: pending.after,
+        shipmentAfter: null,
+        shopOrderAfter: null,
+        shipmentEmailAfter: null,
+        productsConverged: true,
+        capacityWaits: cursor.capacityWaits + 1,
+        ...(pending.resume ? { retained: pending.resume } : {}),
+      },
+      done: false,
+      availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
+      ...(pending.errors.length
+        ? {
+            itemError: new AggregateError(
+              pending.errors,
+              "Retained Email admission failed.",
+            ),
+          }
+        : {}),
+    };
+  }
   return {
     cursor: {
       emailAfter: pending.after,
@@ -223,6 +251,7 @@ export async function discoverPurchases(
       shopOrderAfter: null,
       shipmentEmailAfter: null,
       productsConverged: true,
+      capacityWaits: 0,
       ...(pending.resume ? { retained: pending.resume } : {}),
     },
     done: !pending.after && !pending.resume,
