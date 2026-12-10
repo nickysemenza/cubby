@@ -33,12 +33,15 @@ type CardPersonMark = {
 };
 
 function cardPersonMarks(
-  item: Extract<CalendarItem, { kind: "expense" | "purchase" }>,
+  item: Extract<CalendarItem, { kind: "expense" | "purchase" | "shipment" }>,
   showInherited: boolean,
 ): CardPersonMark[] {
   const marks: CardPersonMark[] = [];
   const seen = new Set<string>();
-  if (item.kind === "purchase" && item.purchaser) {
+  if (
+    (item.kind === "purchase" || item.kind === "shipment") &&
+    item.purchaser
+  ) {
     marks.push({
       id: item.purchaser.id,
       name: item.purchaser.name,
@@ -47,6 +50,7 @@ function cardPersonMarks(
     });
     seen.add(item.purchaser.id);
   }
+  if (item.kind === "shipment") return marks;
   for (const party of item.spendingContext?.parties ?? []) {
     if (!showInherited && party.inherited) continue;
     if (seen.has(party.id)) continue;
@@ -70,7 +74,12 @@ function CalendarBeneficiaries({
   compact?: boolean;
   showInherited?: boolean;
 }) {
-  if (item.kind !== "expense" && item.kind !== "purchase") return null;
+  if (
+    item.kind !== "expense" &&
+    item.kind !== "purchase" &&
+    item.kind !== "shipment"
+  )
+    return null;
   // Show the effective purchaser on purchases plus every explicit beneficiary
   // who differs. Inherited beneficiary markers stay in the
   // inspector, and so does a pending "Waiting for Cubby" beneficiary status: a

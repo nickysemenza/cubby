@@ -22,6 +22,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import { unsupportedParcelCarrierReason } from "~/server/domains/shipment/repo/parcel-carrier-map";
 import {
   shipmentForTrackingNumbers,
   shipmentIdForShortcode,
@@ -29,6 +30,7 @@ import {
 import {
   amazonDeliveryShipments,
   claimTrackingRegistration,
+  hydrateAmazonParcelShipment,
   insertParcelSyncReceipt,
   reconcileUncertainRegistrations,
   recordTrackingProviderSync,
@@ -296,6 +298,12 @@ async function syncDelivery(
           : "unchanged";
   }
   if (!shipmentId) return "unmatched";
+  if (delivery.amazon)
+    await hydrateAmazonParcelShipment(db, {
+      shipmentId,
+      orderId: delivery.amazon.orderId,
+      description: delivery.description,
+    });
   await recordTrackingProviderSync(db, {
     shipmentId,
     provider: "parcel",
@@ -483,6 +491,10 @@ async function* registrableShipments(
           shipmentId: candidate.id,
           provider: "parcel",
           trackingNumber: candidate.trackingNumber,
+          lastError: unsupportedParcelCarrierReason({
+            carrierName: candidate.carrierName,
+            trackingNumber: candidate.trackingNumber,
+          }),
           at: now,
         });
     }

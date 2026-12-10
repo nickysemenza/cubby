@@ -359,6 +359,7 @@ export const calendarShipmentItem = z.object({
   vendorName: z.string().nullable(),
   trackingNumber: z.string().nullable(),
   purchaseId: purchaseShortcode.nullable(),
+  purchaser: calendarParty.nullable(),
   productNames: z.array(z.string()),
   statusLabel: z.string().nullable(),
   ...calendarItemBase,
