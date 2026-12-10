@@ -296,7 +296,7 @@ export const purchaseImportContract = defineContract(
     }),
     setMailImport: mutation({
       description:
-        "Turn automatic Mail import on or off for one connected mailbox (state: purchase_import_read.mail_import). On, scheduled discovery searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases using household AI funding (ai_funding_read.status), waiting only while every funding source refuses.",
+        "Turn automatic Mail import on or off for one connected mailbox (state: purchase_import_read.mail_import). Off, the default for a newly connected mailbox, scheduled discovery never reads it; member searches and selected imports still work. On, scheduled discovery reads new mail, searches known Vendors' senders and unmatched transaction merchants and imports unambiguous purchases using household AI funding (ai_funding_read.status), waiting only while every funding source refuses.",
       input: setMailImportInput,
       output: mailImportStatus,
       invalidates: ["runOnly"],

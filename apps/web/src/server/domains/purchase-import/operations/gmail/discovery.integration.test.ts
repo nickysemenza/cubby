@@ -537,6 +537,12 @@ describe("scheduled Gmail discovery", () => {
       userId: ctx.actor.userId,
       updatedAt: new Date(),
     });
+    // Connecting Google alone leaves the mailbox unread by scheduled sweeps.
+    expect(await startMailDiscovery(ctx.db)).toEqual({
+      started: 0,
+      running: 1,
+    });
+    expect(await created()).toHaveLength(1);
     await setMailImport(ctx.db, {
       mailboxId: "synthetic-second-google-subject",
       enabled: true,
