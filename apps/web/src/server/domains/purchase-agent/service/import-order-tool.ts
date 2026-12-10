@@ -78,7 +78,7 @@ export function importExtractedOrderTool(
   return defineTool({
     name: EXTRACT_ORDER_TOOL,
     description:
-      "Import one ordinary order Email in one call: provide the exact extraction, candidate.sourceReferences with literal Email excerpts, and Product decisions. Cubby generates stable operation/line IDs and uses its normal prepare/commit writers. A ready extraction books priced item lines. A USD confirmation that prints its total and item names but no item prices is needs_review with reason unpriced_itemization and null line amounts: Cubby books the printed total as one aggregate Expense beside unpriced item lines, with no review finding; never price an item from the total. Other incomplete evidence stays incomplete. A needs_resolution result returns the prepared receipt for targeted Product resolution; never re-prepare it. On writer_refusal, change the refused extraction or Product decision; do not resubmit identical input. A commit refusal can reuse its preparation with a repaired Product decision. On operation_error at prepare, no money was written: retry identical input. At commit the outcome is unknown: replay identical input to recover its durable result before changing it.",
+      "Import one ordinary order Email in one call: provide the exact extraction, candidate.sourceReferences (each string one verbatim contiguous Email substring — line breaks/whitespace are normalized, so never add ':', ',' or ';', skip intervening lines, or join separate sections), and Product decisions. Cubby generates stable operation/line IDs and uses its normal prepare/commit writers. A ready extraction books priced item lines. A USD confirmation that prints its total and item names but no item prices is needs_review with reason unpriced_itemization and null line amounts: Cubby books the printed total as one aggregate Expense beside unpriced item lines, with no review finding; never price an item from the total. Other incomplete evidence stays incomplete. A needs_resolution result returns the prepared receipt for targeted Product resolution; never re-prepare it. On writer_refusal, change the refused extraction or Product decision; do not resubmit identical input. A commit refusal can reuse its preparation with a repaired Product decision. On operation_error at prepare, no money was written: retry identical input. At commit the outcome is unknown: replay identical input to recover its durable result before changing it.",
     parameters,
     structuredOutputSchema: resultSchema,
     replay: "safe",
@@ -160,7 +160,7 @@ export function importExtractedOrderTool(
       )
         return finish({
           kind: "incomplete",
-          reason: `Source references must quote the current retained Email and cover every submitted identifier, date, total, line and payment. Repair the references before publication.${
+          reason: `Source references must quote the current retained Email and cover every submitted identifier, date, total, line and payment. Copy one verbatim contiguous substring from the Email for each reference (whitespace/line breaks are normalized; do not add ':', ',' or ';', skip intervening lines, or join separate excerpts). Repair the references before publication.${
             missing.length > 0
               ? ` Not found in the Email: ${missing
                   .slice(0, 5)

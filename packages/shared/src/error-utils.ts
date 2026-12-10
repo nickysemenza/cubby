@@ -294,6 +294,10 @@ export const AppErrors = {
   // ignoring its own candidate roster is a prompt/provider regression worth
   // seeing in Sentry rather than a normal empty result.
   AI_SUGGESTION_UNUSABLE: "INTERNAL_SERVER_ERROR",
+  // An upstream AI Gateway call failed (5xx, 429, timeout, transport, or
+  // provider refusal). Transient from an MCP caller's perspective, so writers
+  // classify it as retryable infrastructure rather than a caller refusal.
+  AI_GATEWAY_UNAVAILABLE: "SERVICE_UNAVAILABLE",
 
   // A checkout expired before the waiting statement or transaction could start.
   QUIET_HOURS_SESSION_UNAVAILABLE: "SERVICE_UNAVAILABLE",

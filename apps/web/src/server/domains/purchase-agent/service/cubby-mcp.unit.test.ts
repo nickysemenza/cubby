@@ -1,18 +1,23 @@
 /** Failure: the cap measurement skips an original attachment's descriptor
  * while the adapter re-emits it as text, so a long filename pushes the
  * agent's text past the cap and Pi cuts the read. */
+import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { describe, expect, it } from "vitest";
 
+import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import {
   fitMailRead,
   mailReadContent,
 } from "~/server/domains/purchase-import/repo/gmail/read-content";
+import { createAppError } from "~/server/errors/app-error";
+import { describeToolError } from "~/server/mcp/tools/tool-error";
 
 import {
   cubbyToolResult,
-  stampGeneration,
+  mailAttemptOutcome,
   mailWriterOutcome,
+  stampGeneration,
 } from "./cubby-mcp";
 
 describe("cubbyToolResult Email reads", () => {
@@ -77,6 +82,142 @@ describe("cubbyToolResult Email reads", () => {
       expect(mailWriterOutcome({ result, stage: "commit" })).toBe("pending");
       expect(mailWriterOutcome({ result, stage: "prepare" })).toBe("exempt");
     }
+  });
+
+  it("treats AI Gateway and transient server/database errors as exempt at prepare and pending at commit", () => {
+    const gatewayError = wrapAiGatewayError(
+      new Error("Synthetic upstream outage"),
+      {
+        model: "typesafe/jev",
+        provider: "typesafe",
+        route: "typesafe-byok",
+        feature: "mail-attribution",
+        operation: "mail-source-admission",
+      },
+    );
+    const gatewayDetail = describeToolError(gatewayError);
+    expect(gatewayDetail).toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+      reason: "AI_GATEWAY_UNAVAILABLE",
+    });
+
+    const transientErrors = [
+      gatewayDetail,
+      describeToolError(
+        createAppError("DATABASE_WRITE_BUSY", "Synthetic DB busy"),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_CONNECTION_TIMEOUT",
+          "Synthetic DB connection timeout",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_STATEMENT_TIMEOUT",
+          "Synthetic DB statement timeout",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_WRITE_BUDGET_EXCEEDED",
+          "Synthetic DB budget exceeded",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "DATABASE_WRITE_OUTCOME_UNCERTAIN",
+          "Synthetic DB write outcome uncertain",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "QUIET_HOURS_SESSION_UNAVAILABLE",
+          "Synthetic quiet-hours unavailable",
+        ),
+      ),
+      describeToolError(
+        createAppError(
+          "WRITE_COMMITTED_READBACK_FAILED",
+          "Synthetic readback failed after commit",
+        ),
+      ),
+      {
+        code: "SERVICE_UNAVAILABLE",
+        reason: "SYNTHETIC_FUTURE_OUTAGE",
+        message: "Synthetic transient 503",
+      },
+    ];
+    for (const detail of transientErrors) {
+      const result = cubbyToolResult({
+        isError: true,
+        content: [],
+        _meta: { "cubby/error": detail },
+      });
+      expect(
+        mailWriterOutcome({ result, stage: "prepare" }),
+        `prepare for ${detail.reason ?? detail.code}`,
+      ).toBe("exempt");
+      expect(
+        mailWriterOutcome({ result, stage: "commit" }),
+        `commit for ${detail.reason ?? detail.code}`,
+      ).toBe("pending");
+    }
+  });
+
+  it("releases pre-flight incomplete import_extracted_order returns without spending an attempt", () => {
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: {
+          kind: "incomplete",
+          reason: "Source references must quote the current retained Email.",
+        },
+      }),
+    ).toBe("refused");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: JSON.stringify({
+          kind: "incomplete",
+          reason: "Serialized incomplete result",
+        }),
+      }),
+    ).toBe("refused");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: true,
+        structuredOutput: {
+          kind: "operation_error",
+          stage: "prepare",
+          operationId: "op-1",
+          diagnostic: "Synthetic AI Gateway outage",
+        },
+        diagnostics: [
+          {
+            severity: "error",
+            code: "cubby:AI_GATEWAY_UNAVAILABLE",
+            message: "Synthetic AI Gateway outage",
+          },
+        ],
+      }),
+    ).toBe("exempt");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: {
+          kind: "commit_result",
+        },
+      }),
+    ).toBe("complete");
+    expect(
+      mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+        isError: false,
+        structuredOutput: {
+          kind: "needs_resolution",
+        },
+      }),
+    ).toBe("complete");
   });
 
   it("keeps an attachment read's agent text under the cap", () => {

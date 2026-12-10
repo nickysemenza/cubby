@@ -75,10 +75,9 @@ import {
 } from "./cubby-ai-provider";
 import {
   cubbyMcpExtension,
+  mailAttemptOutcome,
   settleMailAttemptLimit,
   runMcpClient,
-  harnessRejected,
-  mailWriterOutcome,
 } from "./cubby-mcp";
 import type {
   DispatchInput,
@@ -709,16 +708,7 @@ export class PurchaseImportRunAgent
                         context,
                       );
                       if (source?.evidenceVersion && generation) {
-                        const failure = z
-                          .object({ stage: z.enum(["prepare", "commit"]) })
-                          .safeParse(result.structuredOutput);
-                        const stage =
-                          call.name === EXTRACT_ORDER_TOOL
-                            ? (failure.data?.stage ?? "commit")
-                            : "prepare";
-                        const action = harnessRejected(result)
-                          ? "refused"
-                          : mailWriterOutcome({ result, stage });
+                        const action = mailAttemptOutcome(call.name, result);
                         await this.services().mailAttempt({
                           source: {
                             ...source,
