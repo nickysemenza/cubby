@@ -147,7 +147,9 @@ describe("Run admission and lifecycle", () => {
     for (const [index, scope] of scopes.entries()) {
       const id = await ensureRun(ctx.db, ctx.actor, {
         purpose: "mail_discovery",
-        trigger: index === 1 ? "manual" : "scheduled",
+        // Keep `targeted` automatic (tier 2) while keeping `broad` and `new_mail`
+        // admission-ready even during household quiet hours (23:00-07:00 Pacific).
+        trigger: index === 0 ? "scheduled" : "manual",
         status: "completed",
         execution: false,
         input: mailboxDiscoveryInput.parse({
