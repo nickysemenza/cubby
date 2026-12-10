@@ -22,10 +22,11 @@ import type { z } from "zod";
 
 import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
+import { previewFinanceDrainAiCost } from "~/server/ai/triage-funnel";
 import { sourceHistoricalTransactionRows } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   financialAccount,
   financialTransaction,
@@ -51,6 +52,7 @@ import {
   kernelRequestContext,
 } from "~/server/testing/mcp-test-utils";
 
+import { lockAndLoadSourceIntake, prepareRows } from "./source-intake-stages";
 import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
@@ -1659,6 +1661,52 @@ describe("statement row ledger", () => {
       .where(isNotNull(sourceTransactionRecord.identityKind));
     expect(owners).toHaveLength(1);
     expect(owners[0]?.reviewState).toBe("identity_conflict");
+  });
+
+  it("loads only the Monarch owners a collection names, not the source's whole history", async () => {
+    await record(
+      ["synthetic-a", "synthetic-b", "synthetic-c"].map((id) =>
+        rowInput({ providerTransactionId: id }),
+      ),
+      { fingerprint: "synthetic-history" },
+    );
+    const next = inputFor(
+      [
+        rowInput({ providerTransactionId: "synthetic-a", providerAmount: -1 }),
+        rowInput({ providerTransactionId: "synthetic-d" }),
+      ],
+      { fingerprint: "synthetic-next" },
+    );
+    const prepared = await prepareRows(next);
+    const loaded = await withTransaction(ctx.db, (tx) =>
+      lockAndLoadSourceIntake(tx, next, prepared),
+    );
+    const providerIds = (
+      owners: Iterable<{ providerIdentity: string | null }>,
+    ) => [...owners].map((owner) => owner.providerIdentity);
+    expect(providerIds(loaded.byKey.values())).toEqual(["synthetic-a"]);
+    expect(providerIds(loaded.locked)).toEqual(["synthetic-a"]);
+  });
+
+  it("prices the drain from grouped questions while counting every open head", async () => {
+    await record(
+      [
+        rowInput({ providerTransactionId: "synthetic-coffee-1" }),
+        rowInput({ providerTransactionId: "synthetic-coffee-2" }),
+        rowInput({
+          providerTransactionId: "synthetic-refund",
+          providerAmount: 12,
+        }),
+      ],
+      { fingerprint: "synthetic-preview" },
+    );
+    const preview = await previewFinanceDrainAiCost(ctx.db, {});
+    expect(preview).toMatchObject({
+      totalOpenHeads: 3,
+      uniqueKeys: 2,
+      cachedCount: 0,
+      uncachedCount: 2,
+    });
   });
 
   it("retires a deleted legacy reservation without losing its financial decision or blocking account removal", async () => {

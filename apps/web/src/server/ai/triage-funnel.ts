@@ -20,6 +20,7 @@ import { sha256Hex } from "@cubby/shared/sha256";
 import { inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { createConcurrencyLimiter } from "~/lib/concurrency-limiter";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { AiStructuredFeature } from "~/server/ai/policy/features";
 import {
@@ -56,8 +57,30 @@ export {
  */
 const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
 
-/** Uncached questions one live funnel run keeps in flight at once. */
-const DEFAULT_TRIAGE_CONCURRENCY = 25;
+/**
+ * Uncached questions in flight at once, across every funnel sharing one
+ * limiter. Each call holds its prompt, provider response and cache round
+ * trips in memory, so this bounds a stateless 128 MiB Worker invocation.
+ */
+export const DEFAULT_TRIAGE_CONCURRENCY = 5;
+
+/** A slot pool every funnel of one caller draws its paid questions from. */
+export type TriageCallLimiter = {
+  run<T>(work: () => Promise<T>): Promise<T>;
+};
+
+/**
+ * A FIFO limiter funnels share so their combined in-flight questions never
+ * pass `limit`, however many funnels run beside each other.
+ */
+export function createTriageCallLimiter(
+  limit: number = DEFAULT_TRIAGE_CONCURRENCY,
+): TriageCallLimiter {
+  const limiter = createConcurrencyLimiter(Math.max(1, Math.floor(limit)));
+  // Funnel work is never cancelled mid-queue; a funding stop is checked per slot.
+  const signal = new AbortController().signal;
+  return { run: (work) => limiter.run(work, signal) };
+}
 
 /**
  * Estimates reserved by calls still in flight, per shared spend counter, so
@@ -76,6 +99,9 @@ function reservationFor(spent: { value: number }) {
   }
   return reserved;
 }
+
+/** `Answer` input hashes bound per cache read. */
+const ANSWER_READ_PAGE = 1_000;
 
 type TriageFeature<T> = AiStructuredFeature<T> & {
   request: (subject: string) => AiChatRequest;
@@ -153,12 +179,19 @@ function databasePorts(
   const q = repositoryQueries(db);
   return {
     async readAnswers(hashes) {
-      if (!hashes.length) return new Map();
-      const rows = await q
-        .select({ inputHash: answer.inputHash, output: answer.output })
-        .from(answer)
-        .where(inArray(answer.inputHash, [...hashes]));
-      return new Map(rows.map((row) => [row.inputHash, row.output]));
+      const found = new Map<string, unknown>();
+      // A whole-backlog preview can carry tens of thousands of keys; bind
+      // them a page at a time, well under Postgres's parameter limit.
+      for (let at = 0; at < hashes.length; at += ANSWER_READ_PAGE) {
+        const rows = await q
+          .select({ inputHash: answer.inputHash, output: answer.output })
+          .from(answer)
+          .where(
+            inArray(answer.inputHash, hashes.slice(at, at + ANSWER_READ_PAGE)),
+          );
+        for (const row of rows) found.set(row.inputHash, row.output);
+      }
+      return found;
     },
     async writeAnswer(row) {
       await q
@@ -221,7 +254,8 @@ function databasePorts(
  * the stored `Answer` is keyed by, so two items with one key share one
  * answer. `dryRun` places no call and returns the exact unique-key, cached
  * and uncached counts and the estimated spend. A live run asks uncached keys
- * in order, up to `concurrency` at once. Each launch reserves the per-call
+ * in order, each holding a slot of `limiter` (shared with sibling funnels) or
+ * of its own `concurrency`-slot limiter. Each launch reserves the per-call
  * estimate on the shared counter until it settles, and a key whose launch
  * would take spent plus reserved past `maxCostMicros` comes back
  * `over_budget`. A funding stop starts no further key, lets launched calls
@@ -239,8 +273,10 @@ export async function runAiTriageFunnel<TItem, TResult>(
     spentCostMicros?: { value: number };
     operation?: string;
     runId?: RunId;
-    /** Uncached questions in flight at once; defaults to 25. */
+    /** Uncached questions in flight at once without a `limiter`; defaults to 5. */
     concurrency?: number;
+    /** Slots shared with sibling funnels; bounds their combined calls. */
+    limiter?: TriageCallLimiter;
   },
   ports: TriageFunnelPorts = databasePorts(db, {
     operation: input.operation ?? input.feature.feature,
@@ -318,15 +354,22 @@ export async function runAiTriageFunnel<TItem, TResult>(
         reserved.value -= ESTIMATED_TRIAGE_CALL_COST_MICROS;
       }
     };
-    let next = 0;
-    const worker = async () => {
-      while (!funding.stop && next < uncached.length)
-        await ask(uncached[next++]!);
-    };
     const concurrency = Math.max(
       1,
       Math.floor(input.concurrency ?? DEFAULT_TRIAGE_CONCURRENCY),
     );
+    const limiter = input.limiter ?? createTriageCallLimiter(concurrency);
+    let next = 0;
+    // Each worker queues one key at a time; a key still waiting for its slot
+    // when this funnel's funding stop lands never launches.
+    const worker = async () => {
+      while (!funding.stop && next < uncached.length) {
+        const entry = uncached[next++]!;
+        await limiter.run(async () => {
+          if (!funding.stop) await ask(entry);
+        });
+      }
+    };
     await Promise.all(
       Array.from({ length: Math.min(concurrency, uncached.length) }, worker),
     );
@@ -418,31 +461,76 @@ export async function resolveBankTriagePrompts(
     ports?: TriageFunnelPorts;
   },
 ): Promise<Map<string, unknown>> {
-  const preloaded = new Map<string, unknown>();
-  const resolve = async <T>(feature: TriageFeature<T>, subjects: string[]) => {
-    if (!subjects.length) return;
-    const { items } = await runAiTriageFunnel(
-      db,
+  return warmTriageQuestions(
+    db,
+    [
       {
-        feature,
-        items: subjects,
-        keyFor: (subject) => subject,
-        maxCostMicros: input.maxCostMicros,
-        spentCostMicros: input.spentCostMicros,
-        runId: input.runId,
-        concurrency: input.concurrency,
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        subjects: prompts.kindSubjects,
       },
-      input.ports,
-    );
-    for (const item of items)
-      if (item.result !== null)
-        preloaded.set(triageMemoKey(feature, item.key), item.result);
-  };
-  const settled = await Promise.allSettled([
-    resolve(TRIAGE_STATEMENT_KIND_FEATURE, prompts.kindSubjects),
-    resolve(TRIAGE_P2P_COUNTERPARTY_FEATURE, prompts.p2pSubjects),
-    resolve(TRIAGE_DUPLICATE_JUDGE_FEATURE, prompts.duplicateSubjects),
-  ]);
+      {
+        feature: TRIAGE_P2P_COUNTERPARTY_FEATURE,
+        subjects: prompts.p2pSubjects,
+      },
+      {
+        feature: TRIAGE_DUPLICATE_JUDGE_FEATURE,
+        subjects: prompts.duplicateSubjects,
+      },
+    ],
+    input,
+    input.ports,
+  );
+}
+
+/** One feature's questions for `warmTriageQuestions`. */
+type TriageQuestions<T = unknown> = {
+  feature: TriageFeature<T>;
+  subjects: readonly string[];
+};
+
+/**
+ * Run every feature's funnel at once on one spend counter and one call
+ * limiter, so their combined in-flight model calls never pass `concurrency`
+ * (default 5) however many features a page warms. Returns each answer keyed
+ * for `createBankTriageJudge`'s `preloaded`; a funding stop rethrows once
+ * every funnel settles.
+ */
+export async function warmTriageQuestions(
+  db: Database,
+  questions: readonly TriageQuestions[],
+  budget: {
+    maxCostMicros: number;
+    spentCostMicros: { value: number };
+    runId?: RunId;
+    concurrency?: number;
+  },
+  ports?: TriageFunnelPorts,
+): Promise<Map<string, unknown>> {
+  const preloaded = new Map<string, unknown>();
+  const limiter = createTriageCallLimiter(
+    budget.concurrency ?? DEFAULT_TRIAGE_CONCURRENCY,
+  );
+  const settled = await Promise.allSettled(
+    questions.map(async ({ feature, subjects }) => {
+      if (!subjects.length) return;
+      const { items } = await runAiTriageFunnel(
+        db,
+        {
+          feature,
+          items: subjects,
+          keyFor: (subject) => subject,
+          maxCostMicros: budget.maxCostMicros,
+          spentCostMicros: budget.spentCostMicros,
+          runId: budget.runId,
+          limiter,
+        },
+        ports,
+      );
+      for (const item of items)
+        if (item.result !== null)
+          preloaded.set(triageMemoKey(feature, item.key), item.result);
+    }),
+  );
   for (const outcome of settled)
     if (outcome.status === "rejected") throw outcome.reason;
   return preloaded;
@@ -473,19 +561,23 @@ export async function previewFinanceDrainAiCost(
   maxCostMicros: number;
   exceedsBudget: boolean;
 }> {
+  // Heads that share every subject input collapse in SQL, so a large backlog
+  // reaches JS as its distinct questions plus a count, not one row per head.
   const { rows } = await repositoryQueries(db).execute<{
     rawDescription: string | null;
     merchant: string | null;
     sourceCategory: string | null;
-    amountMinor: string;
+    outflow: boolean;
     accountKind: string | null;
+    heads: string;
   }>(sql`
     SELECT
       h."rawDescription",
       h.merchant,
       h."sourceCategory",
-      h."amountMinor"::text AS "amountMinor",
-      fa.identity->>'kind' AS "accountKind"
+      h."amountMinor" > 0 AS outflow,
+      fa.identity->>'kind' AS "accountKind",
+      count(*)::text AS heads
     -- includes-deleted: anchor event lifecycle uses retiredAt.
     FROM "SourceTransactionRecord" o
     JOIN "SourceTransactionRecord" h
@@ -504,6 +596,7 @@ export async function previewFinanceDrainAiCost(
       AND (${input.accountId ?? null}::uuid IS NULL OR o."accountId" = ${input.accountId ?? null}::uuid)
       AND (${input.from ?? null}::date IS NULL OR h."statementDate" >= ${input.from ?? null}::date)
       AND (${input.to ?? null}::date IS NULL OR h."statementDate" <= ${input.to ?? null}::date)
+    GROUP BY 1, 2, 3, 4, 5
   `);
   const preview = await runAiTriageFunnel(db, {
     feature: TRIAGE_STATEMENT_KIND_FEATURE,
@@ -514,13 +607,14 @@ export async function previewFinanceDrainAiCost(
         merchant: row.merchant,
         sourceCategory: row.sourceCategory,
         accountKind: row.accountKind ?? "unknown",
-        amountMinor: BigInt(row.amountMinor),
+        // Only the sign reaches the subject.
+        amountMinor: row.outflow ? 1n : -1n,
       }),
     dryRun: true,
     maxCostMicros: input.maxCostMicros,
   });
   return {
-    totalOpenHeads: rows.length,
+    totalOpenHeads: rows.reduce((total, row) => total + Number(row.heads), 0),
     uniqueKeys: preview.uniqueKeys,
     cachedCount: preview.cachedCount,
     uncachedCount: preview.uncachedCount,

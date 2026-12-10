@@ -13,6 +13,8 @@ import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import {
   createBankTriageJudge,
+  createTriageCallLimiter,
+  DEFAULT_TRIAGE_CONCURRENCY,
   DEFAULT_TRIAGE_MAX_COST_MICROS,
   HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
@@ -21,6 +23,7 @@ import {
   runAiTriageFunnel,
   SPENDING_AUTO_APPLY_CAP_MINOR,
   type TriageFunnelPorts,
+  warmTriageQuestions,
 } from "./triage-funnel";
 
 // The funnel touches the database only through its ports.
@@ -361,6 +364,65 @@ describe("runAiTriageFunnel concurrency", () => {
     // Subject 0 ran beside the stopped call and was paid; nothing queued started.
     expect(calls).toEqual(["synthetic-subject-0"]);
     expect(stored.size).toBe(1);
+  });
+});
+
+describe("shared triage call limiter", () => {
+  const features = [
+    TRIAGE_STATEMENT_KIND_FEATURE,
+    TRIAGE_P2P_COUNTERPARTY_FEATURE,
+    TRIAGE_DUPLICATE_JUDGE_FEATURE,
+  ];
+
+  it("caps calls across parallel funnels that share one limiter", async () => {
+    const { ports, calls, seen } = slowPorts();
+    const limiter = createTriageCallLimiter(3);
+    const results = await Promise.all(
+      features.map((feature) =>
+        runAiTriageFunnel(
+          db,
+          {
+            feature,
+            items: subjects(6),
+            keyFor: (subject) => subject,
+            // Each funnel alone would keep 6 in flight; the limiter caps all three.
+            concurrency: 6,
+            limiter,
+          },
+          ports,
+        ),
+      ),
+    );
+    expect(calls).toHaveLength(18);
+    expect(seen.maxInFlight).toBe(3);
+    expect(results.every((result) => result.paidCalls === 6)).toBe(true);
+  });
+
+  it("holds every warmed feature under the default cap of 5", async () => {
+    const { ports, calls, seen } = slowPorts();
+    const prewarmed = await warmTriageQuestions(
+      db,
+      features.map((feature) => ({ feature, subjects: subjects(8) })),
+      { maxCostMicros: 1_000_000, spentCostMicros: { value: 0 } },
+      ports,
+    );
+    expect(DEFAULT_TRIAGE_CONCURRENCY).toBe(5);
+    expect(calls).toHaveLength(24);
+    expect(seen.maxInFlight).toBe(DEFAULT_TRIAGE_CONCURRENCY);
+    expect(prewarmed.size).toBe(24);
+  });
+
+  it("keeps the shared spend ceiling across warmed features", async () => {
+    const { ports, calls } = slowPorts();
+    const spent = { value: 0 };
+    await warmTriageQuestions(
+      db,
+      features.map((feature) => ({ feature, subjects: subjects(4) })),
+      { maxCostMicros: 5_000, spentCostMicros: spent, concurrency: 2 },
+      ports,
+    );
+    expect(calls).toHaveLength(5);
+    expect(spent.value).toBe(5_000);
   });
 });
 
