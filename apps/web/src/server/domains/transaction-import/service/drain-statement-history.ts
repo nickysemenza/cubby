@@ -17,13 +17,14 @@ import type { z } from "zod";
 import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
 import {
   createBankTriageJudge,
-  prewarmFinanceTriagePage,
+  resolveBankTriagePrompts,
 } from "~/server/ai/triage-funnel";
 import type { Database } from "~/server/db";
 import { backfillOpenSourceRecordAccountIds } from "~/server/domains/financial-account/repo/financial-account";
 import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import {
   acceptStatementHistory,
+  planStatementHistoryAiPrompts,
   type HistoryReconcileOptions,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -126,7 +127,10 @@ export type DrainPageDependencies = {
   loadRules: (db: Database) => ReturnType<typeof loadActiveStandingRules>;
   acceptPage: typeof acceptStatementHistory;
   judge: typeof createBankTriageJudge;
-  prewarm: typeof prewarmFinanceTriagePage;
+  /** Phase 1: the page's model questions, planned outside the money lock. */
+  planAiPrompts: typeof planStatementHistoryAiPrompts;
+  /** Phase 1: answers to those questions, read or paid for outside the lock. */
+  resolveAiPrompts: typeof resolveBankTriagePrompts;
   enqueue: typeof enqueueBackgroundJob;
 };
 
@@ -141,7 +145,8 @@ const drainPageDependencies: DrainPageDependencies = {
   loadRules: (db) => loadActiveStandingRules(db, "finance"),
   acceptPage: acceptStatementHistory,
   judge: createBankTriageJudge,
-  prewarm: prewarmFinanceTriagePage,
+  planAiPrompts: planStatementHistoryAiPrompts,
+  resolveAiPrompts: resolveBankTriagePrompts,
   enqueue: enqueueBackgroundJob,
 };
 
@@ -210,49 +215,76 @@ export async function startStatementHistoryDrain(
   };
 }
 
-/** Smaller page size for AI-assisted drains so pre-warm + write finish in one parallel wave well under Worker timeouts. */
-const AI_DRAIN_PAGE_SIZE = 20;
+/**
+ * Heads per AI-assisted page: one parallel wave of the page's questions plus
+ * the apply finish well inside a Worker invocation.
+ */
+const AI_DRAIN_PAGE_SIZE = 25;
 
 class PriorExpensesChanged extends Error {}
 
+/** The page's history selector, shared by Phase 1 planning and Phase 2 apply. */
+function drainPageSelector(
+  input: Pick<DrainRunInput, "accountId" | "from" | "to">,
+  progress: Pick<DrainRunProgress, "nextAfter">,
+) {
+  const dates = {
+    ...(input.from ? { from: input.from } : {}),
+    ...(input.to ? { to: input.to } : {}),
+    ...(progress.nextAfter
+      ? {
+          after: parseShortcodeFor(
+            "sourceTransactionRecord",
+            progress.nextAfter,
+          ),
+        }
+      : {}),
+  };
+  return input.accountId
+    ? { accountId: input.accountId, ...dates }
+    : { accounts: "all" as const, ...dates };
+}
+
 /**
- * Answer the page's AI questions before the money lock: only for a running
- * AI drain still on this page with budget left. Returns the answers for the
- * page's judge and what the pre-warm spent, or null when it did not run.
+ * Phase 1, outside the money lock: plan the page's model questions through
+ * the reconciler's read-only inspection and answer them from the `Answer`
+ * cache or the model. Runs only for a running AI drain still on this page
+ * with budget left. Returns the answers for the page's judge and what they
+ * cost, or null when Phase 1 did not run.
  */
-async function prewarmDrainPage(
+async function resolveDrainPageAi(
   db: Database,
   runId: RunId,
   page: number,
   deps: DrainPageDependencies,
-): Promise<{ prewarmed: Map<string, unknown>; spentMicros: number } | null> {
+): Promise<{ preloaded: Map<string, unknown>; spentMicros: number } | null> {
   const run = await deps.readRun(db, runId);
   if (!run || run.progress.pagesCompleted !== page) return null;
   const { input, progress } = run;
   if (!input.ai || progress.aiCostMicros >= input.maxCostMicros) return null;
+  const prompts = await deps.planAiPrompts(
+    db,
+    drainPageSelector(input, progress),
+    { pageSize: AI_DRAIN_PAGE_SIZE, standingRules: await deps.loadRules(db) },
+  );
   const spent = { value: progress.aiCostMicros };
-  const prewarmed = await deps.prewarm(db, {
-    accountId: input.accountId,
-    from: input.from,
-    to: input.to,
-    after: progress.nextAfter,
-    standingRules: await deps.loadRules(db),
+  const preloaded = await deps.resolveAiPrompts(db, prompts, {
     maxCostMicros: input.maxCostMicros,
     spentCostMicros: spent,
     runId,
-    limit: AI_DRAIN_PAGE_SIZE,
   });
-  return { prewarmed, spentMicros: spent.value - progress.aiCostMicros };
+  return { preloaded, spentMicros: spent.value - progress.aiCostMicros };
 }
 
 /**
- * One 100-head page under the money lock: snapshot the live Expense ledger,
- * accept the page with active finance standing rules (and the AI judge when
- * the drain allows it), snapshot again and fold the counters into the Run in
- * the same transaction. An AI drain answers the page's kind and payment-app
- * questions first, outside the lock, so the judge serves them from memory and
- * the lock holds no model latency; that spend joins the page's budget. A
- * change to any pre-existing live Expense rolls the page back and stops the drain for review. A stale or duplicate message is
+ * One statement history page in two phases. Phase 1 (AI drains only) plans
+ * the page's model questions and answers them outside the money lock, so the
+ * lock holds no model latency. Phase 2, under the money lock: snapshot the
+ * live Expense ledger, accept the page with active finance standing rules
+ * (and the AI judge, serving Phase 1's answers from memory), snapshot again
+ * and fold the counters into the Run in the same transaction; Phase 1's spend
+ * joins the page's budget. A change to any pre-existing live Expense rolls the
+ * page back and stops the drain for review. A stale or duplicate message is
  * dropped.
  */
 export async function executeDrainStatementHistoryPage(
@@ -261,7 +293,7 @@ export async function executeDrainStatementHistoryPage(
   deps: DrainPageDependencies = drainPageDependencies,
 ): Promise<void> {
   const runId = parseEntityId("run", message.runId);
-  const warmed = await prewarmDrainPage(db, runId, message.page, deps);
+  const resolved = await resolveDrainPageAi(db, runId, message.page, deps);
   let result: {
     progress: DrainRunProgress;
     stop: DrainStopReason | "completed" | null;
@@ -274,7 +306,7 @@ export async function executeDrainStatementHistoryPage(
       const budget = {
         maxCostMicros: input.maxCostMicros,
         spentCostMicros: {
-          value: progress.aiCostMicros + (warmed?.spentMicros ?? 0),
+          value: progress.aiCostMicros + (resolved?.spentMicros ?? 0),
         },
       };
       const options: HistoryReconcileOptions = {
@@ -285,22 +317,10 @@ export async function executeDrainStatementHistoryPage(
               aiTriage: {
                 judge: deps.judge(db, {
                   runId,
-                  ...(warmed ? { prewarmed: warmed.prewarmed } : {}),
+                  ...(resolved ? { preloaded: resolved.preloaded } : {}),
                 }),
                 budget,
               },
-            }
-          : {}),
-      };
-      const dates = {
-        ...(input.from ? { from: input.from } : {}),
-        ...(input.to ? { to: input.to } : {}),
-        ...(progress.nextAfter
-          ? {
-              after: parseShortcodeFor(
-                "sourceTransactionRecord",
-                progress.nextAfter,
-              ),
             }
           : {}),
       };
@@ -308,9 +328,7 @@ export async function executeDrainStatementHistoryPage(
       const page = await deps.acceptPage(
         tx,
         actorInRun(systemActor(), runId),
-        input.accountId
-          ? { accountId: input.accountId, ...dates }
-          : { accounts: "all", ...dates },
+        drainPageSelector(input, progress),
         options,
       );
       const after = await deps.snapshotLedger(tx);

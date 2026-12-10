@@ -176,6 +176,16 @@ export type BankTriageJudge = {
   ): Promise<TriageDuplicateVerdict | null>;
 };
 
+/**
+ * Every model question one statement history page would ask, by feature,
+ * collected before its money lock so the answers are ready inside it.
+ */
+export type BankTriagePrompts = {
+  duplicateSubjects: string[];
+  p2pSubjects: string[];
+  kindSubjects: string[];
+};
+
 /** One statement row as the kind classifier sees it. */
 type StatementKindSubjectRow = {
   rawDescription: string | null;
@@ -208,9 +218,32 @@ export function statementKindSubject(row: StatementKindSubjectRow): string {
 }
 
 /**
+ * The canonical counterparty question for one payment-app row. Its JSON shape
+ * is the stored `Answer` key, so it must not change without a prompt version.
+ */
+export function p2pCounterpartySubject(input: {
+  app: string;
+  direction: "inflow" | "outflow";
+  /** Cubby convention: positive is money out of the account. */
+  amountMinor: bigint;
+  description: string;
+  merchant: string | null;
+  category: string | null;
+}): string {
+  return JSON.stringify({
+    app: input.app,
+    direction: input.direction,
+    amountMinor: input.amountMinor.toString(),
+    description: input.description,
+    merchant: input.merchant,
+    category: input.category,
+  });
+}
+
+/**
  * The canonical duplicate-judge question for one observation against candidate
  * transactions, with candidates and `bookedBySources` canonically sorted so
- * out-of-lock pre-warming and in-lock reconciliation produce the exact same
+ * out-of-lock planning and in-lock reconciliation produce the exact same
  * cache key regardless of SQL return order.
  */
 export function duplicateJudgeSubject(

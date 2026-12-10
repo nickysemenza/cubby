@@ -1,5 +1,3 @@
-import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
-import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 /**
  * The shared AI triage funnel: one cheap, cached, budgeted path from many
  * held records to a few model questions. Items collapse onto their canonical
@@ -15,7 +13,6 @@ import { financialTransactionStatus } from "@cubby/schemas/financial-transaction
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
-import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { getErrorMessage } from "@cubby/shared";
 import { providerFor, type SupportedChatModel } from "@cubby/shared/ai/models";
 import type { AiAvoidedUsage } from "@cubby/shared/ai/pricing";
@@ -27,36 +24,21 @@ import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { AiStructuredFeature } from "~/server/ai/policy/features";
 import {
   DEFAULT_TRIAGE_MAX_COST_MICROS,
-  duplicateJudgeSubject,
   statementKindSubject,
   TRIAGE_DUPLICATE_JUDGE_FEATURE,
   TRIAGE_P2P_COUNTERPARTY_FEATURE,
   TRIAGE_STATEMENT_KIND_FEATURE,
   type BankTriageBudget,
   type BankTriageJudge,
+  type BankTriagePrompts,
 } from "~/server/ai/policy/triage-features";
 import { estimateAiUsageCostUsd } from "~/server/ai/pricing";
 import { runStructuredFeature } from "~/server/ai/run-feature";
-import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
-import { liveHouseholdLoan } from "~/server/domains/financial-account/policy/purchaser";
-import {
-  isStoredValueP2pAccount,
-  paymentAppVendorName,
-} from "~/server/domains/financial-transaction/policy/p2p-stored-value";
-import {
-  POSTING_WINDOW_DAYS,
-  withinPostingDateWindow,
-} from "~/server/domains/financial-transaction/policy/settlement-window";
-import { loadLiveEnrichedAccounts } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
-import { matchFinanceStandingRule } from "~/server/domains/standing-rules/policy/match-standing-rule";
-import { resolveRawDescription } from "~/server/domains/transaction-import/policy/source-intake-plan";
-import { statementTransactionKind } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
-import { selectedAccountSql } from "~/server/domains/transaction-import/repo/statement-history";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
 export {
@@ -75,7 +57,7 @@ export {
 const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
 
 /** Uncached questions one live funnel run keeps in flight at once. */
-const DEFAULT_TRIAGE_CONCURRENCY = 20;
+const DEFAULT_TRIAGE_CONCURRENCY = 25;
 
 /**
  * Estimates reserved by calls still in flight, per shared spend counter, so
@@ -145,7 +127,7 @@ type TriageFunnelResult<TItem, TResult> = {
   exceedsBudget: boolean;
 };
 
-/** The in-memory key a judge and a page pre-warm share for one question. */
+/** The in-memory key a judge and a page's planned answers share for one question. */
 const triageMemoKey = (
   feature: { feature: string; promptVersion: string },
   subject: string,
@@ -257,7 +239,7 @@ export async function runAiTriageFunnel<TItem, TResult>(
     spentCostMicros?: { value: number };
     operation?: string;
     runId?: RunId;
-    /** Uncached questions in flight at once; defaults to 12. */
+    /** Uncached questions in flight at once; defaults to 25. */
     concurrency?: number;
   },
   ports: TriageFunnelPorts = databasePorts(db, {
@@ -371,7 +353,7 @@ export async function runAiTriageFunnel<TItem, TResult>(
 /**
  * The bank reconciler's model judge: each question runs as a one-item funnel,
  * so it reads and writes the same `Answer` cache and spends from the caller's
- * budget. A question already in `prewarmed` (or answered by this judge)
+ * budget. A question already in `preloaded` (or answered by this judge)
  * returns from memory with no query and no call. Null when the budget is
  * spent or the answer failed; the row then stays with a member.
  */
@@ -380,11 +362,11 @@ export function createBankTriageJudge(
   context: {
     runId?: RunId;
     ports?: TriageFunnelPorts;
-    /** Answers `prewarmFinanceTriagePage` read or paid for outside the money lock. */
-    prewarmed?: Map<string, unknown>;
+    /** Answers `resolveBankTriagePrompts` read or paid for outside the money lock. */
+    preloaded?: Map<string, unknown>;
   } = {},
 ): BankTriageJudge {
-  const memo = context.prewarmed ?? new Map<string, unknown>();
+  const memo = context.preloaded ?? new Map<string, unknown>();
   const ask =
     <T>(feature: TriageFeature<T>) =>
     async (subject: string, budget: BankTriageBudget): Promise<T | null> => {
@@ -417,285 +399,53 @@ export function createBankTriageJudge(
 }
 
 /**
- * Answer the kind and payment-app questions the next drain page will ask,
- * before its money lock is taken. Reads up to `limit` open, ready, unbooked,
- * non-zero heads after `after` in the page's own order and selection, keeps
- * only rows the reconciler would hand the model (resolved non-loan account,
- * no member kind Decision, no active StandingRule, a kind only the amount's
- * sign speaks to), then runs both funnels concurrently on the shared budget.
- * Returns every cached and freshly paid answer keyed for
- * `createBankTriageJudge`'s `prewarmed`. Rows it misreads simply fall back to
- * the judge's own funnel under the lock.
+ * Answer one page's planned model questions before its money lock is taken.
+ * Runs the kind, payment-app and duplicate funnels concurrently on one shared
+ * spend counter, so their reservations together never launch past
+ * `maxCostMicros`; a funding stop rethrows once every in-flight call settles
+ * and stores its answer. Returns every cached and freshly paid answer keyed
+ * for `createBankTriageJudge`'s `preloaded`; a question it could not answer
+ * falls back to the judge's own funnel under the lock.
  */
-export async function prewarmFinanceTriagePage(
+export async function resolveBankTriagePrompts(
   db: Database,
+  prompts: BankTriagePrompts,
   input: {
-    accountId?: string | null;
-    from?: string | null;
-    to?: string | null;
-    after?: string | null;
-    standingRules: readonly StandingRuleRecord[];
     maxCostMicros: number;
     spentCostMicros: { value: number };
     runId?: RunId;
     concurrency?: number;
-    limit?: number;
+    ports?: TriageFunnelPorts;
   },
 ): Promise<Map<string, unknown>> {
-  const prewarmed = new Map<string, unknown>();
-  const roster = await loadLiveEnrichedAccounts(db);
-  const selected = input.accountId
-    ? roster.find((account) => account.shortcode === input.accountId)
-    : null;
-  if (input.accountId && !selected) return prewarmed;
-
-  const assignment = sqlEnumConstant(decisionChannel, "assignment");
-
-  const { rows } = await repositoryQueries(db).execute<{
-    occurrenceId: string;
-    statementDate: string;
-    rawDescription: string | null;
-    merchant: string | null;
-    sourceCategory: string | null;
-    providerData: unknown;
-    source: string;
-    amountMinor: string;
-    account: string | null;
-  }>(sql`
-    SELECT o.id::text AS "occurrenceId",
-      r."statementDate"::text AS "statementDate",
-      r."rawDescription", r.merchant, r."sourceCategory",
-      r."providerData" AS "providerData", r.source,
-      r."providerAmountMinor"::text AS "amountMinor",
-      CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account
-    -- includes-deleted: anchor event lifecycle uses retiredAt.
-    FROM "SourceTransactionRecord" o
-    JOIN "SourceTransactionRecord" r
-      ON r.id = o."currentObservationId"
-     AND r."eventId" = o.id
-     AND ${notDeleted("r")}
-    LEFT JOIN LATERAL (
-      SELECT d.id, d.value, d.kind FROM "Decision" d
-      WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
-        AND d.channel = ${assignment} AND d.slot = 'accountId'
-      ORDER BY d.at DESC, d.id DESC LIMIT 1
-    ) account ON account.kind <> ${sqlEnumConstant(decisionKind, "release")}
-    WHERE o.id = o."eventId"
-      AND o."retiredAt" IS NULL
-      AND o."acceptedTransactionId" IS NULL
-      AND o.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, "open")}
-      AND o."reviewState" = ${sqlEnumConstant(sourceOccurrenceReviewState, "ready")}
-      AND o."withdrawnAt" IS NULL
-      AND o."supersededByEventId" IS NULL
-      AND o."replacementObservationId" IS NULL
-      AND r."providerAmountMinor" <> 0
-      ${input.from ? sql`AND r."statementDate" >= ${input.from}::date` : sql``}
-      ${input.to ? sql`AND r."statementDate" <= ${input.to}::date` : sql``}
-      ${selectedAccountSql(selected?.id ?? null)}
-      ${input.after ? sql`AND o.shortcode > ${input.after}` : sql``}
-      AND (SELECT d.kind FROM "Decision" d
-        WHERE d.subject = 'bank:' || o.id
-          AND d.channel = ${sqlEnumConstant(decisionChannel, "rejection")}
-        ORDER BY d.at DESC, d.id DESC LIMIT 1)
-        IS DISTINCT FROM ${sqlEnumConstant(decisionKind, "reject")}
-      AND NOT ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)}
-      AND NOT EXISTS (SELECT 1 FROM "Decision" d
-        WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id, 'sourceTransactionRecord:' || r.id)
-          AND d.channel = ${assignment} AND d.slot = ${"kind"})
-    ORDER BY o.shortcode
-    LIMIT ${input.limit ?? 100}
-  `);
-
-  const kindSubjects: string[] = [];
-  const p2pSubjects: string[] = [];
-  const dupProbeRows: {
-    occurrenceId: string;
-    accountId: string;
-    statementDate: string;
-    amountMinor: bigint;
-    description: string;
-    merchant: string | null;
-    source: string;
-  }[] = [];
-  for (const row of rows) {
-    const account = roster.find(
-      (candidate) =>
-        candidate.id === row.account || candidate.shortcode === row.account,
-    );
-    // A household loan reads its movement class first; the model never sees it.
-    if (!account || liveHouseholdLoan(account)) continue;
-    if (input.accountId && account.shortcode !== input.accountId) continue;
-    const amountMinor = -BigInt(row.amountMinor);
-    const accountKind = account.identity.kind;
-    const description = resolveRawDescription(row);
-    const direction = amountMinor > 0n ? "outflow" : "inflow";
-    dupProbeRows.push({
-      occurrenceId: row.occurrenceId,
-      accountId: account.id,
-      statementDate: row.statementDate,
-      amountMinor,
-      description,
-      merchant: row.merchant,
-      source: row.source,
-    });
-    const rule = matchFinanceStandingRule(input.standingRules, {
-      accountId: account.shortcode,
-      accountKind,
-      source: row.source,
-      direction,
-      descriptor: description,
-      merchant: row.merchant,
-      category: row.sourceCategory,
-    });
-    if (rule) continue;
-    const kind = statementTransactionKind({
-      sourceCategory: row.sourceCategory,
-      accountKind,
-      rawDescription: description,
-      amountMinor,
-      movementClass: "standard",
-    });
-    if (kind.kindSource !== "sign") continue;
-    const names = [
-      account.name,
-      ...(account.vendorName ? [account.vendorName] : []),
-      ...(account.vendorAliases ?? []),
-      ...account.institutions,
-      ...account.sourceAliases.map((alias) => alias.alias),
-    ];
-    const app = isStoredValueP2pAccount({ kind: accountKind, names })
-      ? paymentAppVendorName(names)
-      : null;
-    if (app)
-      p2pSubjects.push(
-        JSON.stringify({
-          app,
-          direction,
-          amountMinor: amountMinor.toString(),
-          description,
-          merchant: row.merchant,
-          category: row.sourceCategory,
-        }),
-      );
-    else
-      kindSubjects.push(
-        statementKindSubject({
-          rawDescription: description,
-          merchant: row.merchant,
-          sourceCategory: row.sourceCategory,
-          accountKind,
-          amountMinor,
-        }),
-      );
-  }
-
-  // Pre-warm candidate duplicate-judge prompts too so ambiguous duplicates
-  // resolve from memory inside the money lock instead of stalling serially.
-  const duplicateSubjects: string[] = [];
-  if (dupProbeRows.length > 0) {
-    const voidStatus = sqlEnumConstant(financialTransactionStatus, "void");
-    const probes = sql`jsonb_to_recordset(${JSON.stringify(
-      dupProbeRows.map((p) => ({
-        accountId: p.accountId,
-        amount: p.amountMinor.toString(),
-        date: p.statementDate,
-      })),
-    )}::jsonb) AS p("accountId" uuid, amount bigint, date date)`;
-    const { rows: candidateRows } = await repositoryQueries(db).execute<{
-      id: string;
-      accountId: string;
-      amountMinor: string;
-      transactionDate: string | null;
-      postedDate: string | null;
-      rawDescription: string | null;
-      merchant: string | null;
-      bookedBySources: string[] | null;
-    }>(sql`
-      SELECT ft.id::text AS id, ft."accountId"::text AS "accountId",
-        ft."amountMinor"::text AS "amountMinor",
-        ft."transactionDate"::text AS "transactionDate",
-        ft."postedDate"::text AS "postedDate",
-        ft."rawDescription" AS "rawDescription",
-        ft.merchant AS merchant,
-        (SELECT array_agg(o.source ORDER BY o.source)
-         FROM "SourceTransactionRecord" o
-         WHERE o."acceptedTransactionId" = ft.id
-           AND o.id = o."eventId"
-           AND o."retiredAt" IS NULL) AS "bookedBySources"
-      FROM "FinancialTransaction" ft
-      WHERE ${notDeleted("ft")}
-        AND ft.status <> ${voidStatus}
-        AND EXISTS (
-          SELECT 1 FROM ${probes}
-          WHERE ft."accountId" = p."accountId"
-            AND ft."amountMinor" = p.amount
-            AND ((ft."transactionDate" BETWEEN p.date - ${POSTING_WINDOW_DAYS}::int AND p.date + ${POSTING_WINDOW_DAYS}::int)
-              OR (ft."postedDate" BETWEEN p.date - ${POSTING_WINDOW_DAYS}::int AND p.date + ${POSTING_WINDOW_DAYS}::int))
-        )`);
-    const candidatesByKey = new Map<string, typeof candidateRows>();
-    for (const candidate of candidateRows) {
-      const k = `${candidate.accountId}:${candidate.amountMinor}`;
-      const list = candidatesByKey.get(k);
-      if (list) list.push(candidate);
-      else candidatesByKey.set(k, [candidate]);
-    }
-    for (const probe of dupProbeRows) {
-      const pool =
-        candidatesByKey.get(
-          `${probe.accountId}:${probe.amountMinor.toString()}`,
-        ) ?? [];
-      const matching = pool.filter((candidate) => {
-        const d = candidate.transactionDate ?? candidate.postedDate;
-        return d !== null && withinPostingDateWindow(probe.statementDate, d);
-      });
-      if (matching.length === 0) continue;
-      duplicateSubjects.push(
-        duplicateJudgeSubject(
-          {
-            date: probe.statementDate,
-            amountMinor: probe.amountMinor,
-            description: probe.description,
-            merchant: probe.merchant,
-            source: probe.source,
-          },
-          matching.map((candidate) => ({
-            id: candidate.id,
-            transactionDate: candidate.transactionDate,
-            postedDate: candidate.postedDate,
-            description: candidate.rawDescription,
-            merchant: candidate.merchant,
-            bookedBySources: candidate.bookedBySources ?? [],
-          })),
-        ),
-      );
-    }
-  }
-
-  const warm = async <T>(feature: TriageFeature<T>, subjects: string[]) => {
+  const preloaded = new Map<string, unknown>();
+  const resolve = async <T>(feature: TriageFeature<T>, subjects: string[]) => {
     if (!subjects.length) return;
-    const { items } = await runAiTriageFunnel(db, {
-      feature,
-      items: subjects,
-      keyFor: (subject) => subject,
-      maxCostMicros: input.maxCostMicros,
-      spentCostMicros: input.spentCostMicros,
-      runId: input.runId,
-      concurrency: input.concurrency ?? DEFAULT_TRIAGE_CONCURRENCY,
-    });
+    const { items } = await runAiTriageFunnel(
+      db,
+      {
+        feature,
+        items: subjects,
+        keyFor: (subject) => subject,
+        maxCostMicros: input.maxCostMicros,
+        spentCostMicros: input.spentCostMicros,
+        runId: input.runId,
+        concurrency: input.concurrency,
+      },
+      input.ports,
+    );
     for (const item of items)
       if (item.result !== null)
-        prewarmed.set(triageMemoKey(feature, item.key), item.result);
+        preloaded.set(triageMemoKey(feature, item.key), item.result);
   };
-  // All three funnels share one counter and its reservations, so none can
-  // launch past the ceiling; a funding stop rethrows once all settle.
   const settled = await Promise.allSettled([
-    warm(TRIAGE_STATEMENT_KIND_FEATURE, kindSubjects),
-    warm(TRIAGE_P2P_COUNTERPARTY_FEATURE, p2pSubjects),
-    warm(TRIAGE_DUPLICATE_JUDGE_FEATURE, duplicateSubjects),
+    resolve(TRIAGE_STATEMENT_KIND_FEATURE, prompts.kindSubjects),
+    resolve(TRIAGE_P2P_COUNTERPARTY_FEATURE, prompts.p2pSubjects),
+    resolve(TRIAGE_DUPLICATE_JUDGE_FEATURE, prompts.duplicateSubjects),
   ]);
   for (const outcome of settled)
     if (outcome.status === "rejected") throw outcome.reason;
-  return prewarmed;
+  return preloaded;
 }
 
 /**
