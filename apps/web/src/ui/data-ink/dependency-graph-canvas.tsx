@@ -61,7 +61,7 @@ import {
   buildGroupAssignments,
   CARD_HEIGHT,
   CARD_WIDTH,
-  computeFrameFromMembers,
+  GROUP_PADDING,
   kindAccent,
   type LayoutMode,
   type LayoutRect,
@@ -73,6 +73,7 @@ import {
   type GraphNode,
   type PreparedGraph,
 } from "./dependency-graph-model";
+import { frameAroundMembers } from "./graph-layout-geometry";
 
 import "@xyflow/react/dist/style.css";
 import "./dependency-graph.css";
@@ -1081,9 +1082,10 @@ export function DependencyGraphCanvas({
     if (Object.keys(activeOverrides).length === 0) return result;
     for (const [groupId, meta] of groups.entries()) {
       if (meta.memberIds.some((id) => activeOverrides[id] !== undefined)) {
-        const recomputed = computeFrameFromMembers(
+        const recomputed = frameAroundMembers(
           meta.memberIds,
           effectivePositions,
+          GROUP_PADDING,
         );
         if (recomputed) result[groupId] = recomputed;
       }

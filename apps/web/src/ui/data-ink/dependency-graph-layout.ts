@@ -1,24 +1,27 @@
 import type { GraphNode, PreparedGraph } from "./dependency-graph-model";
+import {
+  buildUndirectedAdjacency,
+  clusterSeedPoint,
+  type FramePadding,
+  frameAroundMembers,
+  type LayoutRect,
+  minimizeLayerCrossings,
+  pushRectOutOfFrame,
+  resolveRectCollisions,
+  separateGroupFrames,
+} from "./graph-layout-geometry";
 
 export const CARD_WIDTH = 248;
 export const CARD_HEIGHT = 136;
 const LAYER_COL_GAP = 104;
 const LAYER_ROW_GAP = 36;
 const NODE_GAP = 40;
-const GROUP_PAD_TOP = 44;
-const GROUP_PAD_SIDE = 20;
-const GROUP_PAD_BOTTOM = 20;
+export const GROUP_PADDING: FramePadding = { top: 44, side: 20, bottom: 20 };
 const GROUP_GAP = 32;
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 export type LayoutMode = "layered" | "radial" | "cluster";
 
-export interface LayoutRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export type { LayoutRect };
 
 const KIND_ACCENT: Record<string, string> = {
   project: "var(--chart-4)",
@@ -89,117 +92,11 @@ export function buildGroupAssignments(
   return { groupByNodeId, groups };
 }
 
-export function computeFrameFromMembers(
-  memberIds: readonly string[],
-  positions: Record<string, LayoutRect>,
-): LayoutRect | undefined {
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-
-  for (const id of memberIds) {
-    const rect = positions[id];
-    if (!rect) continue;
-    if (rect.x < minX) minX = rect.x;
-    if (rect.y < minY) minY = rect.y;
-    if (rect.x + rect.width > maxX) maxX = rect.x + rect.width;
-    if (rect.y + rect.height > maxY) maxY = rect.y + rect.height;
-  }
-
-  if (!Number.isFinite(minX)) return undefined;
-  return {
-    x: minX - GROUP_PAD_SIDE,
-    y: minY - GROUP_PAD_TOP,
-    width: maxX - minX + GROUP_PAD_SIDE * 2,
-    height: maxY - minY + GROUP_PAD_TOP + GROUP_PAD_BOTTOM,
-  };
-}
-
-function rectsOverlap(a: LayoutRect, b: LayoutRect, gap: number): boolean {
-  return (
-    a.x < b.x + b.width + gap &&
-    a.x + a.width + gap > b.x &&
-    a.y < b.y + b.height + gap &&
-    a.y + a.height + gap > b.y
+function adjacencyOf(graph: PreparedGraph): Map<string, Set<string>> {
+  return buildUndirectedAdjacency(
+    graph.nodes.map((node) => node.id),
+    graph.edges.map((edge) => [edge.source, edge.target] as const),
   );
-}
-
-function separatePair(
-  a: LayoutRect,
-  b: LayoutRect,
-  halfGap: number,
-  tieDir: number,
-): { dx: number; dy: number } | undefined {
-  const overlapX =
-    Math.min(a.x + a.width + halfGap, b.x + b.width + halfGap) -
-    Math.max(a.x - halfGap, b.x - halfGap);
-  if (overlapX <= 0) return undefined;
-
-  const overlapY =
-    Math.min(a.y + a.height + halfGap, b.y + b.height + halfGap) -
-    Math.max(a.y - halfGap, b.y - halfGap);
-  if (overlapY <= 0) return undefined;
-
-  const acx = a.x + a.width / 2;
-  const acy = a.y + a.height / 2;
-  const bcx = b.x + b.width / 2;
-  const bcy = b.y + b.height / 2;
-
-  if (overlapX <= overlapY) {
-    const dir = bcx > acx || (bcx === acx && tieDir > 0) ? 1 : -1;
-    return { dx: dir * (overlapX + 0.5), dy: 0 };
-  }
-  const dir = bcy > acy || (bcy === acy && tieDir > 0) ? 1 : -1;
-  return { dx: 0, dy: dir * (overlapY + 0.5) };
-}
-
-function resolveRectCollisions(
-  ids: readonly string[],
-  positions: Record<string, LayoutRect>,
-  gap = NODE_GAP,
-  maxIterations = 48,
-): void {
-  const halfGap = gap / 2;
-  for (let iter = 0; iter < maxIterations; iter++) {
-    let moved = false;
-    for (let i = 0; i < ids.length; i++) {
-      const idA = ids[i];
-      const a = idA ? positions[idA] : undefined;
-      if (!a) continue;
-      for (let j = i + 1; j < ids.length; j++) {
-        const idB = ids[j];
-        const b = idB ? positions[idB] : undefined;
-        if (!b) continue;
-        const sep = separatePair(a, b, halfGap, j - i);
-        if (!sep) continue;
-        moved = true;
-        a.x -= sep.dx / 2;
-        a.y -= sep.dy / 2;
-        b.x += sep.dx / 2;
-        b.y += sep.dy / 2;
-      }
-    }
-    if (!moved) break;
-  }
-}
-
-function buildUndirectedMap(graph: PreparedGraph): Map<string, Set<string>> {
-  const valid = new Set(graph.nodes.map((node) => node.id));
-  const map = new Map<string, Set<string>>();
-  for (const id of valid) map.set(id, new Set());
-  for (const edge of graph.edges) {
-    if (
-      edge.source === edge.target ||
-      !valid.has(edge.source) ||
-      !valid.has(edge.target)
-    ) {
-      continue;
-    }
-    map.get(edge.source)?.add(edge.target);
-    map.get(edge.target)?.add(edge.source);
-  }
-  return map;
 }
 
 function placeLayeredGraph(
@@ -236,46 +133,7 @@ function placeLayeredGraph(
   };
   for (const layer of layers) layer.sort(tieBreak);
 
-  // 3 forward/backward barycenter passes to reduce edge crossings.
-  const adjacency = buildUndirectedMap(graph);
-  const posInLayer = new Map<string, number>();
-  const syncLayer = (layer: readonly string[]) => {
-    for (let i = 0; i < layer.length; i++) {
-      const id = layer[i];
-      if (id) posInLayer.set(id, i);
-    }
-  };
-  for (const layer of layers) syncLayer(layer);
-
-  const sortLayer = (layerRank: number, direction: "prev" | "next") => {
-    const layer = layers[layerRank];
-    if (!layer || layer.length <= 1) return;
-    const scores = new Map<string, number>();
-    for (let i = 0; i < layer.length; i++) {
-      const id = layer[i];
-      if (!id) continue;
-      let weighted = 0;
-      let total = 0;
-      for (const neighbor of adjacency.get(id) ?? []) {
-        const nr = rankById.get(neighbor) ?? 0;
-        if (direction === "prev" ? nr >= layerRank : nr <= layerRank) continue;
-        const weight = 1 / Math.abs(layerRank - nr);
-        weighted += (posInLayer.get(neighbor) ?? 0) * weight;
-        total += weight;
-      }
-      scores.set(id, total > 0 ? weighted / total : i);
-    }
-    layer.sort((a, b) => {
-      const diff = (scores.get(a) ?? 0) - (scores.get(b) ?? 0);
-      return Math.abs(diff) > 1e-6 ? diff : tieBreak(a, b);
-    });
-    syncLayer(layer);
-  };
-
-  for (let pass = 0; pass < 3; pass++) {
-    for (let r = 1; r < layers.length; r++) sortLayer(r, "prev");
-    for (let r = layers.length - 2; r >= 0; r--) sortLayer(r, "next");
-  }
+  minimizeLayerCrossings(layers, rankById, adjacencyOf(graph), tieBreak);
 
   const positions: Record<string, LayoutRect> = {};
   const colStep = CARD_WIDTH + LAYER_COL_GAP;
@@ -318,7 +176,7 @@ function placeRadialGraph(
 ): Record<string, LayoutRect> {
   if (graph.nodes.length === 0) return {};
 
-  const adjacency = buildUndirectedMap(graph);
+  const adjacency = adjacencyOf(graph);
   const rootId =
     (focus && graph.nodes.some((node) => node.id === focus)
       ? focus
@@ -391,6 +249,7 @@ function placeRadialGraph(
     graph.nodes.map((node) => node.id),
     positions,
     NODE_GAP,
+    48,
   );
   return positions;
 }
@@ -444,10 +303,9 @@ function placeClusterGraph(
     const centroid = centroids.get(key) ?? { x: 0, y: 0 };
     const slot = slotByCluster.get(key) ?? 0;
     slotByCluster.set(key, slot + 1);
-    const ring = 1 + Math.floor(slot / 6);
-    const angle = -Math.PI / 2 + slot * GOLDEN_ANGLE;
-    cx[index] = centroid.x + Math.cos(angle) * ring * (CARD_WIDTH * 0.65);
-    cy[index] = centroid.y + Math.sin(angle) * ring * (CARD_HEIGHT * 0.85);
+    const seed = clusterSeedPoint(centroid, slot, CARD_WIDTH, CARD_HEIGHT);
+    cx[index] = seed.x;
+    cy[index] = seed.y;
   });
 
   const springEdges: Array<[number, number]> = [];
@@ -532,21 +390,9 @@ function placeClusterGraph(
     graph.nodes.map((node) => node.id),
     positions,
     NODE_GAP,
+    48,
   );
   return positions;
-}
-
-function pushRectOutsideFrame(rect: LayoutRect, frame: LayoutRect): void {
-  if (!rectsOverlap(rect, frame, GROUP_GAP)) return;
-  const left = rect.x + rect.width + GROUP_GAP - frame.x;
-  const right = frame.x + frame.width + GROUP_GAP - rect.x;
-  const top = rect.y + rect.height + GROUP_GAP - frame.y;
-  const bottom = frame.y + frame.height + GROUP_GAP - rect.y;
-  const minShift = Math.min(left, right, top, bottom);
-  if (minShift === left) rect.x -= left;
-  else if (minShift === right) rect.x += right;
-  else if (minShift === top) rect.y -= top;
-  else rect.y += bottom;
 }
 
 function layoutDependencyGroupFrames(
@@ -574,9 +420,10 @@ function layoutDependencyGroupFrames(
   const frames: Record<string, LayoutRect> = {};
   const recompute = () => {
     for (const groupId of groupIds) {
-      const frame = computeFrameFromMembers(
+      const frame = frameAroundMembers(
         groups.get(groupId)?.memberIds ?? [],
         positions,
+        GROUP_PADDING,
       );
       if (frame) frames[groupId] = frame;
     }
@@ -584,36 +431,20 @@ function layoutDependencyGroupFrames(
 
   for (let round = 0; round < 3; round++) {
     recompute();
-    for (let iter = 0; iter < 30; iter++) {
-      let moved = false;
-      for (let i = 0; i < groupIds.length; i++) {
-        const idA = groupIds[i];
-        const a = idA ? frames[idA] : undefined;
-        if (!idA || !a) continue;
-        for (let j = i + 1; j < groupIds.length; j++) {
-          const idB = groupIds[j];
-          const b = idB ? frames[idB] : undefined;
-          if (!idB || !b) continue;
-          const sep = separatePair(a, b, GROUP_GAP / 2, j - i);
-          if (!sep) continue;
-          moved = true;
-          translateGroup(idA, -sep.dx / 2, -sep.dy / 2);
-          translateGroup(idB, sep.dx / 2, sep.dy / 2);
-          a.x -= sep.dx / 2;
-          a.y -= sep.dy / 2;
-          b.x += sep.dx / 2;
-          b.y += sep.dy / 2;
-        }
-      }
-      if (!moved) break;
-    }
+    separateGroupFrames({
+      groupIds,
+      frames,
+      halfGap: GROUP_GAP / 2,
+      maxIterations: 30,
+      translateGroup,
+    });
 
     for (const id of ungroupedIds) {
       const rect = positions[id];
       if (!rect) continue;
       for (const groupId of groupIds) {
         const frame = frames[groupId];
-        if (frame) pushRectOutsideFrame(rect, frame);
+        if (frame) pushRectOutOfFrame(rect, frame, GROUP_GAP);
       }
     }
     if (ungroupedIds.length > 1) {
