@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -80,6 +80,22 @@ export async function upsertNeedsYouQuestion(
     })
     .returning();
   return rows[0] ?? null;
+}
+
+/**
+ * The `dedupeKey`s among `keys` that already name a question in any status,
+ * so a sweep spends its budget only on questions it has never asked.
+ */
+export async function existingNeedsYouDedupeKeys(
+  db: Database,
+  keys: readonly string[],
+): Promise<Set<string>> {
+  if (keys.length === 0) return new Set();
+  const rows = await repositoryQueries(db)
+    .select({ dedupeKey: needsYouQuestion.dedupeKey })
+    .from(needsYouQuestion)
+    .where(inArray(needsYouQuestion.dedupeKey, [...keys]));
+  return new Set(rows.map((row) => row.dedupeKey));
 }
 
 /** Closes an open question automatically when later evidence settles it. */

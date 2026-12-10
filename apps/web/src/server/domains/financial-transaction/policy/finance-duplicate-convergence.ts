@@ -1,0 +1,389 @@
+import { plainDateDaysBetween } from "~/lib/household-date";
+
+import {
+  fungibleMerchantKey,
+  sourceAuthorityTier,
+  type ProofTier,
+} from "./fungible-dedup";
+
+/** Money at or above `$500` raises a duplicate card to an `alert`. */
+const ALERT_MINOR = 50_000n;
+/** Twin charges sit at most this many days apart. */
+const TWIN_WINDOW_DAYS = 1;
+/** A duplicate Purchase sits at most this many days from its settled twin. */
+const PURCHASE_WINDOW_DAYS = 2;
+/** Purchases under `$50` are never compared. */
+export const DUPLICATE_PURCHASE_FLOOR_MINOR = 5_000n;
+
+type DuplicateUrgency = "alert" | "missing_fact";
+
+const urgencyFor = (amountMinor: bigint): DuplicateUrgency =>
+  (amountMinor < 0n ? -amountMinor : amountMinor) >= ALERT_MINOR
+    ? "alert"
+    : "missing_fact";
+
+const byId = (left: string, right: string) =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+/**
+ * The canonical key of an identity pair: both `entity:id` subjects sorted
+ * and joined, the order `answer-needs-you` stores a `Decision(channel =
+ * "identity")` in (`subject` the lesser, `slot` the other), so a member's
+ * `keep_distinct` answer and this key match 1:1.
+ */
+export function identityPairKey(
+  entity: string,
+  idA: string,
+  idB: string,
+): string {
+  return identitySubjectPairKey(`${entity}:${idA}`, `${entity}:${idB}`);
+}
+
+/** The pair key of a stored identity decision's `subject` and `slot`. */
+export function identitySubjectPairKey(subject: string, other: string) {
+  return [subject, other].sort(byId).join("|");
+}
+
+// --- Twin FinancialTransactions -------------------------------------------
+
+/** One live statement row a transaction books. */
+export type TwinSourceRecord = {
+  source: string;
+  physicalImportId: string | null;
+  providerTransactionId: string | null;
+  importBatchId: string | null;
+};
+
+/** One live allocation a transaction holds, with its Purchase's totals. */
+type TwinAllocation = {
+  purchaseId: string;
+  purchaseStatedTotalMinor: bigint | null;
+  /** Sum of every live allocation to the Purchase, across transactions. */
+  purchaseAllocationSum: bigint;
+};
+
+/** A live purchase-kind charge that may have a twin. */
+export type TwinTransactionCandidate = {
+  id: string;
+  shortcode: string;
+  accountId: string;
+  amountMinor: bigint;
+  /** `COALESCE(postedDate, transactionDate)`. */
+  date: string;
+  merchant: string | null;
+  rawDescription: string | null;
+  status: string;
+  proofTier: ProofTier;
+  createdAt: Date;
+  allocations: readonly TwinAllocation[];
+  sourceRecords: readonly TwinSourceRecord[];
+};
+
+export type TwinConvergenceAction =
+  | { kind: "auto_merge"; keeperId: string; loserId: string }
+  | {
+      kind: "open_question";
+      keeper: TwinTransactionCandidate;
+      loser: TwinTransactionCandidate;
+      urgency: DuplicateUrgency;
+    };
+
+/**
+ * The one statement listing a row came from. Rows of one physical import are
+ * one snapshot; a live sync's provider ids all belong to one rolling snapshot
+ * of that source, so two provider ids of one source on one day are two real
+ * charges; otherwise the import batch, else the bare source.
+ */
+export function twinSnapshotKey(record: TwinSourceRecord): string {
+  if (record.physicalImportId) return `import:${record.physicalImportId}`;
+  if (record.providerTransactionId) return `live:${record.source}`;
+  if (record.importBatchId) return `batch:${record.importBatchId}`;
+  return `source:${record.source}`;
+}
+
+const snapshotsOf = (candidate: TwinTransactionCandidate) =>
+  new Set(candidate.sourceRecords.map(twinSnapshotKey));
+
+const authorityOf = (candidate: TwinTransactionCandidate) =>
+  Math.max(
+    0,
+    ...candidate.sourceRecords.map((record) =>
+      sourceAuthorityTier({
+        source: record.source,
+        isLiveSync:
+          record.providerTransactionId !== null &&
+          record.physicalImportId === null,
+      }),
+    ),
+  );
+
+/** Best keeper first: most allocations, pinned, posted, authority, oldest. */
+function compareKeeper(
+  left: TwinTransactionCandidate,
+  right: TwinTransactionCandidate,
+): number {
+  const pinned = (candidate: TwinTransactionCandidate) =>
+    candidate.proofTier === "member_pinned" ? 1 : 0;
+  const posted = (candidate: TwinTransactionCandidate) =>
+    candidate.status === "posted" ? 1 : 0;
+  return (
+    right.allocations.length - left.allocations.length ||
+    pinned(right) - pinned(left) ||
+    posted(right) - posted(left) ||
+    authorityOf(right) - authorityOf(left) ||
+    left.createdAt.getTime() - right.createdAt.getTime() ||
+    byId(left.id, right.id)
+  );
+}
+
+/**
+ * Two charges allocated to one Purchase whose stated total still covers
+ * every allocation are its installments or tickets, never twins.
+ */
+function shareCoveredPurchase(
+  left: TwinTransactionCandidate,
+  right: TwinTransactionCandidate,
+): boolean {
+  return left.allocations.some((allocation) =>
+    right.allocations.some(
+      (other) =>
+        other.purchaseId === allocation.purchaseId &&
+        allocation.purchaseStatedTotalMinor !== null &&
+        allocation.purchaseAllocationSum <= allocation.purchaseStatedTotalMinor,
+    ),
+  );
+}
+
+const disjoint = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
+  [...left].every((key) => !right.has(key));
+
+/** Charges of one account, amount and merchant, each within a day of the first. */
+function twinClusters(
+  candidates: readonly TwinTransactionCandidate[],
+): TwinTransactionCandidate[][] {
+  const groups = new Map<string, TwinTransactionCandidate[]>();
+  for (const candidate of candidates) {
+    if (candidate.amountMinor <= 0n) continue;
+    const merchantKey = fungibleMerchantKey(
+      candidate.merchant,
+      candidate.rawDescription,
+    );
+    if (!merchantKey) continue;
+    const key = `${candidate.accountId}:${candidate.amountMinor}:${merchantKey}`;
+    groups.set(key, [...(groups.get(key) ?? []), candidate]);
+  }
+  const clusters: TwinTransactionCandidate[][] = [];
+  for (const group of groups.values()) {
+    const sorted = [...group].sort(
+      (left, right) =>
+        (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
+        byId(left.id, right.id),
+    );
+    let current: TwinTransactionCandidate[] = [];
+    for (const candidate of sorted) {
+      const start = current[0];
+      if (
+        start &&
+        plainDateDaysBetween(start.date, candidate.date) > TWIN_WINDOW_DAYS
+      ) {
+        clusters.push(current);
+        current = [];
+      }
+      current.push(candidate);
+    }
+    if (current.length > 0) clusters.push(current);
+  }
+  return clusters.filter((cluster) => cluster.length > 1);
+}
+
+/**
+ * Twin charges one listing cannot explain. Every snapshot lists each real
+ * charge once, so a cluster no larger than its largest snapshot's count holds
+ * only real charges (two taps, two tickets). The excess beyond that count are
+ * copies: each pairs with the closest-dated keeper from another snapshot. A
+ * copy holding no allocation and no member pin, from a snapshot disjoint from
+ * its keeper's, merges automatically; any other pair asks the member.
+ */
+export function findTwinTransactionConvergenceActions(input: {
+  candidates: readonly TwinTransactionCandidate[];
+  distinctPairs: ReadonlySet<string>;
+}): TwinConvergenceAction[] {
+  const actions: TwinConvergenceAction[] = [];
+  for (const cluster of twinClusters(input.candidates)) {
+    const holders = new Map<string, Set<string>>();
+    for (const candidate of cluster) {
+      for (const key of snapshotsOf(candidate)) {
+        holders.set(key, (holders.get(key) ?? new Set()).add(candidate.id));
+      }
+    }
+    const maxSingleSnapshotCount = Math.max(
+      0,
+      ...[...holders.values()].map((ids) => ids.size),
+    );
+    if (cluster.length <= maxSingleSnapshotCount) continue;
+
+    const ranked = [...cluster].sort(compareKeeper);
+    const keeperCount = Math.max(1, maxSingleSnapshotCount);
+    const keepers = ranked.slice(0, keeperCount);
+    for (const loser of ranked.slice(keeperCount)) {
+      const loserSnapshots = snapshotsOf(loser);
+      const byDistance = [...keepers].sort(
+        (left, right) =>
+          Math.abs(plainDateDaysBetween(left.date, loser.date)) -
+            Math.abs(plainDateDaysBetween(right.date, loser.date)) ||
+          compareKeeper(left, right),
+      );
+      const keeper =
+        byDistance.find((candidate) =>
+          disjoint(snapshotsOf(candidate), loserSnapshots),
+        ) ?? keepers[0]!;
+      if (
+        input.distinctPairs.has(
+          identityPairKey("financialTransaction", keeper.id, loser.id),
+        ) ||
+        shareCoveredPurchase(keeper, loser)
+      ) {
+        continue;
+      }
+      const keeperSnapshots = snapshotsOf(keeper);
+      const autoMerge =
+        loser.allocations.length === 0 &&
+        loser.proofTier !== "member_pinned" &&
+        keeperSnapshots.size > 0 &&
+        loserSnapshots.size > 0 &&
+        disjoint(keeperSnapshots, loserSnapshots);
+      actions.push(
+        autoMerge
+          ? { kind: "auto_merge", keeperId: keeper.id, loserId: loser.id }
+          : {
+              kind: "open_question",
+              keeper,
+              loser,
+              urgency: urgencyFor(loser.amountMinor),
+            },
+      );
+    }
+  }
+  return actions;
+}
+
+// --- Duplicate Purchases ---------------------------------------------------
+
+/** A live Purchase at or above the comparison floor. */
+export type PurchaseDuplicateCandidate = {
+  id: string;
+  shortcode: string;
+  statedTotalMinor: bigint;
+  date: string | null;
+  orderId: string | null;
+  vendorId: string | null;
+  vendorName: string | null;
+  allocationCount: number;
+  expenseCount: number;
+};
+
+export type PurchaseDuplicateQuestion = {
+  kind: "open_question";
+  unallocated: PurchaseDuplicateCandidate;
+  settled: PurchaseDuplicateCandidate;
+  urgency: DuplicateUrgency;
+};
+
+const GENERIC_VENDOR_WORDS =
+  /\b(?:inc|llc|co|corp|corporation|home improvement|market|america)\b/gu;
+
+/** A vendor name folded for comparison: lowercase words, no legal suffixes. */
+function normalizeVendorName(name: string | null): string {
+  return (name ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(GENERIC_VENDOR_WORDS, " ")
+    .trim()
+    .replace(/\s+/gu, " ");
+}
+
+/** Equal folded names, or a name of 4+ characters whole-word inside the other. */
+export function vendorNamesMatch(
+  left: string | null,
+  right: string | null,
+): boolean {
+  const a = normalizeVendorName(left);
+  const b = normalizeVendorName(right);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  return shorter.length >= 4 && ` ${longer} `.includes(` ${shorter} `);
+}
+
+const normalizeOrderId = (orderId: string | null) =>
+  (orderId ?? "").trim().toLowerCase();
+
+/** How strongly two Purchases name one order: 3 order id, 2 vendor, 1 name. */
+function purchaseMatchStrength(
+  left: PurchaseDuplicateCandidate,
+  right: PurchaseDuplicateCandidate,
+): number {
+  const leftOrder = normalizeOrderId(left.orderId);
+  const rightOrder = normalizeOrderId(right.orderId);
+  if (leftOrder && rightOrder) return leftOrder === rightOrder ? 3 : 0;
+  if (left.vendorId !== null && left.vendorId === right.vendorId) return 2;
+  return vendorNamesMatch(left.vendorName, right.vendorName) ? 1 : 0;
+}
+
+/**
+ * An unallocated Purchase that repeats a settled one: the same stated total
+ * within two days, from the same order, vendor, or a strongly matching vendor
+ * name. Two different order ids are two orders. Each unallocated Purchase
+ * pairs with its strongest, closest settled match; Purchases are never merged
+ * automatically, so every pair asks the member.
+ */
+export function findDuplicatePurchaseCandidates(input: {
+  purchases: readonly PurchaseDuplicateCandidate[];
+  distinctPairs: ReadonlySet<string>;
+}): PurchaseDuplicateQuestion[] {
+  const eligible = input.purchases.filter(
+    (candidate) =>
+      candidate.date !== null &&
+      candidate.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR,
+  );
+  const settled = eligible.filter((candidate) => candidate.allocationCount > 0);
+  const questions: PurchaseDuplicateQuestion[] = [];
+  for (const unallocated of eligible) {
+    if (unallocated.allocationCount > 0) continue;
+    const matches = settled
+      .filter(
+        (candidate) =>
+          candidate.id !== unallocated.id &&
+          candidate.statedTotalMinor === unallocated.statedTotalMinor &&
+          Math.abs(plainDateDaysBetween(candidate.date!, unallocated.date!)) <=
+            PURCHASE_WINDOW_DAYS &&
+          !input.distinctPairs.has(
+            identityPairKey("purchase", candidate.id, unallocated.id),
+          ),
+      )
+      .map((candidate) => ({
+        candidate,
+        strength: purchaseMatchStrength(candidate, unallocated),
+        distance: Math.abs(
+          plainDateDaysBetween(candidate.date!, unallocated.date!),
+        ),
+      }))
+      .filter(({ strength }) => strength > 0)
+      .sort(
+        (left, right) =>
+          right.strength - left.strength ||
+          left.distance - right.distance ||
+          byId(left.candidate.id, right.candidate.id),
+      );
+    const best = matches[0];
+    if (!best) continue;
+    questions.push({
+      kind: "open_question",
+      unallocated,
+      settled: best.candidate,
+      urgency: urgencyFor(unallocated.statedTotalMinor),
+    });
+  }
+  return questions;
+}

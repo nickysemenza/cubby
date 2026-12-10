@@ -270,6 +270,10 @@ export function parseBankDescriptor(raw: string | null | undefined) {
   const words = (padded[0] ?? "")
     .replace(/\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}\s*$/u, " ")
     .replace(/#\s*\d+/gu, " ")
+    // A long ticket or reference run may be glued to the city that follows
+    // (`0123456789012SEATTLE`); five or more digits are never a name, while
+    // short alphanumerics (`7ELEVEN`, `3M`, `SFO2`) stay whole.
+    .replace(/\d{5,}/gu, " ")
     .replace(/\b\d{3,}\b/gu, " ")
     .replace(/[*#]+/gu, " ")
     .trim()

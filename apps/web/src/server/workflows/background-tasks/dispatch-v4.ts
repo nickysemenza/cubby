@@ -116,17 +116,19 @@ function cursorProgress(cursor: PageJson | null): {
       ? cursor.phase
       : typeof cursor.target === "string"
         ? cursor.target
-        : cursor.productsConverged === true ||
-            cursor.emailAfter != null ||
-            cursor.retained != null
-          ? "pending_emails"
-          : cursor.shipmentEmailAfter != null
-            ? "shipment_emails"
-            : cursor.shopOrderAfter != null
-              ? "shop_orders"
-              : cursor.shipmentAfter != null
-                ? "shipments"
-                : null;
+        : cursor.financeConverged === false && cursor.productsConverged === true
+          ? "finance_duplicates"
+          : cursor.productsConverged === true ||
+              cursor.emailAfter != null ||
+              cursor.retained != null
+            ? "pending_emails"
+            : cursor.shipmentEmailAfter != null
+              ? "shipment_emails"
+              : cursor.shopOrderAfter != null
+                ? "shop_orders"
+                : cursor.shipmentAfter != null
+                  ? "shipments"
+                  : null;
   const processed =
     typeof cursor.processedRecords === "number"
       ? cursor.processedRecords
