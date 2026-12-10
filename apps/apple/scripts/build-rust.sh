@@ -150,12 +150,22 @@ if [[ "$(uname -m)" == "arm64" ]]; then
   HOST_TARGET_DIR="aarch64-apple-darwin/"
 fi
 
-start=$(date +%s)
-cargo build --manifest-path "$CUBBY_FFI_MANIFEST" --profile "$PROFILE" "${HOST_TARGET_ARGS[@]}"
-elapsed=$(($(date +%s) - start))
-echo "==> cubby-ffi: host (bindgen) ($PROFILE) built in ${elapsed}s"
+# When `mac` is already in --targets, reuse that same profile so the host build
+# is a ~0s cache hit. Otherwise build the host introspection cdylib under the
+# unoptimized `ci` profile (no LTO): UniFFI metadata is identical across
+# optimization levels, saving ~40-55s on single-slice `device --profile dist`
+# release builds.
+BINDGEN_PROFILE="ci"
+if [[ "$seen" == *,mac,* ]]; then
+  BINDGEN_PROFILE="$PROFILE"
+fi
 
-HOST_DYLIB="$CARGO_TARGET_DIR/${HOST_TARGET_DIR}$PROFILE/libcubby_ffi.dylib"
+start=$(date +%s)
+cargo build --manifest-path "$CUBBY_FFI_MANIFEST" --profile "$BINDGEN_PROFILE" "${HOST_TARGET_ARGS[@]}"
+elapsed=$(($(date +%s) - start))
+echo "==> cubby-ffi: host (bindgen) ($BINDGEN_PROFILE) built in ${elapsed}s"
+
+HOST_DYLIB="$CARGO_TARGET_DIR/${HOST_TARGET_DIR}$BINDGEN_PROFILE/libcubby_ffi.dylib"
 if [[ ! -f "$HOST_DYLIB" ]]; then
   echo "error: expected host cdylib at $HOST_DYLIB (did the cdylib crate-type build?)" >&2
   exit 1

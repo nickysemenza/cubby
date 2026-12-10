@@ -30,12 +30,14 @@ outputs:
     { value: "${{ steps.spm-cache.outputs.cache-matched-key }}" }
   spm-clones-cache-key:
     { value: "${{ steps.spm-cache.outputs.cache-primary-key }}" }
+  spm-clones-prune-prefix: { value: "spm-clones-v4-${{ runner.os }}-" }
   cache-paths: { value: "${{ steps.paths.outputs.value }}" }
   cache-key: { value: "${{ steps.derived-data.outputs.cache-primary-key }}" }
   cache-hit: { value: "${{ steps.derived-data.outputs.cache-hit }}" }
+  cache-prune-prefix: { value: "xcode-apple-v9-${{ runner.os }}-" }
   save-matched-key:
     {
-      value: "${{ startsWith(steps.derived-data.outputs.cache-matched-key, 'xcode-dd-v8-') && steps.derived-data.outputs.cache-matched-key || '' }}",
+      value: "${{ startsWith(steps.derived-data.outputs.cache-matched-key, 'xcode-apple-v9-') && steps.derived-data.outputs.cache-matched-key || '' }}",
     }
 runs:
   using: composite
@@ -208,14 +210,52 @@ runs:
         path: ${{ runner.temp }}/uniffi-bindgen
         key: ${{ steps.bindgen-key.outputs.key }}
 
-    # The host package build doesn't need XcodeGen.
+    # Cache xcodegen and sentry-cli binaries so jobs skip ~17s of Homebrew setup.
+    - name: Restore cached XcodeGen
+      if: inputs.xcodegen == 'true'
+      id: xcodegen-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/cubby-apple-tools/xcodegen
+        key: apple-tool-xcodegen-v1-${{ runner.os }}-${{ runner.arch }}
+
     - name: Install XcodeGen
       if: inputs.xcodegen == 'true'
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      run: brew install xcodegen
+        CACHE_HIT: ${{ steps.xcodegen-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        tool_dir="$HOME/.cache/cubby-apple-tools/xcodegen"
+        if [[ "$CACHE_HIT" == "true" && -x "$tool_dir/bin/xcodegen" ]]; then
+          # xcodegen resolves ../share/xcodegen relative to argv[0]; keep it on
+          # PATH directly rather than symlinking into /opt/homebrew/bin.
+          echo "$tool_dir/bin" >> "$GITHUB_PATH"
+        else
+          brew install xcodegen
+          prefix="$(brew --prefix xcodegen)"
+          rm -rf "$tool_dir"
+          mkdir -p "$tool_dir"
+          cp -R "$prefix/bin" "$prefix/share" "$tool_dir/"
+        fi
+
+    - name: Save cached XcodeGen
+      if: success() && inputs.xcodegen == 'true' && steps.xcodegen-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/cubby-apple-tools/xcodegen
+        key: ${{ steps.xcodegen-cache.outputs.cache-primary-key }}
+
+    - name: Restore cached sentry-cli
+      if: inputs.sentry-cli == 'true'
+      id: sentry-cli-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/cubby-apple-tools/sentry-cli
+        key: apple-tool-sentry-cli-v1-${{ runner.os }}-${{ runner.arch }}
 
     - name: Install sentry-cli
       if: inputs.sentry-cli == 'true'
@@ -223,18 +263,39 @@ runs:
       env:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      run: brew install --cask sentry-cli
+        CACHE_HIT: ${{ steps.sentry-cli-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        tool_dir="$HOME/.cache/cubby-apple-tools/sentry-cli"
+        if [[ "$CACHE_HIT" == "true" && -x "$tool_dir/sentry-cli" ]]; then
+          # Xcode archive phases check /opt/homebrew/bin directly.
+          ln -sf "$tool_dir/sentry-cli" /opt/homebrew/bin/sentry-cli
+          echo "$tool_dir" >> "$GITHUB_PATH"
+        else
+          brew install --cask sentry-cli
+          rm -rf "$tool_dir"
+          mkdir -p "$tool_dir"
+          cp -L /opt/homebrew/bin/sentry-cli "$tool_dir/sentry-cli"
+        fi
 
-    # App package versions float within their declared ranges. Xcode's normal
-    # resolver fetches any delta from an advisory dependency clone cache, so a
-    # warm cache never reclones Sentry/GRDB/Nuke.
+    - name: Save cached sentry-cli
+      if: success() && inputs.sentry-cli == 'true' && steps.sentry-cli-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ~/.cache/cubby-apple-tools/sentry-cli
+        key: ${{ steps.sentry-cli-cache.outputs.cache-primary-key }}
+
+    # App package versions are pinned in apps/apple/Package.resolved and
+    # apps/apple/Sentry/Package.swift; a warm cache avoids cloning GRDB/Nuke
+    # and downloading Sentry.xcframework.
     - name: Restore cached SPM clones
       if: inputs.spm-cache == 'true'
       id: spm-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: apps/apple/SourcePackages
-        key: spm-clones-v3-${{ runner.os }}-${{ hashFiles('apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/packages.yml') }}
+        key: spm-clones-v4-${{ runner.os }}-${{ hashFiles('apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/packages.yml', 'apps/apple/Sentry/Package.swift') }}
 
     # App version/build settings affect products, not dependency module identity.
     # The generated CubbyFFI header is a module input like a binary package: a
@@ -243,7 +304,7 @@ runs:
       id: packages
       if: inputs.build-cache == 'true'
       shell: bash
-      run: echo "hash=${{ hashFiles('apps/apple/packages.yml', 'apps/apple/CubbyKit/Package.swift', 'apps/apple/CubbyFeatures/Package.swift', 'apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/*/Headers/*.h') }}" >> "$GITHUB_OUTPUT"
+      run: echo "hash=${{ hashFiles('apps/apple/packages.yml', 'apps/apple/Sentry/Package.swift', 'apps/apple/CubbyKit/Package.swift', 'apps/apple/CubbyFeatures/Package.swift', 'apps/apple/CubbyKit/Package.resolved', 'apps/apple/Package.resolved', 'apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/*/Headers/*.h') }}" >> "$GITHUB_OUTPUT"
     - name: Define shared cache paths
       id: paths
       if: inputs.build-cache == 'true'
@@ -254,16 +315,16 @@ runs:
           echo 'apps/apple/DerivedData/CompilationCache.noindex'
           echo 'CACHE_PATHS'
         } >> "$GITHUB_OUTPUT"
-    - name: Restore cached simulator compilation
+    - name: Restore cached Apple compilation
       id: derived-data
       if: inputs.build-cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         # Must list exactly the save step's paths: the cache version hashes them.
         path: ${{ steps.paths.outputs.value }}
-        # Generated host products are not simulator compilation inputs.
+        # Both host tests and simulator builds share this content-addressed CAS.
         # Only successful compiler cache entries cross runners.
-        key: xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
+        key: xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
         # Keep incomplete entries from earlier generations out of the restore.
         restore-keys: |
-          xcode-dd-v8-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-
+          xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-

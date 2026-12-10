@@ -452,6 +452,26 @@ schemes:
         - package: CubbyFeatures/CubbyDesignSystemTests
     run:
       config: Debug
+  # Used by `pnpm apple check host` / CI host tests: runs CubbyKit, CLI, and
+  # CubbyDesignSystem host tests through the shared app workspace so package
+  # resolution, SourcePackages, and the compilation cache are shared without
+  # compiling CubbyAppCore, CubbyRecords, CubbyPhoto, or Sentry.
+  Cubby-Host-Tests:
+    build:
+      preActions:
+        - settingsTarget: Cubby-macOS
+          script: *generatePreActionScript
+      # XcodeGen requires at least one project target in build.targets; marking it
+      # `[run]` sets buildForTesting=NO so `xcodebuild test` builds only the SwiftPM
+      # test targets below.
+      targets:
+        CubbyNotificationService-macOS: [run]
+    test:
+      config: Debug
+      targets:
+        - package: CubbyKit/CubbyKitTests
+        - package: CubbyKit/CubbyCLITests
+        - package: CubbyFeatures/CubbyDesignSystemTests
   # Used by `pnpm apple check app` / CI simulator build-for-testing: compiles the iOS app,
   # extensions, and `Cubby-iOS-Tests` without re-compiling `CubbyKitTests` (which the host job
   # already compiles and runs on macOS). `Cubby-iOS` keeps both for Xcode ⌘U.

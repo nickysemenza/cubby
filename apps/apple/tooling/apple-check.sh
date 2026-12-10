@@ -84,13 +84,7 @@ if ! xcode-select -p >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ "$mode" = host ]; then
-  node apps/apple/tooling/apple.ts build-check host
-  exit 0
-fi
-
-
 xcodegen generate --spec apps/apple/project.yml --use-cache
 
 # The existing Apple command owns Xcode paths and flags for launches and checks.
-node apps/apple/tooling/apple.ts build-check app
+node apps/apple/tooling/apple.ts build-check "$mode"

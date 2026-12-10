@@ -23,6 +23,14 @@ inputs:
   matched-key:
     description: "steps.<id>.outputs.cache-matched-key from the restore step"
     required: true
+  prune-prefix:
+    description: "Optional cache key prefix to prune on main after saving, retaining the newest `keep` entries"
+    required: false
+    default: ""
+  keep:
+    description: "Number of newest caches matching prune-prefix to retain on main"
+    required: false
+    default: "2"
 
 runs:
   using: "composite"
@@ -36,3 +44,20 @@ runs:
       with:
         path: ${{ inputs.path }}
         key: ${{ inputs.key }}
+    - name: Prune superseded caches
+      if: >-
+        success() && github.ref == 'refs/heads/main' &&
+        inputs.prune-prefix != '' && inputs.cache-hit != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PRUNE_PREFIX: ${{ inputs.prune-prefix }}
+        KEEP: ${{ inputs.keep }}
+      run: |
+        set -euo pipefail
+        ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=$PRUNE_PREFIX&sort=created_at&direction=desc" \
+          --jq '.actions_caches[].id' | tail -n +$((KEEP + 1)))"
+        for id in $ids; do
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || true
+        done

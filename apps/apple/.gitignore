@@ -3,6 +3,7 @@ Cubby.xcodeproj/
 .swiftpm/
 xcuserdata/
 DerivedData/
+DerivedData-Host/
 CubbyKit/Frameworks/
 SourcePackages/
 # The app graph is pinned by apps/apple/Package.resolved; a CLI `swift build` here writes this.

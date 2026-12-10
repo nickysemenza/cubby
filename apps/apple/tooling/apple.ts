@@ -179,6 +179,9 @@ export const appleBuildArguments = (
   derived: string,
   ci = !!process.env.CI,
   sourcePackages = join(apple, "SourcePackages"),
+  casPath = ci
+    ? join(apple, "DerivedData/CompilationCache.noindex")
+    : join(homedir(), "Library/Caches/cubby/xcode"),
 ) => [
   "-derivedDataPath",
   derived,
@@ -190,8 +193,8 @@ export const appleBuildArguments = (
   `SWIFT_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
   "CLANG_ENABLE_PREFIX_MAPPING=YES",
   `CLANG_OTHER_PREFIX_MAPPINGS=${sourcePackages}=/^packages`,
-  `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "1G" : "10G"}`,
-  `COMPILATION_CACHE_CAS_PATH=${ci ? join(derived, "CompilationCache.noindex") : join(homedir(), "Library/Caches/cubby/xcode")}`,
+  `COMPILATION_CACHE_LIMIT_SIZE=${ci ? "2G" : "10G"}`,
+  `COMPILATION_CACHE_CAS_PATH=${casPath}`,
   "COMPILER_INDEX_STORE_ENABLE=NO",
 ];
 
@@ -200,7 +203,13 @@ export function cleanApple(root: string, apply: boolean) {
   // A redirected parent would make an apparently local cleanup destructive.
   if (realpathSync(apple) !== apple)
     throw new Error("Refusing symlink in Apple cleanup path");
-  const paths = ["DerivedData", "SourcePackages", "CubbyKit/.build"]
+  const paths = [
+    "DerivedData",
+    "DerivedData-Host",
+    "SourcePackages",
+    "CubbyKit/.build",
+    "CubbyFeatures/.build",
+  ]
     .map((path) => join(apple, path))
     .filter((path) => {
       if (!existsSync(path)) return false;
@@ -243,27 +252,29 @@ const buildCheck = (scope: string | undefined) => {
     throw new Error("build-check requires host or app");
   const host = scope === "host";
   const ci = !!process.env.CI;
-  const derived = host ? join(KIT, ".build/xcode") : DERIVED;
-  // Keep host package clones isolated from the app's SourcePackages so parallel
-  // `host-tests` and `simulator-build` runs never prune each other's artifacts
-  // (e.g. Sentry.xcframework).
-  const sourcePackages = host
-    ? join(KIT, ".build/SourcePackages")
-    : join(APPLE, "SourcePackages");
+  const derived = host ? join(APPLE, "DerivedData-Host") : DERIVED;
+  const sourcePackages = join(APPLE, "SourcePackages");
   // `checkApple` and CI already ran codegen before invoking `build-check`.
   process.env.CUBBY_GENERATE_DONE = "1";
   run(
     "xcodebuild",
     [
-      ...(host ? [] : ["-project", PROJECT]),
+      "-project",
+      PROJECT,
       "-scheme",
-      host ? "CubbyKit-Package" : "Cubby-iOS-Check",
+      host ? "Cubby-Host-Tests" : "Cubby-iOS-Check",
       "-configuration",
       "Debug",
       "-destination",
       host ? "platform=macOS,arch=arm64" : "generic/platform=iOS Simulator",
       ...appleBuildArguments(APPLE, derived, ci, sourcePackages),
-      ...(host ? ["-onlyUsePackageVersionsFromResolvedFile"] : []),
+      "-onlyUsePackageVersionsFromResolvedFile",
+      // Project-level EXCLUDED_ARCHS does not propagate to SwiftPM targets on a
+      // generic simulator build; force arm64-only so SPM packages are not
+      // compiled twice (arm64 + x86_64).
+      ...(host
+        ? []
+        : ["ARCHS=arm64", "ONLY_ACTIVE_ARCH=YES", "EXCLUDED_ARCHS=x86_64"]),
       // CI only verifies compilation/tests and never attaches a debugger.
       ...(ci ? ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"] : []),
       "-showBuildTimingSummary",
@@ -271,34 +282,8 @@ const buildCheck = (scope: string | undefined) => {
       // `build-for-testing` also compiles `Cubby-iOS-Tests`; no simulator tests run.
       host ? "test" : "build-for-testing",
     ],
-    host ? KIT : ROOT,
+    ROOT,
   );
-  if (host) {
-    // Also run CubbyDesignSystemTests (catalog completeness & design system logic)
-    // on the macOS host using the same compilation cache.
-    run(
-      "xcodebuild",
-      [
-        "-scheme",
-        "CubbyFeatures",
-        "-configuration",
-        "Debug",
-        "-destination",
-        "platform=macOS,arch=arm64",
-        ...appleBuildArguments(
-          APPLE,
-          join(FEATURES, ".build/xcode"),
-          ci,
-          join(FEATURES, ".build/SourcePackages"),
-        ),
-        ...(ci ? ["GCC_GENERATE_DEBUGGING_SYMBOLS=NO"] : []),
-        "-showBuildTimingSummary",
-        "CODE_SIGNING_ALLOWED=NO",
-        "test",
-      ],
-      FEATURES,
-    );
-  }
 };
 
 const xcodebuild = (

@@ -17,6 +17,8 @@ export function checkApple(root: string, scope = "all") {
     "run-many",
     "--projects=apple",
     `--targets=${scope === "all" ? "host-tests,simulator-build" : scope === "host" ? "host-tests" : "simulator-build"}`,
-    "--parallel=2",
+    // Both targets use Cubby.xcodeproj and apps/apple/SourcePackages, so run
+    // sequentially to avoid concurrent SwiftPM workspace-state contention.
+    "--parallel=1",
   ]);
 }

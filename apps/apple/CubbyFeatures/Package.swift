@@ -37,9 +37,9 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../CubbyKit"),
+        .package(path: "../Sentry"),
         // Same requirements as packages.yml, so the app graph resolves one copy of each.
         .package(url: "https://github.com/kean/Nuke", from: "13.2.0"),
-        .package(url: "https://github.com/getsentry/sentry-cocoa", from: "9.30.2"),
     ],
     targets: [
         .target(
@@ -57,7 +57,7 @@ let package = Package(
                 "CubbyDesignSystem",
                 .product(name: "CubbyKit", package: "CubbyKit"),
                 .product(name: "Nuke", package: "Nuke"),
-                .product(name: "Sentry", package: "sentry-cocoa"),
+                .product(name: "Sentry", package: "Sentry"),
             ],
             swiftSettings: appSettings
         ),
