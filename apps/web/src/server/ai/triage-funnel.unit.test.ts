@@ -531,11 +531,11 @@ describe("resolveBankTriagePrompts", () => {
       {
         maxCostMicros: 10_000,
         spentCostMicros: spent,
-        concurrency: 1,
+        concurrency: 3,
         ports,
       },
     );
-    // One question per funnel in flight together: the funnels overlap.
+    // All three funnels share the 3-slot limiter and overlap in flight.
     expect(seen.maxInFlight).toBe(3);
     expect(calls).toHaveLength(3);
     expect(spent.value).toBe(3_000);
