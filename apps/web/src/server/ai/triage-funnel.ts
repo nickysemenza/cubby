@@ -75,7 +75,7 @@ export {
 const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
 
 /** Uncached questions one live funnel run keeps in flight at once. */
-const DEFAULT_TRIAGE_CONCURRENCY = 16;
+const DEFAULT_TRIAGE_CONCURRENCY = 20;
 
 /**
  * Estimates reserved by calls still in flight, per shared spend counter, so
@@ -529,6 +529,15 @@ export async function prewarmFinanceTriagePage(
     const accountKind = account.identity.kind;
     const description = resolveRawDescription(row);
     const direction = amountMinor > 0n ? "outflow" : "inflow";
+    dupProbeRows.push({
+      occurrenceId: row.occurrenceId,
+      accountId: account.id,
+      statementDate: row.statementDate,
+      amountMinor,
+      description,
+      merchant: row.merchant,
+      source: row.source,
+    });
     const rule = matchFinanceStandingRule(input.standingRules, {
       accountId: account.shortcode,
       accountKind,
@@ -539,15 +548,6 @@ export async function prewarmFinanceTriagePage(
       category: row.sourceCategory,
     });
     if (rule) continue;
-    dupProbeRows.push({
-      occurrenceId: row.occurrenceId,
-      accountId: account.id,
-      statementDate: row.statementDate,
-      amountMinor,
-      description,
-      merchant: row.merchant,
-      source: row.source,
-    });
     const kind = statementTransactionKind({
       sourceCategory: row.sourceCategory,
       accountKind,
@@ -558,6 +558,8 @@ export async function prewarmFinanceTriagePage(
     if (kind.kindSource !== "sign") continue;
     const names = [
       account.name,
+      ...(account.vendorName ? [account.vendorName] : []),
+      ...(account.vendorAliases ?? []),
       ...account.institutions,
       ...account.sourceAliases.map((alias) => alias.alias),
     ];
