@@ -10,6 +10,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -32,7 +33,6 @@ import {
   buildDecisionUpdateForSubRecipeOnHand,
   findSubRecipeDecisionNodesForContribution,
   type ShoppingRow,
-  toggleInSet,
   visibleContributions,
 } from "./shopping-model";
 

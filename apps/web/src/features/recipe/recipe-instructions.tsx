@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -20,15 +21,7 @@ export function RecipeInstructions({ recipe }: RecipeInstructionsProps) {
   // list key), which is stable for a given recipe render.
   const [doneSteps, setDoneSteps] = useState<Set<string>>(new Set());
   const toggleStep = (key: string) => {
-    setDoneSteps((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
+    setDoneSteps((prev) => toggleInSet(prev, key));
   };
 
   // Extract all ingredient names for rich text highlighting

@@ -9,6 +9,7 @@ import {
   EntityRefLink,
   SelectableEntityChip,
 } from "~/entity/components/entity-ref-link";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -19,7 +20,6 @@ import {
   buildDecisionUpdateForOption,
   buildDecisionUpdateForSubRecipeOnHand,
   siblingSubRecipeLinePaths,
-  toggleInSet,
 } from "./shopping-model";
 
 function DecisionNodeSubject({

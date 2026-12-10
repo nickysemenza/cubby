@@ -9,7 +9,7 @@ import {
   type Connection,
   MarkerType,
   type NodeChange,
-  Position,
+  type OnSelectionChangeParams,
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
@@ -25,6 +25,11 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
+import { toggleInSet } from "~/lib/toggle-in-set";
+import {
+  edgeHandlesBetween,
+  parallelEdgeSlots,
+} from "~/ui/data-ink/graph-flow-primitives";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
@@ -90,32 +95,6 @@ export interface GraphMapCamera {
 interface PositionSnapshot {
   positions: Record<string, GraphMapRect>;
   pinned: string[];
-}
-
-function edgeHandles(a?: GraphMapRect, b?: GraphMapRect) {
-  const dx = (b ? b.x + b.width / 2 : 0) - (a ? a.x + a.width / 2 : 0);
-  const dy = (b ? b.y + b.height / 2 : 0) - (a ? a.y + a.height / 2 : 0);
-  const horizontal =
-    Math.abs(dx) / GRAPH_CARD_WIDTH > Math.abs(dy) / GRAPH_CARD_HEIGHT;
-  const source = horizontal
-    ? dx >= 0
-      ? Position.Right
-      : Position.Left
-    : dy >= 0
-      ? Position.Bottom
-      : Position.Top;
-  const target = horizontal
-    ? dx >= 0
-      ? Position.Left
-      : Position.Right
-    : dy >= 0
-      ? Position.Top
-      : Position.Bottom;
-  return { sourceHandle: `source-${source}`, targetHandle: `target-${target}` };
-}
-
-function pairKey(a: string, b: string) {
-  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
 }
 
 function containerGroupFor(
@@ -300,7 +279,10 @@ export function GraphMapCanvas({
   pinnedRef.current = pinnedSet;
   const clearUnpinnedOnNextLayoutRef = useRef(false);
 
-  const workerRef = useRef<Worker | null>(null);
+  // State, not a ref: React can re-run the worker effect (for example when a
+  // Suspense boundary reveals again), and the replacement worker must get the
+  // current layout job even though the layout signature did not change.
+  const [layoutWorker, setLayoutWorker] = useState<Worker | null>(null);
   const requestID = useRef(0);
   const flowRef = useRef<ReactFlowInstance<
     GraphCanvasFlowNode,
@@ -592,9 +574,9 @@ export function GraphMapCanvas({
 
   // Persistent Web Worker lifecycle — created once per mount, never torn down on reorganize!
   useEffect(() => {
-    let layoutWorker: Worker;
+    let worker: Worker;
     try {
-      layoutWorker = new Worker(
+      worker = new Worker(
         new URL("./graph-map-layout.worker.ts", import.meta.url),
         { type: "module" },
       );
@@ -603,8 +585,12 @@ export function GraphMapCanvas({
       setLayingOut(false);
       return;
     }
-    workerRef.current = layoutWorker;
-    layoutWorker.addEventListener("message", (event: MessageEvent<unknown>) => {
+    // A replaced worker can still deliver a reply or an error event before it
+    // terminates; ignore both once cleanup has run.
+    let active = true;
+    setLayoutWorker(worker);
+    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (!active) return;
       const result = graphMapLayoutOutputSchema.safeParse(event.data);
       if (!result.success || result.data.revision !== requestID.current) return;
       setPositions(result.data.positions);
@@ -614,15 +600,17 @@ export function GraphMapCanvas({
       setError(null);
       setReady(true);
     });
-    layoutWorker.addEventListener("error", (event) => {
+    worker.addEventListener("error", (event) => {
+      if (!active) return;
       setError(
         event.error ?? new Error(event.message || "Graph layout worker failed"),
       );
       setLayingOut(false);
     });
     return () => {
-      layoutWorker.terminate();
-      workerRef.current = null;
+      active = false;
+      worker.terminate();
+      setLayoutWorker(null);
     };
   }, [camera]);
 
@@ -714,18 +702,26 @@ export function GraphMapCanvas({
     collapsedGroups,
   ]);
 
-  const lastSignatureRef = useRef<string>("");
-  const lastLayoutTriggerRef = useRef<number>(-1);
+  const lastPostedRef = useRef<{
+    worker: Worker;
+    signature: string;
+    trigger: number;
+  } | null>(null);
 
   useEffect(() => {
-    if (!workerRef.current) return;
+    if (!layoutWorker) return;
+    const last = lastPostedRef.current;
     if (
-      lastSignatureRef.current === layoutDescriptor.signature &&
-      lastLayoutTriggerRef.current === layoutTrigger
+      last?.worker === layoutWorker &&
+      last.signature === layoutDescriptor.signature &&
+      last.trigger === layoutTrigger
     )
       return;
-    lastSignatureRef.current = layoutDescriptor.signature;
-    lastLayoutTriggerRef.current = layoutTrigger;
+    lastPostedRef.current = {
+      worker: layoutWorker,
+      signature: layoutDescriptor.signature,
+      trigger: layoutTrigger,
+    };
 
     let previousPositions = positionsRef.current;
     if (clearUnpinnedOnNextLayoutRef.current) {
@@ -740,7 +736,8 @@ export function GraphMapCanvas({
 
     requestID.current++;
     setLayingOut(true);
-    workerRef.current?.postMessage(
+    setError(null);
+    layoutWorker.postMessage(
       {
         revision: requestID.current,
         mode: layoutMode,
@@ -751,7 +748,7 @@ export function GraphMapCanvas({
       },
       { transfer: [] },
     );
-  }, [layoutDescriptor, layoutMode, layoutTrigger]);
+  }, [layoutDescriptor, layoutMode, layoutTrigger, layoutWorker]);
 
   // Compute interaction state (hover spotlight, isolation, search spotlight, lens scales).
   const interactionState = useMemo<GraphCanvasInteractionState>(() => {
@@ -951,21 +948,17 @@ export function GraphMapCanvas({
       return [{ edge, source, target }];
     });
 
-    const pairBuckets = new Map<string, number[]>();
-    mapped.forEach((item, index) => {
-      const key = pairKey(item.source, item.target);
-      const bucket = pairBuckets.get(key);
-      if (bucket) bucket.push(index);
-      else pairBuckets.set(key, [index]);
-    });
+    const slots = parallelEdgeSlots(mapped);
 
     const relationshipEdges: GraphFlowEdge[] = mapped.map(
       ({ edge, source, target }, index) => {
-        const bucket = pairBuckets.get(pairKey(source, target)) ?? [index];
-        const slot = bucket.indexOf(index);
-        const parallelCount = bucket.length;
-        const parallelIndex = slot - (parallelCount - 1) / 2;
-        const handles = edgeHandles(positions[source], positions[target]);
+        const { parallelIndex, parallelCount } = slots[index]!;
+        const handles = edgeHandlesBetween(
+          positions[source],
+          positions[target],
+          GRAPH_CARD_WIDTH,
+          GRAPH_CARD_HEIGHT,
+        );
         const isDerived = edge.provenance.some(
           (entry) => entry.startsWith("derived:") || entry.startsWith("query:"),
         );
@@ -998,7 +991,12 @@ export function GraphMapCanvas({
 
     const stemEdges: GraphFlowEdge[] = groups.flatMap((group) => {
       if (!positions[group.owner] || !positions[group.id]) return [];
-      const handles = edgeHandles(positions[group.owner], positions[group.id]);
+      const handles = edgeHandlesBetween(
+        positions[group.owner],
+        positions[group.id],
+        GRAPH_CARD_WIDTH,
+        GRAPH_CARD_HEIGHT,
+      );
       const syntheticEdge: EntityGraphEdge = {
         id: `stem:${group.id}`,
         source: group.branch.root,
@@ -1033,6 +1031,18 @@ export function GraphMapCanvas({
 
     return [...relationshipEdges, ...stemEdges];
   }, [edges, groups, positions, selectedEdge, pathEdgeSteps]);
+
+  // React Flow re-runs its selection listener whenever this callback's identity
+  // changes, so an inline handler that sets parent state loops forever.
+  const handleSelectionChange = useCallback(
+    ({ nodes: selectedFlowNodes }: OnSelectionChangeParams) => {
+      const recordIds = selectedFlowNodes
+        .filter((item) => item.type === "record")
+        .map((item) => item.id);
+      onSelectionChangeNodes?.(recordIds);
+    },
+    [onSelectionChangeNodes],
+  );
 
   // Camera navigation helpers.
   const centerSelection = useCallback(() => {
@@ -1134,9 +1144,7 @@ export function GraphMapCanvas({
   const handleTogglePin = useCallback(
     (key: string) => {
       setPinnedSet((old) => {
-        const next = new Set(old);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
+        const next = toggleInSet(old, key);
         camera.pinned = [...next];
         return next;
       });
@@ -1301,12 +1309,7 @@ export function GraphMapCanvas({
       onToggleBranch: (branch) => onToggleBranch?.(branch),
       onMoreBranch: (branch) => onMoreBranch?.(branch),
       onToggleGroupCollapse: (groupId) => {
-        setCollapsedGroups((old) => {
-          const next = new Set(old);
-          if (next.has(groupId)) next.delete(groupId);
-          else next.add(groupId);
-          return next;
-        });
+        setCollapsedGroups((old) => toggleInSet(old, groupId));
         triggerAnimation();
       },
       onReRoot: (ref) => onReRoot?.(ref),
@@ -1390,12 +1393,7 @@ export function GraphMapCanvas({
             if (selection?.type === "select") onSelectEdge(selection.id);
           }}
           onConnect={handleConnect}
-          onSelectionChange={({ nodes: selectedFlowNodes }) => {
-            const recordIds = selectedFlowNodes
-              .filter((item) => item.type === "record")
-              .map((item) => item.id);
-            onSelectionChangeNodes?.(recordIds);
-          }}
+          onSelectionChange={handleSelectionChange}
           onPaneClick={() => {
             setIsolatedNodeId(undefined);
             onSelectEdge(undefined);

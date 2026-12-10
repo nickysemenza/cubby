@@ -1,37 +1,18 @@
 import { spendingCategoryShortcode } from "@cubby/schemas/identifiers";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { EntityRecordFields } from "~/entity/entity-detail/entity-record-fields";
-import { listNested, nestSearchValue } from "~/entity/entity-list/list-nesting";
 import type { EntityPreviewRendererProps } from "~/entity/hooks/use-entity-preview";
-import { defineListOverride } from "~/entity/list-columns/types";
-import type { EntityListParamsByEntity } from "~/entity/model/list-contracts";
-import { CategorySpendingRemainders } from "~/features/finance/category-spending-remainders";
-import { CategoryWorkspaceArrangement } from "~/features/finance/category-workspace-arrangement";
-import {
-  useCategoryContextTree,
-  type CategoryContextRow,
-} from "~/features/finance/use-category-context-tree";
-import { useCategorySpending } from "~/features/finance/use-category-spending";
+import { defineCategoryListOverride } from "~/features/finance/category-list-override";
 import { ContributingCategories } from "~/features/product-category/mapping-workspace";
-import { formatCurrency } from "~/lib/number-format";
-import {
-  createCubbyColumnCollection,
-  createCubbyColumnHelper,
-  type CubbyColumnCollection,
-} from "~/ui/data-ink/table/table-features";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
-
-type CategoryRow = ListRowOf<"spendingCategory">;
-type CategoryTreeRow = CategoryContextRow<CategoryRow>;
 
 function SpendingCategoryInspector({
   preview,
@@ -122,102 +103,23 @@ const PREVIEW = {
   ),
 } as const;
 
-export const spendingCategoryListOverride = defineListOverride<
-  CategoryTreeRow,
-  EntityListParamsByEntity["spendingCategory"]["filters"],
-  CategoryRow
->({
-  use(context) {
-    const client = useQueryClient();
-    const nested = listNested(client, "spendingCategory", context.search);
-    const spending = useCategorySpending("spendingCategory");
-    const hierarchy = useCategoryContextTree(spending.records, nested);
-    const compose = useMemo(
-      () => (declared: CubbyColumnCollection<CategoryTreeRow>) =>
-        createCubbyColumnCollection<CategoryTreeRow>((add) => {
-          declared.visit(add);
-          const helper = createCubbyColumnHelper<CategoryTreeRow>();
-          add(
-            helper.accessor((row) => row.productCategories?.length ?? 0, {
-              id: "incomingMappings",
-              header: "Mappings",
-              enableSorting: false,
-              meta: { provenance: null, numeric: true },
-              cell: ({ getValue }) => getValue(),
-            }),
-          );
-          add(
-            helper.accessor(
-              (row) =>
-                spending.totals
-                  ? (spending.totals.cents.get(row.id) ?? 0) / 100
-                  : null,
-              {
-                id: "subtreeNet",
-                header: "Subtree net",
-                enableSorting: false,
-                meta: {
-                  provenance: null,
-                  numeric: true,
-                },
-                cell: ({ getValue, row }) =>
-                  getValue() === null
-                    ? spending.isLoading
-                      ? "Loading…"
-                      : "Unavailable"
-                    : `${formatCurrency(getValue() ?? 0)}${spending.totals?.incomplete.has(row.original.id) ? " + unknown" : ""}`,
-              },
-            ),
-          );
-        }),
-      [spending.totals, spending.isLoading],
-    );
-    const list = useMemo(
-      () => ({
-        preview: PREVIEW,
-        nameSuffix: (row: CategoryTreeRow) =>
-          row.categoryContext ? (
-            <span className="shrink-0 text-xs text-muted-foreground">
-              Ancestor
-            </span>
-          ) : null,
+export const spendingCategoryListOverride = defineCategoryListOverride({
+  entity: "spendingCategory",
+  preview: PREVIEW,
+  description: (
+    <>
+      All history, including planned. Net spending includes descendants.
+      Mappings counts configured Item categories for each category itself.
+    </>
+  ),
+  columnsBeforeNet: (add, helper) =>
+    add(
+      helper.accessor((row) => row.productCategories?.length ?? 0, {
+        id: "incomingMappings",
+        header: "Mappings",
+        enableSorting: false,
+        meta: { provenance: null, numeric: true },
+        cell: ({ getValue }) => getValue(),
       }),
-      [],
-    );
-    return {
-      compose,
-      list,
-      tree: hierarchy.tree,
-      useWorkbench: hierarchy.useWorkbench,
-      above: () => (
-        <>
-          <CategoryWorkspaceArrangement
-            nested={nested}
-            onChange={(value) =>
-              context.navigate(
-                { nest: nestSearchValue(client, "spendingCategory", value) },
-                { replace: true },
-              )
-            }
-          />
-          <Description>
-            All history, including planned. Net spending includes descendants.
-            Mappings counts configured Item categories for each category itself.
-          </Description>
-          {spending.error && (
-            <ErrorDisplay
-              error={spending.error}
-              onRetry={() => void spending.refetch()}
-            />
-          )}
-          {spending.status === "too_large" && (
-            <Description>
-              Spending is unavailable because the report exceeds its limit.
-            </Description>
-          )}
-        </>
-      ),
-      below: () => <CategorySpendingRemainders entity="spendingCategory" />,
-    };
-  },
+    ),
 });

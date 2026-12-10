@@ -28,6 +28,11 @@ import {
 } from "drizzle-orm/pg-core";
 
 import {
+  baseTimestamps,
+  pkUuid,
+  softDeletedAt,
+} from "~/server/db/schema-primitives";
+import {
   expense,
   financialTransaction,
   ledgerParty,
@@ -42,9 +47,7 @@ import { sqlEnumList } from "../sql-enum";
 export const financialTransactionAllocation = pgTable(
   "FinancialTransactionAllocation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     transactionId: uuid("transactionId")
       .notNull()
       .$type<FinancialTransactionId>(),
@@ -53,12 +56,8 @@ export const financialTransactionAllocation = pgTable(
     confirmsMerchant: boolean("confirmsMerchant")
       .notNull()
       .default(sql`false`),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -112,12 +111,8 @@ export const expenseAttribution = pgTable(
     role: text("role").notNull().$type<ContributionRole>(),
     ledgerPartyId: uuid("ledgerPartyId").$type<LedgerPartyId>(),
     weight: bigint("weight", { mode: "number" }).notNull(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -172,9 +167,7 @@ export const expenseAttribution = pgTable(
 export const financialEvidenceAlias = pgTable(
   "FinancialEvidenceAlias",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     source: text("source").notNull(),
     kind: text("kind").notNull(),
     value: text("value").notNull(),
@@ -325,9 +318,7 @@ export const transactionImportRecord = pgTable(
 export const exchangeRate = pgTable(
   "ExchangeRate",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     rateDate: text("rateDate").notNull(),
     baseCurrency: text("baseCurrency").notNull(),
     quoteCurrency: text("quoteCurrency").notNull(),

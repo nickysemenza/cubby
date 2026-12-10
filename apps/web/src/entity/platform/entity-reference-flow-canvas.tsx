@@ -17,14 +17,11 @@ import {
   type Edge,
   EdgeLabelRenderer,
   type EdgeProps,
-  getBezierPath,
-  Handle,
   MarkerType,
   type Node,
   type NodeChange,
   type NodeProps,
   Panel,
-  Position,
   ReactFlow,
   type ReactFlowInstance,
   useStore,
@@ -55,6 +52,13 @@ import {
 } from "~/entity/relationships/graph-map-layout";
 import type { EntityColor } from "~/entity/types";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import {
+  edgeHandlesBetween,
+  GraphDockButton,
+  HiddenNodeHandles,
+  parallelEdgeSlots,
+  parallelEdgeGeometry,
+} from "~/ui/data-ink/graph-flow-primitives";
 import { Button } from "~/ui/primitives/button";
 import { Separator } from "~/ui/primitives/separator";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -63,6 +67,7 @@ import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 import type { EntityGraphLens } from "./entity-reference-graph";
 
 import "@xyflow/react/dist/style.css";
+import "~/ui/data-ink/graph-canvas.css";
 import "~/entity/relationships/graph-map.css";
 
 const SCHEMA_NODE_WIDTH = 212;
@@ -70,13 +75,6 @@ const SCHEMA_NODE_HEIGHT = 86;
 const PARALLEL_OFFSET_PX = 24;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 2;
-
-const HANDLE_POSITIONS: readonly Position[] = [
-  Position.Top,
-  Position.Right,
-  Position.Bottom,
-  Position.Left,
-];
 
 const DEFAULT_ENTITY_COLOR: EntityColor = {
   accent: "var(--slate)",
@@ -178,125 +176,6 @@ function entityColorFor(entity: Entity): EntityColor {
     : DEFAULT_ENTITY_COLOR;
 }
 
-function pairKey(a: string, b: string): string {
-  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-}
-
-function edgeHandles(a?: GraphMapRect, b?: GraphMapRect) {
-  const dx = (b ? b.x + b.width / 2 : 0) - (a ? a.x + a.width / 2 : 0);
-  const dy = (b ? b.y + b.height / 2 : 0) - (a ? a.y + a.height / 2 : 0);
-  const horizontal =
-    Math.abs(dx) / SCHEMA_NODE_WIDTH > Math.abs(dy) / SCHEMA_NODE_HEIGHT;
-  const source = horizontal
-    ? dx >= 0
-      ? Position.Right
-      : Position.Left
-    : dy >= 0
-      ? Position.Bottom
-      : Position.Top;
-  const target = horizontal
-    ? dx >= 0
-      ? Position.Left
-      : Position.Right
-    : dy >= 0
-      ? Position.Top
-      : Position.Bottom;
-  return { sourceHandle: `source-${source}`, targetHandle: `target-${target}` };
-}
-
-function computeEdgeGeometry({
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
-  parallelIndex,
-  parallelCount,
-}: {
-  sourceX: number;
-  sourceY: number;
-  targetX: number;
-  targetY: number;
-  sourcePosition: Position;
-  targetPosition: Position;
-  parallelIndex: number;
-  parallelCount: number;
-}) {
-  if (parallelCount <= 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  const dx = targetX - sourceX;
-  const dy = targetY - sourceY;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  const forward =
-    sourceX < targetX || (sourceX === targetX && sourceY <= targetY);
-  const cdx = forward ? dx : -dx;
-  const cdy = forward ? dy : -dy;
-  const nx = -cdy / len;
-  const ny = cdx / len;
-
-  const offset = parallelIndex * PARALLEL_OFFSET_PX;
-  const midX = (sourceX + targetX) / 2;
-  const midY = (sourceY + targetY) / 2;
-  const cx = midX + nx * offset * 2;
-  const cy = midY + ny * offset * 2;
-
-  return {
-    edgePath: `M ${sourceX} ${sourceY} Q ${cx} ${cy} ${targetX} ${targetY}`,
-    labelX: midX + nx * offset,
-    labelY: midY + ny * offset,
-  };
-}
-
-function SchemaNodeHandles() {
-  return (
-    <>
-      {HANDLE_POSITIONS.map((position) => (
-        <Handle
-          key={`target-${position}`}
-          id={`target-${position}`}
-          type="target"
-          position={position}
-          isConnectable={false}
-          className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
-        />
-      ))}
-      {HANDLE_POSITIONS.map((position) => (
-        <Handle
-          key={`source-${position}`}
-          id={`source-${position}`}
-          type="source"
-          position={position}
-          isConnectable={false}
-          className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
-        />
-      ))}
-    </>
-  );
-}
-
 const SchemaEntityNode = memo(function SchemaEntityNode({
   id,
   data,
@@ -347,7 +226,7 @@ const SchemaEntityNode = memo(function SchemaEntityNode({
       onMouseEnter={() => actions.onHoverNode(id)}
       onMouseLeave={() => actions.onHoverNode(undefined)}
     >
-      <SchemaNodeHandles />
+      <HiddenNodeHandles />
 
       <div
         className="h-0.75 w-full shrink-0"
@@ -473,7 +352,8 @@ const SchemaRelationEdge = memo(function SchemaRelationEdge({
   const isHealthWarning =
     interaction.lens === "health" && Boolean(data?.touchesUnhealthy);
 
-  const { edgePath, labelX, labelY } = computeEdgeGeometry({
+  const { edgePath, labelX, labelY } = parallelEdgeGeometry({
+    offsetPx: PARALLEL_OFFSET_PX,
     sourceX,
     sourceY,
     targetX,
@@ -653,29 +533,13 @@ function SchemaCanvasDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="Zoom controls"
         >
-          <LazyTooltip content="Zoom out">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom out"
-              onClick={onZoomOut}
-            >
-              <MinusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Zoom out" onClick={onZoomOut}>
+            <MinusIcon aria-hidden />
+          </GraphDockButton>
           <ZoomReadoutButton onReset={onZoomReset} />
-          <LazyTooltip content="Zoom in">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom in"
-              onClick={onZoomIn}
-            >
-              <PlusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Zoom in" onClick={onZoomIn}>
+            <PlusIcon aria-hidden />
+          </GraphDockButton>
           <LazyTooltip content="Fit all entities">
             <Button
               variant="ghost"
@@ -993,26 +857,20 @@ export function EntityReferenceFlowCanvas({
   }, [graph, positions, selected, onSelect, topology, unhealthyEntities]);
 
   const flowEdges = useMemo<SchemaRelationFlowEdge[]>(() => {
-    const pairBuckets = new Map<string, number[]>();
-    topology.edges.forEach((edge, index) => {
-      const key = pairKey(edge.source, edge.target);
-      const bucket = pairBuckets.get(key);
-      if (bucket) bucket.push(index);
-      else pairBuckets.set(key, [index]);
-    });
+    const slots = parallelEdgeSlots(topology.edges);
 
     return topology.edges.flatMap((edge, index) => {
       const sourceRect = positions[edge.source];
       const targetRect = positions[edge.target];
       if (!sourceRect || !targetRect) return [];
 
-      const bucket = pairBuckets.get(pairKey(edge.source, edge.target)) ?? [
-        index,
-      ];
-      const slot = bucket.indexOf(index);
-      const parallelCount = bucket.length;
-      const parallelIndex = slot - (parallelCount - 1) / 2;
-      const handles = edgeHandles(sourceRect, targetRect);
+      const { parallelIndex, parallelCount } = slots[index]!;
+      const handles = edgeHandlesBetween(
+        sourceRect,
+        targetRect,
+        SCHEMA_NODE_WIDTH,
+        SCHEMA_NODE_HEIGHT,
+      );
 
       return [
         {
@@ -1117,7 +975,7 @@ export function EntityReferenceFlowCanvas({
 
   return (
     <section
-      className="graph-map @container h-[460px] w-full"
+      className="graph-canvas graph-map @container h-[460px] w-full"
       data-animating={animating}
       aria-label={summary}
     >

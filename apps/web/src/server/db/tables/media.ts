@@ -36,6 +36,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 import {
   device,
   image,
@@ -60,9 +61,7 @@ const pngContentType = z.enum(["image/png"]);
 export const imageSighting = pgTable(
   "ImageSighting",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     imageId: uuid("imageId").notNull().$type<EntityId<"image">>(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     deviceId: uuid("deviceId").notNull().$type<DeviceId>(),
@@ -92,11 +91,7 @@ export const imageSighting = pgTable(
     hashDistance: integer("hashDistance"),
     aspectGate: boolean("aspectGate"),
     observedAt: timestamp("observedAt", { mode: "date" }).notNull(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -147,9 +142,7 @@ export const imageSighting = pgTable(
 export const imageDerivative = pgTable(
   "ImageDerivative",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     imageId: uuid("imageId").notNull().$type<ImageId>(),
     purpose: text("purpose").notNull().$type<ImageDerivativePurpose>(),
     status: text("status").notNull().$type<ImageDerivativeStatus>(),
@@ -162,11 +155,7 @@ export const imageDerivative = pgTable(
     height: integer("height"),
     failureReason: text("failureReason"),
     maskMetrics: jsonb("maskMetrics").$type<SubjectLiftMaskMetrics>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -202,9 +191,7 @@ export const imageDerivative = pgTable(
 export const imageProcessingOrphan = pgTable(
   "ImageProcessingOrphan",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     key: text("key").notNull(),
     attemptId: uuid("attemptId"),
     reason: text("reason").notNull(),
@@ -219,9 +206,7 @@ export const imageProcessingOrphan = pgTable(
 export const imageProcessingEvent = pgTable(
   "ImageProcessingEvent",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     jobId: uuid("jobId").notNull().$type<EntityId<"imageJob">>(),
     eventKey: text("eventKey").notNull(),
     attempt: integer("attempt"),
@@ -265,9 +250,7 @@ export const imageProcessingEvent = pgTable(
 export const imageProcessingSubmission = pgTable(
   "ImageProcessingSubmission",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     publicId: text("publicId")
       .notNull()
       .default(sql`'IPS-' || upper(replace(gen_random_uuid()::text, '-', ''))`),
@@ -281,9 +264,7 @@ export const imageProcessingSubmission = pgTable(
 export const imageProcessingSubmissionJob = pgTable(
   "ImageProcessingSubmissionJob",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     submissionId: uuid("submissionId").notNull(),
     jobId: uuid("jobId").notNull().$type<EntityId<"imageJob">>(),
     disposition: text("disposition").notNull(),
@@ -335,9 +316,7 @@ export const imageProcessingSubmissionJob = pgTable(
 export const entityImagePreference = pgTable(
   "EntityImagePreference",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     entityId: uuid("entityId").notNull(),
     entityKind: text("entityKind").$type<Entity>().notNull(),
     coverMode: text("coverMode", { enum: ["auto", "pinned", "none"] as const })
@@ -345,11 +324,7 @@ export const entityImagePreference = pgTable(
       .default("auto")
       .$type<EntityImageCoverMode>(),
     coverImageId: uuid("coverImageId").$type<ImageId>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -378,9 +353,7 @@ export const entityImagePreference = pgTable(
 export const entityHiddenImage = pgTable(
   "EntityHiddenImage",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     entityId: uuid("entityId").notNull(),
     entityKind: text("entityKind").$type<Entity>().notNull(),
     imageId: uuid("imageId").notNull().$type<ImageId>(),
@@ -409,9 +382,7 @@ export const entityHiddenImage = pgTable(
 export const imageSubject = pgTable(
   "ImageSubject",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     imageId: uuid("imageId").notNull().$type<ImageId>(),
     subjectEntityId: uuid("subjectEntityId").notNull(),
     subjectEntityKind: text("subjectEntityKind").$type<Entity>().notNull(),

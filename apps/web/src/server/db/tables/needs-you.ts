@@ -11,6 +11,8 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
+
 import { sqlEnumConstant } from "../sql-enum";
 
 const needsYouQuestionKind = z.enum([
@@ -81,9 +83,7 @@ export function needsYouCandidates(
 export const needsYouQuestion = pgTable(
   "NeedsYouQuestion",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     dedupeKey: text("dedupeKey").notNull(),
     kind: text("kind").$type<NeedsYouQuestionKind>().notNull(),
     status: text("status")
@@ -104,11 +104,7 @@ export const needsYouQuestion = pgTable(
     answeredActionId: text("answeredActionId"),
     answeredByUserId: text("answeredByUserId"),
     answeredAt: timestamp("answeredAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table) => [
     uniqueIndex("NeedsYouQuestion_dedupeKey_uidx").on(table.dedupeKey),

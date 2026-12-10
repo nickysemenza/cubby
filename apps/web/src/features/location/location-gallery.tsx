@@ -21,6 +21,7 @@ import { LocationBreadcrumb } from "~/entity/presentation/location-breadcrumb";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { Image } from "~/ui/domain/image";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
@@ -175,12 +176,7 @@ function LocationBrowser({ data }: { data: LocationTreeNode[] }) {
     if (isMobile) setSidebarCollapsed(true);
   };
   const toggle = (id: string) =>
-    setExpanded((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setExpanded((previous) => toggleInSet(previous, id));
   const clear = () => {
     setQuery("");
     setType(null);

@@ -108,6 +108,8 @@ export {
   useEntityListCardDensity,
   useListSearch,
 };
+import { toggleInSet } from "~/lib/toggle-in-set";
+
 import type { ListSearch } from "./list-slot-types";
 import { listSlotFor } from "./list-slots";
 import { resolveListView } from "./resolve-list-view";
@@ -337,12 +339,7 @@ export function EmbeddedEntityList<E extends ListEntity & BrowserRoutedEntity>({
                   aria-expanded={openIds.has(row.id)}
                   onClick={(event) => {
                     event.stopPropagation();
-                    setOpenIds((previous) => {
-                      const next = new Set(previous);
-                      if (next.has(row.id)) next.delete(row.id);
-                      else next.add(row.id);
-                      return next;
-                    });
+                    setOpenIds((previous) => toggleInSet(previous, row.id));
                   }}
                 >
                   {openIds.has(row.id) ? (

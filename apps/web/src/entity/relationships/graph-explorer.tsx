@@ -23,6 +23,7 @@ import {
 } from "~/entity/entities";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -637,12 +638,7 @@ export function GraphExplorer({
           entityTypes={entityTypes}
           hiddenEntityKinds={hiddenEntityKinds}
           onToggleEntityKind={(entityKind) => {
-            setHiddenEntityKinds((old) => {
-              const next = new Set(old);
-              if (next.has(entityKind)) next.delete(entityKind);
-              else next.add(entityKind);
-              return next;
-            });
+            setHiddenEntityKinds((old) => toggleInSet(old, entityKind));
           }}
           onIsolateEntityKind={(entityKind) => {
             const others = entityTypes
@@ -654,12 +650,9 @@ export function GraphExplorer({
           relationshipTypes={relationshipTypes}
           hiddenRelationshipTypes={hiddenRelationshipTypes}
           onToggleRelationshipType={(relationshipKey) => {
-            setHiddenRelationshipTypes((old) => {
-              const next = new Set(old);
-              if (next.has(relationshipKey)) next.delete(relationshipKey);
-              else next.add(relationshipKey);
-              return next;
-            });
+            setHiddenRelationshipTypes((old) =>
+              toggleInSet(old, relationshipKey),
+            );
           }}
           onResetRelationshipTypes={() => setHiddenRelationshipTypes(new Set())}
           rollup={rollup}

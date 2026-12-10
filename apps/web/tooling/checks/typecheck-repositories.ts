@@ -154,6 +154,7 @@ export const repositoryOwners = [
   "src/server/db/helpers/related.ts",
   "src/server/db/helpers/relational-sql.ts",
   "src/server/generated/entity-table-definitions.gen.ts",
+  "src/server/db/tables/ai-usage.ts",
   "src/server/db/tables/device.ts",
   "src/server/db/tables/finance.ts",
   "src/server/db/tables/food.ts",

@@ -1,5 +1,16 @@
 import { z } from "zod";
 
+import {
+  buildUndirectedAdjacency,
+  frameAroundMembers,
+  GOLDEN_ANGLE,
+  minimizeLayerCrossings,
+  nextClusterSeed,
+  pushRectOutOfFrame,
+  rectsOverlap,
+  resolveRectCollisions,
+} from "~/ui/data-ink/graph-layout-geometry";
+
 const pointSchema = z.object({ x: z.number(), y: z.number() });
 const graphMapRectSchema = pointSchema.extend({
   width: z.number(),
@@ -52,11 +63,8 @@ const DEFAULT_HEIGHT = GRAPH_CARD_HEIGHT;
 const NODE_GAP = 44;
 const LAYER_COL_GAP = 104;
 const LAYER_ROW_GAP = 40;
-const GROUP_PAD_TOP = 44;
-const GROUP_PAD_SIDE = 20;
-const GROUP_PAD_BOTTOM = 20;
+const GROUP_PADDING = { top: 44, side: 20, bottom: 20 };
 const GROUP_GAP = 32;
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 function nodeWidth(node: GraphMapLayoutNode): number {
   return node.width ?? DEFAULT_WIDTH;
@@ -66,12 +74,18 @@ function nodeHeight(node: GraphMapLayoutNode): number {
   return node.height ?? DEFAULT_HEIGHT;
 }
 
-function rectsOverlap(a: GraphMapRect, b: GraphMapRect, gap: number): boolean {
-  return (
-    a.x < b.x + b.width + gap &&
-    a.x + a.width + gap > b.x &&
-    a.y < b.y + b.height + gap &&
-    a.y + a.height + gap > b.y
+function graphMapAdjacency(
+  nodes: readonly GraphMapLayoutNode[],
+  edges: readonly GraphMapLayoutEdge[] | undefined,
+): Map<string, Set<string>> {
+  const pairs: (readonly [string, string])[] = [];
+  for (const node of nodes) {
+    if (node.anchor) pairs.push([node.anchor, node.id]);
+  }
+  for (const edge of edges ?? []) pairs.push([edge.source, edge.target]);
+  return buildUndirectedAdjacency(
+    nodes.map((node) => node.id),
+    pairs,
   );
 }
 
@@ -117,106 +131,6 @@ class SpatialGrid {
   }
 }
 
-function separatePair(
-  a: GraphMapRect,
-  b: GraphMapRect,
-  aLocked: boolean,
-  bLocked: boolean,
-  halfGap: number,
-  tieDir: number,
-): { dx: number; dy: number } | undefined {
-  if (aLocked && bLocked) return undefined;
-
-  const overlapX =
-    Math.min(a.x + a.width + halfGap, b.x + b.width + halfGap) -
-    Math.max(a.x - halfGap, b.x - halfGap);
-  if (overlapX <= 0) return undefined;
-
-  const overlapY =
-    Math.min(a.y + a.height + halfGap, b.y + b.height + halfGap) -
-    Math.max(a.y - halfGap, b.y - halfGap);
-  if (overlapY <= 0) return undefined;
-
-  const acx = a.x + a.width / 2;
-  const acy = a.y + a.height / 2;
-  const bcx = b.x + b.width / 2;
-  const bcy = b.y + b.height / 2;
-
-  if (overlapX <= overlapY) {
-    const dir = bcx > acx || (bcx === acx && tieDir > 0) ? 1 : -1;
-    return { dx: dir * (overlapX + 0.5), dy: 0 };
-  }
-  const dir = bcy > acy || (bcy === acy && tieDir > 0) ? 1 : -1;
-  return { dx: 0, dy: dir * (overlapY + 0.5) };
-}
-
-/** Deterministic AABB overlap resolution that keeps locked nodes immovable. */
-function resolveNodeCollisions(
-  ids: readonly string[],
-  positions: Record<string, GraphMapRect>,
-  locked: ReadonlySet<string>,
-  gap = NODE_GAP,
-  maxIterations = 60,
-): void {
-  const halfGap = gap / 2;
-  for (let iter = 0; iter < maxIterations; iter++) {
-    let moved = false;
-    for (let i = 0; i < ids.length; i++) {
-      const idA = ids[i];
-      const a = idA ? positions[idA] : undefined;
-      if (!idA || !a) continue;
-      for (let j = i + 1; j < ids.length; j++) {
-        const idB = ids[j];
-        const b = idB ? positions[idB] : undefined;
-        if (!idB || !b) continue;
-
-        const aLocked = locked.has(idA);
-        const bLocked = locked.has(idB);
-        const sep = separatePair(a, b, aLocked, bLocked, halfGap, j - i);
-        if (!sep) continue;
-
-        moved = true;
-        if (aLocked) {
-          b.x += sep.dx;
-          b.y += sep.dy;
-        } else if (bLocked) {
-          a.x -= sep.dx;
-          a.y -= sep.dy;
-        } else {
-          a.x -= sep.dx / 2;
-          a.y -= sep.dy / 2;
-          b.x += sep.dx / 2;
-          b.y += sep.dy / 2;
-        }
-      }
-    }
-    if (!moved) break;
-  }
-}
-
-function buildUndirectedAdjacency(
-  nodes: readonly GraphMapLayoutNode[],
-  edges: readonly GraphMapLayoutEdge[] | undefined,
-): Map<string, Set<string>> {
-  const validIds = new Set(nodes.map((node) => node.id));
-  const adjacency = new Map<string, Set<string>>();
-  for (const id of validIds) adjacency.set(id, new Set());
-
-  const connect = (a: string, b: string) => {
-    if (a === b || !validIds.has(a) || !validIds.has(b)) return;
-    adjacency.get(a)?.add(b);
-    adjacency.get(b)?.add(a);
-  };
-
-  for (const node of nodes) {
-    if (node.anchor) connect(node.anchor, node.id);
-  }
-  if (edges) {
-    for (const edge of edges) connect(edge.source, edge.target);
-  }
-  return adjacency;
-}
-
 // ---------------------------------------------------------------------------
 // 1. Enhanced Tidy Radial Layout
 // ---------------------------------------------------------------------------
@@ -247,7 +161,7 @@ function buildRadialChildren(
   }
 
   if (input.edges && input.edges.length > 0) {
-    const adjacency = buildUndirectedAdjacency(input.nodes, input.edges);
+    const adjacency = graphMapAdjacency(input.nodes, input.edges);
     const visited = new Set<string>([rootId]);
     const queue: string[] = [rootId];
     while (queue.length > 0) {
@@ -531,56 +445,6 @@ function assignLayeredRanks(
   return rank;
 }
 
-function minimizeLayerCrossings(
-  layers: string[][],
-  rank: ReadonlyMap<string, number>,
-  adjacency: ReadonlyMap<string, Set<string>>,
-  tieBreak: (a: string, b: string) => number,
-): void {
-  const positionInLayer = new Map<string, number>();
-  const syncLayer = (layer: readonly string[]) => {
-    for (let i = 0; i < layer.length; i++) {
-      const id = layer[i];
-      if (id) positionInLayer.set(id, i);
-    }
-  };
-  for (const layer of layers) syncLayer(layer);
-
-  const sortLayer = (layerRank: number, direction: "prev" | "next") => {
-    const layer = layers[layerRank];
-    if (!layer || layer.length <= 1) return;
-
-    const scores = new Map<string, number>();
-    for (let i = 0; i < layer.length; i++) {
-      const id = layer[i];
-      if (!id) continue;
-      let weightedSum = 0;
-      let totalWeight = 0;
-      for (const neighbor of adjacency.get(id) ?? []) {
-        const nr = rank.get(neighbor) ?? 0;
-        const matches = direction === "prev" ? nr < layerRank : nr > layerRank;
-        if (!matches) continue;
-        const weight = 1 / Math.abs(layerRank - nr);
-        weightedSum += (positionInLayer.get(neighbor) ?? 0) * weight;
-        totalWeight += weight;
-      }
-      scores.set(id, totalWeight > 0 ? weightedSum / totalWeight : i);
-    }
-
-    layer.sort((a, b) => {
-      const diff = (scores.get(a) ?? 0) - (scores.get(b) ?? 0);
-      return Math.abs(diff) > 1e-6 ? diff : tieBreak(a, b);
-    });
-    syncLayer(layer);
-  };
-
-  const maxRank = layers.length - 1;
-  for (let pass = 0; pass < 3; pass++) {
-    for (let r = 1; r <= maxRank; r++) sortLayer(r, "prev");
-    for (let r = maxRank - 1; r >= 0; r--) sortLayer(r, "next");
-  }
-}
-
 function stackLayeredColumns(
   layers: readonly string[][],
   nodeMap: ReadonlyMap<string, GraphMapLayoutNode>,
@@ -660,7 +524,7 @@ function placeLayered(
 
   const nodeMap = new Map(input.nodes.map((node) => [node.id, node]));
   const nodeIndex = new Map(input.nodes.map((node, i) => [node.id, i]));
-  const adjacency = buildUndirectedAdjacency(input.nodes, input.edges);
+  const adjacency = graphMapAdjacency(input.nodes, input.edges);
   const rank = assignLayeredRanks(input, adjacency, nodeIndex);
 
   let maxRank = 0;
@@ -694,11 +558,12 @@ function placeLayered(
   }
 
   if (locked.size > 0) {
-    resolveNodeCollisions(
+    resolveRectCollisions(
       input.nodes.map((node) => node.id),
       positions,
-      locked,
       LAYER_ROW_GAP,
+      60,
+      locked,
     );
   }
 
@@ -812,13 +677,15 @@ function initClusterState(
     if (node.id === rootId) continue;
 
     const key = node.groupId ?? node.entityKind ?? "default";
-    const centroid = centroids.get(key) ?? { x: 0, y: 0 };
-    const slot = slotByCluster.get(key) ?? 0;
-    slotByCluster.set(key, slot + 1);
-    const ring = 1 + Math.floor(slot / 6);
-    const angle = -Math.PI / 2 + slot * GOLDEN_ANGLE;
-    cx[i] = centroid.x + Math.cos(angle) * ring * (DEFAULT_WIDTH * 0.65);
-    cy[i] = centroid.y + Math.sin(angle) * ring * (DEFAULT_HEIGHT * 0.85);
+    const seed = nextClusterSeed(
+      key,
+      centroids,
+      slotByCluster,
+      DEFAULT_WIDTH,
+      DEFAULT_HEIGHT,
+    );
+    cx[i] = seed.x;
+    cy[i] = seed.y;
   }
 
   return {
@@ -1014,11 +881,12 @@ function placeCluster(
     }
   }
 
-  resolveNodeCollisions(
+  resolveRectCollisions(
     input.nodes.map((node) => node.id),
     positions,
-    state.locked,
     NODE_GAP,
+    60,
+    state.locked,
   );
 
   return positions;
@@ -1027,119 +895,6 @@ function placeCluster(
 // ---------------------------------------------------------------------------
 // Group Frames & Separation
 // ---------------------------------------------------------------------------
-
-function computeGroupFrame(
-  memberIds: readonly string[],
-  positions: Record<string, GraphMapRect>,
-): GraphMapRect | undefined {
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-
-  for (const id of memberIds) {
-    const rect = positions[id];
-    if (!rect) continue;
-    if (rect.x < minX) minX = rect.x;
-    if (rect.y < minY) minY = rect.y;
-    if (rect.x + rect.width > maxX) maxX = rect.x + rect.width;
-    if (rect.y + rect.height > maxY) maxY = rect.y + rect.height;
-  }
-
-  if (!Number.isFinite(minX)) return undefined;
-  return {
-    x: minX - GROUP_PAD_SIDE,
-    y: minY - GROUP_PAD_TOP,
-    width: maxX - minX + GROUP_PAD_SIDE * 2,
-    height: maxY - minY + GROUP_PAD_TOP + GROUP_PAD_BOTTOM,
-  };
-}
-
-function pushRectOutOfFrame(rect: GraphMapRect, frame: GraphMapRect): void {
-  if (!rectsOverlap(rect, frame, GROUP_GAP)) return;
-  const overlapLeft = rect.x + rect.width + GROUP_GAP - frame.x;
-  const overlapRight = frame.x + frame.width + GROUP_GAP - rect.x;
-  const overlapTop = rect.y + rect.height + GROUP_GAP - frame.y;
-  const overlapBottom = frame.y + frame.height + GROUP_GAP - rect.y;
-  const minShift = Math.min(
-    overlapLeft,
-    overlapRight,
-    overlapTop,
-    overlapBottom,
-  );
-  if (minShift === overlapLeft) rect.x -= overlapLeft;
-  else if (minShift === overlapRight) rect.x += overlapRight;
-  else if (minShift === overlapTop) rect.y -= overlapTop;
-  else rect.y += overlapBottom;
-}
-
-function separateDistinctGroupFrames(
-  groupIds: readonly string[],
-  frames: Record<string, GraphMapRect>,
-  groupLocked: ReadonlySet<string>,
-  lockedObstacles: readonly GraphMapRect[],
-  translateGroup: (groupId: string, dx: number, dy: number) => void,
-): void {
-  const halfGap = GROUP_GAP / 2;
-  for (let iter = 0; iter < 40; iter++) {
-    let moved = false;
-    for (let i = 0; i < groupIds.length; i++) {
-      const idA = groupIds[i];
-      const a = idA ? frames[idA] : undefined;
-      if (!idA || !a) continue;
-
-      if (!groupLocked.has(idA)) {
-        for (let k = 0; k < lockedObstacles.length; k++) {
-          const obstacle = lockedObstacles[k];
-          if (!obstacle) continue;
-          const sep = separatePair(
-            obstacle,
-            a,
-            true,
-            false,
-            halfGap,
-            i + k + 1,
-          );
-          if (!sep) continue;
-          moved = true;
-          translateGroup(idA, sep.dx, sep.dy);
-          a.x += sep.dx;
-          a.y += sep.dy;
-        }
-      }
-
-      for (let j = i + 1; j < groupIds.length; j++) {
-        const idB = groupIds[j];
-        const b = idB ? frames[idB] : undefined;
-        if (!idB || !b) continue;
-
-        const aLocked = groupLocked.has(idA);
-        const bLocked = groupLocked.has(idB);
-        const sep = separatePair(a, b, aLocked, bLocked, halfGap, j - i);
-        if (!sep) continue;
-
-        moved = true;
-        if (aLocked) {
-          translateGroup(idB, sep.dx, sep.dy);
-          b.x += sep.dx;
-          b.y += sep.dy;
-        } else if (bLocked) {
-          translateGroup(idA, -sep.dx, -sep.dy);
-          a.x -= sep.dx;
-          a.y -= sep.dy;
-        } else {
-          translateGroup(idA, -sep.dx / 2, -sep.dy / 2);
-          translateGroup(idB, sep.dx / 2, sep.dy / 2);
-          a.x -= sep.dx / 2;
-          a.y -= sep.dy / 2;
-          b.x += sep.dx / 2;
-          b.y += sep.dy / 2;
-        }
-      }
-    }
-    if (!moved) break;
-  }
-}
 
 /**
  * Compute padded group container rectangles around members sharing `groupId`,
@@ -1185,9 +940,10 @@ function layoutGroupFrames(
   const frames: Record<string, GraphMapRect> = {};
   const recomputeFrames = () => {
     for (const groupId of groupIds) {
-      const frame = computeGroupFrame(
+      const frame = frameAroundMembers(
         membersByGroup.get(groupId) ?? [],
         positions,
+        GROUP_PADDING,
       );
       if (frame) frames[groupId] = frame;
     }
@@ -1202,13 +958,10 @@ function layoutGroupFrames(
 
   for (let round = 0; round < 3; round++) {
     recomputeFrames();
-    separateDistinctGroupFrames(
-      groupIds,
-      frames,
-      groupLocked,
-      lockedObstacles,
-      translateGroup,
-    );
+    resolveRectCollisions(groupIds, frames, GROUP_GAP, 40, groupLocked, {
+      obstacles: lockedObstacles,
+      onMove: translateGroup,
+    });
 
     for (const ungroupedId of ungroupedIds) {
       if (lockedNodes.has(ungroupedId)) continue;
@@ -1216,21 +969,21 @@ function layoutGroupFrames(
       if (!nodeRect) continue;
       for (const groupId of groupIds) {
         const frame = frames[groupId];
-        if (frame) pushRectOutOfFrame(nodeRect, frame);
+        if (frame) pushRectOutOfFrame(nodeRect, frame, GROUP_GAP);
       }
     }
 
     for (const groupId of groupIds) {
-      resolveNodeCollisions(
+      resolveRectCollisions(
         membersByGroup.get(groupId) ?? [],
         positions,
-        lockedNodes,
         NODE_GAP,
         24,
+        lockedNodes,
       );
     }
     if (ungroupedIds.length > 1) {
-      resolveNodeCollisions(ungroupedIds, positions, lockedNodes, NODE_GAP, 24);
+      resolveRectCollisions(ungroupedIds, positions, NODE_GAP, 24, lockedNodes);
     }
   }
 
