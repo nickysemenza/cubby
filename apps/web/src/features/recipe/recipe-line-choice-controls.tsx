@@ -420,7 +420,7 @@ export function RecipeLineChoiceControls({
       {chips.length > 0 ? (
         <span
           className={cn(
-            "inline-flex min-w-0 flex-nowrap items-center gap-1 overflow-hidden",
+            "inline-flex min-w-44 flex-nowrap items-center gap-1 overflow-hidden",
             resolved.excluded && "line-through",
           )}
         >
@@ -468,29 +468,6 @@ export function RecipeLineChoiceControls({
         </span>
       )}
 
-      {hasMultipleOccurrences &&
-        onDecisionsChange &&
-        (hasOptionChips || canMarkAlreadyMade) && (
-          <button
-            type="button"
-            onClick={() => setSingleOnly((current) => !current)}
-            aria-pressed={singleOnly}
-            title={
-              singleOnly
-                ? "Changes apply to this line only — click to update all occurrences"
-                : `Changes update all ${subRecipePaths.length} occurrences — click for this line only`
-            }
-            className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight whitespace-nowrap transition-colors",
-              singleOnly
-                ? "border-primary/50 bg-primary/10 text-primary"
-                : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
-            )}
-          >
-            This line only
-          </button>
-        )}
-
       {canMarkAlreadyMade && (
         <button
           type="button"
@@ -514,6 +491,29 @@ export function RecipeLineChoiceControls({
           Already made
         </button>
       )}
+
+      {hasMultipleOccurrences &&
+        onDecisionsChange &&
+        (hasOptionChips || canMarkAlreadyMade) && (
+          <button
+            type="button"
+            onClick={() => setSingleOnly((current) => !current)}
+            aria-pressed={singleOnly}
+            title={
+              singleOnly
+                ? "Changes apply to this line only — click to update all occurrences"
+                : `Changes update all ${subRecipePaths.length} occurrences — click for this line only`
+            }
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight whitespace-nowrap transition-colors",
+              singleOnly
+                ? "border-primary/50 bg-primary/10 text-primary"
+                : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+            )}
+          >
+            This line only
+          </button>
+        )}
 
       <LineDefaultActionsMenu
         label={resolved.name}
