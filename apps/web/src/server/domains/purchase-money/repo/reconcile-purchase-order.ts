@@ -2910,17 +2910,27 @@ async function loadPostingWindowTransactions(
     );
 }
 
-/** A bank row as a charge candidate, or null when its account's purchaser cannot have made the order. */
-async function purchaserCompatibleCharge(
+/**
+ * A bank row as a charge candidate for the order, or null when it has no live
+ * account or date, resolves to another Vendor, fails the caller's merchant
+ * gate, or comes from an account whose purchaser cannot have made the order.
+ */
+async function sellerCompatibleCharge(
   tx: Database,
   input: {
     row: typeof financialTransaction.$inferSelect;
-    account: typeof financialAccount.$inferSelect;
-    date: string;
+    account: typeof financialAccount.$inferSelect | undefined;
+    effectiveVendorId: VendorId;
     purchaserId: LedgerPartyId | null;
+    merchantAccepts: (txVendor: typeof vendor.$inferSelect | null) => boolean;
   },
 ): Promise<ChargeMatchRead | null> {
-  const { row, account, date, purchaserId } = input;
+  const { row, account, effectiveVendorId, purchaserId } = input;
+  const date = txEffectiveDate(row);
+  if (!account || !date) return null;
+  const txVendor = await resolveTransactionVendor(tx, row, account);
+  if (txVendor && txVendor.id !== effectiveVendorId) return null;
+  if (!input.merchantAccepts(txVendor)) return null;
   const txPurchaser = await resolveAccountPurchaserId(tx, account, date);
   if (!arePurchasersCompatible(purchaserId, txPurchaser)) return null;
   return {
@@ -3018,21 +3028,14 @@ async function checkOrderBankProof(
   for (const row of rawTxs) {
     const rowAllocs = allocsByTx.get(row.id) ?? [];
     if (rowAllocs.some((a) => a.purchaseId !== ownPurchaseId)) continue;
-    const acc = accountById.get(row.accountId);
-    const date = txEffectiveDate(row);
-    if (!acc || !date) continue;
-    const txVendor = await resolveTransactionVendor(tx, row, acc);
-    if (txVendor && txVendor.id !== effectiveVendorId) continue;
-    if (
-      !merchantMatchesNames(row.merchant, row.rawDescription, merchantNames)
-    ) {
-      continue;
-    }
-    const charge = await purchaserCompatibleCharge(tx, {
+    // Bank proof always requires the row's merchant text to name the seller.
+    const charge = await sellerCompatibleCharge(tx, {
       row,
-      account: acc,
-      date,
+      account: accountById.get(row.accountId),
+      effectiveVendorId,
       purchaserId,
+      merchantAccepts: () =>
+        merchantMatchesNames(row.merchant, row.rawDescription, merchantNames),
     });
     if (!charge) continue;
     txById.set(row.id, row);
@@ -3199,27 +3202,18 @@ async function tryAttachUnallocatedTransactionsForOrder(
     if (allocatedTxIds.has(row.id)) continue;
     if (bookedShortcodes.has(row.shortcode)) continue;
     if (distinctTxIds.has(row.id)) continue;
-    const acc = accountById.get(row.accountId);
-    const date = txEffectiveDate(row);
-    if (!acc || !date) continue;
-    const txVendor = await resolveTransactionVendor(tx, row, acc);
-    if (txVendor && txVendor.id !== effectiveVendorId) continue;
-    const hasMerchantText = Boolean(
-      row.merchant?.trim() || row.rawDescription?.trim(),
-    );
-    if (
-      !txVendor &&
-      !allPaymentsHaveCardLastFour &&
-      hasMerchantText &&
-      !merchantMatchesNames(row.merchant, row.rawDescription, merchantNames)
-    ) {
-      continue;
-    }
-    const charge = await purchaserCompatibleCharge(tx, {
+    // Attachment trusts a resolved vendor, printed card numbers, or a row
+    // with no merchant text; otherwise the merchant text must name the seller.
+    const charge = await sellerCompatibleCharge(tx, {
       row,
-      account: acc,
-      date,
+      account: accountById.get(row.accountId),
+      effectiveVendorId,
       purchaserId,
+      merchantAccepts: (txVendor) =>
+        txVendor !== null ||
+        allPaymentsHaveCardLastFour ||
+        !(row.merchant?.trim() || row.rawDescription?.trim()) ||
+        merchantMatchesNames(row.merchant, row.rawDescription, merchantNames),
     });
     if (!charge) continue;
     txById.set(row.id, row);
