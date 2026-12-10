@@ -42,7 +42,7 @@ export function rectsOverlap(
  * `2 * halfGap`, or undefined when they are already apart or both locked.
  * `tieDir` breaks coincident centres deterministically.
  */
-export function separatePair(
+function separatePair(
   a: LayoutRect,
   b: LayoutRect,
   halfGap: number,

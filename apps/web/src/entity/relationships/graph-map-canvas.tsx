@@ -28,7 +28,7 @@ import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import {
   edgeHandlesBetween,
-  pairKey,
+  parallelEdgeSlots,
 } from "~/ui/data-ink/graph-flow-primitives";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -941,20 +941,11 @@ export function GraphMapCanvas({
       return [{ edge, source, target }];
     });
 
-    const pairBuckets = new Map<string, number[]>();
-    mapped.forEach((item, index) => {
-      const key = pairKey(item.source, item.target);
-      const bucket = pairBuckets.get(key);
-      if (bucket) bucket.push(index);
-      else pairBuckets.set(key, [index]);
-    });
+    const slots = parallelEdgeSlots(mapped);
 
     const relationshipEdges: GraphFlowEdge[] = mapped.map(
       ({ edge, source, target }, index) => {
-        const bucket = pairBuckets.get(pairKey(source, target)) ?? [index];
-        const slot = bucket.indexOf(index);
-        const parallelCount = bucket.length;
-        const parallelIndex = slot - (parallelCount - 1) / 2;
+        const { parallelIndex, parallelCount } = slots[index]!;
         const handles = edgeHandlesBetween(
           positions[source],
           positions[target],

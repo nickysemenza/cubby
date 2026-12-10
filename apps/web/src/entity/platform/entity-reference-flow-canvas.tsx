@@ -56,7 +56,7 @@ import {
   edgeHandlesBetween,
   GraphDockButton,
   HiddenNodeHandles,
-  pairKey,
+  parallelEdgeSlots,
   parallelEdgeGeometry,
 } from "~/ui/data-ink/graph-flow-primitives";
 import { Button } from "~/ui/primitives/button";
@@ -857,25 +857,14 @@ export function EntityReferenceFlowCanvas({
   }, [graph, positions, selected, onSelect, topology, unhealthyEntities]);
 
   const flowEdges = useMemo<SchemaRelationFlowEdge[]>(() => {
-    const pairBuckets = new Map<string, number[]>();
-    topology.edges.forEach((edge, index) => {
-      const key = pairKey(edge.source, edge.target);
-      const bucket = pairBuckets.get(key);
-      if (bucket) bucket.push(index);
-      else pairBuckets.set(key, [index]);
-    });
+    const slots = parallelEdgeSlots(topology.edges);
 
     return topology.edges.flatMap((edge, index) => {
       const sourceRect = positions[edge.source];
       const targetRect = positions[edge.target];
       if (!sourceRect || !targetRect) return [];
 
-      const bucket = pairBuckets.get(pairKey(edge.source, edge.target)) ?? [
-        index,
-      ];
-      const slot = bucket.indexOf(index);
-      const parallelCount = bucket.length;
-      const parallelIndex = slot - (parallelCount - 1) / 2;
+      const { parallelIndex, parallelCount } = slots[index]!;
       const handles = edgeHandlesBetween(
         sourceRect,
         targetRect,

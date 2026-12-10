@@ -76,7 +76,7 @@ import {
   edgeHandlesBetween,
   GraphDockButton,
   HiddenNodeHandles,
-  pairKey,
+  parallelEdgeSlots,
   parallelEdgeGeometry,
 } from "./graph-flow-primitives";
 
@@ -1135,20 +1135,11 @@ export function DependencyGraphCanvas({
         visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target),
     );
 
-    const buckets = new Map<string, number[]>();
-    visibleEdges.forEach((edge, index) => {
-      const key = pairKey(edge.source, edge.target);
-      const bucket = buckets.get(key);
-      if (bucket) bucket.push(index);
-      else buckets.set(key, [index]);
-    });
+    const slots = parallelEdgeSlots(visibleEdges);
 
     return visibleEdges.map((edge, index) => {
       const edgeId = graphEdgeIdentity(edge);
-      const bucket = buckets.get(pairKey(edge.source, edge.target)) ?? [index];
-      const slot = bucket.indexOf(index);
-      const parallelCount = bucket.length;
-      const parallelIndex = slot - (parallelCount - 1) / 2;
+      const { parallelIndex, parallelCount } = slots[index]!;
       const isCycle =
         edge.kind !== "hierarchy" &&
         cycleSet.has(edge.source) &&

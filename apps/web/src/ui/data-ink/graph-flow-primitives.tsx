@@ -18,8 +18,33 @@ export const HANDLE_POSITIONS: readonly Position[] = [
 ];
 
 /** An order-independent key for the unordered node pair `{a, b}`. */
-export function pairKey(a: string, b: string): string {
+function pairKey(a: string, b: string): string {
   return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+}
+
+/**
+ * Each edge's slot among the edges joining the same node pair, in either
+ * direction. `parallelIndex` is centered on zero so the bundle fans out
+ * symmetrically around the straight path.
+ */
+export function parallelEdgeSlots(
+  edges: ReadonlyArray<{ source: string; target: string }>,
+): Array<{ parallelIndex: number; parallelCount: number }> {
+  const buckets = new Map<string, number[]>();
+  edges.forEach((edge, index) => {
+    const key = pairKey(edge.source, edge.target);
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(index);
+    else buckets.set(key, [index]);
+  });
+  return edges.map((edge, index) => {
+    const bucket = buckets.get(pairKey(edge.source, edge.target)) ?? [index];
+    const parallelCount = bucket.length;
+    return {
+      parallelIndex: bucket.indexOf(index) - (parallelCount - 1) / 2,
+      parallelCount,
+    };
+  });
 }
 
 interface RectLike {
