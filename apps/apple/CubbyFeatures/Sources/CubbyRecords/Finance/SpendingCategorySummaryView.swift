@@ -38,7 +38,7 @@ package extension SpendingCategorySummaryView {
             ForEach(summary.categories, id: \.id) { category in
                 LabeledContent {
                     if !contextOnly, let amount = category.amount {
-                        Text(amount.usd).monospacedDigit()
+                        Text(amount.usdColumn).monospacedDigit()
                     }
                 } label: {
                     NavigationLink(value: Route.entityDetail(.spendingCategory, id: category.id)) {

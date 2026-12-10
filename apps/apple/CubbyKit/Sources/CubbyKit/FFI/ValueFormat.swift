@@ -22,7 +22,13 @@ public enum ValueFormat {
         CubbyFFI.formatMoney(value: value)
     }
 
-    /// USD with explicit precision (`-$5.00`), for digit-aligned columns and sub-cent costs.
+    /// USD for a digit-aligned column (a list rail, a stacked trailing amount): always two
+    /// decimals (`$2,270.00`), as web `fixedCents` table cells.
+    public static func columnCurrency(_ value: Double) -> String {
+        currency(value, minFractionDigits: 2)
+    }
+
+    /// USD with explicit precision (`-$5.00`), for sub-cent costs and other fixed precisions.
     public static func currency(_ value: Double, minFractionDigits: UInt32, maxFractionDigits: UInt32 = 2)
         -> String
     {

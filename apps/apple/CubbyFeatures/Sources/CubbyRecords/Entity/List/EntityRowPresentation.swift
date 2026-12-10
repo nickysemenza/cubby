@@ -335,7 +335,9 @@ package struct EntityRowPresentation: Sendable, Hashable {
         let closed = isClosed(descriptor: descriptor, row: row)
         return (descriptor.presentation.listRail ?? []).prefix(2).compactMap { column in
             guard let field = descriptor.field(column.field) else { return nil }
-            let value = fact(field.key, descriptor: descriptor, row: row)
+            let value = fact(field.key, descriptor: descriptor, row: row).map {
+                aligned($0, descriptor: descriptor, row: row)
+            }
             let day = value.flatMap { railDay(field, fact: $0, row: row) }
             let shown = value.map { fact in
                 day.flatMap { DatePresentation.absolute(of: $0, compact: true) } ?? fact.value
@@ -352,6 +354,21 @@ package struct EntityRowPresentation: Sendable, Hashable {
                 sub: sub.flatMap { isVisibleListFactValue($0) ? $0 : nil },
                 tone: railTone(field, value: value, day: day, closed: closed))
         }
+    }
+
+    /// A rail or trailing slot stacks values as a digit-aligned column, so plain money keeps
+    /// whole-dollar cents there (`$96.00`) as web table cells do. A server-composed label or a
+    /// linked record's name stays as the list worded it.
+    package static func aligned(_ fact: Fact, descriptor: EntityDescriptor, row: EntityRow) -> Fact {
+        guard let field = descriptor.field(fact.id),
+            field.format == "currency" || field.format == "signedCurrency",
+            field.labelPath == nil,
+            EntityFieldValue.reference(in: row.raw, field: field, surface: "list") == nil,
+            let text = EntityFieldValue.text(in: row.raw, field: field, surface: "list", aligned: true)
+        else { return fact }
+        return Fact(
+            id: fact.id, label: fact.label, value: text, isDate: fact.isDate, dateValue: fact.dateValue,
+            inherited: fact.segments.contains(where: \.inherited))
     }
 
     /// Whether the record holds a declared terminal (`closed`) option, such as a done task: its
@@ -406,7 +423,8 @@ package struct EntityRowPresentation: Sendable, Hashable {
             guard let field = descriptor.field(column.field) else { return nil }
             let total =
                 column.total == "sum"
-                ? sums[field.key].flatMap { EntityFieldValue.text(.number($0), field: field) } : nil
+                ? sums[field.key].flatMap { EntityFieldValue.text(.number($0), field: field, aligned: true) }
+                : nil
             return RecordRailCell(
                 id: field.key, label: field.columnHeader, value: total, sub: nil)
         }
