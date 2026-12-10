@@ -216,7 +216,7 @@ struct CountIntent: AppIntent {
 struct IngestMessageIntent: AppIntent {
     static let title: LocalizedStringResource = "Send Message to Cubby"
     static let description = IntentDescription(
-        "Sends a delivery text or Toast receipt link to Cubby. Verification codes and texts from people stay on this iPhone."
+        "Sends a delivery text or Toast receipt link to Cubby. Verification codes and texts from people stay on this device."
     )
     static let supportedModes: IntentModes = .background
 
