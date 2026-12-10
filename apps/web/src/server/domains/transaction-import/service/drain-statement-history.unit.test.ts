@@ -74,21 +74,29 @@ function memoryDrain(options: {
   snapshots: LedgerSnapshot[];
   page: typeof page;
   input?: DrainRunInput;
-  /** What the pre-warm spends on the shared counter. */
-  prewarmSpend?: number;
+  progress?: DrainRunProgress;
+  /** What Phase 1 spends answering the page's questions. */
+  aiSpend?: number;
 }) {
   let committed = {
     input: options.input ?? input,
-    progress,
+    progress: options.progress ?? progress,
     status: "running" as string,
   };
   const saves: { progress: DrainRunProgress; status?: string }[] = [];
   const enqueued: unknown[] = [];
   const selectors: unknown[] = [];
-  /** The order the page reached the pre-warm, the transaction and the judge. */
+  /** The order the page reached Phase 1, the transaction and the judge. */
   const events: string[] = [];
-  const judged: { prewarmed?: Map<string, unknown> }[] = [];
-  const prewarmed = new Map<string, unknown>([["synthetic:v1:subject", {}]]);
+  const judged: { preloaded?: Map<string, unknown> }[] = [];
+  const planned: { selector: unknown; pageSize?: number }[] = [];
+  const prompts = {
+    duplicateSubjects: ["synthetic-duplicate"],
+    p2pSubjects: [],
+    kindSubjects: ["synthetic-kind"],
+  };
+  const resolvedPrompts: unknown[] = [];
+  const preloaded = new Map<string, unknown>([["synthetic:v1:subject", {}]]);
   let working = committed;
   const deps: DrainPageDependencies = {
     transaction: async (_db, work) => {
@@ -120,13 +128,19 @@ function memoryDrain(options: {
     },
     judge: (_db, context) => {
       events.push("judge");
-      judged.push({ prewarmed: context?.prewarmed });
+      judged.push({ preloaded: context?.preloaded });
       return {} as ReturnType<DrainPageDependencies["judge"]>;
     },
-    prewarm: async (_db, request) => {
-      events.push("prewarm");
-      request.spentCostMicros.value += options.prewarmSpend ?? 0;
-      return prewarmed;
+    planAiPrompts: async (_db, selector, request) => {
+      events.push("plan");
+      planned.push({ selector, pageSize: request.pageSize });
+      return prompts;
+    },
+    resolveAiPrompts: async (_db, request, budget) => {
+      events.push("resolve");
+      resolvedPrompts.push(request);
+      budget.spentCostMicros.value += options.aiSpend ?? 0;
+      return preloaded;
     },
     enqueue: async (job) => {
       enqueued.push(job);
@@ -140,7 +154,10 @@ function memoryDrain(options: {
     selectors,
     events,
     judged,
-    prewarmed,
+    planned,
+    prompts,
+    resolvedPrompts,
+    preloaded,
     committed: () => committed,
   };
 }
@@ -244,32 +261,54 @@ describe("executeDrainStatementHistoryPage", () => {
     expect(drain.enqueued).toEqual([]);
   });
 
-  it("pre-warms AI answers before the page transaction and books their spend", async () => {
+  it("plans and resolves AI answers before the money lock and books their spend", async () => {
     const drain = memoryDrain({
       snapshots: [snap("same"), snap("same")],
       page,
-      prewarmSpend: 3_000,
+      progress: { ...progress, aiCostMicros: 500, nextAfter: "STR-AAAAA" },
+      aiSpend: 3_000,
     });
 
     await executeDrainStatementHistoryPage(db, message, drain.deps);
 
-    expect(drain.events).toEqual(["prewarm", "transaction", "judge"]);
-    expect(drain.judged).toEqual([{ prewarmed: drain.prewarmed }]);
-    expect(drain.committed().progress.aiCostMicros).toBe(3_000);
+    expect(drain.events).toEqual(["plan", "resolve", "transaction", "judge"]);
+    // Phase 1 plans exactly the page Phase 2 applies.
+    expect(drain.planned).toEqual([
+      { selector: { accounts: "all", after: "STR-AAAAA" }, pageSize: 25 },
+    ]);
+    expect(drain.selectors).toEqual([{ accounts: "all", after: "STR-AAAAA" }]);
+    expect(drain.resolvedPrompts).toEqual([drain.prompts]);
+    expect(drain.judged).toEqual([{ preloaded: drain.preloaded }]);
+    expect(drain.committed().progress.aiCostMicros).toBe(3_500);
   });
 
-  it("skips the pre-warm when the drain runs without AI", async () => {
+  it("skips Phase 1 when the drain runs without AI", async () => {
     const drain = memoryDrain({
       snapshots: [snap("same"), snap("same")],
       page,
       input: { ...input, ai: false },
-      prewarmSpend: 3_000,
+      aiSpend: 3_000,
     });
 
     await executeDrainStatementHistoryPage(db, message, drain.deps);
 
     expect(drain.events).toEqual(["transaction"]);
     expect(drain.committed().progress.aiCostMicros).toBe(0);
+  });
+
+  it("skips Phase 1 when the AI budget is already spent", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("same"), snap("same")],
+      page,
+      progress: { ...progress, aiCostMicros: input.maxCostMicros },
+      aiSpend: 3_000,
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    expect(drain.events).toEqual(["transaction", "judge"]);
+    expect(drain.judged).toEqual([{ preloaded: undefined }]);
+    expect(drain.committed().progress.aiCostMicros).toBe(input.maxCostMicros);
   });
 
   it("completes the Run when the selection ends", async () => {

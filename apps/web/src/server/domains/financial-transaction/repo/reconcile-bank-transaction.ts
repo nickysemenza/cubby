@@ -41,9 +41,11 @@ import { shiftPlainDate } from "~/lib/household-date";
 import {
   duplicateJudgeSubject,
   isAutoApplyEligible,
+  p2pCounterpartySubject,
   statementKindSubject,
   type BankTriageBudget,
   type BankTriageJudge,
+  type BankTriagePrompts,
   type TriageStatementKind,
 } from "~/server/ai/policy/triage-features";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
@@ -1292,7 +1294,7 @@ type DecisionRow = typeof decision.$inferSelect;
 type ImportDateKind = (typeof transactionImport.$inferSelect)["dateKind"];
 
 /** One head a statement history page reconciles. */
-type BankReconcilePageHead = {
+export type BankReconcilePageHead = {
   occurrenceId: string;
   observationId: string;
   accountId: string;
@@ -2979,6 +2981,11 @@ type AttachOrCreateInput = {
 type BankTriageContext = {
   direction: "inflow" | "outflow";
   clusterKey: string;
+  /**
+   * Whether automatic steps (rules, payment-app handling, the model) may run:
+   * no member kind, caller kind, historical attach-only pass or loan movement.
+   */
+  automatic: boolean;
   /** The model judge, only when automatic triage may run for this row. */
   triage: BankTriageJudge | undefined;
   budget: BankTriageBudget;
@@ -2997,6 +3004,58 @@ type CreatePlan = {
   /** Optional spending category UUID from a matching StandingRule. */
   spendingCategoryId?: string | null;
 };
+
+/** The duplicate judge's question for an ambiguous row and its candidates. */
+function ambiguousDuplicateSubject(
+  input: AttachOrCreateInput,
+  candidates: readonly BankDedupCandidate[],
+): string {
+  const { record } = input;
+  return duplicateJudgeSubject(
+    {
+      date: record.statementDate,
+      amountMinor: input.effectiveAmount,
+      description: input.observationDescription,
+      merchant: record.merchant,
+      source: record.source,
+    },
+    candidates.map((candidate) => ({
+      id: candidate.id,
+      transactionDate: candidate.transactionDate,
+      postedDate: candidate.postedDate,
+      description: candidate.rawDescription,
+      merchant: candidate.merchant,
+      bookedBySources: candidate.owners.map((booked) => booked.source),
+    })),
+  );
+}
+
+/** The counterparty question for a held payment-app row. */
+function heldRowP2pSubject(
+  input: AttachOrCreateInput,
+  direction: BankTriageContext["direction"],
+  app: PaymentAppVendorName,
+): string {
+  return p2pCounterpartySubject({
+    app,
+    direction,
+    amountMinor: input.effectiveAmount,
+    description: input.observationDescription,
+    merchant: input.record.merchant,
+    category: input.record.sourceCategory,
+  });
+}
+
+/** The kind question for a held row on any other account. */
+function heldRowKindSubject(input: AttachOrCreateInput): string {
+  return statementKindSubject({
+    rawDescription: input.observationDescription,
+    merchant: input.record.merchant,
+    sourceCategory: input.record.sourceCategory,
+    accountKind: input.resolvedAccount.identity.kind,
+    amountMinor: input.effectiveAmount,
+  });
+}
 
 /**
  * An ambiguous duplicate the model may settle: a confident attach under the
@@ -3017,23 +3076,7 @@ async function settleAmbiguousDuplicate(
   const { record, effectiveAmount } = input;
   const verdict = context.triage
     ? await context.triage.duplicate(
-        duplicateJudgeSubject(
-          {
-            date: record.statementDate,
-            amountMinor: effectiveAmount,
-            description: input.observationDescription,
-            merchant: record.merchant,
-            source: record.source,
-          },
-          candidates.map((candidate) => ({
-            id: candidate.id,
-            transactionDate: candidate.transactionDate,
-            postedDate: candidate.postedDate,
-            description: candidate.rawDescription,
-            merchant: candidate.merchant,
-            bookedBySources: candidate.owners.map((booked) => booked.source),
-          })),
-        ),
+        ambiguousDuplicateSubject(input, candidates),
         context.budget,
       )
     : null;
@@ -3187,14 +3230,7 @@ async function triageHeldRow(
   };
   if (context.p2pApp) {
     const classification = await context.triage.p2pCounterparty(
-      JSON.stringify({
-        app: context.p2pApp,
-        direction: context.direction,
-        amountMinor: effectiveAmount.toString(),
-        description: input.observationDescription,
-        merchant: record.merchant,
-        category: record.sourceCategory,
-      }),
+      heldRowP2pSubject(input, context.direction, context.p2pApp),
       context.budget,
     );
     if (!classification) return null;
@@ -3236,13 +3272,7 @@ async function triageHeldRow(
   }
 
   const answer = await context.triage.statementKind(
-    statementKindSubject({
-      rawDescription: input.observationDescription,
-      merchant: record.merchant,
-      sourceCategory: record.sourceCategory,
-      accountKind: resolvedAccount.identity.kind,
-      amountMinor: effectiveAmount,
-    }),
+    heldRowKindSubject(input),
     context.budget,
   );
   if (!answer) return null;
@@ -3436,6 +3466,7 @@ async function bankTriageContext(
   const names = accountNames(resolvedAccount);
   return {
     direction,
+    automatic,
     clusterKey: financeClusterKey({
       accountShortcode: resolvedAccount.shortcode,
       descriptor: record.merchant ?? input.observationDescription,
@@ -3466,30 +3497,42 @@ async function bankTriageContext(
   };
 }
 
-async function attachOrCreateBankTransaction(
+/**
+ * Where a row goes before any kind is chosen, read without writing: ignored by
+ * its StandingRule, held as an unproven historical attach, attached to a proven
+ * copy, ignored as a payment-app pass-through, or booked (after the duplicate
+ * judge when `ambiguous` lists candidates).
+ */
+type AttachOrCreateRoute =
+  | {
+      route: "standing_rule_ignore";
+      rule: StandingRuleRecord;
+      reason: SourceTransactionRecordDispositionReason;
+    }
+  | { route: "ownership_conflict" }
+  | {
+      route: "attach";
+      candidate: BankDedupCandidate;
+      rule: BankAttachmentRule;
+    }
+  | { route: "p2p_pass_through"; app: PaymentAppVendorName }
+  | { route: "book"; ambiguous: readonly BankDedupCandidate[] | null };
+
+async function routeAttachOrCreate(
   tx: Database,
   input: AttachOrCreateInput,
-): Promise<ReconcileBankTransactionResult> {
-  const { record, owner, resolvedAccount, options, actor } = input;
-  const pageCache = options?.pageCache;
-  const q = repositoryQueries(tx);
+  context: BankTriageContext,
+): Promise<AttachOrCreateRoute> {
+  const { record, owner, resolvedAccount, options } = input;
+  const { rule } = context;
   // Precedence: a member's kind Decision, then a loan movement class, then an
   // active StandingRule, then the category rules, then the optional model.
-  const context = await bankTriageContext(tx, input);
-  const { rule } = context;
-  if (rule?.outcome.domain === "finance" && rule.outcome.disposition) {
-    await recordStandingRuleHit(tx, rule.id);
-    await ignoreStatementRecord(tx, {
-      record,
-      owner,
-      actor,
+  if (rule?.outcome.domain === "finance" && rule.outcome.disposition)
+    return {
+      route: "standing_rule_ignore",
+      rule,
       reason: rule.outcome.dispositionReason ?? "not_a_purchase",
-      note: `Ignored by standing rule ${rule.shortcode}.`,
-      standingRule: rule.shortcode,
-      pageCache,
-    });
-    return { kind: "skipped", reason: "standing_rule_ignored" };
-  }
+    };
 
   const dedupContext = await loadBankDedupContext(tx, {
     owner,
@@ -3498,29 +3541,52 @@ async function attachOrCreateBankTransaction(
     effectiveAmount: input.effectiveAmount,
     accounts: input.accounts,
     decisions: input.decisions,
-    pageCache,
+    pageCache: options?.pageCache,
   });
   const dedup = evaluateBankDedup(dedupContext);
 
   if (options?.requireHistoricalAttach) {
-    if (dedup.kind !== "attach") {
-      return {
-        kind: "needs_review",
-        sourceRecordId: record.id,
-        reason: "ownership_conflict",
-      };
-    }
-    const stillUnresolved = await q.execute<{ held: boolean }>(sql`
+    if (dedup.kind !== "attach") return { route: "ownership_conflict" };
+    const stillUnresolved = await repositoryQueries(tx).execute<{
+      held: boolean;
+    }>(sql`
       SELECT ${sourceOccurrenceHasUnresolvedHistory(sql`${owner.id}::uuid`, sql`${dedup.candidate.id}::uuid`)} AS held
     `);
-    if (stillUnresolved.rows[0]?.held) {
-      return {
-        kind: "needs_review",
-        sourceRecordId: record.id,
-        reason: "ownership_conflict",
-      };
-    }
+    if (stillUnresolved.rows[0]?.held) return { route: "ownership_conflict" };
   }
+
+  if (dedup.kind === "attach")
+    return { route: "attach", candidate: dedup.candidate, rule: dedup.rule };
+
+  // A payment-app row that mirrors a card or bank charge is the same money.
+  if (
+    context.p2pApp &&
+    (await isP2pPassThrough(tx, {
+      record,
+      resolvedAccount,
+      accounts: input.accounts,
+      effectiveAmount: input.effectiveAmount,
+      vendorName: context.p2pApp,
+      peers: dedupContext.peers,
+    }))
+  )
+    return { route: "p2p_pass_through", app: context.p2pApp };
+
+  return {
+    route: "book",
+    ambiguous: dedup.kind === "ambiguous" ? dedup.candidates : null,
+  };
+}
+
+async function attachOrCreateBankTransaction(
+  tx: Database,
+  input: AttachOrCreateInput,
+): Promise<ReconcileBankTransactionResult> {
+  const { record, owner, resolvedAccount, options, actor } = input;
+  const pageCache = options?.pageCache;
+  const context = await bankTriageContext(tx, input);
+  const { rule } = context;
+  const route = await routeAttachOrCreate(tx, input, context);
 
   const attach = (
     candidate: Pick<BankDedupCandidate, "id" | "shortcode">,
@@ -3537,37 +3603,47 @@ async function attachOrCreateBankTransaction(
       pageCache,
     });
 
-  if (dedup.kind === "attach") return attach(dedup.candidate, dedup.rule);
-
-  // A payment-app row that mirrors a card or bank charge is the same money.
-  if (
-    context.p2pApp &&
-    (await isP2pPassThrough(tx, {
-      record,
-      resolvedAccount,
-      accounts: input.accounts,
-      effectiveAmount: input.effectiveAmount,
-      vendorName: context.p2pApp,
-      peers: dedupContext.peers,
-    }))
-  ) {
-    await ignoreStatementRecord(tx, {
-      record,
-      owner,
-      actor,
-      reason: "duplicate_of_other_source",
-      note: `${context.p2pApp} row mirrors a card or bank charge.`,
-      pageCache,
-    });
-    return { kind: "skipped", reason: "p2p_pass_through" };
+  switch (route.route) {
+    case "standing_rule_ignore":
+      await recordStandingRuleHit(tx, route.rule.id);
+      await ignoreStatementRecord(tx, {
+        record,
+        owner,
+        actor,
+        reason: route.reason,
+        note: `Ignored by standing rule ${route.rule.shortcode}.`,
+        standingRule: route.rule.shortcode,
+        pageCache,
+      });
+      return { kind: "skipped", reason: "standing_rule_ignored" };
+    case "ownership_conflict":
+      return {
+        kind: "needs_review",
+        sourceRecordId: record.id,
+        reason: "ownership_conflict",
+      };
+    case "attach":
+      return attach(route.candidate, route.rule);
+    case "p2p_pass_through":
+      await ignoreStatementRecord(tx, {
+        record,
+        owner,
+        actor,
+        reason: "duplicate_of_other_source",
+        note: `${route.app} row mirrors a card or bank charge.`,
+        pageCache,
+      });
+      return { kind: "skipped", reason: "p2p_pass_through" };
+    case "book":
+      break;
   }
 
-  if (dedup.kind === "ambiguous") {
+  if (route.ambiguous) {
     const settled = await settleAmbiguousDuplicate(
       tx,
       input,
       context,
-      dedup.candidates,
+      route.ambiguous,
       attach,
     );
     if (settled !== "create") return settled;
@@ -3681,6 +3757,242 @@ async function readImportDateKind(
 }
 
 /**
+ * What one statement record needs, read without writing: a dismissal with its
+ * result, a zero-amount ignore, an unmapped-account question, a refresh of its
+ * booked transaction, or the attach-or-create pass. {@link reconcileBankTransaction}
+ * applies it under the money lock; {@link collectBankReconcileAiPrompts} reads
+ * it outside the lock to plan the page's model questions.
+ */
+type BankRecordInspection =
+  | {
+      step: "dismiss";
+      result: Extract<
+        ReconcileBankTransactionResult,
+        { kind: "skipped" | "needs_review" }
+      >;
+    }
+  | {
+      step: "ignore_zero_amount";
+      record: SourceRecordRow;
+      owner: SourceRecordRow;
+    }
+  | {
+      step: "unmapped";
+      record: SourceRecordRow;
+      owner: SourceRecordRow;
+      row: StatementAccountRow;
+      accounts: readonly EnrichedAccount[];
+      ambiguousCandidates: readonly EnrichedAccount[];
+    }
+  | {
+      step: "refresh";
+      record: SourceRecordRow;
+      acceptedTx: FinancialTransactionRow;
+      resolvedAccount: EnrichedAccount;
+      observationDescription: string;
+      dateKind: ImportDateKind;
+      decisions: readonly DecisionRow[];
+    }
+  | {
+      step: "attach_or_create";
+      input: Omit<AttachOrCreateInput, "options" | "actor">;
+    };
+
+/**
+ * Reads one record through the strict current-row guard, account resolution
+ * and effective movement, and says what it needs. Places no write.
+ */
+async function inspectBankRecord(
+  tx: Database,
+  recordId: SourceTransactionRecordId,
+  options: ReconcileBankTransactionOptions | undefined,
+): Promise<BankRecordInspection> {
+  const pageCache = options?.pageCache;
+  const dismiss = (
+    result: Extract<BankRecordInspection, { step: "dismiss" }>["result"],
+  ): BankRecordInspection => ({ step: "dismiss", result });
+
+  const record = await readSourceRecord(tx, recordId, pageCache);
+  if (!record) return dismiss({ kind: "skipped", reason: "not_current" });
+
+  const owner =
+    record.id === record.eventId
+      ? record
+      : await readSourceRecord(tx, record.eventId, pageCache);
+  if (!owner) return dismiss({ kind: "skipped", reason: "not_current" });
+
+  const decisionSubjects = [
+    `bank:${owner.id}`,
+    `sourceTransactionRecord:${owner.id}`,
+    ...(record.id !== owner.id ? [`sourceTransactionRecord:${record.id}`] : []),
+    ...(owner.acceptedTransactionId
+      ? [`financialTransaction:${owner.acceptedTransactionId}`]
+      : []),
+  ];
+  const decisions = await readDecisions(tx, decisionSubjects, pageCache);
+
+  const currentObsChoice = latestDecision(
+    decisions,
+    "assignment",
+    "currentObservationId",
+  );
+  const parsedOverrideObsId =
+    currentObsChoice?.kind === "set" &&
+    typeof currentObsChoice.value === "string" &&
+    uuidSchema.safeParse(currentObsChoice.value).success
+      ? currentObsChoice.value
+      : null;
+  const effectiveCurrentObservationId =
+    parsedOverrideObsId ?? owner.currentObservationId;
+
+  const dispositionChoice = latestDecision(
+    decisions,
+    "assignment",
+    "disposition",
+  );
+  const effectiveDisposition =
+    dispositionChoice?.kind === "set" &&
+    typeof dispositionChoice.value === "string"
+      ? dispositionChoice.value
+      : owner.disposition;
+
+  const guard = evaluateBankRecordCurrentGuard({
+    record,
+    owner,
+    effectiveCurrentObservationId,
+    effectiveDisposition,
+  });
+  if (!guard.current)
+    return dismiss({ kind: "skipped", reason: "not_current" });
+
+  if (decisions.some((d) => d.channel === "rejection" && d.kind === "reject"))
+    return dismiss({ kind: "skipped", reason: "rejected" });
+
+  if (owner.reviewState !== "ready")
+    return dismiss({ kind: "skipped", reason: "review_state_not_ready" });
+
+  // includes-deleted: detect tombstoned accepted transactions so we never recreate money.
+  const [acceptedTx] = owner.acceptedTransactionId
+    ? await repositoryQueries(tx)
+        .select()
+        .from(financialTransaction)
+        .where(eq(financialTransaction.id, owner.acceptedTransactionId))
+        .limit(1)
+    : [];
+
+  if (
+    owner.acceptedTransactionId &&
+    (!acceptedTx ||
+      acceptedTx.deletedAt !== null ||
+      acceptedTx.status === "void")
+  )
+    return dismiss({
+      kind: "skipped",
+      reason: "accepted_transaction_inactive",
+    });
+
+  // A $0.00 row records no money: ignore it instead of holding it open,
+  // unless a member chose to book it.
+  if (
+    !acceptedTx &&
+    isZeroAmountStatementRow(record.providerAmount) &&
+    !options?.kindHint &&
+    !options?.allowSignKind &&
+    !latestDecision(decisions, "assignment", "kind")
+  )
+    return { step: "ignore_zero_amount", record, owner };
+
+  const accounts =
+    options?.preloadedAccounts ?? (await loadLiveEnrichedAccounts(tx));
+  const row = buildStatementRow(record);
+  const accountDecision = latestDecision(decisions, "assignment", "accountId");
+  const accountResolution = resolveDeterministicBankAccount({
+    decidedAccountIdOrCode:
+      accountDecision?.kind === "set" &&
+      typeof accountDecision.value === "string"
+        ? accountDecision.value
+        : null,
+    decisionCleared: accountDecision?.kind === "none",
+    existingTransactionAccountId: acceptedTx?.accountId ?? null,
+    ownerAccountId: owner.accountId,
+    statementRow: row,
+    accounts,
+  });
+
+  if (accountResolution.kind === "unmapped")
+    return {
+      step: "unmapped",
+      record,
+      owner,
+      row,
+      accounts,
+      ambiguousCandidates: accountResolution.ambiguousCandidates,
+    };
+
+  const resolvedAccount = accountResolution.account;
+  const observationDescription = resolveRawDescription(record);
+  const eventObservations = await readEventObservations(
+    tx,
+    owner.id,
+    pageCache,
+  );
+  const movement = statementEffectiveMovement({
+    providerAmountMinor: record.providerAmount,
+    description: observationDescription,
+    merchant: record.merchant,
+    sourceCategory: record.sourceCategory,
+    loan: statementLoanInput(
+      {
+        source: record.source,
+        account: record.accountDescriptor,
+        providerAccountId: row.providerAccountId,
+      },
+      resolvedAccount,
+      accounts,
+      eventObservations,
+    ),
+  });
+  if (movement.reviewReason)
+    return dismiss({
+      kind: "needs_review",
+      sourceRecordId: record.id,
+      reason: movement.reviewReason,
+    });
+
+  const effectiveAmount = movement.effectiveAmountMinor;
+  if (effectiveAmount === 0n)
+    return dismiss({ kind: "skipped", reason: "zero_amount" });
+
+  const dateKind = await readImportDateKind(tx, record.batchId, pageCache);
+
+  if (acceptedTx)
+    return {
+      step: "refresh",
+      record,
+      acceptedTx,
+      resolvedAccount,
+      observationDescription,
+      dateKind,
+      decisions,
+    };
+
+  return {
+    step: "attach_or_create",
+    input: {
+      record,
+      owner,
+      resolvedAccount,
+      accounts,
+      observationDescription,
+      effectiveAmount,
+      movementClass: movement.movementClass,
+      dateKind,
+      decisions,
+    },
+  };
+}
+
+/**
  * Direct transactional replacement for `bankEvent` reconciler (ADR 0036).
  *
  * Serialized under `withMoneyLock`:
@@ -3709,225 +4021,114 @@ export async function reconcileBankTransaction(
   const actor = options?.actor ?? systemActor();
   const pageCache = options?.pageCache;
   return withMoneyLock(db, async (tx) => {
-    const q = repositoryQueries(tx);
     const recordId = parseEntityId("sourceTransactionRecord", sourceRecordId);
-
-    const record = await readSourceRecord(tx, recordId, pageCache);
-
-    if (!record) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "not_current" };
+    const inspected = await inspectBankRecord(tx, recordId, options);
+    switch (inspected.step) {
+      case "dismiss":
+        await dismissOpenNeedsYou(tx, recordId, pageCache);
+        return inspected.result;
+      case "ignore_zero_amount":
+        await ignoreStatementRecord(tx, {
+          record: inspected.record,
+          owner: inspected.owner,
+          actor,
+          reason: "not_a_purchase",
+          note: "Zero-amount statement entry.",
+          pageCache,
+        });
+        return { kind: "skipped", reason: "zero_amount" };
+      case "unmapped":
+        return openUnmappedAccountQuestion(tx, {
+          record: inspected.record,
+          owner: inspected.owner,
+          row: inspected.row,
+          accounts: inspected.accounts,
+          ambiguousCandidates: inspected.ambiguousCandidates,
+          pageCache,
+        });
+      case "refresh":
+        return refreshAcceptedBankTransaction(tx, {
+          record: inspected.record,
+          acceptedTx: inspected.acceptedTx,
+          resolvedAccount: inspected.resolvedAccount,
+          observationDescription: inspected.observationDescription,
+          dateKind: inspected.dateKind,
+          decisions: inspected.decisions,
+          actor,
+          skipDownstream: options?.skipDownstream,
+          pageCache,
+        });
+      case "attach_or_create":
+        return attachOrCreateBankTransaction(tx, {
+          ...inspected.input,
+          options,
+          actor,
+        });
     }
-
-    const owner =
-      record.id === record.eventId
-        ? record
-        : await readSourceRecord(tx, record.eventId, pageCache);
-
-    if (!owner) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "not_current" };
-    }
-
-    const decisionSubjects = [
-      `bank:${owner.id}`,
-      `sourceTransactionRecord:${owner.id}`,
-      ...(record.id !== owner.id
-        ? [`sourceTransactionRecord:${record.id}`]
-        : []),
-      ...(owner.acceptedTransactionId
-        ? [`financialTransaction:${owner.acceptedTransactionId}`]
-        : []),
-    ];
-    const decisions = await readDecisions(tx, decisionSubjects, pageCache);
-
-    const currentObsChoice = latestDecision(
-      decisions,
-      "assignment",
-      "currentObservationId",
-    );
-    const parsedOverrideObsId =
-      currentObsChoice?.kind === "set" &&
-      typeof currentObsChoice.value === "string" &&
-      uuidSchema.safeParse(currentObsChoice.value).success
-        ? currentObsChoice.value
-        : null;
-    const effectiveCurrentObservationId =
-      parsedOverrideObsId ?? owner.currentObservationId;
-
-    const dispositionChoice = latestDecision(
-      decisions,
-      "assignment",
-      "disposition",
-    );
-    const effectiveDisposition =
-      dispositionChoice?.kind === "set" &&
-      typeof dispositionChoice.value === "string"
-        ? dispositionChoice.value
-        : owner.disposition;
-
-    const guard = evaluateBankRecordCurrentGuard({
-      record,
-      owner,
-      effectiveCurrentObservationId,
-      effectiveDisposition,
-    });
-    if (!guard.current) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "not_current" };
-    }
-
-    if (
-      decisions.some((d) => d.channel === "rejection" && d.kind === "reject")
-    ) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "rejected" };
-    }
-
-    if (owner.reviewState !== "ready") {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "review_state_not_ready" };
-    }
-
-    // includes-deleted: detect tombstoned accepted transactions so we never recreate money.
-    const [acceptedTx] = owner.acceptedTransactionId
-      ? await q
-          .select()
-          .from(financialTransaction)
-          .where(eq(financialTransaction.id, owner.acceptedTransactionId))
-          .limit(1)
-      : [];
-
-    if (
-      owner.acceptedTransactionId &&
-      (!acceptedTx ||
-        acceptedTx.deletedAt !== null ||
-        acceptedTx.status === "void")
-    ) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "accepted_transaction_inactive" };
-    }
-
-    // A $0.00 row records no money: ignore it instead of holding it open,
-    // unless a member chose to book it.
-    if (
-      !acceptedTx &&
-      isZeroAmountStatementRow(record.providerAmount) &&
-      !options?.kindHint &&
-      !options?.allowSignKind &&
-      !latestDecision(decisions, "assignment", "kind")
-    ) {
-      await ignoreStatementRecord(tx, {
-        record,
-        owner,
-        actor,
-        reason: "not_a_purchase",
-        note: "Zero-amount statement entry.",
-        pageCache,
-      });
-      return { kind: "skipped", reason: "zero_amount" };
-    }
-
-    const accounts =
-      options?.preloadedAccounts ?? (await loadLiveEnrichedAccounts(tx));
-    const row = buildStatementRow(record);
-    const accountDecision = latestDecision(
-      decisions,
-      "assignment",
-      "accountId",
-    );
-    const accountResolution = resolveDeterministicBankAccount({
-      decidedAccountIdOrCode:
-        accountDecision?.kind === "set" &&
-        typeof accountDecision.value === "string"
-          ? accountDecision.value
-          : null,
-      decisionCleared: accountDecision?.kind === "none",
-      existingTransactionAccountId: acceptedTx?.accountId ?? null,
-      ownerAccountId: owner.accountId,
-      statementRow: row,
-      accounts,
-    });
-
-    if (accountResolution.kind === "unmapped") {
-      return openUnmappedAccountQuestion(tx, {
-        record,
-        owner,
-        row,
-        accounts,
-        ambiguousCandidates: accountResolution.ambiguousCandidates,
-        pageCache,
-      });
-    }
-
-    const resolvedAccount = accountResolution.account;
-    const observationDescription = resolveRawDescription(record);
-    const eventObservations = await readEventObservations(
-      tx,
-      owner.id,
-      pageCache,
-    );
-    const movement = statementEffectiveMovement({
-      providerAmountMinor: record.providerAmount,
-      description: observationDescription,
-      merchant: record.merchant,
-      sourceCategory: record.sourceCategory,
-      loan: statementLoanInput(
-        {
-          source: record.source,
-          account: record.accountDescriptor,
-          providerAccountId: row.providerAccountId,
-        },
-        resolvedAccount,
-        accounts,
-        eventObservations,
-      ),
-    });
-    if (movement.reviewReason) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return {
-        kind: "needs_review",
-        sourceRecordId: record.id,
-        reason: movement.reviewReason,
-      };
-    }
-
-    const effectiveAmount = movement.effectiveAmountMinor;
-    if (effectiveAmount === 0n) {
-      await dismissOpenNeedsYou(tx, recordId, pageCache);
-      return { kind: "skipped", reason: "zero_amount" };
-    }
-
-    const dateKind = await readImportDateKind(tx, record.batchId, pageCache);
-
-    if (acceptedTx) {
-      return refreshAcceptedBankTransaction(tx, {
-        record,
-        acceptedTx,
-        resolvedAccount,
-        observationDescription,
-        dateKind,
-        decisions,
-        actor,
-        skipDownstream: options?.skipDownstream,
-        pageCache,
-      });
-    }
-
-    return attachOrCreateBankTransaction(tx, {
-      record,
-      owner,
-      resolvedAccount,
-      accounts,
-      observationDescription,
-      effectiveAmount,
-      movementClass: movement.movementClass,
-      dateKind,
-      decisions,
-      options,
-      actor,
-    });
   });
+}
+
+/**
+ * Every model question one statement history page would ask, planned outside
+ * the money lock through the same read-only inspection and routing that
+ * {@link reconcileBankTransaction} applies under it. Places no write: a head
+ * that settles without the model (guarded, booked, unmapped, ruled, attached,
+ * a payment-app pass-through, or kind-classified) adds no question. A head
+ * whose duplicate is ambiguous adds the judge's question, and a held one also
+ * adds its kind or counterparty question so a `distinct` verdict still reads
+ * from memory. Heads the page writes before reaching (a copy booked earlier in
+ * the page) may add a question the lock never asks; that only warms the cache.
+ */
+export async function collectBankReconcileAiPrompts(
+  db: Database,
+  heads: readonly (BankReconcilePageHead & { ownershipConflict?: boolean })[],
+  input: {
+    accounts: readonly EnrichedAccount[];
+    standingRules: readonly StandingRuleRecord[];
+  },
+): Promise<BankTriagePrompts> {
+  const prompts: BankTriagePrompts = {
+    duplicateSubjects: [],
+    p2pSubjects: [],
+    kindSubjects: [],
+  };
+  if (heads.length === 0) return prompts;
+  const pageCache = await loadBankReconcilePageCache(db, heads);
+  for (const head of heads) {
+    const options: ReconcileBankTransactionOptions = {
+      preloadedAccounts: input.accounts,
+      standingRules: input.standingRules,
+      requireHistoricalAttach: head.ownershipConflict,
+      pageCache,
+    };
+    const inspected = await inspectBankRecord(
+      db,
+      parseEntityId("sourceTransactionRecord", head.observationId),
+      options,
+    );
+    if (inspected.step !== "attach_or_create") continue;
+    const headInput: AttachOrCreateInput = {
+      ...inspected.input,
+      options,
+      actor: systemActor(),
+    };
+    const context = await bankTriageContext(db, headInput);
+    if (!context.automatic) continue;
+    const route = await routeAttachOrCreate(db, headInput, context);
+    if (route.route !== "book") continue;
+    if (route.ambiguous)
+      prompts.duplicateSubjects.push(
+        ambiguousDuplicateSubject(headInput, route.ambiguous),
+      );
+    const plan = await baseCreatePlan(db, headInput, context.rule);
+    if (plan.createKind.kind !== "hold") continue;
+    if (context.p2pApp)
+      prompts.p2pSubjects.push(
+        heldRowP2pSubject(headInput, context.direction, context.p2pApp),
+      );
+    else prompts.kindSubjects.push(heldRowKindSubject(headInput));
+  }
+  return prompts;
 }
 
 /**

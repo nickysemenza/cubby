@@ -4,6 +4,7 @@ import {
   TRIAGE_DUPLICATE_JUDGE_FEATURE,
   TRIAGE_P2P_COUNTERPARTY_FEATURE,
   TRIAGE_STATEMENT_KIND_FEATURE,
+  p2pCounterpartySubject,
   statementKindSubject,
   type TriageStatementKind,
 } from "~/server/ai/policy/triage-features";
@@ -16,6 +17,7 @@ import {
   HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
+  resolveBankTriagePrompts,
   runAiTriageFunnel,
   SPENDING_AUTO_APPLY_CAP_MINOR,
   type TriageFunnelPorts,
@@ -363,7 +365,7 @@ describe("runAiTriageFunnel concurrency", () => {
 });
 
 describe("createBankTriageJudge", () => {
-  it("serves pre-warmed answers from memory with no query and no call", async () => {
+  it("serves preloaded answers from memory with no query and no call", async () => {
     let reads = 0;
     const { ports, calls } = fakePorts();
     const counting: TriageFunnelPorts = {
@@ -374,13 +376,13 @@ describe("createBankTriageJudge", () => {
       },
     };
     const feature = TRIAGE_STATEMENT_KIND_FEATURE;
-    const prewarmed = new Map<string, unknown>([
+    const preloaded = new Map<string, unknown>([
       [
         `${feature.feature}:${feature.promptVersion}:kind-subject`,
         answer("fee"),
       ],
     ]);
-    const judge = createBankTriageJudge(db, { ports: counting, prewarmed });
+    const judge = createBankTriageJudge(db, { ports: counting, preloaded });
     const budget = { maxCostMicros: 0, spentCostMicros: { value: 0 } };
     expect((await judge.statementKind("kind-subject", budget))?.kind).toBe(
       "fee",
@@ -422,5 +424,115 @@ describe("createBankTriageJudge", () => {
     expect(budget.spentCostMicros.value).toBe(1_400);
     expect(await judge.duplicate("duplicate-subject", budget)).toBeNull();
     expect(TRIAGE_DUPLICATE_JUDGE_FEATURE.tier).toBe("fast");
+  });
+});
+
+describe("p2pCounterpartySubject", () => {
+  it("keeps the stored Answer key's exact JSON shape", () => {
+    expect(
+      p2pCounterpartySubject({
+        app: "Venmo",
+        direction: "outflow",
+        amountMinor: 4_250n,
+        description: "Venmo payment to Robin Example",
+        merchant: null,
+        category: "Transfer",
+      }),
+    ).toBe(
+      '{"app":"Venmo","direction":"outflow","amountMinor":"4250","description":"Venmo payment to Robin Example","merchant":null,"category":"Transfer"}',
+    );
+  });
+});
+
+describe("resolveBankTriagePrompts", () => {
+  const memoKey = (
+    feature: { feature: string; promptVersion: string },
+    subject: string,
+  ) => `${feature.feature}:${feature.promptVersion}:${subject}`;
+
+  it("runs all three funnels at once and preloads every answer for the judge", async () => {
+    const { ports, calls, seen } = slowPorts();
+    const spent = { value: 0 };
+    const preloaded = await resolveBankTriagePrompts(
+      db,
+      {
+        kindSubjects: ["kind-subject"],
+        p2pSubjects: ["p2p-subject"],
+        duplicateSubjects: ["duplicate-subject"],
+      },
+      {
+        maxCostMicros: 10_000,
+        spentCostMicros: spent,
+        concurrency: 1,
+        ports,
+      },
+    );
+    // One question per funnel in flight together: the funnels overlap.
+    expect(seen.maxInFlight).toBe(3);
+    expect(calls).toHaveLength(3);
+    expect(spent.value).toBe(3_000);
+    expect([...preloaded.keys()].sort()).toEqual(
+      [
+        memoKey(TRIAGE_STATEMENT_KIND_FEATURE, "kind-subject"),
+        memoKey(TRIAGE_P2P_COUNTERPARTY_FEATURE, "p2p-subject"),
+        memoKey(TRIAGE_DUPLICATE_JUDGE_FEATURE, "duplicate-subject"),
+      ].sort(),
+    );
+
+    // The judge then answers every planned question from memory.
+    const judge = createBankTriageJudge(db, { ports, preloaded });
+    const budget = { maxCostMicros: 0, spentCostMicros: { value: 0 } };
+    expect((await judge.statementKind("kind-subject", budget))?.kind).toBe(
+      "purchase",
+    );
+    expect(
+      (await judge.p2pCounterparty("p2p-subject", budget))?.counterparty,
+    ).toBe("person");
+    expect((await judge.duplicate("duplicate-subject", budget))?.verdict).toBe(
+      "uncertain",
+    );
+    expect(calls).toHaveLength(3);
+  });
+
+  it("shares one budget's reservations across the three funnels", async () => {
+    const { ports, calls } = slowPorts();
+    const spent = { value: 0 };
+    const preloaded = await resolveBankTriagePrompts(
+      db,
+      {
+        kindSubjects: ["kind-subject"],
+        p2pSubjects: ["p2p-subject"],
+        duplicateSubjects: ["duplicate-subject"],
+      },
+      { maxCostMicros: 2_000, spentCostMicros: spent, ports },
+    );
+    // Two launches reserve the whole ceiling; the third stays over budget.
+    expect(calls).toHaveLength(2);
+    expect(spent.value).toBe(2_000);
+    expect(preloaded.size).toBe(2);
+  });
+
+  it("rethrows a funding stop after in-flight answers are stored", async () => {
+    const { ports, stored } = slowPorts((subject) =>
+      subject === "p2p-subject"
+        ? new WorkDeferredError(
+            "Synthetic funding stop.",
+            new Date(0),
+            "provider_capacity",
+          )
+        : null,
+    );
+    await expect(
+      resolveBankTriagePrompts(
+        db,
+        {
+          kindSubjects: ["kind-subject"],
+          p2pSubjects: ["p2p-subject"],
+          duplicateSubjects: [],
+        },
+        { maxCostMicros: 10_000, spentCostMicros: { value: 0 }, ports },
+      ),
+    ).rejects.toBeInstanceOf(WorkDeferredError);
+    expect(stored.size).toBe(1);
   });
 });

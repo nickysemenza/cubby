@@ -6,6 +6,7 @@ import type { Database } from "~/server/db/database";
 import {
   bankPurchaseReconcileNeeded,
   buildBankReconcilePageCache,
+  collectBankReconcileAiPrompts,
   computeObservationAliasKey,
   decideBankCreateKind,
   dismissOpenNeedsYou,
@@ -1305,5 +1306,29 @@ describe("BankReconcilePageCache", () => {
     const other = transaction(102, { merchant: "Cedar Market" });
     syncPageCacheCreated(cache, book(owner, other), other);
     expect(cache.merchantHistory.has("cedar market")).toBe(false);
+  });
+});
+
+describe("collectBankReconcileAiPrompts", () => {
+  it("plans no question and reads nothing for an empty page", async () => {
+    // Any read would throw on this stand-in database.
+    const untouched = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("Unexpected database read");
+        },
+      },
+    ) as Database;
+    await expect(
+      collectBankReconcileAiPrompts(untouched, [], {
+        accounts: [],
+        standingRules: [],
+      }),
+    ).resolves.toEqual({
+      duplicateSubjects: [],
+      p2pSubjects: [],
+      kindSubjects: [],
+    });
   });
 });

@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import {
   statementHistorySelector,
   statementHistoryOut,
@@ -7,6 +8,7 @@ import { parseShortcodeFor } from "@cubby/shared";
 import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
+import type { BankTriagePrompts } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -19,9 +21,11 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
+  collectBankReconcileAiPrompts,
   loadBankReconcilePageCache,
   loadLiveEnrichedAccounts,
   reconcileBankTransaction,
+  type EnrichedAccount,
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
@@ -65,7 +69,7 @@ export type HistoryReconcileOptions = Omit<
   | "requireHistoricalAttach"
   | "pageCache"
 > & {
-  /** Override the default 100-head page size (e.g. 50 for AI-assisted pages). */
+  /** Override the default 100-head page size (smaller for AI-assisted pages). */
   pageSize?: number;
 };
 
@@ -205,6 +209,229 @@ export async function applyHistoryHeads<H>(
   return { acceptedHeads, skipped };
 }
 
+/** One selected page of statement history and how it was read. */
+type StatementHistoryPage = {
+  /** The live account roster that resolved the page and serves its reconcile. */
+  roster: EnrichedAccount[];
+  heads: HistoryHead[];
+  skipped: Record<string, number>;
+  alreadyBooked: number;
+  nextAfter: HistoryOut["nextAfter"];
+  /** Retained occurrences near the page's heads, for the preview's neighbor check. */
+  readNeighbors(): Promise<HistoryNeighbor[]>;
+};
+
+/**
+ * Selects one page of statement history heads: resolves each scanned
+ * occurrence's account, counts booked and held rows, and returns the heads a
+ * preview counts or an apply reconciles. Apply (no `preview`) scans only open,
+ * ready, unbooked occurrences. Places no write.
+ */
+async function selectStatementHistoryPage(
+  tx: Database,
+  history: Selector,
+  pageSize?: number,
+): Promise<StatementHistoryPage> {
+  const q = repositoryQueries(tx);
+  // One roster serves account resolution here and every head's reconcile.
+  const roster = await loadLiveEnrichedAccounts(tx);
+  const selectedAccount =
+    "accountId" in history
+      ? (roster.find((a) => a.shortcode === history.accountId)?.id ?? null)
+      : null;
+  const selectedDates = sql`true
+    ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
+    ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
+
+  // `filter` narrows `o` (and may read `r`) before the per-row Decision and
+  // history probes, so they run only for the page instead of every
+  // actionable occurrence. Without an `r` predicate Postgres drops the
+  // page CTE's unique `r` join entirely.
+  const currentObservation = sql`LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."eventId"=o.id AND ${notDeleted("r")}`;
+  const readRows = (filter: SQL) =>
+    q.execute<HistoryRow>(sql`
+    WITH page AS MATERIALIZED (
+      SELECT o.id, o.shortcode, o."accountId", o."acceptedTransactionId", o."withdrawnAt",
+        o."supersededByEventId", o."replacementObservationId", o.disposition, o."reviewState",
+        o."currentObservationId"
+      FROM "SourceTransactionRecord" o
+      ${currentObservation}
+      WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
+      ${filter}
+    )
+    SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,
+      r."providerAccountId" AS provider, r."providerData" AS "providerData",
+      r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount,
+      CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
+      account.id IS NOT NULL AS assigned,
+      (o."acceptedTransactionId" IS NOT NULL) AS booked,
+      CASE WHEN o."withdrawnAt" IS NOT NULL THEN 'withdrawn'
+        WHEN o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL THEN ${"superseded"}
+        WHEN o.disposition <> ${"open"} THEN o.disposition
+        WHEN o."reviewState" <> ${"ready"} THEN o."reviewState"
+        WHEN r.id IS NULL THEN 'no_current_observation'
+        WHEN (SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"} THEN ${"rejected"}
+        WHEN ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} THEN ${"ownership_conflict"}
+        END AS reason
+    FROM page o
+    ${currentObservation}
+    LEFT JOIN LATERAL (
+      SELECT d.id, d.value, d.kind FROM "Decision" d
+      WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
+        AND d.channel=${"assignment"} AND d.slot='accountId'
+      ORDER BY d.at DESC, d.id DESC LIMIT 1
+    ) account ON account.kind <> ${"release"}
+    ORDER BY o.shortcode`);
+
+  // Apply only books open, ready, unbooked occurrences; preview also counts the rest.
+  const actionable = history.preview
+    ? sql``
+    : sql`AND o."acceptedTransactionId" IS NULL AND o.disposition = ${"open"}
+        AND o."reviewState" = ${"ready"} AND o."withdrawnAt" IS NULL
+        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
+  const readBatch = async (after: string | null, limit: number) =>
+    (
+      await readRows(
+        sql`AND (${selectedDates}) ${actionable} ${selectedAccountSql(selectedAccount)} ${after ? sql`AND o.shortcode > ${after}` : sql``}
+        ORDER BY o.shortcode LIMIT ${limit}`,
+      )
+    ).rows;
+
+  const resolveAccount = (row: HistoryRow) => {
+    let account = roster.find(
+      (a) => a.id === row.account || a.shortcode === row.account,
+    );
+    if (!account && !row.assigned && row.head) {
+      const match = matchStatementAccount(
+        {
+          source: row.source,
+          descriptor: row.descriptor,
+          providerAccountId: statementProviderAccountId(
+            row.source,
+            row.provider,
+            row.providerData,
+          ),
+          date: row.date,
+        },
+        roster,
+        { recoverDescriptor: true },
+      );
+      if (match.kind === "matched") account = match.account;
+    }
+    return account;
+  };
+
+  const skipped: Record<string, number> = {};
+  let alreadyBooked = 0;
+  const heads: HistoryHead[] = [];
+
+  const visit = (row: HistoryRow): boolean => {
+    const account = resolveAccount(row);
+    if ("accountId" in history && account?.shortcode !== history.accountId)
+      return false;
+    if (row.booked) {
+      alreadyBooked++;
+      return false;
+    }
+    const reason = row.reason ?? (!account ? "unresolved_account" : null);
+    const historicalAttachCandidate =
+      !history.preview && reason === "ownership_conflict";
+    if ((reason && !historicalAttachCandidate) || !account || !row.head) {
+      const key = reason ?? "no_current_observation";
+      skipped[key] = (skipped[key] ?? 0) + 1;
+      return false;
+    }
+    heads.push({
+      occurrenceId: row.id,
+      observationId: row.head,
+      accountId: account.id,
+      code: account.shortcode,
+      date: row.date,
+      source: row.source,
+      amount: row.amount,
+      ownershipConflict: historicalAttachCandidate,
+    });
+    return true;
+  };
+
+  const scan = await scanHistoryPage(
+    readBatch,
+    visit,
+    history.after ?? null,
+    pageSize ? { pageSize } : undefined,
+  );
+
+  const readNeighbors = async (): Promise<HistoryNeighbor[]> => {
+    if (!heads.length) return [];
+    const previewHeads = sql`jsonb_to_recordset(${JSON.stringify(heads)}::jsonb)
+      AS h("occurrenceId" uuid, "accountId" uuid, source text, date date, amount bigint)`;
+    const nearby = await readRows(sql`AND EXISTS (
+        SELECT 1 FROM ${previewHeads}
+        WHERE r."providerAmountMinor" IN (h.amount, -h.amount)
+          AND r."statementDate" BETWEEN h.date - 7 AND h.date + 7)`);
+    // Booked and out-of-range occurrences are neighbors too: a duplicate can
+    // already own a transaction or sit across the selection boundary.
+    return nearby.rows.flatMap((row): HistoryNeighbor[] => {
+      if (!row.head || (!row.booked && row.reason)) return [];
+      const account = resolveAccount(row);
+      return account
+        ? [
+            {
+              occurrenceId: row.id,
+              accountId: account.id,
+              source: row.source,
+              date: row.date,
+              amount: row.amount,
+            },
+          ]
+        : [];
+    });
+  };
+
+  return {
+    roster,
+    heads,
+    skipped,
+    alreadyBooked,
+    nextAfter: scan.nextAfter
+      ? parseShortcodeFor("sourceTransactionRecord", scan.nextAfter)
+      : null,
+    readNeighbors,
+  };
+}
+
+/** A history selector without `preview`, kept per union member. */
+type ApplySelector = Selector extends infer S
+  ? S extends unknown
+    ? Omit<S, "preview">
+    : never
+  : never;
+
+/**
+ * Plans the model questions the next apply page of `history` would ask,
+ * outside the money lock: selects the page exactly as
+ * {@link acceptStatementHistory} does and reads its heads through the bank
+ * reconciler's own read-only inspection. Places no write and no model call.
+ */
+export async function planStatementHistoryAiPrompts(
+  db: Database,
+  history: ApplySelector,
+  options: {
+    pageSize?: number;
+    standingRules: readonly StandingRuleRecord[];
+  },
+): Promise<BankTriagePrompts> {
+  const selected = await selectStatementHistoryPage(
+    db,
+    history,
+    options.pageSize,
+  );
+  return collectBankReconcileAiPrompts(db, selected.heads, {
+    accounts: selected.roster,
+    standingRules: options.standingRules,
+  });
+}
+
 /**
  * Direct transactional statement history acceptance (ADR 0036).
  * Each call handles one page; repeat with `after` set to `nextAfter` until it
@@ -216,140 +443,10 @@ export async function acceptStatementHistory(
   history: Selector,
   reconcileOptions: HistoryReconcileOptions = {},
 ): Promise<HistoryOut> {
+  const { pageSize, ...headReconcileOptions } = reconcileOptions;
   const runPage = async (tx: Database): Promise<HistoryOut> => {
-    const q = repositoryQueries(tx);
-    // One roster serves account resolution here and every head's reconcile.
-    const roster = await loadLiveEnrichedAccounts(tx);
-    const selectedAccount =
-      "accountId" in history
-        ? (roster.find((a) => a.shortcode === history.accountId)?.id ?? null)
-        : null;
-    const selectedDates = sql`true
-      ${history.from ? sql`AND r."statementDate" >= ${history.from}::date` : sql``}
-      ${history.to ? sql`AND r."statementDate" <= ${history.to}::date` : sql``}`;
-
-    // `filter` narrows `o` (and may read `r`) before the per-row Decision and
-    // history probes, so they run only for the page instead of every
-    // actionable occurrence. Without an `r` predicate Postgres drops the
-    // page CTE's unique `r` join entirely.
-    const currentObservation = sql`LEFT JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId" AND r."eventId"=o.id AND ${notDeleted("r")}`;
-    const readRows = (filter: SQL) =>
-      q.execute<HistoryRow>(sql`
-      WITH page AS MATERIALIZED (
-        SELECT o.id, o.shortcode, o."accountId", o."acceptedTransactionId", o."withdrawnAt",
-          o."supersededByEventId", o."replacementObservationId", o.disposition, o."reviewState",
-          o."currentObservationId"
-        FROM "SourceTransactionRecord" o
-        ${currentObservation}
-        WHERE o.id=o."eventId" AND o."retiredAt" IS NULL
-        ${filter}
-      )
-      SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,
-        r."providerAccountId" AS provider, r."providerData" AS "providerData",
-        r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount,
-        CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
-        account.id IS NOT NULL AS assigned,
-        (o."acceptedTransactionId" IS NOT NULL) AS booked,
-        CASE WHEN o."withdrawnAt" IS NOT NULL THEN 'withdrawn'
-          WHEN o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL THEN ${"superseded"}
-          WHEN o.disposition <> ${"open"} THEN o.disposition
-          WHEN o."reviewState" <> ${"ready"} THEN o."reviewState"
-          WHEN r.id IS NULL THEN 'no_current_observation'
-          WHEN (SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"} THEN ${"rejected"}
-          WHEN ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} THEN ${"ownership_conflict"}
-          END AS reason
-      FROM page o
-      ${currentObservation}
-      LEFT JOIN LATERAL (
-        SELECT d.id, d.value, d.kind FROM "Decision" d
-        WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
-          AND d.channel=${"assignment"} AND d.slot='accountId'
-        ORDER BY d.at DESC, d.id DESC LIMIT 1
-      ) account ON account.kind <> ${"release"}
-      ORDER BY o.shortcode`);
-
-    // Apply only books open, ready, unbooked occurrences; preview also counts the rest.
-    const actionable = history.preview
-      ? sql``
-      : sql`AND o."acceptedTransactionId" IS NULL AND o.disposition = ${"open"}
-          AND o."reviewState" = ${"ready"} AND o."withdrawnAt" IS NULL
-          AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
-    const readBatch = async (after: string | null, limit: number) =>
-      (
-        await readRows(
-          sql`AND (${selectedDates}) ${actionable} ${selectedAccountSql(selectedAccount)} ${after ? sql`AND o.shortcode > ${after}` : sql``}
-          ORDER BY o.shortcode LIMIT ${limit}`,
-        )
-      ).rows;
-
-    const resolveAccount = (row: HistoryRow) => {
-      let account = roster.find(
-        (a) => a.id === row.account || a.shortcode === row.account,
-      );
-      if (!account && !row.assigned && row.head) {
-        const match = matchStatementAccount(
-          {
-            source: row.source,
-            descriptor: row.descriptor,
-            providerAccountId: statementProviderAccountId(
-              row.source,
-              row.provider,
-              row.providerData,
-            ),
-            date: row.date,
-          },
-          roster,
-          { recoverDescriptor: true },
-        );
-        if (match.kind === "matched") account = match.account;
-      }
-      return account;
-    };
-
-    const skipped: Record<string, number> = {};
-    let alreadyBooked = 0;
-    const heads: HistoryHead[] = [];
-
-    const visit = (row: HistoryRow): boolean => {
-      const account = resolveAccount(row);
-      if ("accountId" in history && account?.shortcode !== history.accountId)
-        return false;
-      if (row.booked) {
-        alreadyBooked++;
-        return false;
-      }
-      const reason = row.reason ?? (!account ? "unresolved_account" : null);
-      const historicalAttachCandidate =
-        !history.preview && reason === "ownership_conflict";
-      if ((reason && !historicalAttachCandidate) || !account || !row.head) {
-        const key = reason ?? "no_current_observation";
-        skipped[key] = (skipped[key] ?? 0) + 1;
-        return false;
-      }
-      heads.push({
-        occurrenceId: row.id,
-        observationId: row.head,
-        accountId: account.id,
-        code: account.shortcode,
-        date: row.date,
-        source: row.source,
-        amount: row.amount,
-        ownershipConflict: historicalAttachCandidate,
-      });
-      return true;
-    };
-
-    const scan = await scanHistoryPage(
-      readBatch,
-      visit,
-      history.after ?? null,
-      reconcileOptions.pageSize
-        ? { pageSize: reconcileOptions.pageSize }
-        : undefined,
-    );
-    const nextAfter = scan.nextAfter
-      ? parseShortcodeFor("sourceTransactionRecord", scan.nextAfter)
-      : null;
+    const { roster, heads, skipped, alreadyBooked, nextAfter, readNeighbors } =
+      await selectStatementHistoryPage(tx, history, pageSize);
 
     if (history.preview) {
       const previewAccounts: NonNullable<HistoryOut["preview"]>["accounts"] =
@@ -373,31 +470,7 @@ export async function acceptStatementHistory(
               },
             ]),
         );
-      const previewHeads = sql`jsonb_to_recordset(${JSON.stringify(heads)}::jsonb)
-        AS h("occurrenceId" uuid, "accountId" uuid, source text, date date, amount bigint)`;
-      const nearby: { rows: HistoryRow[] } = heads.length
-        ? await readRows(sql`AND EXISTS (
-            SELECT 1 FROM ${previewHeads}
-            WHERE r."providerAmountMinor" IN (h.amount, -h.amount)
-              AND r."statementDate" BETWEEN h.date - 7 AND h.date + 7)`)
-        : { rows: [] };
-      // Booked and out-of-range occurrences are neighbors too: a duplicate can
-      // already own a transaction or sit across the selection boundary.
-      const neighbors = nearby.rows.flatMap((row): HistoryNeighbor[] => {
-        if (!row.head || (!row.booked && row.reason)) return [];
-        const account = resolveAccount(row);
-        return account
-          ? [
-              {
-                occurrenceId: row.id,
-                accountId: account.id,
-                source: row.source,
-                date: row.date,
-                amount: row.amount,
-              },
-            ]
-          : [];
-      });
+      const neighbors = await readNeighbors();
       for (const head of heads) {
         const counts = previewAccounts[head.code]!;
         const flags = previewNeighborFlags(head, neighbors);
@@ -417,6 +490,7 @@ export async function acceptStatementHistory(
       };
     }
 
+    const q = repositoryQueries(tx);
     const actorKind =
       actor.channel === "system"
         ? ("system" as const)
@@ -425,7 +499,6 @@ export async function acceptStatementHistory(
           : ("member" as const);
     const actorId = actor.agentId ?? actor.userId;
 
-    const { pageSize: _pageSize, ...headReconcileOptions } = reconcileOptions;
     // One prefetch serves every head's reads; reconcile keeps it in step.
     const pageCache = await loadBankReconcilePageCache(tx, heads);
     let attached = 0;
