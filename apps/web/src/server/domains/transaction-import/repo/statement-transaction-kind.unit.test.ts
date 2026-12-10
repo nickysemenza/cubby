@@ -192,6 +192,149 @@ describe("statementTransactionKind", () => {
     },
   );
 
+  it.each([
+    ["Withdrawal", "Cash & ATM", 120],
+    ["Instant Transfer", "Other", 75],
+    ["Transfer to Bank", null, 40],
+    ["Add Money", "Cash & ATM", -60],
+  ])(
+    "reads a stored-value %s row as an account transfer",
+    (rawDescription, sourceCategory, amount) => {
+      expect(
+        statementTransactionKind({
+          sourceCategory,
+          amount,
+          accountKind: "stored_value",
+          rawDescription,
+        }),
+      ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+    },
+  );
+
+  it("leaves stored-value 'Money received' as sign-only so peer payments are not forced into transfers", () => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: null,
+        amount: -120,
+        accountKind: "stored_value",
+        rawDescription: "Money received",
+      }),
+    ).toEqual({ kind: "refund", kindSource: "sign" });
+  });
+
+  it.each([
+    "REQUESTED TRANSFER TO SYNTHETIC SAVINGS",
+    "ONLINE TRANSFER FROM CHECKING XXXX0000",
+    "TRANSFER TO SYNTHETIC BANK",
+  ])("reads the bank self-transfer %s as an account transfer", (desc) => {
+    for (const amount of [300, -300])
+      expect(
+        statementTransactionKind({
+          sourceCategory: "Shopping",
+          amount,
+          accountKind: "bank_account",
+          rawDescription: desc,
+        }),
+      ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+  });
+
+  it.each([
+    ["VENMO CASHOUT", "Venmo", "Other"],
+    ["APPLE CASH TRANSFER", null, null],
+    ["PAYPAL", "PayPal", "Uncategorized"],
+    ["CASH APP DEPOSIT SYNTHETIC", "Cash App Deposit", "Transfers"],
+  ])(
+    "reads a bank inflow from %s as a payment-app cash-out",
+    (rawDescription, merchant, sourceCategory) => {
+      expect(
+        statementTransactionKind({
+          sourceCategory,
+          amount: -85,
+          accountKind: "bank_account",
+          rawDescription,
+          merchant,
+        }),
+      ).toEqual({ kind: "account_transfer", kindSource: "rule" });
+    },
+  );
+
+  it("leaves a payment-app row naming a seller, or under a spending category, alone", () => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Other",
+        amount: -85,
+        accountKind: "bank_account",
+        rawDescription: "PAYPAL *SYNTHETIC GOODS",
+        merchant: "Synthetic Goods",
+      }),
+    ).toEqual({ kind: "refund", kindSource: "sign" });
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Shopping",
+        amount: -85,
+        accountKind: "bank_account",
+        rawDescription: "VENMO CASHOUT",
+        merchant: "Venmo",
+      }),
+    ).toEqual({ kind: "refund", kindSource: "sign" });
+  });
+
+  it.each([
+    "IRS USATAXPYMT SYNTHETIC",
+    "INTERNAL REVENUE SERVICE",
+    "FRANCHISE TAX BO PAYMENTS",
+  ])("books the tax payment %s as a purchase with no category", (desc) => {
+    expect(
+      statementTransactionKind({
+        sourceCategory: null,
+        amount: 1200,
+        accountKind: "bank_account",
+        rawDescription: desc,
+      }),
+    ).toEqual({ kind: "purchase", kindSource: "rule" });
+    // A tax refund coming in is not spending.
+    expect(
+      statementTransactionKind({
+        sourceCategory: null,
+        amount: -1200,
+        accountKind: "bank_account",
+        rawDescription: desc,
+      }).kindSource,
+    ).toBe("sign");
+  });
+
+  it.each(["Shopping", "Clothing", "Groceries", "Restaurants & Bars", "Home"])(
+    "reads a credit-card inflow under %s as a retail refund",
+    (sourceCategory) => {
+      expect(
+        statementTransactionKind({
+          sourceCategory,
+          amount: -42,
+          accountKind: "credit_card",
+          rawDescription: "SYNTHETIC OUTFITTERS RETURN",
+        }),
+      ).toEqual({ kind: "refund", kindSource: "rule" });
+    },
+  );
+
+  it("keeps a generic card credit and a bank credit under a spending category for a label", () => {
+    for (const sourceCategory of ["Other", "Uncategorized", "Miscellaneous"])
+      expect(
+        statementTransactionKind({
+          sourceCategory,
+          amount: -42,
+          accountKind: "credit_card",
+        }),
+      ).toEqual({ kind: "refund", kindSource: "sign" });
+    expect(
+      statementTransactionKind({
+        sourceCategory: "Shopping",
+        amount: -42,
+        accountKind: "bank_account",
+      }),
+    ).toEqual({ kind: "refund", kindSource: "sign" });
+  });
+
   it("never books an unclassified loan movement as spending", () => {
     for (const movementClass of [undefined, "loan_unknown"] as const)
       for (const sourceCategory of [null, "Groceries", "Mortgage & Rent"])

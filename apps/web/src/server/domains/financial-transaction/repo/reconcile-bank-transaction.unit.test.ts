@@ -1597,15 +1597,28 @@ describe("book-always ambiguous duplicates", () => {
       targetTransactionId: sameSource.id,
     });
     expect(attached).toEqual([]);
-    expect(settled).toEqual({ create: "assumed" });
+    // Two same-source rows are two real charges: existence is not a guess.
+    expect(settled).toEqual({ create: "inferred" });
   });
 
   it("attaches only to a cross-source fungible twin in fallback", async () => {
     const own = twin("02", "copilot", SNAPSHOT);
     const other = twin("03", "monarch", "00000000-0000-4000-8000-000000000e08");
-    expect((await settle([own], null)).settled).toEqual({ create: "assumed" });
+    expect((await settle([own], null)).settled).toEqual({ create: "inferred" });
     const { attached } = await settle([own, other], null);
     expect(attached).toEqual([other.id]);
+  });
+
+  it("stays assumed when a cross-source candidate could not be matched", async () => {
+    const own = twin("04", "copilot", SNAPSHOT);
+    const unmatched = {
+      ...twin("05", "monarch", "00000000-0000-4000-8000-000000000e07"),
+      merchant: "Saltmarsh Cafe",
+      rawDescription: "SALTMARSH CAFE",
+    };
+    const { settled, attached } = await settle([own, unmatched], null);
+    expect(attached).toEqual([]);
+    expect(settled).toEqual({ create: "assumed" });
   });
 });
 
@@ -1667,5 +1680,15 @@ describe("assumed booking signal", () => {
       },
     });
     expect(alert?.metadata).not.toHaveProperty("missingFact");
+  });
+
+  it("opens a quiet missing fact, never an alert, for a large inflow", () => {
+    const deposit = signal(-60_000n);
+    expect(deposit).toMatchObject({
+      dedupeKey: `missing-fact:row:${transaction.id}`,
+      urgency: "missing_fact",
+      metadata: { missingFact: { materialityMinor: 60_000 } },
+    });
+    expect(deposit?.metadata).not.toHaveProperty("anomaly");
   });
 });
