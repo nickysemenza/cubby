@@ -29,6 +29,8 @@ import {
 } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 
+import { pkUuid } from "~/server/db/schema-primitives";
+
 import { sqlEnumConstant } from "../sql-enum";
 
 const enumCheck = <const V extends Record<string, string>>(
@@ -56,9 +58,7 @@ const createdAt = () =>
 export const decision = pgTable(
   "Decision",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     channel: text("channel").$type<DecisionChannel>().notNull(),
     subject: text("subject").notNull(),
     slot: text("slot").notNull(),

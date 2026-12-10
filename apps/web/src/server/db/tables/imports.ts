@@ -29,6 +29,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 import {
   email,
   expense,
@@ -46,9 +47,7 @@ import { sqlEnumList } from "../sql-enum";
 export const importSourceClaim = pgTable(
   "ImportSourceClaim",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     vendorAccountId: uuid("vendorAccountId").$type<EntityId<"vendorAccount">>(),
     kind: text("kind").notNull(),
@@ -57,11 +56,7 @@ export const importSourceClaim = pgTable(
     canonicalClaimId: uuid("canonicalClaimId"),
     firstRunId: uuid("firstRunId").notNull().$type<EntityId<"run">>(),
     lastRunId: uuid("lastRunId").notNull().$type<EntityId<"run">>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -137,9 +132,7 @@ export const importSourceClaim = pgTable(
 export const sourceOrderObservation = pgTable(
   "SourceOrderObservation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     sourceClaimId: uuid("sourceClaimId"),
     orderScopeKey: text("orderScopeKey"),
     orderKey: text("orderKey").notNull(),
@@ -304,9 +297,7 @@ export const sourceOrderObservation = pgTable(
 export const importSourceOrder = pgTable(
   "ImportSourceOrder",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     sourceClaimId: uuid("sourceClaimId").notNull(),
     orderKey: text("orderKey").notNull(),
     purchaseId: uuid("purchaseId").$type<PurchaseId>(),
@@ -314,11 +305,7 @@ export const importSourceOrder = pgTable(
     outputFingerprint: text("outputFingerprint").notNull(),
     originalOrder: jsonb("originalOrder").$type<AcceptedSourceOrder>(),
     acceptedObservationId: uuid("acceptedObservationId"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -373,9 +360,7 @@ export const importSourceOrder = pgTable(
 export const importSourceProduct = pgTable(
   "ImportSourceProduct",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     sourceOrderId: uuid("sourceOrderId").notNull(),
     lineIndex: integer("lineIndex").notNull(),
     expenseId: uuid("expenseId").$type<ExpenseId>(),
@@ -433,9 +418,7 @@ export const importSourceProduct = pgTable(
 export const purchasePaymentEvidence = pgTable(
   "PurchasePaymentEvidence",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     purchaseId: uuid("purchaseId").$type<PurchaseId>(),
     sourceClaimId: uuid("sourceClaimId"),
     orderObservationId: uuid("orderObservationId"),
@@ -447,11 +430,7 @@ export const purchasePaymentEvidence = pgTable(
       .default("unknown"),
     description: text("description"),
     evidenceIndex: integer("evidenceIndex").notNull(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -521,9 +500,7 @@ export const purchasePaymentEvidence = pgTable(
 export const importPreparedOrder = pgTable(
   "ImportPreparedOrder",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     runId: uuid("runId").notNull().$type<EntityId<"run">>(),
     vendorId: uuid("vendorId").$type<VendorId>(),
     targetPurchaseId: uuid("targetPurchaseId").$type<PurchaseId>(),
@@ -626,9 +603,7 @@ export const importPreparedOrder = pgTable(
 export const importPreparedLine = pgTable(
   "ImportPreparedLine",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     preparedOrderId: uuid("preparedOrderId").notNull(),
     stableLineId: text("stableLineId").notNull(),
     position: integer("position").notNull(),

@@ -39,6 +39,11 @@ import {
 import { z } from "zod";
 
 import {
+  baseTimestamps,
+  pkUuid,
+  softDeletedAt,
+} from "~/server/db/schema-primitives";
+import {
   ingredient,
   ledgerParty,
   meal,
@@ -53,21 +58,15 @@ const mealFoodSourceKind = z.enum(["ingredient", "product", "manual"]);
 export const productUnitMappings = pgTable(
   "ProductUnitMapping",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     productId: uuid("productId").notNull().$type<ProductId>(),
     aValue: doublePrecision("aValue").notNull(),
     aUnit: text("aUnit").notNull(),
     bValue: doublePrecision("bValue").notNull(),
     bUnit: text("bUnit").notNull(),
     source: text("source"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -128,17 +127,11 @@ export const productConversionCoverage = pgTable(
 export const recipeSection = pgTable(
   "RecipeSection",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     recipeId: uuid("recipeId").notNull().$type<RecipeId>(),
     name: text("name"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
     instructions: jsonb("instructions")
       .notNull()
       .$type<StoredRecipeInstruction[]>()
@@ -161,9 +154,7 @@ export const recipeSection = pgTable(
 export const recipeSectionIngredient = pgTable(
   "RecipeSectionIngredient",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     recipeSectionId: uuid("recipeSectionId").notNull(),
     ingredientId: uuid("ingredientId").notNull().$type<IngredientId>(),
     amounts: jsonb("amounts")
@@ -182,12 +173,8 @@ export const recipeSectionIngredient = pgTable(
     parseQuality: jsonb("parseQuality").$type<StoredParseQuality>(),
     retainedFraction: doublePrecision("retainedFraction"),
     sortOrder: integer("sortOrder"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     check(
@@ -231,9 +218,7 @@ export const recipeSectionIngredient = pgTable(
 export const recipeSectionIngredientOption = pgTable(
   "RecipeSectionIngredientOption",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     recipeSectionIngredientId: uuid("recipeSectionIngredientId").notNull(),
     sortOrder: integer("sortOrder").notNull().default(0),
     ingredientId: uuid("ingredientId").notNull().$type<IngredientId>(),
@@ -243,12 +228,8 @@ export const recipeSectionIngredientOption = pgTable(
       .default(sql`'[]'::jsonb`),
     quantity: jsonb("quantity").$type<StoredIngredientQuantity>(),
     modifier: text("modifier"),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -303,12 +284,8 @@ export const mealRecipe = pgTable(
     estimatedYieldGrams: integer("estimatedYieldGrams"),
     actualYieldGrams: integer("actualYieldGrams"),
     decisions: jsonb("decisions").$type<RecipeDecisions>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -351,12 +328,8 @@ export const mealRecipePortion = pgTable(
     amountValue: doublePrecision("amountValue").notNull(),
     amountUnit: text("amountUnit").notNull(),
     confirmedAt: timestamp("confirmedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -429,12 +402,8 @@ export const mealFoodEntry = pgTable(
     amountUnit: text("amountUnit"),
     name: text("name"),
     nutrients: jsonb("nutrients").$type<MealFoodNutrients>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({

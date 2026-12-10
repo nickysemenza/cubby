@@ -1,5 +1,5 @@
 import type { DeviceId } from "@cubby/schemas/identifiers";
-import { getTableName, sql } from "drizzle-orm";
+import { getTableName } from "drizzle-orm";
 import {
   type PgTableExtraConfigValue,
   foreignKey,
@@ -11,6 +11,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import { pkUuid } from "~/server/db/schema-primitives";
 import { device } from "~/server/generated/entity-table-definitions.gen";
 
 /**
@@ -21,9 +22,7 @@ import { device } from "~/server/generated/entity-table-definitions.gen";
 export const deviceMachineKey = pgTable(
   "DeviceMachineKey",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     deviceId: uuid("deviceId").notNull().$type<DeviceId>(),
     machineKey: text("machineKey").notNull(),
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),

@@ -28,6 +28,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import { pkUuid } from "~/server/db/schema-primitives";
 import {
   email,
   expense,
@@ -43,9 +44,7 @@ import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 export const shipmentPackageObservation = pgTable(
   "ShipmentPackageObservation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     scopeKey: text("scopeKey").notNull(),
     sourceKey: text("sourceKey").notNull(),
     packageKey: text("packageKey").notNull(),
@@ -74,9 +73,7 @@ export const shipmentIdentityLock = pgTable(
 export const shipmentSourceCapture = pgTable(
   "ShipmentSourceCapture",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     sourceKey: text("sourceKey").notNull(),
     checksum: text("checksum").notNull(),
     originalContent: jsonb("originalContent").$type<RetainedMailContent>(),
@@ -143,9 +140,7 @@ export const shipmentSourceCapture = pgTable(
 export const shipmentSourcePackage = pgTable(
   "ShipmentSourcePackage",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
     sourceKey: text("sourceKey").notNull(),
     packageKey: text("packageKey").notNull(),
@@ -175,9 +170,7 @@ export const shipmentSourcePackage = pgTable(
 export const shipmentObservation = pgTable(
   "ShipmentObservation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
     sourceCaptureId: uuid("sourceCaptureId").notNull(),
     sourceKey: text("sourceKey").notNull(),
@@ -251,9 +244,7 @@ export const shipmentObservation = pgTable(
 export const shipmentObservationCapture = pgTable(
   "ShipmentObservationCapture",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     observationId: uuid("observationId").notNull(),
     captureId: uuid("captureId").notNull(),
     firstSeenAt: timestamp("firstSeenAt", { mode: "date" }).notNull(),
@@ -297,9 +288,7 @@ export const shipmentObservationCapture = pgTable(
 export const shipmentItem = pgTable(
   "ShipmentItem",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
     productId: uuid("productId").notNull().$type<EntityId<"product">>(),
     expenseId: uuid("expenseId").$type<EntityId<"expense">>(),
@@ -339,9 +328,7 @@ export const shipmentItem = pgTable(
 export const shipmentTrackingLink = pgTable(
   "ShipmentTrackingLink",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     emailId: uuid("emailId").$type<EntityId<"email">>(),
     shipmentId: uuid("shipmentId").$type<ShipmentId>(),
     purchaseId: uuid("purchaseId").$type<EntityId<"purchase">>(),

@@ -19,8 +19,13 @@ import {
   text,
   timestamp,
   uniqueIndex,
-  uuid,
 } from "drizzle-orm/pg-core";
+
+import {
+  baseTimestamps,
+  pkUuid,
+  softDeletedAt,
+} from "~/server/db/schema-primitives";
 
 import { sqlEnumList } from "../sql-enum";
 
@@ -32,9 +37,7 @@ import { sqlEnumList } from "../sql-enum";
 export const standingRule = pgTable(
   "StandingRule",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     shortcode: text("shortcode").notNull(),
     domain: text("domain").$type<StandingRuleDomain>().notNull(),
     status: text("status")
@@ -52,12 +55,8 @@ export const standingRule = pgTable(
     confidence: doublePrecision("confidence"),
     hitCount: integer("hitCount").notNull().default(0),
     lastMatchedAt: timestamp("lastMatchedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-    deletedAt: timestamp("deletedAt", { mode: "date" }),
+    ...baseTimestamps(),
+    ...softDeletedAt(),
   },
   (table) => [
     uniqueIndex("StandingRule_shortcode_uidx").on(table.shortcode),

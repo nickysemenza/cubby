@@ -54,6 +54,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
+import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 import {
   deviceInstall,
   image,
@@ -92,9 +93,7 @@ const runControlActionStored = z.enum([
 export const photoRunImage = pgTable(
   "PhotoRunImage",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     runId: uuid("runId").notNull().$type<RunId>(),
     imageId: uuid("imageId").notNull().$type<ImageId>(),
     workKey: text("workKey").notNull().default(""),
@@ -112,11 +111,7 @@ export const photoRunImage = pgTable(
     deviceWorkAttempts: integer("deviceWorkAttempts").notNull().default(0),
     deviceWorkError: text("deviceWorkError"),
     deviceWorkUpdatedAt: timestamp("deviceWorkUpdatedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -157,9 +152,7 @@ export const photoRunImage = pgTable(
 export const runOperation = pgTable(
   "RunOperation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     executor: jsonb("executor").$type<ActivityExecutor>(),
     runId: uuid("runId").notNull().$type<EntityId<"run">>(),
     operationId: text("operationId").notNull(),
@@ -170,11 +163,7 @@ export const runOperation = pgTable(
     error: text("error"),
     startedAt: timestamp("startedAt", { mode: "date" }).notNull().defaultNow(),
     completedAt: timestamp("completedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -236,9 +225,7 @@ export const runOperation = pgTable(
 export const photoGroupProposal = pgTable(
   "PhotoGroupProposal",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     runId: uuid("runId").notNull().$type<RunId>(),
     groupKey: text("groupKey").notNull(),
     state: text("state")
@@ -271,11 +258,7 @@ export const photoGroupProposal = pgTable(
     conflictProductIds: jsonb("conflictProductIds").$type<string[]>(),
     lastError: text("lastError"),
     committedAt: timestamp("committedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -366,9 +349,7 @@ export const photoGroupProposal = pgTable(
 export const runControlEvent = pgTable(
   "RunControlEvent",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     runId: uuid("runId").notNull().$type<EntityId<"run">>(),
     action: text("action").notNull(),
     controllerUserId: text("controllerUserId").notNull().$type<UserId>(),
@@ -401,9 +382,7 @@ export const runControlEvent = pgTable(
 export const runPushRegistration = pgTable(
   "RunPushRegistration",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     runId: uuid("runId").notNull().$type<RunId>(),
     deviceId: uuid("deviceId").notNull().$type<DeviceInstallId>(),
     kind: text("kind").notNull().$type<RunPushKind>(),
@@ -414,11 +393,7 @@ export const runPushRegistration = pgTable(
     lastSentAt: timestamp("lastSentAt", { mode: "date" }),
     lastError: text("lastError"),
     endedAt: timestamp("endedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -465,9 +440,7 @@ export const runPushRegistration = pgTable(
 export const runStep = pgTable(
   "RunStep",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     runId: uuid("runId").notNull().$type<RunId>(),
     key: text("key").notNull(),
     label: text("label").notNull(),
@@ -488,11 +461,7 @@ export const runStep = pgTable(
     meta: jsonb("meta").$type<RunStepMeta>(),
     startedAt: timestamp("startedAt", { mode: "date" }),
     endedAt: timestamp("endedAt", { mode: "date" }),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -517,9 +486,7 @@ export const runStep = pgTable(
 export const deviceAlertDelivery = pgTable(
   "DeviceAlertDelivery",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     deviceId: uuid("deviceId").notNull().$type<DeviceInstallId>(),
     auditId: uuid("auditId").notNull(),
     creationKey: text("creationKey").notNull(),

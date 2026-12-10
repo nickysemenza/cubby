@@ -47,6 +47,7 @@ const emailClassificationApplication = z.enum([
   "applied",
   "unverified",
 ]);
+import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 import {
   email,
   image,
@@ -55,14 +56,12 @@ import {
   vendor,
 } from "~/server/generated/entity-table-definitions.gen";
 
-import { aiUsage } from "../retained-tables";
+import { aiUsage } from "./ai-usage";
 
 export const emailCandidateObservation = pgTable(
   "EmailCandidateObservation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     emailId: uuid("emailId").notNull().$type<EntityId<"email">>(),
     runId: uuid("runId").$type<EntityId<"run">>(),
     preview: jsonb("preview").notNull().$type<EmailCandidatePreview>(),
@@ -107,9 +106,7 @@ export const emailCandidateObservation = pgTable(
 export const emailClassificationObservation = pgTable(
   "EmailClassificationObservation",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     emailId: uuid("emailId").notNull().$type<EntityId<"email">>(),
     runId: uuid("runId").$type<EntityId<"run">>(),
     checksum: text("checksum"),
@@ -207,9 +204,7 @@ export const emailClassificationObservation = pgTable(
 export const emailRetrievalFailure = pgTable(
   "EmailRetrievalFailure",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     emailId: uuid("emailId").notNull().$type<EntityId<"email">>(),
     runId: uuid("runId").$type<EntityId<"run">>(),
     httpStatus: integer("httpStatus"),
@@ -248,9 +243,7 @@ export const emailRetrievalFailure = pgTable(
 export const mailboxCursor = pgTable(
   "MailboxCursor",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     provider: text("provider").notNull().default("gmail"),
     mailboxId: text("mailboxId").notNull(),
@@ -258,11 +251,7 @@ export const mailboxCursor = pgTable(
     historyId: text("historyId"),
     lastPolledAt: timestamp("lastPolledAt", { mode: "date" }),
     admissionVersion: integer("admissionVersion").notNull().default(0),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -289,9 +278,7 @@ export const mailboxCursor = pgTable(
 export const orderMail = pgTable(
   "OrderMail",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     ledgerPartyId: uuid("ledgerPartyId").notNull().$type<LedgerPartyId>(),
     vendorId: uuid("vendorId").$type<VendorId>(),
     rawChecksum: text("rawChecksum").notNull(),
@@ -306,11 +293,7 @@ export const orderMail = pgTable(
     hasRetainedBody: boolean("hasRetainedBody").notNull().default(false),
     /** Compact attribution headers kept inline so disposed shells preserve header provenance. */
     headers: jsonb("headers").$type<Record<string, string>>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -345,9 +328,7 @@ export const orderMail = pgTable(
 export const orderMailEvent = pgTable(
   "OrderMailEvent",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     orderMailId: uuid("orderMailId").notNull(),
     event: text("event").notNull(),
     orderId: text("orderId"),
@@ -386,9 +367,7 @@ export const orderMailEvent = pgTable(
 export const orderMailAttachment = pgTable(
   "OrderMailAttachment",
   {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid(),
     orderMailId: uuid("orderMailId").notNull(),
     providerAttachmentId: text("providerAttachmentId").notNull(),
     filename: text("filename").notNull(),
@@ -400,11 +379,7 @@ export const orderMailAttachment = pgTable(
       .notNull()
       .default(sql`'{}'::text[]`),
     imageId: uuid("imageId").$type<EntityId<"image">>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updatedAt", { mode: "date" })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
+    ...baseTimestamps(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
