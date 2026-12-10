@@ -1,5 +1,8 @@
 import { shipmentContract } from "~/contracts/shipment.contract";
-import { fetchShipmentTrackingLinks } from "~/server/domains/shipment/operations/tracking-links";
+import {
+  fetchShipmentTrackingLinks,
+  replayTrackingLinkProbe,
+} from "~/server/domains/shipment/operations/tracking-links";
 import {
   recordShipmentEvidence,
   associateShipment,
@@ -23,6 +26,12 @@ export const shipmentHandlers = implementOperationDomain(shipmentContract, {
     mergeShipment(context.db, input, context.actorContext),
   fetch_tracking_links: (context, input) =>
     fetchShipmentTrackingLinks(context.db, input, context.actorContext),
+  replay_tracking_link: (context, input) =>
+    replayTrackingLinkProbe(
+      context.db,
+      input.trackingLinkId,
+      context.actorContext,
+    ),
   timeline: (context, input) =>
     readShipmentTimeline(context.db, input.shipmentId),
 });

@@ -30,6 +30,7 @@ const sharedServerModules = new Set([
   "machinery/cron-gate/rpc.ts",
   "workflows/runs/contract.ts",
   "ai/gateway-egress-contract.ts",
+  "generic/web-fetch/rpc.ts",
   "worker-bindings.ts",
   "durable-sql-rpc.ts",
 ]);

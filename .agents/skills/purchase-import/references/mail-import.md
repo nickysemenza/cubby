@@ -165,7 +165,10 @@ recovery when Code Mode is unavailable.
      [package extraction](extraction.md#package-observations). Then resolve the
      Email using the applicable disposition below. A package whose notice
      prints no order number stays retained without a Purchase; no priced line
-     or stock receipt is ever invented.
+     or stock receipt is ever invented. Package evidence never waits on a
+     receipt: a notice matching one Shipment by number or order
+     (`known.shipments` `via: "order"`) records now, `purchaseId: null`, with
+     that `shipmentId` when no number prints.
    - **A lifecycle Email about an existing Purchase** (shipped, delivered,
      cancelled, refunded, or another event): take that Purchase from
      `known.purchases`, or find it by order id and Vendor, then `mail`

@@ -28,6 +28,7 @@ import { ORDER_SOURCE_DESCRIPTORS } from "~/server/domains/purchase-money/policy
 import {
   carrierFamilyName,
   carrierFromHost,
+  carrierFromNumber,
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   trackingIdentityNumber,
@@ -483,47 +484,62 @@ export function carrierFormatEvidence(
   };
 }
 
-/** Unresolved literal names are evidence too; lack of a Vendor must not hide a conflict. */
+/**
+ * Unresolved literal names are evidence too; lack of a Vendor must not hide a
+ * conflict. Claims compare by carrier family first, so two spellings of one
+ * family ("AmazonShipping", "Amazon Logistics") or two Vendors aliased into it
+ * never read as a handoff. A literal no family or Vendor resolves only counts
+ * when the number's own format proves no carrier: beside a format-proven family
+ * (TBA…, 1Z…, 9400…, 1LS…, UUS…) it is wording, not a rival carrier.
+ */
 export function carrierClaimsConflict(
   claims: Awaited<ReturnType<typeof assessCarrierPacket>>["explicit"],
 ) {
   const byReference = new Map<string, Set<string>>();
-  for (const { claim, carrier } of claims) {
+  const familyOf = ({
+    claim,
+    carrier,
+  }: (typeof claims)[number]): string | null => {
+    for (const name of carrier
+      ? [carrier.name, ...carrier.aliases, claim.carrierName]
+      : [claim.carrierName]) {
+      const family = carrierFamilyName(name);
+      if (family) return family;
+    }
+    return null;
+  };
+  for (const entry of claims) {
+    const { claim, carrier } = entry;
     const number = normalizeTrackingNumber(claim.trackingNumber);
     const identities = byReference.get(number) ?? new Set<string>();
-    // A literal of a known family ("FedEx Ground" beside the "FedEx" Vendor)
-    // is the same carrier, not a conflicting attribution.
-    const family = carrier ? null : carrierFamilyName(claim.carrierName);
-    const familyCarrier = family
-      ? claims.find(
-          (other) =>
-            other.carrier &&
-            normalizeTrackingNumber(other.claim.trackingNumber) === number &&
-            [other.carrier.name, ...other.carrier.aliases].some(
-              (name) => carrierFamilyName(name) === family,
-            ),
-        )?.carrier
-      : undefined;
-    const serviceClaim = !carrier
-      ? claims.find(
-          (other) =>
-            other.carrier &&
-            other.claim.service &&
-            normalizeTrackingNumber(other.claim.trackingNumber) === number &&
-            `${other.claim.carrierName} ${other.claim.service}`
-              .trim()
-              .toLowerCase() === claim.carrierName.trim().toLowerCase(),
-        )
-      : undefined;
-    identities.add(
-      carrier?.id ??
-        familyCarrier?.id ??
-        serviceClaim?.carrier?.id ??
-        (family
-          ? `family:${family}`
-          : `unresolved:${claim.carrierName.trim().toLowerCase()}`),
-    );
     byReference.set(number, identities);
+    const family = familyOf(entry);
+    if (family) {
+      identities.add(`family:${family}`);
+      continue;
+    }
+    if (carrier) {
+      identities.add(carrier.id);
+      continue;
+    }
+    const serviceClaim = claims.find(
+      (other) =>
+        other.carrier &&
+        other.claim.service &&
+        normalizeTrackingNumber(other.claim.trackingNumber) === number &&
+        `${other.claim.carrierName} ${other.claim.service}`
+          .trim()
+          .toLowerCase() === claim.carrierName.trim().toLowerCase(),
+    );
+    if (serviceClaim?.carrier) {
+      const serviceFamily = familyOf(serviceClaim);
+      identities.add(
+        serviceFamily ? `family:${serviceFamily}` : serviceClaim.carrier.id,
+      );
+      continue;
+    }
+    if (carrierFromNumber(number) !== null) continue;
+    identities.add(`unresolved:${claim.carrierName.trim().toLowerCase()}`);
   }
   return [...byReference.values()].some((identities) => identities.size > 1);
 }

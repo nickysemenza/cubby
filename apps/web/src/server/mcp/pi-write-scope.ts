@@ -66,7 +66,7 @@ import { findActivePurchaseAgentGrant } from "~/server/domains/run/repo/agent-au
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
 import {
   type OrderShipmentMatch,
-  resolveOrderShipmentMatch,
+  resolveOrderShipmentTargets,
 } from "~/server/domains/shipment/repo/delivery-state";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -361,18 +361,40 @@ async function checkMailScope(
             )
             .limit(1)
         : [];
+    // Delivery evidence never waits on itemization: a trackingless notice
+    // reaches its Shipment through the Purchase, a ShopOrder or a sibling Email
+    // printing the same order number, with or without a proved Purchase.
+    const orderKeys = known?.orderIds ?? [];
+    const [sender] =
+      trackingless && known?.senderVendor
+        ? await q
+            .select({ id: vendor.id })
+            .from(vendor)
+            .where(
+              and(
+                eq(vendor.shortcode, known.senderVendor.id),
+                isNull(vendor.deletedAt),
+              ),
+            )
+            .limit(1)
+        : [];
     verifyClaimedPackages(
       packets,
       source.keysChecksum === claimed.checksum ? (source.tracking ?? []) : [],
       {
         printed,
         purchaseCode: target ? purchaseCode : null,
-        orderMatch: target
-          ? await resolveOrderShipmentMatch(db, {
-              purchaseIds: [target.id],
-              text: printed?.bodyText ?? null,
-            })
-          : null,
+        orderMatch:
+          trackingless && (target || orderKeys.length)
+            ? await resolveOrderShipmentTargets(db, {
+                ledgerPartyId: owner.party,
+                purchaseIds: target ? [target.id] : [],
+                orderKeys,
+                vendorId: sender?.id ?? null,
+                excludeEmailId: source.id,
+                text: printed?.bodyText ?? null,
+              })
+            : null,
       },
     );
   };
@@ -961,12 +983,14 @@ export function verifyClaimedPackages(
     } else if (match?.kind === "unique") {
       requireProof(
         packet.shipmentId === match.shipment.shortcode,
-        `this order-level notice prints no tracking number; pass shipmentId ${match.shipment.shortcode}, the one open Shipment on ${proof.purchaseCode ?? "the claimed Purchase"}${match.basis === "items" ? " whose items the Email names" : ""}.`,
+        `this order-level notice prints no tracking number; pass shipmentId ${match.shipment.shortcode}, the one open Shipment on ${proof.purchaseCode ?? "the Email's order"}${match.basis === "items" ? " whose items the Email names" : ""}.`,
       );
     } else if (match?.kind === "ambiguous") {
       requireProof(
         false,
-        `${proof.purchaseCode ?? "The claimed Purchase"} has several open Shipments (${match.candidates.join(", ")}) and the Email names no tracking number or item that picks one; link the Email to the Purchase without package observations so a member chooses.`,
+        match.reason === "partial_order"
+          ? `${proof.purchaseCode ?? "The Email's order"} has one open Shipment (${match.candidates.join(", ")}) but still has unshipped items, and the Email names no tracking number or item that proves this box; resolve without package observations so a member chooses.`
+          : `${proof.purchaseCode ?? "The Email's order"} has several open Shipments (${match.candidates.join(", ")}) and the Email names no tracking number or item that picks one; resolve without package observations so a member chooses.`,
       );
     } else {
       requireProof(
@@ -975,7 +999,7 @@ export function verifyClaimedPackages(
       );
       requireProof(
         false,
-        `each package needs the trackingNumber the claimed Email prints${match?.kind === "none" ? ` (${proof.purchaseCode ?? "the claimed Purchase"} has no open Shipment to update)` : "; for an order-level notice name the claimed purchaseId so Cubby can prove its one open Shipment"}; ${retained}.`,
+        `each package needs the trackingNumber the claimed Email prints${match?.kind === "none" ? ` (${proof.purchaseCode ?? "the Email's order"} has no open Shipment to update)` : "; for an order-level notice name the claimed purchaseId, or rely on the Email's order number, so Cubby can prove its one open Shipment"}; ${retained}.`,
       );
     }
     for (const ref of packet.extraTrackingNumbers)

@@ -168,8 +168,11 @@ export function vendorPackageLink(href: string) {
 // Importer spellings and service labels of one carrier family: legal names,
 // service tiers (SmartPost, Ground Economy, SurePost) and terse manifest codes.
 const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] = [
-  ["FedEx", /^(?:fed ?ex|fedx|federal express|fdx[a-z]*)(?: |$)/u],
-  ["UPS", /^(?:ups|united parcel service)(?: |$)/u],
+  [
+    "FedEx",
+    /^(?:fed ?ex(?:ground|smartpost|homedelivery)?|fedx|federal express|fdx[a-z]*)(?: |$)/u,
+  ],
+  ["UPS", /^(?:ups(?:ground|surepost)?|united parcel service)(?: |$)/u],
   [
     "USPS",
     /^(?:usps|u ?s postal service|united states postal service)(?: |$)/u,
@@ -177,11 +180,11 @@ const CARRIER_FAMILIES: readonly [NonNullable<Carrier>, RegExp][] = [
   ["OnTrac", /^(?:on ?trac|laser ?ship)(?: |$)/u],
   [
     "Amazon Shipping",
-    /^(?:amazon (?:shipping|logistics)|swiship|amzl[a-z]*)(?: |$)/u,
+    /^(?:amazon ?(?:shipping|logistics)[a-z]*|swiship|amzl[a-z]*)(?: |$)/u,
   ],
-  ["GOFO", /^(?:gofo|cirro)(?: |$)/u],
-  ["UniUni", /^uni ?uni(?: |$)/u],
-  ["DHL", /^dhl(?: |$)/u],
+  ["GOFO", /^(?:gofo(?:express)?|cirro[a-z]*)(?: |$)/u],
+  ["UniUni", /^uni ?(?:uni|express)(?: |$)/u],
+  ["DHL", /^dhl(?:gm|ecommerce|express)?(?: |$)/u],
   ["SpeedX", /^speed ?x(?: |$)/u],
   ["Veho", /^veho(?: |$)/u],
   ["Better Trucks", /^better ?trucks(?: |$)/u],

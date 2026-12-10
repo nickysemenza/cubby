@@ -31,13 +31,14 @@ import {
   replaceVendorLogo,
 } from "~/server/domains/vendor/repo/vendor";
 import { createAppError } from "~/server/errors/app-error";
+import { fetchWebResource } from "~/server/generic/web-fetch/service/gateway";
 
 const log = createLogger("vendor-logo");
 
 type LogoCandidate = {
   bytes: Buffer;
   inspected: InspectedImageFile;
-  source: "apple-touch-icon" | "google-favicon";
+  source: "apple-touch-icon" | "html-icon" | "google-favicon";
 };
 
 type VendorLogoReplacementInput = Parameters<typeof replaceVendorLogo>[1];
@@ -45,6 +46,49 @@ type VendorLogoReplacementInput = Parameters<typeof replaceVendorLogo>[1];
 interface VendorLogoCandidatePorts {
   fetchResponse: typeof fetchExternalResponse;
   inspect: typeof inspectImageFile;
+  /** Icon URLs the homepage HTML declares; absent skips HTML discovery. */
+  discoverIcons?: (origin: string) => Promise<string[]>;
+}
+
+const ICON_LINK = /<link\b[^>]*>/giu;
+const MAX_HTML_ICONS = 2;
+
+/** The icon hrefs a page's `<link rel>` tags declare, largest-looking first. */
+function htmlIconHrefs(html: string, base: string): string[] {
+  const icons: { href: string; rank: number }[] = [];
+  for (const [tag] of html.matchAll(ICON_LINK)) {
+    const rel = /\brel=["']?([^"'>]+)/iu.exec(tag)?.[1]?.toLowerCase() ?? "";
+    const href = /\bhref=["']?([^"'\s>]+)/iu.exec(tag)?.[1];
+    if (!href || !/\b(?:icon|apple-touch-icon)\b/u.test(rel)) continue;
+    const size = Number.parseInt(
+      /\bsizes=["']?(\d+)/iu.exec(tag)?.[1] ?? "0",
+      10,
+    );
+    try {
+      icons.push({
+        href: new URL(href.replaceAll("&amp;", "&"), base).toString(),
+        rank: (rel.includes("apple-touch-icon") ? 1_000 : 0) + size,
+      });
+    } catch {
+      // SILENT: a malformed href is not a candidate.
+    }
+  }
+  return [
+    ...new Set(icons.sort((a, b) => b.rank - a.rank).map((icon) => icon.href)),
+  ];
+}
+
+/** Homepage icon discovery through the web-fetch gateway (direct tier only). */
+async function discoverHtmlIcons(origin: string): Promise<string[]> {
+  const result = await fetchWebResource({
+    url: origin,
+    caller: "vendor_logo",
+    tier: "direct_http",
+    contentTypes: ["text/html", "application/xhtml+xml"],
+    accept: () => ({ accepted: true }),
+  });
+  const page = result.document;
+  return page?.format === "html" ? htmlIconHrefs(page.body, page.finalUrl) : [];
 }
 
 interface VendorLogoPorts<
@@ -138,7 +182,13 @@ async function fetchVendorLogoCandidateWithPorts(
   ports: VendorLogoCandidatePorts,
 ): Promise<LogoCandidate | null> {
   const { origin, hostname } = normalizeVendorWebsite(website);
+  const declared = ports.discoverIcons
+    ? await ports.discoverIcons(origin).catch(() => [])
+    : [];
   const candidates = await Promise.all([
+    ...declared
+      .slice(0, MAX_HTML_ICONS)
+      .map((url) => readCandidate(url, "html-icon", ports)),
     readCandidate(
       new URL("/apple-touch-icon.png", origin).toString(),
       "apple-touch-icon",
@@ -248,6 +298,7 @@ const productionVendorLogoPorts: VendorLogoPorts<
   contentTypeToExtension,
   deleteStoredObjects,
   deleteUploadedObject: deleteS3Object,
+  discoverIcons: discoverHtmlIcons,
   fetchResponse: fetchExternalResponse,
   filenameForContentType,
   generateImageKey,

@@ -11,6 +11,10 @@ import type {
   ShipmentTrackingLinkOutcome,
 } from "@cubby/schemas/shipment-evidence";
 import { fetchShipmentTrackingLinksInput } from "@cubby/schemas/shipment-evidence";
+import type {
+  WebFetchAttempt,
+  WebFetchProbeOut,
+} from "@cubby/schemas/web-fetch";
 import { getErrorMessage } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
 
@@ -30,9 +34,12 @@ import {
   claimDueTrackingLinks,
   TRACKING_LINK_LIFETIME_MS,
   emailShipmentAnchor,
+  getTrackingLink,
   listTrackingLinks,
   recordTrackingLinkCheck,
   registerTrackingLinks,
+  shipmentForTrackingNumbers,
+  shipmentIdForShortcode,
   trackingLinkNumbers,
   trackingLinkOut,
   trackingLinkOwnerUser,
@@ -48,6 +55,7 @@ import {
   type TrackingPageParcel,
   type TrackingPageScraperPorts,
 } from "~/server/domains/shipment/service/tracking-page-scraper";
+import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /**
@@ -104,7 +112,10 @@ async function registerEmailTrackingLinks(
     0,
     MAX_EMAIL_LINKS,
   )) {
-    const resolved = await resolveTrackingLink(candidate, ports);
+    const resolved = await resolveTrackingLink(candidate, {
+      ...ports,
+      attribution: { entityType: "email", entityId: emailId },
+    });
     unwrapped.push({
       href: redactTrackingUrl(resolved.href),
       outcome: resolved.outcome,
@@ -113,13 +124,20 @@ async function registerEmailTrackingLinks(
       trackingNumbers: resolved.trackingNumbers,
       detail: resolved.detail,
     });
-    if (resolved.finalUrl && resolved.portalKind)
+    if (resolved.finalUrl && resolved.portalKind) {
+      // A number the unwrap reveals names its Shipment outright.
+      const tracked = await shipmentForTrackingNumbers(
+        db,
+        resolved.trackingNumbers,
+      );
       register.push({
         url: resolved.finalUrl,
         portalKind: resolved.portalKind,
         emailId,
-        ...anchor,
+        shipmentId: tracked?.shipmentId ?? anchor.shipmentId,
+        purchaseId: tracked?.purchaseId ?? anchor.purchaseId,
       });
+    }
   }
   const links = await registerTrackingLinks(db, register);
   return { unwrapped, links };
@@ -219,7 +237,11 @@ function parcelEvidence(
 async function pollTrackingLink(
   db: Database,
   link: TrackingLinkRow,
-  ports: TrackingLinkPorts & { actor?: ActorContext } = {},
+  ports: TrackingLinkPorts & {
+    actor?: ActorContext;
+    /** An admin replay ignores the daily Browser Run budget and cooldowns. */
+    bypassBudget?: boolean;
+  } = {},
   now = new Date(),
 ): Promise<Polled> {
   const started = Date.now();
@@ -287,6 +309,14 @@ async function pollTrackingLink(
         url: link.url,
         expectedNumbers: known.flatMap((row) => row.trackingNumber ?? []),
         today,
+        entityType: scoped.shipmentId
+          ? "shipment"
+          : link.emailId
+            ? "email"
+            : null,
+        entityId: scoped.shipmentId ?? link.emailId,
+        bypassBudget: ports.bypassBudget,
+        replayTarget: { kind: "tracking_link", trackingLinkId: link.id },
       },
       {
         ...ports,
@@ -340,6 +370,11 @@ async function pollTrackingLink(
     const delivered = reading.parcels.every(
       (parcel) => parcel.status === "delivered" && parcel.eventDay !== null,
     );
+    // The one Shipment the page's evidence landed on now owns the link.
+    if (!scoped.shipmentId && result.shipmentIds.length === 1) {
+      const recorded = await shipmentIdForShortcode(db, result.shipmentIds[0]!);
+      if (recorded) scoped.shipmentId = parseEntityId("shipment", recorded);
+    }
     return finish(
       result.insertedObservations ? "observed" : "no_change",
       `Read via ${reading.via}.`,
@@ -392,6 +427,53 @@ export async function pollDueTrackingLinks(
     polled.push(await pollTrackingLink(db, link, ports, now));
   }
   return polled;
+}
+
+/**
+ * An admin replay of one registered tracking link: re-reads its URL from the
+ * row (never from the attempt log) and polls it now, outside the schedule and
+ * the daily Browser Run budget. A closed link is not reopened.
+ */
+async function replayTrackingLink(
+  db: Database,
+  trackingLinkId: string,
+  actor: ActorContext,
+  ports: TrackingLinkPorts = {},
+): Promise<Polled | null> {
+  const link = await getTrackingLink(db, trackingLinkId);
+  if (!link || link.status !== "active") return null;
+  return pollTrackingLink(db, link, {
+    ...ports,
+    bypassBudget: true,
+    ...(!link.emailId && { actor }),
+  });
+}
+
+/** The console's replay: the poll's outcome with the fetch attempt it made. */
+export async function replayTrackingLinkProbe(
+  db: Database,
+  trackingLinkId: string,
+  actor: ActorContext,
+): Promise<WebFetchProbeOut> {
+  let attempt: WebFetchAttempt | null = null;
+  const polled = await replayTrackingLink(db, trackingLinkId, actor, {
+    onFetchAttempt: (seen) => {
+      attempt = seen;
+    },
+  });
+  if (!polled)
+    throw createAppError(
+      "WEB_FETCH_REFUSED",
+      "The tracking link is gone or closed, so it is not polled again.",
+    );
+  return {
+    attempt,
+    trackingPoll: {
+      outcome: polled.outcome,
+      insertedObservations: polled.insertedObservations,
+      detail: polled.detail,
+    },
+  };
 }
 
 /**

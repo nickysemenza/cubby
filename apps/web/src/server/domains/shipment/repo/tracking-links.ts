@@ -10,13 +10,16 @@ import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
 import {
   email,
   ledgerParty,
+  orderMail,
   purchase,
   shipment,
   shipmentTrackingLink,
 } from "~/server/db/schema";
+import { resolveOrderShipmentTargets } from "~/server/domains/shipment/repo/delivery-state";
 
 import { redactTrackingUrl } from "./tracking-portals";
 
@@ -169,6 +172,19 @@ export async function listTrackingLinks(
     .orderBy(asc(shipmentTrackingLink.createdAt));
 }
 
+/** One registered tracking link by id, or null. */
+export async function getTrackingLink(
+  db: Database,
+  id: string,
+): Promise<TrackingLinkRow | null> {
+  const [row] = await getDb(db)
+    .select()
+    .from(shipmentTrackingLink)
+    .where(eq(shipmentTrackingLink.id, id))
+    .limit(1);
+  return row ?? null;
+}
+
 /** Closes active links past their lifetime and returns the active due ones. */
 export async function claimDueTrackingLinks(
   db: Database,
@@ -297,9 +313,46 @@ export async function trackingLinkNumbers(
     );
 }
 
+/** The one live Shipment carrying any of these tracking numbers, else null. */
+export async function shipmentForTrackingNumbers(
+  db: Database,
+  numbers: readonly string[],
+): Promise<{ shipmentId: string; purchaseId: string | null } | null> {
+  if (!numbers.length) return null;
+  const rows = await getDb(db).execute<{
+    shipmentId: string;
+    purchaseId: string | null;
+  }>(
+    sql`SELECT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
+    FROM "Shipment" s
+    WHERE ${notDeleted("s")} AND shipment_tracking_key(s."trackingNumber") = ANY(
+      ARRAY(SELECT shipment_tracking_key(n) FROM unnest(${textArrayParam([...numbers])}) AS refs(n)))
+    LIMIT 2`,
+    "objects",
+  );
+  const list = [...rows];
+  return list.length === 1 ? list[0]! : null;
+}
+
+/** The one live Shipment's id for a shortcode intake returned, else null. */
+export async function shipmentIdForShortcode(
+  db: Database,
+  shortcode: string,
+): Promise<string | null> {
+  const [row] = await getDb(db)
+    .select({ id: shipment.id })
+    .from(shipment)
+    .where(and(eq(shipment.shortcode, shortcode), notDeleted(shipment)))
+    .limit(1);
+  return row?.id ?? null;
+}
+
 /**
  * The Shipment and Purchase an Email's own shipment evidence names: its one
  * captured Shipment, and the one Purchase all its captured Shipments share.
+ * An Email that captured nothing falls back to its order: the one open
+ * Shipment its order number reaches through a Purchase, ShopOrder or sibling
+ * Email (`resolveOrderShipmentTargets`), never a guess among several boxes.
  */
 export async function emailShipmentAnchor(
   db: Database,
@@ -318,9 +371,48 @@ export async function emailShipmentAnchor(
     "objects",
   );
   const list = [...rows];
+  if (!list.length) return orderShipmentAnchor(db, emailId);
   const purchases = new Set(list.map((row) => row.purchaseId));
   return {
     shipmentId: list.length === 1 ? list[0]!.shipmentId : null,
     purchaseId: purchases.size === 1 ? ([...purchases][0] ?? null) : null,
   };
+}
+
+async function orderShipmentAnchor(
+  db: Database,
+  emailId: string,
+): Promise<{ shipmentId: string | null; purchaseId: string | null }> {
+  const none = { shipmentId: null, purchaseId: null };
+  const [row] = await getDb(db)
+    .select({
+      ledgerPartyId: email.ledgerPartyId,
+      orderKeys: email.orderKeys,
+      keysChecksum: email.mailKeysChecksum,
+      checksum: email.checksum,
+      vendorId: orderMail.vendorId,
+      subject: email.subject,
+    })
+    .from(email)
+    .leftJoin(orderMail, eq(orderMail.id, email.orderMailId))
+    .where(
+      and(eq(email.id, parseEntityId("email", emailId)), notDeleted(email)),
+    )
+    .limit(1);
+  const orderKeys =
+    row && row.keysChecksum === row.checksum ? (row.orderKeys ?? []) : [];
+  if (!row || !orderKeys.length) return none;
+  const match = await resolveOrderShipmentTargets(db, {
+    ledgerPartyId: row.ledgerPartyId,
+    orderKeys,
+    vendorId: row.vendorId,
+    excludeEmailId: emailId,
+    text: row.subject,
+  });
+  return match.kind === "unique"
+    ? {
+        shipmentId: match.shipment.id,
+        purchaseId: match.shipment.purchaseId,
+      }
+    : none;
 }

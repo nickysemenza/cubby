@@ -1022,6 +1022,14 @@ async function settleByRule(
       receivedAt: mail.receivedAt,
       orderKeys: keys.orderKeys,
       trackingNumbers: keys.trackingKeys.map((key) => key.number),
+      vendorId: proof?.vendor.id ?? null,
+      purchaseIds: candidates
+        .filter(
+          (candidate) =>
+            candidate.ownAccount && candidate.vendorId === proof?.vendor.id,
+        )
+        .slice(0, KNOWN_PURCHASES_MAX)
+        .map((candidate) => candidate.purchaseId),
     })),
     products: await readMailProductCandidates(db, {
       ledgerPartyId: mail.ledgerPartyId,

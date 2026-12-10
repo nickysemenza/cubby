@@ -16,6 +16,7 @@ import {
   runPurpose,
   runStatus,
 } from "@cubby/schemas/run-fields";
+import type { WebFetchAttemptSummary } from "@cubby/schemas/web-fetch";
 import { countLabel } from "@cubby/shared/pluralize";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -31,6 +32,10 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+import {
+  egressCall,
+  webFetchEgress,
+} from "~/server/generic/web-fetch/repo/egress-client";
 
 /**
  * The Operator Inspector every record gets (docs/guide/operator-inspector.md): who and what
@@ -377,6 +382,55 @@ async function qualityBlock(
   }
 }
 
+const FETCH_LIMIT = 8;
+
+/** Recent gateway fetches made for one record; empty where egress is unbound. */
+async function readRecordFetches(
+  entity: Entity,
+  id: string,
+): Promise<WebFetchAttemptSummary[]> {
+  const egress = webFetchEgress();
+  if (!egress) return [];
+  return egressCall(
+    "listAttempts",
+    () =>
+      egress.listAttempts({
+        entityType: entity,
+        entityId: id,
+        limit: FETCH_LIMIT,
+      }),
+    [],
+  );
+}
+
+function fetchAttemptRow(attempt: WebFetchAttemptSummary): ReportRecordRow {
+  const ok = attempt.outcome === "ok";
+  return {
+    entity: null,
+    id: null,
+    key: `fetch:${attempt.id}`,
+    title: `${attempt.caller.replaceAll("_", " ")} · ${attempt.host}`,
+    trailing: formatDuration(attempt.durationMs),
+    at: attempt.createdAt,
+    state: ok
+      ? { kind: "done", label: "Fetched" }
+      : { kind: "warning", label: attempt.outcome.replaceAll("_", " ") },
+    badges: attempt.tiers.length
+      ? [
+          {
+            label: attempt.tiers
+              .map((tier) => tier.tier.replaceAll("_", " "))
+              .join(" → "),
+            tone: "muted",
+          },
+        ]
+      : undefined,
+    lines: attempt.errorDetail
+      ? [{ text: attempt.errorDetail.slice(0, 400), tone: "muted" }]
+      : undefined,
+  };
+}
+
 export type OperatorBaseline = {
   blocks: ReportBlock[];
   operator: OperatorSummary;
@@ -458,6 +512,7 @@ export async function buildOperatorBaseline(
       ),
       qualityBlock(db, entity, id),
     ]);
+  const fetches = await readRecordFetches(entity, id);
 
   const fromRuns = runsHealth(runs, now);
   let health: OperatorHealth = fromRuns?.health ?? "ok";
@@ -510,6 +565,14 @@ export async function buildOperatorBaseline(
     empty: "No Run has written this record.",
     rows: runs.map(operatorRunRow),
   });
+  if (fetches.length)
+    blocks.push({
+      kind: "records",
+      key: "operator:fetches",
+      title: "Web fetches",
+      empty: "No page was fetched for this record.",
+      rows: fetches.map(fetchAttemptRow),
+    });
   blocks.push({
     kind: "stats",
     title: "Provenance",

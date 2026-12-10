@@ -3,11 +3,14 @@ import type {
   TrackingPageExtraction,
 } from "@cubby/schemas/shipment-evidence";
 import { normalizeShipmentTrackingNumber as normalizeTrackingNumber } from "@cubby/schemas/shipment-fields";
+import type {
+  WebFetchAttempt,
+  WebFetchReplayTarget,
+} from "@cubby/schemas/web-fetch";
 import { getErrorMessage } from "@cubby/shared";
 import {
   ExternalFetchError,
-  fetchExternalResponse,
-  readResponseWithLimit,
+  type fetchExternalResponse,
 } from "@cubby/shared/external-fetch";
 import { isValid, parseISO } from "date-fns";
 import type { z } from "zod";
@@ -15,10 +18,6 @@ import type { z } from "zod";
 import { TRACKING_PAGE_EXTRACTION_FEATURE } from "~/server/ai/policy/features";
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { AiRunContext } from "~/server/ai/usage";
-import {
-  type BrowserRunBinding,
-  fetchPageMarkdownWithBrowserFallback,
-} from "~/server/clients/scraper";
 import {
   carrierWordingStatus,
   DELIVERED_LABEL,
@@ -30,10 +29,21 @@ import {
   isUnsafeTrackingTarget,
   redactTrackingUrl,
 } from "~/server/domains/shipment/repo/tracking-portals";
+import type { WebFetchEgressClient } from "~/server/generic/web-fetch/repo/egress-client";
+import type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
+import {
+  fetchWebResource,
+  spaPortal,
+  type WebFetchDocument,
+  type WebFetchResult,
+  type WebFetchVerdict,
+} from "~/server/generic/web-fetch/service/gateway";
+import { detectJsShellOrChallenge } from "~/server/generic/web-fetch/service/readable-markdown";
 
 /**
- * Reads one allowlisted public tracking page. Deterministic parsing comes
- * first: schema.org `ParcelDelivery` markup in the HTML, then printed status
+ * Reads one allowlisted public tracking page with a single web-fetch gateway
+ * call that escalates to the rendered page only when the direct answer has no
+ * tracking signal. Deterministic parsing comes first: schema.org `ParcelDelivery` markup in the HTML, then printed status
  * wording in its Markdown. Only a readable page whose layout neither finds
  * falls back to one fast-tier structured model reading, and every value that
  * reading reports must be copied from the page.
@@ -42,7 +52,6 @@ import {
 type ShipmentEventKind = z.infer<typeof shipmentEventKind>;
 
 const DIRECT_TIMEOUT_MS = 8_000;
-const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const MAX_MARKDOWN_CHARS = 30_000;
 const MODEL_MARKDOWN_CHARS = 16_000;
 
@@ -75,7 +84,12 @@ export type TrackingPageReading =
 
 export type TrackingPageScraperPorts = {
   fetchResponse?: typeof fetchExternalResponse;
+  fetcher?: typeof fetch;
   browser?: BrowserRunBinding | null;
+  /** Undefined reads the Worker binding; null disables fetch telemetry. */
+  egress?: WebFetchEgressClient | null;
+  /** Sees the recorded web-fetch attempt (an admin replay shows it). */
+  onFetchAttempt?: (attempt: WebFetchAttempt) => void;
   /** Usage accounting for the model fallback; null disables the fallback. */
   usage: AiRunContext | null;
   extract?: (
@@ -202,39 +216,56 @@ function markupParcels(html: string, today: string): TrackingPageParcel[] {
   );
 }
 
-/** Direct HTML for markup parsing; any failure defers to the Markdown reader. */
-async function directHtml(
-  url: string,
-  fetchResponse: typeof fetchExternalResponse,
-): Promise<{ status: number; html: string | null; finalUrl: string }> {
-  let finalUrl = url;
-  const response = await fetchResponse(url, {
-    method: "GET",
-    credentials: "omit",
-    headers: { Accept: "text/html, */*;q=0.1" },
-    timeoutMs: DIRECT_TIMEOUT_MS,
-    onRedirect: (target) => {
-      if (isUnsafeTrackingTarget(target.toString()))
-        throw new ExternalFetchError(
-          "The tracking page redirects to an action link.",
-          "blocked-url",
-        );
-      finalUrl = target.toString();
-    },
-  });
-  if (
-    !response.ok ||
-    !/html/iu.test(response.headers.get("content-type") ?? "")
-  ) {
-    await response.body?.cancel().catch(() => undefined);
-    return { status: response.status, html: null, finalUrl };
-  }
-  const bytes = await readResponseWithLimit(response, MAX_HTML_BYTES);
-  return {
-    status: response.status,
-    html: new TextDecoder().decode(bytes),
-    finalUrl,
-  };
+/**
+ * The gateway's semantic check for a tracking page: JSON-LD parcels or a known
+ * status layout accept it; a sign-in form or a missing-order notice ends the
+ * ladder; a JavaScript shell, or an SPA portal's direct HTML without any
+ * tracking signal, escalates to the rendered page.
+ */
+function judgeTrackingPage(
+  document: WebFetchDocument,
+  expectedNumbers: readonly string[],
+  today: string,
+  spa: boolean,
+): WebFetchVerdict {
+  const html = document.format === "html";
+  if (html && /<input[^>]+type=["']?password/iu.test(document.body))
+    return {
+      accepted: false,
+      escalate: false,
+      outcome: "auth_wall",
+      reason: "shows a sign-in form",
+    };
+  if (html && markupParcels(document.body, today).length)
+    return { accepted: true };
+  const head = document.markdown.slice(0, 4000);
+  if (NOT_FOUND.test(head))
+    return {
+      accepted: false,
+      escalate: false,
+      outcome: "not_found",
+      reason: "reports the order or tracking missing",
+    };
+  if (AUTH_WALL.test(head))
+    return {
+      accepted: false,
+      escalate: false,
+      outcome: "auth_wall",
+      reason: "asks the reader to sign in",
+    };
+  if (parseTrackingPageText(document.markdown, expectedNumbers, today))
+    return { accepted: true };
+  const shell = html
+    ? detectJsShellOrChallenge(document.markdown, document.body)
+    : null;
+  if (shell) return { accepted: false, reason: shell };
+  if (spa && document.tier === "direct_http")
+    return {
+      accepted: false,
+      reason: "SPA portal served direct HTML without a tracking signal",
+    };
+  // Readable but unrecognized: the model fallback may still read it.
+  return { accepted: true };
 }
 
 /**
@@ -243,79 +274,108 @@ async function directHtml(
  * one of several is read for that one only.
  */
 export async function readTrackingPage(
-  input: { url: string; expectedNumbers: readonly string[]; today: string },
+  input: {
+    url: string;
+    expectedNumbers: readonly string[];
+    today: string;
+    /** The record the fetch serves, for the web-fetch attempt log. */
+    entityType?: string | null;
+    entityId?: string | null;
+    runId?: string | null;
+    /** An admin replay ignores the daily Browser Run budget and cooldowns. */
+    bypassBudget?: boolean;
+    /** How an admin replays this read; the URL itself may carry a token. */
+    replayTarget?: WebFetchReplayTarget | null;
+  },
   ports: TrackingPageScraperPorts,
 ): Promise<TrackingPageReading> {
-  const fetchResponse = ports.fetchResponse ?? fetchExternalResponse;
   const redacted = redactTrackingUrl(input.url);
-  let direct: Awaited<ReturnType<typeof directHtml>> | null = null;
+  let spa = false;
   try {
-    direct = await directHtml(input.url, fetchResponse);
+    spa = spaPortal(new URL(input.url)) !== null;
+  } catch {
+    // SILENT: the gateway's URL guard reports an unparseable URL below.
+  }
+  let result: WebFetchResult;
+  try {
+    result = await fetchWebResource(
+      {
+        url: input.url,
+        caller: "tracking_page",
+        entityType: input.entityType,
+        entityId: input.entityId,
+        runId: input.runId,
+        bypassBudget: input.bypassBudget,
+        replayTarget: input.replayTarget ?? null,
+        // Rendered HTML keeps JSON-LD markup and converts to readable text.
+        browserAction: "content",
+        headers: { Accept: "text/html, */*;q=0.1" },
+        contentTypes: ["text/html", "application/xhtml+xml"],
+        directTimeoutMs: DIRECT_TIMEOUT_MS,
+        onRedirect: (target) => {
+          if (isUnsafeTrackingTarget(target.toString()))
+            throw new ExternalFetchError(
+              "The tracking page redirects to an action link.",
+              "blocked-url",
+            );
+        },
+        accept: (document) =>
+          judgeTrackingPage(document, input.expectedNumbers, input.today, spa),
+      },
+      {
+        fetchResponse: ports.fetchResponse,
+        fetcher: ports.fetcher,
+        browser: ports.browser,
+        egress: ports.egress,
+      },
+    );
   } catch (error) {
     if (error instanceof ExternalFetchError && error.code === "blocked-url")
       return { outcome: "auth_wall", detail: getErrorMessage(error) };
-    // SILENT: the Markdown reader retries with the browser fallback.
+    return { outcome: "unavailable", detail: getErrorMessage(error) };
   }
-  if (direct?.status === 404 || direct?.status === 410)
+  if (result.attempt) ports.onFetchAttempt?.(result.attempt);
+
+  const status = result.httpStatus;
+  if (result.outcome === "not_found")
     return {
       outcome: "not_found",
-      detail: `${redacted} answered HTTP ${direct.status}.`,
+      detail:
+        status === 404 || status === 410
+          ? `${redacted} answered HTTP ${status}.`
+          : `${redacted} reports the order or tracking missing.`,
     };
-  if (direct?.status === 401)
-    return { outcome: "auth_wall", detail: `${redacted} requires sign-in.` };
-  if (direct?.html) {
-    if (/<input[^>]+type=["']?password/iu.test(direct.html))
-      return {
-        outcome: "auth_wall",
-        detail: `${redacted} shows a sign-in form.`,
-      };
-    const parcels = markupParcels(direct.html, input.today);
-    if (parcels.length)
-      return {
-        outcome: "read",
-        via: "json_ld",
-        parcels,
-        content: JSON.stringify(jsonLdSignals(direct.html).parcels),
-        finalUrl: direct.finalUrl,
-      };
-  }
-
-  const page = await fetchPageMarkdownWithBrowserFallback(input.url, {
-    fetchResponse,
-    browser: ports.browser,
-    maxChars: MAX_MARKDOWN_CHARS,
-  });
-  if (page.outcome === "unavailable") {
-    if (
-      page.reason === "http_error" &&
-      (page.status === 404 || page.status === 410)
-    )
-      return {
-        outcome: "not_found",
-        detail: `${redacted} answered HTTP ${page.status}.`,
-      };
+  if (result.outcome === "auth_wall")
+    return {
+      outcome: "auth_wall",
+      detail:
+        status === 401
+          ? `${redacted} requires sign-in.`
+          : `${redacted} ${result.errorDetail ?? "asks the reader to sign in"}.`,
+    };
+  const page = result.outcome === "ok" ? result.document : null;
+  if (!page)
     return {
       outcome: "unavailable",
-      detail: `${redacted}: ${page.reason}${page.status ? ` (HTTP ${page.status})` : ""}.`,
+      detail: `${redacted}: ${result.outcome}${status ? ` (HTTP ${status})` : ""}.`,
     };
-  }
   if (isUnsafeTrackingTarget(page.finalUrl))
     return {
       outcome: "auth_wall",
       detail: `${redacted} redirected to a sign-in or action page.`,
     };
-  const markdown = page.markdown;
-  if (NOT_FOUND.test(markdown.slice(0, 4000)))
-    return {
-      outcome: "not_found",
-      detail: `${redacted} reports the order or tracking missing.`,
-    };
-  if (AUTH_WALL.test(markdown.slice(0, 4000)))
-    return {
-      outcome: "auth_wall",
-      detail: `${redacted} asks the reader to sign in.`,
-    };
-
+  if (page.format === "html") {
+    const parcels = markupParcels(page.body, input.today);
+    if (parcels.length)
+      return {
+        outcome: "read",
+        via: "json_ld",
+        parcels,
+        content: JSON.stringify(jsonLdSignals(page.body).parcels),
+        finalUrl: page.finalUrl,
+      };
+  }
+  const markdown = page.markdown.slice(0, MAX_MARKDOWN_CHARS);
   const parsed = parseTrackingPageText(
     markdown,
     input.expectedNumbers,
