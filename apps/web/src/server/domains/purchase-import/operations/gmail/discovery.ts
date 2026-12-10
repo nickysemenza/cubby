@@ -730,10 +730,22 @@ export async function startMailDiscovery(
   const requested = options.target;
   const targets = await transaction(async (tx): Promise<GmailSyncTarget[]> => {
     if (!options.broad) {
-      if ((await readMailImportSettings(tx)).historyEnabledAt)
-        return listGmailSyncTargets(tx, options.knownAttributions);
+      const settings = await readMailImportSettings(tx);
+      // A scheduled sweep reads only mailboxes whose member switched Mail
+      // import on (or that hold a queued controlled import). Connecting Google
+      // alone never starts reading a mailbox.
+      const swept = new Set([
+        ...settings.enabledMailboxes,
+        ...settings.controlledPauses.map((pause) => pause.mailboxId),
+      ]);
+      const sweeps = (target: { mailboxId: string }) =>
+        requested !== undefined || swept.has(target.mailboxId);
+      if (settings.historyEnabledAt)
+        return (
+          await listGmailSyncTargets(tx, options.knownAttributions)
+        ).filter(sweeps);
       return (await listMemberMailboxes(tx)).flatMap((target) =>
-        target.userId
+        target.userId && sweeps(target)
           ? [{ ...target, userId: target.userId, scopedQueries: [] }]
           : [],
       );
@@ -971,8 +983,10 @@ export async function reconcileHistoricalMailDiscovery(
     owners.length === rosterSize ? (owners.at(-1)?.id ?? null) : null;
   if (!historyEnabled || next) return next;
   const mailboxes = await transaction(listMemberMailboxes);
+  const { enabledMailboxes } = await transaction(readMailImportSettings);
   for (const mailbox of mailboxes) {
-    if (!mailbox.userId) continue;
+    if (!mailbox.userId || !enabledMailboxes.includes(mailbox.mailboxId))
+      continue;
     await startMailDiscovery(db, {
       pageTransaction: transaction,
       target: { ...mailbox, userId: mailbox.userId },

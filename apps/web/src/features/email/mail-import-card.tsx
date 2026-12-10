@@ -106,7 +106,7 @@ export function MailImportSettings() {
       {mailboxes.map((mailbox) => {
         const id = `mail-import-${mailbox.mailboxId}`;
         const stripStatus: SourceSyncState = !mailbox.enabled
-          ? { label: "Paused", stage: "ended", reason: "daily polling off" }
+          ? { label: "Paused", stage: "ended", reason: "mail checks off" }
           : gmailHeartbeat?.status === "quiet"
             ? {
                 label: "Quiet",
@@ -160,7 +160,7 @@ export function MailImportSettings() {
                 <span className="min-w-0">
                   <span className="block font-medium">Daily mail import</span>
                   <span className="block text-xs text-muted-foreground">
-                    {mailbox.label} · checks new mail at 7 a.m. and 7 p.m. PT
+                    {mailbox.label} · checks new mail hourly, 7 a.m.–10 p.m. PT
                   </span>
                 </span>
                 <Switch
