@@ -90,9 +90,6 @@ function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
 }
 
 const createPopoverHandle = PopoverPrimitive.createHandle
-type PopoverHandle<Payload> = ReturnType<
-  typeof PopoverPrimitive.createHandle<Payload>
->
 
 /**
  * Renders only its trigger at rest; mounts the Base UI Popover and invokes
@@ -162,4 +159,3 @@ export {
   PopoverTrigger,
   createPopoverHandle,
 }
-export type { PopoverHandle }
