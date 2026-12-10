@@ -24,23 +24,31 @@ permissions:
   # Newer runs of this workflow.
   actions: read
 
+env:
+  NX_CACHE_URL: https://cubby-nx-cache.nicky.workers.dev
+  NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
+
 jobs:
+  # Decides whether to publish and, when publishing, generates the gitignored
+  # Swift and project settings in the same Linux job so macOS legs start faster
+  # and need no dependency install.
   plan:
     name: Plan release
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      publish: ${{ steps.plan.outputs.action == 'publish' || (steps.plan.outputs.action == 'compare' && (steps.paths.outputs.full == 'true' || steps.paths.outputs.apple == 'true')) }}
+      publish: ${{ steps.gate.outputs.publish }}
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
     steps:
-      # Current main when the run starts, with the history and checkpoint
-      # tags back to the last uploaded commit.
+      # Manual dispatches always publish HEAD and only inspect checkpoint tags;
+      # schedule and push runs need commit history back to the last upload.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 1 || 0 }}
+          fetch-tags: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -91,6 +99,7 @@ jobs:
               - "apps/web/tooling/dev-services/dev-profile.ts"
               - *notMarkdown
       - name: Report
+        id: gate
         env:
           ACTION: ${{ steps.plan.outputs.action }}
           REASON: ${{ steps.plan.outputs.reason }}
@@ -102,22 +111,22 @@ jobs:
           else
             echo "::notice::$ACTION: $REASON"
           fi
-
-  # The generated Swift and project settings (never committed), written on
-  # Linux so the macOS legs need no dependency install.
-  apple-generated:
-    name: Apple generated inputs
-    needs: plan
-    if: needs.plan.outputs.publish == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+          if [[ "$ACTION" == publish || ( "$ACTION" == compare && ( "$FULL" == true || "$APPLE" == true ) ) ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.publish == 'true'
+        uses: ./.github/actions/setup-node-with-deps
         with:
-          ref: ${{ needs.plan.outputs.sha }}
-      - uses: ./.github/actions/setup-node-with-deps
-      - run: pnpm generate:if-stale
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          workspace-filter: "cubby @cubby/schemas..."
+          postinstall-generate: "false"
+      - name: Generate Apple inputs
+        if: steps.gate.outputs.publish == 'true'
+        run: pnpm generate:if-stale
+      - name: Upload Apple generated inputs
+        if: steps.gate.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apple-generated
           if-no-files-found: error
@@ -134,7 +143,11 @@ jobs:
   # leg does not stop the other, but only both succeeding records an upload.
   release:
     name: Release ${{ matrix.platform }}
-    needs: [plan, apple-generated]
+    needs: [plan]
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: read
+      actions: write
     runs-on: xcode-27
     timeout-minutes: 75
     strategy:
@@ -229,18 +242,15 @@ jobs:
           api-private-key: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
 
       # The archive replays unchanged compiler work, packages included, from
-      # the newest main release's content-addressed cache; a local Release
-      # build measured 363s cold and 26s from a restored cache.
-      - name: Compute Xcode version hash
-        id: xcode-version
-        run: echo "hash=$(xcodebuild -version 2>&1 | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # the newest main release's content-addressed cache; singlefile mode
+      # gives per-file CAS hits on the Xcode app targets while keeping -O.
       - name: Restore release compilation cache
         id: release-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.TESTFLIGHT_OUTPUT_DIR }}/DerivedData/CompilationCache.noindex
-          key: xcode-release-v1-${{ matrix.platform }}-${{ steps.xcode-version.outputs.hash }}-${{ needs.plan.outputs.sha }}
-          restore-keys: xcode-release-v1-${{ matrix.platform }}-${{ steps.xcode-version.outputs.hash }}-
+          key: xcode-release-v2-${{ matrix.platform }}-${{ steps.apple-tools.outputs.toolchain-hash }}-${{ needs.plan.outputs.sha }}
+          restore-keys: xcode-release-v2-${{ matrix.platform }}-${{ steps.apple-tools.outputs.toolchain-hash }}-
 
       - name: Archive, verify, and upload ${{ matrix.platform }}
         env:
@@ -261,6 +271,7 @@ jobs:
           key: ${{ steps.release-cache.outputs.cache-primary-key }}
           cache-hit: ${{ steps.release-cache.outputs.cache-hit }}
           matched-key: ${{ steps.release-cache.outputs.cache-matched-key }}
+          prune-prefix: xcode-release-v2-${{ matrix.platform }}-
 
       # Dependency clones are advisory and can be reused after an archive
       # failure. This is not a compiled-output cache. A concurrent save of

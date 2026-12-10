@@ -149,6 +149,8 @@ archive_platform() {
   local profile_uuid="$4"
   shift 4
 
+  local source_packages="$PWD/apps/apple/SourcePackages"
+
   xcodebuild archive \
     -project "$project" \
     -scheme "$scheme" \
@@ -156,16 +158,20 @@ archive_platform() {
     -destination "$destination" \
     -archivePath "$archive" \
     -derivedDataPath "$derived_data" \
-    -clonedSourcePackagesDirPath "apps/apple/SourcePackages" \
+    -clonedSourcePackagesDirPath "$source_packages" \
     -onlyUsePackageVersionsFromResolvedFile \
     -skipPackagePluginValidation \
+    -showBuildTimingSummary \
     CUBBY_PROVISIONING_PROFILE_SPECIFIER="$profile_uuid" \
     CURRENT_PROJECT_VERSION="$RELEASE_BUILD_NUMBER" \
     COMPILER_INDEX_STORE_ENABLE=NO \
     COMPILATION_CACHE_CAS_PATH="$derived_data/CompilationCache.noindex" \
     COMPILATION_CACHE_ENABLE_CACHING=YES \
+    SWIFT_COMPILATION_MODE=singlefile \
     SWIFT_ENABLE_PREFIX_MAPPING=YES \
+    SWIFT_OTHER_PREFIX_MAPPINGS="$source_packages=/^packages" \
     CLANG_ENABLE_PREFIX_MAPPING=YES \
+    CLANG_OTHER_PREFIX_MAPPINGS="$source_packages=/^packages" \
     "$@"
 }
 

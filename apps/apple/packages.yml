@@ -5,8 +5,7 @@ packages:
   CubbyFeatures:
     path: CubbyFeatures
   Sentry:
-    url: https://github.com/getsentry/sentry-cocoa
-    from: "9.30.2"
+    path: Sentry
   Nuke:
     url: https://github.com/kean/Nuke
     from: "13.2.0"
