@@ -377,22 +377,28 @@ describe("shared triage call limiter", () => {
   it("caps calls across parallel funnels that share one limiter", async () => {
     const { ports, calls, seen } = slowPorts();
     const limiter = createTriageCallLimiter(3);
-    const results = await Promise.all(
-      features.map((feature) =>
-        runAiTriageFunnel(
-          db,
-          {
-            feature,
-            items: subjects(6),
-            keyFor: (subject) => subject,
-            // Each funnel alone would keep 6 in flight; the limiter caps all three.
-            concurrency: 6,
-            limiter,
-          },
-          ports,
-        ),
-      ),
-    );
+    const runFor = <TResult>(
+      feature: Parameters<
+        typeof runAiTriageFunnel<string, TResult>
+      >[1]["feature"],
+    ) =>
+      runAiTriageFunnel(
+        db,
+        {
+          feature,
+          items: subjects(6),
+          keyFor: (subject) => subject,
+          // Each funnel alone would keep 6 in flight; the limiter caps all three.
+          concurrency: 6,
+          limiter,
+        },
+        ports,
+      );
+    const results = await Promise.all([
+      runFor(TRIAGE_STATEMENT_KIND_FEATURE),
+      runFor(TRIAGE_P2P_COUNTERPARTY_FEATURE),
+      runFor(TRIAGE_DUPLICATE_JUDGE_FEATURE),
+    ]);
     expect(calls).toHaveLength(18);
     expect(seen.maxInFlight).toBe(3);
     expect(results.every((result) => result.paidCalls === 6)).toBe(true);

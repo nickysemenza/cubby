@@ -172,9 +172,8 @@ describe("withInvocationDbReleased", () => {
         db,
         {
           feature: "purchase-agent-turn",
-          producer: "agent-model-turn",
-          promptVersion: 1,
-          outputRevision: 1,
+          producer: "model",
+          promptVersion: "1",
           policy: { model: "synthetic", tier: "fast" },
           input: z.object({ prompt: z.string() }),
           output: z.object({ reply: z.string() }),

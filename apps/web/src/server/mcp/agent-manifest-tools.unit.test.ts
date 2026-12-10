@@ -49,10 +49,11 @@ describe("household action catalog", () => {
     );
   });
   it("scopes a Run's catalog to the writers its purpose can reach and every local read", () => {
+    const bindingByName = new Map(Object.entries(MCP_TOOL_BINDINGS));
     const names = (purpose: "mail_import" | "photo_inventory") =>
       purchaseAgentToolCatalog(purpose).map((tool) => tool.name);
     const writers = (purpose: "mail_import" | "photo_inventory") =>
-      names(purpose).filter((name) => !MCP_TOOL_BINDINGS[name]!.readOnly);
+      names(purpose).filter((name) => !bindingByName.get(name)?.readOnly);
     expect(writers("mail_import").sort()).toEqual([
       "entity",
       "field_authority",
