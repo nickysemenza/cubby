@@ -10,6 +10,7 @@ import {
   type RawIngredientWithFoodLean as IngredientWithFoodLeanOut,
 } from "@cubby/schemas/ingredient-raw-read";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import type { ProductPackageForm } from "@cubby/schemas/product-fields";
 import type {
   RawProductWithMappings as ProductWithMappings,
   RawProductWithMappingsAndFood,
@@ -23,7 +24,12 @@ import type { z } from "zod";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ingredient, product, productUnitMappings } from "~/server/db/schema";
+import {
+  ingredient,
+  product,
+  productCategory,
+  productUnitMappings,
+} from "~/server/db/schema";
 import { loadPrimaryGtins } from "~/server/domains/product/repo/gtin";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import { mapProductUnitMappings } from "~/server/domains/product/repo/mappers";
@@ -84,6 +90,8 @@ const enrichPreparedIngredients = (
 type CostingProductLean = {
   id: ProductShortcode;
   name: string;
+  packageForm: ProductPackageForm | null;
+  categoryName: string | null;
   price: number | null;
   pricing: { effectivePrice: number | null };
   unitMappings: ProductWithMappings["unitMappings"];
@@ -159,6 +167,8 @@ const loadCostingProductsForIngredients = async (
       id: product.id,
       shortcode: product.shortcode,
       name: product.name,
+      packageForm: product.packageForm,
+      categoryId: product.categoryId,
       ingredientId: product.ingredientId,
       price: product.price,
       fdc_id: product.fdc_id,
@@ -172,13 +182,16 @@ const loadCostingProductsForIngredients = async (
   if (rows.length === 0) return empty();
 
   const productIds = rows.map((row) => row.id);
+  const categoryIds = uniq(
+    rows.flatMap((row) => (row.categoryId ? [row.categoryId] : [])),
+  );
   const priceNeededIds = pricing
     ? rows
         .filter((row) => !row.service && row.price === null)
         .map((row) => row.id)
     : [];
 
-  const [mappingRows, gtins, storedPrices] = await Promise.all([
+  const [mappingRows, gtins, storedPrices, categoryRows] = await Promise.all([
     unwrapDb(db)
       .select()
       .from(productUnitMappings)
@@ -192,8 +205,22 @@ const loadCostingProductsForIngredients = async (
     priceNeededIds.length > 0
       ? loadStoredDerived(db, "product", priceNeededIds, ["price"])
       : Promise.resolve(new Map()),
+    categoryIds.length > 0
+      ? unwrapDb(db)
+          .select({ id: productCategory.id, name: productCategory.name })
+          .from(productCategory)
+          .where(
+            and(
+              inArray(productCategory.id, categoryIds),
+              notDeleted(productCategory),
+            ),
+          )
+      : Promise.resolve([]),
   ]);
 
+  const categoryNameById = new Map(
+    categoryRows.map((row) => [row.id, row.name] as const),
+  );
   const mappingsByProduct = groupBy(mappingRows, (row) => row.productId);
   const byIngredient = empty();
   for (const row of rows) {
@@ -204,6 +231,10 @@ const loadCostingProductsForIngredients = async (
     } = {
       id: shortcode,
       name: row.name,
+      packageForm: row.packageForm,
+      categoryName: row.categoryId
+        ? (categoryNameById.get(row.categoryId) ?? null)
+        : null,
       price: row.price,
       unitMappings: mapProductUnitMappings(
         shortcode,

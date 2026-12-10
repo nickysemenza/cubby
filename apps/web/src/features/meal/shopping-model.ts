@@ -50,7 +50,48 @@ export const visibleContributions = (
 ): ShoppingListContribution[] =>
   item.perMeal.filter((c) => !excluded.has(c.mealId));
 
-/** Server-owned needs and membership; only check-off ordering is local. */
+const ASSUMED_TAP_WATER_NAMES = new Set([
+  "water",
+  "tap water",
+  "cold water",
+  "warm water",
+  "hot water",
+  "boiling water",
+  "ice water",
+  "ice",
+]);
+
+/**
+ * Tap water / ice without tracked stock is assumed available rather than
+ * surfaced as a grocery item. Shared across Shopping List views and Meal detail
+ * inline Matrix so counts, pricing, and rows never disagree.
+ */
+export const isAssumedTapWater = (row: ShoppingRow): boolean =>
+  row.item.membership === "buy" &&
+  row.item.haveValue == null &&
+  ASSUMED_TAP_WATER_NAMES.has(row.item.name.trim().toLowerCase());
+
+/** Partition shopping rows consistently into Buy, Assumed/Tap Water, and Covered. */
+export const partitionShoppingRows = (rows: readonly ShoppingRow[]) => {
+  const buyRows: ShoppingRow[] = [];
+  const onHandRows: ShoppingRow[] = [];
+  const coveredRows: ShoppingRow[] = [];
+  for (const row of rows) {
+    if (row.item.membership === "covered") {
+      coveredRows.push(row);
+    } else if (
+      row.item.membership === "usuallyOnHand" ||
+      isAssumedTapWater(row)
+    ) {
+      onHandRows.push(row);
+    } else {
+      buyRows.push(row);
+    }
+  }
+  return { buyRows, onHandRows, coveredRows };
+};
+
+/** Server-owned needs and membership; default alphabetical order with checked items last. */
 export const buildShoppingRows = (
   items: readonly ShoppingListItem[],
   checked: ReadonlySet<string>,
@@ -70,7 +111,6 @@ export const buildShoppingRows = (
     .sort(
       (a, b) =>
         Number(a.isChecked) - Number(b.isChecked) ||
-        (b.shortfall ?? 0) - (a.shortfall ?? 0) ||
         a.item.name.localeCompare(b.item.name),
     );
 
@@ -345,24 +385,32 @@ export const shoppingRowsToText = (
   rows: readonly ShoppingRow[],
   range: { from: string; to: string },
   warnings: readonly string[] = [],
+  preference?: import("~/lib/quantity-presentation").UnitSystemPreference,
 ): string => {
   const lines: string[] = [`Shopping list · ${range.from} to ${range.to}`];
-  for (const [membership, heading] of [
-    ["buy", "To buy"],
-    ["usuallyOnHand", "Usually on hand"],
-    ["covered", "Recorded stock covers"],
+  const { buyRows, onHandRows, coveredRows } = partitionShoppingRows(rows);
+  for (const [membership, heading, section] of [
+    ["buy", "To buy", buyRows],
+    ["usuallyOnHand", "Usually on hand & tap water", onHandRows],
+    ["covered", "Recorded stock covers", coveredRows],
   ] as const) {
-    const section = rows.filter((row) => row.item.membership === membership);
     if (section.length === 0) continue;
     lines.push("", heading);
     for (const row of section) {
       const box = membership === "buy" ? (row.isChecked ? "[x] " : "[ ] ") : "";
-      const quantity = membership === "buy" ? shortText(row) : needText(row);
+      const quantity =
+        membership === "buy"
+          ? shortText(row, preference)
+          : needText(row, preference);
+      const exactNeed =
+        membership === "buy" && row.item.presentation?.package != null
+          ? ` (${needText(row, preference)})`
+          : "";
       lines.push(
-        `${box}${row.item.name} — ${quantity}${membership === "usuallyOnHand" ? " required (assumed available)" : ""}`,
+        `${box}${row.item.name} — ${quantity}${exactNeed}${membership === "usuallyOnHand" ? " required (assumed available)" : ""}`,
       );
       if (row.item.quantityIssues.length > 0)
-        lines.push(`  Quantity unresolved: ${needText(row)}`);
+        lines.push(`  Quantity unresolved: ${needText(row, preference)}`);
     }
   }
   if (warnings.length > 0)

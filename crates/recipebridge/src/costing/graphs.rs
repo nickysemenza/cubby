@@ -357,6 +357,16 @@ impl ProductGraphs {
         convert(&each, None, graph, MeasureKind::Weight).map(|value| value.measure)
     }
 
+    /// Dollars one product's stored money edges put on `amount`, through its
+    /// own package edges plus the shared ones. The scalar `product.price` is
+    /// not in the graph; callers combine the two as [`Self::cheapest_money`] does.
+    pub fn product_money(&self, index: usize, amount: &Measure) -> Option<f64> {
+        let graph = self.product_graph(index)?;
+        convert(amount, None, graph, MeasureKind::Money)
+            .map(|resolved| resolved.measure.value())
+            .filter(|value| value.is_finite())
+    }
+
     /// A priced product must resolve `each` through its own package mappings
     /// (plus shared density/food edges); it must never borrow a different
     /// sibling product's `each` package size.
@@ -466,6 +476,8 @@ mod tests {
 
     fn product(id: &str, mappings: Vec<WUnitMapping>, price: Option<f64>) -> WProductInput {
         WProductInput {
+            name: None,
+            package_form: None,
             id: id.to_string(),
             price,
             unit_mappings: mappings,

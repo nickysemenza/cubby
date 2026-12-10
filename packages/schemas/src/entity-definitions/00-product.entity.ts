@@ -80,7 +80,7 @@ const KIT_COMPONENT_LINK = {
   dependent: "toEntityId",
   where: { kind: "productComponent" },
 };
-import { productKindSchema } from "../product-fields";
+import { productKindSchema, productPackageFormSchema } from "../product-fields";
 import { labelField, displayItemsField } from "./label-field";
 import { selectControlOptions } from "./select-control-options";
 export const { definition, readSchemas } = defineEntityModel(
@@ -700,6 +700,7 @@ export const { definition, readSchemas } = defineEntityModel(
               "price",
               "stockTracked",
               "kind",
+              "packageForm",
               "acquisitionOrigin",
             ],
           },
@@ -1282,6 +1283,7 @@ export const { definition, readSchemas } = defineEntityModel(
               "price",
               "stockTracked",
               "kind",
+              "packageForm",
               "acquisitionOrigin",
             ],
           },
@@ -2033,6 +2035,22 @@ Rules:
           validation: optionalVal(productKindSchema.nullable()),
         },
         {
+          audit: false,
+          // Optional retail container noun (can, bottle, bag, carton, etc.)
+          // used by shopping & inventory presentation. Unset falls back to
+          // read-time derivation from unit mappings and product title; never
+          // penalized by data-quality checks.
+          key: "packageForm",
+          kind: "enum",
+          nullable: true,
+          control: {
+            kind: "select",
+            options: selectControlOptions.productPackageForm,
+          },
+          display: { columnGroup: "Catalog", listHidden: true },
+          validation: optionalVal(productPackageFormSchema.nullable()),
+        },
+        {
           // An explicit member decision, never inferred from a placeholder
           // manufacturer such as "generic": that text also marks branded
           // Products whose maker was simply not filled in. Interchangeable
@@ -2756,6 +2774,7 @@ Rules:
         "usdaUnavailable",
         "stockTracked",
         { key: "kind", specialized: "enum:productKind" },
+        { key: "packageForm", specialized: "enum:productPackageForm" },
         { key: "commodity", defaultValue: false },
         {
           key: "labelNutrition",
@@ -3107,6 +3126,7 @@ Rules:
             "price",
             "stockTracked",
             "kind",
+            "packageForm",
             "commodity",
             "unitMappings",
             "labelNutrition",
@@ -3141,6 +3161,7 @@ Rules:
             "price",
             "stockTracked",
             "kind",
+            "packageForm",
             "commodity",
             "unitMappings",
             "labelNutrition",
@@ -3260,7 +3281,10 @@ Rules:
       ],
       // Values come from the `kind` select options. Widening the value array
       // widens this CHECK: ship the migration before the code that writes it.
-      checks: [{ column: "kind", nullClause: true }],
+      checks: [
+        { column: "kind", nullClause: true },
+        { column: "packageForm", nullClause: true },
+      ],
       relations: {
         brand: "brandId",
         category: "categoryId",

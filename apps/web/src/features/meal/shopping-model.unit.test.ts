@@ -65,12 +65,15 @@ const item = (over: ItemOverrides = {}): ShoppingListItem => {
   const input: z.input<typeof shoppingListItem> = {
     ingredientId: testShortcode("ingredient", "ING-1"),
     name: "flour",
+    categoryName: null,
     basisUnit: "g",
     needValue: 100,
     haveValue: 500,
     shortfall: 0,
     status: "ok",
     estimatedCost: null,
+    checkoutCost: null,
+    presentation: null,
     usuallyOnHand: false,
     covered: true,
     availabilitySource: "inventory",
@@ -128,13 +131,14 @@ describe("buildShoppingRows", () => {
       status: "unconvertible",
     });
   });
-  it("sorts checked buy rows last while secondary rows never acquire ticks", () => {
+  it("sorts unchecked rows alphabetically with checked buy rows last while secondary rows never acquire ticks", () => {
     const rows = buildShoppingRows(
       [
-        item({ ingredientId: "ING-A", shortfall: 10 }),
-        item({ ingredientId: "ING-B", shortfall: 90 }),
+        item({ ingredientId: "ING-A", name: "carrots", shortfall: 10 }),
+        item({ ingredientId: "ING-B", name: "apples", shortfall: 90 }),
         item({
           ingredientId: "ING-C",
+          name: "basil",
           shortfall: 50,
           membership: "usuallyOnHand",
           usuallyOnHand: true,

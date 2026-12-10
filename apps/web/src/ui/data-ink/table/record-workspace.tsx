@@ -404,6 +404,7 @@ export function RecordWorkspace({
   compact,
   figures,
   needs,
+  leadingSections = [],
   facts,
   sections,
   machinery,
@@ -422,6 +423,8 @@ export function RecordWorkspace({
   figures?: ReactNode;
   /** What waits on the member; absent when nothing does. */
   needs?: ReactNode;
+  /** Leading standalone workspace bands declared ahead of fact bands. */
+  leadingSections?: IndexedSection[];
   /** The record's fact bands, in declared order. */
   facts: IndexedSection[];
   /** Every other band, in reading order. */
@@ -455,7 +458,7 @@ export function RecordWorkspace({
   const targets = useKeyTargets(workspaceRef);
   const titleRef = useRef<HTMLDivElement>(null);
   const titleGone = useTitleGone(titleRef, keys && !hosted);
-  const bands = [...facts, ...sections];
+  const bands = [...leadingSections, ...facts, ...sections];
   const current = bands.find((section) => section.id === activeId)?.title;
   // Untitled and primary domain slot bands stay on Overview; relation and
   // secondary bands get counted tabs.
@@ -463,6 +466,7 @@ export function RecordWorkspace({
     (section) => !section.bare && !section.overview,
   );
   const overviewBands = [
+    ...leadingSections,
     ...facts,
     ...sections.filter((section) => section.bare || section.overview),
   ];
@@ -505,7 +509,10 @@ export function RecordWorkspace({
         { id: ALL, label: "All" },
       ]
     : [];
-  const factIds = new Set(facts.map((section) => section.id));
+  const factIds = new Set([
+    ...leadingSections.map((section) => section.id),
+    ...facts.map((section) => section.id),
+  ]);
   const shown = (id: string) =>
     !tabs ||
     tab === ALL ||

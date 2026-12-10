@@ -138,6 +138,36 @@ pub fn format_money(value: f64) -> String {
     }
 }
 
+/// The fewest decimals, at most two, that keep `value` within half a percent:
+/// `7.174` -> `7.2`, `3.254` -> `3.25`, `33.814` -> `33.8`, `1.25` -> `1.25`.
+/// No grouping, like every other amount. A nonzero value too small for two
+/// decimals prints as a `<0.01` threshold rather than a false zero.
+pub(crate) fn format_short_decimal(value: f64) -> String {
+    const TOLERANCE: f64 = 0.005;
+    if !value.is_finite() {
+        return format_number(value);
+    }
+    let abs = value.abs();
+    let (places, rounded) = (0..=2_i32)
+        .map(|places| {
+            let scale = 10_f64.powi(places);
+            (places, (abs * scale).round() / scale)
+        })
+        .find(|(places, rounded)| *places == 2 || (rounded - abs).abs() <= abs * TOLERANCE)
+        .unwrap_or((2, abs));
+    if rounded == 0.0 {
+        return if abs == 0.0 { "0" } else { "<0.01" }.to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let text = format!("{rounded:.*}", places as usize);
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &text
+    };
+    format!("{sign}{text}")
+}
+
 /// A bare numeric field: the shortest round-trip decimal, no grouping and no
 /// rounding (`0.1` -> `0.1`, `1234567` -> `1234567`, `-0` -> `0`).
 #[cfg_attr(feature = "wasm", wasm_bindgen)]

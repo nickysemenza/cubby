@@ -633,6 +633,8 @@ mod tests {
                 nutrient_opt_out_codes: vec![],
                 derived_from: None,
                 products: vec![WProductInput {
+                    name: None,
+                    package_form: None,
                     id: "product".to_string(),
                     price: Some(4.0),
                     unit_mappings: vec![
@@ -678,6 +680,8 @@ mod tests {
                 nutrient_opt_out_codes: vec![],
                 derived_from: None,
                 products: vec![WProductInput {
+                    name: None,
+                    package_form: None,
                     id: "product".to_string(),
                     price: None,
                     unit_mappings: vec![

@@ -11,12 +11,14 @@ import { z } from "zod";
 
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { computeDualCost } from "~/lib/quantity-presentation";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { getDefaultShoppingRange } from "./meal-search";
 import {
   buildShoppingRows,
+  partitionShoppingRows,
   SHOPPING_CHECKED_STORAGE_KEY,
   type ShoppingRow,
 } from "./shopping-model";
@@ -130,11 +132,30 @@ export function useShoppingRows(
       NO_DECISION_NODES,
     [data, excluded],
   );
-  const buyRows = rows.filter((row) => row.item.membership === "buy");
+  const { buyRows, onHandRows, coveredRows } = useMemo(
+    () => partitionShoppingRows(rows),
+    [rows],
+  );
+  const costSummary = useMemo(
+    () =>
+      computeDualCost(
+        buyRows.map((row) => ({
+          estimatedCost: row.item.estimatedCost,
+          checkoutCost: row.item.checkoutCost,
+          shortfall: row.shortfall,
+          presentation: row.item.presentation,
+        })),
+      ),
+    [buyRows],
+  );
   return {
     rows,
+    buyRows,
+    onHandRows,
+    coveredRows,
     unexpanded,
     decisionNodes,
+    costSummary,
     buyCount: buyRows.length,
     remaining: buyRows.filter((row) => !row.isChecked).length,
   };

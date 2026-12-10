@@ -329,6 +329,13 @@ pub fn format_amount_shopper(unit: String, value: f64, upper_value: Option<f64>)
     })
 }
 
+/// A computed quantity in a chosen display unit (`3254 g`, `7.2 lb`, `1 L`,
+/// `2⅓ cups`), as the web renders it.
+#[uniffi::export]
+pub fn format_display_quantity(value: f64, unit: String) -> String {
+    recipebridge::format_display_quantity(value, unit)
+}
+
 /// USD text with grouping and `min..=max` fraction digits (half away from
 /// zero); `-$5.00` for a negative, never `+`.
 #[uniffi::export]

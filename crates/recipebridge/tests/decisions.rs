@@ -40,6 +40,8 @@ fn costing_ing(id: &str, price_per_100g: f64, kcal_per_100g: f64) -> WCostingIng
         nutrient_opt_out_codes: vec![],
         derived_from: None,
         products: vec![WProductInput {
+            name: None,
+            package_form: None,
             id: format!("prod-{id}"),
             price: None,
             unit_mappings: vec![
@@ -778,6 +780,8 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
                     usually_on_hand: false,
                     products: vec![WAvailabilityProduct {
                         product: WProductInput {
+                            name: None,
+                            package_form: None,
                             id: "p-ginger".to_string(),
                             price: None,
                             unit_mappings: vec![],

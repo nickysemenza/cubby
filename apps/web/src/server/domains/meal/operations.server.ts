@@ -264,6 +264,7 @@ const presentShoppingRequirements = ({
     .map((n: AggregatedNeed) => ({
       ingredientId: n.ingredientId,
       name: n.name,
+      categoryName: n.categoryName,
       basisUnit: n.basisUnit,
       needValue: n.needValue,
       haveValue: n.haveValue,
@@ -280,6 +281,8 @@ const presentShoppingRequirements = ({
           ? ("covered" as const)
           : ("buy" as const),
       estimatedCost: n.usuallyOnHand ? null : n.estimatedCost,
+      checkoutCost: n.usuallyOnHand ? null : n.checkoutCost,
+      presentation: n.presentation,
       perMeal: n.sources.flatMap((s) => {
         const meta = lineMeta[s.lineIndex];
         if (!meta) return [];
@@ -295,10 +298,7 @@ const presentShoppingRequirements = ({
         ];
       }),
     }))
-    .sort(
-      (a, b) =>
-        (b.shortfall ?? 0) - (a.shortfall ?? 0) || a.name.localeCompare(b.name),
-    );
+    .sort((a, b) => a.name.localeCompare(b.name));
   return {
     from: input.from,
     to: input.to,
@@ -307,6 +307,9 @@ const presentShoppingRequirements = ({
     items,
     estimatedTotal: sumBy(items, (i) =>
       i.membership === "buy" ? (i.estimatedCost ?? 0) : 0,
+    ),
+    checkoutTotal: sumBy(items, (i) =>
+      i.membership === "buy" ? (i.checkoutCost ?? i.estimatedCost ?? 0) : 0,
     ),
     pricedItems: items.filter(
       (i) => i.membership === "buy" && i.estimatedCost != null,

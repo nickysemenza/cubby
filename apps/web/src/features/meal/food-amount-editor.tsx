@@ -7,6 +7,10 @@ import { useEffect, useId, useMemo, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
+import {
+  buildWeightPresentation,
+  resolveQuantityDisplay,
+} from "~/lib/quantity-presentation";
 import { wasm } from "~/lib/wasm";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
@@ -46,7 +50,15 @@ function formatFoodAmountEstimate(
 ): string {
   const parts: string[] = [];
   if (estimate.grams != null) {
-    parts.push(`Estimated weight ${formatCount(estimate.grams, 2)} g`);
+    const resolved = resolveQuantityDisplay(
+      estimate.grams,
+      "g",
+      buildWeightPresentation(estimate.grams),
+      "auto",
+    );
+    parts.push(
+      `Estimated weight ${resolved.secondary ? `${resolved.primary} (${resolved.secondary})` : resolved.primary}`,
+    );
   } else if (hasKnownEstimate(estimate.weight)) {
     parts.push(
       `Estimated weight ${formatEstimate(estimate.weight, "macro", "g")}`,

@@ -25,6 +25,12 @@ import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import {
+  computeDualCost,
+  useUnitSystemPreference,
+} from "~/lib/quantity-presentation";
+import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
+import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
@@ -44,7 +50,11 @@ import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
 import { buildMealDetailTree } from "./meal-tree-model";
 import { ShoppingMatrix } from "./shopping-matrix";
-import { buildShoppingColumns, buildShoppingRows } from "./shopping-model";
+import {
+  buildShoppingColumns,
+  buildShoppingRows,
+  partitionShoppingRows,
+} from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 type MealDetail = EntityDetailByEntity["meal"];
@@ -81,6 +91,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
   const invalidate = useInvalidateMeals();
   const mealKey = entityDetailFor("meal").queryKey(mealId);
   const [mode, setMode] = useState<CompositionMode>("tree");
+  const [unitPreference, setUnitPreference] = useUnitSystemPreference();
 
   const preparation = useMealPreparationController({
     mealId,
@@ -197,7 +208,9 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
       item.perMeal.some((c) => c.mealId === mealId),
     );
     if (mealItems.length === 0) return null;
-    const rows = buildShoppingRows(mealItems, EMPTY_CHECKED);
+    const allRows = buildShoppingRows(mealItems, EMPTY_CHECKED);
+    const { buyRows, coveredRows } = partitionShoppingRows(allRows);
+    const rows = [...buyRows, ...coveredRows];
     const { columns, groups } = buildShoppingColumns(
       { meals: shoppingQuery.data.meals, items: mealItems },
       excludedSiblingMeals,
@@ -205,8 +218,20 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
     const unexpanded = shoppingQuery.data.unexpanded.filter(
       (u) => u.mealId === mealId,
     );
-    return { rows, columns, groups, unexpanded };
+    return { rows, buyRows, columns, groups, unexpanded };
   }, [shoppingQuery.data, mealId, excludedSiblingMeals]);
+
+  const mealCostSummary = useMemo(() => {
+    if (!matrixModel) return null;
+    return computeDualCost(
+      matrixModel.buyRows.map((row) => ({
+        estimatedCost: row.item.estimatedCost,
+        checkoutCost: row.item.checkoutCost,
+        shortfall: row.shortfall,
+        presentation: row.item.presentation,
+      })),
+    );
+  }, [matrixModel]);
 
   const leftoverPreparations = useMemo(
     () =>
@@ -222,6 +247,10 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
 
   const toolbarControls = (
     <Row align="center" gap="xs" wrap>
+      <UnitSystemSwitch
+        value={unitPreference}
+        onValueChange={setUnitPreference}
+      />
       {canShowMatrix ? (
         <Picker
           mode="segmented"
@@ -251,6 +280,27 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
         <MealActions record={meal} />
       </DetailAction>
 
+      <Row align="baseline" justify="between" gap="sm" wrap>
+        <Row align="baseline" gap="xs" wrap>
+          <h2 className="text-sm font-semibold text-foreground">Recipes</h2>
+          {meal.recipes.length > 0 ? (
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {meal.recipes.length}
+            </span>
+          ) : null}
+          {mealCostSummary && mealCostSummary.pricedCount > 0 ? (
+            <>
+              <span className="text-xs text-muted-foreground">·</span>
+              <DualCostSummaryInline
+                summary={mealCostSummary}
+                className="text-xs"
+              />
+            </>
+          ) : null}
+        </Row>
+        {effectiveMode === "matrix" ? toolbarControls : null}
+      </Row>
+
       {meal.recipes.length === 0 ? (
         <Row align="center" justify="between" gap="sm" wrap>
           <Description>
@@ -271,23 +321,20 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
           </Button>
         </Row>
       ) : effectiveMode === "matrix" && matrixModel ? (
-        <Stack gap="xs">
-          <Row align="center" justify="end" gap="xs">
-            {toolbarControls}
-          </Row>
-          <ShoppingMatrix
-            rows={matrixModel.rows}
-            columns={matrixModel.columns}
-            groups={matrixModel.groups}
-            unexpanded={matrixModel.unexpanded}
-            excluded={excludedSiblingMeals}
-            onToggleCheck={() => {}}
-          />
-        </Stack>
+        <ShoppingMatrix
+          rows={matrixModel.rows}
+          columns={matrixModel.columns}
+          groups={matrixModel.groups}
+          unexpanded={matrixModel.unexpanded}
+          excluded={excludedSiblingMeals}
+          preference={unitPreference}
+          onToggleCheck={() => {}}
+        />
       ) : (
         <MealDependencyTree
           mode="meal"
           rows={treeRows}
+          preference={unitPreference}
           defaultExpanded="roots"
           isShoppingLoading={canPlanChoices && shoppingQuery.isPending}
           isPending={updateRecipe.isPending || removeRecipe.isPending}

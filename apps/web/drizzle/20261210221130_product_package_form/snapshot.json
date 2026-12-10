@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "63b49fee-56d3-48ce-a517-79b14bc0aa6e",
+  "prevIds": [
+    "37ae0062-32b9-4f5c-b1bb-0f26eb3a1e0a"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "packageForm"
+      ],
+      "writes": [
+        "s|col|public.Product.packageForm",
+        "n|col|public.Product.packageForm",
+        "e|col|public.Product.packageForm"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Product"
+      ],
+      "writes": [
+        "s|ck|public.Product.Product_packageForm_check",
+        "n|ck|public.Product.Product_packageForm_check",
+        "e|ck|public.Product.Product_packageForm_check",
+        "n|con|public.Product.Product_packageForm_check"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.Product.packageForm"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "packageForm",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "Product_packageForm_check",
+        "value": "\"packageForm\" IS NULL OR \"packageForm\" IN ('can', 'bottle', 'jar', 'bag', 'box', 'carton', 'pouch', 'tub', 'pack', 'jug', 'tin', 'tube', 'tray', 'roll', 'bar', 'sleeve', 'bunch', 'head', 'loaf', 'stick', 'packet', 'container')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

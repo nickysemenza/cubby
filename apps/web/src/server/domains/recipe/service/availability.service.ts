@@ -4,15 +4,19 @@ import type {
   WAvailabilityGroupResult,
   WAvailabilityNeed,
   WDerivedNeedItem,
+  WDisplayUnit,
   WNeedsRecipe,
+  WQuantityPresentation,
 } from "@cubby/recipebridge";
 import type {
   AggregatedNeed,
   BlockedSubRecipe,
   DecisionNode,
+  DisplayUnit,
   IngredientAvailability,
   NeedVia,
   QuantityIssue,
+  QuantityPresentation,
   RecipeAvailability,
 } from "@cubby/schemas/availability";
 import type { Amount } from "@cubby/schemas/codec";
@@ -22,6 +26,7 @@ import {
   ingredientShortcode,
   type IngredientShortcode,
   parseShortcodeFor,
+  productShortcode,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
 import type {
@@ -104,6 +109,7 @@ type AmountedContribution = NeedContribution & { amount: Amount };
 type NeedGroup = {
   ingredientId: IngredientShortcode;
   name: string;
+  categoryName: string | null;
   usuallyOnHand: boolean;
   /** Every authored contribution, including amount-less "to taste" lines. */
   contributions: NeedContribution[];
@@ -114,6 +120,49 @@ type NeedGroup = {
   amountedContributions: AmountedContribution[];
   /** Absent when this ingredient was only ever mentioned without an amount. */
   result: WAvailabilityGroupResult | undefined;
+};
+
+const fromWDisplayUnit = (u: WDisplayUnit): DisplayUnit => ({
+  unit: u.unit,
+  perBasis: u.per_basis,
+  system: u.system,
+  family: u.family,
+});
+
+const fromWPresentation = (
+  p: WQuantityPresentation | null | undefined,
+): QuantityPresentation | null => {
+  if (!p) return null;
+  const pkg = p.package;
+  const parsedProductId = pkg?.product_id
+    ? productShortcode.safeParse(pkg.product_id)
+    : null;
+  return {
+    family: p.family,
+    primary: fromWDisplayUnit(p.primary),
+    secondary: p.secondary ? fromWDisplayUnit(p.secondary) : null,
+    equivalents: p.equivalents.map(fromWDisplayUnit),
+    package: pkg
+      ? {
+          size: fromWAmount(pkg.size),
+          basisPerPackage: pkg.basis_per_package,
+          noun: pkg.noun ?? null,
+          productId: parsedProductId?.success ? parsedProductId.data : null,
+          packagePrice: pkg.package_price ?? null,
+          otherSizes: (pkg.other_sizes ?? []).map(fromWAmount),
+        }
+      : null,
+  };
+};
+
+const primaryCategoryNameOf = (
+  ing: AvailabilityIngredient | undefined,
+): string | null => {
+  if (!ing) return null;
+  for (const prod of ing.product) {
+    if (prod.categoryName) return prod.categoryName;
+  }
+  return null;
 };
 
 type EvaluatedNeeds = {
@@ -171,6 +220,7 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
     {
       ingredientId: group.ingredientId,
       name: group.name,
+      categoryName: group.categoryName,
       basisUnit,
       needValue: availability.quantityIssues.includes("missingAmount")
         ? null
@@ -188,6 +238,14 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
         availability.quantityIssues.length > 0
           ? null
           : (group.result?.estimated_cost ?? null),
+      checkoutCost:
+        availability.quantityIssues.length > 0
+          ? null
+          : (group.result?.checkout_cost ?? null),
+      presentation:
+        availability.quantityIssues.length > 0
+          ? null
+          : fromWPresentation(group.result?.presentation),
       satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
       // `evaluate_group` builds `sources` positionally 1:1 with the needs it
       // was handed (including under an incoherent basis, which zeroes the
@@ -791,6 +849,7 @@ export class AvailabilityService {
       groups: evaluable.map(({ ingredientId, all, withAmount }) => ({
         ingredientId,
         name: all[0]?.name ?? "",
+        categoryName: primaryCategoryNameOf(ingMap.get(ingredientId)),
         usuallyOnHand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
         contributions: all,
         amountedContributions: withAmount,
@@ -894,6 +953,7 @@ export class AvailabilityService {
         ({ key, ingredientId, all, withAmount }) => ({
           ingredientId,
           name: all[0]?.name ?? "",
+          categoryName: primaryCategoryNameOf(ingMap.get(ingredientId)),
           usuallyOnHand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
           contributions: all,
           amountedContributions: withAmount,

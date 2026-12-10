@@ -354,10 +354,14 @@ export const toWProductInput = (
     RawProductWithMappingsAndFood,
     "id" | "price" | "unitMappings" | "food" | "labelNutrition"
   > & {
+    name?: string | null;
+    packageForm?: string | null;
     pricing?: Pick<RawProductWithMappingsAndFood["pricing"], "effectivePrice">;
   },
 ): WProductInput => ({
   id: p.id,
+  ...(p.name ? { name: p.name } : {}),
+  ...(p.packageForm ? { package_form: p.packageForm } : {}),
   // Repository computations carry private pricing; client DTOs supply the selected price.
   price: p.pricing ? p.pricing.effectivePrice : p.price,
   ...productWasmInputs(p),

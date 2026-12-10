@@ -47,33 +47,6 @@ export const showAmountAndPrice = (
 };
 
 /**
- * Same as {@link tryFormatAmount}, but ladders the base units the availability
- * engine reconciles in into what you'd read at a shop — "1360 g" becomes
- * "3 lb". Shopping-list surfaces only, and there only for the shortfall;
- * everywhere else should keep showing the unit the data is actually in.
- */
-export const tryFormatAmountShopper = (
-  amount: ReadonlyDeep<{
-    value: number;
-    unit: string;
-    upper_value?: number;
-    upperValue?: number;
-  }>,
-): string => {
-  try {
-    const upper = amount.upper_value ?? amount.upperValue;
-    const request: FormatAmountRequest = {
-      value: amount.value,
-      unit: amount.unit,
-    };
-    if (upper != null) request.upper_value = upper;
-    return wasm.format_amount_shopper(request);
-  } catch (error) {
-    return `Error formatting amount: ${error}`;
-  }
-};
-
-/**
  * Safely formats a measure, returning error string on failure.
  * Native renders the same text through `cubby-ffi`'s `format_amount`.
  */
