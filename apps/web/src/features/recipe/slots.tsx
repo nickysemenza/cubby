@@ -134,6 +134,7 @@ export const RecipeActions: FC<{
       <CopyRecipeParseButton recipe={recipe} />
       <Button
         variant="outline"
+        nativeButton={false}
         render={
           <Link
             to="/recipes/$shortcode/export"

@@ -738,11 +738,7 @@ export async function closePopovers(page: Page) {
   }).toPass({ timeout: 5000 });
 }
 
-/**
- * Opens a record's whole-record form. On a desktop the Edit button edits in
- * place, so the form lives under More actions as "Edit all".
- */
+/** Opens a record's whole-record editor from the header Edit command. */
 export async function openWholeRecordEditor(page: Page) {
-  await page.getByRole("button", { name: "More actions", exact: true }).click();
-  await page.getByRole("button", { name: "Edit all", exact: true }).click();
+  await page.locator('[data-record-commands] [aria-keyshortcuts="E"]').click();
 }

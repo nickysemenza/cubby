@@ -67,7 +67,6 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
-import { focusFirstProperty } from "~/ui/data-ink/table/record-workspace";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsAddProvider } from "~/ui/domain/facts";
 import { KindTag } from "~/ui/domain/kind-tag";
@@ -117,10 +116,6 @@ import {
 import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
-
-/** A fine-pointer desktop edits properties in place; a phone opens the form. */
-const FINE_DESKTOP =
-  "(min-width: 48rem) and (hover: hover) and (pointer: fine)";
 
 /** What every detail read carries that the generic page reads by name. */
 const detailRecordSchema = z.looseObject({
@@ -934,9 +929,6 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const plateActions: DetailHeroActions = {
     // Visible text stays "Edit"; the name carries the entity so the
     // control reads "Edit Ingredient" to assistive tech and tests.
-    // On a desktop the record edits in place, so Edit moves focus to its
-    // first property; a phone, or an entity with its own editor (a
-    // recipe's ingredients and steps), opens the whole form.
     primary: editable ? (
       <Button
         variant="outline"
@@ -944,14 +936,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         aria-label={`Edit ${singular}`}
         aria-keyshortcuts="E"
         title="Edit (E)"
-        onClick={(event) => {
-          if (
-            EditOverride !== undefined ||
-            !window.matchMedia?.(FINE_DESKTOP).matches ||
-            !focusFirstProperty(event.currentTarget)
-          )
-            setEditing(true);
-        }}
+        onClick={() => setEditing(true)}
       >
         Edit
       </Button>
@@ -967,19 +952,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         quickVerbs={detail.quickActions}
         overflow="panel"
         additionalActions={
-          <>
-            {editable ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="justify-start"
-                onClick={() => setEditing(true)}
-              >
-                Edit all
-              </Button>
-            ) : null}
-            <DetailActionTarget entity={entity} record={record} />
-          </>
+          <DetailActionTarget entity={entity} record={record} />
         }
       />
     ),
