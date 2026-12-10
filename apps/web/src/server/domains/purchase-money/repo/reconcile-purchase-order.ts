@@ -122,6 +122,7 @@ import {
   type PaymentEvidenceMatchRead,
   type PaymentMatchRead,
 } from "~/server/domains/purchase-money/policy/payment-match";
+import { reclaimableLineRecords } from "~/server/domains/purchase-money/repo/deleted-purchase-reimport";
 import {
   purchaseForOrderAliases,
   retainOrderAliases,
@@ -129,6 +130,7 @@ import {
 import { orderClaimPurchaseKey } from "~/server/domains/purchase-money/repo/order-evidence";
 import { orderObservationsNaming } from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/server/domains/purchase-money/repo/payment-match";
+import { loadVendorAccountOwners } from "~/server/domains/vendor-account/repo/vendor-account-owners";
 import { vendorNameResolution } from "~/server/domains/vendor/policy/vendor-identity";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
@@ -1096,30 +1098,9 @@ async function buildPurchaseCapacities(
     );
   }
 
-  const vendorAccountIds = [
-    ...new Set(
-      purchaseRows
-        .map((p) => p.vendorAccountId)
-        .filter((id): id is EntityId<"vendorAccount"> => id !== null),
-    ),
-  ];
-  const vendorAccounts =
-    vendorAccountIds.length > 0
-      ? await q
-          .select({
-            id: vendorAccount.id,
-            ledgerPartyId: vendorAccount.ledgerPartyId,
-          })
-          .from(vendorAccount)
-          .where(
-            and(
-              inArray(vendorAccount.id, vendorAccountIds),
-              notDeleted(vendorAccount),
-            ),
-          )
-      : [];
-  const vaPartyById = new Map(
-    vendorAccounts.map((va) => [va.id, va.ledgerPartyId]),
+  const vaPartyById = await loadVendorAccountOwners(
+    tx,
+    purchaseRows.map((p) => p.vendorAccountId),
   );
 
   for (const row of purchaseRows) {
@@ -2566,6 +2547,20 @@ type CreatedOrderExpenseEntry = {
   expenseId: ExpenseId;
 };
 
+/** Books the order's item lines and records which Expense each line wrote. */
+async function insertOrderLineRecords(
+  tx: Database,
+  input: Parameters<typeof insertItemizedOrderExpenses>[1],
+): Promise<CreatedOrderExpenseEntry[]> {
+  const entries = await insertItemizedOrderExpenses(tx, input);
+  await writeLineRecordDecisions(tx, {
+    eventKey: input.eventKey,
+    entries,
+    actor: input.actor,
+  });
+  return entries;
+}
+
 async function insertItemizedOrderExpenses(
   tx: Database,
   input: {
@@ -2854,6 +2849,99 @@ async function linkObservationToPurchase(
   });
 }
 
+/** An order's stated payments as match reads; an undated payment charges at noon UTC on the order date. */
+function orderPaymentReads(
+  payments: readonly {
+    amount: number;
+    chargedAt?: string | null;
+    cardLastFour?: string | null;
+    tender?: "card" | "stored_value" | "unknown";
+  }[],
+  orderDate: string,
+): PaymentMatchRead[] {
+  return payments.map((p) => ({
+    amountMinor: moneyToMinor(p.amount),
+    chargedAt: p.chargedAt
+      ? new Date(p.chargedAt)
+      : new Date(`${orderDate}T12:00:00.000Z`),
+    cardLastFour: p.cardLastFour ?? null,
+    tender: p.tender ?? "unknown",
+  }));
+}
+
+/**
+ * Live, untransferred bank rows of the given kinds whose amount equals a
+ * payment and whose effective date (transaction date, else posted date)
+ * falls within the posting window around the order date.
+ */
+async function loadPostingWindowTransactions(
+  tx: Database,
+  input: {
+    paymentReads: readonly PaymentMatchRead[];
+    date: string;
+    kinds: readonly (typeof financialTransaction.$inferSelect)["kind"][];
+  },
+): Promise<(typeof financialTransaction.$inferSelect)[]> {
+  const amounts = [...new Set(input.paymentReads.map((p) => p.amountMinor))];
+  const minDate = shiftPlainDate(input.date, -POSTING_WINDOW_DAYS);
+  const maxDate = shiftPlainDate(input.date, POSTING_WINDOW_DAYS);
+  return repositoryQueries(tx)
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        inArray(financialTransaction.amount, amounts),
+        inArray(financialTransaction.kind, [...input.kinds]),
+        inArray(financialTransaction.status, ["observed", "pending", "posted"]),
+        sql`${financialTransaction.ledgerTransferId} IS NULL`,
+        or(
+          and(
+            gte(financialTransaction.transactionDate, minDate),
+            lte(financialTransaction.transactionDate, maxDate),
+          ),
+          and(
+            sql`${financialTransaction.transactionDate} IS NULL`,
+            gte(financialTransaction.postedDate, minDate),
+            lte(financialTransaction.postedDate, maxDate),
+          ),
+        ),
+      ),
+    );
+}
+
+/**
+ * A bank row as a charge candidate for the order, or null when it has no live
+ * account or date, resolves to another Vendor, fails the caller's merchant
+ * gate, or comes from an account whose purchaser cannot have made the order.
+ */
+async function sellerCompatibleCharge(
+  tx: Database,
+  input: {
+    row: typeof financialTransaction.$inferSelect;
+    account: typeof financialAccount.$inferSelect | undefined;
+    effectiveVendorId: VendorId;
+    purchaserId: LedgerPartyId | null;
+    merchantAccepts: (txVendor: typeof vendor.$inferSelect | null) => boolean;
+  },
+): Promise<ChargeMatchRead | null> {
+  const { row, account, effectiveVendorId, purchaserId } = input;
+  const date = txEffectiveDate(row);
+  if (!account || !date) return null;
+  const txVendor = await resolveTransactionVendor(tx, row, account);
+  if (txVendor && txVendor.id !== effectiveVendorId) return null;
+  if (!input.merchantAccepts(txVendor)) return null;
+  const txPurchaser = await resolveAccountPurchaserId(tx, account, date);
+  if (!arePurchasersCompatible(purchaserId, txPurchaser)) return null;
+  return {
+    id: row.id,
+    amountMinor: row.amount,
+    occurredAt: new Date(`${date}T12:00:00.000Z`),
+    cardLastFours: cardLastFoursOn(account.cardNumbers, date),
+    storedValue: account.identity.kind === "stored_value",
+  };
+}
+
 async function checkOrderBankProof(
   tx: Database,
   input: {
@@ -2885,44 +2973,16 @@ async function checkOrderBankProof(
   ) {
     return null;
   }
-  const paymentReads: PaymentMatchRead[] = candidate.payments.map((p) => ({
-    amountMinor: moneyToMinor(p.amount),
-    chargedAt: p.chargedAt
-      ? new Date(p.chargedAt)
-      : new Date(`${booking.date}T12:00:00.000Z`),
-    cardLastFour: p.cardLastFour ?? null,
-    tender: p.tender ?? "unknown",
-  }));
+  const paymentReads = orderPaymentReads(candidate.payments, booking.date);
   const paidSum = sumMinor(paymentReads.map((p) => p.amountMinor));
   if (paidSum !== booking.totalMinor) return null;
 
   const q = repositoryQueries(tx);
-  const amounts = [...new Set(paymentReads.map((p) => p.amountMinor))];
-  const minDate = shiftPlainDate(booking.date, -POSTING_WINDOW_DAYS);
-  const maxDate = shiftPlainDate(booking.date, POSTING_WINDOW_DAYS);
-  const rawTxs = await q
-    .select()
-    .from(financialTransaction)
-    .where(
-      and(
-        notDeleted(financialTransaction),
-        inArray(financialTransaction.amount, amounts),
-        eq(financialTransaction.kind, "purchase"),
-        inArray(financialTransaction.status, ["observed", "pending", "posted"]),
-        sql`${financialTransaction.ledgerTransferId} IS NULL`,
-        or(
-          and(
-            gte(financialTransaction.transactionDate, minDate),
-            lte(financialTransaction.transactionDate, maxDate),
-          ),
-          and(
-            sql`${financialTransaction.transactionDate} IS NULL`,
-            gte(financialTransaction.postedDate, minDate),
-            lte(financialTransaction.postedDate, maxDate),
-          ),
-        ),
-      ),
-    );
+  const rawTxs = await loadPostingWindowTransactions(tx, {
+    paymentReads,
+    date: booking.date,
+    kinds: ["purchase"],
+  });
   if (rawTxs.length === 0) return null;
 
   const txIds = rawTxs.map((t) => t.id);
@@ -2968,26 +3028,18 @@ async function checkOrderBankProof(
   for (const row of rawTxs) {
     const rowAllocs = allocsByTx.get(row.id) ?? [];
     if (rowAllocs.some((a) => a.purchaseId !== ownPurchaseId)) continue;
-    const acc = accountById.get(row.accountId);
-    const date = txEffectiveDate(row);
-    if (!acc || !date) continue;
-    const txVendor = await resolveTransactionVendor(tx, row, acc);
-    if (txVendor && txVendor.id !== effectiveVendorId) continue;
-    if (
-      !merchantMatchesNames(row.merchant, row.rawDescription, merchantNames)
-    ) {
-      continue;
-    }
-    const txPurchaser = await resolveAccountPurchaserId(tx, acc, date);
-    if (!arePurchasersCompatible(purchaserId, txPurchaser)) continue;
-    txById.set(row.id, row);
-    chargeCandidates.push({
-      id: row.id,
-      amountMinor: row.amount,
-      occurredAt: new Date(`${date}T12:00:00.000Z`),
-      cardLastFours: cardLastFoursOn(acc.cardNumbers, date),
-      storedValue: acc.identity.kind === "stored_value",
+    // Bank proof always requires the row's merchant text to name the seller.
+    const charge = await sellerCompatibleCharge(tx, {
+      row,
+      account: accountById.get(row.accountId),
+      effectiveVendorId,
+      purchaserId,
+      merchantAccepts: () =>
+        merchantMatchesNames(row.merchant, row.rawDescription, merchantNames),
     });
+    if (!charge) continue;
+    txById.set(row.id, row);
+    chargeCandidates.push(charge);
   }
 
   const matched = completePaymentMatches(paymentReads, chargeCandidates);
@@ -3046,14 +3098,7 @@ async function tryAttachUnallocatedTransactionsForOrder(
   const q = repositoryQueries(tx);
   const paymentReads: PaymentMatchRead[] =
     input.payments.length > 0
-      ? input.payments.map((p) => ({
-          amountMinor: moneyToMinor(p.amount),
-          chargedAt: p.chargedAt
-            ? new Date(p.chargedAt)
-            : new Date(`${orderDate}T12:00:00.000Z`),
-          cardLastFour: p.cardLastFour ?? null,
-          tender: p.tender ?? "unknown",
-        }))
+      ? orderPaymentReads(input.payments, orderDate)
       : [
           {
             amountMinor: orderTotalMinor,
@@ -3063,33 +3108,11 @@ async function tryAttachUnallocatedTransactionsForOrder(
           },
         ];
 
-  const amounts = [...new Set(paymentReads.map((p) => p.amountMinor))];
-  const minDate = shiftPlainDate(orderDate, -POSTING_WINDOW_DAYS);
-  const maxDate = shiftPlainDate(orderDate, POSTING_WINDOW_DAYS);
-
-  const rawTxs = await q
-    .select()
-    .from(financialTransaction)
-    .where(
-      and(
-        notDeleted(financialTransaction),
-        inArray(financialTransaction.amount, amounts),
-        inArray(financialTransaction.status, ["observed", "pending", "posted"]),
-        inArray(financialTransaction.kind, ["purchase", "fee", "refund"]),
-        sql`${financialTransaction.ledgerTransferId} IS NULL`,
-        or(
-          and(
-            gte(financialTransaction.transactionDate, minDate),
-            lte(financialTransaction.transactionDate, maxDate),
-          ),
-          and(
-            sql`${financialTransaction.transactionDate} IS NULL`,
-            gte(financialTransaction.postedDate, minDate),
-            lte(financialTransaction.postedDate, maxDate),
-          ),
-        ),
-      ),
-    );
+  const rawTxs = await loadPostingWindowTransactions(tx, {
+    paymentReads,
+    date: orderDate,
+    kinds: ["purchase", "fee", "refund"],
+  });
   if (rawTxs.length === 0) {
     return { matchedTransactionIds: [], paymentOutcomes: [] };
   }
@@ -3179,32 +3202,22 @@ async function tryAttachUnallocatedTransactionsForOrder(
     if (allocatedTxIds.has(row.id)) continue;
     if (bookedShortcodes.has(row.shortcode)) continue;
     if (distinctTxIds.has(row.id)) continue;
-    const acc = accountById.get(row.accountId);
-    const date = txEffectiveDate(row);
-    if (!acc || !date) continue;
-    const txVendor = await resolveTransactionVendor(tx, row, acc);
-    if (txVendor && txVendor.id !== effectiveVendorId) continue;
-    const hasMerchantText = Boolean(
-      row.merchant?.trim() || row.rawDescription?.trim(),
-    );
-    if (
-      !txVendor &&
-      !allPaymentsHaveCardLastFour &&
-      hasMerchantText &&
-      !merchantMatchesNames(row.merchant, row.rawDescription, merchantNames)
-    ) {
-      continue;
-    }
-    const txPurchaser = await resolveAccountPurchaserId(tx, acc, date);
-    if (!arePurchasersCompatible(purchaserId, txPurchaser)) continue;
-    txById.set(row.id, row);
-    chargeCandidates.push({
-      id: row.id,
-      amountMinor: row.amount,
-      occurredAt: new Date(`${date}T12:00:00.000Z`),
-      cardLastFours: cardLastFoursOn(acc.cardNumbers, date),
-      storedValue: acc.identity.kind === "stored_value",
+    // Attachment trusts a resolved vendor, printed card numbers, or a row
+    // with no merchant text; otherwise the merchant text must name the seller.
+    const charge = await sellerCompatibleCharge(tx, {
+      row,
+      account: accountById.get(row.accountId),
+      effectiveVendorId,
+      purchaserId,
+      merchantAccepts: (txVendor) =>
+        txVendor !== null ||
+        allPaymentsHaveCardLastFour ||
+        !(row.merchant?.trim() || row.rawDescription?.trim()) ||
+        merchantMatchesNames(row.merchant, row.rawDescription, merchantNames),
     });
+    if (!charge) continue;
+    txById.set(row.id, row);
+    chargeCandidates.push(charge);
   }
 
   const effectiveObs = { ...observation, orderVendorId: effectiveVendorId };
@@ -3656,7 +3669,7 @@ async function executeEnrichBankPurchase(
   await softDeleteEntityRows(tx, "expense", [lumpExpense.id], now);
 
   // Insert itemized lineBasis='item_line' Expenses conserving SUM(Expense.cost).
-  const createdEntries = await insertItemizedOrderExpenses(tx, {
+  const createdEntries = await insertOrderLineRecords(tx, {
     purchaseId: bankPurchaseRow.id,
     date: orderDate ?? bankPurchaseRow.date,
     defaultTrade:
@@ -3665,12 +3678,6 @@ async function executeEnrichBankPurchase(
     eventKey,
     observationId: observation.id,
     lineChoices: scopeDecisions.lineChoices,
-    actor,
-  });
-
-  await writeLineRecordDecisions(tx, {
-    eventKey,
-    entries: createdEntries,
     actor,
   });
 
@@ -4011,6 +4018,23 @@ async function applyExpenseProductDecisions(
   return updatedAny;
 }
 
+/**
+ * A recorded item-line Expense stands for an incoming order line when kind and
+ * title agree and, for a USD-priced order, the cost does too.
+ */
+function matchesExistingLineRecord(
+  existing: typeof expense.$inferSelect,
+  line: ReturnType<typeof orderBookingInput>["lines"][number],
+  booking: ReturnType<typeof orderBookingInput>,
+): boolean {
+  return (
+    existing.lineBasis === "item_line" &&
+    existing.lineKind === line.lineKind &&
+    (booking.policy.unpriced || existing.cost === line.amountMinor) &&
+    sameLineTitle(existing.name, line.title)
+  );
+}
+
 async function healReplayExpenseProducts(
   tx: Database,
   input: {
@@ -4042,11 +4066,7 @@ async function healReplayExpenseProducts(
     if (!matched) {
       matched = existingExpenses.find(
         (e) =>
-          !usedIds.has(e.id) &&
-          e.lineBasis === "item_line" &&
-          e.lineKind === line.lineKind &&
-          (booking.policy.unpriced || e.cost === line.amountMinor) &&
-          sameLineTitle(e.name, line.title),
+          !usedIds.has(e.id) && matchesExistingLineRecord(e, line, booking),
       );
     }
     if (!matched) continue;
@@ -4461,6 +4481,106 @@ type ExistingOrderPurchaseInput = {
   actor: ActorContext;
 };
 
+/**
+ * Binds an accepted source to its existing Purchase: retains the order's
+ * aliases, links the observation, and (when asked) pins exact order Email
+ * links once either side carries an order id.
+ */
+async function linkOrderSource(
+  tx: Database,
+  input: ExistingOrderPurchaseInput,
+  options: { emailLinks: boolean; forceRepoint?: boolean },
+): Promise<void> {
+  const { observation, effectiveVendorId, existingRow, candidate, enrichment } =
+    input;
+  if (candidate.orderAliases?.length) {
+    await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
+  }
+  await linkObservationToPurchase(
+    tx,
+    observation,
+    existingRow.id,
+    effectiveVendorId,
+    { forceRepoint: options.forceRepoint },
+  );
+  if (options.emailLinks && (enrichment.orderId || existingRow.orderId)) {
+    await writeExactOrderEmailLinks(tx, existingRow.id);
+  }
+}
+
+/** An existing Purchase with no allocations tries to claim its order's unallocated charges. */
+async function attachOrderPaymentsWhenUnallocated(
+  tx: Database,
+  input: ExistingOrderPurchaseInput,
+): Promise<{
+  matchedTransactionIds: string[];
+  paymentOutcomes: OrderRelatedPaymentOutcome[];
+}> {
+  const {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    eventKey,
+    existingRow,
+    existingAllocs,
+    candidate,
+    orderDate,
+    orderTotalMinor,
+    purchaserId,
+    actor,
+  } = input;
+  if (existingAllocs.length > 0) {
+    return { matchedTransactionIds: [], paymentOutcomes: [] };
+  }
+  return tryAttachUnallocatedTransactionsForOrder(tx, {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    candidateMerchant: candidate.merchant ?? vendorRow.name,
+    eventKey,
+    purchaseId: existingRow.id,
+    orderDate: orderDate ?? existingRow.date,
+    orderTotalMinor: orderTotalMinor ?? existingRow.statedTotal,
+    purchaserId,
+    payments: candidate.payments,
+    actor,
+  });
+}
+
+/**
+ * A source whose itemization contradicts recorded item spending binds to the
+ * target Purchase and returns the conflict that opens its
+ * reconcile_source_order review; recorded money is untouched.
+ */
+async function linkConflictingOrderSource(
+  tx: Database,
+  input: ExistingOrderPurchaseInput,
+): Promise<ReconcilePurchaseOrderResult> {
+  const { observation, effectiveVendorId, existingRow } = input;
+  await linkObservationToPurchase(
+    tx,
+    observation,
+    existingRow.id,
+    effectiveVendorId,
+  );
+  const msg = "how the new source corresponds to recorded item spending";
+  return {
+    kind: "conflict",
+    reason: msg,
+    purchaseId: existingRow.id,
+    purchaseShortcode: existingRow.shortcode,
+    observationId: observation.id,
+    disagreements: ["new source itemization contradicts recorded spending"],
+    gaps: [
+      makeGap(
+        "decision",
+        msg,
+        "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
+      ),
+    ],
+  };
+}
+
 async function handleCancelledExistingOrderPurchase(
   tx: Database,
   input: ExistingOrderPurchaseInput,
@@ -4538,7 +4658,6 @@ async function handleZeroExpenseExistingOrderPurchase(
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     observation,
-    effectiveVendorId,
     vendorRow,
     eventKey,
     scopeDecisions,
@@ -4549,7 +4668,6 @@ async function handleZeroExpenseExistingOrderPurchase(
     enrichment,
     orderDate,
     orderTotalMinor,
-    purchaserId,
     actor,
   } = input;
   const settledMinor = sumMinor(existingAllocs.map((a) => a.amountMinor));
@@ -4590,7 +4708,7 @@ async function handleZeroExpenseExistingOrderPurchase(
     });
     createdExpenseIds.push(allocExpId);
   }
-  const createdEntries = await insertItemizedOrderExpenses(tx, {
+  const createdEntries = await insertOrderLineRecords(tx, {
     purchaseId: existingRow.id,
     date: orderDate ?? existingRow.date,
     defaultTrade: scopeDecisions.headerDefaultTrade ?? existingRow.defaultTrade,
@@ -4601,39 +4719,8 @@ async function handleZeroExpenseExistingOrderPurchase(
     actor,
   });
   createdExpenseIds.push(...createdEntries.map((e) => e.expenseId));
-  await writeLineRecordDecisions(tx, {
-    eventKey,
-    entries: createdEntries,
-    actor,
-  });
-  if (candidate.orderAliases?.length) {
-    await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
-  }
-  await linkObservationToPurchase(
-    tx,
-    observation,
-    existingRow.id,
-    effectiveVendorId,
-  );
-  if (enrichment.orderId || existingRow.orderId) {
-    await writeExactOrderEmailLinks(tx, existingRow.id);
-  }
-  const paymentAttach =
-    existingAllocs.length === 0
-      ? await tryAttachUnallocatedTransactionsForOrder(tx, {
-          observation,
-          effectiveVendorId,
-          vendorRow,
-          candidateMerchant: candidate.merchant ?? vendorRow.name,
-          eventKey,
-          purchaseId: existingRow.id,
-          orderDate: orderDate ?? existingRow.date,
-          orderTotalMinor: orderTotalMinor ?? existingRow.statedTotal,
-          purchaserId,
-          payments: candidate.payments,
-          actor,
-        })
-      : { matchedTransactionIds: [], paymentOutcomes: [] };
+  await linkOrderSource(tx, input, { emailLinks: true });
+  const paymentAttach = await attachOrderPaymentsWhenUnallocated(tx, input);
   return {
     kind: "created_from_order",
     purchaseId: existingRow.id,
@@ -4656,20 +4743,13 @@ async function tryHandleReviewedOrderSource(
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const {
     observation,
-    effectiveVendorId,
-    vendorRow,
     eventKey,
     scopeDecisions,
     hasExplicitTarget,
     existingRow,
     existingExpenses,
-    existingAllocs,
     booking,
-    candidate,
     enrichment,
-    orderDate,
-    orderTotalMinor,
-    purchaserId,
     actor,
   } = input;
   const { provenance, priorOtherObs, expenseById, hasPendingNewProductChoice } =
@@ -4713,10 +4793,7 @@ async function tryHandleReviewedOrderSource(
         const candidates = existingExpenses.filter(
           (e) =>
             !usedExplicitIds.has(e.id) &&
-            e.lineBasis === "item_line" &&
-            e.lineKind === line.lineKind &&
-            (booking.policy.unpriced || e.cost === line.amountMinor) &&
-            sameLineTitle(e.name, line.title),
+            matchesExistingLineRecord(e, line, booking),
         );
         if (candidates.length === 1) {
           usedExplicitIds.add(candidates[0]!.id);
@@ -4799,40 +4876,14 @@ async function tryHandleReviewedOrderSource(
     entries: mappedEntries,
     actor,
   });
-  if (candidate.orderAliases?.length) {
-    await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
-  }
-  await linkObservationToPurchase(
-    tx,
-    observation,
-    existingRow.id,
-    effectiveVendorId,
-    {
-      forceRepoint:
-        hasExplicitTarget &&
-        scopeDecisions.explicitPurchaseId === existingRow.id &&
-        priorOtherObs.length > 0,
-    },
-  );
-  if (enrichment.orderId || existingRow.orderId) {
-    await writeExactOrderEmailLinks(tx, existingRow.id);
-  }
-  const paymentAttach =
-    existingAllocs.length === 0
-      ? await tryAttachUnallocatedTransactionsForOrder(tx, {
-          observation,
-          effectiveVendorId,
-          vendorRow,
-          candidateMerchant: candidate.merchant ?? vendorRow.name,
-          eventKey,
-          purchaseId: existingRow.id,
-          orderDate: orderDate ?? existingRow.date,
-          orderTotalMinor: orderTotalMinor ?? existingRow.statedTotal,
-          purchaserId,
-          payments: candidate.payments,
-          actor,
-        })
-      : { matchedTransactionIds: [], paymentOutcomes: [] };
+  await linkOrderSource(tx, input, {
+    emailLinks: true,
+    forceRepoint:
+      hasExplicitTarget &&
+      scopeDecisions.explicitPurchaseId === existingRow.id &&
+      priorOtherObs.length > 0,
+  });
+  const paymentAttach = await attachOrderPaymentsWhenUnallocated(tx, input);
   return {
     kind: "noop",
     reason: "reconciled_source_accepted",
@@ -4896,7 +4947,7 @@ async function handleAggregateLumpExistingOrderPurchase(
       appendReceiptDateNote: booking.dateFromReceipt,
       provenance,
     });
-    const createdEntries = await insertItemizedOrderExpenses(tx, {
+    const createdEntries = await insertOrderLineRecords(tx, {
       purchaseId: existingRow.id,
       date: orderDate ?? existingRow.date,
       defaultTrade:
@@ -4905,11 +4956,6 @@ async function handleAggregateLumpExistingOrderPurchase(
       eventKey,
       observationId: observation.id,
       lineChoices: scopeDecisions.lineChoices,
-      actor,
-    });
-    await writeLineRecordDecisions(tx, {
-      eventKey,
-      entries: createdEntries,
       actor,
     });
     await linkObservationToPurchase(
@@ -4978,20 +5024,14 @@ async function tryHandleReplayOrCosmeticOrderSource(
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const {
     observation,
-    effectiveVendorId,
-    vendorRow,
     eventKey,
     scopeDecisions,
     existingRow,
     existingExpenses,
-    existingAllocs,
     priorAcceptedObs,
     booking,
     candidate,
     enrichment,
-    orderDate,
-    orderTotalMinor,
-    purchaserId,
     actor,
   } = input;
   const { provenance, priorOtherObs, hasPendingNewProductChoice } = ctx;
@@ -5011,31 +5051,8 @@ async function tryHandleReplayOrCosmeticOrderSource(
       eventKey,
       actor,
     });
-    if (candidate.orderAliases?.length) {
-      await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
-    }
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
-    const paymentAttach =
-      existingAllocs.length === 0
-        ? await tryAttachUnallocatedTransactionsForOrder(tx, {
-            observation,
-            effectiveVendorId,
-            vendorRow,
-            candidateMerchant: candidate.merchant ?? vendorRow.name,
-            eventKey,
-            purchaseId: existingRow.id,
-            orderDate: orderDate ?? existingRow.date,
-            orderTotalMinor: orderTotalMinor ?? existingRow.statedTotal,
-            purchaserId,
-            payments: candidate.payments,
-            actor,
-          })
-        : { matchedTransactionIds: [], paymentOutcomes: [] };
+    await linkOrderSource(tx, input, { emailLinks: false });
+    const paymentAttach = await attachOrderPaymentsWhenUnallocated(tx, input);
     return {
       kind: "noop",
       reason: "accepted_history_preserved",
@@ -5067,18 +5084,7 @@ async function tryHandleReplayOrCosmeticOrderSource(
         eventKey,
         actor,
       });
-      if (candidate.orderAliases?.length) {
-        await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
-      }
-      await linkObservationToPurchase(
-        tx,
-        observation,
-        existingRow.id,
-        effectiveVendorId,
-      );
-      if (enrichment.orderId || existingRow.orderId) {
-        await writeExactOrderEmailLinks(tx, existingRow.id);
-      }
+      await linkOrderSource(tx, input, { emailLinks: true });
       return {
         kind: "noop",
         reason: "cosmetic_source_update",
@@ -5104,7 +5110,6 @@ async function tryHandleMultiSourceRefinement(
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const {
     observation,
-    effectiveVendorId,
     eventKey,
     scopeDecisions,
     existingRow,
@@ -5244,18 +5249,7 @@ async function tryHandleMultiSourceRefinement(
       entries: lineEntries,
       actor,
     });
-    if (candidate.orderAliases?.length) {
-      await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
-    }
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
-    if (enrichment.orderId || existingRow.orderId) {
-      await writeExactOrderEmailLinks(tx, existingRow.id);
-    }
+    await linkOrderSource(tx, input, { emailLinks: true });
     return {
       kind: "noop",
       reason: "refined_breakdown_applied",
@@ -5280,15 +5274,7 @@ async function tryHandleMultiSourceRefinement(
       eventKey,
       actor,
     });
-    if (candidate.orderAliases?.length) {
-      await retainOrderAliases(tx, existingRow.id, candidate.orderAliases);
-    }
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
+    await linkOrderSource(tx, input, { emailLinks: false });
     return {
       kind: "noop",
       reason: "higher_authority_preserved",
@@ -5788,28 +5774,7 @@ async function handleExistingOrderPurchase(
         purchaseShortcode: existingRow.shortcode,
       };
     }
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
-    const msg = "how the new source corresponds to recorded item spending";
-    return {
-      kind: "conflict",
-      reason: msg,
-      purchaseId: existingRow.id,
-      purchaseShortcode: existingRow.shortcode,
-      observationId: observation.id,
-      disagreements: ["new source itemization contradicts recorded spending"],
-      gaps: [
-        makeGap(
-          "decision",
-          msg,
-          "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
-        ),
-      ],
-    };
+    return linkConflictingOrderSource(tx, input);
   }
 
   // Case E3: Priced USD source arriving over existing unpriced foreign lines -> hold for review.
@@ -5920,28 +5885,7 @@ async function handleExistingOrderPurchase(
   // Otherwise: conflicting second source, uncorroborated revision, or unmapped manual
   // aggregate -> bind observation to target Purchase so publishSourceOrderReconciliation
   // opens its reconcile_source_order review finding.
-  await linkObservationToPurchase(
-    tx,
-    observation,
-    existingRow.id,
-    effectiveVendorId,
-  );
-  const msg = "how the new source corresponds to recorded item spending";
-  return {
-    kind: "conflict",
-    reason: msg,
-    purchaseId: existingRow.id,
-    purchaseShortcode: existingRow.shortcode,
-    observationId: observation.id,
-    disagreements: ["new source itemization contradicts recorded spending"],
-    gaps: [
-      makeGap(
-        "decision",
-        msg,
-        "purchaseEvent.order.how-new-source-corresponds-recorded-item-spe",
-      ),
-    ],
-  };
+  return linkConflictingOrderSource(tx, input);
 }
 
 async function openAmbiguousOrderPurchaseQuestions(
@@ -6225,7 +6169,7 @@ async function createNewPurchaseFromOrder(
       });
       createdExpenseIds.push(allocId);
     }
-    const createdEntries = await insertItemizedOrderExpenses(tx, {
+    const createdEntries = await insertOrderLineRecords(tx, {
       purchaseId: createdPurchase.id,
       date: orderDate,
       defaultTrade: createdPurchase.defaultTrade,
@@ -6236,11 +6180,6 @@ async function createNewPurchaseFromOrder(
       actor,
     });
     createdExpenseIds.push(...createdEntries.map((e) => e.expenseId));
-    await writeLineRecordDecisions(tx, {
-      eventKey,
-      entries: createdEntries,
-      actor,
-    });
   }
 
   if (candidate.orderAliases?.length) {
@@ -6622,12 +6561,12 @@ async function executeDeletedPurchaseReimport(
       }
       return liveById.get(parseEntityId("expense", choice.value));
     });
-    if (
-      matched.some((item) => !item || item.purchaseId !== null) ||
-      new Set(matched.map((item) => item?.id)).size !==
-        initialBooking.lines.length ||
-      liveRecorded.length !== initialBooking.lines.length
-    ) {
+    const reclaimed = reclaimableLineRecords(
+      matched,
+      initialBooking.lines.length,
+      liveRecorded.length,
+    );
+    if (!reclaimed) {
       const msg =
         "how this reimport corresponds to moved or altered prior item spending";
       return {
@@ -6643,7 +6582,7 @@ async function executeDeletedPurchaseReimport(
         ],
       };
     }
-    reattachExpenseIds = matched.map((item) => item!.id);
+    reattachExpenseIds = reclaimed.map((item) => item.id);
   }
   return createNewPurchaseFromOrder(tx, {
     observation,

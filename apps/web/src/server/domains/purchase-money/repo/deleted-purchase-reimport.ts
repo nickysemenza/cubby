@@ -238,22 +238,21 @@ export async function prepareDeletedPurchaseReimport(
       .map((id) => expenseById.get(parseEntityId("expense", id)))
       .filter((row): row is SavedExpense => row !== undefined);
 
-    if (
-      matched.some((item) => !item || item.purchaseId !== null) ||
-      new Set(matched.map((item) => item?.id)).size !== booking.lines.length ||
-      scopeLiveExpenses.length !== booking.lines.length
-    ) {
-      continue;
-    }
+    const reclaimed = reclaimableLineRecords(
+      matched,
+      booking.lines.length,
+      scopeLiveExpenses.length,
+    );
+    if (!reclaimed) continue;
 
     proofs.push({
       scopeKey,
       observationId: observation.id,
       priorPurchaseId: latestDeleted.id,
-      expenses: matched.map((item) => ({
-        id: item!.id,
-        cost: item!.cost,
-        snapshot: preservedExpense(item!),
+      expenses: reclaimed.map((item) => ({
+        id: item.id,
+        cost: item.cost,
+        snapshot: preservedExpense(item),
       })),
     });
   }
@@ -322,4 +321,26 @@ export async function verifyDeletedPurchaseReimport(
       );
     }
   }
+}
+
+/**
+ * A reimport may reclaim its prior item spending only when every line maps to
+ * its own live Expense that no Purchase holds, and the scope has no extra live
+ * line records. Returns the reclaimed Expenses in line order, or null.
+ */
+export function reclaimableLineRecords<
+  T extends { id: string; purchaseId: string | null },
+>(
+  matched: readonly (T | undefined)[],
+  lineCount: number,
+  liveCount: number,
+): T[] | null {
+  const reclaimed = matched.filter(
+    (item): item is T => item !== undefined && item.purchaseId === null,
+  );
+  return reclaimed.length === matched.length &&
+    new Set(reclaimed.map((item) => item.id)).size === lineCount &&
+    liveCount === lineCount
+    ? reclaimed
+    : null;
 }
