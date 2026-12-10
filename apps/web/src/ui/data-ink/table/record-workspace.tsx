@@ -49,23 +49,6 @@ function useFineDesktop() {
   return fine;
 }
 
-/**
- * Moves focus to the record's first editable fact. False when the record has
- * none.
- */
-export function focusFirstProperty(from: Element | null) {
-  const facts = from
-    ?.closest("[data-record-workspace]")
-    ?.querySelectorAll<HTMLElement>(
-      "[data-record-facts] :is([data-cell-edit-trigger], [data-row-editor] > button)",
-    );
-  const first = [...(facts ?? [])].find((trigger) => trigger.checkVisibility());
-  if (!first) return false;
-  first.scrollIntoView({ block: "nearest" });
-  first.focus();
-  return document.activeElement === first;
-}
-
 interface Cursor {
   section: string;
   label: string;
@@ -79,7 +62,7 @@ const isActivationKey = (event: KeyboardEvent) =>
 
 /**
  * The record page's keys: J/K move a row cursor through the bands' rows in
- * reading order, Enter opens the row, E moves focus to the first fact, 1-9
+ * reading order, Enter opens the row, E edits the record, 1-9
  * reach the Needs you items and [ ] step to the neighbouring record. A key
  * that belongs to a field, a menu or a dialog is left alone, and a focused
  * link or button keeps its own Enter.
@@ -168,7 +151,14 @@ function useRecordKeys(
         (item.querySelector<HTMLElement>("a, button") ?? item).focus();
         return true;
       }
-      if (key === "e") return focusFirstProperty(root);
+      if (key === "e") {
+        const edit = root.querySelector<HTMLElement>(
+          '[data-record-commands] [aria-keyshortcuts="E"]',
+        );
+        if (!edit) return false;
+        edit.click();
+        return true;
+      }
       if (key === "[" || key === "]") {
         const steps = root.querySelectorAll<HTMLButtonElement>(
           "[data-record-stepper] button",

@@ -443,7 +443,7 @@ function PanelActionButtons({
               ))}
             </div>
             {additionalActions && (
-              <div className="border-t border-border pt-2 [&_a]:w-full [&_a]:justify-start [&_button]:w-full [&_button]:justify-start [&_fieldset]:flex-col [&_fieldset]:items-stretch [&_fieldset>div]:flex-col">
+              <div className="hidden border-t border-border pt-2 has-[>:not(:empty)]:block [&_a]:w-full [&_a]:justify-start [&_button]:w-full [&_button]:justify-start [&_fieldset]:flex-col [&_fieldset]:items-stretch [&_fieldset>div]:flex-col">
                 {additionalActions}
               </div>
             )}
