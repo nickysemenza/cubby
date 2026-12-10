@@ -302,17 +302,6 @@ describe("entity display image resolver", () => {
       (row) => row.id === record.shortcode,
     );
     if (!evidence) throw new Error("Synthetic source projection missing");
-    await updateSourceTransactionRecords(
-      ctx.db,
-      {
-        selector: {
-          source: evidence.source,
-          externalIds: [evidence.externalId],
-        },
-        data: { accountId: account.output.id },
-      },
-      ctx.actor,
-    );
     const history = await getDb(ctx.db).select().from(financialTransaction);
     await appendDecisionFixtures(
       ctx.db,
@@ -323,6 +312,17 @@ describe("entity display image resolver", () => {
         subject: `bank:${record.eventId}`,
         field: recordSubject("financialTransaction", transaction.id),
       })),
+    );
+    await updateSourceTransactionRecords(
+      ctx.db,
+      {
+        selector: {
+          source: evidence.source,
+          externalIds: [evidence.externalId],
+        },
+        data: { accountId: account.output.id },
+      },
+      ctx.actor,
     );
     const confirmed = await createRepoEntity(ctx, "financialTransaction", {
       accountId: account.output.id,

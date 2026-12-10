@@ -1,6 +1,7 @@
 /** Synthetic Needs you cards: per-record duplicates, bulk answers and Save-as-Rule drafts. */
 import { describe, expect, it } from "vitest";
 
+import type { Database } from "~/server/db/database";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 import {
   classifyKindPayloadSchema,
@@ -8,6 +9,7 @@ import {
   keepDistinctTargets,
   mergeSameTarget,
   resolveClusterAction,
+  uploadEvidenceRecordIds,
 } from "~/server/domains/needs-you/repo/answer-needs-you";
 
 const FT1 = "00000000-0000-4000-8000-0000000000f1";
@@ -172,5 +174,65 @@ describe("financeRuleDraftForRecord", () => {
       disposition: "ignored",
       dispositionReason: "not_a_purchase",
     });
+  });
+});
+
+describe("uploadEvidenceRecordIds", () => {
+  const STR1 = "00000000-0000-4000-8000-0000000000a1";
+  const STR2 = "00000000-0000-4000-8000-0000000000a2";
+
+  /** Answers the accepted-occurrence lookup with `found`, counting reads. */
+  function occurrenceDb(found: { currentObservationId: string | null }[]) {
+    const reads = { count: 0 };
+    const db = {
+      rollback() {
+        throw new Error("rollback");
+      },
+      select() {
+        reads.count += 1;
+        return {
+          from: () => ({ where: () => ({ orderBy: async () => found }) }),
+        };
+      },
+    };
+    // SAFETY: the lookup reads one select chain.
+    return { db: db as unknown as Database, reads };
+  }
+
+  it("re-checks a statement record directly without a query", async () => {
+    const { db, reads } = occurrenceDb([]);
+    expect(
+      await uploadEvidenceRecordIds(db, {
+        primaryEntity: "sourceTransactionRecord",
+        primaryEntityId: STR1,
+      }),
+    ).toEqual([STR1]);
+    expect(reads.count).toBe(0);
+  });
+
+  it("re-checks every statement record booked onto a transaction card", async () => {
+    const { db } = occurrenceDb([
+      { currentObservationId: STR1 },
+      { currentObservationId: STR2 },
+      { currentObservationId: STR1 },
+      { currentObservationId: null },
+    ]);
+    expect(
+      await uploadEvidenceRecordIds(db, {
+        primaryEntity: "financialTransaction",
+        primaryEntityId: FT1,
+      }),
+    ).toEqual([STR1, STR2]);
+  });
+
+  it("has nothing to re-check for other entities", async () => {
+    const { db, reads } = occurrenceDb([]);
+    expect(
+      await uploadEvidenceRecordIds(db, {
+        primaryEntity: "email",
+        primaryEntityId: FT2,
+      }),
+    ).toEqual([]);
+    expect(reads.count).toBe(0);
   });
 });

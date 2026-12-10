@@ -53,8 +53,8 @@ const DRAIN_POLL_MS = 3_000;
 /** A Run still moving; anything else is a final state. */
 const LIVE_STATUSES = new Set(["running", "pending", "queued"]);
 
-/** The drain's AI budget: the contract default, $15. */
-const DRAIN_BUDGET_MICROS = 15_000_000;
+/** The drain's AI budget: the contract default, $2. */
+const DRAIN_BUDGET_MICROS = 2_000_000;
 
 const microsToDollars = (micros: number) => micros / 1_000_000;
 
@@ -223,13 +223,12 @@ function DrainSwitch({
 /**
  * Drain safe history: price the AI pass, then start a background drain that
  * accepts open statement rows page by page under the money lock, applying
- * finance rules (and AI triage and the cluster investigator when chosen),
- * books what nothing settles at proof tier Assumed, and follow its Run.
+ * finance rules (and AI triage when chosen), books what nothing settles at
+ * proof tier Assumed, and follow its Run.
  */
 function DrainCard() {
   const [ai, setAi] = useState(false);
   const [bookAlways, setBookAlways] = useState(true);
-  const [investigate, setInvestigate] = useState(true);
   const [previewing, setPreviewing] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
   const preview = useQuery({
@@ -245,11 +244,11 @@ function DrainCard() {
   return (
     <Section id="finance-drain" title="Drain safe history">
       <p className="max-w-prose text-sm text-muted-foreground">
-        Accepts open statement rows in pages with your finance rules. It stops
+        Accepts open statement rows in pages with your finance rules, stopping
         for review if a page would change a confirmed or proven Expense. With
-        Book always, rows nothing settles book at their best guess as Assumed
-        (still counted in totals); only real anomalies and material missing
-        facts reach you below.
+        Book always, rows nothing settles book at their best guess as Assumed.
+        Only large guesses ($500+) raise an alert and mid-size ones ($250+) a
+        missing fact.
       </p>
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
         <Button
@@ -270,11 +269,6 @@ function DrainCard() {
         <DrainSwitch checked={bookAlways} onCheckedChange={setBookAlways}>
           Book always (proof tiers)
         </DrainSwitch>
-        {ai ? (
-          <DrainSwitch checked={investigate} onCheckedChange={setInvestigate}>
-            Strong-tier cluster investigator
-          </DrainSwitch>
-        ) : null}
         <Button
           size="sm"
           className="ml-auto max-sm:ml-0"
@@ -284,7 +278,6 @@ function DrainCard() {
               {
                 ai,
                 bookAlways,
-                investigate: ai && investigate,
                 maxCostMicros: DRAIN_BUDGET_MICROS,
               },
               {

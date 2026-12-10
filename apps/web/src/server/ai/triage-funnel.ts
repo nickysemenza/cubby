@@ -47,15 +47,13 @@ export {
   HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
-  ROUTINE_INVESTIGATOR_DAILY_CAP_MICROS,
   SPENDING_AUTO_APPLY_CAP_MINOR,
 } from "~/server/ai/policy/triage-features";
 
 /**
  * What one uncached fast-tier triage question is priced at before it runs:
  * a ~1k-token prompt and a short structured reply, rounded up. A live call
- * books its priced usage instead when the catalog can price it. A heavier
- * feature passes its own `estimatedCallCostMicros`.
+ * books its priced usage instead when the catalog can price it.
  */
 const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
 
@@ -105,7 +103,7 @@ function reservationFor(spent: { value: number }) {
 /** `Answer` input hashes bound per cache read. */
 const ANSWER_READ_PAGE = 1_000;
 
-export type TriageFeature<T> = AiStructuredFeature<T> & {
+type TriageFeature<T> = AiStructuredFeature<T> & {
   request: (subject: string) => AiChatRequest;
 };
 
@@ -156,7 +154,7 @@ type TriageFunnelResult<TItem, TResult> = {
 };
 
 /** The in-memory key a judge and a page's planned answers share for one question. */
-const triageMemoKey = (
+export const triageMemoKey = (
   feature: { feature: string; promptVersion: string },
   subject: string,
 ) => `${feature.feature}:${feature.promptVersion}:${subject}`;
@@ -176,7 +174,7 @@ const answerHash = (
 
 function databasePorts(
   db: Database,
-  context: { operation: string; runId?: RunId; estimatedCostMicros: number },
+  context: { operation: string; runId?: RunId },
 ): TriageFunnelPorts {
   const q = repositoryQueries(db);
   return {
@@ -243,7 +241,7 @@ function databasePorts(
         model: answeredBy,
         costMicros:
           usd === null
-            ? context.estimatedCostMicros
+            ? ESTIMATED_TRIAGE_CALL_COST_MICROS
             : Math.ceil(usd * 1_000_000),
       };
     },
@@ -258,8 +256,7 @@ function databasePorts(
  * and uncached counts and the estimated spend. A live run asks uncached keys
  * in order, each holding a slot of `limiter` (shared with sibling funnels) or
  * of its own `concurrency`-slot limiter. Each launch reserves the per-call
- * estimate (`estimatedCallCostMicros`, default the fast-tier
- * `ESTIMATED_TRIAGE_CALL_COST_MICROS`) on the shared counter until it settles, and a key whose launch
+ * estimate on the shared counter until it settles, and a key whose launch
  * would take spent plus reserved past `maxCostMicros` comes back
  * `over_budget`. A funding stop starts no further key, lets launched calls
  * settle (their paid answers are stored), then rethrows.
@@ -280,19 +277,13 @@ export async function runAiTriageFunnel<TItem, TResult>(
     concurrency?: number;
     /** Slots shared with sibling funnels; bounds their combined calls. */
     limiter?: TriageCallLimiter;
-    /** What one uncached question is priced at before it runs. */
-    estimatedCallCostMicros?: number;
   },
   ports: TriageFunnelPorts = databasePorts(db, {
     operation: input.operation ?? input.feature.feature,
     runId: input.runId,
-    estimatedCostMicros:
-      input.estimatedCallCostMicros ?? ESTIMATED_TRIAGE_CALL_COST_MICROS,
   }),
 ): Promise<TriageFunnelResult<TItem, TResult>> {
   const { feature } = input;
-  const perCall =
-    input.estimatedCallCostMicros ?? ESTIMATED_TRIAGE_CALL_COST_MICROS;
   const maxCostMicros = input.maxCostMicros ?? DEFAULT_TRIAGE_MAX_COST_MICROS;
   const spent = input.spentCostMicros ?? { value: 0 };
   const keys = [...new Set(input.items.map(input.keyFor))];
@@ -314,7 +305,8 @@ export async function runAiTriageFunnel<TItem, TResult>(
     else uncached.push({ key, hash });
   });
 
-  const estimatedCostMicros = uncached.length * perCall;
+  const estimatedCostMicros =
+    uncached.length * ESTIMATED_TRIAGE_CALL_COST_MICROS;
   let paidCalls = 0;
   if (input.dryRun) {
     for (const { key } of uncached)
@@ -323,11 +315,14 @@ export async function runAiTriageFunnel<TItem, TResult>(
     const reserved = reservationFor(spent);
     const funding: { stop: WorkDeferredError | null } = { stop: null };
     const ask = async ({ key, hash }: { key: string; hash: string }) => {
-      if (spent.value + reserved.value + perCall > maxCostMicros) {
+      if (
+        spent.value + reserved.value + ESTIMATED_TRIAGE_CALL_COST_MICROS >
+        maxCostMicros
+      ) {
         answers.set(key, { result: null, source: "over_budget" });
         return;
       }
-      reserved.value += perCall;
+      reserved.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
       paidCalls += 1;
       try {
         const called = await ports.call(feature, key);
@@ -349,14 +344,14 @@ export async function runAiTriageFunnel<TItem, TResult>(
           funding.stop ??= error;
           return;
         }
-        spent.value += perCall;
+        spent.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
         answers.set(key, {
           result: null,
           source: "failed",
           error: getErrorMessage(error),
         });
       } finally {
-        reserved.value -= perCall;
+        reserved.value -= ESTIMATED_TRIAGE_CALL_COST_MICROS;
       }
     };
     const concurrency = Math.max(
@@ -557,6 +552,7 @@ export async function previewFinanceDrainAiCost(
     to?: string | null;
     maxCostMicros?: number;
   },
+  ports?: TriageFunnelPorts,
 ): Promise<{
   totalOpenHeads: number;
   uniqueKeys: number;
@@ -603,21 +599,25 @@ export async function previewFinanceDrainAiCost(
       AND (${input.to ?? null}::date IS NULL OR h."statementDate" <= ${input.to ?? null}::date)
     GROUP BY 1, 2, 3, 4, 5
   `);
-  const preview = await runAiTriageFunnel(db, {
-    feature: TRIAGE_STATEMENT_KIND_FEATURE,
-    items: rows,
-    keyFor: (row) =>
-      statementKindSubject({
-        rawDescription: row.rawDescription,
-        merchant: row.merchant,
-        sourceCategory: row.sourceCategory,
-        accountKind: row.accountKind ?? "unknown",
-        // Only the sign reaches the subject.
-        amountMinor: row.outflow ? 1n : -1n,
-      }),
-    dryRun: true,
-    maxCostMicros: input.maxCostMicros,
-  });
+  const preview = await runAiTriageFunnel(
+    db,
+    {
+      feature: TRIAGE_STATEMENT_KIND_FEATURE,
+      items: rows,
+      keyFor: (row) =>
+        statementKindSubject({
+          rawDescription: row.rawDescription,
+          merchant: row.merchant,
+          sourceCategory: row.sourceCategory,
+          accountKind: row.accountKind ?? "unknown",
+          // Only the sign reaches the subject.
+          amountMinor: row.outflow ? 1n : -1n,
+        }),
+      dryRun: true,
+      maxCostMicros: input.maxCostMicros,
+    },
+    ports,
+  );
   return {
     totalOpenHeads: rows.reduce((total, row) => total + Number(row.heads), 0),
     uniqueKeys: preview.uniqueKeys,

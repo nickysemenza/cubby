@@ -1522,6 +1522,72 @@ async function restoreCancelledPurchaseIfBankProven(
   return true;
 }
 
+/** Automated proof tiers an order-backed allocation firms up to `proven`. */
+const ORDER_PROMOTABLE_PROOF_TIERS = ["inferred", "assumed"] as const;
+
+/**
+ * Bank charges allocated to an order-backed Purchase (one with a retailer
+ * order id or an order observation) are proven by that order: promote any
+ * `inferred` or `assumed` charge to `proven`. A `member_pinned` or already
+ * `proven` charge keeps its tier, as does one allocated to a Purchase only a
+ * bank charge backs.
+ */
+async function promoteOrderProvenTransactions(
+  tx: Database,
+  input: {
+    purchaseId: PurchaseId;
+    transactions: readonly (typeof financialTransaction.$inferSelect)[];
+    actor: ActorContext;
+  },
+): Promise<void> {
+  const promotable = new Set<string>(ORDER_PROMOTABLE_PROOF_TIERS);
+  const candidates = input.transactions.filter((ft) =>
+    promotable.has(ft.proofTier),
+  );
+  if (candidates.length === 0) return;
+  const q = repositoryQueries(tx);
+  const [orderBacked] = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, input.purchaseId),
+        or(
+          isNotNull(purchase.orderId),
+          sql`EXISTS (SELECT 1 FROM ${sourceOrderObservation} so WHERE so."purchaseId" = ${purchase.id})`,
+        ),
+      ),
+    )
+    .limit(1);
+  if (!orderBacked) return;
+  const promoted = await q
+    .update(financialTransaction)
+    .set({ proofTier: "proven", updatedAt: new Date() })
+    .where(
+      and(
+        inArray(
+          financialTransaction.id,
+          candidates.map((ft) => ft.id),
+        ),
+        inArray(financialTransaction.proofTier, ORDER_PROMOTABLE_PROOF_TIERS),
+      ),
+    )
+    .returning({ id: financialTransaction.id });
+  const byId = new Map(candidates.map((ft) => [ft.id, ft]));
+  await Promise.all(
+    promoted.map(({ id }) =>
+      logAuditEntry(tx, input.actor, {
+        entityKind: "financialTransaction",
+        entityId: id,
+        action: "update",
+        changes: {
+          proofTier: { from: byId.get(id)?.proofTier ?? null, to: "proven" },
+        },
+      }),
+    ),
+  );
+}
+
 async function allocateBankTransactionToPurchase(
   tx: Database,
   input: {
@@ -1569,6 +1635,11 @@ async function allocateBankTransactionToPurchase(
     }),
     dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
   ]);
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId: targetPurchaseId,
+    transactions: [ft],
+    actor,
+  });
 
   return {
     kind: "allocated_existing",
@@ -3481,6 +3552,14 @@ async function tryAttachUnallocatedTransactionsForOrder(
     ]);
     attachedIds.push(matchedTx.id);
   }
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId,
+    transactions: attachedIds.flatMap((id) => {
+      const matchedTx = txById.get(id);
+      return matchedTx ? [matchedTx] : [];
+    }),
+    actor,
+  });
   return { matchedTransactionIds: attachedIds, paymentOutcomes: [] };
 }
 
@@ -4694,6 +4773,11 @@ async function handleCancelledExistingOrderPurchase(
             confirmsMerchant: true,
           });
         }
+        await promoteOrderProvenTransactions(tx, {
+          purchaseId: existingRow.id,
+          transactions: proof.map((leg) => leg.tx),
+          actor,
+        });
         await linkObservationToPurchase(
           tx,
           observation,
@@ -5505,6 +5589,11 @@ async function tryHandleBankProvenOrderRevision(
     });
     await dismissNeedsYouForRecord(tx, "financialTransaction", leg.tx.id);
   }
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId: existingRow.id,
+    transactions: bankProof.map((leg) => leg.tx),
+    actor,
+  });
 
   await writeLineRecordDecisions(tx, {
     eventKey,

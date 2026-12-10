@@ -4,142 +4,82 @@
 
 Eliminate artificial human review across Cubby while keeping totals accurate and surfacing only real-world anomalies and material missing facts.
 
-After deterministic and fast-tier triage reduced the statement backlog to roughly a thousand open cards, auditing the remainder showed almost none were genuine missing data:
+After deterministic and fast-tier triage shrank the statement backlog, an audit of the remaining open cards showed almost none were genuine missing data:
 
-- Roughly half were symmetric duplicate choices (identical same-day transit or repeat charges where multiple candidates are indistinguishable even to a human).
-- Dozens were high-confidence duplicate attaches blocked by a dollar cap even though attaching creates zero new spending.
-- Roughly a third were single-line bank strings classified without cross-table context (opposite-account transfers, prior-purchase refunds, emails, orders, or cluster history).
-- Only a small slice lacked external facts (such as a blank paper check or memo-less person-to-person transfer with no receipt).
+- Roughly half were symmetric duplicate choices (identical same-day transit or repeat charges where every candidate is indistinguishable, even to a human).
+- Dozens were confident duplicate attaches blocked by a dollar cap, although attaching books no new spending.
+- Most of the rest were single-line bank strings that later evidence (a matched transfer leg, an order) settles on its own.
+- Only a small slice lacked an external fact (a blank paper check, a memo-less person-to-person transfer).
 
-This plan replaces blocking review with a book-always, proof-tiered, self-correcting pipeline unified across all four `NeedsYouQuestion` emitters: bank statement reconciliation, ledger transfer pairing, purchase-order matching, and email reconciliation.
+The design books every row at its best hypothesis, stamps how firmly it is known, and lets later evidence firm it up. It adds no investigator, no evidence-packet loader and no extra write-path SQL.
 
 ## Core Policy
 
-1. **Book-always with proof tiers.** Every transaction, transfer link, purchase match, and email classification applies immediately at its best hypothesis, stamped with `proofTier`:
-   - `member_pinned` (rank 4): explicitly set or confirmed by a household member.
-   - `proven` (rank 3): backed by deterministic identity, cross-table proof (exact transfer leg, refund pair, email/order receipt), or issuer-native authority.
-   - `inferred` (rank 2): settled by an active `StandingRule`, fast-tier AI with verified evidence, or the strong-tier cluster investigator.
-   - `assumed` (rank 1): best-guess default when external facts are missing.
-   - `assumed` and unexplained bookings stay included in default spending totals with a subtle badge and filter chip so totals never under-count.
+1. **Book always, with proof tiers.** Every statement row books immediately, stamped with `FinancialTransaction.proofTier`:
+   - `member_pinned` (rank 4): a household member set or confirmed it.
+   - `proven` (rank 3): deterministic identity, issuer-native authority, or downstream proof (a linked transfer leg or an order-backed Purchase allocation).
+   - `inferred` (rank 2): an active `StandingRule` or a confident fast-tier AI answer.
+   - `assumed` (rank 1): the safest best guess when nothing else settles the row.
+   - `assumed` bookings stay in default spending totals with a quiet badge and filter, so totals never under-count.
+2. **Self-correcting source authority.** A strictly more authoritative source attaching to an automated booking replaces its merchant, descriptor and category (`canSupersedeAutomatedBooking`). Source order: issuer-native exports (`apple-card`, bank CSV or PDF) above live aggregator sync (`monarch` MCP) above historical aggregator CSVs. Automation never changes a `member_pinned` booking.
+3. **No proof-tier laundering.** Merchant history votes only from `member_pinned` or `proven` bookings, so a guess never promotes itself into evidence.
+4. **Two-band `NeedsYouQuestion` contract.** `urgency: "alert" | "missing_fact"` (default `"missing_fact"`). Badges count only open alerts; missing facts stay quiet and optional. Neither band re-triggers purchase reconciliation.
 
-2. **Self-correcting source authority.** Higher proof tiers and higher-authority sources may silently upgrade or retire lower-tier automated money. Automation never modifies or retires `member_pinned` decisions.
-   - Source authority order: **issuer-native exports** (`apple-card`, bank/card CSV or statement PDF) > **live aggregator sync** (`monarch` MCP) > **historical aggregator CSVs** (`monarch` CSV, `copilot`, `mint`).
-   - Within equal-authority aggregators, max-count applies so real charges are never silently dropped.
+## Resolution Ladder
 
-3. **Two-band `NeedsYouQuestion` contract (upgraded in place).**
-   - `urgency: "alert" | "missing_fact"` (indexed; default `"missing_fact"`).
-   - Badge counts (`workQueue.status.needsYouCount`, household pulse, Apple Today/Activity badges) drive strictly from open `alert` rows. `missing_fact` rows remain quiet and optional.
-   - **`alert` triggers (evaluated across all dates, historical and live):**
-     1. Unrecognized new merchant at or above `$100` with no matching email or order receipt within 3 days.
-     2. Per-snapshot / ledger cardinality invariant violation (`count_S > count_ledger` or `count_ledger > max_S`).
-     3. Obvious merchant double-bill (two identical posted charges on the same account and day from one source without matching multi-order evidence) or sudden recurring price jump (`>= 25%` and `>= $25` above trailing median).
-     4. Any single `assumed` charge at or above `$500`.
-   - **`missing_fact` triggers:** emitted only when automation names a concrete `missingFact` payload (`{ fact, searchesTried, supplier: "member" | "connector" | "document", unblocks[], materialityMinor, suggestedDrop? }`) AND meets materiality (`>= $250` single row or `>= $500` cluster). When one file drop clears `>= 5` rows, `suggestedDrop` recommends the bulk export (for example a payment-app CSV or bank PDF).
+The bank reconciler (`reconcile-bank-transaction`) settles each row with the first step that applies:
 
-## Unified 5-Tier Resolution Ladder
+1. **Deterministic rules.** Member decisions, exact copies and re-exports, active `StandingRule`s, and category kinds.
+2. **Fungible duplicate pairing.** Rows in one equivalence class (account, signed amount, normalized merchant) pair across snapshots by closest date with an id tie-break, and attach with no model call. Duplicate attaches have no dollar cap: `isDuplicateAttachAllowed` gates them on how often that exact amount recurs on the account. `match-transfer-pair` pairs symmetric equal-amount transfer legs the same way.
+3. **Fast-tier cached AI.** One funnel (`triage-statement-kind`, `triage-p2p-counterparty`, `triage-duplicate-judge`) asks one canonical question per distinct row shape. Every answer is stored as an `Answer`, so a re-drain pays nothing for questions it has already asked. Confident answers book at `inferred`; in book-always mode no dollar cap applies.
+4. **Book the best guess (`assumed`).** `assumedFallbackKind` picks the safest kind:
+   - A loan movement or payment-app row books as `other`, so it is never spending and never creates a person Vendor.
+   - An outflow on a spending account (card, bank, stored value, cash) books as `purchase`.
+   - A card inflow books as `refund` only after a proven purchase at that merchant.
+   - Everything else books as `other`.
+   - An ambiguous duplicate under book-always never collapses two rows from the same source. It attaches only to a cross-source fungible twin, and otherwise books as a new `assumed` charge.
 
-Applies across bank reconciliation (`reconcile-bank-transaction`), transfer pairing (`match-transfer-pair`), purchase matching (`reconcile-purchase-order`), and email reconciliation (`reconcile-email`):
+## Downstream Proof Upgrades
 
-1. **Tier 1 — Fungible snapshot and pair matching.**
-   - Partition statement observations by snapshot (`physicalImportId`, falling back to `batchId` / `source`) and equivalence class `K = (accountId, signedAmountMinor, normalizedMerchant)`.
-   - Fold snapshots in authority order with an order-preserving two-pointer max matching within `|deltaDate| <= postingWindowDays`. Matched rows attach deterministically (id-order tie-break); unmatched rows create transactions.
-   - Apply the exact same fungible max-matching rule to multi-leg transfer pairing in `match-transfer-pair` so symmetric equal-amount transfer legs pair deterministically instead of emitting pair cards.
-   - Remove the `$1,000` dollar cap on `duplicate_attach`; gate duplicate attachment on collision probability (frequency of that exact amount on that account) rather than dollar magnitude.
-   - Verify the per-class cardinality invariant after folding; any violation emits one class-level `alert` rather than per-row cards.
+Later evidence firms bookings up where it already lands, with no extra query on the write path:
 
-2. **Tier 2 — Cross-table evidence packets (per cluster, before any LLM).**
-   - Build one evidence packet per unresolved cluster from Postgres before placing any model call:
-     - Opposite-account transfer leg (exact amount, opposite sign, own household account, within posting window).
-     - Card-payment pair (checking outflow matching credit-card inflow).
-     - Same-merchant refund pair (inflow no larger than a prior purchase at the same merchant within 120 days).
-     - `Email` and `SourceOrderObservation` matches (receipts, refund notices, payout emails, flight confirmations).
-     - Recurring-series precedent and active `StandingRule`s.
-   - Verified cross-table pairs book directly at `proofTier = "proven"` with zero LLM spend.
+- **Transfer pairing.** When `match-transfer-pair` links two legs into a `LedgerTransfer`, any leg at `inferred` or `assumed` becomes `proven`.
+- **Purchase matching.** When `reconcile-purchase-order` allocates a bank charge to an order-backed Purchase (an order id or an order observation), an `inferred` or `assumed` charge becomes `proven`.
+- Neither upgrade touches a `member_pinned` or already `proven` row.
 
-3. **Tier 3 — Fast-tier AI over cluster packets.**
-   - Run the existing cached fast-tier funnel (`triage-statement-kind`, `triage-p2p-counterparty`, `triage-duplicate-judge`) enriched with the Tier 2 evidence packet and cluster summary. Cited record ids are verified in code before applying at `proofTier = "inferred"`.
+## Write-Time Signals
 
-4. **Tier 4 — Strong-tier cluster investigator.**
-   - Escalate only clusters Tiers 1–3 could not prove or infer cleanly.
-   - Uses Cubby's `quality` / `standard` chat tier with bounded read-only investigation over transactions, emails, orders, and calendar, capped at **`$15` per backfill run** and **`$2/day` routine**.
-   - Auto-activates induced `StandingRule`s (`status = "active"`, `source = "ai"`) across `finance`, `email`, and `purchase` so future rows settle deterministically at Tier 2.
-   - Emits a structured `MissingFact` only when the required fact genuinely does not exist in Cubby.
+An `assumed` booking reads its signal from the row alone, with no extra query, and raises at most one card:
 
-5. **Tier 5 — Book best guess (`assumed`).**
-   - Remaining unexplained statement rows book immediately at `proofTier = "assumed"` (using the safest kind from direction and account type, never creating person Vendors on payment apps).
-   - Reversible, immaterial purchase/email ties pick the best deterministic/inferred candidate at `proofTier = "inferred"` or `"assumed"` and never block on `NeedsYouQuestion`.
+| Amount           | Card                                                                                                                                                     |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$500` and up    | One `world_anomaly` alert (`large_assumed_charge`) with Acknowledge and Dismiss.                                                                         |
+| `$250` to `$500` | One quiet `missing_fact` card naming the fact, the searches tried, `supplier: "member"`, and a payment-app export hint when the row is on a payment app. |
+| Under `$250`     | None; the row books silently.                                                                                                                            |
 
-## Data Model & Contract Changes
+The email reconciler uses the same `$250` missing-fact threshold.
 
-- **`FinancialTransaction` (`packages/schemas/src/entity-definitions/14-financialTransaction.entity.ts` & `financial-transaction-fields.ts`):**
-  - Add stored enum column `proofTier` (`member_pinned | proven | inferred | assumed`, default `"proven"`, CHECK constraint).
-  - Add filter control, status badge metadata (`member_pinned` and `proven` quiet; `inferred` subtle; `assumed` warning), and an `Assumed` saved view.
-- **`NeedsYouQuestion` (`apps/web/src/server/db/tables/needs-you.ts` & `packages/schemas/src/needs-you.ts`):**
-  - Add `urgency` (`"alert" | "missing_fact"`, default `"missing_fact"`, CHECK constraint, partial open index by `(urgency, createdAt)`).
-  - Add `"world_anomaly"` to `NeedsYouQuestionKind` and `"acknowledge_alert"` / `"upload_evidence"` to `NeedsYouQuestionAction.kind`.
-  - Add optional `urgency`, `missingFact`, and `anomaly` fields to `NeedsYouQuestionWire`, plus `alertCount` and `missingFactCount` on `NeedsYouListResponse`.
-  - `countOpenNeedsYouQuestions` returns `alertCount` as primary `count` (plus `missingFactCount` and `totalCount`), driving shell and Today badges strictly from alerts.
-- **Drain contract (`source-transaction-record.contract.ts`, `drain-statement-history.ts`):**
-  - Raise default AI drain cap to `$15` (`15_000_000` micros), support `investigate: boolean` (strong-tier cluster investigator pass), and expose `proofTierCounts`, `alertsOpened`, and `missingFactsOpened` in drain progress.
+## Autonomous Drain
 
-## Disjoint Implementation Slices
+`sourceTransactionRecord.drainHistory` pages through open statement history in two phases per page:
 
-### Phase A (Backend — 4 disjoint workers on `claude-opus-5-5`)
+1. **Outside the money lock.** When AI is on and budget remains, plan the page's model questions through the reconciler's read-only inspection and answer them from the cache or the fast tier.
+2. **Under the money lock.** Snapshot the guarded Expense ledger, accept the page with standing rules, book-always and the warmed judge, and on the last page close stale statement cards and sweep legacy `duplicate:transfer:*`, `duplicate:tx-purchase:*` and `duplicate:order-purchase:*` cards. Then snapshot again. A change to any pre-existing `member_pinned` or `proven` Expense rolls the page back and stops the drain for review.
 
-- **Slice A1 (Schema, Migration, NeedsYou & StandingRules):**
-  - `packages/schemas/src/financial-transaction-fields.ts`
-  - `packages/schemas/src/entity-definitions/14-financialTransaction.entity.ts`
-  - `packages/schemas/src/needs-you.ts`
-  - `packages/schemas/src/standing-rule.ts`
-  - `apps/web/src/server/db/tables/needs-you.ts`
-  - `apps/web/src/server/db/migrations/*` (new Drizzle migration + journal)
-  - `apps/web/src/server/domains/needs-you/**`
-  - `apps/web/src/server/domains/standing-rules/**`
-  - `apps/web/src/server/domains/work/service/work-status.ts`
-- **Slice A2 (Tier 1 Fungible Matching, Source Authority, World Anomalies & Transfers):**
-  - `apps/web/src/server/domains/financial-transaction/policy/fungible-dedup.ts` (+ unit test)
-  - `apps/web/src/server/domains/financial-transaction/policy/world-anomalies.ts` (+ unit test)
-  - `apps/web/src/server/domains/financial-transaction/policy/bipartite-dedup.ts`
-  - `apps/web/src/server/domains/ledger-transfer/repo/match-transfer-pair.ts` (+ unit test)
-- **Slice A3 (Tier 2 Evidence Packets, Tier 3 Enriched Funnel & Tier 4 Cluster Investigator):**
-  - `apps/web/src/server/domains/financial-transaction/repo/evidence-packet.ts` (+ unit test)
-  - `apps/web/src/server/ai/policy/triage-features.ts`
-  - `apps/web/src/server/ai/triage-funnel.ts` (+ unit test)
-  - `apps/web/src/server/ai/cluster-investigator.ts` (+ unit test)
-- **Slice A4 (Unify Bank, Purchase, Email Emitters & Autonomous Drain):**
-  - `apps/web/src/server/domains/financial-transaction/repo/reconcile-bank-transaction.ts` (+ unit test)
-  - `apps/web/src/server/domains/transaction-import/repo/statement-history.ts`
-  - `apps/web/src/server/domains/transaction-import/service/drain-statement-history.ts` (+ unit test)
-  - `apps/web/src/server/domains/purchase-money/repo/reconcile-purchase-order.ts` (+ unit test)
-  - `apps/web/src/server/domains/email/repo/reconcile-email.ts` (+ unit test)
-  - `apps/web/src/contracts/source-transaction-record.contract.ts`
+Defaults: AI spend capped at `$2` per run, `bookAlways: true`. A book-always drain whose budget is spent keeps going on rules, fungible pairing, cached answers and the `assumed` fallback instead of stopping. Progress reports bookings by proof tier, alerts and missing facts opened, AI spend, and the Expense delta.
 
-### Phase B (After `pnpm generate` — 2 disjoint UI workers on `claude-opus-5-5`)
+## Data Model and Contract
 
-- **Slice B1 (Web UI):**
-  - `apps/web/src/entity/machinery/needs-you*.tsx` and `needs-you-triage.ts`
-  - `apps/web/src/features/activity/work-page.tsx`
-  - `apps/web/src/features/finance/finance-triage.tsx`
-  - `apps/web/src/features/finance/finance-anomalies.tsx`
-  - `apps/web/src/features/finance/list-columns.tsx`
-  - `apps/web/src/features/work-queue/triage-rules.tsx`
-- **Slice B2 (Apple SwiftUI & CubbyKit):**
-  - `apps/apple/CubbyKit/Sources/CubbyKit/Today/TodayNeedsYou.swift`
-  - `apps/apple/CubbyKit/Sources/CubbyKit/Today/StandingRulesClient.swift`
-  - `apps/apple/App/Shared/Today/NeedsYouClusterTriageSheet.swift`
-  - `apps/apple/App/Shared/Today/TodayNeedsYouSection.swift`
-  - `apps/apple/App/Shared/Today/TodayNeedsYouModel.swift`
-  - `apps/apple/App/Shared/Activity/ActivityView.swift`
-  - `apps/apple/App/Shared/Today/StandingRulesView.swift`
+- `FinancialTransaction.proofTier` (`member_pinned | proven | inferred | assumed`, default `proven`), with a filter, a badge, and an `Assumed` saved view.
+- `NeedsYouQuestion.urgency` (`alert | missing_fact`), the `world_anomaly` kind, the `acknowledge_alert` and `upload_evidence` actions, and the optional `missingFact` and `anomaly` metadata. `NeedsYouListResponse` carries `alertCount` and `missingFactCount`.
+- `drainHistory` takes `bookAlways` (default `true`) and `maxCostMicros` (default `$2`, at most `$20`).
 
-## Verification & Live Re-Drain Plan
+## Verification
 
-1. Run `pnpm generate`, `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check`, targeted `vitest` (`unit`, `ui`, `mcp-contract`), and `pnpm apple check lint` + CubbyKit tests.
-2. Merge PR to `main`, verify live Cloudflare deploy and zero new Sentry errors, and trigger Apple TestFlight on `main`.
-3. Run dry-run investigator cost preview against production (confirming well under the `$15` cap).
-4. Execute live autonomous re-drain across the existing ~1,045 open heads and 1,060 open cards (single active money writer at a time), verifying:
-   - Open unbooked ready statement heads drop from `1,045` -> `0`.
-   - Zero mutations to pre-existing `member_pinned` or `proven` Expenses; exact penny accounting of every new booking.
-   - Zero person Vendors created.
-   - Open `NeedsYouQuestion` cards drop from `1,060` -> only genuine `alert` items + material `missing_fact` items.
-   - Total AI spend stays under `$15` and Sentry stays clean.
+1. Run `pnpm generate`, `pnpm check`, targeted `vitest` projects, and `pnpm apple check lint` for the Apple surfaces.
+2. Preview the drain's AI cost before any paid call, and confirm it is well under the `$2` cap.
+3. Re-drain open history with one money writer at a time, and verify:
+   - Open, unbooked, ready statement heads reach zero.
+   - No pre-existing `member_pinned` or `proven` Expense changes.
+   - No person Vendor is created.
+   - The open cards left are genuine alerts and material missing facts.

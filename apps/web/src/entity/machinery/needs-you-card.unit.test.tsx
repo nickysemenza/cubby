@@ -265,7 +265,7 @@ describe("NeedsYouCard bands", () => {
         "Who received the synthetic payment-app transfers",
       ),
     ).toBeInTheDocument();
-    expect(note).toHaveTextContent("$1,250.00");
+    expect(note).toHaveTextContent("$1,250");
     expect(note).toHaveTextContent("unblocks 7 rows");
     expect(within(note).getByText("Emails within 3 days")).toBeInTheDocument();
     expect(

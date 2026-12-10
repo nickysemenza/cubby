@@ -12,6 +12,7 @@ import { parseShortcodeFor } from "@cubby/shared";
 import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
+import type { BankTriagePrompts } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -31,7 +32,6 @@ import {
   loadLiveEnrichedAccounts,
   openBookingSignals,
   reconcileBankTransaction,
-  type BankReconcileAiPlan,
   type EnrichedAccount,
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
@@ -94,8 +94,7 @@ export function tallyBooking(
 
 /**
  * Reconcile options a caller adds on top of what history acceptance sets
- * itself, such as active standing rules, the AI triage judge, book-always
- * and the page's Tier 2/4 cluster verdicts and evidence packets.
+ * itself, such as active standing rules, the AI triage judge and book-always.
  */
 export type HistoryReconcileOptions = Omit<
   NonNullable<Parameters<typeof reconcileBankTransaction>[2]>,
@@ -446,11 +445,10 @@ type ApplySelector = Selector extends infer S
   : never;
 
 /**
- * Plans the model questions and held clusters the next apply page of
- * `history` would ask about, outside the money lock: selects the page
- * exactly as {@link acceptStatementHistory} does and reads its heads through
- * the bank reconciler's own read-only inspection. Places no write and no
- * model call.
+ * Plans the model questions the next apply page of `history` would ask,
+ * outside the money lock: selects the page exactly as
+ * {@link acceptStatementHistory} does and reads its heads through the bank
+ * reconciler's own read-only inspection. Places no write and no model call.
  */
 export async function planStatementHistoryAiPrompts(
   db: Database,
@@ -459,7 +457,7 @@ export async function planStatementHistoryAiPrompts(
     pageSize?: number;
     standingRules: readonly StandingRuleRecord[];
   },
-): Promise<BankReconcileAiPlan> {
+): Promise<BankTriagePrompts> {
   const selected = await selectStatementHistoryPage(
     db,
     history,
@@ -610,18 +608,29 @@ export async function acceptStatementHistory(
 }
 
 const transferCardPrefix = "duplicate:transfer:%";
+const txPurchaseCardPrefix = "duplicate:tx-purchase:%";
+const orderPurchaseCardPrefix = "duplicate:order-purchase:%";
 
 /**
  * After the last page, close the cards the drain left stale: every open card
  * on a statement record whose event is now booked or no longer open, and the
  * legacy transfer-pair cards, whose anchors re-run `matchTransferPair` (which
  * pairs fungible legs and closes the cards on both) before any card left on
- * a leg that is now linked, gone or void closes too. Returns how many closed.
+ * a leg that is now linked, gone or void closes too; and the legacy
+ * purchase-match cards (`duplicate:tx-purchase:` / `duplicate:order-purchase:`),
+ * whose bank transactions re-run `reconcilePurchaseOrder` (which allocates the
+ * best Purchase and closes the charge's cards) before any card left naming a
+ * transaction or Purchase that is now allocated, gone or void closes too.
+ * Returns how many closed.
  */
 export async function finalizeStatementHistoryDrain(
   tx: Database,
   actor: ActorContext,
-): Promise<{ staleRecordCards: number; transferCards: number }> {
+): Promise<{
+  staleRecordCards: number;
+  transferCards: number;
+  purchaseCards: number;
+}> {
   const q = repositoryQueries(tx);
   const open = sqlEnumConstant(needsYouQuestionStatus, "open");
   const dismissed = sqlEnumConstant(needsYouQuestionStatus, "dismissed");
@@ -661,8 +670,69 @@ export async function finalizeStatementHistoryDrain(
           WHERE t.id IN (nq."primaryEntityId", nq."secondaryEntityId")
             AND (t."ledgerTransferId" IS NOT NULL OR t."deletedAt" IS NOT NULL
               OR t.status = ${sqlEnumConstant(financialTransactionStatus, "void")})))`);
+  const transferCardsClosed = openBefore - (await countOpenTransferCards());
+
+  const purchaseCards = sql`nq.status = ${open}
+    AND nq.kind = ${"duplicate_or_conflict"}
+    AND nq."primaryEntity" IN (${"purchase"}, ${"financialTransaction"})
+    AND (nq."dedupeKey" LIKE ${txPurchaseCardPrefix}
+      OR nq."dedupeKey" LIKE ${orderPurchaseCardPrefix})`;
+  const countOpenPurchaseCards = async () =>
+    (
+      await q.execute<{ count: number }>(sql`
+        SELECT count(*)::int AS count FROM "NeedsYouQuestion" nq
+        WHERE ${purchaseCards}`)
+    ).rows[0]?.count ?? 0;
+  const purchaseBefore = await countOpenPurchaseCards();
+  const charges = await q.execute<{ transactionId: string }>(sql`
+    SELECT DISTINCT t.id AS "transactionId"
+    FROM "NeedsYouQuestion" nq
+    JOIN "FinancialTransaction" t
+      ON (nq."primaryEntity" = ${"financialTransaction"} AND t.id = nq."primaryEntityId")
+      OR (nq."secondaryEntity" = ${"financialTransaction"} AND t.id = nq."secondaryEntityId")
+    WHERE ${purchaseCards}
+      AND ${notDeleted("t")}
+      AND t.status <> ${sqlEnumConstant(financialTransactionStatus, "void")}
+    ORDER BY 1`);
+  for (const { transactionId } of charges.rows)
+    await reconcilePurchaseOrder(
+      tx,
+      { kind: "transaction", transactionId },
+      { actor },
+    );
+  await q.execute(sql`
+    UPDATE "NeedsYouQuestion" nq SET status = ${dismissed}, "updatedAt" = now()
+    WHERE ${purchaseCards}
+      AND (
+        -- includes-deleted: a deleted charge makes its purchase card stale too.
+        EXISTS (
+          SELECT 1 FROM "FinancialTransaction" t
+          WHERE (t.id = nq."primaryEntityId" AND nq."primaryEntity" = ${"financialTransaction"}
+              OR t.id = nq."secondaryEntityId" AND nq."secondaryEntity" = ${"financialTransaction"})
+            AND (t."deletedAt" IS NOT NULL
+              OR t.status = ${sqlEnumConstant(financialTransactionStatus, "void")}
+              OR EXISTS (
+                SELECT 1 FROM "FinancialTransactionAllocation" fa
+                WHERE fa."transactionId" = t.id AND ${notDeleted("fa")})))
+        -- includes-deleted: a deleted Purchase makes its card stale too.
+        OR EXISTS (
+          SELECT 1 FROM "Purchase" p
+          WHERE (p.id = nq."primaryEntityId" AND nq."primaryEntity" = ${"purchase"}
+              OR p.id = nq."secondaryEntityId" AND nq."secondaryEntity" = ${"purchase"})
+            AND (p."deletedAt" IS NOT NULL
+              OR EXISTS (
+                SELECT 1 FROM "FinancialTransactionAllocation" fa
+                WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")})))
+        -- A referenced row that no longer exists at all.
+        OR (nq."primaryEntity" = ${"financialTransaction"}
+          -- includes-deleted: only a row gone entirely counts here.
+          AND NOT EXISTS (SELECT 1 FROM "FinancialTransaction" t WHERE t.id = nq."primaryEntityId"))
+        OR (nq."primaryEntity" = ${"purchase"}
+          -- includes-deleted: only a row gone entirely counts here.
+          AND NOT EXISTS (SELECT 1 FROM "Purchase" p WHERE p.id = nq."primaryEntityId")))`);
   return {
     staleRecordCards: stale.rows.length,
-    transferCards: openBefore - (await countOpenTransferCards()),
+    transferCards: transferCardsClosed,
+    purchaseCards: purchaseBefore - (await countOpenPurchaseCards()),
   };
 }

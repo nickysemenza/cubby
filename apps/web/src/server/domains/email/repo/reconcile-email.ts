@@ -47,7 +47,6 @@ import {
   readEmailPurchaseEvidence,
   strongestLinkState,
 } from "~/server/domains/email/repo/email-purchase-links";
-import { MISSING_FACT_SINGLE_ROW_MIN_MINOR } from "~/server/domains/financial-transaction/policy/world-anomalies";
 import {
   dismissNeedsYouForRecord,
   upsertNeedsYouQuestion,
@@ -60,6 +59,9 @@ import { findPurchasesForEmailViaShipment } from "~/server/domains/purchase-mone
 import { matchEmailStandingRule } from "~/server/domains/standing-rules/policy/match-standing-rule";
 import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import { loadVendorAccountOwners } from "~/server/domains/vendor-account/repo/vendor-account-owners";
+
+/** A missing fact is worth asking for from `$250`, as on an assumed bank booking. */
+export const MISSING_FACT_SINGLE_ROW_MIN_MINOR = 25_000n;
 
 const CONSUMER_MAIL_DOMAINS = new Set([
   "gmail.com",

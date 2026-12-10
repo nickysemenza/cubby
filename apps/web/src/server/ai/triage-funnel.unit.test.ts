@@ -19,10 +19,11 @@ import {
   HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
+  previewFinanceDrainAiCost,
   resolveBankTriagePrompts,
-  ROUTINE_INVESTIGATOR_DAILY_CAP_MICROS,
   runAiTriageFunnel,
   SPENDING_AUTO_APPLY_CAP_MINOR,
+  triageMemoKey,
   type TriageFunnelPorts,
   warmTriageQuestions,
 } from "./triage-funnel";
@@ -97,8 +98,7 @@ const keyFor = (row: (typeof rows)[number]) =>
 
 describe("auto-apply gates", () => {
   it("exposes the drain's ceilings", () => {
-    expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(15_000_000);
-    expect(ROUTINE_INVESTIGATOR_DAILY_CAP_MICROS).toBe(2_000_000);
+    expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(2_000_000);
     expect(SPENDING_AUTO_APPLY_CAP_MINOR).toBe(100_000n);
     expect(NON_SPENDING_AUTO_APPLY_CAP_MINOR).toBe(500_000n);
     expect(HIGH_CONFIDENCE_THRESHOLD).toBe(0.85);
@@ -200,42 +200,6 @@ describe("runAiTriageFunnel", () => {
       "dry_run",
       "dry_run",
       "dry_run",
-    ]);
-  });
-
-  it("prices and reserves a heavier feature at its own per-call estimate", async () => {
-    const { ports, calls } = fakePorts(20_000);
-    const preview = await runAiTriageFunnel(
-      db,
-      {
-        feature: TRIAGE_STATEMENT_KIND_FEATURE,
-        items: rows,
-        keyFor,
-        dryRun: true,
-        estimatedCallCostMicros: 25_000,
-      },
-      ports,
-    );
-    expect(preview.estimatedCostMicros).toBe(50_000);
-
-    const live = await runAiTriageFunnel(
-      db,
-      {
-        feature: TRIAGE_STATEMENT_KIND_FEATURE,
-        items: rows,
-        keyFor,
-        maxCostMicros: 40_000,
-        concurrency: 1,
-        estimatedCallCostMicros: 25_000,
-      },
-      ports,
-    );
-    // The first call spends 20k, so the second's 25k reservation would cross 40k.
-    expect(calls).toHaveLength(1);
-    expect(live.items.map((item) => item.source)).toEqual([
-      "model",
-      "model",
-      "over_budget",
     ]);
   });
 
@@ -503,6 +467,92 @@ describe("shared triage call limiter", () => {
     );
     expect(calls).toHaveLength(5);
     expect(spent.value).toBe(5_000);
+  });
+});
+
+describe("previewFinanceDrainAiCost", () => {
+  const heads = [
+    {
+      rawDescription: "SQ *MAPLE LANE CAFE 0042",
+      merchant: "Maple Lane Cafe",
+      sourceCategory: "Dining",
+      outflow: true,
+      accountKind: "credit_card",
+      heads: "3",
+    },
+    {
+      rawDescription: "SQ *MAPLE LANE CAFE 0077",
+      merchant: "Maple  Lane Cafe",
+      sourceCategory: "Coffee",
+      outflow: true,
+      accountKind: "credit_card",
+      heads: "2",
+    },
+    {
+      rawDescription: "CEDAR HARDWARE #12",
+      merchant: "Cedar Hardware",
+      sourceCategory: "Shopping",
+      outflow: true,
+      accountKind: "credit_card",
+      heads: "4",
+    },
+  ];
+  const headDb = {
+    rollback() {
+      throw new Error("rollback");
+    },
+    async execute() {
+      return { rows: heads };
+    },
+  };
+  // SAFETY: the preview reads the open heads through one `execute`.
+  const fake = headDb as unknown as Database;
+  const kindKey = (head: (typeof heads)[number]) =>
+    statementKindSubject({
+      rawDescription: head.rawDescription,
+      merchant: head.merchant,
+      sourceCategory: head.sourceCategory,
+      accountKind: head.accountKind,
+      amountMinor: 1n,
+    });
+
+  it("prices only the uncached fast-tier kind questions", async () => {
+    const { ports, calls } = fakePorts();
+    // The cafe's two kind questions are already answered and stored.
+    await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: heads.slice(0, 2),
+        keyFor: kindKey,
+      },
+      ports,
+    );
+    calls.length = 0;
+    const preview = await previewFinanceDrainAiCost(
+      fake,
+      { maxCostMicros: 500 },
+      ports,
+    );
+    expect(calls).toEqual([]);
+    expect(preview).toEqual({
+      totalOpenHeads: 9,
+      uniqueKeys: 3,
+      cachedCount: 2,
+      uncachedCount: 1,
+      estimatedCostMicros: 1_000,
+      maxCostMicros: 500,
+      exceedsBudget: true,
+    });
+  });
+});
+
+describe("triageMemoKey", () => {
+  it("names a question by feature, prompt version and subject", () => {
+    const feature = TRIAGE_STATEMENT_KIND_FEATURE;
+    expect(triageMemoKey(feature, "kind-subject")).toBe(
+      `${feature.feature}:${feature.promptVersion}:kind-subject`,
+    );
   });
 });
 

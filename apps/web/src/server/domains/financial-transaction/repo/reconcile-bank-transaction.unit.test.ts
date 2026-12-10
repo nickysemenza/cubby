@@ -1,14 +1,12 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 
-import type { ClusterInvestigationResult } from "~/server/ai/cluster-investigator";
-import type { ClusterEvidencePacket } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db/database";
 
 import {
+  assumedBookingSignal,
   assumedFallbackKind,
   bankPurchaseReconcileNeeded,
-  bankTriagePromptsFor,
   buildBankReconcilePageCache,
   closestFungibleCandidate,
   collectBankReconcileAiPrompts,
@@ -17,20 +15,17 @@ import {
   dismissOpenNeedsYou,
   evaluateBankDedup,
   evaluateBankRecordCurrentGuard,
-  investigatedCreatePlan,
   merchantHistoryKind,
-  missingFactQuestion,
   pageCacheAcceptingOwners,
   pageCacheCandidates,
   pageCacheNearby,
-  refreshedClassification,
   resolveDeterministicBankAccount,
+  settleAmbiguousDuplicate,
   settleFungibleDuplicate,
   syncPageCacheAttached,
   syncPageCacheCreated,
   syncPageCacheRecord,
   validateTwinTransactionMerge,
-  worldAnomalyQuestions,
   type BankAccountCandidate,
   type BankDedupCandidate,
   type BankDedupInput,
@@ -1336,36 +1331,9 @@ describe("collectBankReconcileAiPrompts", () => {
         accounts: [],
         standingRules: [],
       }),
-    ).resolves.toEqual({ duplicateSubjects: [], held: [], clusters: [] });
-  });
-
-  it("drops the fast-tier questions of clusters Tier 2/4 settled", () => {
-    const plan = {
-      duplicateSubjects: ["dup"],
-      held: [
-        {
-          clusterKey: "finance:a:cafe:outflow",
-          p2pSubject: null,
-          kindSubject: "k1",
-        },
-        {
-          clusterKey: "finance:b:venmo:outflow",
-          p2pSubject: "p1",
-          kindSubject: null,
-        },
-      ],
-      clusters: [],
-    };
-    expect(bankTriagePromptsFor(plan)).toEqual({
-      duplicateSubjects: ["dup"],
-      p2pSubjects: ["p1"],
-      kindSubjects: ["k1"],
-    });
-    expect(
-      bankTriagePromptsFor(plan, new Set(["finance:a:cafe:outflow"])),
-    ).toEqual({
-      duplicateSubjects: ["dup"],
-      p2pSubjects: ["p1"],
+    ).resolves.toEqual({
+      duplicateSubjects: [],
+      p2pSubjects: [],
       kindSubjects: [],
     });
   });
@@ -1490,110 +1458,24 @@ describe("Tier 1 fungible duplicates", () => {
   });
 });
 
-describe("proof tiers", () => {
-  it("never lets automation rewrite a member-pinned booking", () => {
-    const pinned = {
-      kind: "purchase" as const,
-      proofTier: "member_pinned" as const,
-    };
-    expect(
-      refreshedClassification({
-        existing: pinned,
-        memberKind: null,
-        verdict: { kind: "account_transfer", proofTier: "proven" },
-      }),
-    ).toEqual(pinned);
-    expect(
-      refreshedClassification({
-        existing: pinned,
-        memberKind: "refund",
-        verdict: null,
-      }),
-    ).toEqual({ kind: "refund", proofTier: "member_pinned" });
-  });
+describe("assumed fallback kind", () => {
+  const base = {
+    p2pApp: null,
+    effectiveAmount: 4_200n,
+    accountKind: "credit_card" as const,
+    loanMovement: false,
+    hasPriorMerchantPurchase: false,
+  };
 
-  it("upgrades an assumed booking to a firmer verdict and keeps equal evidence still", () => {
-    const assumed = {
-      kind: "purchase" as const,
-      proofTier: "assumed" as const,
-    };
-    expect(
-      refreshedClassification({
-        existing: assumed,
-        memberKind: null,
-        verdict: { kind: "account_transfer", proofTier: "proven" },
-      }),
-    ).toEqual({ kind: "account_transfer", proofTier: "proven" });
-    const inferred = {
-      kind: "purchase" as const,
-      proofTier: "inferred" as const,
-    };
-    const verdict = { kind: "fee" as const, proofTier: "inferred" as const };
-    expect(
-      refreshedClassification({
-        existing: inferred,
-        memberKind: null,
-        verdict,
-      }),
-    ).toEqual(inferred);
-    expect(
-      refreshedClassification({
-        existing: inferred,
-        memberKind: null,
-        verdict,
-        existingSourceTier: 1,
-        incomingSourceTier: 3,
-      }),
-    ).toEqual(verdict);
-  });
-
-  it("books a cluster verdict at its tier and ignores a pass-through", () => {
-    const proven: ClusterInvestigationResult = {
-      status: "proven",
-      transactionKind: "credit_card_payment",
-      citedShortcodes: ["FTX-LEG01"],
-      rationale: "Exact opposite leg.",
-    };
-    expect(investigatedCreatePlan(proven, null)).toMatchObject({
-      createKind: { kind: "create", transactionKind: "credit_card_payment" },
-      proofTier: "proven",
-      kindSource: "evidence_packet",
-    });
-    const inferred: ClusterInvestigationResult = {
-      status: "inferred",
-      resolution: "classify",
-      transactionKind: "income",
-      confidence: 0.9,
-      rationale: "Payroll emails.",
-      citedShortcodes: [],
-      activatedRuleShortcode: null,
-    };
-    expect(investigatedCreatePlan(inferred, "Venmo")).toMatchObject({
-      proofTier: "inferred",
-      kindSource: "cluster_investigator",
-      merchantOverride: "Venmo",
-    });
-    expect(
-      investigatedCreatePlan(
-        { ...inferred, resolution: "ignore_pass_through" },
-        null,
-      ),
-    ).toBe("ignore");
-    expect(
-      investigatedCreatePlan({ status: "failed", fallbackKind: "other" }, null),
-    ).toBeNull();
-  });
-
-  it("picks the safest assumed kind", () => {
-    const base = {
-      investigation: undefined,
-      p2pApp: null,
-      effectiveAmount: 4_200n,
-      accountKind: "credit_card" as const,
-      loanMovement: false,
-      hasPriorMerchantPurchase: false,
-    };
+  it("books an unexplained outflow on a spending account as a purchase", () => {
     expect(assumedFallbackKind(base)).toBe("purchase");
+    expect(assumedFallbackKind({ ...base, accountKind: "cash" })).toBe(
+      "purchase",
+    );
+    expect(assumedFallbackKind({ ...base, accountKind: "loan" })).toBe("other");
+  });
+
+  it("never books a loan or payment-app row as spending", () => {
     expect(
       assumedFallbackKind({
         ...base,
@@ -1601,8 +1483,10 @@ describe("proof tiers", () => {
         loanMovement: true,
       }),
     ).toBe("other");
-    expect(assumedFallbackKind({ ...base, accountKind: "loan" })).toBe("other");
     expect(assumedFallbackKind({ ...base, p2pApp: "Venmo" })).toBe("other");
+  });
+
+  it("books a card inflow as a refund only after a purchase at the merchant", () => {
     expect(assumedFallbackKind({ ...base, effectiveAmount: -4_200n })).toBe(
       "other",
     );
@@ -1616,161 +1500,172 @@ describe("proof tiers", () => {
     expect(
       assumedFallbackKind({
         ...base,
-        investigation: {
-          status: "missing_fact",
-          fallbackKind: "income",
-          missingFact: {
-            fact: "Who sent it.",
-            searchesTried: ["emails"],
-            supplier: "member",
-            suggestedDrop: null,
-          },
-          rationale: "No memo.",
-        },
+        accountKind: "bank_account",
+        effectiveAmount: -4_200n,
+        hasPriorMerchantPurchase: true,
       }),
-    ).toBe("income");
+    ).toBe("other");
   });
 });
 
-describe("book-always signals", () => {
+describe("book-always ambiguous duplicates", () => {
+  const SNAPSHOT = "00000000-0000-4000-8000-000000000e01";
+  const record = {
+    id: "00000000-0000-4000-8000-000000000e02",
+    shortcode: "STR-SYN01",
+    source: "copilot",
+    batchId: SNAPSHOT,
+    physicalImportId: null,
+    statementDate: "2026-06-03",
+    providerAmount: -1_850n,
+    merchant: "Juniper Bakery",
+    rawDescription: "JUNIPER BAKERY",
+    sourceCategory: null,
+  };
+  const twin = (
+    suffix: string,
+    source: string,
+    batchId: string,
+  ): BankDedupCandidate => ({
+    id: `00000000-0000-4000-8000-000000000f${suffix}`,
+    shortcode: `FTX-BAKE${suffix}`,
+    accountId: ACCOUNT_A.id,
+    amount: 1_850n,
+    status: "posted",
+    postedDate: "2026-06-03",
+    transactionDate: "2026-06-03",
+    rawDescription: "JUNIPER BAKERY",
+    merchant: "Juniper Bakery",
+    owners: [{ source, batchId, physicalImportId: null }],
+  });
+  // Serves the duplicate gate's one count read; any other read would throw.
+  const tx = fromPartial<Database>({
+    rollback: () => undefined,
+    select: () => ({ from: () => ({ where: async () => [{ count: 3 }] }) }),
+  });
+  const settle = (
+    candidates: readonly BankDedupCandidate[],
+    verdict: { confidence: number; targetTransactionId: string } | null,
+  ) => {
+    const attached: string[] = [];
+    const result = settleAmbiguousDuplicate(
+      tx,
+      fromPartial({
+        record,
+        owner: record,
+        resolvedAccount: {
+          id: ACCOUNT_A.id,
+          shortcode: ACCOUNT_A.shortcode,
+          name: ACCOUNT_A.name,
+          identity: ACCOUNT_A.identity,
+          ledgerPartyId: null,
+        },
+        effectiveAmount: 1_850n,
+        observationDescription: "JUNIPER BAKERY",
+        options: { bookAlways: true },
+      }),
+      fromPartial({
+        clusterKey: "finance:acc-aaa01:juniper bakery:outflow",
+        budget: {},
+        triage: verdict
+          ? {
+              duplicate: async () => ({
+                verdict: "attach",
+                rationale: "Same bakery, same day.",
+                ...verdict,
+              }),
+            }
+          : undefined,
+      }),
+      candidates,
+      async (candidate) => {
+        attached.push(candidate.id);
+        return fromPartial({ kind: "attached", transactionId: candidate.id });
+      },
+    );
+    return result.then((settled) => ({ settled, attached }));
+  };
+
+  it("never collapses a same-source twin on a fair attach verdict", async () => {
+    const sameSource = twin(
+      "01",
+      "copilot",
+      "00000000-0000-4000-8000-000000000e09",
+    );
+    const { settled, attached } = await settle([sameSource], {
+      confidence: 0.75,
+      targetTransactionId: sameSource.id,
+    });
+    expect(attached).toEqual([]);
+    expect(settled).toEqual({ create: "assumed" });
+  });
+
+  it("attaches only to a cross-source fungible twin in fallback", async () => {
+    const own = twin("02", "copilot", SNAPSHOT);
+    const other = twin("03", "monarch", "00000000-0000-4000-8000-000000000e08");
+    expect((await settle([own], null)).settled).toEqual({ create: "assumed" });
+    const { attached } = await settle([own, other], null);
+    expect(attached).toEqual([other.id]);
+  });
+});
+
+describe("assumed booking signal", () => {
   const transaction = {
     id: "00000000-0000-4000-8000-000000000d01",
     shortcode: "FTX-SYN01",
   };
-  const packet = (
-    overrides: Partial<ClusterEvidencePacket> = {},
-  ): ClusterEvidencePacket => ({
-    clusterKey: "finance:acc-aaa01:lumen-outfitters:outflow",
-    accountShortcode: "ACC-AAA01",
-    accountKind: "credit_card",
-    accountName: "Pine Bank Sapphire",
-    direction: "outflow",
-    rowCount: 1,
-    totalAmountMinor: 18_000n,
-    sampleRows: [],
-    oppositeAccountTransfers: [],
-    priorMerchantPurchases: [],
-    matchingEmails: [],
-    matchingOrders: [],
-    merchantHistory: {
-      priorBookedCount: 0,
-      distinctKinds: [],
-      trailingMedianMinor: null,
-      priorSeriesCount: 0,
-    },
-    ...overrides,
-  });
-  const missingFact = (
-    effectiveAmount: bigint,
-    evidence?: ClusterEvidencePacket,
-  ) =>
-    missingFactQuestion({
-      clusterKey: "finance:acc-aaa01:zelle:outflow",
-      record: {
-        id: "00000000-0000-4000-8000-000000000d02",
-        sourceCategory: null,
-      },
+  const signal = (effectiveAmount: bigint, p2pApp: "Venmo" | null = null) =>
+    assumedBookingSignal({
+      clusterKey: "finance:acc-aaa01:lumen-outfitters:outflow",
       transaction,
-      transactionKind: "other",
+      transactionKind: "purchase",
       effectiveAmount,
-      descriptor: "ZELLE PAYMENT",
-      accountName: "Pine Checking",
-      p2pApp: null,
+      descriptor: "LUMEN OUTFITTERS",
+      accountName: "Pine Bank Sapphire",
+      p2pApp,
       memberPartyId: null,
-      investigation: undefined,
-      evidence,
     });
 
-  it("raises no missing fact for an immaterial row", () => {
-    expect(missingFact(4_000n)).toBeNull();
+  it("books a small best guess silently", () => {
+    expect(signal(24_999n)).toBeNull();
+    expect(signal(-24_999n)).toBeNull();
   });
 
-  it("raises one quiet card per large row on the booked transaction", () => {
-    expect(missingFact(30_000n)).toMatchObject({
-      dedupeKey: "missing-fact:row:00000000-0000-4000-8000-000000000d02",
+  it("raises one quiet missing fact from $250", () => {
+    expect(signal(25_000n)).toMatchObject({
+      dedupeKey: `missing-fact:row:${transaction.id}`,
       kind: "triage_decision",
       urgency: "missing_fact",
       primaryEntity: "financialTransaction",
       primaryEntityId: transaction.id,
+      actions: [{ kind: "upload_evidence" }, { kind: "dismiss" }],
       metadata: {
         missingFact: {
-          unblocksCount: 1,
-          materialityMinor: 30_000,
           supplier: "member",
+          unblocksCount: 1,
+          materialityMinor: 25_000,
+          suggestedDrop: null,
         },
       },
     });
-  });
-
-  it("shares one card across a material cluster and names a bulk drop", () => {
-    expect(
-      missingFact(12_000n, packet({ rowCount: 6, totalAmountMinor: 72_000n })),
-    ).toMatchObject({
-      dedupeKey: "missing-fact:finance:acc-aaa01:zelle:outflow",
+    expect(signal(30_000n, "Venmo")).toMatchObject({
       metadata: {
-        missingFact: {
-          unblocksCount: 6,
-          materialityMinor: 72_000,
-          suggestedDrop: expect.stringContaining("Pine Checking statement"),
-        },
+        missingFact: { suggestedDrop: expect.stringContaining("Venmo") },
       },
     });
   });
 
-  const anomalies = (
-    overrides: Partial<Parameters<typeof worldAnomalyQuestions>[0]>,
-  ) =>
-    worldAnomalyQuestions({
-      clusterKey: "finance:acc-aaa01:lumen-outfitters:outflow",
-      transaction,
-      transactionKind: "purchase",
-      proofTier: "inferred",
-      merchant: "Lumen Outfitters",
-      effectiveAmount: 18_000n,
-      statementDate: "2026-05-02",
-      source: "monarch",
-      memberPartyId: null,
-      evidence: undefined,
-      ...overrides,
+  it("raises only an alert from $500, never a missing fact too", () => {
+    const alert = signal(60_000n);
+    expect(alert).toMatchObject({
+      dedupeKey: `anomaly:large_assumed_charge:${transaction.id}`,
+      kind: "world_anomaly",
+      urgency: "alert",
+      actions: [{ kind: "acknowledge_alert" }, { kind: "dismiss" }],
+      metadata: {
+        anomaly: { code: "large_assumed_charge", amountMinor: 60_000 },
+      },
     });
-
-  it("alerts on a large assumed charge even without evidence", () => {
-    expect(anomalies({})).toEqual([]);
-    expect(
-      anomalies({ proofTier: "assumed", effectiveAmount: 60_000n }),
-    ).toMatchObject([
-      {
-        dedupeKey: `anomaly:large_assumed_charge:${transaction.id}`,
-        kind: "world_anomaly",
-        urgency: "alert",
-        actions: [{ kind: "acknowledge_alert" }, { kind: "dismiss" }],
-        metadata: {
-          anomaly: { code: "large_assumed_charge", amountMinor: 60_000 },
-        },
-      },
-    ]);
-  });
-
-  it("alerts on a new merchant only when the packet shows no receipt", () => {
-    expect(anomalies({ evidence: packet() })).toMatchObject([
-      {
-        clusterKey:
-          "anomaly:unrecognized_new_merchant:finance:acc-aaa01:lumen-outfitters:outflow",
-      },
-    ]);
-    expect(
-      anomalies({
-        evidence: packet({
-          matchingOrders: [
-            {
-              shortcode: "ORD-SYN01",
-              orderedAt: "2026-05-01",
-              grandTotalMinor: 18_000n,
-              vendorName: "Lumen Outfitters",
-            },
-          ],
-        }),
-      }),
-    ).toEqual([]);
+    expect(alert?.metadata).not.toHaveProperty("missingFact");
   });
 });

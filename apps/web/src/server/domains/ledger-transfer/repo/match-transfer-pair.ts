@@ -1,5 +1,8 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type LedgerTransferId,
+} from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/shared";
 import { and, desc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
 
@@ -32,6 +35,50 @@ import {
 } from "~/server/generic/audit-log/repo/audit-log";
 
 const TRANSFER_WINDOW_DAYS = 5;
+
+/** Automated proof tiers a matched opposite leg firms up to `proven`. */
+const PROMOTABLE_PROOF_TIERS = ["inferred", "assumed"] as const;
+
+/**
+ * Links two legs to `transferId` and promotes any `inferred` or `assumed`
+ * leg to `proven`: the opposite leg on another household account is the
+ * evidence. A `member_pinned` or already `proven` leg keeps its tier.
+ * Returns each leg's audit changes.
+ */
+async function linkTransferLegs(
+  tx: Database,
+  transferId: LedgerTransferId,
+  legs: readonly (typeof financialTransaction.$inferSelect)[],
+): Promise<Map<string, Record<string, { from: unknown; to: unknown }>>> {
+  const q = repositoryQueries(tx);
+  const ids = legs.map((leg) => leg.id);
+  const updatedAt = new Date();
+  await q
+    .update(financialTransaction)
+    .set({ ledgerTransferId: transferId, updatedAt })
+    .where(inArray(financialTransaction.id, ids));
+  await q
+    .update(financialTransaction)
+    .set({ proofTier: "proven", updatedAt })
+    .where(
+      and(
+        inArray(financialTransaction.id, ids),
+        inArray(financialTransaction.proofTier, PROMOTABLE_PROOF_TIERS),
+      ),
+    );
+  const promotable = new Set<string>(PROMOTABLE_PROOF_TIERS);
+  return new Map(
+    legs.map((leg) => [
+      leg.id,
+      {
+        ledgerTransferId: { from: null, to: transferId },
+        ...(promotable.has(leg.proofTier)
+          ? { proofTier: { from: leg.proofTier, to: "proven" } }
+          : {}),
+      },
+    ]),
+  );
+}
 
 export type MatchTransferPairResult =
   | { kind: "noop"; reason: string }
@@ -362,10 +409,10 @@ export async function matchTransferPair(
       }),
     );
 
-    await q
-      .update(financialTransaction)
-      .set({ ledgerTransferId: created.id, updatedAt: new Date() })
-      .where(inArray(financialTransaction.id, [outflow.id, inflow.id]));
+    const legChanges = await linkTransferLegs(tx, created.id, [
+      outflow,
+      inflow,
+    ]);
 
     await Promise.all([
       logAuditEntry(tx, actor, {
@@ -382,17 +429,13 @@ export async function matchTransferPair(
         entityKind: "financialTransaction",
         entityId: outflow.id,
         action: "update",
-        changes: {
-          ledgerTransferId: { from: null, to: created.id },
-        },
+        changes: legChanges.get(outflow.id)!,
       }),
       logAuditEntry(tx, actor, {
         entityKind: "financialTransaction",
         entityId: inflow.id,
         action: "update",
-        changes: {
-          ledgerTransferId: { from: null, to: created.id },
-        },
+        changes: legChanges.get(inflow.id)!,
       }),
       dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),
       dismissNeedsYouForRecord(tx, "financialTransaction", inflow.id),
@@ -488,10 +531,7 @@ export async function linkConfirmedTransferPair(
     }),
   );
 
-  await q
-    .update(financialTransaction)
-    .set({ ledgerTransferId: created.id, updatedAt: new Date() })
-    .where(inArray(financialTransaction.id, [outflow.id, inflow.id]));
+  const legChanges = await linkTransferLegs(tx, created.id, [outflow, inflow]);
 
   const pairKey = [outflow.id, inflow.id].sort().join("|");
   await Promise.all([
@@ -514,13 +554,13 @@ export async function linkConfirmedTransferPair(
       entityKind: "financialTransaction",
       entityId: outflow.id,
       action: "update",
-      changes: { ledgerTransferId: { from: null, to: created.id } },
+      changes: legChanges.get(outflow.id)!,
     }),
     logAuditEntry(tx, actor, {
       entityKind: "financialTransaction",
       entityId: inflow.id,
       action: "update",
-      changes: { ledgerTransferId: { from: null, to: created.id } },
+      changes: legChanges.get(inflow.id)!,
     }),
     dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${pairKey}`),
     dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),

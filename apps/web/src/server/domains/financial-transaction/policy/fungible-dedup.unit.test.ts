@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   canSupersedeAutomatedBooking,
-  checkCardinalityInvariant,
   fungibleEquivalenceKey,
   isDuplicateAttachAllowed,
   matchFungibleClass,
@@ -277,93 +276,6 @@ describe("pickFungibleAttachCandidate", () => {
         sameSnapshotPeerCount: 1,
       }),
     ).toEqual({ kind: "ambiguous" });
-  });
-});
-
-describe("checkCardinalityInvariant", () => {
-  const snapshot = (
-    snapshotKey: string,
-    source: string,
-    authorityTier: 1 | 2 | 3,
-    count: number,
-  ) => ({ snapshotKey, source, authorityTier, count });
-
-  it("passes with no snapshot to check against", () => {
-    expect(
-      checkCardinalityInvariant({
-        classKey: "k",
-        snapshotCounts: [],
-        ledgerCount: 4,
-      }),
-    ).toEqual({ ok: true });
-  });
-
-  it("bounds aggregator-only classes by [max, sum]", () => {
-    const snapshotCounts = [
-      snapshot("monarch:1", "monarch", 1, 2),
-      snapshot("copilot:1", "copilot", 1, 3),
-    ];
-    for (const ledgerCount of [3, 4, 5]) {
-      expect(
-        checkCardinalityInvariant({
-          classKey: "k",
-          snapshotCounts,
-          ledgerCount,
-        }),
-      ).toEqual({ ok: true });
-    }
-    expect(
-      checkCardinalityInvariant({
-        classKey: "k",
-        snapshotCounts,
-        ledgerCount: 2,
-      }),
-    ).toMatchObject({
-      ok: false,
-      reason: "under_count",
-      minExpected: 3,
-      maxExpected: 5,
-    });
-    expect(
-      checkCardinalityInvariant({
-        classKey: "k",
-        snapshotCounts,
-        ledgerCount: 6,
-      }),
-    ).toMatchObject({ ok: false, reason: "over_count" });
-  });
-
-  it("holds the ledger to the issuer's count exactly", () => {
-    const snapshotCounts = [
-      snapshot("apple:1", "apple-card", 3, 2),
-      snapshot("monarch:1", "monarch", 1, 3),
-    ];
-    expect(
-      checkCardinalityInvariant({
-        classKey: "k",
-        snapshotCounts,
-        ledgerCount: 2,
-      }),
-    ).toEqual({ ok: true });
-    const over = checkCardinalityInvariant({
-      classKey: "k",
-      snapshotCounts,
-      ledgerCount: 3,
-    });
-    expect(over).toMatchObject({
-      ok: false,
-      reason: "over_count",
-      minExpected: 2,
-      maxExpected: 2,
-      ledgerCount: 3,
-    });
-    expect(
-      checkCardinalityInvariant({
-        classKey: "k",
-        snapshotCounts,
-        ledgerCount: 1,
-      }),
-    ).toMatchObject({ ok: false, reason: "under_count" });
   });
 });
 

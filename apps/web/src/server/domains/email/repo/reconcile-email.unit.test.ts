@@ -1,11 +1,10 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 
-import { MISSING_FACT_SINGLE_ROW_MIN_MINOR } from "~/server/domains/financial-transaction/policy/world-anomalies";
-
 import {
   EMAIL_PURCHASER_SEARCHES,
   emailOrderAmountMinor,
+  MISSING_FACT_SINGLE_ROW_MIN_MINOR,
   planEmailNeedsYou,
 } from "./reconcile-email";
 

@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -103,33 +103,52 @@ export async function dismissNeedsYouByDedupeKey(
   return rows.length;
 }
 
-/** Closes every open question targeting a specific entity record. */
+/**
+ * Closes the open questions targeting a specific entity record. On a
+ * `financialTransaction`, reconciliation (an order match, a transfer pair)
+ * settles only its own reconciliation cards: a `world_anomaly` or other
+ * `alert` row and a material missing-fact card (`metadata.missingFact`) stay
+ * open unless the caller opts in with `includeAlerts` / `includeMissingFacts`.
+ * Every other entity closes all of its open questions.
+ */
 export async function dismissNeedsYouForRecord(
   db: Database,
   entity: string,
   entityId: string,
+  options: { includeAlerts?: boolean; includeMissingFacts?: boolean } = {},
 ): Promise<number> {
+  const guarded = entity === "financialTransaction";
+  const includeAlerts = options.includeAlerts ?? !guarded;
+  const includeMissingFacts = options.includeMissingFacts ?? !guarded;
+  const conditions = [
+    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    or(
+      and(
+        eq(needsYouQuestion.primaryEntity, entity),
+        eq(needsYouQuestion.primaryEntityId, entityId),
+      ),
+      and(
+        eq(needsYouQuestion.secondaryEntity, entity),
+        eq(needsYouQuestion.secondaryEntityId, entityId),
+      ),
+    ),
+  ];
+  if (!includeAlerts)
+    conditions.push(
+      ne(needsYouQuestion.kind, "world_anomaly"),
+      ne(needsYouQuestion.urgency, needsYouQuestionUrgency.enum.alert),
+    );
+  if (!includeMissingFacts)
+    conditions.push(
+      sql`NOT coalesce(${needsYouQuestion.metadata} ? 'missingFact', false)`,
+    );
   const rows = await repositoryQueries(db)
     .update(needsYouQuestion)
     .set({
       status: needsYouQuestionStatus.enum.dismissed,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        or(
-          and(
-            eq(needsYouQuestion.primaryEntity, entity),
-            eq(needsYouQuestion.primaryEntityId, entityId),
-          ),
-          and(
-            eq(needsYouQuestion.secondaryEntity, entity),
-            eq(needsYouQuestion.secondaryEntityId, entityId),
-          ),
-        ),
-      ),
-    )
+    .where(and(...conditions))
     .returning({ id: needsYouQuestion.id });
   return rows.length;
 }

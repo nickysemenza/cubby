@@ -1,10 +1,7 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vitest";
 
-import type { ClusterInvestigationResult } from "~/server/ai/cluster-investigator";
-import type { ClusterEvidencePacket } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db";
-import type { BankReconcileCluster } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import type { HistoryReconcileOptions } from "~/server/domains/transaction-import/repo/statement-history";
 import type {
   DrainRunInput,
@@ -81,10 +78,6 @@ function memoryDrain(options: {
   progress?: DrainRunProgress;
   /** What Phase 1 spends answering the page's questions. */
   aiSpend?: number;
-  /** Held clusters the page plans for Tier 2/4. */
-  clusters?: BankReconcileCluster[];
-  /** The investigator's verdict per cluster key. */
-  verdicts?: Record<string, ClusterInvestigationResult>;
 }) {
   let committed = {
     input: options.input ?? input,
@@ -100,17 +93,10 @@ function memoryDrain(options: {
   const planned: { selector: unknown; pageSize?: number }[] = [];
   const prompts = {
     duplicateSubjects: ["synthetic-duplicate"],
-    held: (
-      options.clusters ?? [{ clusterKey: "finance:acc:other:outflow" }]
-    ).map((cluster) => ({
-      clusterKey: cluster.clusterKey,
-      p2pSubject: null,
-      kindSubject: `kind:${cluster.clusterKey}`,
-    })),
-    clusters: options.clusters ?? [],
+    p2pSubjects: [],
+    kindSubjects: ["kind:finance:acc:other:outflow"],
   };
   const accepted: HistoryReconcileOptions[] = [];
-  const activated: unknown[] = [];
   let finalized = 0;
   const resolvedPrompts: unknown[] = [];
   const preloaded = new Map<string, unknown>([["synthetic:v1:subject", {}]]);
@@ -142,7 +128,7 @@ function memoryDrain(options: {
     acceptPage: async (_db, _actor, selector, reconcileOptions) => {
       selectors.push(selector);
       if (reconcileOptions) accepted.push(reconcileOptions);
-      // Two Tier 5 bookings land at `assumed`.
+      // Two book-always fallbacks land at `assumed`.
       if (reconcileOptions?.tally)
         reconcileOptions.tally.proofTierCounts.assumed += 2;
       return options.page;
@@ -163,53 +149,10 @@ function memoryDrain(options: {
       budget.spentCostMicros.value += options.aiSpend ?? 0;
       return preloaded;
     },
-    loadEvidencePacket: async (_db, cluster) => {
-      events.push(`packet:${cluster.clusterKey}`);
-      return { clusterKey: cluster.clusterKey } as ClusterEvidencePacket;
-    },
-    investigate: async (_db, packets, request) => {
-      events.push("investigate");
-      if (request?.spentCostMicros) request.spentCostMicros.value += 1_000;
-      await request?.activateRule?.(
-        {
-          label: "Synthetic rule",
-          match: {
-            domain: "finance",
-            accountId: null,
-            direction: "either",
-            field: "descriptor",
-            patternKind: "contains",
-            pattern: "synthetic",
-          },
-          outcome: { domain: "finance", kind: "income" },
-        },
-        0.9,
-      );
-      const results = new Map(
-        packets.flatMap((packet) => {
-          const verdict = options.verdicts?.[packet.clusterKey];
-          return verdict ? [[packet.clusterKey, verdict] as const] : [];
-        }),
-      );
-      return {
-        results,
-        provenCount: 0,
-        inferredCount: 0,
-        missingFactCount: 0,
-        rulesActivated: 0,
-        paidCalls: 0,
-        estimatedCostMicros: 0,
-        spentCostMicros: request?.spentCostMicros?.value ?? 0,
-        exceedsBudget: false,
-      };
-    },
-    activateRule: async (_db, request) => {
-      activated.push(request);
-      return "RULE-SYN01";
-    },
     finalize: async () => {
+      events.push("finalize");
       finalized++;
-      return { staleRecordCards: 0, transferCards: 0 };
+      return { staleRecordCards: 0, transferCards: 0, purchaseCards: 0 };
     },
     enqueue: async (job) => {
       enqueued.push(job);
@@ -224,11 +167,9 @@ function memoryDrain(options: {
     events,
     judged,
     planned,
-    prompts,
     resolvedPrompts,
     preloaded,
     accepted,
-    activated,
     finalized: () => finalized,
     committed: () => committed,
   };
@@ -290,7 +231,7 @@ describe("drain policy", () => {
   });
 
   it("stops when the selection ends or the AI budget is spent", () => {
-    const budget = { ai: true, maxCostMicros: 100 };
+    const budget = { ai: true, maxCostMicros: 100, bookAlways: false };
     expect(
       drainStopAfterPage(budget, { aiCostMicros: 0, nextAfter: null }),
     ).toBe("completed");
@@ -303,6 +244,16 @@ describe("drain policy", () => {
         { aiCostMicros: 100, nextAfter: "STR-X" },
       ),
     ).toBeNull();
+  });
+
+  it("keeps a book-always drain going past its budget", () => {
+    for (const bookAlways of [true, undefined])
+      expect(
+        drainStopAfterPage(
+          { ai: true, maxCostMicros: 100, bookAlways },
+          { aiCostMicros: 250, nextAfter: "STR-X" },
+        ),
+      ).toBeNull();
   });
 });
 
@@ -402,7 +353,30 @@ describe("executeDrainStatementHistoryPage", () => {
     expect(drain.committed().progress.aiCostMicros).toBe(0);
   });
 
-  it("skips Phase 1 when the AI budget is already spent", async () => {
+  it("skips Phase 1 and stops when a review drain's AI budget is spent", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("same"), snap("same")],
+      page,
+      input: { ...input, bookAlways: false },
+      progress: { ...progress, aiCostMicros: input.maxCostMicros },
+      aiSpend: 3_000,
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    expect(drain.events).toEqual(["transaction", "judge"]);
+    expect(drain.judged).toEqual([{ preloaded: undefined }]);
+    expect(drain.committed()).toMatchObject({
+      status: "needs_review",
+      progress: {
+        aiCostMicros: input.maxCostMicros,
+        stopReason: "budget_exhausted",
+      },
+    });
+    expect(drain.enqueued).toEqual([]);
+  });
+
+  it("keeps a spent book-always drain booking without AI", async () => {
     const drain = memoryDrain({
       snapshots: [snap("same"), snap("same")],
       page,
@@ -412,9 +386,22 @@ describe("executeDrainStatementHistoryPage", () => {
 
     await executeDrainStatementHistoryPage(db, message, drain.deps);
 
+    // No Phase 1 call once spent; the judge reads only its cache.
     expect(drain.events).toEqual(["transaction", "judge"]);
     expect(drain.judged).toEqual([{ preloaded: undefined }]);
-    expect(drain.committed().progress.aiCostMicros).toBe(input.maxCostMicros);
+    expect(drain.accepted[0]?.bookAlways).toBe(true);
+    expect(drain.committed()).toMatchObject({
+      status: "running",
+      progress: {
+        pagesCompleted: 1,
+        aiCostMicros: input.maxCostMicros,
+        stopReason: null,
+        proofTierCounts: { assumed: 2 },
+      },
+    });
+    expect(drain.enqueued).toEqual([
+      expect.objectContaining({ runId: RUN_ID, page: 1 }),
+    ]);
   });
 
   it("completes the Run when the selection ends", async () => {
@@ -430,72 +417,26 @@ describe("executeDrainStatementHistoryPage", () => {
     expect(drain.finalized()).toBe(1);
   });
 
-  it("investigates held clusters before the fast tier and books the page always", async () => {
-    const cluster = (key: string): BankReconcileCluster => ({
-      clusterKey: key,
-      accountId: "00000000-0000-4000-8000-00000000a001",
-      accountShortcode: "ACC-SYN01",
-      accountKind: "bank_account",
-      accountName: "Synthetic Checking",
-      direction: "inflow",
-      rows: [],
-    });
-    const proven = "finance:acc-syn01:payroll:inflow";
-    const open = "finance:acc-syn01:zelle:inflow";
+  it("guards the last page's card sweep with the Expense ledger check", async () => {
     const drain = memoryDrain({
-      snapshots: [snap("same"), snap("same")],
-      page,
-      clusters: [cluster(proven), cluster(open)],
-      verdicts: {
-        [proven]: {
-          status: "proven",
-          transactionKind: "income",
-          citedShortcodes: [],
-          rationale: "Unanimous history.",
-        },
-        [open]: { status: "over_budget", fallbackKind: "other" },
-      },
+      snapshots: [snap("before"), snap("after")],
+      page: { ...page, nextAfter: null },
     });
 
     await executeDrainStatementHistoryPage(db, message, drain.deps);
 
-    expect(drain.events).toEqual([
-      "plan",
-      `packet:${proven}`,
-      `packet:${open}`,
-      "investigate",
-      "resolve",
-      "transaction",
-      "judge",
-    ]);
-    // Tier 4 settled the proven cluster, so only the open one asks the fast tier.
-    expect(drain.resolvedPrompts).toEqual([
-      {
-        duplicateSubjects: ["synthetic-duplicate"],
-        p2pSubjects: [],
-        kindSubjects: [`kind:${open}`],
+    // The sweep ran inside the page, so the changed ledger rolled it back.
+    expect(drain.finalized()).toBe(1);
+    expect(drain.committed()).toMatchObject({
+      status: "needs_review",
+      progress: {
+        pagesCompleted: 0,
+        stopReason: "pre_existing_expense_changed",
       },
-    ]);
-    expect(drain.activated).toEqual([
-      expect.objectContaining({ confidence: 0.9, runId: RUN_ID }),
-    ]);
-    const [options] = drain.accepted;
-    expect(options?.bookAlways).toBe(true);
-    expect([...(options?.clusterInvestigations?.keys() ?? [])]).toEqual([
-      proven,
-      open,
-    ]);
-    expect([...(options?.evidencePackets?.keys() ?? [])]).toEqual([
-      proven,
-      open,
-    ]);
-    expect(drain.committed().progress).toMatchObject({
-      aiCostMicros: 1_000,
-      proofTierCounts: { assumed: 2 },
     });
   });
 
-  it("neither investigates nor books always when an older Run turned AI off", async () => {
+  it("never books always when an older Run turned AI off", async () => {
     const drain = memoryDrain({
       snapshots: [snap("same"), snap("same")],
       page,
