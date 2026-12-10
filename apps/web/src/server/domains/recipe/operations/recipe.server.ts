@@ -32,7 +32,7 @@ import { getIngredientMappings } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db";
-import { getIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
+import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getMultiMeasureRecipeIngredients } from "~/server/domains/product/repo/equivalences";
 import { harvestEquivalences } from "~/server/domains/product/repo/harvest-equivalences";
 import {
@@ -176,7 +176,7 @@ const convertWithinKind = (
 
 const compareEquivalences = (
   candidates: ReturnType<typeof harvestEquivalences>,
-  ingredients: Awaited<ReturnType<typeof getIngredientsByIDs>>,
+  ingredients: Awaited<ReturnType<typeof getCostingIngredientsByIDs>>,
 ): EquivalenceReport => {
   const mappingsById = new Map(
     ingredients.map((ingredient) => [
@@ -230,7 +230,7 @@ const compareEquivalences = (
 
 async function harvestEquivalencesReport(
   db: Database,
-  usdaClient: Parameters<typeof getIngredientsByIDs>[1],
+  usdaClient: Parameters<typeof getCostingIngredientsByIDs>[1],
 ): Promise<EquivalenceReport> {
   const rows = await getMultiMeasureRecipeIngredients(db);
   const candidates = harvestEquivalences(rows, {
@@ -238,7 +238,7 @@ async function harvestEquivalencesReport(
     convert: convertWithinKind,
   });
   if (candidates.length === 0) return { candidates: [], hiddenCovered: 0 };
-  const ingredients = await getIngredientsByIDs(
+  const ingredients = await getCostingIngredientsByIDs(
     db,
     usdaClient,
     uniq(candidates.map((candidate) => candidate.ingredientEntityId)),
@@ -344,8 +344,8 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     cookbookScoped(getIngredientUsage)(context.db, input),
   recomputeOne: (context, input) =>
     recomputeOne(context.db, input, context.services.recipeCosting),
-  dryRunRecomputeTotals: (context) =>
-    context.services.recipeCosting.dryRunRecomputeTotals(),
+  dryRunRecomputeTotals: (context, input) =>
+    context.services.recipeCosting.dryRunRecomputeTotals(input),
   explainCosting: (context, input) =>
     explainCostingWorkflow(context.db, input, context.services.recipeCosting),
   generateFlow: async (context, input) => {

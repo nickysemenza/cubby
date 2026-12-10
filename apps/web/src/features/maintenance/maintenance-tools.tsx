@@ -4,10 +4,19 @@ import type {
   SearchRebuildResult,
 } from "@cubby/schemas/maintenance";
 import type { MaintenanceCounts } from "@cubby/schemas/problems";
+import { DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/recipe";
 import { getErrorMessage } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -134,12 +143,63 @@ function MaintenanceDryRunRow({
 // rather than holding one request open for the full CPU-heavy pass.
 const MaintenanceActive = createContext(true);
 
-function RecomputeAction() {
+export function RecomputeAction({
+  operations = {
+    dryRunRecomputeTotals: recipe.dryRunRecomputeTotals.queryOptions,
+  },
+}: {
+  operations?: {
+    dryRunRecomputeTotals: typeof recipe.dryRunRecomputeTotals.queryOptions;
+  };
+} = {}) {
   const active = useContext(MaintenanceActive);
-  const dryRun = useQuery({
-    ...recipe.dryRunRecomputeTotals.queryOptions(),
-    enabled: false,
-  });
+  const queryClient = useQueryClient();
+  const abortRef = useRef<AbortController | null>(null);
+  const [dryRunPending, setDryRunPending] = useState(false);
+  const [dryRunError, setDryRunError] = useState<unknown>(null);
+  const [dryRunProgress, setDryRunProgress] = useState<{
+    scanned: number;
+    wouldChange: number;
+    total: number;
+    done: boolean;
+  } | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const runDryRun = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setDryRunPending(true);
+    setDryRunError(null);
+    setDryRunProgress(null);
+    try {
+      let cursor: string | undefined;
+      let scanned = 0;
+      let wouldChange = 0;
+      let total = 0;
+      do {
+        const page = await queryClient.fetchQuery({
+          ...operations.dryRunRecomputeTotals({
+            cursor,
+            pageSize: DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE,
+          }),
+          staleTime: 0,
+        });
+        if (controller.signal.aborted) return;
+        scanned += page.scanned;
+        wouldChange += page.wouldChange;
+        total = page.total;
+        cursor = page.nextCursor ?? undefined;
+        setDryRunProgress({ scanned, wouldChange, total, done: !cursor });
+      } while (cursor);
+    } catch (error) {
+      if (!controller.signal.aborted) setDryRunError(error);
+    } finally {
+      if (!controller.signal.aborted) setDryRunPending(false);
+    }
+  }, [operations, queryClient]);
+
   // Cheap always-on count of recipes whose totals are stale — shares the
   // card's cached query, so no extra round-trip. The Awaiting-work card is
   // where a lingering count gets settled.
@@ -147,33 +207,44 @@ function RecomputeAction() {
     ...problems.getMaintenanceCounts.queryOptions(),
     enabled: active,
   });
+  const summary = dryRunProgress
+    ? dryRunProgress.done
+      ? `${dryRunProgress.wouldChange} of ${dryRunProgress.total} would change`
+      : `Checking ${dryRunProgress.scanned} of ${dryRunProgress.total}… (${dryRunProgress.wouldChange} would change)`
+    : counts && counts.staleRecipeTotals > 0
+      ? `${countLabel(counts.staleRecipeTotals, "recipe")} pending recompute`
+      : null;
   return (
-    <MaintenanceDryRunRow
-      summary={
-        dryRun.data
-          ? `${dryRun.data.wouldChange} of ${dryRun.data.total} would change`
-          : counts && counts.staleRecipeTotals > 0
-            ? `${countLabel(counts.staleRecipeTotals, "recipe")} pending recompute`
-            : null
-      }
-      onDryRun={() => void dryRun.refetch()}
-      dryRunPending={dryRun.isFetching}
-      backfill={
-        <BackfillButton<{ enqueued: number; total: number }>
-          run={(signal) => openRecipeRecomputeAllStream(signal)}
-          invalidateTags={ripple.recipe}
-          idleLabel="Run"
-          pendingLabel="Publishing…"
-          toastResult={(r) => ({
-            tone: r.enqueued > 0 ? "success" : "info",
-            message:
-              r.enqueued > 0
-                ? `Published ${countLabel(r.enqueued, "recipe")} for recompute; they run in the background.`
-                : "Nothing to recompute.",
-          })}
+    <Stack gap="sm">
+      <MaintenanceDryRunRow
+        summary={summary}
+        onDryRun={() => void runDryRun()}
+        dryRunPending={dryRunPending}
+        backfill={
+          <BackfillButton<{ enqueued: number; total: number }>
+            run={(signal) => openRecipeRecomputeAllStream(signal)}
+            invalidateTags={ripple.recipe}
+            idleLabel="Run"
+            pendingLabel="Publishing…"
+            toastResult={(r) => ({
+              tone: r.enqueued > 0 ? "success" : "info",
+              message:
+                r.enqueued > 0
+                  ? `Published ${countLabel(r.enqueued, "recipe")} for recompute; they run in the background.`
+                  : "Nothing to recompute.",
+            })}
+          />
+        }
+      />
+      {dryRunError ? (
+        <ErrorDisplay
+          title="Recipe totals preview"
+          error={dryRunError}
+          live="alert"
+          onRetry={() => void runDryRun()}
         />
-      }
-    />
+      ) : null}
+    </Stack>
   );
 }
 

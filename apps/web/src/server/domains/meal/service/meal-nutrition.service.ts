@@ -16,7 +16,7 @@ import type {
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
 import type { Database } from "~/server/db";
-import { getIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
+import { getCostingIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
 import { needsLiveDecisionTotals } from "~/server/domains/meal/repo/helpers";
 import {
@@ -78,6 +78,8 @@ export async function getMealNutrition(
     db,
     codes.map((code) => code.toUpperCase()),
     Object.keys(nutritionProduct.shape),
+    undefined,
+    { includeFieldReads: false },
   );
   const products = await batchEnrichWithFood(
     selected.data.map((row) => nutritionProduct.parse(row)),
@@ -85,7 +87,7 @@ export async function getMealNutrition(
     usdaClient,
   );
   const productById = new Map(products.map((p) => [p.id, p]));
-  const initialIngredients = await getIngredientsByIDs(db, usdaClient, [
+  const initialIngredients = await getCostingIngredientsByIDs(db, usdaClient, [
     ...new Set(
       rows.foods.flatMap((row) =>
         row.entry.ingredientId && row.ingredientDeletedAt == null
@@ -107,7 +109,7 @@ export async function getMealNutrition(
   ];
   const derivedSources =
     derivedSourceCodes.length > 0
-      ? await getIngredientsByIDs(
+      ? await getCostingIngredientsByIDs(
           db,
           usdaClient,
           await resolveAllPresent(db, "ingredient", derivedSourceCodes),

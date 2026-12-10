@@ -1,11 +1,13 @@
 import type { ClassifyImageProvenanceOut } from "@cubby/schemas/maintenance";
+import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
+import { recipe } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { ImageProvenanceAction } from "./maintenance-tools";
+import { ImageProvenanceAction, RecomputeAction } from "./maintenance-tools";
 
 const cursorOne = "00000000-0000-4000-8000-000000000001";
 const cursorTwo = "00000000-0000-4000-8000-000000000002";
@@ -97,5 +99,59 @@ describe("ImageProvenanceAction", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Decision gateway returned HTTP 503: upstream unavailable",
     );
+  });
+});
+
+describe("RecomputeAction", () => {
+  beforeEach(() => {
+    harness = createBrowserTestHarness();
+  });
+
+  afterEach(() => {
+    harness.dispose();
+  });
+
+  it("pages dryRunRecomputeTotals across cursors and totals the full scan", async () => {
+    const calls: Array<{ cursor?: string; pageSize?: number }> = [];
+    const dryRun = recipe.dryRunRecomputeTotals.withTransport(
+      async ({ input }) => {
+        calls.push(input);
+        if (!input.cursor) {
+          return {
+            wouldChange: 2,
+            scanned: 50,
+            total: 75,
+            pageSize: 50,
+            nextCursor: "rcp_dry_run_page2",
+            changedRecipeIds: [
+              testShortcode("recipe", "dry-run-1"),
+              testShortcode("recipe", "dry-run-2"),
+            ],
+          };
+        }
+        return {
+          wouldChange: 1,
+          scanned: 25,
+          total: 75,
+          pageSize: 50,
+          nextCursor: null,
+          changedRecipeIds: [testShortcode("recipe", "dry-run-3")],
+        };
+      },
+    );
+
+    render(
+      <RecomputeAction
+        operations={{ dryRunRecomputeTotals: dryRun.queryOptions }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    expect(await screen.findByText("3 of 75 would change")).toBeInTheDocument();
+    expect(calls).toEqual([
+      { cursor: undefined, pageSize: 50 },
+      { cursor: "rcp_dry_run_page2", pageSize: 50 },
+    ]);
   });
 });

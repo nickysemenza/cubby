@@ -6,6 +6,7 @@ import {
 import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
+  type IngredientShortcode,
   type CookbookId,
   type IngredientId,
   parseEntityId,
@@ -17,6 +18,8 @@ import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import {
   recipeLineOptionAsInput,
+  type RecipeLineOptionOut,
+  type RecipeSectionLineRead,
   recipeSourceValues,
 } from "@cubby/schemas/recipe";
 import { rawRecipeList, rawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
@@ -24,9 +27,14 @@ import type {
   RawRecipeGraph as RecipeGraphOut,
   RawRecipeOutput as RecipeOut,
 } from "@cubby/schemas/recipe-raw-read";
+import type {
+  RecipeYield,
+  StoredRecipeTotals,
+} from "@cubby/schemas/recipe-shared";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import {
   and,
+  asc,
   eq,
   getTableName,
   ilike,
@@ -40,10 +48,12 @@ import {
 } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias, QueryBuilder } from "drizzle-orm/pg-core";
+import { groupBy, uniq } from "es-toolkit";
 import { match, P } from "ts-pattern";
 import { z } from "zod";
 
 import { recipeRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.recipe.gen";
+import { totalsForRead } from "~/lib/nutrition-estimates";
 import {
   collectSubRecipeIds,
   type RecipeGraphRecipe,
@@ -194,13 +204,367 @@ export const getRecipesByIDs = async (
   });
 };
 
+/** Lean costing and availability recipe graph: flat indexed queries, no lateral joins or media. */
+type CostingRecipeSectionLine =
+  | Extract<RecipeSectionLineRead, { type: "ingredient" }>
+  | (Omit<Extract<RecipeSectionLineRead, { type: "recipe" }>, "recipe"> & {
+      recipe: Extract<RecipeSectionLineRead, { type: "recipe" }>["recipe"] & {
+        defaultSubstituteIngredientId: IngredientShortcode | null;
+        defaultSubstituteIngredientName: string | null;
+      };
+    });
+
+export type CostingRecipeGraph = {
+  internalId: RecipeId;
+  id: RecipeShortcode;
+  name: string;
+  yield: RecipeYield | null;
+  totals: StoredRecipeTotals | null;
+  defaultSubstituteIngredientId: IngredientShortcode | null;
+  defaultSubstituteIngredientName: string | null;
+  sections: {
+    name: string | null;
+    ingredients: CostingRecipeSectionLine[];
+  }[];
+};
+
+/**
+ * Load recipe structure for costing and availability with flat indexed queries
+ * instead of `relations.recipe.list`'s 6-level lateral joins and display-image
+ * resolution. Omits instructions, notes, cookbook/fork metadata, and images.
+ */
+export const getRecipesForCosting = async (
+  db: Database,
+  ids: readonly RecipeId[],
+): Promise<CostingRecipeGraph[]> => {
+  const uniqueIds = uniq([...ids]);
+  if (uniqueIds.length === 0) return [];
+  return withTrace(
+    TraceNames.db("recipe.getRecipesForCosting"),
+    async (span) => {
+      span.setAttribute("db.table", "recipe");
+      span.setAttribute("db.requested_count", uniqueIds.length);
+      const client = unwrapDb(db);
+      const recipeRows = await client
+        .select({
+          id: recipe.id,
+          shortcode: recipe.shortcode,
+          name: recipe.name,
+          yield: recipe.yield,
+          totals: recipe.totals,
+          totalsPublishedAt: recipe.totalsPublishedAt,
+          defaultSubstituteIngredientId: recipe.defaultSubstituteIngredientId,
+        })
+        .from(recipe)
+        .where(and(inArray(recipe.id, uniqueIds), notDeleted(recipe)));
+      span.setAttribute("db.result_count", recipeRows.length);
+      if (recipeRows.length === 0) return [];
+
+      const loadedRecipeIds = recipeRows.map((row) => row.id);
+      const sectionRows = await client
+        .select({
+          id: recipeSection.id,
+          recipeId: recipeSection.recipeId,
+          name: recipeSection.name,
+        })
+        .from(recipeSection)
+        .where(
+          and(
+            inArray(recipeSection.recipeId, loadedRecipeIds),
+            notDeleted(recipeSection),
+          ),
+        )
+        .orderBy(
+          asc(recipeSection.sortOrder),
+          asc(recipeSection.createdAt),
+          asc(recipeSection.id),
+        );
+
+      const sectionIds = sectionRows.map((row) => row.id);
+      const lineRows =
+        sectionIds.length > 0
+          ? await client
+              .select({
+                id: recipeSectionIngredient.id,
+                recipeSectionId: recipeSectionIngredient.recipeSectionId,
+                ingredientId: recipeSectionIngredient.ingredientId,
+                amounts: recipeSectionIngredient.amounts,
+                rawLine: recipeSectionIngredient.rawLine,
+                modifier: recipeSectionIngredient.modifier,
+                parserVersion: recipeSectionIngredient.parserVersion,
+                optional: recipeSectionIngredient.optional,
+                usage: recipeSectionIngredient.usage,
+                form: recipeSectionIngredient.form,
+                densityQualifier: recipeSectionIngredient.densityQualifier,
+                itemsRelation: recipeSectionIngredient.itemsRelation,
+                quantity: recipeSectionIngredient.quantity,
+                parseQuality: recipeSectionIngredient.parseQuality,
+                retainedFraction: recipeSectionIngredient.retainedFraction,
+                createdAt: recipeSectionIngredient.createdAt,
+                updatedAt: recipeSectionIngredient.updatedAt,
+              })
+              .from(recipeSectionIngredient)
+              .where(
+                and(
+                  inArray(recipeSectionIngredient.recipeSectionId, sectionIds),
+                  notDeleted(recipeSectionIngredient),
+                ),
+              )
+              .orderBy(
+                asc(recipeSectionIngredient.sortOrder),
+                asc(recipeSectionIngredient.createdAt),
+                asc(recipeSectionIngredient.id),
+              )
+          : [];
+
+      const lineIds = lineRows.map((row) => row.id);
+      const optionRows =
+        lineIds.length > 0
+          ? await client
+              .select({
+                id: recipeSectionIngredientOption.id,
+                recipeSectionIngredientId:
+                  recipeSectionIngredientOption.recipeSectionIngredientId,
+                sortOrder: recipeSectionIngredientOption.sortOrder,
+                ingredientId: recipeSectionIngredientOption.ingredientId,
+                amounts: recipeSectionIngredientOption.amounts,
+                quantity: recipeSectionIngredientOption.quantity,
+                modifier: recipeSectionIngredientOption.modifier,
+              })
+              .from(recipeSectionIngredientOption)
+              .where(
+                and(
+                  inArray(
+                    recipeSectionIngredientOption.recipeSectionIngredientId,
+                    lineIds,
+                  ),
+                  notDeleted(recipeSectionIngredientOption),
+                ),
+              )
+              .orderBy(
+                asc(recipeSectionIngredientOption.sortOrder),
+                asc(recipeSectionIngredientOption.createdAt),
+                asc(recipeSectionIngredientOption.id),
+              )
+          : [];
+
+      const referencedIngredientIds = uniq([
+        ...recipeRows.flatMap((row) =>
+          row.defaultSubstituteIngredientId
+            ? [row.defaultSubstituteIngredientId]
+            : [],
+        ),
+        ...lineRows.map((row) => row.ingredientId),
+        ...optionRows.map((row) => row.ingredientId),
+      ]);
+
+      const ingredientRows =
+        referencedIngredientIds.length > 0
+          ? await client
+              .select({
+                id: ingredient.id,
+                shortcode: ingredient.shortcode,
+                name: ingredient.name,
+                aliases: ingredient.aliases,
+                recipeId: ingredient.recipeId,
+                createdAt: ingredient.createdAt,
+                updatedAt: ingredient.updatedAt,
+              })
+              .from(ingredient)
+              .where(inArray(ingredient.id, referencedIngredientIds))
+          : [];
+      const ingredientById = new Map(
+        ingredientRows.map((row) => [row.id, row]),
+      );
+
+      const subRecipeIds = uniq(
+        ingredientRows.flatMap((row) => (row.recipeId ? [row.recipeId] : [])),
+      );
+      const subRecipeRows =
+        subRecipeIds.length > 0
+          ? await client
+              .select({
+                id: recipe.id,
+                shortcode: recipe.shortcode,
+                name: recipe.name,
+                yield: recipe.yield,
+                defaultSubstituteIngredientId:
+                  recipe.defaultSubstituteIngredientId,
+              })
+              .from(recipe)
+              .where(inArray(recipe.id, subRecipeIds))
+          : [];
+      const subRecipeById = new Map(subRecipeRows.map((row) => [row.id, row]));
+
+      const missingSubDefaultIds = uniq(
+        subRecipeRows.flatMap((row) =>
+          row.defaultSubstituteIngredientId &&
+          !ingredientById.has(row.defaultSubstituteIngredientId)
+            ? [row.defaultSubstituteIngredientId]
+            : [],
+        ),
+      );
+      if (missingSubDefaultIds.length > 0) {
+        const extraSubs = await client
+          .select({
+            id: ingredient.id,
+            shortcode: ingredient.shortcode,
+            name: ingredient.name,
+            aliases: ingredient.aliases,
+            recipeId: ingredient.recipeId,
+            createdAt: ingredient.createdAt,
+            updatedAt: ingredient.updatedAt,
+          })
+          .from(ingredient)
+          .where(inArray(ingredient.id, missingSubDefaultIds));
+        for (const row of extraSubs) ingredientById.set(row.id, row);
+      }
+
+      const sectionsByRecipe = groupBy(sectionRows, (row) => row.recipeId);
+      const linesBySection = groupBy(lineRows, (row) => row.recipeSectionId);
+      const optionsByLine = groupBy(
+        optionRows,
+        (row) => row.recipeSectionIngredientId,
+      );
+
+      const mapOption = (
+        option: (typeof optionRows)[number],
+      ): RecipeLineOptionOut | null => {
+        const ing = ingredientById.get(option.ingredientId);
+        if (!ing) return null;
+        const shared = {
+          id: option.id,
+          sortOrder: option.sortOrder,
+          amounts: option.amounts,
+          quantity: option.quantity,
+          modifier: option.modifier,
+        };
+        const sub = ing.recipeId ? subRecipeById.get(ing.recipeId) : undefined;
+        if (sub) {
+          const defaultSub = sub.defaultSubstituteIngredientId
+            ? ingredientById.get(sub.defaultSubstituteIngredientId)
+            : undefined;
+          return {
+            ...shared,
+            type: "recipe",
+            recipe: {
+              id: parseShortcodeFor("recipe", sub.shortcode),
+              name: sub.name,
+              yield: sub.yield,
+              defaultSubstituteIngredientId: defaultSub
+                ? parseShortcodeFor("ingredient", defaultSub.shortcode)
+                : null,
+            },
+            ingredient: null,
+          };
+        }
+        return {
+          ...shared,
+          type: "ingredient",
+          ingredient: {
+            id: parseShortcodeFor("ingredient", ing.shortcode),
+            name: ing.name,
+            aliases: ing.aliases,
+            createdAt: ing.createdAt,
+            updatedAt: ing.updatedAt,
+          },
+          recipe: null,
+        };
+      };
+
+      const mapLine = (
+        line: (typeof lineRows)[number],
+      ): CostingRecipeSectionLine | null => {
+        const ing = ingredientById.get(line.ingredientId);
+        if (!ing) return null;
+        const shared = {
+          id: line.id,
+          amounts: line.amounts,
+          options: (optionsByLine[line.id] ?? []).flatMap((opt) => {
+            const mapped = mapOption(opt);
+            return mapped ? [mapped] : [];
+          }),
+          rawLine: line.rawLine,
+          modifier: line.modifier,
+          parserVersion: line.parserVersion,
+          optional: line.optional,
+          usage: line.usage,
+          form: line.form,
+          densityQualifier: line.densityQualifier,
+          itemsRelation: line.itemsRelation,
+          quantity: line.quantity,
+          parseQuality: line.parseQuality,
+          retainedFraction: line.retainedFraction,
+          createdAt: line.createdAt,
+          updatedAt: line.updatedAt,
+        };
+        const sub = ing.recipeId ? subRecipeById.get(ing.recipeId) : undefined;
+        if (sub) {
+          const defaultSub = sub.defaultSubstituteIngredientId
+            ? ingredientById.get(sub.defaultSubstituteIngredientId)
+            : undefined;
+          return {
+            ...shared,
+            type: "recipe",
+            recipe: {
+              id: parseShortcodeFor("recipe", sub.shortcode),
+              name: sub.name,
+              yield: sub.yield,
+              defaultSubstituteIngredientId: defaultSub
+                ? parseShortcodeFor("ingredient", defaultSub.shortcode)
+                : null,
+              defaultSubstituteIngredientName: defaultSub?.name ?? null,
+            },
+            ingredient: null,
+          };
+        }
+        return {
+          ...shared,
+          type: "ingredient",
+          recipe: null,
+          ingredient: {
+            id: parseShortcodeFor("ingredient", ing.shortcode),
+            name: ing.name,
+            aliases: ing.aliases,
+            createdAt: ing.createdAt,
+            updatedAt: ing.updatedAt,
+          },
+        };
+      };
+
+      return recipeRows.map((row) => {
+        const defaultSub = row.defaultSubstituteIngredientId
+          ? ingredientById.get(row.defaultSubstituteIngredientId)
+          : undefined;
+        return {
+          internalId: row.id,
+          id: parseShortcodeFor("recipe", row.shortcode),
+          name: row.name,
+          yield: row.yield,
+          totals: totalsForRead(row.totals, row.totalsPublishedAt),
+          defaultSubstituteIngredientId: defaultSub
+            ? parseShortcodeFor("ingredient", defaultSub.shortcode)
+            : null,
+          defaultSubstituteIngredientName: defaultSub?.name ?? null,
+          sections: (sectionsByRecipe[row.id] ?? []).map((section) => ({
+            name: section.name,
+            ingredients: (linesBySection[section.id] ?? []).flatMap((line) => {
+              const mapped = mapLine(line);
+              return mapped ? [mapped] : [];
+            }),
+          })),
+        };
+      });
+    },
+  );
+};
+
 /** Sub-recipe closure shared by costing and needs expansion. */
 export const getSubRecipeClosure = async (
   db: Database,
   roots: readonly RecipeGraphRecipe[],
-  options?: { displayImage?: boolean },
-): Promise<Record<string, RecipeGraphOut>> => {
-  const closure: Record<string, RecipeGraphOut> = {};
+): Promise<Record<string, CostingRecipeGraph>> => {
+  const closure: Record<string, CostingRecipeGraph> = {};
   let frontier = collectSubRecipeIds(roots);
   if (frontier.length === 0) return closure;
 
@@ -212,10 +576,9 @@ export const getSubRecipeClosure = async (
         const toFetch = frontier.filter((id) => !seen.has(id));
         for (const id of toFetch) seen.add(id);
         if (toFetch.length === 0) break;
-        const fetched = await getRecipesByIDs(
+        const fetched = await getRecipesForCosting(
           db,
           await resolveAllPresent(db, "recipe", toFetch),
-          options,
         );
         frontier = [];
         for (const r of fetched) {
@@ -270,6 +633,7 @@ export const getCookbookRecipesForDiff = async (
   const recipes = await getRecipesByIDs(
     db,
     rows.map((r) => r.id),
+    { displayImage: false },
   );
   const byId = new Map(recipes.map((r) => [r.id, r]));
   const withImages = await getRecipeIdsWithImages(

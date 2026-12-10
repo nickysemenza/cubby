@@ -8,7 +8,7 @@ import type { RecipeId } from "@cubby/schemas/identifiers";
 import { toStoredTotals } from "@cubby/schemas/nutrition";
 import type { StoredRecipeTotals } from "@cubby/schemas/recipe-shared";
 import { retryWithBackoff } from "@cubby/shared/retry";
-import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -236,6 +236,40 @@ export const selectAllActiveRecipeIds = async (
       .where(notDeleted(recipe));
     span.setAttribute("db.result_count", rows.length);
     return rows.map((r) => r.id);
+  });
+
+/** One keyset-ordered page of active recipe ids plus the live catalog count. */
+export const selectActiveRecipeIdPage = async (
+  db: Database | DrizzleTransaction,
+  { afterId, limit }: { afterId?: RecipeId; limit: number },
+): Promise<{ ids: RecipeId[]; total: number; hasMore: boolean }> =>
+  withTrace(TraceNames.db("recipe.selectActiveRecipeIdPage"), async (span) => {
+    span.setAttribute("db.table", "recipe");
+    const [rows, totalRows] = await Promise.all([
+      unwrapDb(db)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(
+          afterId
+            ? and(notDeleted(recipe), gt(recipe.id, afterId))
+            : notDeleted(recipe),
+        )
+        .orderBy(asc(recipe.id))
+        .limit(limit + 1),
+      unwrapDb(db)
+        .select({ n: count() })
+        .from(recipe)
+        .where(notDeleted(recipe)),
+    ]);
+    const hasMore = rows.length > limit;
+    const ids = rows.slice(0, limit).map((r) => r.id);
+    const total = totalRows[0]?.n ?? 0;
+    span.setAttributes({
+      "db.result_count": ids.length,
+      "recipe.total": total,
+      "page.has_more": hasMore,
+    });
+    return { ids, total, hasMore };
   });
 
 /**

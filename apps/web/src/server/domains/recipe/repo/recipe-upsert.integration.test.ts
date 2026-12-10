@@ -19,7 +19,8 @@ import {
   makeRecipeInput,
 } from "~/server/testing/repo.fixtures";
 
-import { readRecipeById, upsertRecipe } from "./crud";
+import { getRecipesForCosting, readRecipeById, upsertRecipe } from "./crud";
+import { RecipeCostingService } from "./recipe-costing";
 
 describe("upsertRecipe", () => {
   const ctx = withTestDb();
@@ -178,5 +179,60 @@ describe("upsertRecipe", () => {
     expect(row?.rawLine).toBe("2 cups flour, sifted");
     expect(row?.modifier).toBe("sifted");
     expect(row?.sortOrder).toBe(0);
+  });
+
+  it("pages dryRunRecomputeTotals across active recipes via keyset cursor and rejects bad cursors", async () => {
+    const created = await Promise.all(
+      ["Dry Run Alpha", "Dry Run Beta", "Dry Run Gamma"].map((name) =>
+        upsertRecipe(
+          makeRecipeInput({
+            name,
+            sections: [
+              {
+                name: "Main",
+                ingredients: [
+                  ingredientRef(testIngredients[0]!.id, {
+                    amounts: [{ value: 1, unit: "cup" }],
+                  }),
+                ],
+              },
+            ],
+          }),
+          ctx.db,
+          ctx.actor,
+        ),
+      ),
+    );
+
+    const costingGraphs = await getRecipesForCosting(
+      ctx.db,
+      created.map((r) => r.id),
+    );
+    expect(costingGraphs).toHaveLength(3);
+
+    const costing = new RecipeCostingService(ctx.db, {
+      findFoodsBatch: async (lookups) => lookups.map(() => null),
+    });
+    const page1 = await costing.dryRunRecomputeTotals({ pageSize: 2 });
+    expect(page1.total).toBe(3);
+    expect(page1.scanned).toBe(2);
+    expect(page1.pageSize).toBe(2);
+    expect(page1.nextCursor).toBeTypeOf("string");
+
+    const page2 = await costing.dryRunRecomputeTotals({
+      cursor: page1.nextCursor ?? undefined,
+      pageSize: 2,
+    });
+    expect(page2.total).toBe(3);
+    expect(page2.scanned).toBe(1);
+    expect(page2.nextCursor).toBeNull();
+    expect(page1.wouldChange + page2.wouldChange).toBe(3);
+    expect(
+      new Set([...page1.changedRecipeIds, ...page2.changedRecipeIds]),
+    ).toEqual(new Set(created.map((r) => r.shortcode)));
+
+    await expect(
+      costing.dryRunRecomputeTotals({ cursor: "rcp_dry_run_not_valid" }),
+    ).rejects.toMatchObject({ reason: "INVALID_LIST_INPUT" });
   });
 });
