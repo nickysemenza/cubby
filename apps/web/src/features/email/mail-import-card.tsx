@@ -178,6 +178,7 @@ export function MailImportSettings() {
               status={stripStatus}
               facts={facts}
               sourcesLinkLabel="Mail coverage & vendors"
+              sourcesView="mail"
               actions={
                 <>
                   <Button

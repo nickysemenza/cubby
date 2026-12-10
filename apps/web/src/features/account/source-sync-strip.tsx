@@ -2,6 +2,7 @@ import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
+import type { SourcesView } from "~/features/system/sources/sources-search";
 import { type Fact, Facts } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Row } from "~/ui/surfaces/row";
@@ -23,11 +24,13 @@ export function SourceSyncStrip({
   facts,
   actions,
   sourcesLinkLabel = "View source log",
+  sourcesView,
 }: {
   status: SourceSyncState;
   facts: readonly Fact[];
   actions?: ReactNode;
   sourcesLinkLabel?: string;
+  sourcesView?: SourcesView;
 }) {
   return (
     <Stack
@@ -48,7 +51,7 @@ export function SourceSyncStrip({
         />
         <Link
           to="/system/sources"
-          search={{}}
+          search={sourcesView ? { view: sourcesView } : {}}
           className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
         >
           {sourcesLinkLabel}

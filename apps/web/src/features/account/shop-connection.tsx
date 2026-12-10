@@ -198,6 +198,7 @@ export function ShopConnection() {
           status={stripStatus}
           facts={facts}
           sourcesLinkLabel="Shop sync log"
+          sourcesView="history"
           actions={
             <>
               <Button
