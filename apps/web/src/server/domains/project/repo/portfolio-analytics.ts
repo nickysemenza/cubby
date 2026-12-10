@@ -57,9 +57,13 @@ import {
   expenseSelectionForWhere,
 } from "~/server/domains/expense/repo/expense-derived-read";
 
-import { buildDashboardProjectWhere } from "./dashboard-shared";
+import {
+  buildDashboardProjectWhere,
+  completionScopeIds,
+  completionYearScoped,
+} from "./dashboard-shared";
 import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
-import { loadProjectSubtreeRollups, projectCompletionYear } from "./subtree";
+import { loadProjectSubtreeRollups } from "./subtree";
 
 const EMPTY_OUT: ProjectPortfolioAnalyticsOut = {
   costVsEstimate: [],
@@ -75,19 +79,11 @@ export async function projectPortfolioAnalytics(
   filters: ProjectPortfolioAnalyticsInput,
   selection?: readonly string[],
 ): Promise<ProjectPortfolioAnalyticsOut> {
-  const wholeTree = filters.completionYear
+  const wholeTree = completionYearScoped(filters)
     ? await loadProjectSubtreeRollups(db)
     : null;
   const completionIds = wholeTree
-    ? wholeTree.allRows
-        .filter((row) => {
-          const window = wholeTree.dateWindows.get(row.id);
-          return (
-            window &&
-            projectCompletionYear(row, window) === filters.completionYear
-          );
-        })
-        .map((row) => row.id)
+    ? completionScopeIds(filters, wholeTree.allRows, wholeTree.dateWindows)
     : undefined;
   const projectRows = await getRelationalDb(db).query.project.findMany({
     where: {

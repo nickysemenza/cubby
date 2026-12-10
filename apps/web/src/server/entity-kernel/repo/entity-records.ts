@@ -4,6 +4,7 @@ import {
   shortcodeEntities,
   entityManifest,
 } from "@cubby/schemas/entity-manifest";
+import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -38,8 +39,10 @@ const privateRowSchema = entityRecordSchema
 async function buildEntityRecordsQuery(
   input: EntityRecordsInput,
 ): Promise<SQL> {
-  const kinds = shortcodeEntities.filter(
-    (kind) => !input.kind || kind === input.kind,
+  const kinds = includeExcludeValues(
+    shortcodeEntities,
+    input.kinds,
+    input.kindsExclude,
   );
   if (kinds.length === 0)
     return sql`SELECT 0 AS "totalCount", '[]'::json AS items`;

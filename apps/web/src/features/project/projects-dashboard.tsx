@@ -7,28 +7,35 @@ import { CalendarIcon } from "@phosphor-icons/react/dist/csr/Calendar";
 import { CurrencyDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyDollar";
 import { HammerIcon } from "@phosphor-icons/react/dist/csr/Hammer";
 import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
-import { useQuery } from "@tanstack/react-query";
-import { getRouteApi, Link } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import {
-  lazy,
-  type MouseEvent,
-  type ReactNode,
-  Suspense,
-  useMemo,
-} from "react";
+import { lazy, type MouseEvent, Suspense, useCallback, useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordMark } from "~/entity/components/record-mark";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import type {
+  ListSearch,
+  ListSlotProps,
+} from "~/entity/entity-list/list-slot-types";
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
+import { getEntityFilters } from "~/entity/filter-manifest";
+import {
+  decodeFilters,
+  encodeFilters,
+  filterGetterFromColumnFilters,
+} from "~/entity/filters";
 import type { PreviewPresentation } from "~/entity/hooks/use-entity-preview";
 import { type ProjectImageSummaries } from "~/entity/image-queries";
+import { useEntityMetadata } from "~/entity/metadata";
 import { SavedViewsMenu } from "~/entity/table/data-table-views";
+import { FilterPills } from "~/entity/table/filter-pills";
+import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import type { ProjectPortfolioAnalyticsViewProps } from "~/features/project/project-portfolio-analytics-view";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
@@ -53,14 +60,11 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { TaskStatusBoard } from "./charts/task-status-board";
 import {
-  defaultFilters,
-  type Filters,
-  filtersFromSavedViewFilters,
-  filtersFromSearch,
-  filtersToScopeInput,
-  filtersToSearch,
-} from "./dashboard-filter-state";
-import { ActiveScopeSummary, DashboardFilters } from "./dashboard-filters";
+  DASHBOARD_KIND_FILTER,
+  dashboardFilterOptions,
+  projectDashboardFilterSpecs,
+  projectDashboardScope,
+} from "./dashboard-filters";
 import { NeedsAttention } from "./needs-attention";
 import { StatusIcon } from "./shared";
 
@@ -80,22 +84,15 @@ type CoverImages = ProjectImageSummaries;
 
 const NO_PROJECT_IDS: string[] = [];
 const NO_PROJECTS: ProjectOut[] = [];
-const NO_KINDS: string[] = [];
-const NO_LOCATIONS: string[] = [];
-const NO_YEARS: string[] = [];
+const NO_SORT: [] = [];
+const REPLACE = { replace: true } as const;
 
-const route = getRouteApi("/_authenticated/projects/");
-
-export function ProjectsDashboard({ view }: { view: DashboardView }) {
-  return <MainDashboard view={view} />;
-}
-
-function DashboardToolbar({ filterControl }: { filterControl: ReactNode }) {
-  return (
-    <Row justify="end" align="center" wrap gap="sm">
-      {filterControl}
-    </Row>
-  );
+export function ProjectsDashboard({
+  view,
+  search,
+  navigate,
+}: ListSlotProps & { view: DashboardView }) {
+  return <MainDashboard view={view} search={search} navigate={navigate} />;
 }
 
 /**
@@ -106,69 +103,28 @@ function DashboardToolbar({ filterControl }: { filterControl: ReactNode }) {
  * their own query. Only `portfolioAnalytics` (chart aggregates) and the
  * Data's three lists issue their own paginated server reads. The dashboard
  * summary is never used as a browser-side membership oracle for them.
+ *
+ * The scope is the project list's own manifest filters in the URL, so the
+ * table, Overview and Analytics read one link the same way.
  */
-const dashboardSavedViewFilters = (filters: Filters) => [
-  ...(filters.statuses.size > 0
-    ? [{ id: "status", value: [...filters.statuses] }]
-    : []),
-  ...(filters.kinds.size > 0
-    ? [{ id: "kind", value: [...filters.kinds] }]
-    : []),
-  ...(filters.locations.size > 0
-    ? [{ id: "locations", value: [...filters.locations] }]
-    : []),
-  ...(filters.dateRange ? [{ id: "dateRange", value: filters.dateRange }] : []),
-  ...(filters.completionYear
-    ? [{ id: "completionYear", value: filters.completionYear }]
-    : []),
-];
-
-function MainDashboard({ view }: { view: DashboardView }) {
-  const search = route.useSearch();
-  const navigate = route.useNavigate();
-
-  // Keyed on the primitive values so a fresh object per parse doesn't rebuild
-  // the Sets — and every downstream memo keyed on `filters` — every render.
-  const statusesKey = search.statuses;
-  const kindsKey = search.kinds;
-  const locationsKey = search.locations;
-  const filters = useMemo<Filters>(
-    () => filtersFromSearch(search),
-    // oxlint-disable-next-line react/exhaustive-deps -- keyed on the primitive values above, not the search object, on purpose
-    [statusesKey, kindsKey, locationsKey, search.date, search.completed],
+function MainDashboard({
+  view,
+  search,
+  navigate,
+}: ListSlotProps & { view: DashboardView }) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("project");
+  const scopeSpecs = useMemo(
+    () => projectDashboardFilterSpecs(getEntityFilters(queryClient, "project")),
+    [queryClient],
   );
-
-  const handleFiltersChange = (next: Filters) => {
-    const nextSearch = filtersToSearch(next);
-    navigate({
-      // `filtersToSearch` types `statuses`/`kinds` generically as `string[]`
-      // — `dashboard-filter-state.ts` treats `Filters` values generically
-      // throughout, deliberately not coupled to the branded schema enums.
-      search: (prev) => ({ ...prev, ...nextSearch }),
-      replace: true,
-    });
-  };
-
-  const savedViewFilters = useMemo(
-    () => dashboardSavedViewFilters(filters),
-    [filters],
-  );
-  const savedViews = (
-    <SavedViewsMenu
-      entity="project"
-      columnFilters={savedViewFilters}
-      sorting={[]}
-      onApplyFilters={(viewFilters) => {
-        handleFiltersChange(filtersFromSavedViewFilters(viewFilters));
-      }}
-      onApplySort={() => undefined}
-    />
-  );
-
   const scopeInput = useMemo(
-    () => filtersToScopeInput(filters),
-    // oxlint-disable-next-line react/exhaustive-deps -- keyed on the joined-string primitives, not the Set references
-    [statusesKey, kindsKey, locationsKey, search.date, search.completed],
+    () => projectDashboardScope(scopeSpecs, search),
+    [scopeSpecs, search],
+  );
+  const onSearchChange = useCallback(
+    (params: Record<string, string | undefined>) => navigate(params, REPLACE),
+    [navigate],
   );
 
   const dashboardQuery = useQuery({
@@ -176,9 +132,7 @@ function MainDashboard({ view }: { view: DashboardView }) {
   });
 
   // Chart aggregates are ONLY fetched once the Analytics tab is actually
-  // selected — the whole point of splitting `project.dashboard` in two. Date
-  // bounds now live in `scopeInput` itself (via `filtersToScopeInput`), so
-  // there's no separate dateFrom/dateTo spread here anymore.
+  // selected — the whole point of splitting `project.dashboard` in two.
   const analyticsQuery = useQuery({
     ...entityReport.get.queryOptions({
       slot: "project.analytics",
@@ -204,10 +158,9 @@ function MainDashboard({ view }: { view: DashboardView }) {
 
   const data = dashboardQuery.data;
 
-  // <DashboardFilters> is hoisted above the loading gate below — it reflects
-  // URL state that's already known before the query resolves, so it
-  // shouldn't pop in after the rest of the page. `filterOptions` falls back
-  // to the stable empty arrays while `data` is still undefined.
+  // The filter bar is hoisted above the loading gate below — it reflects URL
+  // state that's already known before the query resolves, so it shouldn't
+  // pop in after the rest of the page.
   return (
     <Stack>
       {dashboardQuery.isError && (
@@ -217,25 +170,10 @@ function MainDashboard({ view }: { view: DashboardView }) {
           onRetry={() => void dashboardQuery.refetch()}
         />
       )}
-      <DashboardToolbar
-        filterControl={
-          <DashboardFilters
-            filters={filters}
-            onFiltersChange={handleFiltersChange}
-            availableKinds={data?.filterOptions.kinds ?? NO_KINDS}
-            availableLocations={data?.filterOptions.locations ?? NO_LOCATIONS}
-            availableYears={data?.filterOptions.years ?? NO_YEARS}
-            availableCompletionYears={
-              data?.filterOptions.completionYears ?? NO_YEARS
-            }
-            savedViews={savedViews}
-          />
-        }
-      />
-
-      <ActiveScopeSummary
-        filters={filters}
-        onClear={() => handleFiltersChange(defaultFilters)}
+      <DashboardFilterBar
+        search={search}
+        onSearchChange={onSearchChange}
+        filterOptions={data?.filterOptions}
       />
 
       {view === "analytics" ? (
@@ -251,6 +189,89 @@ function MainDashboard({ view }: { view: DashboardView }) {
         <DashboardSkeleton />
       )}
     </Stack>
+  );
+}
+
+const NO_ROSTER: readonly string[] = [];
+
+/**
+ * Kind pills, the manifest filter bar and saved views over the URL scope.
+ * The bar's chips name every active filter, "is not" sides included.
+ */
+function DashboardFilterBar({
+  search,
+  onSearchChange,
+  filterOptions,
+}: {
+  search: ListSearch;
+  onSearchChange: (params: Record<string, string | undefined>) => void;
+  filterOptions: ProjectDashboardSummaryOut["filterOptions"] | undefined;
+}) {
+  const queryClient = useQueryClient();
+  const years = filterOptions?.years ?? NO_ROSTER;
+  const locations = filterOptions?.locations ?? NO_ROSTER;
+  const completionYears = filterOptions?.completionYears ?? NO_ROSTER;
+  const specs = useMemo(
+    () =>
+      projectDashboardFilterSpecs(
+        getEntityFilters(queryClient, "project"),
+        years,
+      ),
+    [queryClient, years],
+  );
+  const runtimeOptions = useMemo(
+    () =>
+      dashboardFilterOptions(specs, {
+        locations,
+        completionYear: completionYears,
+      }),
+    [specs, locations, completionYears],
+  );
+  const pillSearch = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(search).flatMap(([key, value]) =>
+          typeof value === "string" ? [[key, value]] : [],
+        ),
+      ),
+    [search],
+  );
+  const columnFilters = useMemo(
+    () => decodeFilters(specs, search),
+    [specs, search],
+  );
+  const kindSpec = specs.find(
+    (spec) => spec.columnId === DASHBOARD_KIND_FILTER,
+  );
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {kindSpec && (
+        <FilterPills
+          spec={kindSpec}
+          search={pillSearch}
+          onSearchChange={onSearchChange}
+          label="Project kinds shown"
+        />
+      )}
+      <ManifestFilterBar
+        specs={specs}
+        filterOptions={runtimeOptions}
+        search={search}
+        onSearchChange={onSearchChange}
+      />
+      <SavedViewsMenu
+        entity="project"
+        columnFilters={columnFilters}
+        sorting={NO_SORT}
+        onApplyFilters={(viewFilters) =>
+          onSearchChange(
+            encodeFilters(specs, filterGetterFromColumnFilters(viewFilters)),
+          )
+        }
+        onApplySort={() => undefined}
+      />
+    </div>
   );
 }
 

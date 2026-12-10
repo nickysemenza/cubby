@@ -6,11 +6,11 @@ import { entityCalendar } from "~/features/calendar/entity-calendar";
 import { ProjectScheduleListSlot } from "./project-schedule";
 import { ProjectsDashboard } from "./projects-dashboard";
 
-const ProjectOverviewSlot: ListSlotComponent = () => (
-  <ProjectsDashboard view="overview" />
+const ProjectOverviewSlot: ListSlotComponent = (props) => (
+  <ProjectsDashboard view="overview" {...props} />
 );
-const ProjectAnalyticsSlot: ListSlotComponent = () => (
-  <ProjectsDashboard view="analytics" />
+const ProjectAnalyticsSlot: ListSlotComponent = (props) => (
+  <ProjectsDashboard view="analytics" {...props} />
 );
 export const projectListSlots = {
   calendar: entityCalendar("project"),

@@ -3,7 +3,7 @@ import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { ParsedShortcode } from "@cubby/shared";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { entityMetadata } from "~/entity/metadata";
+import { entityMetadata, peekEntityMetadata } from "~/entity/metadata";
 import type {
   ColumnExplanation,
   RowColumnExplanation,
@@ -26,8 +26,8 @@ export function declaredColumnExplanation(
 
 /**
  * One column's explanation for any row. Metadata lookups run once per
- * column and entity, not once per cell; a lookup that throws (metadata not
- * yet admitted) is retried on the next row.
+ * column and entity, not once per cell; a kind whose metadata is not yet
+ * admitted is retried on the next row.
  */
 export function columnExplanationResolver(
   queryClient: QueryClient,
@@ -43,8 +43,11 @@ export function columnExplanationResolver(
     const key = `${resolved.entity}\u0000${resolved.field}`;
     let path = paths.get(key);
     if (path === undefined && !paths.has(key)) {
+      const metadata = peekEntityMetadata(queryClient, resolved.entity);
+      // Unadmitted metadata: explain without a path, and retry next row.
+      if (!metadata) return resolved;
       const field: EntityFieldModel["fields"][number] | undefined =
-        entityMetadata(queryClient, resolved.entity).fields.fields.find(
+        metadata.fields.fields.find(
           (candidate) => candidate.key === resolved.field,
         );
       path =
@@ -68,6 +71,9 @@ export function columnExplanationResolver(
   return (_row, parsed) => {
     if (!parsed) return undefined;
     if (declared.has(parsed.type)) return declared.get(parsed.type);
+    // A mixed-kind roster can hold a kind no loader admitted: no explanation
+    // yet, and nothing cached, so a later row retries once it is.
+    if (!peekEntityMetadata(queryClient, parsed.type)) return undefined;
     const found = declaredColumnExplanation(queryClient, parsed.type, columnId);
     const value = found ? withPath(found) : undefined;
     declared.set(parsed.type, value);

@@ -89,7 +89,7 @@ export const searchContract = defineContract(
     global: query({
       readPolicy: "strong",
       description:
-        "Fast name, alias, identifier, and shortcode search across Cubby entities. Pass entityKinds to restrict results. Every hit carries its public shortcode in id, ready for entity_read.get. This lexical lookup never calls an embedding provider. Set includeRelated only when useful; semantic results come back separately and never replace direct matches. For entity-to-entity matching use search_read.similar.",
+        "Fast name, alias, identifier, and shortcode search across Cubby entities. Pass entityKinds to restrict results, or entityKindsExclude to leave types out. Every hit carries its public shortcode in id, ready for entity_read.get. This lexical lookup never calls an embedding provider. Set includeRelated only when useful; semantic results come back separately and never replace direct matches. For entity-to-entity matching use search_read.similar.",
       input: globalSearchMcpInputSchema,
       output: globalSearchMcpOut,
     }),

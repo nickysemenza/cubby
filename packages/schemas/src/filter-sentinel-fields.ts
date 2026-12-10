@@ -152,5 +152,40 @@ export const excludableFilterKind = (kind: string): boolean =>
   kind === "multiselect" || kind === "idMulti";
 
 /** The generated Exclude key of a filter column. */
-export const filterExcludeField = (columnId: string): string =>
-  `${columnId}Exclude`;
+export const filterExcludeField = <K extends string>(
+  columnId: K,
+): `${K}Exclude` => `${columnId}Exclude`;
+
+/**
+ * Whether a value passes a value filter's two sides: in `include` (absent
+ * means every value) and not in `exclude`. The one membership rule every
+ * hand-built server input with an `*Exclude` key applies, so "is" and
+ * "is not" compose the same way as the generated SQL predicates.
+ */
+export const matchesIncludeExclude = (
+  value: unknown,
+  include: readonly unknown[] | undefined,
+  exclude: readonly unknown[] | undefined,
+): boolean =>
+  (!include || include.includes(value)) && !exclude?.includes(value);
+
+/** The values of `all` that pass {@link matchesIncludeExclude}, in order. */
+export const includeExcludeValues = <T>(
+  all: readonly T[],
+  include: readonly unknown[] | undefined,
+  exclude: readonly unknown[] | undefined,
+): T[] => all.filter((value) => matchesIncludeExclude(value, include, exclude));
+
+/**
+ * A hand-built input's value-list key beside its generated Exclude key, both
+ * validated by the same list schema: `{ kinds, kindsExclude }`. Spread into
+ * the input object so "is not" can never be declared on one side only.
+ */
+export const valueListFilterFields = <K extends string, TList>(
+  key: K,
+  list: TList,
+): { [P in K | `${K}Exclude`]: TList } =>
+  // SAFETY: the two keys are exactly `key` and `filterExcludeField(key)`.
+  ({ [key]: list, [filterExcludeField(key)]: list }) as {
+    [P in K | `${K}Exclude`]: TList;
+  };

@@ -2,6 +2,7 @@ import {
   calendarSourceEntity,
   type CalendarSourceKind,
 } from "@cubby/schemas/calendar";
+import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import {
   type QueryClient,
   useQueries,
@@ -16,7 +17,7 @@ import {
 } from "~/entity/filter-manifest";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
-import { calendarKinds } from "./calendar-search";
+import { CALENDAR_KINDS_FILTER, calendarKinds } from "./calendar-search";
 
 export const calendarFilterKey = (kind: CalendarSourceKind, key: string) =>
   `${kind}.${key}`;
@@ -46,8 +47,8 @@ export function calendarEntityFilterSpecs(
 const calendarFilterSpecs = (
   queryClient: QueryClient,
 ): readonly FilterSpec[] => [
-  {
-    columnId: "kinds",
+  multiFilterSpec({
+    columnId: CALENDAR_KINDS_FILTER,
     kind: "multiselect",
     label: "Show",
     placeholder: "Filter by item kind...",
@@ -59,7 +60,7 @@ const calendarFilterSpecs = (
           : entityMetadata(queryClient, calendarSourceEntity(kind)).summary
               .plural,
     })),
-  },
+  }),
   ...calendarKinds.flatMap((kind) =>
     calendarEntityFilterSpecs(queryClient, kind).map((spec) => ({
       ...spec,
@@ -89,13 +90,13 @@ export const calendarScheduleFilterSpecs = (specs: readonly FilterSpec[]) =>
   specs.map((spec) => ({
     ...spec,
     unsupportedReason:
-      spec.columnId === "kinds" ||
+      spec.columnId === CALENDAR_KINDS_FILTER ||
       spec.columnId.startsWith("task.") ||
       spec.columnId.startsWith("planting.")
         ? undefined
         : "Schedule shows only Tasks and Plantings.",
     options:
-      spec.columnId === "kinds"
+      spec.columnId === CALENDAR_KINDS_FILTER
         ? spec.options?.filter(
             (option) => option.value === "task" || option.value === "planting",
           )

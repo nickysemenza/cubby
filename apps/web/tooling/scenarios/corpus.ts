@@ -1083,20 +1083,24 @@ async function seedHouseholdPhotos(
   }
   // This retained attachment deliberately has no bytes: it exercises the
   // unavailable-photo placeholder alongside Products with no attachment at all.
+  // Attach refuses bytes already verified missing, so the record is attached
+  // while unverified and then marked missing, as a later verification would.
   const missing = await createUploadedImageRecord(db, {
     key: `${storage.keyPrefix}/household/missing.png`,
     filename: "synthetic-household-missing.png",
     contentType: "image/png",
     size: 100,
-    storageStatus: "missing",
+    storageStatus: "unverified",
     renderStatus: "unverified",
   });
+  const missingImageId = parseShortcodeFor("image", missing.shortcode);
   await attachExistingImageToEntity(
     db,
-    {
-      imageId: parseShortcodeFor("image", missing.shortcode),
-      targetId: clothing[2]!.id,
-    },
+    { imageId: missingImageId, targetId: clothing[2]!.id },
     context.actorContext,
   );
+  await getDb(db)
+    .update(schema.image)
+    .set({ storageStatus: "missing" })
+    .where(eq(schema.image.shortcode, missing.shortcode));
 }

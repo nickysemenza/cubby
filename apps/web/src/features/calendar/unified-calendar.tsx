@@ -9,6 +9,8 @@ import {
 } from "@cubby/schemas/calendar";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
+import { EyeSlashIcon } from "@phosphor-icons/react/dist/csr/EyeSlash";
 import {
   useQuery,
   useQueryClient,
@@ -63,6 +65,7 @@ import { Picker } from "~/ui/forms/picker";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
@@ -108,6 +111,7 @@ import {
   prefetchCalendarRead,
 } from "./calendar-read";
 import { CalendarSchedule } from "./calendar-schedule";
+import { calendarKinds } from "./calendar-search";
 
 const CALENDAR_ACTIVATION = {
   touchDelayMs: 350,
@@ -209,6 +213,8 @@ interface UnifiedCalendarProps {
    * behaviour fetched four kinds a month to throw three away.
    */
   lockedKinds?: CalendarSourceKind[];
+  /** Clears the Show filter; offered when it hides every kind. */
+  onShowAllKinds?: () => void;
   onPeriodChange: (period: CalendarViewPeriod) => void;
   onDateChange: (date?: string) => void;
   onDayChange?: (day?: string) => void;
@@ -329,6 +335,7 @@ export function UnifiedCalendar({
   filters,
   filterBar,
   lockedKinds,
+  onShowAllKinds,
   onPeriodChange,
   onDateChange,
   onDayChange,
@@ -353,6 +360,23 @@ export function UnifiedCalendar({
       endDateExclusive: formatPlainDate(range.activeEnd),
     };
   }, [anchor, period]);
+  // Schedule draws only Tasks and Plantings, so a Show filter naming
+  // neither hides everything there.
+  const shownKinds = useMemo(
+    () =>
+      (
+        lockedKinds ??
+        includeExcludeValues(
+          calendarKinds,
+          filters?.kinds,
+          filters?.kindsExclude,
+        )
+      ).filter(
+        (kind) =>
+          surface.kind !== "schedule" || kind === "task" || kind === "planting",
+      ),
+    [filters, lockedKinds, surface.kind],
+  );
   const read = useMemo(
     () => calendarRead({ period, anchorDate, filters, lockedKinds }),
     [period, anchorDate, filters, lockedKinds],
@@ -462,36 +486,53 @@ export function UnifiedCalendar({
           </Row>
         </Row>
 
-        <QuerySection
-          key={readKey}
-          title="the calendar"
-          fallback={
-            <CalendarPeriodPlaceholder
-              surface={surface}
-              anchor={anchor}
-              activePeriod={activePeriod}
-            />
-          }
-        >
-          {surface.kind === "schedule" ? (
-            <CalendarScheduleRead input={read.input} neighbours={neighbours} />
-          ) : (
-            <CalendarRangeRead
-              surface={surface}
-              input={read.input}
-              neighbours={neighbours}
-              anchor={anchor}
-              activePeriod={activePeriod}
-              today={today}
-              selectedDay={selectedDay}
-              onDayChange={setSelectedDay}
-              onCreate={setCreateKind}
-              defaultCreate={defaultCreateKind(
-                (lockedKinds ?? filters?.kinds)?.[0],
-              )}
-            />
-          )}
-        </QuerySection>
+        {shownKinds.length === 0 ? (
+          <EmptyState
+            size="page"
+            icon={EyeSlashIcon}
+            action={
+              onShowAllKinds && (
+                <Button variant="outline" size="sm" onClick={onShowAllKinds}>
+                  Show all
+                </Button>
+              )
+            }
+          >
+            Every kind is hidden
+          </EmptyState>
+        ) : (
+          <QuerySection
+            key={readKey}
+            title="the calendar"
+            fallback={
+              <CalendarPeriodPlaceholder
+                surface={surface}
+                anchor={anchor}
+                activePeriod={activePeriod}
+              />
+            }
+          >
+            {surface.kind === "schedule" ? (
+              <CalendarScheduleRead
+                input={read.input}
+                neighbours={neighbours}
+              />
+            ) : (
+              <CalendarRangeRead
+                surface={surface}
+                input={read.input}
+                neighbours={neighbours}
+                anchor={anchor}
+                activePeriod={activePeriod}
+                today={today}
+                selectedDay={selectedDay}
+                onDayChange={setSelectedDay}
+                onCreate={setCreateKind}
+                defaultCreate={defaultCreateKind(shownKinds[0])}
+              />
+            )}
+          </QuerySection>
+        )}
       </Stack>
 
       {createKind ? (

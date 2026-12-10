@@ -28,6 +28,7 @@ import {
 import { withFieldEnvelopes } from "./field-envelope";
 import { storedDateRangeSchema } from "./date-range";
 import { countLabel } from "@cubby/shared/pluralize";
+import { valueListFilterFields } from "./filter-sentinel-fields";
 import { z } from "zod";
 import { dateTime } from "./codec";
 export {
@@ -82,7 +83,6 @@ export { plainDate } from "./base-entity";
 
 export {
   projectStatusSchema,
-  projectStatusValues,
   LIVE_PROJECT_STATUSES,
   isLiveProjectStatus,
 } from "./project-fields";
@@ -116,7 +116,6 @@ const projectOptionsOut = z.object({
 export type ProjectOptionsOut = z.infer<typeof projectOptionsOut>;
 
 const completionYearValue = z.string().regex(/^\d{4}$/);
-const completionYear = completionYearValue.optional();
 
 export const projectFilterFields = {
   ...projectBaseFilterFields,
@@ -1037,7 +1036,9 @@ export type ProductProjectUsesOut = z.infer<typeof productProjectUsesOut>;
 /**
  * Shared scope filters for both dashboard endpoints. Empty/omitted
  * `statusScope` means **no status condition** — all four statuses, not just
- * the live ones.
+ * the live ones. Each value list has an `*Exclude` ("is not") side; a project
+ * with no value (no kind, no locations, no completion year) stays under an
+ * exclusion, as it does under a generated Exclude key.
  *
  * A date window (`dateFrom`/`dateTo`) matches a project whose explicit
  * `startDate`/`endDate` override overlaps it **or** which owns a dated task or
@@ -1048,12 +1049,18 @@ export type ProductProjectUsesOut = z.infer<typeof productProjectUsesOut>;
  * not its children's (see repo/project/dashboard-shared.ts).
  */
 const projectDashboardFilterFields = {
-  statusScope: z.array(projectStatusSchema).optional(),
-  kinds: z.array(projectKindSchema).optional(),
-  locations: z.array(z.string()).optional(),
+  ...valueListFilterFields(
+    "statusScope",
+    z.array(projectStatusSchema).optional(),
+  ),
+  ...valueListFilterFields("kinds", z.array(projectKindSchema).optional()),
+  ...valueListFilterFields("locations", z.array(z.string()).optional()),
   search: z.string().optional(),
   ...dateRangeFields("date"),
-  completionYear,
+  ...valueListFilterFields(
+    "completionYear",
+    z.array(completionYearValue).optional(),
+  ),
 };
 export const projectDashboardFiltersSchema = z.object(
   projectDashboardFilterFields,

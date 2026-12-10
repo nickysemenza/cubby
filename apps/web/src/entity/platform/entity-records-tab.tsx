@@ -2,6 +2,10 @@ import {
   scoredEntities,
   shortcodeEntities,
 } from "@cubby/schemas/entity-roster";
+import {
+  FILTER_NOT_PREFIX,
+  splitExcluded,
+} from "@cubby/schemas/filter-sentinel-fields";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   functionalUpdate,
@@ -222,7 +226,7 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
 
 const FILTER_KEYS = [
   "q",
-  "kind",
+  "kinds",
   "image",
   "missingMin",
   "missingMax",
@@ -237,9 +241,10 @@ const QUALITY_RANGE_DESCRIPTION =
 const filterFields: FilterBarField[] = [
   { key: "q", label: "Records", type: "text" },
   {
-    key: "kind",
+    key: "kinds",
     label: "Type",
-    type: "select",
+    type: "multiselect",
+    exclude: true,
     options: shortcodeEntities.map((kind) => ({
       value: kind,
       label: entityLabel(kind),
@@ -369,9 +374,23 @@ export function EntityRecordsTab({
   const externalFilters = useMemo(
     () =>
       filterStateToBarFilters(
-        FILTER_KEYS.flatMap((id) =>
-          search[id] === undefined ? [] : [{ id, value: search[id] }],
-        ),
+        FILTER_KEYS.flatMap((id) => {
+          // Type's two sides share one control; "is not" values carry the
+          // exclusion marker the bar reads.
+          const value =
+            id === "kinds"
+              ? [
+                  ...(search.kinds ?? []),
+                  ...(search.kindsExclude ?? []).map(
+                    (kind) => `${FILTER_NOT_PREFIX}${kind}`,
+                  ),
+                ]
+              : search[id];
+          return value === undefined ||
+            (Array.isArray(value) && value.length === 0)
+            ? []
+            : [{ id, value }];
+        }),
         filterFields,
       ),
     [search],
@@ -381,9 +400,17 @@ export function EntityRecordsTab({
       const values = new Map(
         filters.map((filter) => [filter.id, filter.value]),
       );
-      const patch = Object.fromEntries(
-        FILTER_KEYS.map((key) => [key, values.get(key)]),
+      const kindValues = values.get("kinds");
+      const kindSides = splitExcluded(
+        Array.isArray(kindValues) ? kindValues.map(String) : [],
       );
+      const patch = {
+        ...Object.fromEntries(FILTER_KEYS.map((key) => [key, values.get(key)])),
+        kinds: kindSides.included.length ? kindSides.included : undefined,
+        kindsExclude: kindSides.excluded.length
+          ? kindSides.excluded
+          : undefined,
+      };
       const next = entityRecordsInputSchema.safeParse({
         ...search,
         ...patch,
@@ -392,7 +419,8 @@ export function EntityRecordsTab({
       if (next.success) {
         onChange({
           q: next.data.q,
-          kind: next.data.kind,
+          kinds: next.data.kinds,
+          kindsExclude: next.data.kindsExclude,
           image: next.data.image,
           missingMin: next.data.missingMin,
           missingMax: next.data.missingMax,

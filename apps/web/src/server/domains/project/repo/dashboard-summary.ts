@@ -54,6 +54,8 @@ import { computeAttentionItems } from "./attention";
 import {
   buildDashboardProjectWhere,
   buildUndatedProjectWhere,
+  completionScopeIds,
+  completionYearScoped,
   dashboardKindLocationConditions,
 } from "./dashboard-shared";
 import { EMPTY_PROJECT_SUBTREE_ROLLUP } from "./helpers";
@@ -99,16 +101,8 @@ export async function projectDashboardSummary(
   // Attention loads its published expensive inputs independently.
   const subtreeLoad = await loadProjectSubtreeRollups(db);
   const { subtreeRollups, dateWindows, allRows } = subtreeLoad;
-  const completionIds = filters.completionYear
-    ? allRows
-        .filter((row) => {
-          const window = dateWindows.get(row.id);
-          return (
-            window &&
-            projectCompletionYear(row, window) === filters.completionYear
-          );
-        })
-        .map((row) => row.id)
+  const completionIds = completionYearScoped(filters)
+    ? completionScopeIds(filters, allRows, dateWindows)
     : undefined;
 
   // Carries status + kind/location + the date window (see dashboard-shared.ts).

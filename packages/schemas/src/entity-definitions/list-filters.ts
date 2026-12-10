@@ -11,6 +11,7 @@ import {
   joinFilterList,
   FILTER_NONE,
   FILTER_NOT_PREFIX,
+  filterExcludeField,
   splitExcluded,
   splitFilterList,
 } from "@cubby/schemas/filter-sentinel-fields";
@@ -161,6 +162,23 @@ export {
   FILTER_NONE,
   withSubtree,
 };
+
+/**
+ * A hand-written multi-value filter spec. Like a generated one it gets its
+ * `${columnId}Exclude` key, so the control offers is | is not; pass
+ * `{ exclude: false }` only when the server input has no Exclude key. A
+ * single-value scope never excludes. `cubby/multi-filter-spec` requires every
+ * hand-written multiselect / idMulti spec to go through here.
+ */
+export const multiFilterSpec = <
+  TSpec extends FilterSpecCore & { kind: "multiselect" | "idMulti" },
+>(
+  spec: TSpec & { exclude?: never },
+  options: { exclude?: false } = {},
+): TSpec =>
+  options.exclude === false || spec.singleValue
+    ? spec
+    : { ...spec, exclude: { field: filterExcludeField(spec.columnId) } };
 
 /** The Exclude key a spec can write, or undefined when it cannot exclude. */
 const excludeKey = (spec: FilterSpecCore): string | undefined =>

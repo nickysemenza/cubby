@@ -1,5 +1,6 @@
 import { relationshipWitnessSchema } from "./entity-integrity";
 import { z } from "zod";
+import { valueListFilterFields } from "./filter-sentinel-fields";
 import { parseShortcode } from "@cubby/shared";
 
 import { entityRefSchema, entitySchema } from "./entity";
@@ -34,8 +35,12 @@ export const entityGraphInputSchema = z.object({
   roots: z.array(entityGraphRootSchema).min(1).max(25),
   /** Relationship keys declared by the source entity's manifest. */
   relationshipKeys: z.array(z.string().min(1)).max(50).optional(),
-  /** Restrict expansions to these target entity kinds. */
-  entityKinds: z.array(entitySchema).max(20).optional(),
+  /** Restrict expansions to these target entity kinds, less any in
+   * entityKindsExclude. */
+  ...valueListFilterFields(
+    "entityKinds",
+    z.array(entitySchema).max(20).optional(),
+  ),
   offset: z.number().int().nonnegative().default(0),
   /** Zero returns branch counts without graph items, previews or images. */
   limit: z.number().int().min(0).max(25).default(25),

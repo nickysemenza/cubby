@@ -13,6 +13,7 @@ import {
   type FilterPatch,
   type FilterSpecCore,
   filterUrlKey,
+  multiFilterSpec,
 } from "@cubby/schemas/entity-definitions/list-filters";
 import type { FilterAssembly } from "@cubby/schemas/entity-definitions/problems/problem-query";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
@@ -89,11 +90,11 @@ const problemSpec = (descriptor: FilterDescriptor): FilterSpecCore => {
   });
 };
 
-const quality: FilterSpecCore = {
+const quality: FilterSpecCore = multiFilterSpec({
   columnId: "dataGaps",
   field: "dataGap",
   kind: "multiselect",
-};
+});
 
 /**
  * Every declared filter of each entity, compiled for Problems. Every scored

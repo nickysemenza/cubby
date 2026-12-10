@@ -1,3 +1,4 @@
+import type { CalendarSourceKind } from "@cubby/schemas/calendar";
 import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
@@ -35,12 +36,18 @@ function ReadyCalendarBody() {
     () => buildCalendarFilters(queryClient, search),
     [queryClient, search],
   );
+  // Schedule's Show filter offers only its two sources.
   const filterBarSearch = useMemo(() => {
     if (search.period !== "schedule") return search;
-    const kinds = filters.kinds
-      ?.filter((kind) => kind === "task" || kind === "planting")
-      .join(",");
-    return { ...search, kinds: kinds || undefined };
+    const scheduleKinds = (kinds?: readonly CalendarSourceKind[]) =>
+      kinds
+        ?.filter((kind) => kind === "task" || kind === "planting")
+        .join(",") || undefined;
+    return {
+      ...search,
+      kinds: scheduleKinds(filters.kinds),
+      kindsExclude: scheduleKinds(filters.kindsExclude),
+    };
   }, [filters, search]);
   // Stable, so `ManifestFilterBar`'s `commit` callback — and the draft effect
   // that depends on it — don't churn every render. `LedgerFilters` gets this
@@ -60,6 +67,9 @@ function ReadyCalendarBody() {
       date={search.date}
       day={search.day}
       filters={filters}
+      onShowAllKinds={() =>
+        onSearchChange({ kinds: undefined, kindsExclude: undefined })
+      }
       filterBar={
         <CalendarFilterBar
           search={filterBarSearch}

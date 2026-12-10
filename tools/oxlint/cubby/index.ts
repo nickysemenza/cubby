@@ -37,6 +37,7 @@ import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-impor
 import { noDomainBarrelRule } from "./rules/no-domain-barrel.ts";
 import { noDeepRelativeImportsRule } from "./rules/no-deep-relative-imports.ts";
 import { noErrorToastInHandlerRule } from "./rules/no-error-toast-in-handler.ts";
+import { multiFilterSpecRule } from "./rules/multi-filter-spec.ts";
 import { noHandRolledPluralRule } from "./rules/no-hand-rolled-plural.ts";
 import { noPlainErrorRefusalRule } from "./rules/no-plain-error-refusal.ts";
 import { noRawDeletedAtPredicateRule } from "./rules/no-raw-deleted-at-predicate.ts";
@@ -65,6 +66,7 @@ import {
 const cubbyPlugin = eslintCompatPlugin({
   meta: { name: "cubby" },
   rules: {
+    "multi-filter-spec": multiFilterSpecRule,
     "no-ordinary-dialog-bypass": noOrdinaryDialogBypassRule,
     "domain-layers": domainLayersRule,
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
