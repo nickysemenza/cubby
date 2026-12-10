@@ -32,6 +32,8 @@ export type ShopAccount = {
 };
 
 export const ALARM_FETCH_PACE_MS = 60_000;
+/** Shop throttles accounts on a rolling multi-hour/24h window; back off up to 24h so repeated probes do not keep extending it. */
+const SHOP_MAX_BACKOFF_MS = 24 * 60 * 60_000;
 const PENDING_FETCH_PREFIX = "pendingFetch:";
 const PREFETCHED_PREFIX = "prefetched:";
 export const PREFETCH_TTL_MS = 30 * 60_000;
@@ -167,7 +169,13 @@ export class ShopAccountStore {
           blockedUntilMs: (await tx.get<number>("retryAt")) ?? null,
           upstream429Count: (await tx.get<number>("upstream429Count")) ?? 0,
         },
-        { kind: "rate_limited", baseMs: ms, retryAfterMs: ms, upstream },
+        {
+          kind: "rate_limited",
+          baseMs: ms,
+          retryAfterMs: ms,
+          maxBackoffMs: SHOP_MAX_BACKOFF_MS,
+          upstream,
+        },
         now,
       );
       const until = settled.blockedUntilMs ?? now;

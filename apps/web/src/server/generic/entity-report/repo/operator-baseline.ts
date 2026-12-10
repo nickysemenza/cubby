@@ -45,8 +45,8 @@ import {
  */
 
 const STALLED_AFTER_MS = 30 * 60_000;
-/** A rate-limit backoff routinely sleeps past the ordinary stall window. */
-const RATE_LIMITED_STALLED_AFTER_MS = 6 * 60 * 60_000;
+/** A rate-limit backoff can sleep up to 24h (e.g. Shop's rolling window) before its next probe. */
+const RATE_LIMITED_STALLED_AFTER_MS = 26 * 60 * 60_000;
 const RECENT_FAILURE_MS = 14 * 24 * 60 * 60_000;
 const RUN_LIMIT = 8;
 const AUDIT_LIMIT = 12;

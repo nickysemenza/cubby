@@ -12,12 +12,12 @@ import type {
 
 import { admissionClockOffset, quietHoursEnd } from "~/lib/household-date";
 
-/** The longest a gate holds after repeated limits. */
+/** The default longest a gate holds after repeated limits. */
 const GATE_MAX_BACKOFF_MS = 4 * 60 * 60_000;
 /** The first backoff when the provider gave no Retry-After hint. */
 export const GATE_BASE_BACKOFF_MS = 60_000;
-/** Doubling stops after this many consecutive limits; the cap applies first in practice. */
-const MAX_BACKOFF_DOUBLINGS = 8;
+/** Doubling stops after this many consecutive limits; `maxBackoffMs` caps first. */
+const MAX_BACKOFF_DOUBLINGS = 12;
 
 /** The household quiet-hours end after `ms`, or null outside quiet hours. */
 export function quietHoursEndAt(ms: number): number | null {
@@ -36,21 +36,23 @@ function activeBlock(
 
 /**
  * The delay after a limit: `baseMs` doubled once per prior consecutive limit,
- * capped at {@link GATE_MAX_BACKOFF_MS}, and never shorter than the provider's
- * own Retry-After hint.
+ * capped at `maxBackoffMs` (default {@link GATE_MAX_BACKOFF_MS}), and never
+ * shorter than the provider's own Retry-After hint.
  */
 function backoffDelayMs(input: {
   priorStreak: number;
   baseMs: number;
   retryAfterMs?: number | null;
+  maxBackoffMs?: number;
 }): number {
   const doublings = Math.min(
     Math.max(input.priorStreak, 0),
     MAX_BACKOFF_DOUBLINGS,
   );
+  const cap = input.maxBackoffMs ?? GATE_MAX_BACKOFF_MS;
   return Math.max(
     input.retryAfterMs ?? 0,
-    Math.min(GATE_MAX_BACKOFF_MS, input.baseMs * 2 ** doublings),
+    Math.min(cap, input.baseMs * 2 ** doublings),
   );
 }
 
@@ -67,6 +69,7 @@ export function settleOutcome(
         kind: "rate_limited" | "funding";
         baseMs: number;
         retryAfterMs?: number | null;
+        maxBackoffMs?: number;
         upstream: boolean;
       },
   now: number,
@@ -87,6 +90,7 @@ export function settleOutcome(
     priorStreak: gate.streak,
     baseMs: outcome.baseMs,
     retryAfterMs: outcome.retryAfterMs,
+    maxBackoffMs: outcome.maxBackoffMs,
   });
   return {
     status: outcome.kind,
