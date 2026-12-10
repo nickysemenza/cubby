@@ -35,7 +35,6 @@ import {
   run,
   runOperation,
   sourceOrderObservation,
-  vendorAccount,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { emailLinkDecisionsReadForEmail } from "~/server/domains/email/repo/email-decision-sql";
@@ -53,6 +52,7 @@ import {
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { findPurchasesForEmailViaShipment } from "~/server/domains/purchase-money/repo/fulfillment-graph";
+import { loadVendorAccountOwners } from "~/server/domains/vendor-account/repo/vendor-account-owners";
 
 const CONSUMER_MAIL_DOMAINS = new Set([
   "gmail.com",
@@ -892,29 +892,9 @@ export async function reconcileEmail(
     : [];
   const purchaseById = new Map(purchaseRows.map((p) => [p.id, p]));
 
-  const vendorAccountIds = [
-    ...new Set(
-      purchaseRows
-        .map((p) => p.vendorAccountId)
-        .filter((v): v is NonNullable<typeof v> => v !== null),
-    ),
-  ];
-  const vendorAccounts = vendorAccountIds.length
-    ? await q
-        .select({
-          id: vendorAccount.id,
-          ledgerPartyId: vendorAccount.ledgerPartyId,
-        })
-        .from(vendorAccount)
-        .where(
-          and(
-            inArray(vendorAccount.id, vendorAccountIds),
-            notDeleted(vendorAccount),
-          ),
-        )
-    : [];
-  const accountOwnerById = new Map(
-    vendorAccounts.map((va) => [va.id, va.ledgerPartyId]),
+  const accountOwnerById = await loadVendorAccountOwners(
+    db,
+    purchaseRows.map((p) => p.vendorAccountId),
   );
 
   const facts: EmailPurchaseFact[] = [];
