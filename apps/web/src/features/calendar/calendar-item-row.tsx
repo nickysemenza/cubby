@@ -25,8 +25,6 @@ const MONEY_TONE = {
   positive: "text-positive",
 } satisfies Record<CalendarMoneyTone, string>;
 
-const MAX_CARD_AVATARS = 2;
-
 type CardPersonMark = {
   id: string;
   name: string;
@@ -60,7 +58,7 @@ function cardPersonMarks(
     });
     seen.add(party.id);
   }
-  return marks.slice(0, MAX_CARD_AVATARS);
+  return marks;
 }
 
 function CalendarBeneficiaries({
@@ -73,8 +71,8 @@ function CalendarBeneficiaries({
   showInherited?: boolean;
 }) {
   if (item.kind !== "expense" && item.kind !== "purchase") return null;
-  // Show the effective purchaser on purchases plus any explicit beneficiary
-  // who differs (up to two avatars). Inherited beneficiary markers stay in the
+  // Show the effective purchaser on purchases plus every explicit beneficiary
+  // who differs. Inherited beneficiary markers stay in the
   // inspector, and so does a pending "Waiting for Cubby" beneficiary status: a
   // placeholder in a calendar cell crowds out the amount (as on record captions).
   const marks = cardPersonMarks(item, showInherited);
@@ -119,10 +117,11 @@ function CalendarBeneficiaries({
 }
 
 /**
- * One calendar record. The card is at most two lines: mark, title and money;
- * then any record gap, else context or detail, with the record's people. The row is the same record on one
- * line, for day lists and bars. Both draw the record's 2px kind edge unless
- * `edge` is false, as inside a tinted bar that already carries the colour.
+ * One calendar record. The card is up to three lines: mark and title; context
+ * and money; then any record gap and detail, with the record's people. The row
+ * is the same record on one line, for day lists and bars. Both draw the
+ * record's 2px kind edge unless `edge` is false, as inside a tinted bar that
+ * already carries the colour.
  */
 function CalendarItemPresentation({
   item,
@@ -167,7 +166,7 @@ function CalendarItemPresentation({
       className={cn(
         // A figure never truncates ("$2…" misreads); the title yields instead.
         "shrink-0 font-mono whitespace-nowrap tabular-nums",
-        variant === "card" ? "text-[10.5px] tracking-[-0.02em]" : "text-xs",
+        variant === "card" ? "text-2xs" : "text-xs",
         MONEY_TONE[card.money.tone],
       )}
     >
@@ -212,54 +211,59 @@ function CalendarItemPresentation({
     );
   }
 
-  // At most two lines: the record, then its gap or context. Detail such as
-  // item breakdowns and planting windows stays in the inspector.
-  const secondary = card.context ?? card.detail;
-  const hasSecondLine = Boolean(card.gap || secondary);
+  // Three lines, each dropped when empty: the title, wrapping rather than
+  // truncating; context beside the money; then any gap and the detail. The
+  // record's people trail whichever line comes last.
+  const people = <CalendarBeneficiaries item={item} compact />;
+  const contextLine = Boolean(card.context || money);
+  const detailLine = Boolean(card.gap || card.detail);
   return (
     <span
       data-slot="calendar-item-card"
       className={cn(
-        "flex min-w-0 flex-1 flex-col gap-px py-[3px] pe-0.5",
+        "flex min-w-0 flex-1 flex-col gap-px py-1 pe-0.5",
         edge ? edgeProps.className : "ps-1",
       )}
       style={edgeProps.style}
     >
-      <span className="flex min-w-0 items-center gap-1 text-[11.5px] leading-[14px]">
-        {mark}
-        <span
-          className="min-w-0 flex-1 truncate font-medium"
-          title={item.title}
-        >
+      <span className="flex min-w-0 items-start gap-1 text-xs leading-[15px]">
+        <span className="flex h-[15px] shrink-0 items-center">{mark}</span>
+        <span className="min-w-0 flex-1 font-medium text-pretty break-words">
           {item.title}
         </span>
-        {!hasSecondLine && <CalendarBeneficiaries item={item} compact />}
-        {money}
+        {!contextLine && !detailLine && people}
       </span>
-      {hasSecondLine && (
-        <span className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[13px] text-muted-foreground">
-          {card.gap ? (
-            <span
-              className="flex min-w-0 flex-1 items-center gap-1"
-              title={[card.gap, secondary].filter(Boolean).join(" · ")}
-            >
-              <span className="inline-flex shrink-0 items-center gap-0.5 text-warning-ink">
-                <CircleDashedIcon className="size-2.5 shrink-0" aria-hidden />
-                <span>{card.gap}</span>
+      {contextLine && (
+        <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={card.context ?? undefined}
+          >
+            {card.context}
+          </span>
+          {money}
+          {!detailLine && people}
+        </span>
+      )}
+      {detailLine && (
+        <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={[card.gap, card.detail].filter(Boolean).join(" · ")}
+          >
+            {card.gap && (
+              <span className="text-warning-ink">
+                <CircleDashedIcon
+                  className="me-0.5 inline size-2.5 align-[-1px]"
+                  aria-hidden
+                />
+                {card.gap}
               </span>
-              {secondary ? (
-                <span className="min-w-0 truncate">· {secondary}</span>
-              ) : null}
-            </span>
-          ) : (
-            <span
-              className="min-w-0 flex-1 truncate"
-              title={secondary ?? undefined}
-            >
-              {secondary}
-            </span>
-          )}
-          <CalendarBeneficiaries item={item} compact />
+            )}
+            {card.gap && card.detail && " · "}
+            {card.detail}
+          </span>
+          {people}
         </span>
       )}
     </span>

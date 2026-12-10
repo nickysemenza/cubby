@@ -126,6 +126,18 @@ pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits
     }
 }
 
+/// Money as people read it: USD to the cent, except a whole-dollar amount
+/// drops its `.00` (`$2,270`, `-$5`, `$0`) while `$2,270.50` keeps its cents.
+/// Every standalone figure uses this; only columns aligned by digit ask
+/// [`format_currency`] for fixed cents.
+pub fn format_money(value: f64) -> String {
+    let text = format_currency(value, 2, 2);
+    match text.strip_suffix(".00") {
+        Some(whole) => whole.to_string(),
+        None => text,
+    }
+}
+
 /// A bare numeric field: the shortest round-trip decimal, no grouping and no
 /// rounding (`0.1` -> `0.1`, `1234567` -> `1234567`, `-0` -> `0`).
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
@@ -283,7 +295,7 @@ pub enum WEstimateMeasure {
 
 fn measure_number_text(value: f64, measure: WEstimateMeasure) -> String {
     match measure {
-        WEstimateMeasure::Cost => format_currency(value, 2, 2),
+        WEstimateMeasure::Cost => format_money(value),
         WEstimateMeasure::Kcal => compact_number_text(value, WCompactUnit::Kcal),
         WEstimateMeasure::Macro => compact_number_text(value, WCompactUnit::Macro),
         WEstimateMeasure::Share => compact_number_text(value * 100.0, WCompactUnit::Macro),
@@ -342,10 +354,10 @@ pub fn format_kcal(value: f64) -> String {
     format!("{} kcal", compact_number_text(value, WCompactUnit::Kcal))
 }
 
-/// Two USD values joined by an en dash (`$2.00–$3.00`); a missing upper, or
+/// Two USD values joined by an en dash (`$2–$3.50`); a missing upper, or
 /// one that rounds to the same cents, prints once.
 pub fn format_currency_range(lower: f64, upper: Option<f64>) -> String {
-    range_text(lower, upper, |value| format_currency(value, 2, 2))
+    range_text(lower, upper, format_money)
 }
 
 /// ISO-4217 minor-unit exponents for currencies that are not two-decimal.
@@ -570,6 +582,7 @@ mod tests {
         currency: Vec<ValueVector>,
         #[serde(rename = "signedCurrency")]
         signed_currency: Vec<ValueVector>,
+        money: Vec<ValueVector>,
         number: Vec<ValueVector>,
         #[serde(rename = "plainDate")]
         plain_date: Vec<DateVector>,
@@ -607,6 +620,13 @@ mod tests {
             .chain(vectors().signed_currency)
         {
             assert_eq!(format_currency(v.value, 2, 2), v.out, "value {}", v.value);
+        }
+    }
+
+    #[test]
+    fn money_matches_the_shared_vectors() {
+        for v in vectors().money {
+            assert_eq!(format_money(v.value), v.out, "value {}", v.value);
         }
     }
 

@@ -187,7 +187,7 @@ describe("purchase list display labels", () => {
     );
     const row = data.find((candidate) => candidate.id === purchase.shortcode);
     expect(row?.expenseCountLabel).toBe("1");
-    expect(row?.reconciliationLabel).toBe("Needs review -$50.00");
+    expect(row?.reconciliationLabel).toBe("Needs review -$50");
     expect(row?.financialReconciliationLabel).toMatch(/ · 0$/);
   });
 });

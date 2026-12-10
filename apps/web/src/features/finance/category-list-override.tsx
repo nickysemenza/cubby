@@ -99,7 +99,7 @@ export function defineCategoryListOverride<E extends CategoryEntity>({
                       ? spending.isLoading
                         ? "Loading…"
                         : "Unavailable"
-                      : `${formatCurrency(getValue() ?? 0)}${spending.totals?.incomplete.has(row.original.id) ? " + unknown" : ""}`,
+                      : `${formatCurrency(getValue() ?? 0, 2, { fixedCents: true })}${spending.totals?.incomplete.has(row.original.id) ? " + unknown" : ""}`,
                 },
               ),
             );

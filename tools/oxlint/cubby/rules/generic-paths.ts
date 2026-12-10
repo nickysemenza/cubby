@@ -1272,6 +1272,22 @@ export const noHardcodedColorClassRule = createClassTextRule({
     ),
 });
 
+/** Arbitrary font sizes below DESIGN.md's 11px floor (`text-2xs`). */
+export const noSubFloorTextSizeRule = createClassTextRule({
+  description: "Keep text at or above the 11px floor (text-2xs).",
+  messageId: "subFloorTextSize",
+  message:
+    "Nothing renders under 11px (DESIGN.md). Use text-2xs or a larger type token instead of an arbitrary smaller size.",
+  match: (text) =>
+    [
+      ...text.matchAll(
+        /(?:^|\s)(?:[a-z0-9[\]-]+:)*text-\[(\d*\.?\d+)(px|rem)\]/gu,
+      ),
+    ].some(
+      ([, size = "", unit]) => Number(size) * (unit === "rem" ? 16 : 1) < 11,
+    ),
+});
+
 /** Undefined `money` CSS class outside PageHeader's `[&_.money]` selector. */
 export const noUndefinedMoneyClassRule = createClassTextRule({
   description:

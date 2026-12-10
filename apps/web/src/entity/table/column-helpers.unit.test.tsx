@@ -614,10 +614,10 @@ describe("canonical Product Cost", () => {
       </>,
     );
     expect(
-      screen.getByRole("button", { name: /65.00 per charge/ }),
-    ).toHaveTextContent("$65.00 / charge");
+      screen.getByRole("button", { name: /\$65 per charge/ }),
+    ).toHaveTextContent("$65 / charge");
     expect(screen.getByRole("button")).toHaveAccessibleName(
-      /2 charges.*90.00.*not a monthly rate/,
+      /2 charges.*\$90.*not a monthly rate/,
     );
   });
   it("distinguishes a missing computation from a completed empty result", () => {

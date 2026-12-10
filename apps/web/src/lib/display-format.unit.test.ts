@@ -35,15 +35,19 @@ const estimateMeasure = z.enum(["cost", "kcal", "macro", "share"]);
 // ValueFormatTests). Plain dates and empty text use that same Rust owner.
 describe("display-format golden vectors", () => {
   it.each(vectors.currency)("currency $value -> $out", ({ value, out }) => {
-    expect(formatCurrency(value)).toBe(out);
+    expect(formatCurrency(value, 2, { fixedCents: true })).toBe(out);
   });
 
   it.each(vectors.signedCurrency)(
     "signedCurrency $value -> $out",
     ({ value, out }) => {
-      expect(formatCurrency(value)).toBe(out);
+      expect(formatCurrency(value, 2, { fixedCents: true })).toBe(out);
     },
   );
+
+  it.each(vectors.money)("money $value -> $out", ({ value, out }) => {
+    expect(formatCurrency(value)).toBe(out);
+  });
 
   it.each(vectors.plainDate)("plainDate $in -> $out", (vector) => {
     expect(formatCalendarDay(vector.in, "dateShort")).toBe(vector.out);

@@ -13,13 +13,20 @@ import {
 
 describe("formatCurrency", () => {
   it("handles zero, negative zero, signs, and non-finite inputs", () => {
-    expect(formatCurrency(0)).toBe("$0.00");
-    expect(formatCurrency(-0)).toBe("$0.00");
-    expect(formatCurrency(-5)).toBe("-$5.00");
+    expect(formatCurrency(0)).toBe("$0");
+    expect(formatCurrency(-0)).toBe("$0");
+    expect(formatCurrency(-5)).toBe("-$5");
     expect(formatCurrency(1234.56)).toBe("$1,234.56");
     expect(formatCurrency(Number.NaN)).toBe("$NaN");
     expect(formatCurrency(Number.POSITIVE_INFINITY)).toBe("$∞");
     expect(formatCurrency(Number.NEGATIVE_INFINITY)).toBe("-$∞");
+  });
+
+  it("drops a whole-dollar .00 unless a column asks for fixed cents", () => {
+    expect(formatCurrency(2270)).toBe("$2,270");
+    expect(formatCurrency(2270.5)).toBe("$2,270.50");
+    expect(formatCurrency(2270, 2, { fixedCents: true })).toBe("$2,270.00");
+    expect(formatCurrency(-0, 2, { fixedCents: true })).toBe("$0.00");
   });
 
   it("uses a signed threshold for nonzero sub-precision values and half-away-from-zero rounding", () => {
@@ -33,17 +40,17 @@ describe("formatCurrency", () => {
     expect(formatCurrency(1.005)).toBe("$1.01");
     expect(formatCurrency(2.675)).toBe("$2.68");
     expect(formatCurrency(-2.675)).toBe("-$2.68");
-    expect(formatCurrency(1.995)).toBe("$2.00");
-    expect(formatCurrency(9.995)).toBe("$10.00");
-    expect(formatCurrency(99.995)).toBe("$100.00");
-    expect(formatCurrency(999.995)).toBe("$1,000.00");
-    expect(formatCurrency(999_999.995)).toBe("$1,000,000.00");
+    expect(formatCurrency(1.995)).toBe("$2");
+    expect(formatCurrency(9.995)).toBe("$10");
+    expect(formatCurrency(99.995)).toBe("$100");
+    expect(formatCurrency(999.995)).toBe("$1,000");
+    expect(formatCurrency(999_999.995)).toBe("$1,000,000");
     expect(formatCurrency(0.0004, 4)).toBe("$0.0004");
     expect(formatCurrency(0.00001, 4)).toBe("<$0.0001");
     expect(formatCurrency(Number.MIN_VALUE)).toBe("<$0.01");
     expect(formatCurrency(Number.EPSILON)).toBe("<$0.01");
-    expect(formatCurrency(1e21)).toBe("$1,000,000,000,000,000,000,000.00");
-    expect(formatCurrency(1.5e21)).toBe("$1,500,000,000,000,000,000,000.00");
+    expect(formatCurrency(1e21)).toBe("$1,000,000,000,000,000,000,000");
+    expect(formatCurrency(1.5e21)).toBe("$1,500,000,000,000,000,000,000");
     expect(formatCurrency(Number.MIN_VALUE, 324)).toMatch(/^\$0\.0+5$/);
   });
 
@@ -83,8 +90,8 @@ describe("formatCurrencyRange", () => {
     expect(formatCurrencyRange(3.2, undefined)).toBe("$3.20");
     expect(formatCurrencyRange(3.2, 3.2)).toBe("$3.20");
     expect(formatCurrencyRange(3.2, 4.1)).toBe("$3.20–$4.10");
-    expect(formatCurrencyRange(0, 0.004)).toBe("$0.00–<$0.01");
-    expect(formatCurrencyRange(1.005, 1.0049999)).toBe("$1.01–$1.00");
-    expect(formatCurrencyRange(1, Number.POSITIVE_INFINITY)).toBe("$1.00–$∞");
+    expect(formatCurrencyRange(0, 0.004)).toBe("$0–<$0.01");
+    expect(formatCurrencyRange(1.005, 1.0049999)).toBe("$1.01–$1");
+    expect(formatCurrencyRange(1, Number.POSITIVE_INFINITY)).toBe("$1–$∞");
   });
 });

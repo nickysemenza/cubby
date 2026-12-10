@@ -595,6 +595,7 @@
         "cubby/prefer-size-utility": "error",
         "cubby/no-inline-rgba-shadow": "error",
         "cubby/no-hardcoded-color-class": "error",
+        "cubby/no-sub-floor-text-size": "error",
         "cubby/no-raw-kbd": "error",
         "cubby/no-unstable-hook-default": "error",
         "cubby/require-use-queries-combine": "error",

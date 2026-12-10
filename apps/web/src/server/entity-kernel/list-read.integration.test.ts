@@ -253,7 +253,7 @@ describe("complete list composition", () => {
     expect(partial.meta.unresolvedCount).toBeUndefined();
     expect(partial.meta.incompleteSums).toEqual(["price"]);
     expect(partial.meta.sums).not.toHaveProperty("price");
-    expect(partial.meta.totalLabels?.price).toBe("Incomplete · $10.00 known");
+    expect(partial.meta.totalLabels?.price).toBe("Incomplete · $10 known");
     const known = await operation.listFields(
       context,
       { ...uncounted, filters: views[0]?.filters },
@@ -307,7 +307,7 @@ describe("complete list composition", () => {
     ]);
     expect(complete.meta.incompleteSums).toBeUndefined();
     expect(complete.meta.sums?.price).toBe(10);
-    expect(complete.meta.totalLabels?.price).toBe("$10.00");
+    expect(complete.meta.totalLabels?.price).toBe("$10");
     const completeSearch = await operation.listFields(context, search, [
       "id",
       "name",

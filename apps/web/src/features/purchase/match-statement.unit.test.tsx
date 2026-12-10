@@ -127,7 +127,7 @@ describe("MatchStatementDialog", () => {
       { wrapper: harness.wrapper },
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /\$91\.00/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /\$91(?!\.)/ }));
     expect(
       screen.getByRole("textbox", { name: "Purchase code 1" }),
     ).toHaveValue("PUR-2345");
@@ -207,7 +207,7 @@ describe("MatchStatementDialog", () => {
       <MatchStatementDialog purchaseId="PUR-2345" open onOpenChange={close} />,
       { wrapper: harness.wrapper },
     );
-    fireEvent.click(await screen.findByRole("button", { name: /\$91\.00/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /\$91(?!\.)/ }));
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Save allocation" }),

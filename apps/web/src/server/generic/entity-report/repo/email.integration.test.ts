@@ -695,6 +695,6 @@ describe("Email review report", () => {
       ]),
     );
     expect(usage.join("\n")).not.toContain("synthetic-unrelated");
-    expect(usage.join("\n")).toMatch(/Est\. \$99\.00 per Email/u);
+    expect(usage.join("\n")).toMatch(/Est\. \$99 per Email/u);
   });
 });

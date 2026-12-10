@@ -101,7 +101,7 @@ describe("category-based service Products", () => {
       expect(detail.pricing.effectivePrice).toBeNull();
       expect(detail.pricing.cost).toMatchObject({
         amount: 65,
-        label: "$65.00 / charge",
+        label: "$65 / charge",
         chargeCount: 2,
         latestCharge: 90,
       });
@@ -289,7 +289,7 @@ describe("category-based service Products", () => {
         ],
       });
       expect(JSON.stringify(charges)).toContain("Latest dated charge");
-      expect(JSON.stringify(charges)).toContain("$90.00");
+      expect(JSON.stringify(charges)).toContain("$90");
       expect(
         JSON.stringify(await productStockSummary(ctx.db, service.id)),
       ).toContain("Stock is not applicable");

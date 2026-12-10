@@ -639,11 +639,11 @@ it("keeps quality beside identity and emits its server sort", async () => {
     name: /Purchase date by Sellers/,
   });
   expect(
-    within(pivot).getByRole("button", { name: /Seller spending: \$12.00/ }),
+    within(pivot).getByRole("button", { name: /Seller spending: \$12\. Open/ }),
   ).toBeVisible();
   expect(within(pivot).getAllByText("$12.00").length).toBeGreaterThan(1);
   await userEvent.click(
-    within(pivot).getByRole("button", { name: /Seller spending: \$12.00/ }),
+    within(pivot).getByRole("button", { name: /Seller spending: \$12\. Open/ }),
   );
   await waitFor(() =>
     expect(state.requests.at(-1)).toEqual(

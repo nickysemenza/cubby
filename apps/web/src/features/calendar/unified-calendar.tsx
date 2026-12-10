@@ -57,7 +57,7 @@ import { calendar } from "~/integrations/tanstack-query/generated/domains/calend
 import { formatCalendarDay } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
-import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -1067,7 +1067,7 @@ const sumSpend = (
 function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
   if (!summary || (!summary.actualSpend && !summary.plannedSpend)) return null;
   return (
-    <span className="flex items-center gap-1 font-mono text-[10.5px] tracking-[-0.02em] text-muted-foreground tabular-nums">
+    <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
       {summary.actualSpend !== 0 && (
         <span>
           <span className="sr-only">Recorded spend </span>
@@ -1084,14 +1084,11 @@ function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
   );
 }
 
-const WEEK_RAIL_PEOPLE = 3;
-const WEEK_RAIL_CATEGORIES = 3;
-const WEEK_RAIL_PROJECTS = 2;
-
 /**
  * Week total from the server's day summaries, then the week's spend by person
- * (purchaser on purchases, sole beneficiary on standalone expenses), largest
- * spending categories, and the Projects its spending names.
+ * (purchaser on purchases, sole beneficiary on standalone expenses), every
+ * spending category largest first, and every Project its spending names.
+ * Names wrap and amounts are exact, so the rail hides nothing.
  */
 function WeekSpendRail({
   days,
@@ -1156,28 +1153,25 @@ function WeekSpendRail({
     return {
       people: [...byPerson.values()]
         .filter((person) => person.amount > 0)
-        .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name))
-        .slice(0, WEEK_RAIL_PEOPLE),
+        .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name)),
       categories: [...byCategory.values()]
         .filter((category) => category.amount > 0)
-        .sort((a, b) => b.amount - a.amount)
-        .slice(0, WEEK_RAIL_CATEGORIES),
+        .sort((a, b) => b.amount - a.amount),
       projects: [...byProject.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .slice(0, WEEK_RAIL_PROJECTS)
         .map(([name]) => name),
     };
   }, [days, items]);
   if (!total.actual && !total.planned) return null;
   const ProjectIcon = KIND_ICONS.project;
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 text-[10.5px] leading-[13.5px] text-muted-foreground">
-      <span className="font-mono text-xs font-semibold tracking-[-0.02em] text-foreground tabular-nums">
+    <div className="flex min-w-0 flex-col gap-0.5 text-2xs text-muted-foreground">
+      <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
         <span className="sr-only">Week recorded spend </span>
         {formatCurrency(total.actual)}
       </span>
       {total.planned !== 0 && (
-        <span className="font-mono text-[10px] text-warning-ink tabular-nums">
+        <span className="font-mono text-warning-ink tabular-nums">
           {formatCurrency(total.planned)} planned
         </span>
       )}
@@ -1187,7 +1181,7 @@ function WeekSpendRail({
           aria-label="Spend by person"
         >
           {people.map((person) => (
-            <li key={person.id} className="flex min-w-0 items-center gap-1">
+            <li key={person.id} className="flex min-w-0 items-start gap-1">
               <EntityIdentityMark
                 entity="ledgerParty"
                 id={person.id}
@@ -1195,11 +1189,9 @@ function WeekSpendRail({
                 displayImage={null}
                 size="compact"
               />
-              <span className="min-w-0 flex-1 truncate" title={person.name}>
-                {person.name}
-              </span>
-              <span className="shrink-0 font-mono text-[10px] tracking-[-0.02em] tabular-nums">
-                {formatCompactCurrency(person.amount)}
+              <span className="min-w-0 flex-1 break-words">{person.name}</span>
+              <span className="shrink-0 font-mono tabular-nums">
+                {formatCurrency(person.amount)}
               </span>
             </li>
           ))}
@@ -1208,22 +1200,20 @@ function WeekSpendRail({
       {(categories.length > 0 || projects.length > 0) && (
         <ul className="flex min-w-0 flex-col gap-0.5" aria-label="Top spending">
           {categories.map((category) => (
-            <li key={category.name} className="flex min-w-0 items-center gap-1">
+            <li key={category.name} className="flex min-w-0 items-start gap-1">
               {category.emoji && <span aria-hidden>{category.emoji}</span>}
-              <span className="min-w-0 flex-1 truncate" title={category.name}>
+              <span className="min-w-0 flex-1 break-words">
                 {category.name}
               </span>
-              <span className="shrink-0 font-mono text-[10px] tracking-[-0.02em] tabular-nums">
-                {formatCompactCurrency(category.amount)}
+              <span className="shrink-0 font-mono tabular-nums">
+                {formatCurrency(category.amount)}
               </span>
             </li>
           ))}
           {projects.map((name) => (
-            <li key={name} className="flex min-w-0 items-center gap-1">
-              <ProjectIcon className="size-3 shrink-0" aria-hidden />
-              <span className="min-w-0 truncate" title={name}>
-                {name}
-              </span>
+            <li key={name} className="flex min-w-0 items-start gap-1">
+              <ProjectIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+              <span className="min-w-0 break-words">{name}</span>
             </li>
           ))}
         </ul>

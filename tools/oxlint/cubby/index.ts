@@ -28,6 +28,7 @@ import {
   noServerSetIntervalRule,
   noSuggestionTableInsertRule,
   noUnboundedPageSizeRule,
+  noSubFloorTextSizeRule,
   noUndefinedMoneyClassRule,
   preferSizeUtilityRule,
 } from "./rules/generic-paths.ts";
@@ -78,6 +79,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "prefer-size-utility": preferSizeUtilityRule,
     "no-inline-rgba-shadow": noInlineRgbaShadowRule,
     "no-hardcoded-color-class": noHardcodedColorClassRule,
+    "no-sub-floor-text-size": noSubFloorTextSizeRule,
     "no-undefined-money-class": noUndefinedMoneyClassRule,
     "no-manual-cent-rounding": noManualCentRoundingRule,
     "no-raw-kbd": noRawKbdRule,

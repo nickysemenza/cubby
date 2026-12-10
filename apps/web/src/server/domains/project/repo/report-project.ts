@@ -280,7 +280,9 @@ export async function projectContributionReport(
               id: `${gap.code}:${index}`,
               cells: [
                 contributionGapLabels[gap.code],
-                gap.amount === undefined ? "—" : formatCurrency(gap.amount),
+                gap.amount === undefined
+                  ? "—"
+                  : formatCurrency(gap.amount, 2, { fixedCents: true }),
                 gap.count === undefined
                   ? gap.targetIds.join(", ")
                   : countLabel(gap.count, "expense"),

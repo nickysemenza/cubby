@@ -60,7 +60,7 @@ test("preserves residual allocations and saves a reviewed split without booking 
   ).toBeVisible();
   await page.getByRole("button", { name: "Match statement activity" }).click();
   const dialog = page.getByRole("dialog", { name: "Match statement activity" });
-  await expect(dialog.getByText("$91.00")).toBeVisible();
+  await expect(dialog.getByText(/\$91(?!\.)/).first()).toBeVisible();
   // Reviewing residual money keeps the already accepted allocation intact.
   await dialog
     .getByRole("button", { name: /Synthetic processor alias/ })
@@ -96,7 +96,10 @@ test("preserves residual allocations and saves a reviewed split without booking 
     "objects",
   );
   expect(ledgerBeforeApproval).toEqual([{ count: 0 }]);
-  await dialog.getByRole("button").filter({ hasText: "$91.00" }).click();
+  await dialog
+    .getByRole("button")
+    .filter({ hasText: /\$91(?!\.)/ })
+    .click();
   await expect(
     dialog.getByRole("textbox", { name: "Purchase code 1" }),
   ).toHaveValue(seed.first.shortcode);

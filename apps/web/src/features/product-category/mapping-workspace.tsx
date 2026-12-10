@@ -149,7 +149,9 @@ export function ProductCategoryConnections({ id }: { id: CategoryRow["id"] }) {
                         view: "table",
                       }}
                     >
-                      {formatCurrency(current?.net ?? 0)}
+                      {formatCurrency(current?.net ?? 0, 2, {
+                        fixedCents: true,
+                      })}
                       {current?.unpricedCount ? " + unknown" : ""}
                     </Link>
                   );
@@ -256,7 +258,7 @@ export function ContributingCategories({
                     to="/finance/expenses"
                     search={{ ...bucket.filter, ...row.filter, view: "table" }}
                   >
-                    {formatCurrency(current?.net ?? 0)}
+                    {formatCurrency(current?.net ?? 0, 2, { fixedCents: true })}
                     {current?.unpricedCount ? " + unknown" : ""}
                   </Link>
                 );

@@ -193,7 +193,7 @@ function HouseholdContributionLedgerReport({
               cell: (row) =>
                 row.consumed === undefined
                   ? null
-                  : formatCurrency(row.consumed),
+                  : formatCurrency(row.consumed, 2, { fixedCents: true }),
             },
             {
               id: "column-2",
@@ -203,7 +203,9 @@ function HouseholdContributionLedgerReport({
               cell: (row) =>
                 row.initiallyOutlaid === undefined
                   ? null
-                  : formatCurrency(row.initiallyOutlaid),
+                  : formatCurrency(row.initiallyOutlaid, 2, {
+                      fixedCents: true,
+                    }),
             },
             {
               id: "column-3",
@@ -213,7 +215,7 @@ function HouseholdContributionLedgerReport({
               cell: (row) =>
                 row.transfersSent === undefined
                   ? null
-                  : formatCurrency(row.transfersSent),
+                  : formatCurrency(row.transfersSent, 2, { fixedCents: true }),
             },
             {
               id: "column-4",
@@ -223,7 +225,9 @@ function HouseholdContributionLedgerReport({
               cell: (row) =>
                 row.transfersReceived === undefined
                   ? null
-                  : formatCurrency(row.transfersReceived),
+                  : formatCurrency(row.transfersReceived, 2, {
+                      fixedCents: true,
+                    }),
             },
             {
               id: "column-5",
@@ -234,7 +238,9 @@ function HouseholdContributionLedgerReport({
               cell: (row) =>
                 row.netContribution === undefined
                   ? null
-                  : formatCurrency(row.netContribution),
+                  : formatCurrency(row.netContribution, 2, {
+                      fixedCents: true,
+                    }),
             },
             {
               id: "column-6",
@@ -245,7 +251,7 @@ function HouseholdContributionLedgerReport({
               cell: (row) =>
                 row.position === undefined
                   ? null
-                  : formatCurrency(row.position),
+                  : formatCurrency(row.position, 2, { fixedCents: true }),
             },
           ]}
         />

@@ -698,14 +698,15 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
           header: "Trailing 12 months",
           headClassName: numeric,
           cellClassName: numeric,
-          cell: (row) => formatCurrency(row.trailingTotal),
+          cell: (row) =>
+            formatCurrency(row.trailingTotal, 2, { fixedCents: true }),
         },
         {
           id: "column-3",
           header: "Per month",
           headClassName: numeric,
           cellClassName: numeric,
-          cell: (row) => formatCurrency(row.monthly),
+          cell: (row) => formatCurrency(row.monthly, 2, { fixedCents: true }),
         },
       ]}
     />
@@ -764,28 +765,28 @@ function ProjectTable({
           header: "Estimate",
           headClassName: numeric,
           cellClassName: numeric,
-          cell: (row) => formatCurrency(row.estimate),
+          cell: (row) => formatCurrency(row.estimate, 2, { fixedCents: true }),
         },
         {
           id: "column-3",
           header: "Actual",
           headClassName: numeric,
           cellClassName: numeric,
-          cell: (row) => formatCurrency(row.actual),
+          cell: (row) => formatCurrency(row.actual, 2, { fixedCents: true }),
         },
         {
           id: "column-4",
           header: "Committed",
           headClassName: numeric,
           cellClassName: numeric,
-          cell: (row) => formatCurrency(row.committed),
+          cell: (row) => formatCurrency(row.committed, 2, { fixedCents: true }),
         },
         {
           id: "column-5",
           header: "Remaining",
           headClassName: numeric,
           cellClassName: `${numeric} font-medium`,
-          cell: (row) => formatCurrency(row.remaining),
+          cell: (row) => formatCurrency(row.remaining, 2, { fixedCents: true }),
         },
       ]}
     />

@@ -23,6 +23,7 @@ import {
   type TaskStatus,
 } from "@cubby/schemas/task-fields";
 import { capitalize } from "@cubby/shared";
+import { countLabel } from "@cubby/shared/pluralize";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
@@ -61,9 +62,10 @@ type CalendarMoneyTone =
   | "positive";
 
 /**
- * One event's card. Line 1 is the mark, the title and the money, which never
- * truncates; line 2 is context and truncates first; line 3 is detail, then any
- * record gap. Empty lines are dropped.
+ * One event's card. Line 1 is the mark and the title, which wraps rather than
+ * truncates; line 2 is context beside the money, which never truncates; line 3
+ * is any record gap, then detail, then the record's people. Empty lines are
+ * dropped.
  */
 type CalendarCardLines = {
   /** The glyph shown when the record has no image, or always when `image` is false. */
@@ -198,7 +200,7 @@ function qualityGap(item: ItemOf<"meal">): string | null {
     dataQuality.safeParse(fieldValueOf(item.source.fields.dataQuality)).data
       ?.gaps ?? [];
   if (gaps.length === 0) return null;
-  return `${gaps.length} missing`;
+  return countLabel(gaps.length, "gap");
 }
 
 const calendarKindRegistry = {

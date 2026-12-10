@@ -188,7 +188,7 @@ struct ReportPresentationTests {
             Issue.record("expected stats")
             return
         }
-        #expect(figures.map(\.text) == ["$1,000.00", "—", "3"])
+        #expect(figures.map(\.text) == ["$1,000", "—", "3"])
         #expect(figures[2].tone == .muted)
     }
 
@@ -211,7 +211,7 @@ struct ReportPresentationTests {
             return
         }
         #expect(chart.bars[0].ref == ReportPresentation.Ref(entity: "project", id: "PRJ-4K7M"))
-        #expect(chart.bars[0].text == "$75.00")
+        #expect(chart.bars[0].text == "$75")
     }
 
     @Test func tableRowsKeepTheServersUniqueIDs() throws {

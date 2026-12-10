@@ -311,7 +311,7 @@ struct EntityRowPresentationTests {
             descriptor: descriptor, row: row, columns: ["vendorId", "statedTotal"])
 
         #expect(presentation.facts.contains { $0.value == "Sample Vendor" })
-        #expect(presentation.facts.contains { $0.value == "$0.00" })
+        #expect(presentation.facts.contains { $0.value == "$0" })
         #expect(presentation.factLine?.contains("Vendor: Sample Vendor") == true)
         #expect(presentation.accessibilityText.contains("Vendor, Sample Vendor"))
     }

@@ -336,7 +336,14 @@ pub fn format_currency(value: f64, min_fraction_digits: u32, max_fraction_digits
     recipebridge::format_currency(value, min_fraction_digits, max_fraction_digits)
 }
 
-/// Two USD values joined by an en dash (`$2.00–$3.00`), collapsing identical cents.
+/// Money as people read it: whole dollars drop `.00` (`$2,270`), other
+/// amounts keep their cents (`$2,270.50`).
+#[uniffi::export]
+pub fn format_money(value: f64) -> String {
+    recipebridge::format_money(value)
+}
+
+/// Two USD values joined by an en dash (`$2–$3.50`), collapsing identical cents.
 #[uniffi::export]
 pub fn format_currency_range(lower: f64, upper: Option<f64>) -> String {
     recipebridge::format_currency_range(lower, upper)
@@ -458,7 +465,8 @@ mod tests {
     #[test]
     fn display_exports_are_wired_to_the_shared_formatters() {
         assert_eq!(format_currency(1234.5, 2, 2), "$1,234.50");
-        assert_eq!(format_currency_range(2.0, Some(3.0)), "$2.00–$3.00");
+        assert_eq!(format_money(2270.0), "$2,270");
+        assert_eq!(format_currency_range(2.0, Some(3.5)), "$2–$3.50");
         assert_eq!(format_kcal(1234.4), "1,234 kcal");
         assert_eq!(currency_minor_digits("JPY".to_string()), 0);
         assert_eq!(format_source_money(56_350, "EUR".to_string()), "€563.50");
