@@ -2231,7 +2231,7 @@ describe("caller-driven purchase import writes", () => {
         action: "cancel",
       });
     });
-    await expect(pending).rejects.toThrow(/fenced.*failed/);
+    await expect(pending).rejects.toThrow(/fenced.*cancelled/);
     expect(
       await getDb(ctx.db)
         .select()

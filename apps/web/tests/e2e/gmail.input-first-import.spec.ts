@@ -288,7 +288,7 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await expect(row).toBeVisible();
   // The confirmed sender gives the Vendor a search, so it leaves Can't search.
   await page.getByRole("tab", { name: /Can't search/ }).click();
-  await expect(page).toHaveURL(/view=cant_search/);
+  await expect(page).toHaveURL(/mailView=cant_search/);
   await expect(row).toBeHidden();
   await page.getByRole("tab", { name: /All Vendors/ }).click();
   // The State cell opens the inspector; the Vendor cell holds record links.
