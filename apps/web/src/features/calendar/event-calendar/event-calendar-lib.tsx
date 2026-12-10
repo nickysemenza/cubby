@@ -10,6 +10,7 @@ import {
   startOfWeek,
 } from "date-fns";
 
+import { WEEK_ALIGNED_SPAN } from "~/features/calendar/calendar-period";
 import type {
   CalendarEvent,
   CalendarPeriod,
@@ -53,11 +54,12 @@ function getViewDateRange(
   const { timeZone, weekStartsOn } = opts;
   const zoned = toZoned(date, timeZone);
 
-  if (period === "week" || period === "fortnight") {
+  const weeks = WEEK_ALIGNED_SPAN.get(period);
+  if (weeks) {
     const start = startOfWeek(zoned, { weekStartsOn });
-    const end = addWeeks(start, period === "fortnight" ? 2 : 1);
-    // Active === visible: every day in a week/fortnight belongs to the period,
-    // so no cell is `outside`.
+    const end = addWeeks(start, weeks);
+    // Active === visible: every day in a week-aligned span belongs to the
+    // period, so no cell is `outside`.
     return {
       activeRange: { start, end },
       visibleRange: { start, end },

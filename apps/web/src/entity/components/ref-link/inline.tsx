@@ -20,7 +20,7 @@ import { z } from "zod";
 
 import { usdaRouteId } from "~/entity/entity-query";
 import { formatCalendarDay } from "~/lib/date-format";
-import { purchaseLabel, purchaseLabelUsedVendor } from "~/lib/purchase-label";
+import { purchaseLabel } from "~/lib/purchase-label";
 import type { RecordPillFact } from "~/ui/domain/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
@@ -209,15 +209,15 @@ const inlineSpec = (props: InlineRefLinkProps): InlineSpec =>
       name: data.name,
       metadata: data.projectName ?? undefined,
     }))
-    .with({ entity: "purchase" }, ({ data }) => ({
-      id: data.id,
-      name: purchaseLabel(data),
-      // Only when the label is the order id — otherwise the fallback label
-      // already leads with the vendor and this would print it twice.
-      metadata: purchaseLabelUsedVendor(data)
-        ? undefined
-        : (data.vendorName ?? undefined),
-    }))
+    .with({ entity: "purchase" }, ({ data }) => {
+      const name = purchaseLabel(data);
+      const orderId = data.orderId?.trim() || undefined;
+      return {
+        id: data.id,
+        name,
+        metadata: orderId && !name.includes(orderId) ? orderId : undefined,
+      };
+    })
     .with({ entity: "financialTransaction" }, ({ data }) => ({
       id: data.id,
       name: data.displayName,

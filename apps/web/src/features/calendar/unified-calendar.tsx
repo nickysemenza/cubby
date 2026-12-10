@@ -134,6 +134,7 @@ const EMPTY_DAY_SUMMARY: CalendarDaySummary = {
 const GRID_PERIOD_OPTIONS = [
   { value: "week", label: "Week" },
   { value: "fortnight", label: "2 weeks" },
+  { value: "4-weeks", label: "4 weeks" },
   { value: "month", label: "Month" },
 ] as const;
 const DATE_PERIOD_GROUP = { id: "dates", label: "Date grid", order: 0 };
@@ -155,6 +156,7 @@ const PERIOD_OPTIONS = [
 const PERIOD_NOUNS = {
   week: "week",
   fortnight: "2 weeks",
+  "4-weeks": "4 weeks",
   month: "month",
   quarter: "3 months",
   "half-year": "6 months",
@@ -344,7 +346,7 @@ export function UnifiedCalendar({
   const isMobile = useIsMobile();
   const period =
     isMobile && isLongCalendarPeriod(requestedPeriod)
-      ? "month"
+      ? "4-weeks"
       : requestedPeriod;
   const surface = calendarSurface(period, isMobile);
   const today = householdLocalDate();
@@ -709,17 +711,37 @@ function CalendarRangeRead({
   usePrefetchNeighbours(neighbours);
   const { items, days: summaries } = data;
   const imageRefs = useMemo<EntityRef[]>(
-    () => items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
+    () => [
+      ...items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
+      ...items.flatMap((item) =>
+        item.kind === "shipment" && item.carrierId
+          ? [{ entityKind: "vendor" as const, entityId: item.carrierId }]
+          : [],
+      ),
+    ],
     [items],
   );
   const seededImages = useMemo(
     () =>
-      Object.fromEntries(
-        items.map((item) => [
+      Object.fromEntries([
+        ...items.map((item) => [
           entityDisplayImageKey({ entityKind: item.kind, entityId: item.id }),
           fieldValueOf(item.source.fields.displayImages)?.[0] ?? null,
         ]),
-      ),
+        ...items.flatMap((item) =>
+          item.kind === "shipment" && item.carrierId
+            ? [
+                [
+                  entityDisplayImageKey({
+                    entityKind: "vendor",
+                    entityId: item.carrierId,
+                  }),
+                  item.carrierImage,
+                ] as const,
+              ]
+            : [],
+        ),
+      ]),
     [items],
   );
   const [inspected, setInspected] = useState<InspectedCalendarTarget | null>(
@@ -969,7 +991,9 @@ function CalendarRangeRead({
               includesDay={itemIncludesDay}
               range={activePeriod}
               today={today}
-              showAllDays={surface.period !== "month"}
+              showAllDays={
+                surface.period !== "month" && surface.period !== "4-weeks"
+              }
               onDayClick={selectDay}
               renderDayMeta={(agendaDay) => (
                 <DaySpend summary={summaries[agendaDay]} />

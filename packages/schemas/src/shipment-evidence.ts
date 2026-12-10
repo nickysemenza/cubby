@@ -81,11 +81,17 @@ export const shipmentObservationInput = z.strictObject({
   trackingNumber: text.max(300).nullable(),
 });
 export type ShipmentObservationInput = z.infer<typeof shipmentObservationInput>;
-const newShipmentObservationInput = shipmentObservationInput.extend({
-  timeBasis: shipmentTimeBasis.describe(
-    "stated_event for a completed event's stated date; notification_received when using the notification's date instead; estimate for forecast wording, which never proves completed delivery.",
-  ),
-});
+const newShipmentObservationInput = shipmentObservationInput
+  .extend({
+    timeBasis: shipmentTimeBasis.describe(
+      "stated_event for a completed event's stated date; notification_received when using the notification's date instead; estimate for forecast wording, which never proves completed delivery.",
+    ),
+  })
+  .refine(
+    (observation) =>
+      observation.timeBasis !== "estimate" || observation.kind === "delivered",
+    "Estimate observations forecast delivery and must use kind 'delivered'.",
+  );
 
 // Optional on historical extractions: never default or rewrite fingerprinted JSON.
 const shipmentCarrierClaim = z

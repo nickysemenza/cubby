@@ -1,5 +1,5 @@
 type EventCalendarEventId = string;
-type CalendarPeriod = "month" | "week" | "fortnight";
+type CalendarPeriod = "4-weeks" | "month" | "week" | "fortnight";
 
 interface EventCalendarDateRange {
   /** Inclusive instant. */

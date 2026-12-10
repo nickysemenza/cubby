@@ -114,3 +114,23 @@ export function useMemberToneLookup() {
     return matched?.ledgerParty?.shortcode;
   };
 }
+
+export type CachedHouseholdMember = {
+  shortcode: string;
+  label: string;
+  fullName: string;
+};
+
+/** Cache-only list of household members linked to a `ledgerParty`, sorted by name. */
+export function useCachedHouseholdMembers(): CachedHouseholdMember[] {
+  const index = useCachedMemberIndex();
+  if (!index) return [];
+  return [...index.byShortcode.entries()]
+    .map(([shortcode, user]) => {
+      const fullName =
+        user.ledgerParty?.name?.trim() || user.name.trim() || user.email.trim();
+      const label = fullName.split(/\s+/u)[0] || fullName;
+      return { shortcode, label, fullName };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+}

@@ -21,16 +21,26 @@ export const calendarContract = defineContract(
   "calendar",
   {
     range: query({
-      exposure: "view",
-      note: "Agents read meals and tasks by date through entity_read.list",
-      // Clients use entity.list for source filters; this wire carries the
-      // bounded calendar window only.
+      exposure: "capability",
+      description:
+        "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, and shipment deliveries/ETAs) with per-day summaries. Supports optional kinds/kindsExclude and members/membersExclude (household member LPY- shortcodes plus 'shared').",
+      // Clients use entity.list for per-source filters; the public/MCP wire
+      // carries the bounded calendar window, kinds, and member filters.
       operationWire: { input: calendarWindowInput, output: calendarRangeOut },
       input: calendarRangeInput,
       output: calendarRangeOut,
     }),
     schedule: query({
-      exposure: "view",
+      exposure: "capability",
+      description:
+        "Read dated and undated tasks and garden plantings for the schedule timeline over a calendar window.",
+      operationWire: {
+        input: calendarWindowInput,
+        output: calendarScheduleOut.extend({
+          tasks: z.array(taskFieldEnvelopeSchemas.detail),
+          plantings: z.array(plantingFieldEnvelopeSchemas.detail),
+        }),
+      },
       input: calendarRangeInput,
       output: calendarScheduleOut.extend({
         tasks: z.array(taskFieldEnvelopeSchemas.detail),
@@ -86,5 +96,5 @@ export const calendarContract = defineContract(
       invalidates: ["calendarCredential"],
     }),
   },
-  { exposure: "internal", mcpToolGroup: "maintenance" },
+  { exposure: "internal" },
 );

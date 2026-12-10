@@ -233,6 +233,10 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Explain a named field using its contract and current record context.",
   },
+  calendar: {
+    description:
+      "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, and shipment deliveries/ETAs) with optional kind and household-member filters, read schedule timelines, and inspect or clear CalDAV feed delivery markers.",
+  },
   finance: {
     description:
       "Apply uniquely supported financial evidence, or a member's explicit booking of one posted transaction, through server checks. Ambiguous or changed accepted facts remain review work. Also re-attributes existing Expense money within purchases (link, split with delta, reclassify a document, confirm an inventory beneficiary) and reads expense analytics and settlement candidates; no action creates money or moves it to another vendor.",

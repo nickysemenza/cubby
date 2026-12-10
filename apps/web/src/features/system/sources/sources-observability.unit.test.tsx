@@ -286,11 +286,12 @@ function serve(overview: SourcesOverview) {
       return {
         ok: true,
         data: {
-          selectedFields: ["displayName", "expenseTotal"],
+          selectedFields: ["displayName", "expenseTotal", "orderId"],
           items: [
             {
               id: "PUR-AAAA",
               displayName: "Fixture Hardware · May 1",
+              orderId: null,
               fields: {},
             },
           ],

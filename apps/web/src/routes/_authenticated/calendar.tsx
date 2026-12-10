@@ -3,6 +3,7 @@ import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
+import { DEFAULT_CALENDAR_PERIOD } from "~/features/calendar/calendar-period";
 import {
   calendarRead,
   prefetchCalendarRead,
@@ -33,7 +34,7 @@ export const Route = createFileRoute("/_authenticated/calendar")({
     void prefetchCalendarRead(
       context.queryClient,
       calendarRead({
-        period: deps.period ?? "month",
+        period: deps.period ?? DEFAULT_CALENDAR_PERIOD,
         anchorDate: deps.date ?? householdLocalDate(),
         filters: buildCalendarFilters(context.queryClient, deps),
       }),

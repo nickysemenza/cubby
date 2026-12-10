@@ -419,6 +419,7 @@ export const { definition, readSchemas } = defineEntityModel({
       ],
     },
     titleField: "displayName",
+    recordQualifierField: "orderId",
     domain: "purchases",
     description: "Orders and their itemized expense lines.",
     emptyState: {

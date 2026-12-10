@@ -18,6 +18,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
+import { shipmentDisplayName } from "~/lib/shipment-label";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -29,6 +30,10 @@ import {
 import { readPhotoRunProgress } from "~/server/domains/photo-import/repo/run/lifecycle";
 import { runStalledSql } from "~/server/domains/run/repo/run-rollup";
 import { parkedMailDiscoveryPredicate } from "~/server/domains/run/repo/work-attention";
+import {
+  shipmentObservationDaySql,
+  shipmentObservationEtaDaySql,
+} from "~/server/domains/shipment/repo/delivery-state";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
 import {
   getCronGateStub,
@@ -122,9 +127,11 @@ export function readVitals(db: Database, now: Date) {
 const event = shipmentEventKind.enum;
 const lineKind = expenseLineKindSchema.enum;
 const arrivalRow = shape.arriving.element
-  .omit({ itemSummary: true, imageUrl: true, items: true })
+  .omit({ vendorName: true, itemSummary: true, imageUrl: true, items: true })
   .extend({
     shipmentId: z.string(),
+    sellerName: z.string().nullable(),
+    shipmentName: z.string().nullable(),
     topItem: z.string().nullable(),
     purchaseLabel: z.string().nullable(),
     boxItems: shape.arriving.element.shape.items.nullable(),
@@ -169,16 +176,14 @@ export async function readArrivals(
     CROSS JOIN LATERAL (
       SELECT (array_agg(kind ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS status,
         (array_agg(coalesce(day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY day DESC NULLS LAST,e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast IS NOT TRUE))[1] AS "statusDay",
-        (array_agg(day ORDER BY e."lastSeenAt" DESC,e.id) FILTER (WHERE forecast AND kind=${event.delivered} AND day IS NOT NULL))[1] AS eta,
+        ${shipmentObservationEtaDaySql} AS eta,
         min(day) FILTER (WHERE forecast AND kind=${event.delivered} AND day>=${today}-3) AS "etaFrom",
         bool_or(forecast IS NOT TRUE AND kind IN (${event.delivered},${event.cancelled},${event.returned})) AS terminal,
         bool_or(c."emailId" IS NOT NULL AND mail."ledgerPartyId"=${member}::uuid) AS mail,
         bool_or(c."shopOrderId" IS NOT NULL AND so."ledgerPartyId"=${member}::uuid) AS shop
       FROM (
         SELECT o.id,o."lastSeenAt",o."sourceCaptureId",o.event->>'kind' AS kind,o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
-          CASE WHEN o.event->'time'->>'kind'=${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
-          WHEN o.event->'time'->>'kind'=${"date"} THEN (o.event->'time'->>'value')::date
-          WHEN o.event->'time'->>'kind'=${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END AS day
+          ${shipmentObservationDaySql} AS day
         FROM "ShipmentObservation" o WHERE o."shipmentId"=s.id AND o."supersededById" IS NULL) e
       LEFT JOIN "ShipmentSourceCapture" c ON c.id=e."sourceCaptureId" LEFT JOIN "Email" mail ON mail.id=c."emailId" AND ${notDeleted("mail")}
       LEFT JOIN "ShopOrder" so ON so.id=c."shopOrderId" AND ${notDeleted("so")}) t
@@ -190,7 +195,7 @@ export async function readArrivals(
         OR (t.status=${event.delivered} AND t."statusDay">=${today}-1))
     ORDER BY "outForDelivery" DESC,(t.status=${event.delivered}) DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
     LIMIT 50)
-    SELECT a.id::text AS "shipmentId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",coalesce(v.name,a.name,${"Unknown seller"}) AS "vendorName",
+    SELECT a.id::text AS "shipmentId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",v.name AS "sellerName",a.name AS "shipmentName",
       carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
       coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
       CASE WHEN a."etaFrom"<a.eta THEN a."etaFrom"::text END AS "etaFrom",
@@ -234,6 +239,8 @@ export async function readArrivals(
   return rows.map(
     ({
       shipmentId,
+      sellerName,
+      shipmentName,
       topItem,
       purchaseLabel,
       boxItems,
@@ -246,15 +253,23 @@ export async function readArrivals(
       const items = boxItems ?? [];
       // A box with known contents names its own items; otherwise the order's lead line.
       const itemCount = boxItemCount > 0 ? boxItemCount : rest.itemCount;
+      const vendorName =
+        sellerName?.trim() ||
+        shipmentDisplayName({
+          name: shipmentName,
+          carrierName: rest.carrier,
+          trackingNumber: rest.trackingNumber,
+        });
       return {
         ...rest,
+        vendorName,
         itemCount,
         items: items.slice(0, BOX_ITEMS_SHOWN),
         itemSummary: summarizeItems(
           items[0]?.name ?? topItem,
           itemCount,
           purchaseLabel,
-          rest.vendorName,
+          vendorName,
         ),
         imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
       };

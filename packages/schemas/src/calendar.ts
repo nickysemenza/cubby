@@ -47,6 +47,7 @@ import {
   productShortcode,
   productCategoryShortcode,
   spendingCategoryShortcode,
+  vendorShortcode,
 } from "./identifiers";
 import { mealFilterFields } from "./meal";
 import { plantingFilterFields } from "./planting";
@@ -355,7 +356,9 @@ export const calendarShipmentItem = z.object({
   id: shipmentShortcode,
   title: z.string(),
   stage: calendarShipmentStage,
+  carrierId: vendorShortcode.nullable(),
   carrierName: z.string().nullable(),
+  carrierImage: displayImageSummary.nullable(),
   vendorName: z.string().nullable(),
   trackingNumber: z.string().nullable(),
   purchaseId: purchaseShortcode.nullable(),
@@ -388,10 +391,10 @@ export const calendarItemKey = (item: CalendarItem): string => {
 
 /** Each source uses its ordinary list filter contract. Active source filters
  * intersect source membership: a task filter excludes non-task sources. */
-const calendarListFilterFields = {
+const calendarListFilterFields = <T extends z.ZodTypeAny>(idSchema: T) => ({
   searchQuery: z.string().trim().min(1).max(100).optional(),
-  ids: z.array(z.string()).max(500).optional(),
-};
+  ids: z.array(idSchema).max(500).optional(),
+});
 
 /** Which kinds show: `kinds` (absent = every kind) minus `kindsExclude`.
  * Excluding every kind is an empty read, never an error. */
@@ -400,32 +403,97 @@ const calendarKindFields = valueListFilterFields(
   z.array(calendarSourceKind).nonempty().optional(),
 );
 
+/** Sentinel for household-wide or unattributed items in the calendar member filter. */
+export const CALENDAR_SHARED_MEMBER = "shared" as const;
+
+export const calendarMemberFilterValue = z.union([
+  ledgerPartyShortcode,
+  z.literal(CALENDAR_SHARED_MEMBER),
+]);
+export type CalendarMemberFilterValue = z.infer<
+  typeof calendarMemberFilterValue
+>;
+
+/** Which household members show: `members` (absent = every member + shared) minus `membersExclude`. */
+const calendarMemberFields = valueListFilterFields(
+  "members",
+  z.array(calendarMemberFilterValue).nonempty().optional(),
+);
+
+/**
+ * Whether an item attributed to `itemMemberIds` (individual household member
+ * shortcodes; empty = household-wide/unattributed) passes the member filter.
+ *
+ * Joint items involving 2+ members (e.g. a shared dinner or split expense) stay
+ * visible whenever Shared OR any involved member is enabled — so soloing one
+ * person keeps joint items they participate in while hiding the other person's
+ * solo items and unassigned household items.
+ */
+export function matchesCalendarMembers(
+  itemMemberIds: readonly string[],
+  householdMemberIds: readonly string[],
+  include?: readonly string[],
+  exclude?: readonly string[],
+): boolean {
+  if (!include?.length && !exclude?.length) return true;
+  const householdSet = new Set(householdMemberIds);
+  const allValues = [...householdMemberIds, CALENDAR_SHARED_MEMBER];
+  const visible = new Set<string>(
+    allValues.filter((value) => matchesIncludeExclude(value, include, exclude)),
+  );
+  const members = itemMemberIds.filter((id) => householdSet.has(id));
+  if (members.length === 0) return visible.has(CALENDAR_SHARED_MEMBER);
+  if (members.length === 1) return visible.has(members[0]!);
+  return (
+    visible.has(CALENDAR_SHARED_MEMBER) || members.some((id) => visible.has(id))
+  );
+}
+
 const calendarFilterFields = {
   ...calendarKindFields,
+  ...calendarMemberFields,
   filters: z
     .object({
       meal: z
-        .object({ ...mealFilterFields, ...calendarListFilterFields })
+        .object({
+          ...mealFilterFields,
+          ...calendarListFilterFields(mealShortcode),
+        })
         .strict()
         .optional(),
       task: z
-        .object({ ...taskFilterFields, ...calendarListFilterFields })
+        .object({
+          ...taskFilterFields,
+          ...calendarListFilterFields(taskShortcode),
+        })
         .strict()
         .optional(),
       spending: z
-        .object({ ...expenseFilterFields, ...calendarListFilterFields })
+        .object({
+          ...expenseFilterFields,
+          ...calendarListFilterFields(expenseShortcode),
+        })
         .strict()
         .optional(),
       project: z
-        .object({ ...projectFilterFields, ...calendarListFilterFields })
+        .object({
+          ...projectFilterFields,
+          ...calendarListFilterFields(projectShortcode),
+        })
         .strict()
         .optional(),
       planting: z
-        .object({ ...plantingFilterFields, ...calendarListFilterFields })
+        .object({
+          ...plantingFilterFields,
+          ...calendarListFilterFields(plantingShortcode),
+        })
         .strict()
         .optional(),
       shipment: z
-        .object({ ...shipmentFilterFields, ...calendarListFilterFields })
+        .object({
+          ...shipmentFilterFields,
+          ...calendarListFilterFields(shipmentShortcode),
+        })
         .strict()
         .optional(),
     })
@@ -475,6 +543,7 @@ export const calendarWindowInput = z
     startDate: plainDate,
     endDateExclusive: plainDate,
     ...calendarKindFields,
+    ...calendarMemberFields,
   })
   .strict()
   .refine((value) => value.startDate < value.endDateExclusive, {

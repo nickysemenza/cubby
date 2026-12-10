@@ -375,7 +375,7 @@ describe("MCP catalog schemas", () => {
     registerTestTool(
       readServer,
       {
-        name: "calendar_read",
+        name: "calendar_probe_read",
         kind: "query",
         input: z.object({}),
         output: z.object({ ok: z.boolean() }),
@@ -383,7 +383,7 @@ describe("MCP catalog schemas", () => {
       },
       observedMcpRuntime({ markCalendarDirty }),
     );
-    await callMcpTool(readServer, "calendar_read", { action: "run" }, {});
+    await callMcpTool(readServer, "calendar_probe_read", { action: "run" }, {});
     expect(markCalendarDirty).toHaveBeenCalledTimes(1);
 
     const failingServer = new McpServer({ name: "test", version: "1.0.0" });

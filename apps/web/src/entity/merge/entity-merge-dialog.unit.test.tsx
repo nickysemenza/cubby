@@ -257,7 +257,9 @@ describe("EntityMergeDialog generic kernel merge", () => {
       />,
       queryClient,
     );
-    expect(await screen.findByText("UNDATED-ORDER")).toBeVisible();
+    expect(
+      await screen.findByText("Synthetic supplier · UNDATED-ORDER"),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: /^Merge/ }));
     expect(onConfirm).toHaveBeenCalledWith(keeper.id, [candidate.id]);

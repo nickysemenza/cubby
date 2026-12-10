@@ -140,6 +140,9 @@ const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.
 /** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
 export const shipmentObservationDaySql = eventDay;
 
+/** Latest forecast delivery day for a LATERAL observation subquery `e(id, lastSeenAt, kind, forecast, day)`. */
+export const shipmentObservationEtaDaySql = sql`(array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1]`;
+
 export type CalendarShipmentDateRow = {
   id: string;
   shortcode: string;
@@ -189,7 +192,7 @@ export async function loadCalendarShipmentDates(
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
         max(e.day) FILTER (WHERE NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
-        (array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1] AS "etaDay",
+        ${shipmentObservationEtaDaySql} AS "etaDay",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (
@@ -274,7 +277,7 @@ export async function loadShipmentDeliveryStates(
         END DESC,
         e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
         max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
-        (array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1] AS "etaDay",
+        ${shipmentObservationEtaDaySql} AS "etaDay",
         bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
         bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
       FROM (

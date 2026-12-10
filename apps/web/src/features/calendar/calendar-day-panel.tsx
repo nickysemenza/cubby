@@ -9,6 +9,7 @@ import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
 import { type CSSProperties, useState } from "react";
 
+import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
@@ -144,11 +145,14 @@ function daySummaryLine(
     parts.push(`${formatCurrency(summary.actualSpend)} spent`);
   if (summary.plannedSpend)
     parts.push(`${formatCurrency(summary.plannedSpend)} planned`);
-  const deliveryCount = items.filter((item) => item.kind === "shipment").length;
-  if (deliveryCount > 0)
-    parts.push(
-      `${deliveryCount} ${deliveryCount === 1 ? "delivery" : "deliveries"}`,
-    );
+  const deliveredCount = items.filter(
+    (item) => item.kind === "shipment" && item.stage === "delivered",
+  ).length;
+  const expectedCount = items.filter(
+    (item) => item.kind === "shipment" && item.stage === "eta",
+  ).length;
+  if (deliveredCount > 0) parts.push(`${deliveredCount} delivered`);
+  if (expectedCount > 0) parts.push(`${expectedCount} expected`);
   if (summary.taskCount)
     parts.push(
       `${summary.taskCount} ${summary.taskCount === 1 ? "task" : "tasks"}`,
@@ -164,6 +168,68 @@ function daySummaryLine(
   }
   return parts.join(" · ");
 }
+
+function CalendarDayCardSecondaryLine({
+  item,
+  detail,
+  context,
+  cardImageUrl,
+}: {
+  item: CalendarItem;
+  detail: string | null;
+  context: string | null;
+  cardImageUrl: string | undefined;
+}) {
+  if (item.kind !== "shipment") {
+    const line = [detail, context].filter(Boolean).join(" · ") || null;
+    if (!line) return null;
+    return (
+      <span className="line-clamp-1 pl-7 text-xs leading-4 text-muted-foreground">
+        {line}
+      </span>
+    );
+  }
+  const showLogo = Boolean(
+    item.carrierImage && item.carrierImage.url !== cardImageUrl,
+  );
+  const showCarrierText = Boolean(
+    !item.carrierImage &&
+    item.carrierName &&
+    !item.title.toLowerCase().includes(item.carrierName.toLowerCase()),
+  );
+  if (!item.trackingNumber && !showLogo && !showCarrierText) return null;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 pl-7 text-xs leading-4 text-muted-foreground">
+      {showLogo && item.carrierImage && (
+        <span
+          className="inline-flex shrink-0 items-center"
+          title={item.carrierName ?? undefined}
+          aria-label={item.carrierName ?? undefined}
+        >
+          <EntityCover
+            images={[item.carrierImage]}
+            entity="vendor"
+            size={14}
+            placeholder="none"
+            alt={item.carrierName ?? ""}
+          />
+        </span>
+      )}
+      {showCarrierText && <span className="shrink-0">{item.carrierName}</span>}
+      {item.trackingNumber && (
+        <span className="line-clamp-1 min-w-0 flex-1 font-mono tabular-nums">
+          {item.trackingNumber}
+        </span>
+      )}
+    </span>
+  );
+}
+
+const DAY_CARD_TENTATIVE_CLASS = {
+  late: "border-dashed border-warning/70 bg-warning-surface/35",
+  today: "border-dashed bg-transparent",
+  future: "border-dashed bg-transparent",
+} as const;
 
 /** Rich 3-line card for the docked Day Panel: identity+amount, substance/detail, attribution/status. */
 function CalendarDayCard({
@@ -188,7 +254,7 @@ function CalendarDayCard({
     : null;
   const Mark = card.mark;
 
-  const line2 = [card.detail, card.context].filter(Boolean).join(" · ") || null;
+  const MoneyIcon = card.money?.icon;
 
   // Line 3: attribution chips (purchaser / beneficiaries), quality gaps, or item metadata.
   const purchaser =
@@ -227,6 +293,7 @@ function CalendarDayCard({
       style={{ "--cal-rail": event.color } as CSSProperties}
       className={cn(
         "group flex w-full min-w-0 flex-col gap-1 rounded-sm border border-l-2 border-border/80 border-l-(--cal-rail) bg-card px-2.5 py-2 text-left transition-colors outline-none hover:bg-well/65 focus-visible:ring-2 focus-visible:ring-primary",
+        card.tentative && DAY_CARD_TENTATIVE_CLASS[card.tentative],
         event.dashed && "border-l-dashed",
       )}
     >
@@ -251,21 +318,23 @@ function CalendarDayCard({
         {card.money ? (
           <span
             className={cn(
-              "shrink-0 font-mono text-xs font-semibold tabular-nums",
+              "inline-flex shrink-0 items-center gap-0.5 font-mono text-xs font-semibold tabular-nums",
               MONEY_TONE[card.money.tone],
             )}
           >
+            {MoneyIcon && <MoneyIcon className="size-3 shrink-0" aria-hidden />}
             {card.money.text}
           </span>
         ) : null}
       </span>
 
       {/* Line 2: Substance / receipt line / carrier / meal context */}
-      {line2 ? (
-        <span className="line-clamp-1 pl-7 text-xs leading-4 text-muted-foreground">
-          {line2}
-        </span>
-      ) : null}
+      <CalendarDayCardSecondaryLine
+        item={item}
+        detail={card.detail}
+        context={card.context}
+        cardImageUrl={image?.url}
+      />
 
       {/* Line 3: Attribution, categories, status pills, or quality gap */}
       {hasLine3 ? (

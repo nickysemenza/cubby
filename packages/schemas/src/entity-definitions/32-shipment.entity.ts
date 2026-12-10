@@ -159,7 +159,7 @@ const { definition, readSchemas } = defineEntityModel({
   route: { basePath: "shipments" },
   presentation: {
     searchFacts: ["lastEventDate", "carrierName"],
-    titleField: "name",
+    titleField: "displayName",
     domain: "purchases",
     description: "A package and its retained shipping evidence.",
     emptyState: {
@@ -266,9 +266,15 @@ const { definition, readSchemas } = defineEntityModel({
       readField("id", "identifier", shortcodeSchema("shipment"), {
         display: { list: false },
       }),
+      {
+        display: { detail: false, list: false },
+        key: "displayName",
+        kind: "text",
+        validation: readOnly(z.string()),
+      },
       readField("name", "text", z.string().min(1), {
         audit: true,
-        display: {},
+        display: { list: false },
       }),
       {
         audit: true,
@@ -652,7 +658,7 @@ const { definition, readSchemas } = defineEntityModel({
         options: presenceOptions("Has date"),
       },
       {
-        columnId: "name",
+        columnId: "displayName",
         field: "search",
         urlKey: "q",
         kind: "text",

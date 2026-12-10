@@ -1,6 +1,8 @@
 import {
   type CalendarFiltersInput,
+  type CalendarMemberFilterValue,
   type CalendarSourceKind,
+  calendarMemberFilterValue,
 } from "@cubby/schemas/calendar";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import type { QueryClient } from "@tanstack/react-query";
@@ -15,7 +17,11 @@ import {
   calendarEntityFilterSpecs,
   calendarFilterKey,
 } from "./calendar-filter-specs";
-import { calendarKinds, calendarKindsFilterCore } from "./calendar-search";
+import {
+  calendarKinds,
+  calendarKindsFilterCore,
+  calendarMembersFilterCore,
+} from "./calendar-search";
 
 export type CalendarFilters = CalendarFiltersInput;
 
@@ -41,20 +47,22 @@ export function buildCalendarFilters(
         : [];
     }),
   );
-  const kindSpecs = [calendarKindsFilterCore];
-  const kindSides = buildFiltersFromManifest(
-    kindSpecs,
-    filterGetterFromSearch(kindSpecs, search),
+  const topSpecs = [calendarKindsFilterCore, calendarMembersFilterCore];
+  const topSides = buildFiltersFromManifest(
+    topSpecs,
+    filterGetterFromSearch(topSpecs, search),
   );
-  const kinds = calendarKindList(kindSides.kinds);
+  const kinds = calendarKindList(topSides.kinds);
   // A link naming only unknown kinds still asked for a narrowing; reading it
   // as "no constraint" would widen it to every kind.
-  const unmatched = kindSides.kinds !== undefined && kinds === undefined;
+  const unmatched = topSides.kinds !== undefined && kinds === undefined;
   return {
     kinds,
     kindsExclude: unmatched
       ? calendarKindList(calendarKinds)
-      : calendarKindList(kindSides.kindsExclude),
+      : calendarKindList(topSides.kindsExclude),
+    members: calendarMemberList(topSides.members),
+    membersExclude: calendarMemberList(topSides.membersExclude),
     filters,
   };
 }
@@ -70,4 +78,18 @@ const calendarKindList = (
     undefined,
   );
   return kinds.length ? [kinds[0]!, ...kinds.slice(1)] : undefined;
+};
+
+const calendarMemberList = (
+  value: unknown,
+): [CalendarMemberFilterValue, ...CalendarMemberFilterValue[]] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const members: CalendarMemberFilterValue[] = [];
+  for (const item of value) {
+    const parsed = calendarMemberFilterValue.safeParse(item);
+    if (parsed.success && !members.includes(parsed.data)) {
+      members.push(parsed.data);
+    }
+  }
+  return members.length ? [members[0]!, ...members.slice(1)] : undefined;
 };

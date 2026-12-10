@@ -10,16 +10,24 @@ import {
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import {
   shipmentRepositoryReadSchema,
   shipmentSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.shipment.gen";
+import { shipmentDisplayName } from "~/lib/shipment-label";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { product, shipment, shipmentItem } from "~/server/db/schema";
+import {
+  product,
+  purchase,
+  shipment,
+  shipmentItem,
+  vendor,
+} from "~/server/db/schema";
 import {
   loadProductsByPurchaseIds,
   type ProductPill,
@@ -93,6 +101,50 @@ const loadShipmentProducts = async (
   return out;
 };
 
+const loadShipmentDisplayNames = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+  productsByShipment: ReadonlyMap<ShipmentId, readonly ProductPill[]>,
+): Promise<Map<ShipmentId, string>> => {
+  const shipmentIds = ids.map((id) => parseEntityId("shipment", id));
+  const out = new Map<ShipmentId, string>();
+  if (shipmentIds.length === 0) return out;
+  const seller = alias(vendor, "seller");
+  const carrier = alias(vendor, "carrier");
+  const rows = await unwrapDb(db)
+    .select({
+      id: shipment.id,
+      name: shipment.name,
+      trackingNumber: shipment.trackingNumber,
+      vendorName: seller.name,
+      carrierName: carrier.name,
+    })
+    .from(shipment)
+    .leftJoin(
+      purchase,
+      and(eq(purchase.id, shipment.purchaseId), notDeleted(purchase)),
+    )
+    .leftJoin(seller, and(eq(seller.id, purchase.vendorId), notDeleted(seller)))
+    .leftJoin(
+      carrier,
+      and(eq(carrier.id, shipment.carrierId), notDeleted(carrier)),
+    )
+    .where(inArray(shipment.id, shipmentIds));
+  for (const row of rows) {
+    out.set(
+      row.id,
+      shipmentDisplayName({
+        name: row.name,
+        vendorName: row.vendorName,
+        carrierName: row.carrierName,
+        trackingNumber: row.trackingNumber,
+        productNames: (productsByShipment.get(row.id) ?? []).map((p) => p.name),
+      }),
+    );
+  }
+  return out;
+};
+
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
   read: {
@@ -112,6 +164,10 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
     },
     bindings: (bind) => {
       const products = bind.ids(({ db, ids }) => loadShipmentProducts(db, ids));
+      const displayNames = bind.ids(async (page) => {
+        const loadedProducts = await products.load(page);
+        return loadShipmentDisplayNames(page.db, page.ids, loadedProducts);
+      });
       const emails = bind.ids(({ db, ids }) =>
         loadEmailsByShipmentIds(
           db,
@@ -119,6 +175,13 @@ export const shipmentScaffold = listScaffold("shipment", shipment, {
         ),
       );
       return [
+        displayNames.fields(
+          rawShipmentOut.pick({ displayName: true }),
+          (row, loaded) => ({
+            displayName:
+              loaded.get(row.id) ?? shipmentDisplayName({ name: row.name }),
+          }),
+        ),
         products.fields(
           rawShipmentOut.pick({ products: true }),
           (row, loaded) => ({

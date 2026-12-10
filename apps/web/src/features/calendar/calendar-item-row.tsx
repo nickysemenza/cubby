@@ -125,6 +125,46 @@ function CalendarBeneficiaries({
   );
 }
 
+function calendarContextLead(
+  contextMark: ReturnType<
+    typeof calendarItemPresentation
+  >["card"]["contextMark"],
+  cardImageUrl: string | undefined,
+  title: string,
+) {
+  if (!contextMark) return null;
+  if (contextMark.image && contextMark.image.url !== cardImageUrl) {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center"
+        title={contextMark.name}
+        aria-label={contextMark.name}
+      >
+        <EntityCover
+          images={[contextMark.image]}
+          entity={contextMark.entity}
+          size={12}
+          placeholder="none"
+          alt={contextMark.name}
+        />
+      </span>
+    );
+  }
+  if (
+    !contextMark.image &&
+    !title.toLowerCase().includes(contextMark.name.toLowerCase())
+  ) {
+    return <span className="shrink-0">{contextMark.name}</span>;
+  }
+  return null;
+}
+
+const TENTATIVE_CARD_CLASS = {
+  late: "rounded-sm border border-dashed border-warning/70 bg-warning-surface/35 pe-1",
+  today: "rounded-sm border border-dashed border-border bg-transparent pe-1",
+  future: "rounded-sm border border-dashed border-border bg-transparent pe-1",
+} as const;
+
 /**
  * One calendar record. The card is up to three lines: mark and title; context
  * and money; then any record gap and detail, with the record's people. The row
@@ -170,17 +210,24 @@ function CalendarItemPresentation({
       role={card.markLabel ? "img" : undefined}
     />
   );
+  const MoneyIcon = card.money?.icon;
   const money = card.money && (
     <span
       className={cn(
         // A figure never truncates ("$2…" misreads); the title yields instead.
-        "shrink-0 font-mono whitespace-nowrap tabular-nums",
+        "inline-flex shrink-0 items-center gap-0.5 font-mono whitespace-nowrap tabular-nums",
         variant === "card" ? "text-2xs" : "text-xs",
         MONEY_TONE[card.money.tone],
       )}
     >
+      {MoneyIcon && <MoneyIcon className="size-2.5 shrink-0" aria-hidden />}
       {card.money.text}
     </span>
+  );
+  const contextLead = calendarContextLead(
+    card.contextMark,
+    image?.url,
+    item.title,
   );
   const edgeProps = edge
     ? {
@@ -204,12 +251,16 @@ function CalendarItemPresentation({
           {item.title}
         </span>
         {/* Shrinks eight times faster than the title and leaves narrow columns. */}
-        {card.context && (
+        {(contextLead || card.context) && (
           <span
-            className="min-w-0 shrink-[8] truncate text-muted-foreground @max-[10rem]:hidden"
-            title={card.context}
+            className={cn(
+              "inline-flex min-w-0 shrink-[8] items-center gap-1 truncate text-muted-foreground @max-[10rem]:hidden",
+              card.contextMono && "font-mono tabular-nums",
+            )}
+            title={card.contextTitle ?? card.context ?? undefined}
           >
-            {card.context}
+            {contextLead}
+            {card.context && <span className="truncate">{card.context}</span>}
           </span>
         )}
         <span className="ms-auto flex shrink-0 items-center gap-1">
@@ -224,13 +275,18 @@ function CalendarItemPresentation({
   // truncating; context beside the money; then any gap and the detail. The
   // record's people trail whichever line comes last.
   const people = <CalendarBeneficiaries item={item} compact />;
-  const contextLine = Boolean(card.context || money);
+  const contextLine = Boolean(contextLead || card.context || money);
   const detailLine = Boolean(card.gap || card.detail);
+  const tentativeClass = card.tentative
+    ? TENTATIVE_CARD_CLASS[card.tentative]
+    : undefined;
   return (
     <span
       data-slot="calendar-item-card"
+      data-tentative={card.tentative}
       className={cn(
         "flex min-w-0 flex-1 flex-col gap-px py-1 pe-0.5",
+        tentativeClass,
         edge ? edgeProps.className : "ps-1",
       )}
       style={edgeProps.style}
@@ -245,10 +301,20 @@ function CalendarItemPresentation({
       {contextLine && (
         <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
           <span
-            className="min-w-0 flex-1 truncate"
-            title={card.context ?? undefined}
+            className="flex min-w-0 flex-1 items-center gap-1 truncate"
+            title={card.contextTitle ?? card.context ?? undefined}
           >
-            {card.context}
+            {contextLead}
+            {card.context && (
+              <span
+                className={cn(
+                  "min-w-0 truncate",
+                  card.contextMono && "font-mono tabular-nums",
+                )}
+              >
+                {card.context}
+              </span>
+            )}
           </span>
           {money}
           {!detailLine && people}
