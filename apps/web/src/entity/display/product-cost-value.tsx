@@ -4,6 +4,7 @@ import { countLabel } from "@cubby/shared/pluralize";
 
 import { formatCurrency } from "~/lib/number-format";
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import { useCellSurface } from "~/ui/data-ink/table/cell-surface";
 import {
   DENSE_WAITING_VALUE_NODE,
   WAITING_VALUE_NODE,
@@ -18,11 +19,14 @@ export function ProductCostValue({
   envelope: EntityFieldEnvelopeRead<"product", "output">["fields"]["cost"];
 }) {
   const dense = useDenseCell();
+  // A table column aligns by digit, so an item cost keeps whole-dollar cents.
+  const fixedCents = useCellSurface() === "table";
   if (envelope.result.kind === "missing")
     return dense ? DENSE_WAITING_VALUE_NODE : WAITING_VALUE_NODE;
   const cost = fieldValueOf(envelope);
   if (!cost) return <NoneValue />;
-  if (cost.kind === "item") return formatCurrency(cost.amount);
+  if (cost.kind === "item")
+    return formatCurrency(cost.amount, 2, { fixedCents });
   const explanation = `${countLabel(cost.chargeCount, "charge")}. Latest dated charge: ${cost.latestCharge === null ? "not recorded" : formatCurrency(cost.latestCharge)}. Average of positive actual charges; not a monthly rate.`;
   return (
     <LazyTooltip content={explanation} side="top">

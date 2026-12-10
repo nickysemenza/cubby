@@ -70,9 +70,7 @@ test.describe("Create Recipe - Full Flow", () => {
     ).toBeVisible();
 
     const summary = page.getByRole("region", { name: "Recipe summary" });
-    await expect(
-      summary.getByText("Cost: $5.00", { exact: true }),
-    ).toBeVisible();
+    await expect(summary.getByText("Cost: $5", { exact: true })).toBeVisible();
     await expect(
       summary.getByText("Weight: 333 g", { exact: true }),
     ).toBeVisible();

@@ -600,7 +600,9 @@ const transferPairPresenter: DecisionPresenter = {
       className: "font-mono",
       cell: (row) => {
         const judgment = parse(row);
-        return judgment ? formatCurrency(judgment.amount) : "—";
+        return judgment
+          ? formatCurrency(judgment.amount, 2, { fixedCents: true })
+          : "—";
       },
     },
     {

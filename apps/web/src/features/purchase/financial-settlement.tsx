@@ -63,20 +63,20 @@ function FinancialSettlement({
       <Row align="center" justify="between">
         <span className="text-sm text-muted-foreground">Posted</span>
         <span className="font-mono tabular-nums">
-          {formatCurrency(settlement.postedTotal)}
+          {formatCurrency(settlement.postedTotal, 2, { fixedCents: true })}
         </span>
       </Row>
       <Row align="center" justify="between">
         <span className="text-sm text-muted-foreground">Projected</span>
         <span className="font-mono tabular-nums">
-          {formatCurrency(settlement.projectedTotal)}
+          {formatCurrency(settlement.projectedTotal, 2, { fixedCents: true })}
         </span>
       </Row>
       {settlement.delta != null && (
         <Row align="center" justify="between">
           <span className="text-sm text-muted-foreground">Delta</span>
           <span className="font-mono tabular-nums">
-            {formatCurrency(settlement.delta)}
+            {formatCurrency(settlement.delta, 2, { fixedCents: true })}
           </span>
         </Row>
       )}

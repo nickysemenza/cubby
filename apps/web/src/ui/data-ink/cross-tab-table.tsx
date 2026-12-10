@@ -1,6 +1,8 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
+
 import { type CrossTabColumn, groupColumnRuns } from "./group-columns";
 import {
   bodyRule,
@@ -155,206 +157,212 @@ export function CrossTabTable<R, C>({
     : undefined;
 
   return (
-    <div className="overflow-x-auto">
-      <table
-        className={cn(
-          "border-collapse text-left",
-          layout ? "table-fixed" : "w-full",
-          className,
-        )}
-        style={tableWidth == null ? undefined : { width: tableWidth }}
-      >
-        {caption && <caption className="sr-only">{caption}</caption>}
-        {layout && (
-          <colgroup>
-            <col style={{ width: layout.rowHeader }} />
-            {columns.map((column) => (
-              <col key={column.key} style={{ width: layout.column }} />
-            ))}
-            {pinnedColumns.map((p) => (
-              <col key={p.key} style={{ width: layout.pinned }} />
-            ))}
-          </colgroup>
-        )}
-        <thead
+    <CellSurfaceProvider value="table">
+      <div className="overflow-x-auto">
+        <table
           className={cn(
-            stickyHeaderTop && ["sticky z-30", stickyHeaderTop, surfaceBg],
+            "border-collapse text-left",
+            layout ? "table-fixed" : "w-full",
+            className,
           )}
+          style={tableWidth == null ? undefined : { width: tableWidth }}
         >
-          {renderGroupHeader && (
-            <tr className="eyebrow">
-              {/* Corner outranks both sticky axes where they cross. */}
-              <th
-                aria-label="Row group"
-                className={cn(sticky, "z-20 px-2 py-1")}
-              />
-              {runs.map((run) => (
+          {caption && <caption className="sr-only">{caption}</caption>}
+          {layout && (
+            <colgroup>
+              <col style={{ width: layout.rowHeader }} />
+              {columns.map((column) => (
+                <col key={column.key} style={{ width: layout.column }} />
+              ))}
+              {pinnedColumns.map((p) => (
+                <col key={p.key} style={{ width: layout.pinned }} />
+              ))}
+            </colgroup>
+          )}
+          <thead
+            className={cn(
+              stickyHeaderTop && ["sticky z-30", stickyHeaderTop, surfaceBg],
+            )}
+          >
+            {renderGroupHeader && (
+              <tr className="eyebrow">
+                {/* Corner outranks both sticky axes where they cross. */}
                 <th
-                  key={run.columns[0]?.key ?? run.groupKey}
-                  colSpan={run.columns.length}
-                  className="border-l border-border px-2 py-1 text-left font-medium"
+                  aria-label="Row group"
+                  className={cn(sticky, "z-20 px-2 py-1")}
+                />
+                {runs.map((run) => (
+                  <th
+                    key={run.columns[0]?.key ?? run.groupKey}
+                    colSpan={run.columns.length}
+                    className="border-l border-border px-2 py-1 text-left font-medium"
+                  >
+                    {run.groupKey === undefined
+                      ? null
+                      : renderGroupHeader(run.groupKey, run.columns)}
+                  </th>
+                ))}
+                {pinnedColumns.map((p) => (
+                  <th key={p.key} aria-label={`Pinned ${p.key}`} />
+                ))}
+              </tr>
+            )}
+            <tr className={headRule}>
+              <th
+                className={cn(
+                  sticky,
+                  "z-20 px-2 font-medium",
+                  density === "compact" ? "py-1" : "py-2",
+                )}
+              >
+                {cornerLabel}
+              </th>
+              {columns.map((column) => (
+                <th
+                  key={column.key}
+                  className={cn(
+                    "px-2 text-right align-bottom font-medium",
+                    density === "compact" ? "py-1" : "py-2",
+                  )}
                 >
-                  {run.groupKey === undefined
-                    ? null
-                    : renderGroupHeader(run.groupKey, run.columns)}
+                  {renderColumnHeader(column)}
                 </th>
               ))}
               {pinnedColumns.map((p) => (
-                <th key={p.key} aria-label={`Pinned ${p.key}`} />
-              ))}
-            </tr>
-          )}
-          <tr className={headRule}>
-            <th
-              className={cn(
-                sticky,
-                "z-20 px-2 font-medium",
-                density === "compact" ? "py-1" : "py-2",
-              )}
-            >
-              {cornerLabel}
-            </th>
-            {columns.map((column) => (
-              <th
-                key={column.key}
-                className={cn(
-                  "px-2 text-right align-bottom font-medium",
-                  density === "compact" ? "py-1" : "py-2",
-                )}
-              >
-                {renderColumnHeader(column)}
-              </th>
-            ))}
-            {pinnedColumns.map((p) => (
-              <th
-                key={p.key}
-                className={cn(
-                  "px-2 text-right font-medium",
-                  density === "compact" ? "py-1" : "py-2",
-                  p.stickyRight && ["sticky z-20", p.stickyRight, surfaceBg],
-                  p.className,
-                )}
-              >
-                {p.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr
-              key={row.key}
-              className={cn(
-                rowHover &&
-                  "group/row focus-within:bg-muted/20 hover:bg-muted/20",
-                bodyRule,
-                rowClassName?.(row),
-              )}
-            >
-              {/* Sticky cells are opaque, so they can't inherit the row's
-                  hover background — they have to repaint it themselves. */}
-              <th
-                scope="row"
-                className={cn(
-                  sticky,
-                  "px-2 text-left font-medium",
-                  density === "compact" ? "py-1 text-xs" : "py-2 text-sm",
-                  rowHover &&
-                    "group-focus-within/row:bg-muted group-hover/row:bg-muted",
-                )}
-              >
-                {renderRowHeader(row)}
-              </th>
-              {columns.map((column) => {
-                const content = renderCell(row, column);
-                return (
-                  <td
-                    key={column.key}
-                    // Under `bareCells` the title belongs on the caller's own
-                    // child, alongside the classes — putting one here too would
-                    // nest two tooltips over the same pixels.
-                    title={bareCells ? undefined : cellTitle?.(row, column)}
-                    className={
-                      bareCells
-                        ? "p-0"
-                        : cn(
-                            valueCell,
-                            content == null && emptyCell,
-                            cellClassName?.(row, column),
-                          )
-                    }
-                  >
-                    {content ?? EMPTY_MARK}
-                  </td>
-                );
-              })}
-              {pinnedColumns.map((p) => (
-                <td
+                <th
                   key={p.key}
                   className={cn(
-                    // Under `bareCells` the caller's own child carries the
-                    // padding, here too — a pinned cell that kept its padding
-                    // would leave the trailing button un-clickable at its edges.
-                    bareCells ? "p-0" : cn(valueCell, p.className),
-                    p.stickyRight && ["sticky z-10", p.stickyRight, surfaceBg],
-                    p.stickyRight &&
-                      rowHover &&
-                      "group-focus-within/row:bg-muted group-hover/row:bg-muted",
+                    "px-2 text-right font-medium",
+                    density === "compact" ? "py-1" : "py-2",
+                    p.stickyRight && ["sticky z-20", p.stickyRight, surfaceBg],
+                    p.className,
                   )}
                 >
-                  {renderPinnedCell?.(row, p)}
-                </td>
+                  {p.label}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-        {footer && footer.length > 0 && (
-          <tfoot>
-            {footer.map((f) => (
+          </thead>
+          <tbody>
+            {rows.map((row) => (
               <tr
-                key={f.key}
-                className={f.emphasis === "plain" ? "eyebrow" : footRule}
+                key={row.key}
+                className={cn(
+                  rowHover &&
+                    "group/row focus-within:bg-muted/20 hover:bg-muted/20",
+                  bodyRule,
+                  rowClassName?.(row),
+                )}
               >
+                {/* Sticky cells are opaque, so they can't inherit the row's
+                  hover background — they have to repaint it themselves. */}
                 <th
                   scope="row"
                   className={cn(
                     sticky,
                     "px-2 text-left font-medium",
-                    density === "compact" ? "py-1" : "py-2",
+                    density === "compact" ? "py-1 text-xs" : "py-2 text-sm",
+                    rowHover &&
+                      "group-focus-within/row:bg-muted group-hover/row:bg-muted",
                   )}
-                  title={f.labelTitle}
                 >
-                  {f.label}
+                  {renderRowHeader(row)}
                 </th>
-                {columns.map((column, index) => (
-                  <td
-                    key={column.key}
-                    className={cn(valueCell, f.cellClassName)}
-                  >
-                    {f.cell(column.key, index)}
-                  </td>
-                ))}
+                {columns.map((column) => {
+                  const content = renderCell(row, column);
+                  return (
+                    <td
+                      key={column.key}
+                      // Under `bareCells` the title belongs on the caller's own
+                      // child, alongside the classes — putting one here too would
+                      // nest two tooltips over the same pixels.
+                      title={bareCells ? undefined : cellTitle?.(row, column)}
+                      className={
+                        bareCells
+                          ? "p-0"
+                          : cn(
+                              valueCell,
+                              content == null && emptyCell,
+                              cellClassName?.(row, column),
+                            )
+                      }
+                    >
+                      {content ?? EMPTY_MARK}
+                    </td>
+                  );
+                })}
                 {pinnedColumns.map((p) => (
                   <td
                     key={p.key}
                     className={cn(
-                      valueCell,
-                      f.cellClassName,
+                      // Under `bareCells` the caller's own child carries the
+                      // padding, here too — a pinned cell that kept its padding
+                      // would leave the trailing button un-clickable at its edges.
+                      bareCells ? "p-0" : cn(valueCell, p.className),
                       p.stickyRight && [
                         "sticky z-10",
                         p.stickyRight,
                         surfaceBg,
                       ],
+                      p.stickyRight &&
+                        rowHover &&
+                        "group-focus-within/row:bg-muted group-hover/row:bg-muted",
                     )}
                   >
-                    {f.pinnedCell?.(p.key)}
+                    {renderPinnedCell?.(row, p)}
                   </td>
                 ))}
               </tr>
             ))}
-          </tfoot>
-        )}
-      </table>
-    </div>
+          </tbody>
+          {footer && footer.length > 0 && (
+            <tfoot>
+              {footer.map((f) => (
+                <tr
+                  key={f.key}
+                  className={f.emphasis === "plain" ? "eyebrow" : footRule}
+                >
+                  <th
+                    scope="row"
+                    className={cn(
+                      sticky,
+                      "px-2 text-left font-medium",
+                      density === "compact" ? "py-1" : "py-2",
+                    )}
+                    title={f.labelTitle}
+                  >
+                    {f.label}
+                  </th>
+                  {columns.map((column, index) => (
+                    <td
+                      key={column.key}
+                      className={cn(valueCell, f.cellClassName)}
+                    >
+                      {f.cell(column.key, index)}
+                    </td>
+                  ))}
+                  {pinnedColumns.map((p) => (
+                    <td
+                      key={p.key}
+                      className={cn(
+                        valueCell,
+                        f.cellClassName,
+                        p.stickyRight && [
+                          "sticky z-10",
+                          p.stickyRight,
+                          surfaceBg,
+                        ],
+                      )}
+                    >
+                      {f.pinnedCell?.(p.key)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </CellSurfaceProvider>
   );
 }
