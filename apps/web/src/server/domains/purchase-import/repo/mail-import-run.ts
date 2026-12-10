@@ -2036,10 +2036,11 @@ const PENDING_PAGE_SIZE = 50;
 
 /**
  * Fresh Emails pack into Runs of this size, so a wave of pending mail fills
- * every coordinator slot (4 × 12) instead of trickling in one or two at a
- * time. One order's group still stays whole, up to the fifty-source cap.
+ * every coordinator slot (4 × 8) while keeping each Run well under the
+ * ten-minute capacity wait window and Cloudflare DO memory budget. One order's
+ * group still stays whole, up to the fifty-source cap.
  */
-const PENDING_ADMISSION_BATCH_SIZE = 12;
+const PENDING_ADMISSION_BATCH_SIZE = 8;
 
 /** Packs order groups into batches of `size`; a larger group keeps its own batch. */
 function packAdmissionBatches<Row>(

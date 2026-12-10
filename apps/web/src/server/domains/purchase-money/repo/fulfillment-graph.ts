@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
-import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -377,6 +377,9 @@ interface ShipmentOrderPurchaseLookup {
 /**
  * Resolves a strictly unique live `Purchase` for an explicit `orderId`
  * (optionally narrowed by `vendorId`) when owner evidence does not conflict.
+ * Matches `Purchase.orderId` directly, or—when a Shop/bank-created Purchase
+ * has no `orderId` yet—a live sibling `Shipment` already linked to that
+ * Purchase with the same `orderId` (e.g. a split shipment's second box).
  *
  * Counts ALL live Purchases matching `(vendorId?, orderId)` before checking
  * party ownership so another member's equal order is ambiguity, never a
@@ -405,7 +408,18 @@ async function findUniquePurchaseForShipmentOrder(
     .where(
       and(
         notDeleted(purchase),
-        matchingOrderIdSql(purchase.orderId, sql`${input.orderId}::text`),
+        or(
+          matchingOrderIdSql(purchase.orderId, sql`${input.orderId}::text`),
+          and(
+            isNull(purchase.orderId),
+            sql`EXISTS (
+              SELECT 1 FROM "Shipment" sibling
+              WHERE sibling."purchaseId" = ${purchase.id}
+                AND ${notDeleted("sibling")}
+                AND ${matchingOrderIdSql(sql`sibling."orderId"`, sql`${input.orderId}::text`)}
+            )`,
+          ),
+        ),
         input.vendorId ? eq(purchase.vendorId, input.vendorId) : undefined,
       ),
     )

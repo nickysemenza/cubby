@@ -2373,9 +2373,9 @@ describe("newest-first pending admission", () => {
     const [admitted] = (await importRuns()).filter(
       (row) => row.sources.length > 0,
     );
-    expect(admitted?.sources).toHaveLength(12);
+    expect(admitted?.sources).toHaveLength(8);
     expect(new Set(admitted?.sources)).toEqual(
-      new Set(mails.slice(0, 12).map((mail) => mail.id)),
+      new Set(mails.slice(0, 8).map((mail) => mail.id)),
     );
     const [oldest] = await getDb(ctx.db)
       .select({ runId: emailTable.runId, status: emailTable.status })
@@ -2418,7 +2418,7 @@ describe("newest-first pending admission", () => {
     expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
     const runs = (await importRuns()).filter((row) => row.sources.length > 0);
     expect(runs.map((row) => row.sources.length).sort((a, b) => a - b)).toEqual(
-      [3, 12],
+      [7, 8],
     );
     const holder = runs.find((row) => row.sources.includes(mails[0]!.id));
     expect(holder?.sources).toContain(mails[14]!.id);

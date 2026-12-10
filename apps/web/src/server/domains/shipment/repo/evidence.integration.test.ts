@@ -1980,4 +1980,51 @@ describe("Shipment retained evidence", () => {
       (await readShipmentTimeline(ctx.db, target.shipmentIds[0]!)).observations,
     ).toHaveLength(2);
   });
+
+  it("links a split shipment through a sibling Shipment's orderId when the Purchase has no orderId yet", async () => {
+    const merchant = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Split Merchant",
+    });
+    const orderless = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: merchant.id,
+      date: "2026-11-29",
+      orderId: null,
+    });
+    await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic box 1",
+      purchaseId: orderless.id,
+      orderId: "SYN-SPLIT-42",
+    });
+    const box2 = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic box 2",
+      purchaseId: null,
+      orderId: "SYN-SPLIT-42",
+    });
+
+    const numbered = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: merchant.id,
+      date: "2026-11-29",
+      orderId: "SYN-EXPLICIT-99",
+    });
+    await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic mismatched sibling",
+      purchaseId: numbered.id,
+      orderId: "SYN-CONFLICT-77",
+    });
+    const unlinkedConflict = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic conflict candidate",
+      purchaseId: null,
+      orderId: "SYN-CONFLICT-77",
+    });
+
+    await convergeShipmentsPage(ctx.db, null);
+
+    const rows = await getDb(ctx.db)
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(inArray(shipment.id, [box2.id, unlinkedConflict.id]));
+    const byId = new Map(rows.map((row) => [row.id, row.purchaseId]));
+    expect(byId.get(box2.id)).toBe(orderless.id);
+    expect(byId.get(unlinkedConflict.id)).toBeNull();
+  });
 });

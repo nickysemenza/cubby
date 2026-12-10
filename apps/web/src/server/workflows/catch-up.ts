@@ -17,6 +17,8 @@ import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/op
 import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
 import {
+  hasEmailReadyForMailImport,
+  hasMailImportRunCapacity,
   importPendingEmails,
   pendingAdmissionCursor,
   retainedAdmissionCursor,
@@ -140,17 +142,22 @@ const discoveryCursor = z.object({
   emailAfter: z.uuid().nullable().default(null),
   retained: retainedAdmissionCursor.nullable().default(null),
   capacityWaits: z.number().int().nonnegative().default(0),
+  deferredMail: z.boolean().default(false),
 });
 
 type DiscoveryCursor = z.infer<typeof discoveryCursor>;
 
-const startPhase = (phase: DiscoveryCursor["phase"]): DiscoveryCursor => ({
+const startPhase = (
+  phase: DiscoveryCursor["phase"],
+  deferredMail = false,
+): DiscoveryCursor => ({
   phase,
   after: null,
   pending: null,
   emailAfter: null,
   retained: null,
   capacityWaits: 0,
+  deferredMail,
 });
 
 /**
@@ -206,6 +213,7 @@ export async function discoverPurchases(
           emailAfter: mail.after,
           retained: mail.resume,
           capacityWaits: 0,
+          deferredMail: false,
         };
         if (mail.capacityReached) {
           if (cursor.capacityWaits < MAX_MAIL_CAPACITY_WAITS)
@@ -213,11 +221,13 @@ export async function discoverPurchases(
               { ...mailCursor, capacityWaits: cursor.capacityWaits + 1 },
               new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
             );
-          // The next chain resumes admission; convergence still runs now.
+          // Convergence runs now; if a slot frees before convergence finishes,
+          // the chain loops back to `pending_emails` once instead of stranding
+          // a wake that arrived while the singleton sweep slot was busy.
           log.info("Mail import capacity stayed full; continuing convergence", {
             waits: cursor.capacityWaits,
           });
-          cursor = startPhase("shipments");
+          cursor = startPhase("shipments", true);
           break;
         }
         if (mail.after || mail.resume || !mail.pending.done)
@@ -230,8 +240,12 @@ export async function discoverPurchases(
           db,
           cursor.after ? parseEntityId("shipment", cursor.after) : null,
         );
-        if (after) return page({ ...startPhase("shipments"), after });
-        cursor = startPhase("shop_orders");
+        if (after)
+          return page({
+            ...startPhase("shipments", cursor.deferredMail),
+            after,
+          });
+        cursor = startPhase("shop_orders", cursor.deferredMail);
         break;
       }
       case "shop_orders": {
@@ -240,8 +254,12 @@ export async function discoverPurchases(
           cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
           claim,
         );
-        if (after) return page({ ...startPhase("shop_orders"), after });
-        cursor = startPhase("shipment_emails");
+        if (after)
+          return page({
+            ...startPhase("shop_orders", cursor.deferredMail),
+            after,
+          });
+        cursor = startPhase("shipment_emails", cursor.deferredMail);
         break;
       }
       case "shipment_emails": {
@@ -249,21 +267,32 @@ export async function discoverPurchases(
           db,
           cursor.after ? parseEntityId("email", cursor.after) : null,
         );
-        if (after) return page({ ...startPhase("shipment_emails"), after });
-        cursor = startPhase("photo_duplicates");
+        if (after)
+          return page({
+            ...startPhase("shipment_emails", cursor.deferredMail),
+            after,
+          });
+        cursor = startPhase("photo_duplicates", cursor.deferredMail);
         break;
       }
       case "photo_duplicates": {
         const converged = await convergePhotoPurchaseDuplicatesPage(db);
         if (converged.merged > 0 && converged.remaining > 0)
-          return page(startPhase("photo_duplicates"));
-        cursor = startPhase("finance_duplicates");
+          return page(startPhase("photo_duplicates", cursor.deferredMail));
+        cursor = startPhase("finance_duplicates", cursor.deferredMail);
         break;
       }
       case "finance_duplicates": {
         const finance = await convergeFinanceDuplicatesPage(db);
         if (finance.merged > 0 && finance.remaining > 0)
-          return page(startPhase("finance_duplicates"));
+          return page(startPhase("finance_duplicates", cursor.deferredMail));
+        if (
+          cursor.deferredMail &&
+          gmailOAuthConfigured() &&
+          (await hasEmailReadyForMailImport(db)) &&
+          (await hasMailImportRunCapacity(db))
+        )
+          return page(startPhase("pending_emails", false));
         return page(null);
       }
       default: {
