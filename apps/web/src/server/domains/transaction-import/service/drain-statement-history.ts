@@ -210,6 +210,9 @@ export async function startStatementHistoryDrain(
   };
 }
 
+/** Smaller page size for AI-assisted drains so pre-warm + write stay well under Worker timeouts. */
+const AI_DRAIN_PAGE_SIZE = 50;
+
 class PriorExpensesChanged extends Error {}
 
 /**
@@ -237,6 +240,7 @@ async function prewarmDrainPage(
     maxCostMicros: input.maxCostMicros,
     spentCostMicros: spent,
     runId,
+    limit: AI_DRAIN_PAGE_SIZE,
   });
   return { prewarmed, spentMicros: spent.value - progress.aiCostMicros };
 }
@@ -277,6 +281,7 @@ export async function executeDrainStatementHistoryPage(
         standingRules: await deps.loadRules(tx),
         ...(input.ai
           ? {
+              pageSize: AI_DRAIN_PAGE_SIZE,
               aiTriage: {
                 judge: deps.judge(db, {
                   runId,

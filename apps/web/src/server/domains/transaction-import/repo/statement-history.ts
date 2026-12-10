@@ -64,7 +64,10 @@ export type HistoryReconcileOptions = Omit<
   | "preloadedAccounts"
   | "requireHistoricalAttach"
   | "pageCache"
->;
+> & {
+  /** Override the default 100-head page size (e.g. 50 for AI-assisted pages). */
+  pageSize?: number;
+};
 
 /**
  * The page predicate for one selected account: heads stored on it, heads
@@ -336,7 +339,14 @@ export async function acceptStatementHistory(
       return true;
     };
 
-    const scan = await scanHistoryPage(readBatch, visit, history.after ?? null);
+    const scan = await scanHistoryPage(
+      readBatch,
+      visit,
+      history.after ?? null,
+      reconcileOptions.pageSize
+        ? { pageSize: reconcileOptions.pageSize }
+        : undefined,
+    );
     const nextAfter = scan.nextAfter
       ? parseShortcodeFor("sourceTransactionRecord", scan.nextAfter)
       : null;
@@ -415,6 +425,7 @@ export async function acceptStatementHistory(
           : ("member" as const);
     const actorId = actor.agentId ?? actor.userId;
 
+    const { pageSize: _pageSize, ...headReconcileOptions } = reconcileOptions;
     // One prefetch serves every head's reads; reconcile keeps it in step.
     const pageCache = await loadBankReconcilePageCache(tx, heads);
     let attached = 0;
@@ -422,7 +433,7 @@ export async function acceptStatementHistory(
       heads,
       (head) =>
         reconcileBankTransaction(tx, head.observationId, {
-          ...reconcileOptions,
+          ...headReconcileOptions,
           actor,
           skipDownstream: true,
           preloadedAccounts: roster,
