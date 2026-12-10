@@ -1101,7 +1101,13 @@ fn unmapped_priced_product_does_not_borrow_a_siblings_package() {
         ],
     );
     let r = cost(
-        vec![row("pineapple", "pineapple", Some((1000.0, "g")), None, None)],
+        vec![row(
+            "pineapple",
+            "pineapple",
+            Some((1000.0, "g")),
+            None,
+            None,
+        )],
         vec![pineapple],
         vec![],
     );

@@ -779,8 +779,7 @@ impl<'a> Engine<'a> {
                     if gram.value.is_finite()
                         && gram.value > 0.1
                         && let Ok(entries) = &trio.nutrients
-                        && let Some((_, kcal, _)) =
-                            entries.iter().find(|(code, ..)| code == "208")
+                        && let Some((_, kcal, _)) = entries.iter().find(|(code, ..)| code == "208")
                         && kcal.is_finite()
                         && *kcal > 1.0
                         && (*kcal / gram.value) > 9.5
@@ -938,9 +937,9 @@ impl<'a> Engine<'a> {
         let weight = ctx.graphs.resolve(amounts, qualifier, MeasureKind::Weight);
         let mass_nutrient = |kind: MeasureKind| -> Option<ResolvedConversion> {
             let w = weight.as_ref()?;
-            let resolved =
-                ctx.graphs
-                    .resolve(std::slice::from_ref(&w.measure), None, kind)?;
+            let resolved = ctx
+                .graphs
+                .resolve(std::slice::from_ref(&w.measure), None, kind)?;
             // Only prefer mass-basis nutrition when a direct per-gram edge
             // exists (e.g. SR Legacy 100 g = 884 kcal), avoiding FDA-rounded
             // per-mL Branded shortcuts on volume lines while keeping pure
@@ -960,9 +959,8 @@ impl<'a> Engine<'a> {
             |kind| match kind {
                 MeasureKind::Weight => weight.clone(),
                 MeasureKind::Money => ctx.graphs.resolve(amounts, qualifier, kind),
-                other => {
-                    mass_nutrient(other.clone()).or_else(|| ctx.graphs.resolve(amounts, qualifier, other))
-                }
+                other => mass_nutrient(other.clone())
+                    .or_else(|| ctx.graphs.resolve(amounts, qualifier, other)),
             },
             ctx.cheapest_money(amounts, qualifier),
         );
