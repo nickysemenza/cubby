@@ -20,8 +20,7 @@ import {
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import { minorToMoney, moneyToMinor } from "@cubby/shared";
-import { and, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { and, eq, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { capitalize, sortBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -40,11 +39,10 @@ import {
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import {
+  expense,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
@@ -1052,18 +1050,15 @@ export async function updateFinancialTransactions(
       );
     const beforeRows = new Map(
       (
-        await getRelationalDb(tx).query.financialTransaction.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  inArray(financialTransaction.id, ids),
-                  notDeleted(financialTransaction),
-                ),
-              ),
-          },
-        })
+        await tx
+          .select()
+          .from(financialTransaction)
+          .where(
+            and(
+              inArray(financialTransaction.id, ids),
+              notDeleted(financialTransaction),
+            ),
+          )
       ).map((row) => [row.id, transactionDollars(row)]),
     );
     const befores = updates.map(({ shortcode }, index) => {
@@ -1088,18 +1083,16 @@ export async function updateFinancialTransactions(
           "income",
         ].includes(data.kind)
       ) {
-        const liveBooking = await getRelationalDb(tx).query.expense.findFirst({
-          where: {
-            RAW: (expense, { eq }) =>
-              relationalSql(
-                expense,
-                and(
-                  eq(expense.bookingTransactionCode, shortcode),
-                  notDeleted(expense),
-                ),
-              ),
-          },
-        });
+        const [liveBooking] = await tx
+          .select()
+          .from(expense)
+          .where(
+            and(
+              eq(expense.bookingTransactionCode, shortcode),
+              notDeleted(expense),
+            ),
+          )
+          .limit(1);
         if (liveBooking)
           throw createAppError(
             "CONSTRAINT_VIOLATION",

@@ -67,7 +67,6 @@ import {
   sql,
   type SQLWrapper,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -89,10 +88,8 @@ import { galleryBinding, touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   entityAttachment,
@@ -811,19 +808,17 @@ export const reclassifyPurchaseDocument = async (
   const imageId = await resolveOrThrow(db, "image", input.imageId);
   await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
-    const before = await getRelationalDb(tx).query.entityAttachment.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(entityAttachment.entityId, id),
-              eq(entityAttachment.imageId, imageId),
-              notDeleted(entityAttachment),
-            ),
-          ),
-      },
-    });
+    const [before] = await tx
+      .select()
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, id),
+          eq(entityAttachment.imageId, imageId),
+          notDeleted(entityAttachment),
+        ),
+      )
+      .limit(1);
     if (!before) {
       throw createAppError(
         "IMAGE_NOT_FOUND",
@@ -1100,15 +1095,11 @@ export const updatePurchase = defineMutationWriter({
 
     await withTransaction(db, async (tx) => {
       await acquireMoneyLock(tx);
-      const before = await getRelationalDb(tx).query.purchase.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(eq(purchase.id, id), notDeleted(purchase)),
-            ),
-        },
-      });
+      const [before] = await tx
+        .select()
+        .from(purchase)
+        .where(and(eq(purchase.id, id), notDeleted(purchase)))
+        .limit(1);
       if (!before) {
         throw createAppError("PURCHASE_NOT_FOUND", `Purchase not found: ${id}`);
       }
@@ -1305,16 +1296,11 @@ export const linkExpensesToPurchase = async (
 
   await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
-    const target = await getRelationalDb(tx).query.purchase.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(purchase.id, purchaseId), notDeleted(purchase)),
-          ),
-      },
-      columns: { id: true },
-    });
+    const [target] = await tx
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+      .limit(1);
     if (!target) {
       throw createAppError(
         "PURCHASE_NOT_FOUND",
@@ -1322,16 +1308,14 @@ export const linkExpensesToPurchase = async (
       );
     }
 
-    const before = await getRelationalDb(tx).query.expense.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(expense.id, expenseIds), notDeleted(expense)),
-          ),
-      },
-      columns: { id: true, productId: true, purchaseId: true },
-    });
+    const before = await tx
+      .select({
+        id: expense.id,
+        productId: expense.productId,
+        purchaseId: expense.purchaseId,
+      })
+      .from(expense)
+      .where(and(inArray(expense.id, expenseIds), notDeleted(expense)));
     if (before.length === 0) return;
 
     await updatePurchaseEventWhere(
@@ -1495,15 +1479,11 @@ export const splitExpense = async (
     db,
     async (tx) => {
       await acquireMoneyLock(tx);
-      const original = await getRelationalDb(tx).query.expense.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(eq(expense.id, expenseId), notDeleted(expense)),
-            ),
-        },
-      });
+      const [original] = await tx
+        .select()
+        .from(expense)
+        .where(and(eq(expense.id, expenseId), notDeleted(expense)))
+        .limit(1);
       if (!original) {
         throw createAppError(
           "EXPENSE_NOT_FOUND",
@@ -1933,15 +1913,10 @@ const validatePurchaseItemInheritance = async (
   tx: DrizzleTransaction,
   purchaseIds: PurchaseId[],
 ) => {
-  const rows = await getRelationalDb(tx).query.expense.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)),
-        ),
-    },
-  });
+  const rows = await tx
+    .select()
+    .from(expense)
+    .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)));
   for (const row of rows) await validateExpenseInheritance(tx, row);
 };
 
@@ -2238,46 +2213,34 @@ const moveChargeAllocations = async (
   survivorId: PurchaseId,
   actor: ActorContext,
 ) => {
-  const movingAllocations = await getRelationalDb(
-    tx,
-  ).query.financialTransactionAllocation.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(financialTransactionAllocation.purchaseId, deadId),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
-    },
-    columns: {
-      id: true,
-      transactionId: true,
-      amountMinor: true,
-      confirmsMerchant: true,
-    },
-  });
-  const survivorAllocations = await getRelationalDb(
-    tx,
-  ).query.financialTransactionAllocation.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(financialTransactionAllocation.purchaseId, survivorId),
-            notDeleted(financialTransactionAllocation),
-          ),
-        ),
-    },
-    columns: {
-      id: true,
-      transactionId: true,
-      amountMinor: true,
-      confirmsMerchant: true,
-    },
-  });
+  const movingAllocations = await tx
+    .select({
+      id: financialTransactionAllocation.id,
+      transactionId: financialTransactionAllocation.transactionId,
+      amountMinor: financialTransactionAllocation.amountMinor,
+      confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+    })
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, deadId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  const survivorAllocations = await tx
+    .select({
+      id: financialTransactionAllocation.id,
+      transactionId: financialTransactionAllocation.transactionId,
+      amountMinor: financialTransactionAllocation.amountMinor,
+      confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+    })
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.purchaseId, survivorId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
   const survivorByTransaction = new Map(
     survivorAllocations.map((row) => [row.transactionId, row]),
   );
@@ -2326,19 +2289,16 @@ const moveChargeImages = async (
   deadId: PurchaseId,
   survivorId: PurchaseId,
 ) => {
-  const rows = await getRelationalDb(tx).query.entityAttachment.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityAttachment.entityId, deadId),
-            notDeleted(entityAttachment),
-          ),
-        ),
-    },
-    columns: { imageId: true, sortOrder: true, documentKind: true },
-  });
+  const rows = await tx
+    .select({
+      imageId: entityAttachment.imageId,
+      sortOrder: entityAttachment.sortOrder,
+      documentKind: entityAttachment.documentKind,
+    })
+    .from(entityAttachment)
+    .where(
+      and(eq(entityAttachment.entityId, deadId), notDeleted(entityAttachment)),
+    );
   if (rows.length === 0) return;
   await tx
     .insert(entityAttachment)
@@ -2506,19 +2466,15 @@ export const foldChargeContents = async (
   // Touch affected records for cache freshness, not quality invalidation.
   const movedExpenseProducts =
     moved.length > 0
-      ? await getRelationalDb(tx).query.expense.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                inArray(
-                  expense.id,
-                  moved.map((id) => parseEntityId("expense", id)),
-                ),
-              ),
-          },
-          columns: { productId: true },
-        })
+      ? await tx
+          .select({ productId: expense.productId })
+          .from(expense)
+          .where(
+            inArray(
+              expense.id,
+              moved.map((id) => parseEntityId("expense", id)),
+            ),
+          )
       : [];
   await touchUpdatedAt(tx, purchase, [survivorId]);
   await touchUpdatedAt(
@@ -2617,19 +2573,17 @@ export const mergePurchases = async (
       "Purchase",
     );
 
-    const rows = await getRelationalDb(tx).query.purchase.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(purchase.id, [keepId, ...losers]),
-              notDeleted(purchase),
-            ),
-          ),
-      },
-      columns: { id: true, vendorId: true, orderId: true, notes: true },
-    });
+    const rows = await tx
+      .select({
+        id: purchase.id,
+        vendorId: purchase.vendorId,
+        orderId: purchase.orderId,
+        notes: purchase.notes,
+      })
+      .from(purchase)
+      .where(
+        and(inArray(purchase.id, [keepId, ...losers]), notDeleted(purchase)),
+      );
 
     const keeper = rows.find((r) => r.id === keepId);
     if (!keeper) {

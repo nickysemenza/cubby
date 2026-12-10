@@ -8,14 +8,11 @@ import {
 import { rawSourceTransactionRecordOut } from "@cubby/schemas/source-transaction-record-raw-read";
 import { rawTransactionImportOut } from "@cubby/schemas/transaction-import-raw-read";
 import { eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { TEST_ACTOR } from "tooling/test/test-setup";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
@@ -104,22 +101,16 @@ export async function createFinancialEvidenceFixture(
   );
   const batchId = receipt.batchId;
   if (!batchId) throw new Error("Synthetic evidence import missing");
-  const record = await getRelationalDb(
-    db,
-  ).query.sourceTransactionRecord.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(sourceTransactionRecord.batchId, batchId)),
-    },
-  });
-  const collection = await getRelationalDb(
-    db,
-  ).query.transactionImport.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(transactionImport.id, batchId)),
-    },
-  });
+  const [record] = await getDb(db)
+    .select()
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.batchId, batchId))
+    .limit(1);
+  const [collection] = await getDb(db)
+    .select()
+    .from(transactionImport)
+    .where(eq(transactionImport.id, batchId))
+    .limit(1);
   if (!record || !collection)
     throw new Error("Synthetic evidence graph missing");
   return { record, collection };

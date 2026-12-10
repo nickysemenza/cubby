@@ -20,7 +20,6 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import {
@@ -39,11 +38,9 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
@@ -566,13 +563,11 @@ export const createFinancialAccount = defineMutationWriter({
             "An inventory owner default requires an individual account owner.",
           );
         }
-        const party = await getRelationalDb(tx).query.ledgerParty.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(ledgerParty.id, resolvedLedgerPartyId)),
-          },
-          columns: { kind: true },
-        });
+        const [party] = await tx
+          .select({ kind: ledgerParty.kind })
+          .from(ledgerParty)
+          .where(eq(ledgerParty.id, resolvedLedgerPartyId))
+          .limit(1);
         if (party?.kind !== "member") {
           throw createAppError(
             "CONSTRAINT_VIOLATION",
@@ -699,19 +694,18 @@ export const updateFinancialAccount = defineMutationWriter({
         const effectivePartyId =
           ledgerPartyId === undefined ? before.ledgerPartyId : ledgerPartyId;
         const party = effectivePartyId
-          ? await getRelationalDb(tx).query.ledgerParty.findFirst({
-              where: {
-                RAW: (table: PgTable) =>
-                  relationalSql(
-                    table,
-                    and(
-                      eq(ledgerParty.id, effectivePartyId),
-                      notDeleted(ledgerParty),
-                    ),
+          ? (
+              await tx
+                .select({ kind: ledgerParty.kind })
+                .from(ledgerParty)
+                .where(
+                  and(
+                    eq(ledgerParty.id, effectivePartyId),
+                    notDeleted(ledgerParty),
                   ),
-              },
-              columns: { kind: true },
-            })
+                )
+                .limit(1)
+            )[0]
           : null;
         if (party?.kind !== "member") {
           throw createAppError(
