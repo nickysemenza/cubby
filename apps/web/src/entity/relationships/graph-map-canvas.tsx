@@ -9,6 +9,7 @@ import {
   type Connection,
   MarkerType,
   type NodeChange,
+  type OnSelectionChangeParams,
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
@@ -278,7 +279,10 @@ export function GraphMapCanvas({
   pinnedRef.current = pinnedSet;
   const clearUnpinnedOnNextLayoutRef = useRef(false);
 
-  const workerRef = useRef<Worker | null>(null);
+  // State, not a ref: React can re-run the worker effect (for example when a
+  // Suspense boundary reveals again), and the replacement worker must get the
+  // current layout job even though the layout signature did not change.
+  const [layoutWorker, setLayoutWorker] = useState<Worker | null>(null);
   const requestID = useRef(0);
   const flowRef = useRef<ReactFlowInstance<
     GraphCanvasFlowNode,
@@ -570,9 +574,9 @@ export function GraphMapCanvas({
 
   // Persistent Web Worker lifecycle — created once per mount, never torn down on reorganize!
   useEffect(() => {
-    let layoutWorker: Worker;
+    let worker: Worker;
     try {
-      layoutWorker = new Worker(
+      worker = new Worker(
         new URL("./graph-map-layout.worker.ts", import.meta.url),
         { type: "module" },
       );
@@ -581,8 +585,8 @@ export function GraphMapCanvas({
       setLayingOut(false);
       return;
     }
-    workerRef.current = layoutWorker;
-    layoutWorker.addEventListener("message", (event: MessageEvent<unknown>) => {
+    setLayoutWorker(worker);
+    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
       const result = graphMapLayoutOutputSchema.safeParse(event.data);
       if (!result.success || result.data.revision !== requestID.current) return;
       setPositions(result.data.positions);
@@ -592,15 +596,15 @@ export function GraphMapCanvas({
       setError(null);
       setReady(true);
     });
-    layoutWorker.addEventListener("error", (event) => {
+    worker.addEventListener("error", (event) => {
       setError(
         event.error ?? new Error(event.message || "Graph layout worker failed"),
       );
       setLayingOut(false);
     });
     return () => {
-      layoutWorker.terminate();
-      workerRef.current = null;
+      worker.terminate();
+      setLayoutWorker(null);
     };
   }, [camera]);
 
@@ -692,18 +696,26 @@ export function GraphMapCanvas({
     collapsedGroups,
   ]);
 
-  const lastSignatureRef = useRef<string>("");
-  const lastLayoutTriggerRef = useRef<number>(-1);
+  const lastPostedRef = useRef<{
+    worker: Worker;
+    signature: string;
+    trigger: number;
+  } | null>(null);
 
   useEffect(() => {
-    if (!workerRef.current) return;
+    if (!layoutWorker) return;
+    const last = lastPostedRef.current;
     if (
-      lastSignatureRef.current === layoutDescriptor.signature &&
-      lastLayoutTriggerRef.current === layoutTrigger
+      last?.worker === layoutWorker &&
+      last.signature === layoutDescriptor.signature &&
+      last.trigger === layoutTrigger
     )
       return;
-    lastSignatureRef.current = layoutDescriptor.signature;
-    lastLayoutTriggerRef.current = layoutTrigger;
+    lastPostedRef.current = {
+      worker: layoutWorker,
+      signature: layoutDescriptor.signature,
+      trigger: layoutTrigger,
+    };
 
     let previousPositions = positionsRef.current;
     if (clearUnpinnedOnNextLayoutRef.current) {
@@ -718,7 +730,7 @@ export function GraphMapCanvas({
 
     requestID.current++;
     setLayingOut(true);
-    workerRef.current?.postMessage(
+    layoutWorker.postMessage(
       {
         revision: requestID.current,
         mode: layoutMode,
@@ -729,7 +741,7 @@ export function GraphMapCanvas({
       },
       { transfer: [] },
     );
-  }, [layoutDescriptor, layoutMode, layoutTrigger]);
+  }, [layoutDescriptor, layoutMode, layoutTrigger, layoutWorker]);
 
   // Compute interaction state (hover spotlight, isolation, search spotlight, lens scales).
   const interactionState = useMemo<GraphCanvasInteractionState>(() => {
@@ -1021,6 +1033,18 @@ export function GraphMapCanvas({
 
     return [...relationshipEdges, ...stemEdges];
   }, [edges, groups, positions, selectedEdge, pathEdgeSteps]);
+
+  // React Flow re-runs its selection listener whenever this callback's identity
+  // changes, so an inline handler that sets parent state loops forever.
+  const handleSelectionChange = useCallback(
+    ({ nodes: selectedFlowNodes }: OnSelectionChangeParams) => {
+      const recordIds = selectedFlowNodes
+        .filter((item) => item.type === "record")
+        .map((item) => item.id);
+      onSelectionChangeNodes?.(recordIds);
+    },
+    [onSelectionChangeNodes],
+  );
 
   // Camera navigation helpers.
   const centerSelection = useCallback(() => {
@@ -1371,12 +1395,7 @@ export function GraphMapCanvas({
             if (selection?.type === "select") onSelectEdge(selection.id);
           }}
           onConnect={handleConnect}
-          onSelectionChange={({ nodes: selectedFlowNodes }) => {
-            const recordIds = selectedFlowNodes
-              .filter((item) => item.type === "record")
-              .map((item) => item.id);
-            onSelectionChangeNodes?.(recordIds);
-          }}
+          onSelectionChange={handleSelectionChange}
           onPaneClick={() => {
             setIsolatedNodeId(undefined);
             onSelectEdge(undefined);
