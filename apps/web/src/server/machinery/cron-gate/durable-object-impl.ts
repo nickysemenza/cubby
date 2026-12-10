@@ -27,16 +27,10 @@ import type {
 const DEFAULT_MAX_SLOTS = 4;
 const DEFAULT_LEASE_MS = 10 * 60_000;
 
-// Slot keys are `slot:<pool>:<holder>`. Prefix scans use an indexed half-open
-// key range instead of `LIKE`, which SQLite rejects as "pattern too complex"
-// for long keys and which would treat `%`/`_` in a pool name as wildcards.
-// `;` is the code point after `:`, so `[prefix:, prefix;)` covers the prefix.
-const SLOT_KEY_PREFIX = "slot:";
-const SLOT_KEY_PREFIX_END = "slot;";
-
-function poolSlotKeyRange(pool: string): readonly [string, string] {
-  return [`slot:${pool}:`, `slot:${pool};`];
-}
+// Leases once lived in `cron_state` under `slot:<pool>:<holder>` keys; the
+// `[slot:, slot;)` half-open range (`;` follows `:`) names those legacy rows.
+const LEGACY_SLOT_KEY_PREFIX = "slot:";
+const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
 
 const HOURLY_JOBS: readonly CronGateJobKey[] = ["mailbox-discovery"];
 const TWICE_DAILY_JOBS: readonly CronGateJobKey[] = [
@@ -108,6 +102,14 @@ const SCHEMA_SQL = [
     expires_at_ms INTEGER,
     updated_at_ms INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS slot_lease (
+    pool TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    lease_token TEXT NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (pool, holder)
+  )`,
   `CREATE TABLE IF NOT EXISTS sweep_progress (
     pool TEXT PRIMARY KEY,
     started_at_ms INTEGER NOT NULL,
@@ -117,6 +119,12 @@ const SCHEMA_SQL = [
     updated_at_ms INTEGER NOT NULL
   )`,
 ];
+
+type SlotLeaseRow = {
+  holder: string;
+  lease_token: string;
+  expires_at_ms: number;
+};
 
 type SweepProgressRow = {
   pool: string;
@@ -141,7 +149,8 @@ function asJobStatus(value: string | null): "ok" | "error" | "running" | null {
  * Thin Durable Object implementation replacing HouseholdMachineryDO, RunDO,
  * and ProviderGateDO (ADR 0036). Holds two SQLite tables:
  * - `gate_state`: per-provider backoff and rate-limit deadlines
- * - `cron_state`: daytime job dispatch slots, last-run status, and slot leases
+ * - `cron_state`: daytime job dispatch slots and last-run status
+ * - `slot_lease`: token-owned concurrency leases per pool and holder
  */
 export class CronGateDurableObjectImpl implements CronGateRpc {
   private initialized = false;
@@ -151,6 +160,12 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   private ensureSchema(): void {
     if (this.initialized) return;
     for (const statement of SCHEMA_SQL) this.sql.exec(statement);
+    // Legacy `cron_state` leases carry no token; they are short-lived, so drop them.
+    this.sql.exec(
+      `DELETE FROM cron_state WHERE key >= ? AND key < ?`,
+      LEGACY_SLOT_KEY_PREFIX,
+      LEGACY_SLOT_KEY_PREFIX_END,
+    );
     this.initialized = true;
   }
 
@@ -337,54 +352,60 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   }
 
   private pruneExpiredSlots(pool: string, nowMs: number): void {
-    const [from, to] = poolSlotKeyRange(pool);
     this.sql.exec(
-      `DELETE FROM cron_state WHERE key >= ? AND key < ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?`,
-      from,
-      to,
+      `DELETE FROM slot_lease WHERE pool = ? AND expires_at_ms <= ?`,
+      pool,
       nowMs,
     );
   }
 
-  private listPoolSlots(pool: string): CronRow[] {
-    const [from, to] = poolSlotKeyRange(pool);
+  private listPoolSlots(pool: string): SlotLeaseRow[] {
     return [
-      ...this.sql.exec<CronRow>(
-        `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, expires_at_ms, updated_at_ms
-         FROM cron_state WHERE key >= ? AND key < ?`,
-        from,
-        to,
+      ...this.sql.exec<SlotLeaseRow>(
+        `SELECT holder, lease_token, expires_at_ms FROM slot_lease WHERE pool = ?`,
+        pool,
       ),
     ];
   }
 
+  /**
+   * Leases are non-reentrant: a holder with a live lease under another token
+   * is refused `already_held`, so a duplicate delivery never shares (or
+   * frees) the lease its twin is working under. Acquiring again with the
+   * held token renews it, which keeps an RPC retry idempotent.
+   */
   async acquireSlot(
     pool: string,
     holderId: string,
+    leaseToken: string,
     options?: CronGateSlotOptions,
   ): Promise<CronGateSlotResult> {
     this.ensureSchema();
     const now = options?.nowMs ?? Date.now();
     const maxSlots = options?.maxSlots ?? DEFAULT_MAX_SLOTS;
     const leaseMs = options?.leaseMs ?? DEFAULT_LEASE_MS;
-    const slotKey = `slot:${pool}:${holderId}`;
 
     this.pruneExpiredSlots(pool, now);
     const active = this.listPoolSlots(pool);
-    const alreadyHeld = active.some((row) => row.key === slotKey);
+    const held = active.find((row) => row.holder === holderId);
 
-    if (!alreadyHeld && active.length >= maxSlots) {
+    if (held && held.lease_token !== leaseToken) {
+      return {
+        acquired: false,
+        reason: "already_held",
+        activeCount: active.length,
+        earliestExpiryMs: held.expires_at_ms,
+      };
+    }
+    if (!held && active.length >= maxSlots) {
       let earliestExpiryMs: number | null = null;
       for (const row of active) {
-        if (
-          row.expires_at_ms !== null &&
-          (earliestExpiryMs === null || row.expires_at_ms < earliestExpiryMs)
-        ) {
+        if (earliestExpiryMs === null || row.expires_at_ms < earliestExpiryMs)
           earliestExpiryMs = row.expires_at_ms;
-        }
       }
       return {
         acquired: false,
+        reason: "pool_full",
         activeCount: active.length,
         earliestExpiryMs,
       };
@@ -392,12 +413,14 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
 
     const expiresAtMs = now + leaseMs;
     this.sql.exec(
-      `INSERT INTO cron_state (key, expires_at_ms, updated_at_ms)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET
+      `INSERT INTO slot_lease (pool, holder, lease_token, expires_at_ms, updated_at_ms)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(pool, holder) DO UPDATE SET
          expires_at_ms = excluded.expires_at_ms,
          updated_at_ms = excluded.updated_at_ms`,
-      slotKey,
+      pool,
+      holderId,
+      leaseToken,
       expiresAtMs,
       now,
     );
@@ -423,18 +446,34 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     }
     return {
       acquired: true,
-      activeCount: alreadyHeld ? active.length : active.length + 1,
+      activeCount: held ? active.length : active.length + 1,
       expiresAtMs,
     };
   }
 
-  async releaseSlot(pool: string, holderId: string): Promise<void> {
+  /** Release only the lease `leaseToken` names; a stale or duplicate caller frees nothing. */
+  async releaseSlot(
+    pool: string,
+    holderId: string,
+    leaseToken: string,
+  ): Promise<boolean> {
     this.ensureSchema();
+    const [held] = [
+      ...this.sql.exec<{ holder: string }>(
+        `SELECT holder FROM slot_lease WHERE pool = ? AND holder = ? AND lease_token = ?`,
+        pool,
+        holderId,
+        leaseToken,
+      ),
+    ];
+    if (!held) return false;
     this.sql.exec(
-      `DELETE FROM cron_state WHERE key = ?`,
-      `slot:${pool}:${holderId}`,
+      `DELETE FROM slot_lease WHERE pool = ? AND holder = ?`,
+      pool,
+      holderId,
     );
     this.sql.exec(`DELETE FROM sweep_progress WHERE pool = ?`, pool);
+    return true;
   }
 
   async activeSlotCount(pool: string, nowMs?: number): Promise<number> {
@@ -479,12 +518,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   async status(nowMs?: number): Promise<CronGateStatus> {
     this.ensureSchema();
     const now = nowMs ?? Date.now();
-    this.sql.exec(
-      `DELETE FROM cron_state WHERE key >= ? AND key < ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?`,
-      SLOT_KEY_PREFIX,
-      SLOT_KEY_PREFIX_END,
-      now,
-    );
+    this.sql.exec(`DELETE FROM slot_lease WHERE expires_at_ms <= ?`, now);
     const gates = [
       ...this.sql.exec<GateRow>(
         `SELECT provider, status, streak, blocked_until_ms, upstream_429_count, updated_at_ms
@@ -521,11 +555,10 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     });
 
     const activeSlots: Record<string, number> = {};
-    for (const row of cronRows) {
-      if (!row.key.startsWith("slot:")) continue;
-      const pool = row.key.slice("slot:".length).split(":")[0];
-      if (!pool) continue;
-      activeSlots[pool] = (activeSlots[pool] ?? 0) + 1;
+    for (const row of this.sql.exec<{ pool: string; count: number }>(
+      `SELECT pool, count(*) AS count FROM slot_lease GROUP BY pool`,
+    )) {
+      activeSlots[row.pool] = row.count;
     }
 
     // A chain whose lease lapsed without a release keeps no live progress.

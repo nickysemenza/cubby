@@ -67,7 +67,9 @@ export type PurchaseCoordinatorClaim = {
 export type CoordinatorPage =
   | { state: "idle" }
   | { state: "daylight" | "checkpoint" }
-  | { state: "waiting"; at: number };
+  | { state: "waiting"; at: number }
+  /** Another `work` page is already running on this object; this call did nothing. */
+  | { state: "busy" };
 
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {

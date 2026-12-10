@@ -10,6 +10,7 @@ import type {
   CronGateProviderOutcome,
   CronGateProviderState,
   CronGateRpc,
+  CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
   CronGateTickResult,
@@ -60,13 +61,18 @@ export class CronGateDurableObject
   async acquireSlot(
     pool: string,
     holderId: string,
-    options?: { maxSlots?: number; leaseMs?: number; nowMs?: number },
+    leaseToken: string,
+    options?: CronGateSlotOptions,
   ): Promise<CronGateSlotResult> {
-    return this.impl.acquireSlot(pool, holderId, options);
+    return this.impl.acquireSlot(pool, holderId, leaseToken, options);
   }
 
-  async releaseSlot(pool: string, holderId: string): Promise<void> {
-    return this.impl.releaseSlot(pool, holderId);
+  async releaseSlot(
+    pool: string,
+    holderId: string,
+    leaseToken: string,
+  ): Promise<boolean> {
+    return this.impl.releaseSlot(pool, holderId, leaseToken);
   }
 
   async activeSlotCount(pool: string, nowMs?: number): Promise<number> {

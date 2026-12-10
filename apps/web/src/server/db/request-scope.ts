@@ -22,16 +22,44 @@ const log = createLogger("db");
 export const getRequestDbScope = (): RequestDatabaseRuntimeScope | undefined =>
   requestDbStore.getStore();
 
-async function closeScope(holder: RequestDatabaseRuntimeScope) {
-  holder.closed = true;
+async function closeRuntimes(
+  runtimes: RequestDatabaseRuntimeScope["runtimes"],
+) {
   const closed = await Promise.allSettled(
-    Object.values(holder.runtimes).map((runtime) => runtime.close?.()),
+    Object.values(runtimes).map((runtime) => runtime.close?.()),
   );
   for (const result of closed) {
     if (result.status === "rejected")
       log.error("Failed closing database pool", { error: result.reason });
   }
 }
+
+async function closeScope(holder: RequestDatabaseRuntimeScope) {
+  holder.closed = true;
+  await closeRuntimes(holder.runtimes);
+}
+
+/**
+ * Run a long non-database await (a Durable Object RPC, a model send) without
+ * holding the background invocation's pool: its idle sockets close now, and
+ * the scope's next query lazily opens a fresh pool. A client a concurrent
+ * task has checked out finishes its work before its socket closes. Outside a
+ * background scope, `fn` simply runs.
+ */
+export const withInvocationDbReleased = async <T>(
+  fn: () => Promise<T>,
+): Promise<T> => {
+  const active = requestDbStore.getStore();
+  if (!active || active.closed || active.kind !== "background") return fn();
+  const released = active.runtimes;
+  active.runtimes = {};
+  const closing = closeRuntimes(released);
+  try {
+    return await fn();
+  } finally {
+    await closing;
+  }
+};
 
 /**
  * Run a request with per-request strong and bounded-stale database bindings.

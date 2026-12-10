@@ -24,7 +24,9 @@ import {
   shopSyncInput,
 } from "@cubby/schemas/run-fields";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
+import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
+import * as Sentry from "@sentry/cloudflare";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -41,12 +43,16 @@ import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
+import { withInvocationDbReleased } from "~/server/db/request-scope";
 import {
   run as runTable,
   shopOrder,
   shopSyncWindowReceipt,
 } from "~/server/db/schema";
-import type { PurchaseCoordinatorClaim } from "~/server/domains/purchase-agent/service/environment";
+import type {
+  CoordinatorPage,
+  PurchaseCoordinatorClaim,
+} from "~/server/domains/purchase-agent/service/environment";
 import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
 import {
   readRun,
@@ -54,6 +60,7 @@ import {
   type RunRow,
 } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
+import { markRunFailed } from "~/server/domains/run/repo/run-control";
 import { withRunPage } from "~/server/domains/run/repo/run-page";
 import {
   scheduledSweepAhead,
@@ -111,9 +118,15 @@ import {
 const log = createLogger("workflows.runs.step-executor");
 
 const AI_GATEWAY_PROVIDER = "ai:gateway";
-const MAIL_IMPORT_SLOT_POOL = "mail_import";
-const MAIL_IMPORT_MAX_SLOTS = 4;
-const MAIL_IMPORT_SLOT_LEASE_MS = 180_000;
+/** One pool for every coordinator purpose (`mail_import`, `photo_inventory`). */
+const COORDINATOR_SLOT_POOL = "coordinator";
+const MAX_COORDINATOR_SLOTS = 4;
+const COORDINATOR_SLOT_LEASE_MS = 180_000;
+/** Consecutive failed coordinator pages before the Run fails. */
+const MAX_COORDINATOR_ATTEMPTS = 8;
+/** Backoff before the nth retry of a failed coordinator page: 15s, 30s, 60s, then 120s. */
+const coordinatorRetryDelaySeconds = (failures: number) =>
+  15 * 2 ** Math.min(Math.max(failures - 1, 0), 3);
 const SLOT_UNAVAILABLE_FALLBACK_SECONDS = 15;
 const COORDINATOR_SEND_WINDOW_MS = 120_000;
 const SWEEP_TURN_DELAY_SECONDS = 60;
@@ -141,6 +154,16 @@ export type ExecuteRunStepJobResult =
 const progressAttemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
 });
+
+const coordinatorFailuresSchema = z.object({
+  coordinatorFailures: z.number().int().nonnegative(),
+});
+
+function coordinatorFailuresOf(progress: unknown): number {
+  return (
+    coordinatorFailuresSchema.safeParse(progress).data?.coordinatorFailures ?? 0
+  );
+}
 
 const discoveryStepProgressSchema = z.object({
   discoveryStepCursor: z.json().nullable().optional(),
@@ -343,6 +366,75 @@ async function handleProviderDelayError(
   };
 }
 
+/**
+ * Count one failed coordinator page on its Run's live generation. Below
+ * `MAX_COORDINATOR_ATTEMPTS` the step retries itself with backoff (acked, so
+ * the queue never redelivers a twin); at the cap the Run fails.
+ */
+async function recordCoordinatorFailure(
+  db: Database,
+  row: RunRow,
+  purpose: "mail_import" | "photo_inventory",
+  error: unknown,
+): Promise<ExecuteRunStepJobResult> {
+  const [counted] = await getDb(db)
+    .update(runTable)
+    .set({
+      progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('coordinatorFailures', coalesce((${runTable.progress}->>'coordinatorFailures')::int, 0) + 1)`,
+    })
+    .where(
+      and(
+        eq(runTable.id, row.id),
+        eq(runTable.status, "running"),
+        row.dispatchEventId === null
+          ? isNull(runTable.dispatchEventId)
+          : eq(runTable.dispatchEventId, row.dispatchEventId),
+      ),
+    )
+    .returning({
+      failures: sql<number>`(${runTable.progress}->>'coordinatorFailures')::int`,
+    });
+  if (!counted) {
+    // The Run ended or moved to another generation while this page failed.
+    return { status: "skipped", detail: "coordinator_failure_superseded" };
+  }
+  const failures = counted.failures;
+  log.warn("coordinator page failed", {
+    runId: row.id,
+    purpose,
+    failures,
+    error: getErrorMessage(error),
+  });
+  Sentry.withScope((scope) => {
+    scope.setTag("cubby.run.purpose", purpose);
+    scope.setContext("coordinator", { runId: row.id, failures });
+    Sentry.captureException(error);
+  });
+  if (failures >= MAX_COORDINATOR_ATTEMPTS) {
+    // The detail names no raw error: a transient-looking one would make the
+    // Mail import lifecycle spawn a successor and restart the ladder.
+    const { failed } = await markRunFailed(db, {
+      runId: row.id,
+      failureCode: "coordinator_retry_exhausted",
+      detail: `Coordinator page failed ${failures} consecutive times`,
+      dispatchEventId: row.dispatchEventId,
+    });
+    if (!failed)
+      return { status: "skipped", detail: "coordinator_failure_superseded" };
+    return {
+      status: "terminal",
+      runStatus: "failed",
+      detail: "coordinator_retry_exhausted",
+    };
+  }
+  const delaySeconds = coordinatorRetryDelaySeconds(failures);
+  await requeueRunStep(row.id, purpose, {
+    delaySeconds,
+    reason: "coordinator_retry",
+  });
+  return { status: "waiting", delaySeconds, detail: "coordinator_retry" };
+}
+
 async function executeCoordinatorStep(
   db: Database,
   row: RunRow,
@@ -352,32 +444,32 @@ async function executeCoordinatorStep(
   const cronGate = getCronGateStub();
   const parsedPurpose = agentImportRunPurpose.parse(purpose);
 
-  let slotAcquired = false;
-  if (parsedPurpose === "mail_import") {
-    const slot = await acquireCronGateSlot(
-      cronGate,
-      MAIL_IMPORT_SLOT_POOL,
-      row.id,
-      {
-        maxSlots: MAIL_IMPORT_MAX_SLOTS,
-        leaseMs: MAIL_IMPORT_SLOT_LEASE_MS,
-      },
-    );
-    if (!slot.acquired) {
-      const delaySeconds = slot.earliestExpiryMs
-        ? Math.min(180, secondsUntil(slot.earliestExpiryMs, 15))
-        : SLOT_UNAVAILABLE_FALLBACK_SECONDS;
-      await requeueRunStep(row.id, parsedPurpose, {
-        delaySeconds,
-        reason: "slot_unavailable",
-      });
-      return {
-        status: "waiting",
-        delaySeconds,
-        detail: "mail_import_slot_unavailable",
-      };
-    }
-    slotAcquired = true;
+  // Non-reentrant per Run: a duplicate delivery never enters `work()` beside
+  // its twin, and never re-enqueues; the holder enqueues the next step and the
+  // coordinator's alarm is the backstop.
+  const leaseToken = crypto.randomUUID();
+  const slot = await acquireCronGateSlot(
+    cronGate,
+    COORDINATOR_SLOT_POOL,
+    row.id,
+    leaseToken,
+    { maxSlots: MAX_COORDINATOR_SLOTS, leaseMs: COORDINATOR_SLOT_LEASE_MS },
+  );
+  if (!slot.acquired) {
+    if (slot.reason === "already_held")
+      return { status: "skipped", detail: "coordinator_already_active" };
+    const delaySeconds = slot.earliestExpiryMs
+      ? Math.min(180, secondsUntil(slot.earliestExpiryMs, 15))
+      : SLOT_UNAVAILABLE_FALLBACK_SECONDS;
+    await requeueRunStep(row.id, parsedPurpose, {
+      delaySeconds,
+      reason: "slot_unavailable",
+    });
+    return {
+      status: "waiting",
+      delaySeconds,
+      detail: "coordinator_slot_unavailable",
+    };
   }
 
   try {
@@ -428,21 +520,40 @@ async function executeCoordinatorStep(
       hostedClaim,
     );
 
-    if (row.coordinatorStartedAt === null) {
-      const event = purchaseAgentEvent.parse({
-        version: 1,
-        runId: row.id,
-        purpose: parsedPurpose,
-        eventId: generation,
-        generation,
-        type: "start_or_resume",
-      });
-      await deliverPurchaseDispatch(event, hostEnv);
-    }
+    let outcome: CoordinatorPage;
+    try {
+      if (row.coordinatorStartedAt === null) {
+        const event = purchaseAgentEvent.parse({
+          version: 1,
+          runId: row.id,
+          purpose: parsedPurpose,
+          eventId: generation,
+          generation,
+          type: "start_or_resume",
+        });
+        await deliverPurchaseDispatch(event, hostEnv);
+      }
 
-    const agentId = importRunAgentIdentity(row.id, parsedPurpose);
-    const outcome = await hostEnv.coordinator(agentId).work(hostedClaim);
-    await Promise.allSettled(pending);
+      const agentId = importRunAgentIdentity(row.id, parsedPurpose);
+      // A page can run for minutes: hold no Postgres pool across the RPC.
+      outcome = await withInvocationDbReleased(() =>
+        hostEnv.coordinator(agentId).work(hostedClaim),
+      );
+      await Promise.allSettled(pending);
+    } catch (error) {
+      if (isWorkflowInterrupted(error))
+        return { status: "skipped", detail: "interrupted" };
+      const providerDelay = await handleProviderDelayError(
+        error,
+        row.id,
+        parsedPurpose,
+      );
+      if (providerDelay) return providerDelay;
+      return await recordCoordinatorFailure(db, row, parsedPurpose, error);
+    }
+    if (outcome.state === "busy") {
+      return { status: "skipped", detail: "coordinator_already_active" };
+    }
 
     const latest = await readRun(db, row.id);
     if (!latest || latest.deletedAt || latest.retiredAt) {
@@ -453,6 +564,12 @@ async function executeCoordinatorStep(
     }
     if (latest.status !== "running") {
       return { status: "paused", detail: `run_status_${latest.status}` };
+    }
+    if (coordinatorFailuresOf(latest.progress) > 0) {
+      await getDb(db)
+        .update(runTable)
+        .set({ progress: sql`${runTable.progress} - 'coordinatorFailures'` })
+        .where(and(eq(runTable.id, row.id), eq(runTable.status, "running")));
     }
 
     if (outcome.state === "checkpoint") {
@@ -478,9 +595,12 @@ async function executeCoordinatorStep(
     }
     return { status: "paused", detail: "idle" };
   } finally {
-    if (slotAcquired) {
-      await releaseCronGateSlot(cronGate, MAIL_IMPORT_SLOT_POOL, row.id);
-    }
+    await releaseCronGateSlot(
+      cronGate,
+      COORDINATOR_SLOT_POOL,
+      row.id,
+      leaseToken,
+    );
   }
 }
 
@@ -1319,7 +1439,7 @@ async function completeShopSyncRun(
  * Idempotent direct `BACKGROUND_QUEUE` step executor for all hosted Run purposes.
  * Executes one bounded step against Postgres and re-enqueues the next `run_step`
  * message when more work remains, using `CronGateDO` for quiet hours, provider
- * rate limits, and the 4-slot `mail_import` concurrency lease.
+ * rate limits, and the 4-slot coordinator concurrency lease.
  */
 export async function executeRunStepJob(
   db: Database,

@@ -103,41 +103,39 @@ describe("CronGateDurableObjectImpl", () => {
   it("caps concurrent slot leases and reclaims expired leases", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const now = 1_700_000_000_000;
+    const lease = { maxSlots: 2, leaseMs: 60_000 };
 
     expect(
-      await gate.acquireSlot("mail_import", "run-1", {
-        maxSlots: 2,
-        leaseMs: 60_000,
+      await gate.acquireSlot("mail_import", "run-1", "t1", {
+        ...lease,
         nowMs: now,
       }),
     ).toEqual({ acquired: true, activeCount: 1, expiresAtMs: now + 60_000 });
 
     expect(
-      await gate.acquireSlot("mail_import", "run-2", {
-        maxSlots: 2,
-        leaseMs: 60_000,
+      await gate.acquireSlot("mail_import", "run-2", "t2", {
+        ...lease,
         nowMs: now,
       }),
     ).toEqual({ acquired: true, activeCount: 2, expiresAtMs: now + 60_000 });
 
     expect(
-      await gate.acquireSlot("mail_import", "run-3", {
-        maxSlots: 2,
-        leaseMs: 60_000,
+      await gate.acquireSlot("mail_import", "run-3", "t3", {
+        ...lease,
         nowMs: now + 10_000,
       }),
     ).toEqual({
       acquired: false,
+      reason: "pool_full",
       activeCount: 2,
       earliestExpiryMs: now + 60_000,
     });
 
-    await gate.releaseSlot("mail_import", "run-1");
+    expect(await gate.releaseSlot("mail_import", "run-1", "t1")).toBe(true);
     expect(await gate.activeSlotCount("mail_import", now + 10_000)).toBe(1);
 
-    const afterExpiry = await gate.acquireSlot("mail_import", "run-3", {
-      maxSlots: 2,
-      leaseMs: 60_000,
+    const afterExpiry = await gate.acquireSlot("mail_import", "run-3", "t3", {
+      ...lease,
       nowMs: now + 65_000,
     });
     expect(afterExpiry).toEqual({
@@ -147,13 +145,53 @@ describe("CronGateDurableObjectImpl", () => {
     });
   });
 
+  it("refuses a second lease for a holder and releases only by its token", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const now = 1_700_000_000_000;
+    const lease = { maxSlots: 4, leaseMs: 60_000 };
+
+    await gate.acquireSlot("coordinator", "run-1", "first", {
+      ...lease,
+      nowMs: now,
+    });
+    expect(
+      await gate.acquireSlot("coordinator", "run-1", "twin", {
+        ...lease,
+        nowMs: now + 1_000,
+      }),
+    ).toEqual({
+      acquired: false,
+      reason: "already_held",
+      activeCount: 1,
+      earliestExpiryMs: now + 60_000,
+    });
+
+    // The twin's release frees nothing; the holder's own retry renews.
+    expect(await gate.releaseSlot("coordinator", "run-1", "twin")).toBe(false);
+    expect(await gate.activeSlotCount("coordinator", now + 1_000)).toBe(1);
+    expect(
+      await gate.acquireSlot("coordinator", "run-1", "first", {
+        ...lease,
+        nowMs: now + 2_000,
+      }),
+    ).toEqual({ acquired: true, activeCount: 1, expiresAtMs: now + 62_000 });
+
+    expect(await gate.releaseSlot("coordinator", "run-1", "first")).toBe(true);
+    expect(
+      await gate.acquireSlot("coordinator", "run-1", "twin", {
+        ...lease,
+        nowMs: now + 3_000,
+      }),
+    ).toMatchObject({ acquired: true });
+  });
+
   it("isolates sibling pools whose names contain LIKE wildcards", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const now = 1_700_000_000_000;
     const lease = { maxSlots: 1, leaseMs: 60_000, nowMs: now };
 
     for (const pool of ["mail_import", "mailXimport", "mail%", "mail"]) {
-      expect(await gate.acquireSlot(pool, "run-1", lease)).toMatchObject({
+      expect(await gate.acquireSlot(pool, "run-1", "t1", lease)).toMatchObject({
         acquired: true,
         activeCount: 1,
       });
@@ -163,7 +201,7 @@ describe("CronGateDurableObjectImpl", () => {
     expect(await gate.activeSlotCount("mail", now)).toBe(1);
     expect(await gate.activeSlotCount("mai", now)).toBe(0);
 
-    await gate.releaseSlot("mail%", "run-1");
+    await gate.releaseSlot("mail%", "run-1", "t1");
     expect(await gate.activeSlotCount("mail%", now)).toBe(0);
     expect(await gate.activeSlotCount("mail", now)).toBe(1);
     expect((await gate.status(now)).activeSlots).toMatchObject({
@@ -179,14 +217,14 @@ describe("CronGateDurableObjectImpl", () => {
     const pool = "p".repeat(60_000);
 
     expect(
-      await gate.acquireSlot(pool, "run-1", {
+      await gate.acquireSlot(pool, "run-1", "t1", {
         maxSlots: 1,
         leaseMs: 60_000,
         nowMs: now,
       }),
     ).toMatchObject({ acquired: true, activeCount: 1 });
     expect(
-      await gate.acquireSlot(pool, "run-2", {
+      await gate.acquireSlot(pool, "run-2", "t2", {
         maxSlots: 1,
         leaseMs: 60_000,
         nowMs: now + 61_000,

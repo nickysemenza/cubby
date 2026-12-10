@@ -75,6 +75,8 @@ const log = createLogger("background-v4");
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
 const SWEEP_SLOT_HOLDER_ID = "singleton";
+/** A sweep chain's pages share one token, so each page renews the chain's lease. */
+const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
 const SWEEP_SLOT_LEASE_MS = 60_000;
 
 type SingletonSweepPool =
@@ -163,11 +165,17 @@ async function runSingletonSweepPage(
     const active = await stub.activeSlotCount(pool).catch(() => 0);
     if (active > 0) return;
   }
-  await acquireCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID, {
-    maxSlots: 1,
-    leaseMs: SWEEP_SLOT_LEASE_MS,
-    progress: { fresh: cursor === null, ...cursorProgress(cursor) },
-  });
+  await acquireCronGateSlot(
+    stub,
+    pool,
+    SWEEP_SLOT_HOLDER_ID,
+    SWEEP_SLOT_LEASE_TOKEN,
+    {
+      maxSlots: 1,
+      leaseMs: SWEEP_SLOT_LEASE_MS,
+      progress: { fresh: cursor === null, ...cursorProgress(cursor) },
+    },
+  );
   const claim = makeDirectClaim(db);
   const res = await timedPage(
     options.passName,
@@ -178,7 +186,12 @@ async function runSingletonSweepPage(
   if (!res.done) {
     await enqueueBackgroundJob(options.next(res.cursor ?? null));
   } else {
-    await releaseCronGateSlot(stub, pool, SWEEP_SLOT_HOLDER_ID);
+    await releaseCronGateSlot(
+      stub,
+      pool,
+      SWEEP_SLOT_HOLDER_ID,
+      SWEEP_SLOT_LEASE_TOKEN,
+    );
   }
 }
 

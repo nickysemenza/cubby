@@ -91,12 +91,15 @@ export const stopForReviewInput = purchaseAgentOperationRef.extend({
  * provider, gateway, deadline, harness or database fault a later attempt can
  * outlive, so it retries automatically; `agent_failed`: deterministic, such as
  * a tool-validation loop, so it never retries; `agent_aborted`: the
- * conversation was aborted. A funding stop pauses the Run instead.
+ * conversation was aborted; `coordinator_retry_exhausted`: the Run's
+ * coordinator page failed (an RPC error or isolate reset) on every one of its
+ * consecutive attempts, so it never retries. A funding stop pauses the Run instead.
  */
 export const agentFailureCode = z.enum([
   "agent_failed",
   "agent_transient",
   "agent_aborted",
+  "coordinator_retry_exhausted",
 ]);
 export type AgentFailureCode = z.infer<typeof agentFailureCode>;
 

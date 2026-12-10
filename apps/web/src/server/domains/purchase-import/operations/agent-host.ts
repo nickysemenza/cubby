@@ -284,6 +284,13 @@ class PurchaseImportRunAgentHost
   private claimToken: string | undefined;
   private claimGeneration: string | undefined;
   private readonly turns = new CoordinatorTurnBoundary();
+  /**
+   * The one `work` page running on this instance. A duplicate `work` RPC
+   * (redelivered or doubled `run_step`) answers `busy` instead of replacing
+   * the page's claim, turn boundary, and admission, or running the agent's
+   * alarm a second time beside it.
+   */
+  private activeWork: Promise<CoordinatorPage> | undefined;
 
   private loadAgentServices(): Promise<AgentServicesModule> {
     this.agentServices ??= import("./agent-services").catch((error) => {
@@ -655,6 +662,22 @@ class PurchaseImportRunAgentHost
   async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
     if (this.ctx.id.name?.startsWith("agent-work:")) return { state: "idle" };
     assertNotInMaintenance(this.env);
+    // Checked and set with no await between, so concurrent RPCs cannot both pass.
+    if (this.activeWork) return { state: "busy" };
+    const page = withInvocationTrace(
+      "purchase-agent.work",
+      () => this.workPage(claim),
+      { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
+    );
+    this.activeWork = page;
+    try {
+      return await page;
+    } finally {
+      if (this.activeWork === page) this.activeWork = undefined;
+    }
+  }
+
+  private workPage(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
     return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
