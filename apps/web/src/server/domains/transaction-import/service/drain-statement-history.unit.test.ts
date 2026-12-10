@@ -152,7 +152,13 @@ function memoryDrain(options: {
     finalize: async () => {
       events.push("finalize");
       finalized++;
-      return { staleRecordCards: 0, transferCards: 0, purchaseCards: 0 };
+      return {
+        staleRecordCards: 0,
+        transferCards: 0,
+        purchaseCards: 0,
+        assumedUpgraded: 0,
+        alertsDowngraded: 0,
+      };
     },
     enqueue: async (job) => {
       enqueued.push(job);

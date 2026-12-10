@@ -74,6 +74,57 @@ const AMBIGUOUS_CATEGORIES = new Set([
   "checks",
 ]);
 
+/**
+ * Inflow categories too generic to say what a credit-card credit is; a
+ * concrete spending category on one reads as a retail refund.
+ */
+const GENERIC_INFLOW_CATEGORIES = new Set([
+  "other",
+  "uncategorized",
+  "misc",
+  "miscellaneous",
+  "general",
+  "unknown",
+]);
+
+/** A stored-value account funding from or withdrawing to a bank. */
+const STORED_VALUE_MOVE =
+  /\b(withdrawal|instant\s+transfer|bank\s+transfer|transfer\s+to\s+bank|add\s+money|cash\s+out)\b/i;
+/** A bank descriptor naming a move to or from the member's own account. */
+const BANK_SELF_TRANSFER =
+  /\b(requested\s+transfer\s+to|transfer\s+(to|from)\b.*\b(checking|savings|bank))\b/i;
+const PAYMENT_APP = /\b(venmo|apple\s*cash|cash\s*app|paypal)\b/i;
+/** A merchant that is only the payment app, optionally with a move word. */
+const PAYMENT_APP_ONLY =
+  /^(venmo|apple\s*cash|cash\s*app|paypal)(\s+(cashout|transfer|payment|withdrawal|deposit|instant\s+transfer))?$/i;
+const PAYMENT_APP_MOVE =
+  /\b(venmo|apple\s*cash|cash\s*app|paypal)\b.*\b(cashout|transfer|payment|withdrawal|deposit)\b/i;
+/** Categories a bank-side payment-app cash-out is filed under. */
+const CASHOUT_CATEGORIES = new Set([
+  "other",
+  "transfers",
+  "transfer",
+  "uncategorized",
+]);
+/** A federal or state income-tax payment: spending, never a transfer. */
+const TAX_PAYMENT =
+  /\b(irs\s*usataxpymt|internal\s+revenue\s+service|franchise\s+tax\s+bo(?:ard)?)\b/i;
+
+/**
+ * A bank inflow from a payment app that names no other seller: the member
+ * cashing out their own balance.
+ */
+const isPaymentAppCashout = (
+  text: string,
+  rawDescription: string,
+  merchant: string,
+) =>
+  PAYMENT_APP.test(text) &&
+  (!merchant ||
+    PAYMENT_APP_ONLY.test(merchant) ||
+    PAYMENT_APP_MOVE.test(rawDescription) ||
+    PAYMENT_APP_ONLY.test(rawDescription));
+
 /** What each recognized loan-statement movement records. */
 const LOAN_MOVEMENT_KINDS: Partial<
   Record<StatementEffectiveMovement["movementClass"], FinancialTransactionKind>
@@ -102,6 +153,7 @@ export function statementTransactionKind(input: {
   sourceCategory: string | null;
   accountKind?: FinancialAccountIdentity["kind"];
   rawDescription?: string | null;
+  merchant?: string | null;
   /** Cubby convention: positive is money out of the account. */
   amountMinor: bigint;
   /** The loan-statement class `statementEffectiveMovement` read off the row. */
@@ -131,8 +183,30 @@ export function statementTransactionKind(input: {
     /\binterest\b/i.test(input.rawDescription ?? "")
   )
     return { kind: "interest", kindSource: "rule" };
-  if (!input.sourceCategory) return { kind: signKind, kindSource: "sign" };
-  const category = foldProviderCategory(input.sourceCategory);
+  const category = input.sourceCategory
+    ? foldProviderCategory(input.sourceCategory)
+    : null;
+  if (!loan) {
+    const rawDescription = (input.rawDescription ?? "").trim();
+    const merchant = (input.merchant ?? "").trim();
+    const text = `${rawDescription} ${merchant}`.trim();
+    // Before the ambiguous categories: providers file a payment-app
+    // withdrawal under Cash & ATM or Other.
+    if (input.accountKind === "stored_value" && STORED_VALUE_MOVE.test(text))
+      return ruled("account_transfer");
+    if (input.accountKind === "bank_account") {
+      if (BANK_SELF_TRANSFER.test(text)) return ruled("account_transfer");
+      if (
+        direction === "inflow" &&
+        (!category || CASHOUT_CATEGORIES.has(category)) &&
+        isPaymentAppCashout(text, rawDescription, merchant)
+      )
+        return ruled("account_transfer");
+    }
+    if (direction === "outflow" && TAX_PAYMENT.test(text))
+      return ruled("purchase");
+  }
+  if (!category) return { kind: signKind, kindSource: "sign" };
   if (AMBIGUOUS_CATEGORIES.has(category))
     return { kind: signKind, kindSource: "sign" };
   const rule = CATEGORY_RULES.get(category);
@@ -141,6 +215,13 @@ export function statementTransactionKind(input: {
       direction === "inflow" && rule.inflow ? rule.inflow : rule.kind,
     );
   if (rule) return { kind: signKind, kindSource: "sign" };
+  // A card credit under a concrete spending category is goods returned.
+  if (
+    input.accountKind === "credit_card" &&
+    direction === "inflow" &&
+    !GENERIC_INFLOW_CATEGORIES.has(category)
+  )
+    return ruled("refund");
   // Any other category is read as spending, which settles an outflow as a
   // purchase, except on a loan. An inflow under one may still be a payment,
   // transfer or income the provider filed under a generic category, so it

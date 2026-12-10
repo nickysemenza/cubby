@@ -32,6 +32,7 @@ import {
   eq,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lte,
   ne,
@@ -2242,6 +2243,55 @@ async function loadDedupCandidates(
     );
 }
 
+/**
+ * The live transactions a member's identity "same" Decisions name on this
+ * account at this amount, wherever they sit in time. A target merged away
+ * resolves through its `Entity.mergedIntoId` redirect (path-compressed, so
+ * one hop) to the keeper.
+ */
+async function loadMemberSameTargets(
+  tx: Database,
+  input: {
+    targetIds: readonly string[];
+    accountId: EnrichedAccount["id"];
+    amount: bigint;
+  },
+): Promise<FinancialTransactionRow[]> {
+  const ids = input.targetIds.filter((id) => uuidSchema.safeParse(id).success);
+  if (ids.length === 0) return [];
+  const q = repositoryQueries(tx);
+  // includes-deleted: a merged-away target redirects to its keeper.
+  const redirects = await q
+    .select({ mergedIntoId: entityIdentity.mergedIntoId })
+    .from(entityIdentity)
+    .where(
+      and(
+        inArray(entityIdentity.id, ids),
+        isNotNull(entityIdentity.mergedIntoId),
+      ),
+    );
+  const liveIds = [
+    ...new Set([
+      ...ids,
+      ...redirects.flatMap((row) =>
+        row.mergedIntoId ? [row.mergedIntoId] : [],
+      ),
+    ]),
+  ].map((id) => parseEntityId("financialTransaction", id));
+  return q
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(
+        inArray(financialTransaction.id, liveIds),
+        notDeleted(financialTransaction),
+        eq(financialTransaction.accountId, input.accountId),
+        eq(financialTransaction.amount, input.amount),
+        ne(financialTransaction.status, "void"),
+      ),
+    );
+}
+
 /** Event anchors booking any candidate, and their live current observations. */
 async function loadAcceptingOwners(
   tx: Database,
@@ -2380,10 +2430,45 @@ async function loadBankDedupContext(
     ...window,
   });
 
-  const windowCandidates = candidateTxs.filter((row) => {
+  const sameDecisionTxIds = new Set<string>();
+  const distinctDecisionTxIds = new Set<string>();
+  const seenIdentityTargets = new Set<string>();
+  for (const rowDecision of decisions) {
+    if (rowDecision.channel !== "identity") continue;
+    const peer = rowDecision.field?.startsWith("financialTransaction:")
+      ? rowDecision.field
+      : rowDecision.other?.startsWith("financialTransaction:")
+        ? rowDecision.other
+        : rowDecision.subject.startsWith("financialTransaction:")
+          ? rowDecision.subject
+          : null;
+    if (!peer) continue;
+    const targetId = peer.slice("financialTransaction:".length);
+    if (seenIdentityTargets.has(targetId)) continue;
+    seenIdentityTargets.add(targetId);
+    if (rowDecision.kind === "same") sameDecisionTxIds.add(targetId);
+    else if (rowDecision.kind === "distinct") {
+      distinctDecisionTxIds.add(targetId);
+    }
+  }
+
+  const inWindow = candidateTxs.filter((row) => {
     const d = row.transactionDate ?? row.postedDate;
     return d !== null && withinPostingDateWindow(observation.statementDate, d);
   });
+  // A member's "same" outranks the posting window and follows a merge.
+  const pinned = await loadMemberSameTargets(tx, {
+    targetIds: [...sameDecisionTxIds].filter(
+      (id) => !inWindow.some((row) => row.id === id),
+    ),
+    accountId: resolvedAccount.id,
+    amount: effectiveAmount,
+  });
+  for (const row of pinned) sameDecisionTxIds.add(row.id);
+  const windowCandidates = [
+    ...inWindow,
+    ...pinned.filter((row) => !inWindow.some((c) => c.id === row.id)),
+  ];
 
   const candidateIds = windowCandidates.map((c) => c.id);
   // Evidence that only ranks candidates is unread without one.
@@ -2491,28 +2576,6 @@ async function loadBankDedupContext(
     });
   }
 
-  const sameDecisionTxIds = new Set<string>();
-  const distinctDecisionTxIds = new Set<string>();
-  const seenIdentityTargets = new Set<string>();
-  for (const rowDecision of decisions) {
-    if (rowDecision.channel !== "identity") continue;
-    const peer = rowDecision.field?.startsWith("financialTransaction:")
-      ? rowDecision.field
-      : rowDecision.other?.startsWith("financialTransaction:")
-        ? rowDecision.other
-        : rowDecision.subject.startsWith("financialTransaction:")
-          ? rowDecision.subject
-          : null;
-    if (!peer) continue;
-    const targetId = peer.slice("financialTransaction:".length);
-    if (seenIdentityTargets.has(targetId)) continue;
-    seenIdentityTargets.add(targetId);
-    if (rowDecision.kind === "same") sameDecisionTxIds.add(targetId);
-    else if (rowDecision.kind === "distinct") {
-      distinctDecisionTxIds.add(targetId);
-    }
-  }
-
   return {
     owner: {
       id: owner.id,
@@ -2584,6 +2647,7 @@ export function decideBankCreateKind(input: {
     amountMinor: input.amountMinor,
     sourceCategory: input.sourceCategory,
     rawDescription: input.rawDescription,
+    merchant: input.merchant,
     accountKind: input.accountKind,
     movementClass: input.movementClass,
   });
@@ -3333,7 +3397,11 @@ export function assumedBookingSignal(input: {
     kind: "dismiss",
     payload: {},
   } as const;
-  if (amount >= LARGE_ASSUMED_ALERT_MIN_MINOR) {
+  // Only money out alerts; an unexplained deposit is a quiet missing fact.
+  if (
+    input.effectiveAmount > 0n &&
+    input.effectiveAmount >= LARGE_ASSUMED_ALERT_MIN_MINOR
+  ) {
     const summary = `Booked the ${what} as ${kind} on a best guess.`;
     return {
       dedupeKey: `anomaly:large_assumed_charge:${input.transaction.id}`,
@@ -3691,7 +3759,15 @@ export async function settleAmbiguousDuplicate(
     );
     if (closest && !closest.owners.some((o) => o.source === record.source))
       return attach(closest, "book_always_fallback");
-    return { create: "assumed" };
+    // Same-source twins alone are separate charges in one export (two
+    // transit taps): the row keeps its kind's tier. An unmatched cross-source
+    // candidate leaves its existence a guess.
+    const sameSourceOnly = candidates.every(
+      (candidate) =>
+        candidate.owners.length > 0 &&
+        candidate.owners.every((owner) => owner.source === record.source),
+    );
+    return { create: sameSourceOnly ? "inferred" : "assumed" };
   }
   await openDuplicateQuestion(tx, {
     record,

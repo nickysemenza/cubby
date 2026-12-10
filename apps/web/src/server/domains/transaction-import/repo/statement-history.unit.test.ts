@@ -6,9 +6,11 @@ import {
   applyHistoryHeads,
   emptyBookingTally,
   previewNeighborFlags,
+  reevaluateAssumedBooking,
   scanHistoryPage,
   selectedAccountSql,
   tallyBooking,
+  type AssumedBooking,
   type HistoryNeighbor,
 } from "~/server/domains/transaction-import/repo/statement-history";
 
@@ -261,5 +263,83 @@ describe("tallyBooking", () => {
       alertsOpened: 1,
       missingFactsOpened: 1,
     });
+  });
+});
+
+describe("reevaluateAssumedBooking", () => {
+  const transit: AssumedBooking = {
+    kind: "purchase",
+    amount: 275n,
+    accountKind: "credit_card",
+    sourceCategory: "Public Transit",
+    rawDescription: "SYNTHETIC TRANSIT TAP",
+    merchant: "Synthetic Transit",
+    hasKindDecision: false,
+    hasDownstream: false,
+    hasOpenAlert: false,
+  };
+
+  it("promotes a categorized charge a rule now proves", () => {
+    expect(reevaluateAssumedBooking(transit)).toEqual({
+      action: "promote",
+      kind: "purchase",
+    });
+  });
+
+  it("promotes a card refund under a spending category to its rule kind", () => {
+    expect(
+      reevaluateAssumedBooking({
+        ...transit,
+        kind: "other",
+        amount: -4_200n,
+        sourceCategory: "Clothing",
+      }),
+    ).toEqual({ action: "promote", kind: "refund" });
+  });
+
+  it("never re-kinds a booking with spending lines or a kind Decision", () => {
+    const refund = {
+      ...transit,
+      kind: "other" as const,
+      amount: -4_200n,
+      sourceCategory: "Clothing",
+    };
+    expect(
+      reevaluateAssumedBooking({ ...refund, hasDownstream: true }),
+    ).toEqual({ action: "keep" });
+    expect(
+      reevaluateAssumedBooking({ ...transit, hasKindDecision: true }),
+    ).toEqual({ action: "keep" });
+    // Same kind with spending lines still promotes: nothing changes under them.
+    expect(
+      reevaluateAssumedBooking({ ...transit, hasDownstream: true }),
+    ).toEqual({ action: "promote", kind: "purchase" });
+  });
+
+  it("quiets a large-inflow alert that no rule explains", () => {
+    const deposit = {
+      ...transit,
+      kind: "other" as const,
+      amount: -80_000n,
+      accountKind: "bank_account" as const,
+      sourceCategory: "Other",
+      rawDescription: "SYNTHETIC DEPOSIT",
+      merchant: null,
+    };
+    expect(
+      reevaluateAssumedBooking({ ...deposit, hasOpenAlert: true }),
+    ).toEqual({ action: "quiet" });
+    expect(reevaluateAssumedBooking(deposit)).toEqual({ action: "keep" });
+  });
+
+  it("leaves a loan movement as booked", () => {
+    expect(
+      reevaluateAssumedBooking({
+        ...transit,
+        kind: "other",
+        accountKind: "loan",
+        sourceCategory: "Transfer",
+      }),
+    ).toEqual({ action: "keep" });
   });
 });

@@ -1,32 +1,43 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import type { FinancialAccountIdentity } from "@cubby/schemas/financial-account-fields";
+import type { FinancialTransactionKind } from "@cubby/schemas/financial-transaction";
 import {
+  financialTransactionProofTier,
   financialTransactionStatus,
   type FinancialTransactionProofTier,
 } from "@cubby/schemas/financial-transaction-fields";
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import {
   statementHistorySelector,
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
 import { parseShortcodeFor } from "@cubby/shared";
-import { sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { BankTriagePrompts } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import { financialTransaction } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  isStoredValueP2pAccount,
+  paymentAppVendorName,
+} from "~/server/domains/financial-transaction/policy/p2p-stored-value";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
+  assumedBookingSignal,
   collectBankReconcileAiPrompts,
   loadBankReconcilePageCache,
   loadLiveEnrichedAccounts,
@@ -37,8 +48,11 @@ import {
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { matchTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import { financeClusterKey } from "~/server/domains/standing-rules/policy/match-standing-rule";
 import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
+import { statementTransactionKind } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
 /** Candidate heads per page. */
 const PAGE_SIZE = 100;
@@ -608,8 +622,207 @@ export async function acceptStatementHistory(
 }
 
 const transferCardPrefix = "duplicate:transfer:%";
+const purchaseCardPrefix = "duplicate:purchase:%";
 const txPurchaseCardPrefix = "duplicate:tx-purchase:%";
 const orderPurchaseCardPrefix = "duplicate:order-purchase:%";
+
+/** Assumed bookings one drain finalize re-reads. */
+const ASSUMED_REVIEW_LIMIT = 1000;
+
+/** An `assumed` booking with the statement evidence it was booked from. */
+export type AssumedBooking = {
+  kind: FinancialTransactionKind;
+  /** Cubby convention: positive is money out of the account. */
+  amount: bigint;
+  accountKind: FinancialAccountIdentity["kind"];
+  sourceCategory: string | null;
+  rawDescription: string | null;
+  merchant: string | null;
+  /** A member or agent `kind` assignment pins the kind; never re-read. */
+  hasKindDecision: boolean;
+  /** Expense lines or allocations booked against it pin a changed kind. */
+  hasDownstream: boolean;
+  hasOpenAlert: boolean;
+};
+
+/**
+ * What a drain finalize does with one `assumed` booking, now that the
+ * deterministic rules may cover it: `promote` to `proven` (at the rule's
+ * kind, unless that would change the kind under booked spending lines),
+ * `quiet` a large-inflow alert that a missing fact now carries, else `keep`.
+ */
+export function reevaluateAssumedBooking(
+  row: AssumedBooking,
+):
+  | { action: "promote"; kind: FinancialTransactionKind }
+  | { action: "quiet" }
+  | { action: "keep" } {
+  // A loan movement needs its statement class read; leave it as booked.
+  if (row.hasKindDecision || row.accountKind === "loan")
+    return { action: "keep" };
+  const next = statementTransactionKind({
+    sourceCategory: row.sourceCategory,
+    accountKind: row.accountKind,
+    rawDescription: row.rawDescription,
+    merchant: row.merchant,
+    amountMinor: row.amount,
+  });
+  if (
+    next.kindSource === "rule" &&
+    (next.kind === row.kind || !row.hasDownstream)
+  )
+    return { action: "promote", kind: next.kind };
+  if (row.amount < 0n && row.hasOpenAlert) return { action: "quiet" };
+  return { action: "keep" };
+}
+
+/**
+ * Re-reads up to {@link ASSUMED_REVIEW_LIMIT} live `assumed` bookings: a row a
+ * deterministic rule now classifies becomes `proven` (closing its
+ * best-guess cards and pairing a money move), and an inflow still assumed
+ * trades its `large_assumed_charge` alert for the quiet missing fact.
+ */
+async function reconcileAssumedTransactions(
+  tx: Database,
+  actor: ActorContext,
+): Promise<{ assumedUpgraded: number; alertsDowngraded: number }> {
+  const q = repositoryQueries(tx);
+  const open = sqlEnumConstant(needsYouQuestionStatus, "open");
+  const dismissed = sqlEnumConstant(needsYouQuestionStatus, "dismissed");
+  const rows = await q.execute<{
+    id: string;
+    shortcode: string;
+    kind: FinancialTransactionKind;
+    amount: string;
+    accountId: string;
+    sourceCategory: string | null;
+    rawDescription: string | null;
+    merchant: string | null;
+    hasKindDecision: boolean;
+    hasDownstream: boolean;
+    hasOpenAlert: boolean;
+  }>(sql`
+    SELECT ft.id, ft.shortcode, ft.kind, ft.amount::text AS amount,
+      ft."accountId" AS "accountId",
+      coalesce(src."sourceCategory", ft."sourceCategory") AS "sourceCategory",
+      coalesce(src."rawDescription", ft."rawDescription") AS "rawDescription",
+      coalesce(src.merchant, ft.merchant) AS merchant,
+      EXISTS (
+        SELECT 1 FROM "Decision" d
+        WHERE d.channel = ${"assignment"} AND d.slot = ${"kind"}
+          AND d.subject IN ('financialTransaction:' || ft.id,
+            'bank:' || src."ownerId", 'sourceTransactionRecord:' || src."ownerId")
+      ) AS "hasKindDecision",
+      (EXISTS (
+        SELECT 1 FROM "Expense" e
+        WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
+      ) OR EXISTS (
+        SELECT 1 FROM "FinancialTransactionAllocation" fa
+        WHERE fa."transactionId" = ft.id AND ${notDeleted("fa")}
+      )) AS "hasDownstream",
+      EXISTS (
+        SELECT 1 FROM "NeedsYouQuestion" nq
+        WHERE nq.status = ${open}
+          AND nq."dedupeKey" = 'anomaly:large_assumed_charge:' || ft.id
+      ) AS "hasOpenAlert"
+    FROM "FinancialTransaction" ft
+    LEFT JOIN LATERAL (
+      SELECT o.id AS "ownerId", r."sourceCategory", r."rawDescription", r.merchant
+      FROM "SourceTransactionRecord" o
+      JOIN "SourceTransactionRecord" r
+        ON r.id = o."currentObservationId" AND ${notDeleted("r")}
+      WHERE o."acceptedTransactionId" = ft.id AND o.id = o."eventId"
+        AND o."retiredAt" IS NULL AND o."withdrawnAt" IS NULL
+        AND o."supersededByEventId" IS NULL
+      ORDER BY o.id LIMIT 1
+    ) src ON true
+    WHERE ft."proofTier" = ${sqlEnumConstant(financialTransactionProofTier, "assumed")} AND ${notDeleted("ft")}
+      AND ft.status <> ${sqlEnumConstant(financialTransactionStatus, "void")}
+    ORDER BY ft.id
+    LIMIT ${ASSUMED_REVIEW_LIMIT}`);
+  if (!rows.rows.length) return { assumedUpgraded: 0, alertsDowngraded: 0 };
+
+  const accounts = new Map<string, EnrichedAccount>(
+    (await loadLiveEnrichedAccounts(tx)).map((a) => [a.id, a]),
+  );
+  const closeCards = (dedupeKeys: string[]) =>
+    q.execute(sql`
+      UPDATE "NeedsYouQuestion" SET status = ${dismissed}, "updatedAt" = now()
+      WHERE status = ${open} AND "dedupeKey" = ANY(${textArrayParam(dedupeKeys)})`);
+  let assumedUpgraded = 0;
+  let alertsDowngraded = 0;
+  for (const row of rows.rows) {
+    const account = accounts.get(row.accountId);
+    if (!account) continue;
+    const amount = BigInt(row.amount);
+    const verdict = reevaluateAssumedBooking({
+      ...row,
+      amount,
+      accountKind: account.identity.kind,
+    });
+    if (verdict.action === "keep") continue;
+    if (verdict.action === "promote") {
+      await q
+        .update(financialTransaction)
+        .set({ proofTier: "proven", kind: verdict.kind, updatedAt: new Date() })
+        .where(
+          eq(
+            financialTransaction.id,
+            parseEntityId("financialTransaction", row.id),
+          ),
+        );
+      await logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: row.id,
+        action: "update",
+        changes: {
+          proofTier: { from: "assumed", to: "proven" },
+          ...(verdict.kind === row.kind
+            ? {}
+            : { kind: { from: row.kind, to: verdict.kind } }),
+        },
+      });
+      await closeCards([
+        `anomaly:large_assumed_charge:${row.id}`,
+        `missing-fact:row:${row.id}`,
+      ]);
+      if (
+        verdict.kind === "account_transfer" ||
+        verdict.kind === "credit_card_payment"
+      )
+        await matchTransferPair(tx, row.id, { actor });
+      assumedUpgraded++;
+      continue;
+    }
+    // An unexplained deposit no longer alerts; its missing fact takes over.
+    await closeCards([`anomaly:large_assumed_charge:${row.id}`]);
+    const names = [
+      account.name,
+      ...account.institutions,
+      ...account.sourceAliases.map((alias) => alias.alias),
+    ];
+    const descriptor = row.merchant ?? row.rawDescription ?? "";
+    const signal = assumedBookingSignal({
+      clusterKey: financeClusterKey({
+        accountShortcode: account.shortcode,
+        descriptor,
+        direction: amount > 0n ? "outflow" : "inflow",
+      }),
+      transaction: { id: row.id, shortcode: row.shortcode },
+      transactionKind: row.kind,
+      effectiveAmount: amount,
+      descriptor,
+      accountName: account.name,
+      p2pApp: isStoredValueP2pAccount({ kind: account.identity.kind, names })
+        ? paymentAppVendorName(names)
+        : null,
+      memberPartyId: account.ledgerPartyId ?? null,
+    });
+    if (signal) await openBookingSignals(tx, [signal]);
+    alertsDowngraded++;
+  }
+  return { assumedUpgraded, alertsDowngraded };
+}
 
 /**
  * After the last page, close the cards the drain left stale: every open card
@@ -630,6 +843,8 @@ export async function finalizeStatementHistoryDrain(
   staleRecordCards: number;
   transferCards: number;
   purchaseCards: number;
+  assumedUpgraded: number;
+  alertsDowngraded: number;
 }> {
   const q = repositoryQueries(tx);
   const open = sqlEnumConstant(needsYouQuestionStatus, "open");
@@ -643,6 +858,9 @@ export async function finalizeStatementHistoryDrain(
       AND nq."primaryEntityId" = r.id
       AND (o."acceptedTransactionId" IS NOT NULL OR o.disposition <> ${"open"})
     RETURNING nq.id`);
+
+  const { assumedUpgraded, alertsDowngraded } =
+    await reconcileAssumedTransactions(tx, actor);
 
   const transferCards = sql`nq.status = ${open}
     AND nq.kind = ${"duplicate_or_conflict"}
@@ -675,7 +893,8 @@ export async function finalizeStatementHistoryDrain(
   const purchaseCards = sql`nq.status = ${open}
     AND nq.kind = ${"duplicate_or_conflict"}
     AND nq."primaryEntity" IN (${"purchase"}, ${"financialTransaction"})
-    AND (nq."dedupeKey" LIKE ${txPurchaseCardPrefix}
+    AND (nq."dedupeKey" LIKE ${purchaseCardPrefix}
+      OR nq."dedupeKey" LIKE ${txPurchaseCardPrefix}
       OR nq."dedupeKey" LIKE ${orderPurchaseCardPrefix})`;
   const countOpenPurchaseCards = async () =>
     (
@@ -734,5 +953,7 @@ export async function finalizeStatementHistoryDrain(
     staleRecordCards: stale.rows.length,
     transferCards: transferCardsClosed,
     purchaseCards: purchaseBefore - (await countOpenPurchaseCards()),
+    assumedUpgraded,
+    alertsDowngraded,
   };
 }
