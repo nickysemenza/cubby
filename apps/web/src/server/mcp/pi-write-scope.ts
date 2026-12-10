@@ -301,6 +301,9 @@ async function checkMailScope(
   const candidateProducts = new Set(
     known?.products?.candidates.map((row) => row.productId),
   );
+  const normalizedKnownOrderIds = new Set(
+    (known?.orderIds ?? []).map(normalizeOrderKey).filter(Boolean),
+  );
   const permittedOrderTarget = (code: string): boolean => {
     if (purchaseCodes.has(code)) return true;
     const matches = known?.purchases?.filter(
@@ -309,7 +312,7 @@ async function checkMailScope(
         !!p.vendorId &&
         p.vendorId === known.senderVendor?.id &&
         typeof p.orderId === "string" &&
-        known.orderIds?.includes(p.orderId),
+        normalizedKnownOrderIds.has(normalizeOrderKey(p.orderId)),
     );
     if (matches?.length === 1 && matches[0]?.id === code) return true;
     // Exact tracking-number match on a known Shipment uniquely naming one Purchase.
@@ -777,18 +780,28 @@ async function checkPreparedSource(
         order.evidenceChecksum === claimed.checksum,
     );
     if (order.targetPurchaseId)
-      requireProof(permittedOrderTarget(order.targetPurchaseId));
-    requireProof(!order.vendorId || order.vendorId === vendor?.id);
+      requireProof(
+        permittedOrderTarget(order.targetPurchaseId),
+        `targetPurchaseId ${order.targetPurchaseId} is not proven by the claimed Email's known purchases or shipments.`,
+      );
+    requireProof(
+      !order.vendorId || order.vendorId === vendor?.id,
+      `vendorId ${order.vendorId ?? ""} does not match the claimed Email's sender-proven Vendor${vendor ? ` (${vendor.id})` : ""}.`,
+    );
     if (order.vendor)
       requireProof(
         order.vendor.name === vendor?.name &&
           !order.vendor.distinctFrom?.length &&
           !order.vendor.website &&
           !order.vendor.sources?.length,
+        "supplied vendor fields exceed the sender-proven Vendor identity.",
       );
     const candidate = order.extraction.candidate;
     if (candidate?.orderId)
-      requireProof(orderKeys.includes(normalizeOrderKey(candidate.orderId)));
+      requireProof(
+        orderKeys.includes(normalizeOrderKey(candidate.orderId)),
+        `orderId ${candidate.orderId} is not among the claimed Email's retained order keys.`,
+      );
     for (const line of candidate?.lines ?? []) verifyLine(line);
     await checkPackages(
       candidate?.shipments ?? [],
@@ -803,6 +816,33 @@ async function checkPreparedSource(
     );
   }
   return;
+}
+
+const preparedLineCandidatesSchema = z.array(
+  z.object({ productId: z.string() }),
+);
+
+/**
+ * Verifies an existing-Product resolution on a non-keyed commit line: the
+ * chosen Product must appear in either the claim's known candidates or the
+ * server-returned candidates saved on that prepared line.
+ */
+export function verifyCommitExistingProductCandidate(input: {
+  productId: string;
+  stableLineId: string;
+  claimCandidates: ReadonlySet<string>;
+  preparedCandidates: unknown;
+}) {
+  const prepared = new Set(
+    (
+      preparedLineCandidatesSchema.safeParse(input.preparedCandidates).data ??
+      []
+    ).map((candidate) => candidate.productId),
+  );
+  requireProof(
+    input.claimCandidates.has(input.productId) || prepared.has(input.productId),
+    `product ${input.productId} for line ${input.stableLineId} is not among the claimed Email's or prepared line's candidate Products; choose a returned candidate or create a new Product.`,
+  );
 }
 
 async function checkCommit(
@@ -824,6 +864,7 @@ async function checkCommit(
       stableOrderId: importPreparedOrder.stableOrderId,
       stableLineId: importPreparedLine.stableLineId,
       line: importPreparedLine.line,
+      candidates: importPreparedLine.candidates,
       vendorId: vendor.id,
       vendorCode: vendor.shortcode,
       key: importPreparedOrder.sourceExternalKey,
@@ -868,9 +909,16 @@ async function checkCommit(
     const key = lineKey(row.stableOrderId, row.stableLineId);
     const choice = choices.get(key);
     choices.delete(key);
-    if (choice?.kind === "new") requireProof(!choice.distinctFrom?.length);
+    if (choice?.kind === "new")
+      requireProof(
+        !choice.distinctFrom?.length,
+        `line ${row.stableLineId} cannot assert distinctFrom on a new Product during delegated commit.`,
+      );
     if (line.sku || line.productUrl) {
-      if (!row.vendorId || row.vendorCode !== senderVendor) throw noProof();
+      if (!row.vendorId || row.vendorCode !== senderVendor)
+        throw noProof(
+          `line ${row.stableLineId} carries a SKU/URL but its Vendor does not match the claimed Email's sender-proven Vendor.`,
+        );
       if (choice?.kind === "existing")
         keyed.push({
           vendorId: row.vendorId,
@@ -878,7 +926,12 @@ async function checkCommit(
           productId: choice.productId,
         });
     } else if (choice?.kind === "existing")
-      requireProof(candidateProducts.has(choice.productId));
+      verifyCommitExistingProductCandidate({
+        productId: choice.productId,
+        stableLineId: row.stableLineId,
+        claimCandidates: candidateProducts,
+        preparedCandidates: row.candidates,
+      });
   }
   requireAssigned(choices.size === 0);
   const first = keyed[0];
@@ -887,7 +940,10 @@ async function checkCommit(
   const [issuer] = await lookupProductIdentifierSources(db, [
     { vendorId: first.vendorId },
   ]);
-  if (!issuer?.source) throw noProof();
+  if (!issuer?.source)
+    throw noProof(
+      "the sender-proven Vendor has no configured product identifier source for keyed line matching.",
+    );
   const source = issuer.source;
   const targets = keyed.map(({ line, productId }) => ({
     pairs: lineIdentifierRequests(source, line),
@@ -903,7 +959,10 @@ async function checkCommit(
         (hits.get(externalIdKey(pair)) ?? []).map((hit) => hit.shortcode),
       ),
     );
-    requireProof(eligible.size === 1 && eligible.has(productId));
+    requireProof(
+      eligible.size === 1 && eligible.has(productId),
+      `keyed line Product ${productId} is not uniquely proven by its external identifier.`,
+    );
   }
   return;
 }
