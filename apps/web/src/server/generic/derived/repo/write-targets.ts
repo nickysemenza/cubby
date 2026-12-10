@@ -1,37 +1,18 @@
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
-import type { EntityStoredDerivedDeclaration } from "~/server/db/derived-declarations";
+import type {
+  EntityStoredDerivedDeclaration,
+  StoredInput,
+  StoredPathStep,
+} from "~/server/db/derived-declarations";
 import {
   columnArrayParam,
   textArrayParam,
 } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { canonicalUuids } from "~/server/db/helpers/query";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
-
-/** One `stored.inputs` path step as the manifest carries it (ADR 0021). */
-type PathStep = {
-  table: string;
-  from: string;
-  to: string;
-  jsonKey?: string;
-  fromJsonKey?: string;
-  where?: Record<string, string>;
-  recursive?: { maxDepth: number };
-};
-
-/** One `stored.inputs` row as the manifest carries it (ADR 0021). */
-export type StoredInput = {
-  table: string;
-  match?: Record<string, string>;
-  columns?: string[];
-  where?: Record<string, string>;
-  except?: string[];
-  path?: PathStep[];
-  paths?: PathStep[][];
-  json?: { array?: string[]; key: string };
-  targetWhere?: Record<string, string | null>;
-};
 
 /** What a write changed, as the derived refresh job carries it. */
 export type DerivedWrite = {
@@ -43,31 +24,43 @@ export type DerivedWrite = {
   previous?: Readonly<Record<string, readonly string[]>>;
 };
 
+/**
+ * Whether a write to `input.table` can change what `input` reads: a created
+ * row always does; otherwise a written column in `columns`, or any written
+ * column outside `except`. A `capture: false` input never captures new writes.
+ */
+export function inputReadsWrite(
+  input: StoredInput,
+  write: Pick<DerivedWrite, "columns" | "created">,
+): boolean {
+  if (input.capture === false) return false;
+  if (write.created) return true;
+  const relevant = write.columns.filter(
+    (column) => !input.except?.includes(column),
+  );
+  const declared = input.columns;
+  return declared
+    ? relevant.some((column) => declared.includes(column))
+    : relevant.length > 0;
+}
+
 /** The inputs of one declaration a write to `table` can change. */
 export function writtenInputs(
   declaration: EntityStoredDerivedDeclaration,
   write: Pick<DerivedWrite, "table" | "columns" | "created">,
 ): StoredInput[] {
-  // SAFETY: StoredInput only widens the manifest's declared input shape.
-  return (declaration.inputs as readonly StoredInput[]).filter((input) => {
-    if (input.table !== write.table) return false;
-    if (write.created) return true;
-    const relevant = write.columns.filter(
-      (column) => !input.except?.includes(column),
-    );
-    return input.columns
-      ? relevant.some((column) => input.columns!.includes(column))
-      : relevant.length > 0;
-  });
+  return declaration.inputs.filter(
+    (input) => input.table === write.table && inputReadsWrite(input, write),
+  );
 }
 
 /** The single source → target column pair an input matches on. */
 export const matchColumns = (input: StoredInput) => {
-  const entries = Object.entries(input.match ?? {});
+  const entries = Object.entries(input.match);
   return entries.length === 1 ? entries[0]! : null;
 };
 
-const pathsOf = (input: StoredInput): PathStep[][] =>
+const pathsOf = (input: StoredInput): StoredPathStep[][] =>
   input.paths?.length ? input.paths : [input.path ?? []];
 
 const equalities = (alias: string, where: Record<string, string> = {}) =>
@@ -82,26 +75,43 @@ const and = (conditions: SQL[]) =>
 const column = (alias: string, name: string) =>
   sql`${sql.identifier(alias)}.${sql.identifier(name)}`;
 
+/** The distinct non-blank values `query` selects as `value`. */
 async function distinctValues(db: Database, query: SQL): Promise<string[]> {
   const { rows } = await getDb(db).execute<{ value: string | null }>(query);
   return [
-    ...new Set(rows.flatMap((row) => (row.value === null ? [] : [row.value]))),
+    ...new Set(
+      rows.flatMap((row) =>
+        row.value === null || !row.value.trim() ? [] : [row.value],
+      ),
+    ),
   ];
 }
 
+/**
+ * Values read from a JSON key, which the manifest declares as UUIDs: blank or
+ * malformed ones drop out instead of failing the next UUID comparison.
+ */
+const jsonUuids = async (values: Promise<string[]>) =>
+  canonicalUuids(await values);
+
 /** Values one path step reaches from `values`, following JSON keys when declared. */
-function hop(db: Database, step: PathStep, values: readonly string[]) {
+async function hop(
+  db: Database,
+  step: StoredPathStep,
+  values: readonly string[],
+) {
   const from = step.fromJsonKey
     ? sql`${column("hop", step.from)} ->> ${step.fromJsonKey} = ANY(${textArrayParam(values)})`
     : sql`${column("hop", step.from)} = ANY(${columnArrayParam(values)})`;
   const to = step.jsonKey
     ? sql`${column("hop", step.to)} ->> ${step.jsonKey}`
     : sql`${column("hop", step.to)}::text`;
-  return distinctValues(
+  const reached = distinctValues(
     db,
     sql`SELECT DISTINCT ${to} AS value FROM ${sql.identifier(step.table)} hop
       WHERE ${from}${and(equalities("hop", step.where))}`,
   );
+  return step.jsonKey ? jsonUuids(reached) : reached;
 }
 
 /** The written rows' match values, read from JSON when the input declares it. */
@@ -122,20 +132,24 @@ function seedValues(
         WHERE ${written}${filters}`,
     );
   if (!json.array?.length)
-    return distinctValues(
-      db,
-      sql`SELECT DISTINCT ${source} ->> ${json.key} AS value FROM ${sql.identifier(input.table)} source
-        WHERE ${written}${filters}`,
+    return jsonUuids(
+      distinctValues(
+        db,
+        sql`SELECT DISTINCT ${source} ->> ${json.key} AS value FROM ${sql.identifier(input.table)} source
+          WHERE ${written}${filters}`,
+      ),
     );
   const array = sql`${source} #> ${textArrayParam(json.array)}`;
-  return distinctValues(
-    db,
-    sql`SELECT DISTINCT element ->> ${json.key} AS value
-      FROM ${sql.identifier(input.table)} source
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(${array}) = 'array' THEN ${array} ELSE '[]'::jsonb END
-      ) element
-      WHERE ${written}${filters}`,
+  return jsonUuids(
+    distinctValues(
+      db,
+      sql`SELECT DISTINCT element ->> ${json.key} AS value
+        FROM ${sql.identifier(input.table)} source
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(${array}) = 'array' THEN ${array} ELSE '[]'::jsonb END
+        ) element
+        WHERE ${written}${filters}`,
+    ),
   );
 }
 
@@ -162,6 +176,8 @@ export async function resolveInputTargets(
     return values;
   };
   const target = sql.identifier(declaration.table);
+  const live = sql`JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}`;
+  const liveWhere = sql`${notDeleted("identity")} AND identity."mergedIntoId" IS NULL`;
   if (input.targetWhere) {
     const conditions = Object.entries(input.targetWhere).map(([name, value]) =>
       value === null
@@ -171,8 +187,9 @@ export async function resolveInputTargets(
     return bounded(
       await distinctValues(
         db,
-        sql`SELECT target.id::text AS value FROM ${target} target
-          WHERE ${sql.join(conditions, sql` AND `)} LIMIT ${limit + 1}`,
+        sql`SELECT target.id::text AS value FROM ${target} target ${live}
+          WHERE ${sql.join(conditions, sql` AND `)} AND ${liveWhere}
+          LIMIT ${limit + 1}`,
       ),
     );
   }
@@ -217,10 +234,9 @@ export async function resolveInputTargets(
   return bounded(
     await distinctValues(
       db,
-      sql`SELECT target.id::text AS value FROM ${target} target
-        JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
+      sql`SELECT target.id::text AS value FROM ${target} target ${live}
         WHERE ${column("target", targetColumn)} = ANY(${columnArrayParam(candidates)})
-          AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+          AND ${liveWhere}
         LIMIT ${limit + 1}`,
     ),
   );

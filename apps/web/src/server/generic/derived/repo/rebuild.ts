@@ -9,6 +9,7 @@ import type { Database } from "~/server/db/database";
 import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
+  type StoredInput,
 } from "~/server/db/derived-declarations";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -31,9 +32,9 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
+  inputReadsWrite,
   matchColumns,
   type DerivedWrite,
-  type StoredInput,
 } from "~/server/generic/derived/repo/write-targets";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-tables";
 import {
@@ -386,8 +387,8 @@ export async function requestDerivedCatchUp(
 }
 
 type RebuildInputIndex = {
-  /** Declared trigger columns per written table; null reads every column. */
-  columns: Map<string, Set<string> | null>;
+  /** Capturing rebuild inputs per written table. */
+  inputs: Map<string, StoredInput[]>;
   /** Non-`id` match columns per table, whose pre-write values matter. */
   matchColumns: Map<string, Set<string>>;
 };
@@ -396,20 +397,18 @@ let rebuildInputs: RebuildInputIndex | undefined;
 function rebuildInputIndex(): RebuildInputIndex {
   if (rebuildInputs) return rebuildInputs;
   const index: RebuildInputIndex = {
-    columns: new Map(),
+    inputs: new Map(),
     matchColumns: new Map(),
   };
   for (const entry of rebuildDeclarations()) {
-    // SAFETY: StoredInput only widens the manifest's declared input shape.
-    for (const input of entry.inputs as readonly StoredInput[]) {
-      const known = index.columns.get(input.table);
-      if (known !== null)
-        index.columns.set(
-          input.table,
-          input.columns ? new Set([...(known ?? []), ...input.columns]) : null,
-        );
+    for (const input of entry.inputs) {
+      if (input.capture === false) continue;
+      index.inputs.set(input.table, [
+        ...(index.inputs.get(input.table) ?? []),
+        input,
+      ]);
       const match = matchColumns(input);
-      if (match && match[0] !== "id" && !input.json) {
+      if (match && match[0] !== "id" && !input.json && !input.targetWhere) {
         const columns = index.matchColumns.get(input.table) ?? new Set();
         columns.add(match[0]);
         index.matchColumns.set(input.table, columns);
@@ -438,12 +437,10 @@ async function requestRefreshForWrite(
   },
 ) {
   const index = rebuildInputIndex();
-  const fields = index.columns.get(write.table);
   if (
-    fields === undefined ||
-    (!write.created &&
-      fields &&
-      !write.columns.some((column) => fields.has(column)))
+    !index.inputs
+      .get(write.table)
+      ?.some((input) => inputReadsWrite(input, write))
   )
     return;
   const previous: Record<string, string[]> = {};

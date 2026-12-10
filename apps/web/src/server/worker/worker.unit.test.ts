@@ -447,6 +447,69 @@ describe("Worker event composition", () => {
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
+  it("runs a targeted derived refresh during quiet hours while dropping a target sweep", async () => {
+    // 08:00 UTC is midnight Pacific (quiet hours).
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T08:00:00Z"),
+    });
+    const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const forwardId = new Headers(init?.headers).get(FORWARD_ID_HEADER);
+      return Promise.resolve(
+        Response.json(
+          {
+            forwardId,
+            outcomes: [{ action: "ack", id: "refresh-1", settled: "explicit" }],
+          },
+          { headers: forwardId ? { [FORWARD_ID_HEADER]: forwardId } : {} },
+        ),
+      );
+    });
+    const env = fromPartial<Env>({
+      CF_VERSION_METADATA: version,
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      BACKGROUND_WORKER: { fetch },
+    });
+    const message = (id: string, body: unknown) => ({
+      id,
+      body,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    });
+
+    const sweep = message("sweep-1", {
+      version: 4,
+      kind: "derived_target_sweep",
+      target: "shipment.eventSummary",
+    });
+    await handleQueueInvocation(
+      { queue: "cubby-background", messages: [sweep] },
+      env,
+      context,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sweep.ack).toHaveBeenCalledTimes(1);
+
+    const refresh = message("refresh-1", {
+      version: 4,
+      kind: "derived_refresh",
+      table: "ShipmentObservation",
+      ids: ["00000000-0000-4000-8000-000000000001"],
+      columns: ["event"],
+    });
+    await handleQueueInvocation(
+      { queue: "cubby-background", messages: [refresh] },
+      env,
+      context,
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.parse(String(fetch.mock.calls[0]![1]?.body)).messages,
+    ).toMatchObject([{ id: "refresh-1", body: { kind: "derived_refresh" } }]);
+    expect(refresh.ack).toHaveBeenCalledTimes(1);
+    expect(refresh.retry).not.toHaveBeenCalled();
+  });
+
   it("correlates caller and placed callee receipts end-to-end with echoed forward ID and per-message IDs", async () => {
     // 08:00 UTC is midnight Pacific (quiet hours), so a routine permit settles cleanly without DB.
     vi.useFakeTimers({

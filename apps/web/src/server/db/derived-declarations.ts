@@ -3,6 +3,48 @@ import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { storedDerivedManifest } from "@cubby/schemas/entity-stored-derived";
 import { z } from "zod";
 
+/**
+ * One `stored.inputs` path step as the manifest carries it (ADR 0021). Strict,
+ * like every input field below: a manifest field this parse does not know
+ * fails loudly instead of being stripped into a broad sweep.
+ */
+const storedPathStep = z.strictObject({
+  table: z.string(),
+  from: z.string(),
+  to: z.string(),
+  jsonKey: z.string().optional(),
+  fromJsonKey: z.string().optional(),
+  where: z.record(z.string(), z.string()).optional(),
+  recursive: z
+    .strictObject({ maxDepth: z.number().int().positive() })
+    .optional(),
+});
+
+/** One `stored.inputs` row as the manifest carries it (ADR 0021). */
+const storedInput = z.strictObject({
+  table: z.string(),
+  match: z.record(z.string(), z.string()),
+  capture: z.literal(false).optional(),
+  columns: z.array(z.string()).optional(),
+  where: z.record(z.string(), z.string()).optional(),
+  except: z.array(z.string()).optional(),
+  path: z.array(storedPathStep).optional(),
+  paths: z.array(z.array(storedPathStep)).optional(),
+  json: z
+    .strictObject({ array: z.array(z.string()).optional(), key: z.string() })
+    .optional(),
+  targetWhere: z.record(z.string(), z.string().nullable()).optional(),
+  selection: z
+    .strictObject({
+      key: z.string(),
+      path: z.array(storedPathStep).optional(),
+      retained: z.strictObject({ array: z.array(z.string()), key: z.string() }),
+    })
+    .optional(),
+});
+export type StoredPathStep = z.infer<typeof storedPathStep>;
+export type StoredInput = z.infer<typeof storedInput>;
+
 const storedEntry = z.object({
   entity: entitySchema,
   key: z.string(),
@@ -11,14 +53,7 @@ const storedEntry = z.object({
   publishes: z.enum(["derivedValue", "ownTable"]),
   stored: z.object({
     compute: z.string(),
-    inputs: z
-      .array(
-        z.object({
-          table: z.string(),
-          columns: z.array(z.string()).optional(),
-        }),
-      )
-      .optional(),
+    inputs: z.array(storedInput).optional(),
     reconciler: z.string().optional(),
     rebuildPhase: z
       .enum(["facts", "quality", "search", "diagnostics"])
@@ -66,7 +101,7 @@ export type EntityStoredDerivedDeclaration = Pick<
   readonly compute: string;
   readonly reconciler?: string;
   readonly rebuildPhase: NonNullable<StoredEntry["stored"]["rebuildPhase"]>;
-  readonly inputs: NonNullable<StoredEntry["stored"]["inputs"]>;
+  readonly inputs: readonly StoredInput[];
   readonly snapshotSource: StoredEntry["stored"]["snapshotSource"];
   readonly recordSource: NonNullable<
     StoredEntry["stored"]["recordSource"]

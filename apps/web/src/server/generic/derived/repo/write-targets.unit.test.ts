@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  entityStoredDerivedDeclarations,
+  storedDerived,
+  type EntityStoredDerivedDeclaration,
+} from "~/server/db/derived-declarations";
+import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
+
+import { inputReadsWrite, matchColumns, writtenInputs } from "./write-targets";
+
+const declaration = (
+  inputs: EntityStoredDerivedDeclaration["inputs"],
+): EntityStoredDerivedDeclaration => ({
+  ...storedDerived("shipment", "eventSummary")!,
+  inputs,
+});
+
+describe("stored derived inputs", () => {
+  it("keeps every manifest input field the targeted refresh resolves through", () => {
+    const inputs = entityStoredDerivedDeclarations().flatMap(
+      (entry) => entry.inputs,
+    );
+    const fields = [
+      "where",
+      "except",
+      "path",
+      "json",
+      "targetWhere",
+      "capture",
+      "selection",
+    ] as const;
+    expect(
+      fields.filter((field) =>
+        inputs.every((input) => input[field] === undefined),
+      ),
+    ).toEqual([]);
+    for (const key of ["eventSummary", "dataQuality"])
+      expect(storedDerived("shipment", key)?.inputs).toContainEqual(
+        expect.objectContaining({
+          table: "ShipmentObservation",
+          match: { shipmentId: "id" },
+        }),
+      );
+  });
+
+  it("gives every rebuild input a single match pair or a fixed target set", () => {
+    expect(
+      rebuildDeclarations().flatMap((entry) =>
+        entry.inputs
+          .filter(
+            (input) =>
+              matchColumns(input) === null && input.targetWhere === undefined,
+          )
+          .map((input) => `${entry.target} <- ${input.table}`),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("writtenInputs", () => {
+  const observation = {
+    table: "ShipmentObservation",
+    match: { shipmentId: "id" },
+  };
+  const scoped = {
+    table: "ShipmentObservation",
+    match: { shipmentId: "id" },
+    columns: ["event"],
+  };
+  const excepting = {
+    table: "ShipmentObservation",
+    match: { id: "id" },
+    except: ["searchText"],
+  };
+  const paused = {
+    table: "ShipmentObservation",
+    match: { id: "id" },
+    capture: false as const,
+    targetWhere: { deletedAt: null },
+  };
+  const other = { table: "Shipment", match: { id: "id" } };
+  const entry = declaration([observation, scoped, excepting, paused, other]);
+
+  it("skips inputs that no longer capture writes, even on create", () => {
+    expect(inputReadsWrite(paused, { columns: ["event"], created: true })).toBe(
+      false,
+    );
+    expect(
+      writtenInputs(entry, {
+        table: "ShipmentObservation",
+        columns: [],
+        created: true,
+      }),
+    ).toEqual([observation, scoped, excepting]);
+  });
+
+  it("respects declared and excepted columns", () => {
+    expect(
+      writtenInputs(entry, {
+        table: "ShipmentObservation",
+        columns: ["searchText"],
+      }),
+    ).toEqual([observation]);
+    expect(
+      writtenInputs(entry, {
+        table: "ShipmentObservation",
+        columns: ["supersededById"],
+      }),
+    ).toEqual([observation, excepting]);
+    expect(
+      writtenInputs(entry, {
+        table: "ShipmentObservation",
+        columns: ["event"],
+      }),
+    ).toEqual([observation, scoped, excepting]);
+    expect(
+      writtenInputs(entry, { table: "Purchase", columns: ["event"] }),
+    ).toEqual([]);
+  });
+});
