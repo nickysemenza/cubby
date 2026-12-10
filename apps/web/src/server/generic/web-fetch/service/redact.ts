@@ -1,3 +1,5 @@
+import { scrubErrorMessage } from "@cubby/worker-tracing/scrub-error-message";
+
 /**
  * What a web-fetch trace may keep: query values that act as credentials
  * (`key`, `token`, `sig`, `auth`, `utm_*`, `_kx`, `qs`, …), any opaque query
@@ -71,4 +73,67 @@ export function redactPreview(text: string, maxChars: number): string {
     .replace(URL_IN_TEXT, (match) => redactWebUrl(match))
     .replace(LONG_HEX, (match) => `…${match.slice(-4)}`)
     .slice(0, maxChars);
+}
+
+const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]+/giu;
+const CREDENTIAL_ASSIGNMENT =
+  /\b(api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|authorization|token|secret|password)(["']?\s*[:=]\s*["']?)[^\s"',;}&]+/giu;
+
+/**
+ * Provider text (an error, a refusal, a preview) fit for any sink: each exact
+ * credential value and its URL-encoded and JSON-escaped forms are removed
+ * first, then bearer tokens and `key=value` credential shapes, then the
+ * shared error scrubber runs. The result is cut to `maxChars`.
+ */
+export function redactCredentialText(
+  text: string,
+  secrets: readonly (string | null | undefined)[],
+  maxChars = 500,
+): string {
+  let clean = text;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    for (const form of new Set([
+      secret,
+      encodeURIComponent(secret),
+      JSON.stringify(secret).slice(1, -1),
+    ]))
+      clean = clean.split(form).join("[redacted]");
+  }
+  clean = clean
+    .replace(BEARER, "Bearer [redacted]")
+    .replace(CREDENTIAL_ASSIGNMENT, "$1$2[redacted]");
+  return scrubErrorMessage(clean).slice(0, maxChars);
+}
+
+/**
+ * The MIME types a trace may name. A `Content-Type` is upstream-controlled
+ * text, so anything else (an arbitrary or reflected subtype that could carry
+ * a credential) is never stored.
+ */
+const SAFE_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  "application/json",
+  "application/problem+json",
+  "text/plain",
+  "text/html",
+  "application/xhtml+xml",
+  "application/xml",
+  "text/xml",
+  "text/event-stream",
+  "text/markdown",
+  "application/octet-stream",
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/svg+xml",
+]);
+
+/** A response `Content-Type` as one allowlisted bare MIME type, or null. */
+export function cleanContentType(
+  raw: string | null | undefined,
+): string | null {
+  const base = raw?.split(";")[0]?.trim().toLowerCase();
+  return base && SAFE_CONTENT_TYPES.has(base) ? base : null;
 }

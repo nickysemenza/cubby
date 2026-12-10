@@ -5,7 +5,7 @@ import { and, eq, desc, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { getShopAccountNamespace } from "~/server/cf-env";
+import { getExternalAccountNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
   getDb,
@@ -15,6 +15,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty, run } from "~/server/db/schema";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
+import { externalAccountStub } from "~/server/generic/external-account/client";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -174,7 +175,7 @@ export async function startShopSync(
 
 /** Runs one daytime Shop discovery sweep directly without kernel passes (ADR 0036). */
 export async function runDirectShopDiscovery(db: Database): Promise<void> {
-  const namespace = getShopAccountNamespace();
+  const namespace = getExternalAccountNamespace();
   if (namespace) {
     const members = await getDb(db)
       .select({ party: ledgerParty.id, user: ledgerParty.userId })
@@ -189,7 +190,8 @@ export async function runDirectShopDiscovery(db: Database): Promise<void> {
     for (const member of members) {
       if (
         member.user &&
-        (await namespace.getByName(member.party).status()).connected
+        (await externalAccountStub("shop", member.party, namespace)?.status())
+          ?.connected
       ) {
         const actor = buildActorContext(member.user, "system");
         // The light in-progress poll refreshes active packages without

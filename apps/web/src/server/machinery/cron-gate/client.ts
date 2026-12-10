@@ -8,6 +8,7 @@ import type {
   CronGateProviderOutcome,
   CronGateProviderState,
   CronGateRpc,
+  CronGateSettingKey,
   CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
@@ -141,4 +142,26 @@ export async function readCronGateStatus(
 ): Promise<CronGateStatus | null> {
   if (!stub) return null;
   return retryDoCall(() => stub.status(nowMs), { maxAttempts: 2 });
+}
+
+/** A household setting, or null when unset or the singleton is unbound (tests). */
+export async function readCronGateSetting(
+  stub: CronGateRpc | null,
+  key: CronGateSettingKey,
+): Promise<string | null> {
+  if (!stub) return null;
+  return retryDoCall(() => stub.getSetting(key), { maxAttempts: 2 });
+}
+
+/** Writes a household setting; `ifCurrent` makes it a compare-and-set. */
+export async function writeCronGateSetting(
+  stub: CronGateRpc | null,
+  key: CronGateSettingKey,
+  value: string | null,
+  options?: { ifCurrent?: string | null },
+): Promise<{ applied: boolean; value: string | null }> {
+  if (!stub) return { applied: false, value: null };
+  return retryDoCall(() => stub.setSetting(key, value, options), {
+    maxAttempts: 2,
+  });
 }

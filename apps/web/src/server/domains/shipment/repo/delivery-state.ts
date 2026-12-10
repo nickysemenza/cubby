@@ -137,6 +137,9 @@ const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.
   WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
 
+/** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
+export const shipmentObservationDaySql = eventDay;
+
 export type CalendarShipmentDateRow = {
   id: string;
   shortcode: string;

@@ -194,7 +194,10 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     `Queue concurrency (${queueConcurrency}) exceeds Hyperdrive origin budget`,
   );
 
-  // `durableSqlBinding` covers every live SQLite Durable Object binding.
+  // `durableSqlBinding` covers every live SQLite Durable Object binding
+  // except credential-bearing account stores intentionally kept off the
+  // general-purpose operator SQL surface.
+  const excludedCredentialBindings = new Set(["EXTERNAL_ACCOUNT"]);
   const liveSqliteExports = new Set(
     Object.entries(productionWorker.exports)
       .filter(
@@ -213,5 +216,14 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     )
     .map(([name]) => name)
     .sort();
-  assert.deepEqual([...durableSqlBinding.options].sort(), sqliteBindings);
+  for (const excluded of excludedCredentialBindings) {
+    assert.ok(
+      sqliteBindings.includes(excluded),
+      `Excluded credential DO binding ${excluded} no longer exists`,
+    );
+  }
+  assert.deepEqual(
+    [...durableSqlBinding.options].sort(),
+    sqliteBindings.filter((name) => !excludedCredentialBindings.has(name)),
+  );
 });

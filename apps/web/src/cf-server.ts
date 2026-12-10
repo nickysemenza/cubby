@@ -12,7 +12,7 @@ export { DurableObjectSql } from "./server/durable-sql-entrypoint";
 export { AiResponseCacheDurableObject } from "./server/ai/response-cache-durable-object";
 export { WebFetchEgressDurableObject } from "./server/generic/web-fetch/web-fetch-egress-durable-object";
 export { ChatGptPlanDurableObject } from "./server/ai/chatgpt/durable-object";
-export { ShopAccountDurableObject } from "./server/domains/shop/operations/durable-object";
+export { ExternalAccountDurableObject } from "./server/worker/external-account-durable-object";
 export { CalendarFeedDurableObject } from "./server/domains/calendar/operations/durable-object";
 export { DatabaseFreshnessDurableObject } from "./server/db/freshness/database-freshness-durable-object";
 export { ImageProcessingDurableObject } from "./server/domains/image-processing/operations/durable-object";

@@ -20,6 +20,7 @@ export type HostedRunStepPurpose = z.infer<typeof hostedRunStepPurposeSchema>;
 
 const scheduledJobKeySchema = z.enum([
   "mailbox-discovery",
+  "parcel-sync",
   "shop-sync",
   "oauth-client-prune",
   "product-cover-lookup",
@@ -164,6 +165,24 @@ const drainStatementHistoryJobSchema = z.strictObject({
   page: z.number().int().nonnegative(),
 });
 
+/**
+ * One daytime burst poll of a member's Parcel account, enqueued every 15
+ * minutes by its `ExternalAccountDurableObject` alarm while a delivery is out
+ * or due today.
+ */
+const parcelBurstSyncJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("parcel_burst_sync"),
+  ledgerPartyId: z.string().min(1),
+});
+
+/** Registers one Shipment with the household's Parcel account now. */
+const parcelRegisterShipmentJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("parcel_register_shipment"),
+  shipmentId: z.uuid(),
+});
+
 const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
@@ -182,6 +201,8 @@ const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   deviceRingJobSchema,
   pushDeliverJobSchema,
   drainStatementHistoryJobSchema,
+  parcelBurstSyncJobSchema,
+  parcelRegisterShipmentJobSchema,
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;

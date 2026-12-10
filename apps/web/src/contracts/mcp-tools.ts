@@ -279,7 +279,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   shipments: {
     description:
-      "Retain source-backed package tracking evidence without changing money or inventory.",
+      "Retain source-backed package tracking evidence without changing money or inventory, and read, sync or register Shipments with the member's Parcel tracking account.",
   },
   spending_classification_write: {
     description:

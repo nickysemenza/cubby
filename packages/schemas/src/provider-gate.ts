@@ -3,7 +3,13 @@ import { z } from "zod";
 const count = z.int().nonnegative();
 const timestamp = z.iso.datetime();
 
-export const providerGateProvider = z.enum(["shop", "gmail", "ai", "caldav"]);
+export const providerGateProvider = z.enum([
+  "shop",
+  "parcel",
+  "gmail",
+  "ai",
+  "caldav",
+]);
 
 const providerGateStatus = z.enum([
   "open",

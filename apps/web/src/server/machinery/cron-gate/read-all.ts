@@ -6,11 +6,15 @@ import { runPurpose } from "@cubby/schemas/run-fields";
 import { CUBBY_AI_GATEWAY_ID } from "@cubby/shared/ai/gateway-metadata";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
-import { getAiGatewayEgress, getShopAccountNamespace } from "~/server/cf-env";
+import {
+  getAiGatewayEgress,
+  getExternalAccountNamespace,
+} from "~/server/cf-env";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, mailboxCursor } from "~/server/db/retained-tables";
+import { externalAccountStub } from "~/server/generic/external-account/client";
 
 import { getCronGateStub } from "./client";
 import type { CronGateProviderState } from "./rpc";
@@ -243,7 +247,7 @@ export async function readAllProviderGates(
     mailRunsByMember.set(row.ledgerPartyId, list);
   }
 
-  const shopNs = getShopAccountNamespace();
+  const accounts = getExternalAccountNamespace();
   const aiEgress = getAiGatewayEgress(CUBBY_AI_GATEWAY_ID);
 
   const mailByMember = new Map<string, (typeof mailCursors)[number]>();
@@ -260,14 +264,29 @@ export async function readAllProviderGates(
   const tasks: Promise<ProviderGateState | null>[] = [];
 
   for (const member of members) {
-    if (shopNs) {
+    const shop = externalAccountStub("shop", member.id, accounts);
+    if (shop) {
       tasks.push(
-        shopNs
-          .getByName(member.id)
-          .providerGateState(
-            `shop:${member.shortcode}`,
-            `Shop · ${member.name}`,
-          )
+        shop
+          .providerGateState({
+            provider: "shop",
+            gateKey: `shop:${member.shortcode}`,
+            label: `Shop · ${member.name}`,
+          })
+          .catch(() => null),
+      );
+    }
+    const parcel = externalAccountStub("parcel", member.id, accounts);
+    if (parcel) {
+      tasks.push(
+        parcel
+          .providerGateState({
+            provider: "parcel",
+            gateKey: `parcel:${member.shortcode}`,
+            label: `Parcel · ${member.name}`,
+          })
+          // Members without a Parcel key have no gate to show.
+          .then((gate: ProviderGateState) => (gate.connected ? gate : null))
           .catch(() => null),
       );
     }
@@ -337,15 +356,14 @@ export async function readExternalGateForRun(
   if (!party) return null;
 
   if (input.purpose === "shop_sync") {
-    const shopNs = getShopAccountNamespace();
-    if (!shopNs) return null;
+    const shop = externalAccountStub("shop", party.id);
+    if (!shop) return null;
     const label = input.actorLedgerPartyName
       ? `Shop · ${input.actorLedgerPartyName}`
       : "Shop";
     const gateKey = `shop:${parsedShortcode.data}`;
-    return shopNs
-      .getByName(party.id)
-      .providerGateState(gateKey, label)
+    return shop
+      .providerGateState({ provider: "shop", gateKey, label })
       .catch(() => null);
   }
   if (input.purpose === "mail_discovery" || input.purpose === "mail_import") {

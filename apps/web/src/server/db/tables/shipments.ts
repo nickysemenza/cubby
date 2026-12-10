@@ -3,6 +3,12 @@ import type { EntityId } from "@cubby/schemas/identifiers";
 import type { ShipmentId } from "@cubby/schemas/identifiers";
 import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
 import {
+  shipmentTrackingRegistrationStatus,
+  type ShipmentTrackingRegistrationStatus,
+  trackingApiProvider,
+  type TrackingApiProvider,
+} from "@cubby/schemas/parcel";
+import {
   type ShipmentEvidenceSource,
   type ShipmentObservationInput,
   shipmentTrackingLinkOutcome,
@@ -391,6 +397,84 @@ export const shipmentTrackingLink = pgTable(
     check(
       "ShipmentTrackingLink_attemptCount_check",
       sql`${table.attemptCount} >= 0`,
+    ),
+  ],
+);
+
+/**
+ * A Shipment's registration with a tracking API (Parcel): the account that
+ * tracks it, the carrier code it was added under and what the last pull saw.
+ * An active registration (`registered`, `synced_from_provider`) stands the
+ * Shipment's public tracking-page polling down to fallback.
+ */
+export const shipmentTrackingRegistration = pgTable(
+  "ShipmentTrackingRegistration",
+  {
+    id: pkUuid(),
+    shipmentId: uuid("shipmentId").$type<ShipmentId>().notNull(),
+    provider: text("provider").notNull().$type<TrackingApiProvider>(),
+    /** The member whose provider account tracks it; null until one is chosen. */
+    ledgerPartyId: uuid("ledgerPartyId"),
+    carrierCode: text("carrierCode"),
+    trackingNumber: text("trackingNumber"),
+    status: text("status")
+      .notNull()
+      .default("pending")
+      .$type<ShipmentTrackingRegistrationStatus>(),
+    registeredAt: timestamp("registeredAt", { mode: "date" }),
+    lastSyncedAt: timestamp("lastSyncedAt", { mode: "date" }),
+    lastParcelStatusCode: integer("lastParcelStatusCode"),
+    /** Parcel reported it completed with no scans; no delivery was recorded. */
+    emptyDeliveredWarning: boolean("emptyDeliveredWarning")
+      .notNull()
+      .default(false),
+    lastError: text("lastError"),
+    attemptCount: integer("attemptCount").notNull().default(0),
+    /**
+     * The sync holding this row while its `add-delivery` call is in flight;
+     * only that sync may settle it, and never over `registered` or
+     * `synced_from_provider`. Null when no call is in flight.
+     */
+    claimToken: uuid("claimToken"),
+    claimedAt: timestamp("claimedAt", { mode: "date" }),
+    /**
+     * The account connection (its key and session) this row was claimed or
+     * synced under. A newer connection on the same member releases the row, and
+     * an add settled under an older one never lands.
+     */
+    connectionGeneration: integer("connectionGeneration"),
+    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: "ShipmentTrackingRegistration_shipmentId_Shipment_id_fk",
+      columns: [table.shipmentId],
+      foreignColumns: [shipment.id],
+    }).onDelete("cascade"),
+    uniqueIndex("ShipmentTrackingRegistration_shipment_provider_key").on(
+      table.shipmentId,
+      table.provider,
+    ),
+    index("ShipmentTrackingRegistration_provider_status_idx").on(
+      table.provider,
+      table.status,
+    ),
+    check(
+      "ShipmentTrackingRegistration_provider_check",
+      sql`${table.provider} IN (${sqlEnumList(trackingApiProvider)})`,
+    ),
+    check(
+      "ShipmentTrackingRegistration_status_check",
+      sql`${table.status} IN (${sqlEnumList(shipmentTrackingRegistrationStatus)})`,
+    ),
+    check(
+      "ShipmentTrackingRegistration_attemptCount_check",
+      sql`${table.attemptCount} >= 0`,
+    ),
+    check(
+      "ShipmentTrackingRegistration_lastParcelStatusCode_check",
+      sql`${table.lastParcelStatusCode} IS NULL OR ${table.lastParcelStatusCode} BETWEEN 0 AND 8`,
     ),
   ],
 );

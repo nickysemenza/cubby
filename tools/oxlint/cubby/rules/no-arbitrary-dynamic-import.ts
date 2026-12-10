@@ -19,7 +19,7 @@ const SANCTIONED_FILES = new Set<string>([
   // Durable Object shells exported from cf-server.ts
   "apps/web/src/server/domains/calendar/operations/durable-object.ts",
   "apps/web/src/server/domains/purchase-import/operations/agent-host.ts",
-  "apps/web/src/server/domains/shop/operations/durable-object.ts",
+  "apps/web/src/server/domains/shop/operations/account-actor.ts",
 
   // Composition dispatch, optional runtime tracing, and dynamic per-entity loaders
   "apps/web/src/server/workflows/runs/run-purposes.ts",

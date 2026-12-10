@@ -13,7 +13,6 @@ import {
 import { runStepState } from "@cubby/schemas/run-step";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import { getShopAccountNamespace } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import {
   getDb,
@@ -35,6 +34,7 @@ import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
 import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { runControlRefusal } from "~/server/domains/run/run-control-rules";
 import { createAppError } from "~/server/errors/app-error";
+import { externalAccountStub } from "~/server/generic/external-account/client";
 
 import {
   announceMailDiscoveryVacancy,
@@ -62,9 +62,8 @@ export async function stopHostedRunWork(
   if (owner.purpose !== "shop_sync" || !owner.ledgerPartyId) return;
   const ledgerPartyId = owner.ledgerPartyId;
   await runAfterCommit(tx, async () => {
-    await getShopAccountNamespace()
-      ?.getByName(ledgerPartyId)
-      .cancelPendingFetch(owner.id)
+    await externalAccountStub("shop", ledgerPartyId)
+      ?.cancelPendingFetch(owner.id)
       .catch(() => {
         // SILENT: DO cleanup is best-effort; a wake sees the stopped Postgres Run.
       });

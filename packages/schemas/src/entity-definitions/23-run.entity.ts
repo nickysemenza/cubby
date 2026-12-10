@@ -166,6 +166,24 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "ParcelSyncReceipt.runId",
+      from: "row:ParcelSyncReceipt",
+      to: "run",
+      ownership: {
+        kind: "excluded",
+        reason: "Historical Parcel sync attribution.",
+      },
+      toEnd: {
+        role: "history",
+        label: "Parcel syncs",
+        description: "Parcel syncs completed by this Run.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason: "A sync receipt survives retirement of the Run.",
+        },
+      },
+    }),
+    fkEdge({
       column: "PhotoInventoryEvidence.runId",
       from: "row:PhotoInventoryEvidence",
       to: "run",

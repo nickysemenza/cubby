@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { withCfEnv } from "~/server/cf-env";
 import type { ShopAccountRpc } from "~/server/domains/shop/operations/rpc";
+import { externalAccountName } from "~/server/generic/external-account/client";
 import type { CurrentParty } from "~/server/http/request-context";
 
 import { callMcpTool } from "../testing/mcp-test-utils";
@@ -42,7 +43,7 @@ describe("MCP response policies", () => {
       currentParty: async () => fromPartial<CurrentParty>({ id: party }),
     };
     await withCfEnv(
-      fromPartial<Env>({ SHOP_ACCOUNT: { getByName } }),
+      fromPartial<Env>({ EXTERNAL_ACCOUNT: { getByName } }),
       async () => {
         const get = () =>
           callMcpTool(
@@ -61,7 +62,10 @@ describe("MCP response policies", () => {
         expect(JSON.stringify(result)).not.toMatch(
           /synthetic-secret|[?&]key=/u,
         );
-        expect(getByName).toHaveBeenCalledExactlyOnceWith(party);
+        expect(getByName).toHaveBeenCalledExactlyOnceWith(
+          externalAccountName("shop", party),
+          { locationHint: "wnam" },
+        );
         expect(getOrder).toHaveBeenCalledExactlyOnceWith("synthetic-order");
         const search = (limit: number) =>
           callMcpTool(

@@ -1,6 +1,7 @@
 import type { ShipmentId, ShortcodeFor } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { MailReadContent } from "@cubby/schemas/mailbox-research";
+import { parcelCarrierName } from "@cubby/schemas/parcel";
 import type {
   RetainedShipmentEvidence,
   ShipmentCarrierClaim,
@@ -552,6 +553,7 @@ export function carrierCaptureEvidence(capture: {
     kind: string;
     content?: string | null;
     carrierName?: string | null;
+    carrierCode?: string | null;
     trackingNumber?: string | null;
   };
   originalContent: {
@@ -569,6 +571,24 @@ export function carrierCaptureEvidence(capture: {
       links: [],
       ...(carrierName &&
         trackingNumber && { structured: { carrierName, trackingNumber } }),
+    };
+  }
+  if (capture.source.kind === "carrier_api") {
+    // The tracking API names its carrier by code; the provider's own pairing of
+    // code and reference is the structured label, as Shop's carrier field is.
+    const content = capture.source.content ?? "";
+    const carrierName = capture.source.carrierCode
+      ? parcelCarrierName(capture.source.carrierCode)
+      : null;
+    const { trackingNumber } = capture.source;
+    return {
+      texts: [content],
+      links: [],
+      ...(carrierName &&
+        trackingNumber &&
+        capture.source.carrierCode !== "amzlus" && {
+          structured: { carrierName, trackingNumber },
+        }),
     };
   }
   if (capture.source.kind !== "email") {

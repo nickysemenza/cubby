@@ -17,6 +17,7 @@ import type {
   CronGateProviderOutcome,
   CronGateProviderState,
   CronGateRpc,
+  CronGateSettingKey,
   CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
@@ -32,7 +33,10 @@ const DEFAULT_LEASE_MS = 10 * 60_000;
 const LEGACY_SLOT_KEY_PREFIX = "slot:";
 const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
 
-const HOURLY_JOBS: readonly CronGateJobKey[] = ["mailbox-discovery"];
+const HOURLY_JOBS: readonly CronGateJobKey[] = [
+  "mailbox-discovery",
+  "parcel-sync",
+];
 const TWICE_DAILY_JOBS: readonly CronGateJobKey[] = [
   "shop-sync",
   "oauth-client-prune",
@@ -109,6 +113,11 @@ const SCHEMA_SQL = [
     expires_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (pool, holder)
+  )`,
+  `CREATE TABLE IF NOT EXISTS household_setting (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS sweep_progress (
     pool TEXT PRIMARY KEY,
@@ -513,6 +522,44 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       outcome.error ?? null,
       now,
     );
+  }
+
+  private readSetting(key: CronGateSettingKey): string | null {
+    const [row] = [
+      ...this.sql.exec<{ value: string }>(
+        `SELECT value FROM household_setting WHERE key = ?`,
+        key,
+      ),
+    ];
+    return row?.value ?? null;
+  }
+
+  async getSetting(key: CronGateSettingKey): Promise<string | null> {
+    this.ensureSchema();
+    return this.readSetting(key);
+  }
+
+  async setSetting(
+    key: CronGateSettingKey,
+    value: string | null,
+    options?: { ifCurrent?: string | null; nowMs?: number },
+  ): Promise<{ applied: boolean; value: string | null }> {
+    this.ensureSchema();
+    // Synchronous SQL in one turn: the compare and the write never interleave.
+    const current = this.readSetting(key);
+    if (options?.ifCurrent !== undefined && options.ifCurrent !== current)
+      return { applied: false, value: current };
+    if (value === null)
+      this.sql.exec(`DELETE FROM household_setting WHERE key = ?`, key);
+    else
+      this.sql.exec(
+        `INSERT INTO household_setting (key, value, updated_at_ms) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms`,
+        key,
+        value,
+        options?.nowMs ?? Date.now(),
+      );
+    return { applied: true, value };
   }
 
   async status(nowMs?: number): Promise<CronGateStatus> {

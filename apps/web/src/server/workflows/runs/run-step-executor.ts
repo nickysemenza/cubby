@@ -35,10 +35,7 @@ import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { findFundingWait } from "~/server/ai/budget";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
-import {
-  getCoordinatorHostEnv,
-  getShopAccountNamespace,
-} from "~/server/cf-env";
+import { getCoordinatorHostEnv } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -81,6 +78,7 @@ import {
   type ShopSyncMode,
 } from "~/server/domains/shop/policy/read";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { externalAccountStub } from "~/server/generic/external-account/client";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
@@ -1068,11 +1066,10 @@ async function executeShopSyncStep(
   if (!parsedInput || !row.ledgerPartyId || !row.actorUserId) {
     return { status: "skipped", detail: "invalid_shop_sync_input" };
   }
-  const shopNamespace = getShopAccountNamespace();
-  if (!shopNamespace) {
+  const account = externalAccountStub("shop", row.ledgerPartyId);
+  if (!account) {
     return { status: "skipped", detail: "no_shop_account_binding" };
   }
-  const account = shopNamespace.getByName(row.ledgerPartyId);
   const parsedProgress = shopSyncProgressSchema.safeParse(row.progress).data;
   const page = shopSyncCursorSchema.parse(
     parsedProgress?.shopCursor ?? {

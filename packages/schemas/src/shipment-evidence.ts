@@ -204,6 +204,21 @@ const shopShipmentSource = z.strictObject({
   content: text.max(200000),
 });
 
+/**
+ * One tracking-API delivery as the provider returned it. The provider's
+ * account (`${provider}:${ledgerPartyId}`) and the carrier's reference name the
+ * capture, so each poll of an unchanged delivery repeats the same evidence.
+ */
+const carrierApiSource = z.strictObject({
+  kind: z.literal("carrier_api"),
+  provider: z.enum(["parcel"]),
+  externalAccountKey: text.max(200),
+  carrierCode: text.max(50),
+  trackingNumber: text.max(300),
+  capturedAt: z.iso.datetime({ offset: true }),
+  content: text.max(200000),
+});
+
 const shipmentEvidenceSource = z.union([
   z.strictObject({
     kind: z.literal("email"),
@@ -228,6 +243,7 @@ const shipmentEvidenceSource = z.union([
   }),
   smsExportSource,
   shopShipmentSource,
+  carrierApiSource,
 ]);
 export const recordShipmentEvidenceInput = z
   .strictObject({
@@ -334,6 +350,7 @@ const shipmentTimelineSource = z.union([
   shipmentEvidenceSource.options[1].omit({ content: true }),
   shopShipmentSource.omit({ content: true }),
   smsExportSource.omit({ content: true }),
+  carrierApiSource.omit({ content: true }),
 ]);
 const shipmentTimelineObservation = shipmentObservationInput.extend({
   observationId: z.string().uuid(),
@@ -373,8 +390,8 @@ export const shipmentTimelineOut = z.object({
 
 /**
  * Public tracking portals Cubby may fetch without signing in. Carrier sites
- * (UPS, FedEx, USPS) are bot-hostile and never fetched; Cubby uses no carrier
- * APIs.
+ * (UPS, FedEx, USPS) are bot-hostile and never fetched; carrier scans arrive
+ * through a tracking API (`carrier_api` evidence) instead.
  */
 export const shipmentTrackingPortalKind = z.enum([
   "shopify_order_status",

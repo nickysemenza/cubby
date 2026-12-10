@@ -62,6 +62,10 @@ const sourceLines = (
       });
     else if (source.kind === "tracking_page")
       lines.set(source.url, { text: "Carrier tracking", url: source.url });
+    else if (source.kind === "carrier_api")
+      lines.set(`${source.provider}:${source.trackingNumber}`, {
+        text: `Parcel · ${source.carrierCode} ${source.trackingNumber}`,
+      });
     else
       lines.set(sourceCaptureId, {
         text: `SMS from ${source.sender} · ${source.fileName}`,

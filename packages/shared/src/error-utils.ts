@@ -63,6 +63,12 @@ export const AppErrors = {
   RECORD_WORK_STALE: "CONFLICT",
   // A provider gate key without a known `<provider>:` prefix.
   PROVIDER_GATE_KEY_INVALID: "BAD_REQUEST",
+  // Parcel refused a pasted API key on its live check, so Cubby stored nothing.
+  PARCEL_KEY_REFUSED: "BAD_REQUEST",
+  // A Parcel action that needs the member's connected account, or any connected account.
+  PARCEL_NOT_CONNECTED: "PRECONDITION_FAILED",
+  // The Worker has no account-object binding to hold a member's Parcel key.
+  PARCEL_STORAGE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
   // Research for a field Cubby does not fill, from outside a member session, or with an invalid value.
   FIELD_RESEARCH_REFUSED: "BAD_REQUEST",
   // A web-fetch probe or replay whose URL the SSRF guard refuses, or whose replay target is gone.

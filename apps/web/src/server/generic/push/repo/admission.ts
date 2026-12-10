@@ -83,8 +83,8 @@ export const SHIPMENT_MILESTONE_KEY_PREFIX = "shipment-milestone:";
 /**
  * Admit a push for each Shipment's newest carrier-reported milestone (out for delivery,
  * delivered, delayed) to every install with background alerts on. A milestone is admitted only
- * when its event happened since yesterday and its observation was first seen in the last 36
- * hours, so a backfill of old tracking never pushes. The per-device creation key
+ * when its event day falls between yesterday and tomorrow and its observation was first seen in
+ * the last 36 hours, so a backfill of old tracking or a future-dated scan never pushes. The per-device creation key
  * `shipment-milestone:<shipmentId>:<kind>` makes each milestone push at most once; its own batch
  * keeps it apart from result alerts. `auditId` holds the observation the milestone came from.
  */
@@ -109,7 +109,7 @@ export async function admitShipmentMilestoneAlerts(
         AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing}, ${shipmentPurpose.enum.return})
         AND o.event->>'timeBasis' IS DISTINCT FROM ${shipmentTimeBasis.enum.estimate}
         AND o.event->>'kind' = ANY(${textArrayParam(shipmentMilestoneKind.options)})
-        AND d.day >= ${today} - 1 AND o."firstSeenAt" > ${now.toISOString()}::timestamp - interval '36 hours'
+        AND d.day >= ${today} - 1 AND d.day <= ${today} + 1 AND o."firstSeenAt" > ${now.toISOString()}::timestamp - interval '36 hours'
       ORDER BY s.id, d.day DESC, o."lastSeenAt" DESC, o.id
     )
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")

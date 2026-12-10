@@ -51,6 +51,7 @@ export type CronGateSlotOptions = {
 
 export type CronGateJobKey =
   | "mailbox-discovery"
+  | "parcel-sync"
   | "shop-sync"
   | "oauth-client-prune"
   | "product-cover-lookup"
@@ -111,6 +112,13 @@ export type CronGateStatus = {
   sweeps: CronGateSweepProgress[];
 };
 
+/**
+ * Household-wide settings the singleton holds, one authoritative value each.
+ * `parcelHouseholdDefaultPartyId`: the member whose Parcel account registers
+ * Shipments that have no purchaser account of their own.
+ */
+export type CronGateSettingKey = "parcelHouseholdDefaultPartyId";
+
 export interface CronGateRpc {
   tick(scheduledTimeMs: number): Promise<CronGateTickResult>;
   checkProviderGate(
@@ -151,4 +159,14 @@ export interface CronGateRpc {
     nowMs?: number,
   ): Promise<void>;
   status(nowMs?: number): Promise<CronGateStatus>;
+  getSetting(key: CronGateSettingKey): Promise<string | null>;
+  /**
+   * Writes (or with `null` clears) a setting. With `ifCurrent`, only when the
+   * stored value still equals it, so a stale caller never clobbers a newer one.
+   */
+  setSetting(
+    key: CronGateSettingKey,
+    value: string | null,
+    options?: { ifCurrent?: string | null; nowMs?: number },
+  ): Promise<{ applied: boolean; value: string | null }>;
 }

@@ -1,6 +1,6 @@
+import type { WebFetchAttemptInput } from "@cubby/schemas/web-fetch";
 import { expect, it, vi } from "vitest";
 
-import { ShopAccountStore } from "../repo/account-store";
 import { ShopMcpClient } from "./mcp-client";
 
 const access = () => ({
@@ -162,57 +162,113 @@ it("surfaces upstream_response_rejected with tool error detail", async () => {
   });
 });
 
-it("backs off exponentially on consecutive rate limits and resets after a successful call", async () => {
-  const map = new Map<string, unknown>();
-  const storage = {
-    get: async (key: string | string[]) => {
-      if (Array.isArray(key)) {
-        const out = new Map<string, unknown>();
-        for (const k of key) if (map.has(k)) out.set(k, map.get(k));
-        return out;
-      }
-      return map.get(key);
+it("never lets the opaque access token reach a trace or a thrown transport error", async () => {
+  // Synthetic opaque token: no `token=` or `Bearer` shape a generic scrubber would catch.
+  const token = "zq7Lk2Vw9Xr4Tn8Pb5Hc3Md6";
+  const account = { ...access(), accessToken: vi.fn(async () => token) };
+  const attempts: WebFetchAttemptInput[] = [];
+  const client = new ShopMcpClient(
+    account,
+    async (input) => {
+      const request = new Request(input);
+      const rpc: Call = await request.clone().json();
+      if (rpc.method === "server/discover")
+        return result(rpc.id, {
+          supportedVersions: ["2026-07-28"],
+          capabilities: { tools: {} },
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": {
+              name: "example-shop",
+              version: "1",
+            },
+          },
+        });
+      if (rpc.method === "tools/list")
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { resultType: "complete", tools: [] },
+          }),
+          {
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          },
+        );
+      throw new Error(
+        `socket closed while sending ${request.headers.get("authorization")} (${token})`,
+      );
     },
-    put: async (key: string, value: unknown) => {
-      map.set(key, value);
+    async (attempt) => {
+      attempts.push(attempt);
     },
-    delete: async (key: string) => map.delete(key),
-    transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(storage),
-  };
-  const store = new ShopAccountStore(storage as never);
-  vi.useFakeTimers();
-  try {
-    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    expect(await store.limit(60_000, true)).toBe(60_000);
-    vi.advanceTimersByTime(60_000);
-    expect(await store.limit(60_000, true)).toBe(120_000);
-    vi.advanceTimersByTime(120_000);
-    expect(await store.limit(60_000, true)).toBe(240_000);
-    vi.advanceTimersByTime(240_000);
-    expect(await store.limit(60_000, true)).toBe(480_000);
-    vi.advanceTimersByTime(480_000);
-    expect(await store.limit(60_000, true)).toBe(960_000);
-    vi.advanceTimersByTime(960_000);
-    expect(await store.limit(60_000, true)).toBe(1_920_000);
-    vi.advanceTimersByTime(1_920_000);
-    expect(await store.limit(60_000, true)).toBe(3_840_000);
-    vi.advanceTimersByTime(3_840_000);
-    expect(await store.limit(60_000, true)).toBe(7_680_000);
-    vi.advanceTimersByTime(7_680_000);
-    expect(await store.limit(60_000, true)).toBe(15_360_000);
-    vi.advanceTimersByTime(15_360_000);
-    expect(await store.limit(60_000, true)).toBe(30_720_000);
-    vi.advanceTimersByTime(30_720_000);
-    expect(await store.limit(60_000, true)).toBe(61_440_000);
-    vi.advanceTimersByTime(61_440_000);
-    expect(await store.limit(60_000, true)).toBe(86_400_000);
-    vi.advanceTimersByTime(86_400_000);
-    expect(await store.limit(60_000, true)).toBe(86_400_000);
-    await store.clearLimitStreak();
-    vi.advanceTimersByTime(86_400_000);
-    expect(await store.limit(60_000, true)).toBe(60_000);
-    expect((await store.gate()).upstream429Count).toBe(14);
-  } finally {
-    vi.useRealTimers();
-  }
+  );
+  const failure = await client.getAccount().then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(Error);
+  expect(String((failure as Error).message)).not.toContain(token);
+  expect(attempts.some((attempt) => attempt.errorDetail !== null)).toBe(true);
+  expect(JSON.stringify(attempts)).not.toContain(token);
+  expect(attempts.map((attempt) => attempt.contentType)).toContain(
+    "application/json",
+  );
 });
+
+it.each([
+  ["rate_limited", "shop_rate_limited"],
+  ["upstream_response_rejected", "upstream_response_rejected"],
+] as const)(
+  "redacts a %s refusal that echoes the token past the truncation point",
+  async (refusalCode, errorCode) => {
+    // Synthetic opaque token, placed so a 200-character cut would split it.
+    const token = "zq7Lk2Vw9Xr4Tn8Pb5Hc3Md6";
+    const account = { ...access(), accessToken: vi.fn(async () => token) };
+    const attempts: WebFetchAttemptInput[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = new ShopMcpClient(
+      account,
+      async (input) => {
+        const rpc: Call = await new Request(input).json();
+        if (rpc.method === "server/discover")
+          return result(rpc.id, {
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: {} },
+            _meta: {
+              "io.modelcontextprotocol/serverInfo": {
+                name: "example-shop",
+                version: "1",
+              },
+            },
+          });
+        if (rpc.method === "tools/list") return result(rpc.id, { tools: [] });
+        return result(rpc.id, {
+          content: [
+            { type: "text", text: `${"x".repeat(190)} echoed ${token}` },
+          ],
+          isError: true,
+          _meta: {
+            "com.shopify/error": { code: refusalCode, retry_after: 3 },
+          },
+        });
+      },
+      async (attempt) => {
+        attempts.push(attempt);
+      },
+    );
+    const failure = await client.getAccount().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({ code: errorCode });
+    const seen = JSON.stringify([
+      (failure as Error).message,
+      (failure as { detail?: string }).detail,
+      attempts,
+      warn.mock.calls,
+    ]);
+    for (const fragment of [token, token.slice(0, 8), token.slice(-8)])
+      expect(seen).not.toContain(fragment);
+    warn.mockRestore();
+  },
+);

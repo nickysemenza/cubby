@@ -202,6 +202,8 @@ const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "product_cover_lookup",
   "field_fill",
   "record_analysis",
+  // A daytime poll; the account object re-arms it for the morning.
+  "parcel_burst_sync",
 ]);
 
 /** Routine work quiet hours hold back; a member's Run now still runs. */

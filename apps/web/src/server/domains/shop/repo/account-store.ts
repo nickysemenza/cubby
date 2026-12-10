@@ -1,7 +1,6 @@
-import type { DurableObjectStorage } from "@cloudflare/workers-types";
+import { z } from "zod";
 
-import type { ShopStatus } from "~/contracts/shop.contract";
-import { settleOutcome } from "~/server/machinery/cron-gate/policy";
+import type { ExternalAccountStore } from "~/server/generic/external-account/repo/store";
 
 import type {
   ShopOrders,
@@ -10,21 +9,33 @@ import type {
   ShopRead,
 } from "../policy/read";
 
-type Credential = {
-  accessToken: string;
-  refreshToken: string | null;
-  expiresAt: number;
-  clientId: string;
-  authMode: "device";
-  scopes: string;
-  accountEmail: string | null;
-};
+const credential = z.object({
+  accessToken: z.string(),
+  refreshToken: z.string().nullable(),
+  expiresAt: z.number(),
+  clientId: z.string(),
+  authMode: z.literal("device"),
+  scopes: z.string(),
+  accountEmail: z.string().nullable(),
+});
+type Credential = z.infer<typeof credential>;
 
-type PendingDevice = NonNullable<ShopStatus["device"]> & {
-  kind: "device";
-  deviceCode: string;
-  intervalMs: number;
-};
+const pendingDevice = z.object({
+  kind: z.literal("device"),
+  deviceCode: z.string(),
+  intervalMs: z.number(),
+  verificationUrl: z.string(),
+  userCode: z.string(),
+  expiresAt: z.number(),
+  nextPollAt: z.number(),
+});
+type PendingDevice = z.infer<typeof pendingDevice>;
+
+const shopMeta = z.object({
+  pending: pendingDevice.nullable().catch(null),
+  issue: z.string().nullable().catch(null),
+});
+
 export type ShopAccount = {
   credential: Credential | null;
   pending: PendingDevice | null;
@@ -34,8 +45,9 @@ export type ShopAccount = {
 export const ALARM_FETCH_PACE_MS = 60_000;
 /** Shop throttles accounts on a rolling multi-hour/24h window; back off up to 24h so repeated probes do not keep extending it. */
 const SHOP_MAX_BACKOFF_MS = 24 * 60 * 60_000;
-const PENDING_FETCH_PREFIX = "pendingFetch:";
-const PREFETCHED_PREFIX = "prefetched:";
+const NEXT_ALLOWED_KEY = "shop:nextAllowedAt";
+const PENDING_FETCH_PREFIX = "shop:pendingFetch:";
+const PREFETCHED_PREFIX = "shop:prefetched:";
 export const PREFETCH_TTL_MS = 30 * 60_000;
 export const PREFETCH_WAKE_RETRY_MS = 60_000;
 
@@ -48,6 +60,27 @@ export type PrefetchedShopFetch = {
   lastWakeAt: number;
   response: ShopRead<ShopOrders>;
 };
+
+const searchRequest = z.custom<ShopOrderSearch>(
+  (value) => typeof value === "object" && value !== null,
+);
+const pendingFetch = z.object({
+  runId: z.string(),
+  generation: z.number(),
+  mode: z.enum(["incremental", "backfill", "tracking"]),
+  request: searchRequest,
+  readyAt: z.number(),
+});
+const prefetchedFetch = z.object({
+  runId: z.string(),
+  generation: z.number(),
+  requestKey: z.string(),
+  fetchedAt: z.number(),
+  lastWakeAt: z.number(),
+  response: z.custom<ShopRead<ShopOrders>>(
+    (value) => typeof value === "object" && value !== null && "ok" in value,
+  ),
+});
 
 export function shopSearchCacheKey(request: ShopOrderSearch): string {
   return JSON.stringify({
@@ -70,345 +103,250 @@ export function comparePendingFetches(
   return rank(a.mode) - rank(b.mode) || a.readyAt - b.readyAt;
 }
 
+const connectedCredential = (value: Credential | null, now: number) =>
+  !!value && (!!value.refreshToken || value.expiresAt > now);
+
+/**
+ * Shop's slice of its `ExternalAccountDurableObject`: the OAuth credential in
+ * `credentials_json`, the device prompt and issue in `meta_json`, the 429 gate
+ * in `rate_gate`, and paced pages in `kv_buffer`.
+ */
 export class ShopAccountStore {
-  constructor(private readonly storage: DurableObjectStorage) {}
+  constructor(private readonly account: ExternalAccountStore) {}
+
   async read(): Promise<ShopAccount> {
-    return (
-      (await this.storage.get<ShopAccount>("account")) ?? {
-        credential: null,
-        pending: null,
-        issue: null,
-      }
+    const state = this.account.accountState();
+    const meta = shopMeta.safeParse(state.meta ?? {}).data;
+    return {
+      credential: credential.safeParse(this.account.credentials()).data ?? null,
+      pending: meta?.pending ?? null,
+      issue: meta?.issue ?? null,
+    };
+  }
+  async save(value: ShopAccount) {
+    const now = Date.now();
+    this.account.writeAccount(
+      {
+        provider: "shop",
+        connected: connectedCredential(value.credential, now),
+        credentials: value.credential,
+        accountLabel: value.credential?.accountEmail ?? null,
+        meta: { pending: value.pending, issue: value.issue },
+      },
+      now,
     );
   }
-  save(value: ShopAccount) {
-    return this.storage.put("account", value);
+  /**
+   * Connected now: an access token without a refresh token stops counting the
+   * moment it expires, whatever `connected` the last save stored.
+   */
+  isConnected(now = Date.now()): boolean {
+    return connectedCredential(
+      credential.safeParse(this.account.credentials()).data ?? null,
+      now,
+    );
   }
   async retryAfterMs() {
-    const until = await this.storage.get<number>("retryAt");
-    return Math.max(0, (until ?? 0) - Date.now());
+    return this.account.retryAfterMs();
   }
-  async nextAllowedAtMs(): Promise<number> {
-    return (await this.storage.get<number>("nextAllowedAt")) ?? 0;
+  nextAllowedAtMs(): number {
+    return z.number().safeParse(this.account.getKv(NEXT_ALLOWED_KEY)).data ?? 0;
   }
-  async paceDelayMs(now = Date.now()): Promise<number> {
-    const until = await this.nextAllowedAtMs();
-    return Math.max(0, until - now);
+  paceDelayMs(now = Date.now()): number {
+    return Math.max(0, this.nextAllowedAtMs() - now);
   }
-  async recordPacedFetch(now = Date.now(), paceMs = ALARM_FETCH_PACE_MS) {
-    const target = now + paceMs;
-    await this.storage.transaction(async (tx) => {
-      const prev = (await tx.get<number>("nextAllowedAt")) ?? 0;
-      const next = Math.max(prev, target);
-      await tx.put("nextAllowedAt", next);
-      const pending = await tx.list<PendingShopFetch>({
-        prefix: PENDING_FETCH_PREFIX,
-      });
-      for (const [key, entry] of pending) {
-        if (entry.readyAt < next) {
-          await tx.put(key, { ...entry, readyAt: next });
-        }
-      }
+  recordPacedFetch(now = Date.now(), paceMs = ALARM_FETCH_PACE_MS) {
+    this.account.transaction(() => {
+      const next = Math.max(this.nextAllowedAtMs(), now + paceMs);
+      this.account.setKv(NEXT_ALLOWED_KEY, next, now);
+      for (const entry of this.listPendingFetches())
+        if (entry.readyAt < next)
+          this.writePending({ ...entry, readyAt: next }, now);
     });
   }
-  async gate() {
-    const stats = await this.storage.get<number>([
-      "retryAt",
-      "upstream429Count",
-      "localDeferralCount",
-    ]);
-    const until = stats.get("retryAt") ?? 0;
-    return {
-      retryAt: until > Date.now() ? new Date(until).toISOString() : null,
-      upstream429Count: stats.get("upstream429Count") ?? 0,
-      localDeferralCount: stats.get("localDeferralCount") ?? 0,
-    };
+  waitingRunCount() {
+    return this.listPendingFetches().length;
   }
-  async gateDetails() {
-    const stats = await this.storage.get<number | string>([
-      "retryAt",
-      "upstream429Count",
-      "localDeferralCount",
-      "consecutiveLimits",
-      "lastErrorDetail",
-      "gateUpdatedAt",
-    ]);
-    const until = Number(stats.get("retryAt") ?? 0);
-    const pending = await this.listPendingFetches();
-    const updatedAt = Number(stats.get("gateUpdatedAt") ?? 0);
-    const detail = stats.get("lastErrorDetail");
-    return {
-      retryAt: until > Date.now() ? new Date(until).toISOString() : null,
-      upstream429Count: Number(stats.get("upstream429Count") ?? 0),
-      localDeferralCount: Number(stats.get("localDeferralCount") ?? 0),
-      streak: Number(stats.get("consecutiveLimits") ?? 0),
-      lastErrorDetail: typeof detail === "string" ? detail : null,
-      waitingRunCount: pending.length,
-      updatedAt: updatedAt > 0 ? new Date(updatedAt).toISOString() : null,
-    };
+  recordErrorDetail(detail: string | undefined) {
+    if (detail) this.account.recordErrorDetail(detail);
   }
-  async recordErrorDetail(detail: string | undefined) {
-    if (!detail) return;
-    await this.storage.put("lastErrorDetail", detail);
-    await this.storage.put("gateUpdatedAt", Date.now());
-  }
-  async recordDeferral() {
-    await this.storage.transaction(async (tx) =>
-      tx.put(
-        "localDeferralCount",
-        ((await tx.get<number>("localDeferralCount")) ?? 0) + 1,
-      ),
-    );
+  recordDeferral() {
+    this.account.settle({ kind: "deferred" });
   }
   async limit(ms: number, upstream = true) {
-    return this.storage.transaction(async (tx) => {
-      const now = Date.now();
-      const settled = settleOutcome(
-        {
-          streak: (await tx.get<number>("consecutiveLimits")) ?? 0,
-          blockedUntilMs: (await tx.get<number>("retryAt")) ?? null,
-          upstream429Count: (await tx.get<number>("upstream429Count")) ?? 0,
-        },
-        {
-          kind: "rate_limited",
-          baseMs: ms,
-          retryAfterMs: ms,
-          maxBackoffMs: SHOP_MAX_BACKOFF_MS,
-          upstream,
-        },
-        now,
-      );
-      const until = settled.blockedUntilMs ?? now;
-      await tx.put("consecutiveLimits", settled.streak);
-      if (upstream) await tx.put("upstream429Count", settled.upstream429Count);
-      await tx.put("retryAt", until);
-      await tx.put("gateUpdatedAt", now);
-      return until - now;
+    return this.account.settle({
+      kind: "rate_limited",
+      baseMs: ms,
+      retryAfterMs: ms,
+      maxBackoffMs: SHOP_MAX_BACKOFF_MS,
+      upstream,
     });
   }
   async clearLimitStreak() {
-    if ((await this.storage.get<number>("consecutiveLimits")) !== undefined)
-      await this.storage.delete("consecutiveLimits");
-    if ((await this.storage.get<string>("lastErrorDetail")) !== undefined)
-      await this.storage.delete("lastErrorDetail");
-    await this.storage.put("gateUpdatedAt", Date.now());
+    this.account.settle({ kind: "ok" });
   }
-  async clearRateLimit(now = Date.now()) {
-    await this.storage.transaction(async (tx) => {
-      await tx.delete([
-        "retryAt",
-        "nextAllowedAt",
-        "consecutiveLimits",
-        "lastErrorDetail",
-      ]);
-      await tx.put("gateUpdatedAt", now);
-      const pending = await tx.list<PendingShopFetch>({
-        prefix: PENDING_FETCH_PREFIX,
-      });
-      const entries = [...pending.values()].sort(comparePendingFetches);
-      // Release the first queued fetch immediately and stagger any others so
-      // clearing a stale backoff cannot burst concurrent runs against Shop.
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i]!;
-        const targetReadyAt =
-          i === 0
-            ? Math.min(entry.readyAt, now)
-            : now + i * ALARM_FETCH_PACE_MS;
-        if (entry.readyAt !== targetReadyAt) {
-          await tx.put(PENDING_FETCH_PREFIX + entry.runId, {
-            ...entry,
-            readyAt: targetReadyAt,
-          });
-        }
-      }
+  /** Runs inside the gate-clearing transaction. */
+  releasePendingAfterClear(now = Date.now()) {
+    this.account.deleteKv(NEXT_ALLOWED_KEY);
+    const entries = this.listPendingFetches().sort(comparePendingFetches);
+    // Release the first queued fetch immediately and stagger any others so
+    // clearing a stale backoff cannot burst concurrent runs against Shop.
+    entries.forEach((entry, index) => {
+      const readyAt =
+        index === 0
+          ? Math.min(entry.readyAt, now)
+          : now + index * ALARM_FETCH_PACE_MS;
+      if (entry.readyAt !== readyAt)
+        this.writePending({ ...entry, readyAt }, now);
     });
   }
-  async pacePendingFetches(minReadyAt: number) {
-    await this.storage.transaction(async (tx) => {
-      const pending = await tx.list<PendingShopFetch>({
-        prefix: PENDING_FETCH_PREFIX,
-      });
-      for (const [key, entry] of pending) {
-        if (entry.readyAt < minReadyAt) {
-          await tx.put(key, { ...entry, readyAt: minReadyAt });
-        }
-      }
-    });
+  private writePending(entry: PendingShopFetch, now = Date.now()) {
+    this.account.setKv(PENDING_FETCH_PREFIX + entry.runId, entry, now);
   }
-  async schedulePendingFetch(entry: PendingShopFetch): Promise<boolean> {
-    return this.storage.transaction(async (tx) => {
-      const pendingKey = PENDING_FETCH_PREFIX + entry.runId;
-      const prefetchedKey = PREFETCHED_PREFIX + entry.runId;
-      const [existingPending, existingPrefetched, nextAllowedAt] =
-        await Promise.all([
-          tx.get<PendingShopFetch>(pendingKey),
-          tx.get<PrefetchedShopFetch>(prefetchedKey),
-          tx.get<number>("nextAllowedAt"),
-        ]);
+  private pending(runId: string): PendingShopFetch | null {
+    return (
+      pendingFetch.safeParse(this.account.getKv(PENDING_FETCH_PREFIX + runId))
+        .data ?? null
+    );
+  }
+  private prefetched(runId: string): PrefetchedShopFetch | null {
+    return (
+      prefetchedFetch.safeParse(this.account.getKv(PREFETCHED_PREFIX + runId))
+        .data ?? null
+    );
+  }
+  schedulePendingFetch(entry: PendingShopFetch): boolean {
+    return this.account.transaction(() => {
+      const existingPending = this.pending(entry.runId);
+      const existingPrefetched = this.prefetched(entry.runId);
       // Fence: never let an older generation overwrite a newer pending or prefetched entry.
       if (
         (existingPending && existingPending.generation > entry.generation) ||
         (existingPrefetched && existingPrefetched.generation > entry.generation)
-      ) {
+      )
         return false;
-      }
-      const readyAt =
-        nextAllowedAt && nextAllowedAt > entry.readyAt
-          ? nextAllowedAt
-          : entry.readyAt;
-      await tx.put(pendingKey, { ...entry, readyAt });
-      await tx.delete(prefetchedKey);
+      const nextAllowedAt = this.nextAllowedAtMs();
+      this.writePending({
+        ...entry,
+        readyAt: Math.max(nextAllowedAt, entry.readyAt),
+      });
+      this.account.deleteKv(PREFETCHED_PREFIX + entry.runId);
       return true;
     });
   }
-  async pendingFetch(
+  pendingFetch(
     runId: string,
     generation: number,
     request: ShopOrderSearch,
-  ): Promise<PendingShopFetch | null> {
-    const entry = await this.storage.get<PendingShopFetch>(
-      PENDING_FETCH_PREFIX + runId,
-    );
+  ): PendingShopFetch | null {
+    const entry = this.pending(runId);
     return entry &&
       entry.generation === generation &&
       shopSearchCacheKey(entry.request) === shopSearchCacheKey(request)
       ? entry
       : null;
   }
-  async listPendingFetches(): Promise<PendingShopFetch[]> {
-    const entries = await this.storage.list<PendingShopFetch>({
-      prefix: PENDING_FETCH_PREFIX,
-    });
-    return [...entries.values()];
+  listPendingFetches(): PendingShopFetch[] {
+    return this.account
+      .listKv(PENDING_FETCH_PREFIX)
+      .flatMap(({ value }) => pendingFetch.safeParse(value).data ?? []);
   }
-  async deletePendingFetch(runId: string, generation?: number) {
-    const key = PENDING_FETCH_PREFIX + runId;
-    if (generation === undefined) {
-      await this.storage.delete(key);
-      return;
-    }
-    await this.storage.transaction(async (tx) => {
-      const existing = await tx.get<PendingShopFetch>(key);
-      if (existing && existing.generation <= generation) {
-        await tx.delete(key);
-      }
+  deletePendingFetch(runId: string, generation?: number) {
+    this.account.transaction(() => {
+      const existing = this.pending(runId);
+      if (
+        generation === undefined ||
+        (existing && existing.generation <= generation)
+      )
+        this.account.deleteKv(PENDING_FETCH_PREFIX + runId);
     });
   }
-  async savePrefetched(entry: PrefetchedShopFetch): Promise<boolean> {
-    return this.storage.transaction(async (tx) => {
-      const pendingKey = PENDING_FETCH_PREFIX + entry.runId;
-      const prefetchedKey = PREFETCHED_PREFIX + entry.runId;
-      const [existingPending, existingPrefetched] = await Promise.all([
-        tx.get<PendingShopFetch>(pendingKey),
-        tx.get<PrefetchedShopFetch>(prefetchedKey),
-      ]);
+  savePrefetched(entry: PrefetchedShopFetch): boolean {
+    return this.account.transaction(() => {
+      const existingPending = this.pending(entry.runId);
+      const existingPrefetched = this.prefetched(entry.runId);
       // Fence: a newer generation scheduled or prefetched while this request was in flight.
       if (
         (existingPending && existingPending.generation > entry.generation) ||
         (existingPrefetched && existingPrefetched.generation > entry.generation)
-      ) {
+      )
         return false;
-      }
       // If pending was already cancelled or replaced by a different request at the same generation, drop stale result.
       if (
         !existingPending ||
         existingPending.generation !== entry.generation ||
         shopSearchCacheKey(existingPending.request) !== entry.requestKey
-      ) {
+      )
         return false;
-      }
-      await tx.put(prefetchedKey, entry);
-      await tx.delete(pendingKey);
+      this.account.setKv(PREFETCHED_PREFIX + entry.runId, entry);
+      this.account.deleteKv(PENDING_FETCH_PREFIX + entry.runId);
       return true;
     });
   }
-  async listPrefetched(): Promise<PrefetchedShopFetch[]> {
-    const entries = await this.storage.list<PrefetchedShopFetch>({
-      prefix: PREFETCHED_PREFIX,
-    });
-    return [...entries.values()];
+  listPrefetched(): PrefetchedShopFetch[] {
+    return this.account
+      .listKv(PREFETCHED_PREFIX)
+      .flatMap(({ value }) => prefetchedFetch.safeParse(value).data ?? []);
   }
-  async updatePrefetched(entry: PrefetchedShopFetch) {
-    const key = PREFETCHED_PREFIX + entry.runId;
-    await this.storage.transaction(async (tx) => {
-      const existing = await tx.get<PrefetchedShopFetch>(key);
+  updatePrefetched(entry: PrefetchedShopFetch) {
+    this.account.transaction(() => {
+      const existing = this.prefetched(entry.runId);
       if (
         existing &&
         existing.generation === entry.generation &&
         existing.requestKey === entry.requestKey
-      ) {
-        await tx.put(key, entry);
-      }
+      )
+        this.account.setKv(PREFETCHED_PREFIX + entry.runId, entry);
     });
   }
-  async deletePrefetched(runId: string, generation?: number) {
-    const key = PREFETCHED_PREFIX + runId;
-    if (generation === undefined) {
-      await this.storage.delete(key);
-      return;
-    }
-    await this.storage.transaction(async (tx) => {
-      const existing = await tx.get<PrefetchedShopFetch>(key);
-      if (existing && existing.generation <= generation) {
-        await tx.delete(key);
-      }
+  deletePrefetched(runId: string, generation?: number) {
+    this.account.transaction(() => {
+      const existing = this.prefetched(runId);
+      if (
+        generation === undefined ||
+        (existing && existing.generation <= generation)
+      )
+        this.account.deleteKv(PREFETCHED_PREFIX + runId);
     });
   }
-  async consumePrefetched(
+  consumePrefetched(
     runId: string,
     request: ShopOrderSearch,
     generation?: number,
     now = Date.now(),
-  ): Promise<ShopRead<ShopOrders> | null> {
-    const key = PREFETCHED_PREFIX + runId;
-    return this.storage.transaction(async (tx) => {
-      const entry = await tx.get<PrefetchedShopFetch>(key);
+  ): ShopRead<ShopOrders> | null {
+    return this.account.transaction(() => {
+      const entry = this.prefetched(runId);
       if (!entry) return null;
       if (generation !== undefined && entry.generation !== generation) {
         // Only purge entries from an older generation; never delete a newer generation's prefetch.
-        if (entry.generation < generation) {
-          await tx.delete(key);
-        }
+        if (entry.generation < generation)
+          this.account.deleteKv(PREFETCHED_PREFIX + runId);
         return null;
       }
-      await tx.delete(key);
+      this.account.deleteKv(PREFETCHED_PREFIX + runId);
       if (
         entry.requestKey !== shopSearchCacheKey(request) ||
         now - entry.fetchedAt > PREFETCH_TTL_MS
-      ) {
+      )
         return null;
-      }
       return entry.response;
     });
   }
-  async cancelFetch(runId: string, generation?: number) {
-    const pendingKey = PENDING_FETCH_PREFIX + runId;
-    const prefetchedKey = PREFETCHED_PREFIX + runId;
-    if (generation === undefined) {
-      await this.storage.delete([pendingKey, prefetchedKey]);
-      return;
-    }
-    await this.storage.transaction(async (tx) => {
-      const [pending, prefetched] = await Promise.all([
-        tx.get<PendingShopFetch>(pendingKey),
-        tx.get<PrefetchedShopFetch>(prefetchedKey),
-      ]);
-      const toDelete: string[] = [];
-      if (pending && pending.generation <= generation) {
-        toDelete.push(pendingKey);
-      }
-      if (prefetched && prefetched.generation <= generation) {
-        toDelete.push(prefetchedKey);
-      }
-      if (toDelete.length) await tx.delete(toDelete);
+  cancelFetch(runId: string, generation?: number) {
+    this.account.transaction(() => {
+      const pending = this.pending(runId);
+      const prefetched = this.prefetched(runId);
+      if (
+        generation === undefined ||
+        (pending && pending.generation <= generation)
+      )
+        this.account.deleteKv(PENDING_FETCH_PREFIX + runId);
+      if (
+        generation === undefined ||
+        (prefetched && prefetched.generation <= generation)
+      )
+        this.account.deleteKv(PREFETCHED_PREFIX + runId);
     });
-  }
-  async clearAllFetches() {
-    const [pending, prefetched] = await Promise.all([
-      this.storage.list({ prefix: PENDING_FETCH_PREFIX }),
-      this.storage.list({ prefix: PREFETCHED_PREFIX }),
-    ]);
-    const keys = [...pending.keys(), ...prefetched.keys()];
-    if (keys.length) await this.storage.delete(keys);
   }
 }

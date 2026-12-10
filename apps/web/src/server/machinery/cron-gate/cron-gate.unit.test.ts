@@ -27,6 +27,23 @@ function createTestSqlStorage(): SqlStorage {
 }
 
 describe("CronGateDurableObjectImpl", () => {
+  it("holds one authoritative Parcel household default with compare-and-clear", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const key = "parcelHouseholdDefaultPartyId";
+    expect(await gate.getSetting(key)).toBeNull();
+    await gate.setSetting(key, "synthetic-member-a");
+    await gate.setSetting(key, "synthetic-member-b");
+    expect(await gate.getSetting(key)).toBe("synthetic-member-b");
+    // A stale clear from the former default never drops the newer one.
+    expect(
+      await gate.setSetting(key, null, { ifCurrent: "synthetic-member-a" }),
+    ).toEqual({ applied: false, value: "synthetic-member-b" });
+    expect(
+      await gate.setSetting(key, null, { ifCurrent: "synthetic-member-b" }),
+    ).toEqual({ applied: true, value: null });
+    expect(await gate.getSetting(key)).toBeNull();
+  });
+
   it("skips all jobs during quiet hours (23:00-07:00 PT) without waking Neon", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const night = householdDateTime("2026-12-08", 23 * 60 + 15).getTime();
@@ -46,6 +63,7 @@ describe("CronGateDurableObjectImpl", () => {
     const first = await gate.tick(sevenAm);
     expect(first.skipped).toBeNull();
     expect(first.dueJobs).toContain("mailbox-discovery");
+    expect(first.dueJobs).toContain("parcel-sync");
     expect(first.dueJobs).toContain("shop-sync");
     expect(first.dueJobs).toContain("daily-maintenance");
 
@@ -53,11 +71,12 @@ describe("CronGateDurableObjectImpl", () => {
     expect(duplicate.dueJobs).toEqual([]);
 
     const nextHour = await gate.tick(eightAm);
-    expect(nextHour.dueJobs).toEqual(["mailbox-discovery"]);
+    expect(nextHour.dueJobs).toEqual(["mailbox-discovery", "parcel-sync"]);
 
     const evening = await gate.tick(sevenPm);
     expect(evening.dueJobs).toEqual([
       "mailbox-discovery",
+      "parcel-sync",
       "shop-sync",
       "oauth-client-prune",
       "product-cover-lookup",

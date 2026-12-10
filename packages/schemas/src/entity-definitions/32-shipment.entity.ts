@@ -87,6 +87,26 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "ShipmentTrackingRegistration.shipmentId",
+      from: "row:ShipmentTrackingRegistration",
+      to: "shipment",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "Workflow state about a package, not a relationship between entities.",
+      },
+      toEnd: {
+        role: "history",
+        label: "tracking API registrations",
+        description: "Tracking API accounts that poll this package.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "A registration records the provider's state even after the package retires.",
+        },
+      },
+    }),
+    fkEdge({
       column: "ShipmentSourcePackage.shipmentId",
       from: "row:ShipmentSourcePackage",
       to: "shipment",

@@ -6,12 +6,12 @@ import type { DatabaseFreshnessRpc } from "./db/freshness/rpc";
 import type { CalendarFeedDurableObjectRpc } from "./domains/calendar/operations/rpc";
 import type { ImageProcessingCompanionRpc } from "./domains/image-processing/operations/rpc";
 import type { PurchaseImportRunAgentRpc } from "./domains/purchase-agent/service/environment";
-import type { ShopAccountRpc } from "./domains/shop/operations/rpc";
 import type { UsdaReleaseRpc } from "./domains/usda-release/operations/rpc";
 // Type-only RPC contracts keep global Worker environment inference isolated from
 // runtime implementations. ConfiguredWorkerRpc checks live config declarations;
 // config-runtime-boundary.test.ts checks the entry module's actual re-export names.
 import type { DurableSqlRpc, DurableSqlEntrypointRpc } from "./durable-sql-rpc";
+import type { ExternalAccountRpc } from "./generic/external-account/rpc";
 import type { WebFetchEgressRpc } from "./generic/web-fetch/rpc";
 import type { CronGateRpc } from "./machinery/cron-gate/rpc";
 
@@ -56,7 +56,7 @@ export interface WorkerRpc {
   ) => DurableSqlEntrypointRpc & Rpc.WorkerEntrypointBranded;
   AiGatewayEgressDurableObject: AiGatewayEgressDurableObject;
   AiResponseCacheDurableObject: AiResponseCacheDurableObject;
-  ShopAccountDurableObject: ShopAccountRpc &
+  ExternalAccountDurableObject: ExternalAccountRpc &
     DurableSqlRpc &
     Rpc.DurableObjectBranded;
   ChatGptPlanDurableObject: ChatGptPlanDurableObject;

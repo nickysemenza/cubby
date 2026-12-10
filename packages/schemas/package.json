@@ -38,6 +38,7 @@
     "./field-provenance": "./src/field-provenance.ts",
     "./background-work": "./src/background-work.ts",
     "./observability": "./src/observability.ts",
+    "./parcel": "./src/parcel.ts",
     "./mail-coverage": "./src/mail-coverage.ts",
     "./mail-import-outcome": "./src/mail-import-outcome.ts",
     "./ai-cost": "./src/ai-cost.ts",

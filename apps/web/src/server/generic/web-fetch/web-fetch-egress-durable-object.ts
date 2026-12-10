@@ -36,7 +36,7 @@ import {
 const DAY_MS = 24 * 60 * 60_000;
 /** Attempts kept: a rolling 30 days, never more than this many rows. */
 const RETENTION_MS = 30 * DAY_MS;
-const RETENTION_ROWS = 1_000;
+const RETENTION_ROWS = 5_000;
 const PREVIEW_CHARS = 16_384;
 const DEFAULT_LIST_LIMIT = 50;
 const TOP_HOSTS = 12;

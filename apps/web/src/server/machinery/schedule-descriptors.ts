@@ -51,6 +51,18 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       staggerMinutes: 0,
     },
     {
+      key: "parcel-sync",
+      label: "Parcel tracking sync",
+      description:
+        "Pulls recent deliveries from every connected Parcel account into Shipment tracking every daytime hour and registers new parcels; a delivery out or due today adds 15-minute bursts.",
+      cadence: "hourly",
+      carrier: "pass",
+      schedule: SCHEDULE_LABELS.hourly,
+      quietHoursGated: true,
+      passName: "shipment.parcel-sync",
+      staggerMinutes: 0,
+    },
+    {
       key: "shop-sync",
       label: "Shop MCP sync",
       description:
@@ -188,7 +200,7 @@ export const STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS = [
     key: "shop-rate-limit",
     label: "Shop rate-limit gate",
     description:
-      "ShopAccountDurableObject holds each Member's Shop session and spaces calls under Shop's rate limit.",
+      "ExternalAccountDurableObject (shop:<member>) holds each Member's Shop session and spaces calls under Shop's rate limit.",
     cadence: "event_driven",
     carrier: "durable_object",
     schedule: SCHEDULE_LABELS.onDemand,

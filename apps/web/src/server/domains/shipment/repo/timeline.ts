@@ -222,6 +222,10 @@ function publicTimelineSource(source: ShipmentEvidenceSource) {
       externalKey: source.externalKey,
       capturedAt: source.capturedAt,
     };
+  if (source.kind === "carrier_api") {
+    const { content: _content, ...summary } = source;
+    return summary;
+  }
   return {
     kind: source.kind,
     externalKey: source.externalKey,

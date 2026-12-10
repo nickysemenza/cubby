@@ -1,4 +1,8 @@
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  ACTIVE_TRACKING_REGISTRATION_STATUSES,
+  shipmentTrackingRegistrationStatus,
+} from "@cubby/schemas/parcel";
 import type {
   ShipmentTrackingLinkOutcome,
   ShipmentTrackingLinkStatus,
@@ -18,7 +22,9 @@ import {
   purchase,
   shipment,
   shipmentTrackingLink,
+  shipmentTrackingRegistration,
 } from "~/server/db/schema";
+import { sqlEnumList } from "~/server/db/sql-enum";
 import { resolveOrderShipmentTargets } from "~/server/domains/shipment/repo/delivery-state";
 
 import { redactTrackingUrl } from "./tracking-portals";
@@ -26,7 +32,8 @@ import { redactTrackingUrl } from "./tracking-portals";
 /**
  * Registered public tracking pages and their decaying re-poll schedule:
  * 6h, then 12h, then daily, never inside quiet hours, closed on delivery, a
- * permanent refusal, or 14 days after registration.
+ * permanent refusal, or 14 days after registration. Scheduled polls skip a
+ * Shipment a tracking API actively tracks (fallback only).
  */
 
 const HOUR = 3_600_000;
@@ -201,6 +208,11 @@ export async function claimDueTrackingLinks(
         lte(shipmentTrackingLink.expiresAt, now),
       ),
     );
+  // A tracking API already polls the carrier for a Shipment that has its own
+  // tracking number and an active registration. The public page stays the
+  // fallback for links still waiting on a Shipment, trackingless Shipments,
+  // carriers the API does not cover and accounts since disconnected (their
+  // registrations turn `disconnected`).
   return database
     .select()
     .from(shipmentTrackingLink)
@@ -208,6 +220,11 @@ export async function claimDueTrackingLinks(
       and(
         eq(shipmentTrackingLink.status, "active"),
         lte(shipmentTrackingLink.nextCheckAt, now),
+        sql`NOT EXISTS (SELECT 1 FROM ${shipmentTrackingRegistration} r
+          JOIN "Shipment" tracked ON tracked.id = r."shipmentId" AND tracked."trackingNumber" IS NOT NULL
+            AND ${notDeleted("tracked")}
+          WHERE r."shipmentId" = ${shipmentTrackingLink.shipmentId}
+            AND r.status IN (${sqlEnumList(shipmentTrackingRegistrationStatus, ACTIVE_TRACKING_REGISTRATION_STATUSES)}))`,
       ),
     )
     .orderBy(asc(shipmentTrackingLink.nextCheckAt))
@@ -348,7 +365,10 @@ export async function trackingFetchAttribution(
     : null;
 }
 
-/** The one live Shipment carrying any of these tracking numbers, else null. */
+/**
+ * The one live Shipment carrying any of these tracking numbers as its primary
+ * or an alternate (`extraTrackingNumbers`) reference, else null.
+ */
 export async function shipmentForTrackingNumbers(
   db: Database,
   numbers: readonly string[],
@@ -360,8 +380,11 @@ export async function shipmentForTrackingNumbers(
   }>(
     sql`SELECT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
     FROM "Shipment" s
-    WHERE ${notDeleted("s")} AND shipment_tracking_key(s."trackingNumber") = ANY(
-      ARRAY(SELECT shipment_tracking_key(n) FROM unnest(${textArrayParam([...numbers])}) AS refs(n)))
+    CROSS JOIN LATERAL (SELECT ARRAY(SELECT shipment_tracking_key(n)
+      FROM unnest(${textArrayParam([...numbers])}) AS refs(n)) AS keys) wanted
+    WHERE ${notDeleted("s")} AND (shipment_tracking_key(s."trackingNumber") = ANY(wanted.keys)
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements(s."extraTrackingNumbers") ref
+        WHERE shipment_tracking_key(ref->>'trackingNumber') = ANY(wanted.keys)))
     LIMIT 2`,
     "objects",
   );
