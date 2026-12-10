@@ -19,9 +19,11 @@ import {
   HIGH_CONFIDENCE_THRESHOLD,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
+  previewFinanceDrainAiCost,
   resolveBankTriagePrompts,
   runAiTriageFunnel,
   SPENDING_AUTO_APPLY_CAP_MINOR,
+  triageMemoKey,
   type TriageFunnelPorts,
   warmTriageQuestions,
 } from "./triage-funnel";
@@ -110,9 +112,45 @@ describe("auto-apply gates", () => {
     expect(at("purchase", 99_999n)).toBe(true);
     expect(at("purchase", 100_000n)).toBe(false);
     expect(at("p2p_outflow", -99_999n)).toBe(true);
-    expect(at("duplicate_attach", 100_000n)).toBe(false);
+    expect(at("duplicate_distinct", 100_000n)).toBe(false);
     expect(at("account_transfer", 499_999n)).toBe(true);
     expect(at("income", 500_000n)).toBe(false);
+  });
+
+  it("attaches a confident duplicate at any amount", () => {
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.9,
+        absAmountMinor: 2_500_000n,
+        kind: "duplicate_attach",
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.8,
+        absAmountMinor: 100n,
+        kind: "duplicate_attach",
+      }),
+    ).toBe(false);
+  });
+
+  it("lifts every dollar cap in book-always mode but keeps the confidence bar", () => {
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.9,
+        absAmountMinor: 900_000n,
+        kind: "purchase",
+        allowAnyAmount: true,
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.5,
+        absAmountMinor: 100n,
+        kind: "purchase",
+        allowAnyAmount: true,
+      }),
+    ).toBe(false);
   });
 
   it("holds low confidence at any amount", () => {
@@ -429,6 +467,92 @@ describe("shared triage call limiter", () => {
     );
     expect(calls).toHaveLength(5);
     expect(spent.value).toBe(5_000);
+  });
+});
+
+describe("previewFinanceDrainAiCost", () => {
+  const heads = [
+    {
+      rawDescription: "SQ *MAPLE LANE CAFE 0042",
+      merchant: "Maple Lane Cafe",
+      sourceCategory: "Dining",
+      outflow: true,
+      accountKind: "credit_card",
+      heads: "3",
+    },
+    {
+      rawDescription: "SQ *MAPLE LANE CAFE 0077",
+      merchant: "Maple  Lane Cafe",
+      sourceCategory: "Coffee",
+      outflow: true,
+      accountKind: "credit_card",
+      heads: "2",
+    },
+    {
+      rawDescription: "CEDAR HARDWARE #12",
+      merchant: "Cedar Hardware",
+      sourceCategory: "Shopping",
+      outflow: true,
+      accountKind: "credit_card",
+      heads: "4",
+    },
+  ];
+  const headDb = {
+    rollback() {
+      throw new Error("rollback");
+    },
+    async execute() {
+      return { rows: heads };
+    },
+  };
+  // SAFETY: the preview reads the open heads through one `execute`.
+  const fake = headDb as unknown as Database;
+  const kindKey = (head: (typeof heads)[number]) =>
+    statementKindSubject({
+      rawDescription: head.rawDescription,
+      merchant: head.merchant,
+      sourceCategory: head.sourceCategory,
+      accountKind: head.accountKind,
+      amountMinor: 1n,
+    });
+
+  it("prices only the uncached fast-tier kind questions", async () => {
+    const { ports, calls } = fakePorts();
+    // The cafe's two kind questions are already answered and stored.
+    await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: heads.slice(0, 2),
+        keyFor: kindKey,
+      },
+      ports,
+    );
+    calls.length = 0;
+    const preview = await previewFinanceDrainAiCost(
+      fake,
+      { maxCostMicros: 500 },
+      ports,
+    );
+    expect(calls).toEqual([]);
+    expect(preview).toEqual({
+      totalOpenHeads: 9,
+      uniqueKeys: 3,
+      cachedCount: 2,
+      uncachedCount: 1,
+      estimatedCostMicros: 1_000,
+      maxCostMicros: 500,
+      exceedsBudget: true,
+    });
+  });
+});
+
+describe("triageMemoKey", () => {
+  it("names a question by feature, prompt version and subject", () => {
+    const feature = TRIAGE_STATEMENT_KIND_FEATURE;
+    expect(triageMemoKey(feature, "kind-subject")).toBe(
+      `${feature.feature}:${feature.promptVersion}:kind-subject`,
+    );
   });
 });
 

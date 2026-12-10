@@ -4,14 +4,15 @@ import CubbyKit
 import CubbyRecords
 import SwiftUI
 
-/// Work shows this device's work, Runs in progress and Runs needing
-/// attention, then All changes (the audit history). The household's actionable work across every
+/// Work shows Needs you (alerts first, quiet missing facts folded away), this device's work, Runs
+/// in progress and Runs needing attention, then All changes (the audit history). The household's actionable work across every
 /// source is web's `/work`.
 struct ActivityView: View {
     @Environment(AppModel.self) private var appModel
 
     @State private var inProgress: GenericEntityListModel?
     @State private var attention: GenericEntityListModel?
+    @State private var needsYou: TodayNeedsYouModel?
     @State private var showingStandingRules = false
 
     private var hasLocalWork: Bool {
@@ -26,6 +27,7 @@ struct ActivityView: View {
     var body: some View {
         List {
             Group {
+                needsYouSection
                 localExecution()
                 runSection("In progress", phase: "active", model: inProgress)
                 runSection("Runs needing attention", phase: "needs", model: attention)
@@ -99,8 +101,29 @@ struct ActivityView: View {
         }
     #endif
 
+    /// Alerts lead with the warning badge; missing facts stay folded and never count toward it.
+    @ViewBuilder private var needsYouSection: some View {
+        if let needsYou {
+            Section {
+                TodayNeedsYouRows(model: needsYou)
+            } header: {
+                HStack {
+                    Text("Needs you")
+                    Spacer()
+                    if let count = needsYou.badgeCount, count > 0 {
+                        LiveCountBadge(count: count, attention: true)
+                    }
+                }
+            }
+            .accessibilityIdentifier("activity.needsYou")
+        }
+    }
+
     private func load() async {
         guard appModel.phase == .signedIn else { return }
+        if needsYou == nil { needsYou = TodayNeedsYouModel(client: appModel.client) }
+        await needsYou?.refresh()
+        guard !Task.isCancelled else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }
         // The active rows set the next polling interval, which can restart the polling task.

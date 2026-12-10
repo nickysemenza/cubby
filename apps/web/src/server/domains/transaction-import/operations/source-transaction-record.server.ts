@@ -24,10 +24,12 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
             "HOUSEHOLD_MEMBER_REQUIRED",
             "Accepting bank history requires a Member session.",
           );
+        // A real apply books every row (book-always); a preview writes nothing.
         return acceptStatementHistory(
           context.db,
           context.actorContext,
           input.history,
+          input.history.preview ? {} : { bookAlways: true },
         );
       }
       return decideStatement(context.db, context.actorContext, input);

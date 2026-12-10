@@ -53,6 +53,34 @@ final class NeedsYouClusterTriageModel {
         return suggested
     }
 
+    /// The bulk answer to preselect: the AI's pick, else Acknowledge on an alert, else the first.
+    var defaultClusterActionID: String? {
+        suggestedClusterActionID
+            ?? clusterActions.first(where: { $0.kind == .acknowledgeAlert })?.id
+            ?? clusterActions.first?.id
+    }
+
+    /// One file drop that would clear many open records at once ("Payment-app CSV"), each
+    /// named once with the most records it unblocks.
+    var suggestedDrops: [SuggestedDrop] {
+        var byText: [String: Int] = [:]
+        var order: [String] = []
+        for card in cards {
+            guard let fact = card.question.missingFact, let text = fact.suggestedDropText else {
+                continue
+            }
+            if byText[text] == nil { order.append(text) }
+            byText[text] = max(byText[text] ?? 0, fact.unblocksCount)
+        }
+        return order.map { SuggestedDrop(text: $0, unblocksCount: byText[$0] ?? 0) }
+    }
+
+    struct SuggestedDrop: Identifiable {
+        let text: String
+        let unblocksCount: Int
+        var id: String { text }
+    }
+
     var isBusy: Bool { isApplyingCluster || !answering.isEmpty }
 
     func load() async {
@@ -176,9 +204,9 @@ struct NeedsYouClusterTriageSheet: View {
             .refreshable { await model.load() }
             .task { await model.load() }
             .onChange(of: model.clusterActions.map(\.id), initial: true) { _, ids in
-                // Default the bulk answer to the AI's pick, else the first shared answer.
+                // Default the bulk answer to the AI's pick, else Acknowledge, else the first.
                 if bulkActionID.map({ !ids.contains($0) }) ?? true {
-                    bulkActionID = model.suggestedClusterActionID ?? ids.first
+                    bulkActionID = model.defaultClusterActionID
                 }
             }
             .confirmationDialog(
@@ -220,6 +248,9 @@ struct NeedsYouClusterTriageSheet: View {
                         ? "\(model.unrecognizedCount.formatted()) need an answer on web."
                         : "Every record here has an answer."))
         } else {
+            ForEach(model.suggestedDrops) { drop in
+                suggestedDropCallout(drop)
+            }
             if !model.clusterActions.isEmpty, model.openCount > 1 {
                 clusterBar
             }
@@ -239,6 +270,39 @@ struct NeedsYouClusterTriageSheet: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
+    }
+
+    // MARK: Suggested drop
+
+    /// One file that would answer many open records at once. Uploading happens on web, where the
+    /// evidence importer lives.
+    private func suggestedDropCallout(_ drop: NeedsYouClusterTriageModel.SuggestedDrop) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Label {
+                Text(
+                    drop.unblocksCount > 1
+                        ? "One file clears \(drop.unblocksCount.formatted()) records"
+                        : "One file clears this"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.foreground)
+            } icon: {
+                Image(systemName: "tray.and.arrow.down")
+                    .foregroundStyle(CubbyTokens.interaction)
+            }
+            Text(drop.text)
+                .font(.subheadline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+            OpenOnWebButton(
+                target: .route(path: "/work", query: ["cluster": model.clusterKey]),
+                label: "Upload on web")
+        }
+        .padding(CubbyTokens.Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sunroomSurface(.sheet, fill: CubbyTokens.proposalSurface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("needsYou.cluster.suggestedDrop")
     }
 
     // MARK: Cluster bar
@@ -340,6 +404,12 @@ private struct NeedsYouQuestionCard: View {
 
     private var suggestion: NeedsYouAiSuggestion? { question.aiSuggestion }
 
+    /// The answer drawn prominent: the AI's pick, else Acknowledge on an alert.
+    private var recommendedActionID: String? {
+        suggestion?.actionId
+            ?? question.actions.first(where: { $0.kind == .acknowledgeAlert })?.id
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -347,7 +417,16 @@ private struct NeedsYouQuestionCard: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let anomaly = question.anomaly {
+                    StatusPill(
+                        text: anomaly.codeLabel, tone: .warning, symbol: "exclamationmark.triangle.fill")
+                } else if question.isAlert {
+                    StatusPill(text: "Alert", tone: .warning, symbol: "exclamationmark.triangle.fill")
+                }
                 if let suggestion { NeedsYouAIBadge(confidence: suggestion.confidence) }
+            }
+            if let anomaly = question.anomaly {
+                NeedsYouAnomalySummary(anomaly: anomaly)
             }
             if let primary = question.primaryRef {
                 NeedsYouRefChip(ref: primary)
@@ -362,6 +441,9 @@ private struct NeedsYouQuestionCard: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     ForEach(candidates, id: \.id) { NeedsYouRefChip(ref: $0) }
                 }
+            }
+            if let fact = question.missingFact {
+                NeedsYouMissingFactDetails(fact: fact)
             }
             if let suggestion, !suggestion.rationale.isEmpty {
                 Text(suggestion.rationale)
@@ -387,7 +469,7 @@ private struct NeedsYouQuestionCard: View {
 
     @ViewBuilder private var actionButtons: some View {
         ForEach(question.actions, id: \.id) { action in
-            let recommended = action.id == suggestion?.actionId
+            let recommended = action.id == recommendedActionID
             if recommended {
                 Button {
                     onAnswer(action)
@@ -395,7 +477,7 @@ private struct NeedsYouQuestionCard: View {
                     actionLabel(action, recommended: true)
                 }
                 .buttonStyle(.borderedProminent)
-                .accessibilityHint("AI suggestion")
+                .accessibilityHint(action.id == suggestion?.actionId ? "AI suggestion" : "Recommended")
             } else {
                 Button {
                     onAnswer(action)
@@ -410,10 +492,87 @@ private struct NeedsYouQuestionCard: View {
 
     private func actionLabel(_ action: NeedsYouAction, recommended: Bool) -> some View {
         HStack(spacing: 4) {
-            if recommended { Image(systemName: "sparkles").accessibilityHidden(true) }
+            if recommended, action.id == suggestion?.actionId {
+                Image(systemName: "sparkles").accessibilityHidden(true)
+            } else if action.kind == .acknowledgeAlert {
+                Image(systemName: "checkmark.shield").accessibilityHidden(true)
+            } else if action.kind == .uploadEvidence {
+                Image(systemName: "tray.and.arrow.up").accessibilityHidden(true)
+            }
             Text(question.label(for: action, naming: appModel.referenceName)).lineLimit(1)
         }
         .font(.subheadline)
+    }
+}
+
+/// What looked wrong on a world-anomaly alert, with the amount at stake when the server sent one.
+private struct NeedsYouAnomalySummary: View {
+    let anomaly: NeedsYouAnomaly
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            Text(anomaly.summary)
+                .font(.subheadline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let minor = anomaly.amountMinorValue {
+                Text(ValueFormat.currency(Double(minor) / 100))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(CubbyTokens.warningInk)
+            }
+        }
+        .padding(CubbyTokens.Space.sm)
+        .background(
+            CubbyTokens.warningSurface,
+            in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("needsYou.card.anomaly")
+    }
+}
+
+/// The fact automation could not find: what it is, who can supply it, what it unblocks and where
+/// Cubby already looked.
+private struct NeedsYouMissingFactDetails: View {
+    let fact: NeedsYouMissingFact
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Label {
+                Text(fact.fact)
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "questionmark.folder")
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            Text(detailLine)
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            if !fact.searchesTried.isEmpty {
+                Text("Already searched: \(fact.searchesTried.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("needsYou.card.missingFact")
+    }
+
+    private var detailLine: String {
+        var parts = ["From: \(fact.supplierLabel)"]
+        if fact.unblocksCount > 0 {
+            parts.append(
+                fact.unblocksCount == 1
+                    ? "unblocks 1 record" : "unblocks \(fact.unblocksCount.formatted()) records")
+        }
+        if fact.materialityMinor > 0 {
+            parts.append("\(ValueFormat.currency(Double(fact.materialityMinor) / 100)) at stake")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

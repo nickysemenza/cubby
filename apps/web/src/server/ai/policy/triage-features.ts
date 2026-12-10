@@ -17,7 +17,7 @@ import {
 } from "~/server/ai/policy/feature-identity";
 import { statementTransactionKindPrompt } from "~/server/ai/policy/prompts/statement";
 
-/** Per-run AI spend ceiling for a historical drain: $2.00. */
+/** Per-run AI spend ceiling for a historical drain: $2.00 of cached fast-tier calls. */
 export const DEFAULT_TRIAGE_MAX_COST_MICROS = 2_000_000;
 /** Spending and P2P outflows auto-apply strictly below $1,000.00. */
 export const SPENDING_AUTO_APPLY_CAP_MINOR = 100_000n;
@@ -26,22 +26,23 @@ export const NON_SPENDING_AUTO_APPLY_CAP_MINOR = 500_000n;
 export const HIGH_CONFIDENCE_THRESHOLD = 0.85;
 
 /**
- * Kinds held to the spending cap. A duplicate verdict either hides a charge
- * (attach) or books a new one (distinct), so it is held to it too.
+ * Kinds held to the spending cap. A distinct duplicate verdict books a new
+ * charge, so it is held to it too. An attach books nothing new, so it has no
+ * dollar cap: `fungible-dedup` gates it on collision probability instead.
  */
 const SPENDING_GATED = new Set<string>([
   "purchase",
   "fee",
   "refund",
   "p2p_outflow",
-  "duplicate_attach",
   "duplicate_distinct",
 ]);
 
 /**
- * Whether a model answer may apply without a member: confident enough and
- * strictly under its kind's dollar cap. Everything else becomes a
- * `NeedsYouQuestion` carrying the recommendation.
+ * Whether a model answer may apply without a member: confident enough and,
+ * unless `allowAnyAmount` (book-always mode) or a duplicate attach, strictly
+ * under its kind's dollar cap. Everything else becomes a `NeedsYouQuestion`
+ * carrying the recommendation.
  */
 export function isAutoApplyEligible(input: {
   confidence: number;
@@ -52,9 +53,11 @@ export function isAutoApplyEligible(input: {
     | "duplicate_attach"
     | "duplicate_distinct";
   threshold?: number;
+  allowAnyAmount?: boolean;
 }): boolean {
   if (input.confidence < (input.threshold ?? HIGH_CONFIDENCE_THRESHOLD))
     return false;
+  if (input.allowAnyAmount || input.kind === "duplicate_attach") return true;
   const amount =
     input.absAmountMinor < 0n ? -input.absAmountMinor : input.absAmountMinor;
   return (

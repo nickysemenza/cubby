@@ -26,6 +26,8 @@ const drainRunInput = z.strictObject({
   to: z.iso.date().nullable(),
   ai: z.boolean(),
   maxCostMicros: z.number().int().nonnegative(),
+  /** Book rows no tier settles at `assumed`; absent on older Runs (then `ai`). */
+  bookAlways: z.boolean().optional(),
 });
 export type DrainRunInput = z.infer<typeof drainRunInput>;
 
@@ -48,10 +50,25 @@ const drainRunProgress = z.strictObject({
   expenseDeltaMinor: z.string().regex(/^-?\d+$/),
   nextAfter: z.string().nullable(),
   stopReason: drainStopReason.nullable(),
+  /** New bookings by proof tier; absent on older Runs. */
+  proofTierCounts: z
+    .strictObject({
+      member_pinned: z.number().int().nonnegative(),
+      proven: z.number().int().nonnegative(),
+      inferred: z.number().int().nonnegative(),
+      assumed: z.number().int().nonnegative(),
+    })
+    .optional(),
+  alertsOpened: z.number().int().nonnegative().optional(),
+  missingFactsOpened: z.number().int().nonnegative().optional(),
 });
 export type DrainRunProgress = z.infer<typeof drainRunProgress>;
 
-/** Live Expense totals, and a digest of the rows that existed before this transaction. */
+/**
+ * Live Expense totals, and a digest of every live Expense that existed before
+ * this transaction. Upgrading a booking transaction's `proofTier` does not
+ * mutate any Expense column, so it never triggers a false rollback.
+ */
 export type LedgerSnapshot = {
   count: number;
   totalMinor: bigint;
@@ -67,9 +84,9 @@ export const withDrainTransaction = <T>(
 ) => withMoneyLock(db, work);
 
 /**
- * Live Expense count and total, plus a digest over the live Expenses created
- * before this transaction. `transaction_timestamp()` is fixed for the page
- * transaction, so rows the page inserts are never counted as pre-existing.
+ * Live Expense count and total, plus a digest over every live Expense created
+ * before this transaction (`transaction_timestamp()` is fixed for the page
+ * transaction, so rows the page inserts are never counted as pre-existing).
  */
 export async function snapshotExpenseLedger(
   db: Database,

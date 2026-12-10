@@ -15,12 +15,16 @@ import {
   type MailboxClassification,
   mailboxClassificationStage,
 } from "@cubby/schemas/mailbox-research";
+import type { NeedsYouMissingFact } from "@cubby/schemas/needs-you";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
+import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { mailImportOutcome } from "@cubby/schemas/suggestion";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { moneyToMinor } from "@cubby/shared";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import { distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -52,7 +56,12 @@ import {
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { findPurchasesForEmailViaShipment } from "~/server/domains/purchase-money/repo/fulfillment-graph";
+import { matchEmailStandingRule } from "~/server/domains/standing-rules/policy/match-standing-rule";
+import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import { loadVendorAccountOwners } from "~/server/domains/vendor-account/repo/vendor-account-owners";
+
+/** A missing fact is worth asking for from `$250`, as on an assumed bank booking. */
+export const MISSING_FACT_SINGLE_ROW_MIN_MINOR = 25_000n;
 
 const CONSUMER_MAIL_DOMAINS = new Set([
   "gmail.com",
@@ -404,8 +413,8 @@ function emailOutcomeDetail(input: {
   classification: MailboxClassification | null;
   accepted: boolean;
   linked: boolean;
-  askPurchaser: boolean;
-  hasPurchaserDecision: boolean;
+  /** A quiet missing-fact card is open asking who bought this order. */
+  askingPurchaser: boolean;
 }): EmailImportOutcomeDetail {
   const { row, latestBySlot, prediction, holder, codeOf } = input;
   const recorded = input.recorded[0];
@@ -417,12 +426,7 @@ function emailOutcomeDetail(input: {
     input.classification === "unrelated" &&
     prediction?.classification === "unrelated" &&
     (!recordedAt || prediction.createdAt >= recordedAt);
-  if (
-    input.askPurchaser &&
-    !input.hasPurchaserDecision &&
-    !input.accepted &&
-    !input.linked
-  )
+  if (input.askingPurchaser && !input.accepted && !input.linked)
     return emailImportOutcomeDetail.parse({
       outcome: "needs_member",
       category: "identity_ambiguity",
@@ -483,97 +487,235 @@ function emailOutcomeDetail(input: {
   });
 }
 
-async function syncEmailNeedsYou(
+export const EMAIL_PURCHASER_SEARCHES = [
+  "email_mailbox_owner",
+  "account_ownership",
+  "standing_rules",
+] as const;
+
+/** What `reconcileEmail` asks the member about one Email, if anything. */
+export type EmailNeedsYouPlan =
+  | { kind: "none" }
+  | { kind: "ask_purchaser"; missingFact: NeedsYouMissingFact };
+
+/**
+ * Zero-review contract for one Email. Order-to-Email ties are reversible and
+ * never ask. The purchaser is asked only when nothing can supply it: no
+ * member choice, no mailbox owner to infer from, no email StandingRule that
+ * retires the mail as noise, and an order material enough to matter (at
+ * least `MISSING_FACT_SINGLE_ROW_MIN_MINOR`). Then it is one quiet
+ * `missing_fact` card, never a blocking alert.
+ */
+export function planEmailNeedsYou(input: {
+  settled: boolean;
+  askPurchaser: boolean;
+  hasPurchaserDecision: boolean;
+  mailboxOwnerId: string | null;
+  orderAmountMinor: bigint | null;
+  retiredByRule: boolean;
+}): EmailNeedsYouPlan {
+  if (
+    input.settled ||
+    !input.askPurchaser ||
+    input.hasPurchaserDecision ||
+    input.mailboxOwnerId !== null ||
+    input.retiredByRule ||
+    input.orderAmountMinor === null
+  )
+    return { kind: "none" };
+  const magnitude =
+    input.orderAmountMinor < 0n
+      ? -input.orderAmountMinor
+      : input.orderAmountMinor;
+  if (magnitude < MISSING_FACT_SINGLE_ROW_MIN_MINOR) return { kind: "none" };
+  return {
+    kind: "ask_purchaser",
+    missingFact: {
+      fact: "Which household member made this purchase?",
+      searchesTried: [...EMAIL_PURCHASER_SEARCHES],
+      supplier: "member",
+      unblocksCount: 1,
+      materialityMinor: Number(magnitude),
+    },
+  };
+}
+
+/**
+ * The largest order amount this Email evidences: its linked Purchases'
+ * stated totals and its own USD order extractions.
+ */
+export function emailOrderAmountMinor(
+  purchaseTotals: readonly (bigint | null)[],
+  observations: readonly Pick<
+    typeof sourceOrderObservation.$inferSelect,
+    "extraction"
+  >[],
+): bigint | null {
+  const amounts = [
+    ...purchaseTotals,
+    ...observations.map(({ extraction }) => {
+      const candidate = extraction.candidate;
+      return candidate?.currency === "USD" &&
+        candidate.printedGrandTotal != null
+        ? moneyToMinor(candidate.printedGrandTotal)
+        : null;
+    }),
+  ]
+    .filter((amount): amount is bigint => amount !== null)
+    .map((amount) => (amount < 0n ? -amount : amount));
+  return amounts.length
+    ? amounts.reduce((max, amount) => (amount > max ? amount : max))
+    : null;
+}
+
+/** The Email's mailbox owner when that owner is one household member. */
+async function mailboxMemberOwnerId(
+  q: ReturnType<typeof repositoryQueries>,
+  row: typeof email.$inferSelect,
+): Promise<string | null> {
+  const [owner] = await q
+    .select({ kind: ledgerParty.kind })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.id, row.ledgerPartyId), notDeleted(ledgerParty)))
+    .limit(1);
+  return owner?.kind === "member" ? row.ledgerPartyId : null;
+}
+
+/** An active email StandingRule that retires this mail as noise. */
+function emailNoiseRule(
+  rules: readonly StandingRuleRecord[],
+  row: typeof email.$inferSelect,
+  classification: MailboxClassification | null,
+): StandingRuleRecord | null {
+  const rule = matchEmailStandingRule(rules, {
+    senderDomain: row.sender ? distinctSenderDomain(row.sender) : null,
+    subject: row.subject,
+    classification,
+  });
+  return rule?.outcome.domain === "email" && rule.outcome.action !== "classify"
+    ? rule
+    : null;
+}
+
+/**
+ * `planEmailNeedsYou` with its evidence loaded: a member mailbox owner is the
+ * inferred purchaser (a shared household mailbox names no one), and active
+ * email StandingRules load only when a card would otherwise open.
+ */
+async function resolveEmailNeedsYouPlan(
   db: Database,
   row: typeof email.$inferSelect,
   input: {
     settled: boolean;
     askPurchaser: boolean;
     hasPurchaserDecision: boolean;
-    ambiguousPurchaseIds?: readonly string[];
+    classification: MailboxClassification | null;
+    orderAmountMinor: bigint | null;
   },
+): Promise<EmailNeedsYouPlan> {
+  const asking =
+    input.askPurchaser && !input.hasPurchaserDecision && !input.settled;
+  const planInput = {
+    ...input,
+    mailboxOwnerId: asking
+      ? await mailboxMemberOwnerId(repositoryQueries(db), row)
+      : row.ledgerPartyId,
+    retiredByRule: false,
+  };
+  const plan = planEmailNeedsYou(planInput);
+  if (plan.kind === "none") return plan;
+  const rules = await loadActiveStandingRules(db, "email");
+  return emailNoiseRule(rules, row, input.classification)
+    ? planEmailNeedsYou({ ...planInput, retiredByRule: true })
+    : plan;
+}
+
+async function syncEmailNeedsYou(
+  db: Database,
+  row: typeof email.$inferSelect,
+  plan: EmailNeedsYouPlan,
 ): Promise<void> {
-  if (input.settled) {
+  if (plan.kind === "none") {
     await dismissNeedsYouForRecord(db, "email", row.id);
     return;
   }
-  const q = repositoryQueries(db);
-  if (input.askPurchaser && !input.hasPurchaserDecision) {
-    const members = await q
-      .select({
-        id: ledgerParty.id,
-        shortcode: ledgerParty.shortcode,
-        name: ledgerParty.name,
-      })
-      .from(ledgerParty)
-      .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
-    if (members.length > 0) {
-      await upsertNeedsYouQuestion(db, {
-        dedupeKey: `purchaser:email:${row.id}`,
-        kind: "ambiguous_purchaser",
-        clusterKey: `purchaser:email:${row.id}`,
-        prompt: purchaserPromptSubject(row.sender, row.subject),
-        primaryEntity: "email",
-        primaryEntityId: row.id,
-        primaryShortcode: row.shortcode,
-        memberPartyId: row.ledgerPartyId,
-        actions: members.map((m) => ({
-          id: `purchaser:${m.id}`,
-          label: `Bought by ${m.name}`,
-          kind: "set_purchaser",
-          payload: {
-            emailId: row.id,
-            partyId: m.id,
-            partyShortcode: m.shortcode,
-            checksum: row.checksum,
-          },
-        })),
-        metadata: {
-          sender: row.sender,
-          subject: row.subject,
-        },
-      });
-    }
-    return;
-  }
-  if (input.ambiguousPurchaseIds?.length) {
-    const tieIds = input.ambiguousPurchaseIds.map((pid) =>
-      parseEntityId("purchase", pid),
-    );
-    const tiePurchases = await q
-      .select({ id: purchase.id, shortcode: purchase.shortcode })
-      .from(purchase)
-      .where(and(inArray(purchase.id, tieIds), notDeleted(purchase)));
-    for (const candidate of tiePurchases) {
-      await upsertNeedsYouQuestion(db, {
-        dedupeKey: `duplicate:email_purchase:${row.id}|${candidate.id}`,
-        kind: "duplicate_or_conflict",
-        clusterKey: `email-purchase-tie:${row.id}`,
-        prompt: "Does this email confirm this purchase?",
-        primaryEntity: "email",
-        primaryEntityId: row.id,
-        primaryShortcode: row.shortcode,
-        secondaryEntity: "purchase",
-        secondaryEntityId: candidate.id,
-        secondaryShortcode: candidate.shortcode,
-        memberPartyId: row.ledgerPartyId,
-        actions: [
-          {
-            id: `link:${candidate.id}`,
-            label: `Link to ${candidate.shortcode}`,
-            kind: "merge_same",
-            payload: { emailId: row.id, purchaseId: candidate.id },
-          },
-          {
-            id: `distinct:${candidate.id}`,
-            label: "Different purchase",
-            kind: "keep_distinct",
-            payload: { emailId: row.id, purchaseId: candidate.id },
-          },
-        ],
-      });
-    }
-  }
+  const members = await repositoryQueries(db)
+    .select({
+      id: ledgerParty.id,
+      shortcode: ledgerParty.shortcode,
+      name: ledgerParty.name,
+    })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
+  if (members.length === 0) return;
+  await upsertNeedsYouQuestion(db, {
+    dedupeKey: `purchaser:email:${row.id}`,
+    kind: "ambiguous_purchaser",
+    urgency: "missing_fact",
+    clusterKey: `purchaser:email:${row.id}`,
+    prompt: purchaserPromptSubject(row.sender, row.subject),
+    primaryEntity: "email",
+    primaryEntityId: row.id,
+    primaryShortcode: row.shortcode,
+    memberPartyId: row.ledgerPartyId,
+    actions: members.map((m) => ({
+      id: `purchaser:${m.id}`,
+      label: `Bought by ${m.name}`,
+      kind: "set_purchaser",
+      payload: {
+        emailId: row.id,
+        partyId: m.id,
+        partyShortcode: m.shortcode,
+        checksum: row.checksum,
+      },
+    })),
+    metadata: {
+      sender: row.sender,
+      subject: row.subject,
+      missingFact: plan.missingFact,
+    },
+  });
+}
+
+const suggestedFact = (purchaseId: string) => ({
+  purchaseId,
+  eventId: null,
+  decisionId: null,
+  kind: "suggested" as const,
+  changed: false,
+  proposedBy: "heuristic" as const,
+});
+
+/**
+ * The tied Purchase closest to the Email's receipt date (then earliest, then
+ * lowest id): a reversible suggestion, never a question.
+ */
+async function bestTiedPurchaseId(
+  q: ReturnType<typeof repositoryQueries>,
+  row: typeof email.$inferSelect,
+  purchaseIds: readonly string[] | undefined,
+): Promise<string | null> {
+  if (!purchaseIds?.length) return null;
+  const target = householdLocalDate(row.receivedAt ?? row.createdAt);
+  const [best] = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        inArray(
+          purchase.id,
+          purchaseIds.map((pid) => parseEntityId("purchase", pid)),
+        ),
+        notDeleted(purchase),
+      ),
+    )
+    .orderBy(
+      sql`abs(${purchase.date} - ${target}::date) NULLS LAST`,
+      sql`${purchase.date} NULLS LAST`,
+      asc(purchase.id),
+    )
+    .limit(1);
+  return best?.id ?? null;
 }
 
 /** Each merged Purchase id's live survivor, following chained merges. */
@@ -875,6 +1017,16 @@ export async function reconcileEmail(
     linkedPurchaseIds,
     factInputs,
   );
+  // An order-to-Email tie suggests its best candidate instead of asking.
+  const tieWinner = await bestTiedPurchaseId(
+    q,
+    row,
+    options?.ambiguousPurchaseIds,
+  );
+  if (tieWinner && !linkedPurchaseIds.has(tieWinner)) {
+    linkedPurchaseIds.add(tieWinner);
+    factInputs.push(suggestedFact(tieWinner));
+  }
 
   // A merged Purchase's links, evidence and dismissals follow its survivor.
   const survivorOf = await mergeSurvivors(q, [...linkedPurchaseIds]);
@@ -955,7 +1107,7 @@ export async function reconcileEmail(
   const hasPurchaserDecision =
     latestBySlot.get("assignment:purchaser")?.kind === "set";
 
-  await syncEmailNeedsYou(db, row, {
+  const needsYouPlan = await resolveEmailNeedsYouPlan(db, row, {
     settled:
       nextStatus === emailStatus.enum.completed ||
       nextStatus === emailStatus.enum.excluded ||
@@ -963,8 +1115,13 @@ export async function reconcileEmail(
       linked,
     askPurchaser: Boolean(options?.askPurchaser),
     hasPurchaserDecision,
-    ambiguousPurchaseIds: options?.ambiguousPurchaseIds,
+    classification: nextClassification,
+    orderAmountMinor: emailOrderAmountMinor(
+      purchaseRows.map((p) => p.statedTotal),
+      observations,
+    ),
   });
+  await syncEmailNeedsYou(db, row, needsYouPlan);
 
   // 4. Persist Email updates if changed.
   if (
@@ -999,8 +1156,7 @@ export async function reconcileEmail(
     classification: nextClassification,
     accepted: facts.some((fact) => fact.kind === "accepted"),
     linked,
-    askPurchaser: Boolean(options?.askPurchaser),
-    hasPurchaserDecision,
+    askingPurchaser: needsYouPlan.kind === "ask_purchaser",
   });
 
   const relationshipFacts = emailRelationshipResult.parse({

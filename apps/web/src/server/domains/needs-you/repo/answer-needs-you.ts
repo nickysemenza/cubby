@@ -9,7 +9,7 @@ import {
   type FinanceRuleOutcome,
   type StandingRuleDraft,
 } from "@cubby/schemas/standing-rule";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
@@ -124,11 +124,18 @@ const BULK_KINDS: ReadonlySet<NeedsYouQuestionKind> = new Set([
   "unmapped_account",
   "ambiguous_purchaser",
   "duplicate_or_conflict",
+  "world_anomaly",
 ]);
 
 /** On duplicate cards only these uniform answers may be bulk-applied. */
 const BULK_DUPLICATE_ACTIONS: ReadonlySet<NeedsYouQuestionAction["kind"]> =
   new Set(["keep_distinct", "dismiss"]);
+
+/** Payload-free answers a bulk answer maps to each row's single same-kind action. */
+const UNIFORM_ACTIONS: ReadonlySet<NeedsYouQuestionAction["kind"]> = new Set([
+  ...BULK_DUPLICATE_ACTIONS,
+  "acknowledge_alert",
+]);
 
 const CLUSTER_PAGE = 100;
 
@@ -877,6 +884,63 @@ function outcomeAsClassification(
   return outcome.kind ? { kind: outcome.kind } : null;
 }
 
+/**
+ * The statement records `upload_evidence` re-reconciles: the record itself,
+ * or for a booked transaction the current observation of every live statement
+ * occurrence accepted onto it. Empty for any other entity.
+ */
+export async function uploadEvidenceRecordIds(
+  tx: Database,
+  row: Pick<NeedsYouQuestionRow, "primaryEntity" | "primaryEntityId">,
+): Promise<string[]> {
+  if (row.primaryEntity === "sourceTransactionRecord")
+    return [row.primaryEntityId];
+  if (row.primaryEntity !== "financialTransaction") return [];
+  const occurrences = await repositoryQueries(tx)
+    .select({
+      currentObservationId: sourceTransactionRecord.currentObservationId,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(
+          sourceTransactionRecord.acceptedTransactionId,
+          parseEntityId("financialTransaction", row.primaryEntityId),
+        ),
+        eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+        isNull(sourceTransactionRecord.retiredAt),
+        isNotNull(sourceTransactionRecord.currentObservationId),
+      ),
+    )
+    .orderBy(asc(sourceTransactionRecord.currentObservationId));
+  return [
+    ...new Set(
+      occurrences.flatMap(({ currentObservationId }) =>
+        currentObservationId ? [currentObservationId] : [],
+      ),
+    ),
+  ];
+}
+
+/**
+ * `upload_evidence`: the member says the missing evidence is now in Cubby.
+ * The held statement row, or every statement row booked onto the card's
+ * transaction, is re-reconciled so the new evidence can settle it; an
+ * unchanged row does not reopen this answered question.
+ */
+async function applyUploadEvidenceAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+): Promise<string> {
+  const recordIds = await uploadEvidenceRecordIds(tx, row);
+  if (!recordIds.length)
+    return `Noted the evidence for ${row.primaryShortcode}.`;
+  for (const recordId of recordIds)
+    await reconcileBankTransaction(tx, recordId, { actor });
+  return `Re-checked ${row.primaryShortcode} with the new evidence.`;
+}
+
 async function applyApproveRuleAction(
   tx: Database,
   actor: ActorContext,
@@ -982,6 +1046,13 @@ export async function answerNeedsYouQuestion(
       case "approve_rule":
         notice = await applyApproveRuleAction(tx, actor, row, action);
         break;
+      case "acknowledge_alert":
+        // The answered row records who acknowledged the alert and when.
+        notice = "Acknowledged.";
+        break;
+      case "upload_evidence":
+        notice = await applyUploadEvidenceAction(tx, actor, row);
+        break;
       default: {
         const unreachable: never = action.kind;
         throw new Error(`Unhandled action kind: ${String(unreachable)}`);
@@ -1000,7 +1071,8 @@ export async function answerNeedsYouQuestion(
 /**
  * The action a bulk answer applies to one row: the exact `actionId` when the
  * row offers it, else the row's single action of the same uniform kind
- * (`keep_distinct`, `dismiss`), or a `classify_kind` with the same payload.
+ * (`keep_distinct`, `dismiss`, `acknowledge_alert`), or a `classify_kind`
+ * with the same payload.
  */
 export function resolveClusterAction(
   template: NeedsYouQuestionAction,
@@ -1017,7 +1089,7 @@ export function resolveClusterAction(
   const sameKind = row.actions.filter(
     (action) => action.kind === template.kind,
   );
-  if (BULK_DUPLICATE_ACTIONS.has(template.kind))
+  if (UNIFORM_ACTIONS.has(template.kind))
     return sameKind.length === 1 ? sameKind[0]! : null;
   if (template.kind === "classify_kind") {
     const wanted = classifyKindPayloadSchema.safeParse(template.payload);

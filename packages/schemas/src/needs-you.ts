@@ -11,7 +11,16 @@ const needsYouKindSchema = z.enum([
   "duplicate_or_conflict",
   "ambiguous_purchaser",
   "triage_decision",
+  "world_anomaly",
 ]);
+
+/**
+ * The two Needs you bands. An `alert` is a real-world anomaly the member
+ * should see (it drives every badge count); a `missing_fact` names one fact
+ * automation could not find, stays quiet, and is answered when convenient.
+ */
+export const needsYouUrgencySchema = z.enum(["alert", "missing_fact"]);
+export type NeedsYouUrgency = z.infer<typeof needsYouUrgencySchema>;
 
 const needsYouActionKindSchema = z.enum([
   "map_account",
@@ -20,6 +29,8 @@ const needsYouActionKindSchema = z.enum([
   "set_purchaser",
   "classify_kind",
   "approve_rule",
+  "acknowledge_alert",
+  "upload_evidence",
   "dismiss",
 ]);
 
@@ -60,6 +71,36 @@ export const needsYouAiSuggestionSchema = z.strictObject({
 });
 export type NeedsYouAiSuggestion = z.infer<typeof needsYouAiSuggestionSchema>;
 
+/**
+ * The one fact automation could not find, stored in
+ * `NeedsYouQuestion.metadata.missingFact`: what it searched, who can supply
+ * it, how many records it unblocks, and the money at stake.
+ */
+export const needsYouMissingFactSchema = z.strictObject({
+  fact: z.string().min(1),
+  searchesTried: z.array(z.string().min(1)),
+  supplier: z.enum(["member", "connector", "document"]),
+  unblocksCount: z.number().int().positive(),
+  materialityMinor: z.number().int().nonnegative(),
+  /** A bulk evidence drop (an export or statement) that clears many rows. */
+  suggestedDrop: z.string().min(1).nullable().optional(),
+});
+export type NeedsYouMissingFact = z.infer<typeof needsYouMissingFactSchema>;
+
+/** A real-world anomaly, stored in `NeedsYouQuestion.metadata.anomaly`. */
+export const needsYouAnomalySchema = z.strictObject({
+  code: z.enum([
+    "unrecognized_new_merchant",
+    "cardinality_invariant_violation",
+    "merchant_double_bill",
+    "recurring_price_jump",
+    "large_assumed_charge",
+  ]),
+  summary: z.string().min(1),
+  amountMinor: z.number().int().nullable().optional(),
+});
+export type NeedsYouAnomaly = z.infer<typeof needsYouAnomalySchema>;
+
 const questionBase = {
   id: z.uuid(),
   clusterKey: z.string().min(1),
@@ -68,6 +109,9 @@ const questionBase = {
   createdAt: z.iso.datetime(),
   primaryRef: needsYouEntityRefSchema,
   aiSuggestion: needsYouAiSuggestionSchema.optional(),
+  urgency: needsYouUrgencySchema.default("missing_fact"),
+  missingFact: needsYouMissingFactSchema.optional(),
+  anomaly: needsYouAnomalySchema.optional(),
 };
 
 /**
@@ -75,7 +119,9 @@ const questionBase = {
  * A `duplicate_or_conflict` card is one per primary record: a single compared
  * record arrives as `secondaryRef`; several arrive as `candidateRefs` with a
  * null `secondaryRef`. A `triage_decision` card asks how to classify one
- * record and usually carries an `aiSuggestion`.
+ * record and usually carries an `aiSuggestion`. A `world_anomaly` card is an
+ * `alert` describing something odd in the world (`anomaly`). Every card
+ * carries its `urgency` band; a `missing_fact` card names the fact it needs.
  */
 export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -103,12 +149,19 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
     secondaryRef: z.null(),
     actions: z.array(needsYouActionWireSchema).min(1),
   }),
+  z.strictObject({
+    ...questionBase,
+    kind: z.literal("world_anomaly"),
+    secondaryRef: z.null(),
+    actions: z.array(needsYouActionWireSchema).min(1),
+  }),
 ]);
 export type NeedsYouQuestionWire = z.infer<typeof needsYouQuestionWireSchema>;
 
 const needsYouSummaryGroupSchema = z.strictObject({
   clusterKey: z.string().min(1),
   kind: needsYouKindSchema,
+  urgency: needsYouUrgencySchema.default("missing_fact"),
   count: z.number().int().positive(),
   sample: needsYouQuestionWireSchema,
 });
@@ -116,6 +169,8 @@ export type NeedsYouSummaryGroup = z.infer<typeof needsYouSummaryGroupSchema>;
 
 export const needsYouListResponseSchema = z.strictObject({
   totalCount: z.number().int().nonnegative(),
+  alertCount: z.number().int().nonnegative(),
+  missingFactCount: z.number().int().nonnegative(),
   clusterCount: z.number().int().nonnegative(),
   items: z.array(needsYouQuestionWireSchema),
   groups: z.array(needsYouSummaryGroupSchema),

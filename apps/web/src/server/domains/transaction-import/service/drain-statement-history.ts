@@ -24,7 +24,10 @@ import { backfillOpenSourceRecordAccountIds } from "~/server/domains/financial-a
 import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import {
   acceptStatementHistory,
+  emptyBookingTally,
+  finalizeStatementHistoryDrain,
   planStatementHistoryAiPrompts,
+  type BookingTally,
   type HistoryReconcileOptions,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -80,7 +83,9 @@ export function foldDrainPage(
   >,
   ledger: { before: LedgerSnapshot; after: LedgerSnapshot },
   aiCostMicros: number,
+  tally: BookingTally = emptyBookingTally(),
 ): DrainRunProgress {
+  const tiers = progress.proofTierCounts ?? emptyBookingTally().proofTierCounts;
   let ignored = 0;
   let held = 0;
   for (const [reason, count] of Object.entries(page.skipped)) {
@@ -101,16 +106,39 @@ export function foldDrainPage(
       ledger.before.totalMinor
     ).toString(),
     nextAfter: page.nextAfter,
+    proofTierCounts: {
+      member_pinned: tiers.member_pinned + tally.proofTierCounts.member_pinned,
+      proven: tiers.proven + tally.proofTierCounts.proven,
+      inferred: tiers.inferred + tally.proofTierCounts.inferred,
+      assumed: tiers.assumed + tally.proofTierCounts.assumed,
+    },
+    alertsOpened: (progress.alertsOpened ?? 0) + tally.alertsOpened,
+    missingFactsOpened:
+      (progress.missingFactsOpened ?? 0) + tally.missingFactsOpened,
   };
 }
 
-/** Why the drain stops after a committed page, or null to enqueue the next one. */
+/** Whether a Run books every row it cannot settle (older Runs: `ai`). */
+const bookAlwaysFor = (input: Pick<DrainRunInput, "ai" | "bookAlways">) =>
+  input.bookAlways ?? input.ai;
+
+/**
+ * Why the drain stops after a committed page, or null to enqueue the next
+ * one. A spent budget stops a drain only when it does not book always: a
+ * book-always drain degrades instead, settling the rest through standing
+ * rules, fungible duplicate pairing and the judge's cached answers, and
+ * booking what remains at `assumed`.
+ */
 export function drainStopAfterPage(
-  input: Pick<DrainRunInput, "ai" | "maxCostMicros">,
+  input: Pick<DrainRunInput, "ai" | "maxCostMicros" | "bookAlways">,
   progress: Pick<DrainRunProgress, "aiCostMicros" | "nextAfter">,
 ): DrainStopReason | "completed" | null {
   if (progress.nextAfter === null) return "completed";
-  if (input.ai && progress.aiCostMicros >= input.maxCostMicros)
+  if (
+    input.ai &&
+    !bookAlwaysFor(input) &&
+    progress.aiCostMicros >= input.maxCostMicros
+  )
     return "budget_exhausted";
   return null;
 }
@@ -131,6 +159,8 @@ export type DrainPageDependencies = {
   planAiPrompts: typeof planStatementHistoryAiPrompts;
   /** Phase 1: answers to those questions, read or paid for outside the lock. */
   resolveAiPrompts: typeof resolveBankTriagePrompts;
+  /** After the last page: close the cards the drain left stale. */
+  finalize: typeof finalizeStatementHistoryDrain;
   enqueue: typeof enqueueBackgroundJob;
 };
 
@@ -147,6 +177,7 @@ const drainPageDependencies: DrainPageDependencies = {
   judge: createBankTriageJudge,
   planAiPrompts: planStatementHistoryAiPrompts,
   resolveAiPrompts: resolveBankTriagePrompts,
+  finalize: finalizeStatementHistoryDrain,
   enqueue: enqueueBackgroundJob,
 };
 
@@ -165,7 +196,8 @@ const pageMessage = (runId: string, page: number): DrainPageMessage => ({
 export async function startStatementHistoryDrain(
   db: Database,
   actor: ActorContext,
-  request: DrainStatementHistoryInput,
+  request: DrainStatementHistoryInput &
+    Partial<Pick<DrainRunInput, "bookAlways">>,
 ) {
   const running = await findRunningDrain(db);
   if (running)
@@ -186,6 +218,9 @@ export async function startStatementHistoryDrain(
     expenseDeltaMinor: "0",
     nextAfter: null,
     stopReason: null,
+    proofTierCounts: emptyBookingTally().proofTierCounts,
+    alertsOpened: 0,
+    missingFactsOpened: 0,
   };
   const run = await createDrainRun(
     db,
@@ -197,6 +232,7 @@ export async function startStatementHistoryDrain(
       to: request.to ?? null,
       ai: request.ai,
       maxCostMicros: request.maxCostMicros ?? DEFAULT_TRIAGE_MAX_COST_MICROS,
+      bookAlways: request.bookAlways ?? request.ai,
     },
     progress,
   );
@@ -248,9 +284,9 @@ function drainPageSelector(
 /**
  * Phase 1, outside the money lock: plan the page's model questions through
  * the reconciler's read-only inspection and answer them from the `Answer`
- * cache or the model. Runs only for a running AI drain still on this page
- * with budget left. Returns the answers for the page's judge and what they
- * cost, or null when Phase 1 did not run.
+ * cache or the fast-tier model. Runs only for a running AI drain still on
+ * this page with budget left. Returns the answers for the page's judge and
+ * what they cost, or null when Phase 1 did not run.
  */
 async function resolveDrainPageAi(
   db: Database,
@@ -277,15 +313,17 @@ async function resolveDrainPageAi(
 }
 
 /**
- * One statement history page in two phases. Phase 1 (AI drains only) plans
- * the page's model questions and answers them outside the money lock, so the
- * lock holds no model latency. Phase 2, under the money lock: snapshot the
- * live Expense ledger, accept the page with active finance standing rules
- * (and the AI judge, serving Phase 1's answers from memory), snapshot again
- * and fold the counters into the Run in the same transaction; Phase 1's spend
- * joins the page's budget. A change to any pre-existing live Expense rolls the
- * page back and stops the drain for review. A stale or duplicate message is
- * dropped.
+ * One statement history page in two phases. Phase 1 (AI drains only, see
+ * {@link resolveDrainPageAi}) answers the page's fast-tier questions outside
+ * the money lock, so the lock holds no model latency. Phase 2, under the
+ * money lock: snapshot the live Expense ledger, accept the page with active
+ * finance standing rules, book-always and the AI judge serving Phase 1's
+ * answers from memory; on the last page close the cards the drain left
+ * stale; snapshot again and fold the counters (proof tiers and cards raised
+ * included) into the Run in the same transaction. Phase 1's spend joins the
+ * page's budget. A change to any guarded pre-existing Expense (by the page or
+ * the last page's card sweep) rolls the whole page back and stops the drain
+ * for review. A stale or duplicate message is dropped.
  */
 export async function executeDrainStatementHistoryPage(
   db: Database,
@@ -303,14 +341,18 @@ export async function executeDrainStatementHistoryPage(
       const run = await deps.lockRun(tx, runId);
       if (!run || run.progress.pagesCompleted !== message.page) return null;
       const { input, progress } = run;
+      const actor = actorInRun(systemActor(), runId);
       const budget = {
         maxCostMicros: input.maxCostMicros,
         spentCostMicros: {
           value: progress.aiCostMicros + (resolved?.spentMicros ?? 0),
         },
       };
+      const tally = emptyBookingTally();
       const options: HistoryReconcileOptions = {
         standingRules: await deps.loadRules(tx),
+        bookAlways: bookAlwaysFor(input),
+        tally,
         ...(input.ai
           ? {
               pageSize: AI_DRAIN_PAGE_SIZE,
@@ -327,10 +369,12 @@ export async function executeDrainStatementHistoryPage(
       const before = await deps.snapshotLedger(tx);
       const page = await deps.acceptPage(
         tx,
-        actorInRun(systemActor(), runId),
+        actor,
         drainPageSelector(input, progress),
         options,
       );
+      // The last page's sweep reconciles purchases and transfers: inside the guard.
+      if (page.nextAfter === null) await deps.finalize(tx, actor);
       const after = await deps.snapshotLedger(tx);
       if (priorExpensesChanged(before, after)) throw new PriorExpensesChanged();
       const next = foldDrainPage(
@@ -338,6 +382,7 @@ export async function executeDrainStatementHistoryPage(
         page,
         { before, after },
         budget.spentCostMicros.value,
+        tally,
       );
       const stop = drainStopAfterPage(input, next);
       const saved = { ...next, stopReason: stop === "completed" ? null : stop };

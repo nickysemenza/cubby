@@ -20,6 +20,15 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
+/**
+ * A drain request: its scope, AI switch and budget (up to $20, default $2),
+ * plus whether every row books at its best hypothesis instead of holding.
+ */
+const drainHistoryInput = drainStatementHistoryInput.safeExtend({
+  /** Book rows no tier settles at proofTier "assumed" instead of holding them. */
+  bookAlways: z.boolean().default(true),
+});
+
 export const sourceTransactionRecordContract = defineContract(
   "sourceTransactionRecord",
   {
@@ -56,8 +65,8 @@ export const sourceTransactionRecordContract = defineContract(
     }),
     drainHistory: mutation({
       description:
-        "Start a background drain of open statement history in a Member session: pages of 100 heads are accepted in order under the money lock with active finance standing rules, and with the AI triage funnel only when ai is true (spend capped at maxCostMicros, default $2). Returns the Run shortcode; the Run's progress holds accepted, attached, ignored and held counts, AI spend, the live Expense ledger delta and the next cursor. A drain already running is returned instead of starting another. The drain stops for review when the budget is spent or a page would change any pre-existing live Expense, which it rolls back. Preview the AI cost with previewDrain first.",
-      input: drainStatementHistoryInput,
+        "Start a background drain of open statement history in a Member session: pages of 100 heads (25 with ai) are accepted in order under the money lock with active finance standing rules; identical charges pair deterministically across sources, and with ai true the fast-tier cached triage funnel classifies held rows on one budget capped at maxCostMicros (default $2). With bookAlways (default true) every row still unsettled books at proof tier assumed with its safest kind, raising one alert for a large assumed charge or a quiet missing fact for a material one; once the budget is spent, remaining pages keep booking without AI instead of stopping. Returns the Run shortcode; the Run's progress holds accepted, attached, ignored and held counts, bookings by proof tier, alerts and missing facts opened, AI spend, the live Expense ledger delta and the next cursor. A drain already running is returned instead of starting another. The drain stops for review when a page would change any pre-existing member-pinned or proven Expense, which it rolls back; the last page closes stale statement cards and settles legacy duplicate cards. Preview the AI cost with previewDrain first.",
+      input: drainHistoryInput,
       output: drainStatementHistoryOut,
       invalidates: ["runOnly", "sourceTransactionRecord"],
     }),

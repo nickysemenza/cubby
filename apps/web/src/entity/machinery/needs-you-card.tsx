@@ -11,8 +11,12 @@ import {
   AiSuggestionNote,
   ComparedRefs,
   comparedRefs,
-  orderBySuggestion,
+  isNeedsYouAlert,
+  NeedsYouDetail,
+  orderedActions,
+  UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
+import { inlineActions } from "~/entity/machinery/needs-you-triage";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
@@ -25,6 +29,8 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
  *   compared record is inspectable before deciding.
  * - Shows an `aiSuggestion` as a confidence badge and rationale, and offers
  *   its recommended action first as the filled button.
+ * - Marks its band: a loud `Alert` with the anomaly (Acknowledge leads as the
+ *   filled button), or a quiet `Missing fact` with the fact it needs.
  * - Keys every candidate action by its unique `action.id`.
  */
 export function NeedsYouCard({
@@ -42,19 +48,20 @@ export function NeedsYouCard({
 }) {
   const labelFor = useActionLabels(item);
   const suggestedId = item.aiSuggestion?.actionId;
-  const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
-  const inlineActions =
+  const alert = isNeedsYouAlert(item);
+  const shown =
     item.clusterCount > 1 && showClusterReview
-      ? ordered.filter((a) => a.standing || a.id === suggestedId).slice(0, 2)
-      : ordered.slice(0, 3);
+      ? inlineActions(item).slice(0, 2)
+      : orderedActions(item).slice(0, 3);
   const emphasized = (action: NeedsYouActionWire, index: number) =>
-    suggestedId ? action.id === suggestedId : primary && index === 0;
+    suggestedId ? action.id === suggestedId : (primary || alert) && index === 0;
 
   return (
     <SunroomSheet className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5">
       <div className="min-w-0 flex-1 basis-64">
-        <div className="min-w-0 text-sm leading-snug">
-          <strong className="align-middle font-semibold text-foreground-strong">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
+          <UrgencyBadge item={item} />
+          <strong className="min-w-0 font-semibold text-foreground-strong">
             {item.prompt}
           </strong>
         </div>
@@ -74,6 +81,7 @@ export function NeedsYouCard({
             </span>
           ) : null}
         </div>
+        <NeedsYouDetail item={item} className="mt-1.5" />
         {item.aiSuggestion ? (
           <AiSuggestionNote
             className="mt-1.5"
@@ -85,7 +93,7 @@ export function NeedsYouCard({
       </div>
 
       <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
-        {inlineActions.map((action, index) => (
+        {shown.map((action, index) => (
           <Button
             key={action.id}
             size="sm"
@@ -100,7 +108,7 @@ export function NeedsYouCard({
         {showClusterReview ? (
           <Button
             size="sm"
-            variant={inlineActions.length ? "ghost" : "outline"}
+            variant={shown.length ? "ghost" : "outline"}
             nativeButton={false}
             render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
           >

@@ -2,6 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vitest";
 
 import type { Database } from "~/server/db";
+import type { HistoryReconcileOptions } from "~/server/domains/transaction-import/repo/statement-history";
 import type {
   DrainRunInput,
   DrainRunProgress,
@@ -93,8 +94,10 @@ function memoryDrain(options: {
   const prompts = {
     duplicateSubjects: ["synthetic-duplicate"],
     p2pSubjects: [],
-    kindSubjects: ["synthetic-kind"],
+    kindSubjects: ["kind:finance:acc:other:outflow"],
   };
+  const accepted: HistoryReconcileOptions[] = [];
+  let finalized = 0;
   const resolvedPrompts: unknown[] = [];
   const preloaded = new Map<string, unknown>([["synthetic:v1:subject", {}]]);
   let working = committed;
@@ -122,8 +125,12 @@ function memoryDrain(options: {
     },
     snapshotLedger: async () => options.snapshots.shift()!,
     loadRules: async () => [],
-    acceptPage: async (_db, _actor, selector) => {
+    acceptPage: async (_db, _actor, selector, reconcileOptions) => {
       selectors.push(selector);
+      if (reconcileOptions) accepted.push(reconcileOptions);
+      // Two book-always fallbacks land at `assumed`.
+      if (reconcileOptions?.tally)
+        reconcileOptions.tally.proofTierCounts.assumed += 2;
       return options.page;
     },
     judge: (_db, context) => {
@@ -142,6 +149,11 @@ function memoryDrain(options: {
       budget.spentCostMicros.value += options.aiSpend ?? 0;
       return preloaded;
     },
+    finalize: async () => {
+      events.push("finalize");
+      finalized++;
+      return { staleRecordCards: 0, transferCards: 0, purchaseCards: 0 };
+    },
     enqueue: async (job) => {
       enqueued.push(job);
       return true;
@@ -155,9 +167,10 @@ function memoryDrain(options: {
     events,
     judged,
     planned,
-    prompts,
     resolvedPrompts,
     preloaded,
+    accepted,
+    finalized: () => finalized,
     committed: () => committed,
   };
 }
@@ -181,6 +194,34 @@ describe("drain policy", () => {
       aiCostMicros: 1_500,
       expenseDeltaMinor: "750",
       nextAfter: "STR-ABCDE",
+      proofTierCounts: { member_pinned: 0, proven: 0, inferred: 0, assumed: 0 },
+      alertsOpened: 0,
+      missingFactsOpened: 0,
+    });
+  });
+
+  it("adds a page's proof tiers and raised cards to an older Run's counters", () => {
+    expect(
+      foldDrainPage(
+        progress,
+        page,
+        { before: snap("a"), after: snap("a") },
+        0,
+        {
+          proofTierCounts: {
+            member_pinned: 0,
+            proven: 3,
+            inferred: 1,
+            assumed: 2,
+          },
+          alertsOpened: 1,
+          missingFactsOpened: 2,
+        },
+      ),
+    ).toMatchObject({
+      proofTierCounts: { member_pinned: 0, proven: 3, inferred: 1, assumed: 2 },
+      alertsOpened: 1,
+      missingFactsOpened: 2,
     });
   });
 
@@ -190,7 +231,7 @@ describe("drain policy", () => {
   });
 
   it("stops when the selection ends or the AI budget is spent", () => {
-    const budget = { ai: true, maxCostMicros: 100 };
+    const budget = { ai: true, maxCostMicros: 100, bookAlways: false };
     expect(
       drainStopAfterPage(budget, { aiCostMicros: 0, nextAfter: null }),
     ).toBe("completed");
@@ -203,6 +244,16 @@ describe("drain policy", () => {
         { aiCostMicros: 100, nextAfter: "STR-X" },
       ),
     ).toBeNull();
+  });
+
+  it("keeps a book-always drain going past its budget", () => {
+    for (const bookAlways of [true, undefined])
+      expect(
+        drainStopAfterPage(
+          { ai: true, maxCostMicros: 100, bookAlways },
+          { aiCostMicros: 250, nextAfter: "STR-X" },
+        ),
+      ).toBeNull();
   });
 });
 
@@ -277,7 +328,13 @@ describe("executeDrainStatementHistoryPage", () => {
       { selector: { accounts: "all", after: "STR-AAAAA" }, pageSize: 25 },
     ]);
     expect(drain.selectors).toEqual([{ accounts: "all", after: "STR-AAAAA" }]);
-    expect(drain.resolvedPrompts).toEqual([drain.prompts]);
+    expect(drain.resolvedPrompts).toEqual([
+      {
+        duplicateSubjects: ["synthetic-duplicate"],
+        p2pSubjects: [],
+        kindSubjects: ["kind:finance:acc:other:outflow"],
+      },
+    ]);
     expect(drain.judged).toEqual([{ preloaded: drain.preloaded }]);
     expect(drain.committed().progress.aiCostMicros).toBe(3_500);
   });
@@ -296,7 +353,30 @@ describe("executeDrainStatementHistoryPage", () => {
     expect(drain.committed().progress.aiCostMicros).toBe(0);
   });
 
-  it("skips Phase 1 when the AI budget is already spent", async () => {
+  it("skips Phase 1 and stops when a review drain's AI budget is spent", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("same"), snap("same")],
+      page,
+      input: { ...input, bookAlways: false },
+      progress: { ...progress, aiCostMicros: input.maxCostMicros },
+      aiSpend: 3_000,
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    expect(drain.events).toEqual(["transaction", "judge"]);
+    expect(drain.judged).toEqual([{ preloaded: undefined }]);
+    expect(drain.committed()).toMatchObject({
+      status: "needs_review",
+      progress: {
+        aiCostMicros: input.maxCostMicros,
+        stopReason: "budget_exhausted",
+      },
+    });
+    expect(drain.enqueued).toEqual([]);
+  });
+
+  it("keeps a spent book-always drain booking without AI", async () => {
     const drain = memoryDrain({
       snapshots: [snap("same"), snap("same")],
       page,
@@ -306,9 +386,22 @@ describe("executeDrainStatementHistoryPage", () => {
 
     await executeDrainStatementHistoryPage(db, message, drain.deps);
 
+    // No Phase 1 call once spent; the judge reads only its cache.
     expect(drain.events).toEqual(["transaction", "judge"]);
     expect(drain.judged).toEqual([{ preloaded: undefined }]);
-    expect(drain.committed().progress.aiCostMicros).toBe(input.maxCostMicros);
+    expect(drain.accepted[0]?.bookAlways).toBe(true);
+    expect(drain.committed()).toMatchObject({
+      status: "running",
+      progress: {
+        pagesCompleted: 1,
+        aiCostMicros: input.maxCostMicros,
+        stopReason: null,
+        proofTierCounts: { assumed: 2 },
+      },
+    });
+    expect(drain.enqueued).toEqual([
+      expect.objectContaining({ runId: RUN_ID, page: 1 }),
+    ]);
   });
 
   it("completes the Run when the selection ends", async () => {
@@ -321,5 +414,38 @@ describe("executeDrainStatementHistoryPage", () => {
 
     expect(drain.committed().status).toBe("completed");
     expect(drain.enqueued).toEqual([]);
+    expect(drain.finalized()).toBe(1);
+  });
+
+  it("guards the last page's card sweep with the Expense ledger check", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("before"), snap("after")],
+      page: { ...page, nextAfter: null },
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    // The sweep ran inside the page, so the changed ledger rolled it back.
+    expect(drain.finalized()).toBe(1);
+    expect(drain.committed()).toMatchObject({
+      status: "needs_review",
+      progress: {
+        pagesCompleted: 0,
+        stopReason: "pre_existing_expense_changed",
+      },
+    });
+  });
+
+  it("never books always when an older Run turned AI off", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("same"), snap("same")],
+      page,
+      input: { ...input, ai: false },
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    expect(drain.events).toEqual(["transaction"]);
+    expect(drain.accepted[0]?.bookAlways).toBe(false);
   });
 });

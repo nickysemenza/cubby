@@ -27,7 +27,8 @@ const CLUSTER_BATCH = 100;
 
 /**
  * Every question here can join a bulk answer; a duplicate or conflict card
- * only through a uniform keep-distinct or dismiss, never a merge.
+ * only through a uniform keep-distinct or dismiss, never a merge, and a
+ * world anomaly through Acknowledge or Dismiss.
  */
 const bulkable = (item: NeedsYouQuestionWire) =>
   item.actions.some(clusterBulkable);

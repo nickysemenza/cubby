@@ -12,67 +12,48 @@ struct TodayNeedsYouRows: View {
     let model: TodayNeedsYouModel
     var style: Style = .rows
     @State private var destination: ReviewDestination?
+    /// Missing facts are optional asks, folded away until opened.
+    @State private var showsMissingFacts = false
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
         if let digest = model.digest {
-            ForEach(digest.groups, id: \.clusterKey) { group in
-                // One grouped action card per cluster. A duplicate or conflict names the compared
-                // records; Review opens the native cluster triage sheet.
-                let primary = group.sample.primaryRef
-                Button {
-                    destination = .cluster(group.clusterKey)
+            // Alerts lead: real-world anomalies, each with the warning mark and the live count.
+            ForEach(digest.alertGroups, id: \.clusterKey) { group in
+                clusterButton(group, isAlert: true)
+            }
+            if digest.alertCount == 0 {
+                Text(digest.missingFactCount == 0 ? "Nothing needs you." : "No alerts.")
+                    .foregroundStyle(.secondary)
+                    .modifier(ClusterFrame(style: style, isProposal: false))
+            }
+            // Missing facts stay quiet: no badge, folded under one disclosure.
+            if !digest.missingFactGroups.isEmpty {
+                DisclosureGroup(isExpanded: $showsMissingFacts) {
+                    ForEach(digest.missingFactGroups, id: \.clusterKey) { group in
+                        clusterButton(group, isAlert: false)
+                    }
                 } label: {
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        if let entity = primary.flatMap({ EntityKey(rawValue: $0.entity.rawValue) }) {
-                            DomainMark(entity, style: .symbol, size: 15, hued: true)
-                                .cubbyIconSlot()
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(group.sample.prompt ?? "Needs your answer")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(CubbyTokens.foreground)
-                            if let primary {
-                                let candidates = group.sample.candidateRefs
-                                Text(refsLine(primary: primary, candidates: candidates))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                    .lineLimit(1)
-                                    .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
-                                    .task(id: group.sample.id) {
-                                        for ref in [primary] + candidates.prefix(1) {
-                                            ref.recordReference?.requestTitle(in: appModel)
-                                        }
-                                    }
-                            }
-                        }
+                        Label("Missing facts", systemImage: "questionmark.folder")
+                            .font(.subheadline)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                         Spacer(minLength: CubbyTokens.Space.sm)
-                        if let suggestion = group.sample.aiSuggestion {
-                            NeedsYouAIBadge(confidence: suggestion.confidence)
-                        }
-                        // Cards sit under a heading that already carries the citron total, so each
-                        // cluster states its own count plainly rather than repeating the badge.
-                        if style == .cards {
-                            Text(group.count, format: .number)
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        } else {
-                            LiveCountBadge(count: group.count, attention: true)
-                        }
-                        Text("Review")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(CubbyTokens.interaction)
+                        Text(digest.missingFactCount, format: .number)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
-                    .modifier(ClusterFrame(style: style, isProposal: false))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(
+                        "Missing facts, \(digest.missingFactCount.formatted()), optional")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("today.needsYou.\(group.clusterKey)")
+                // Each folded cluster draws its own frame, so the disclosure itself stays bare
+                // rather than nesting sheets inside a sheet.
+                .frame(minHeight: CubbyTokens.touchTarget)
+                .padding(.horizontal, style == .cards ? CubbyTokens.Space.xs : 0)
+                .accessibilityIdentifier("today.needsYou.missingFacts")
             }
-            if digest.totalCount == 0 {
-                Text("Nothing needs you.").foregroundStyle(.secondary)
-                    .modifier(ClusterFrame(style: style, isProposal: false))
-            }
-            Button(digest.totalCount == 0 ? "Open Work" : "Open Work · \(digest.totalCount.formatted())") {
+            Button(digest.alertCount == 0 ? "Open Work" : "Open Work · \(digest.alertCount.formatted())") {
                 destination = .work
             }
             .buttonStyle(.plain)
@@ -99,6 +80,77 @@ struct TodayNeedsYouRows: View {
         if let error = model.error {
             InlineLoadFailure(message: error) { await model.refresh() }
         }
+    }
+
+    /// One grouped action card per cluster. An alert carries the warning mark and an attention
+    /// count; a missing fact names the fact and keeps its count plain. Review opens the native
+    /// cluster triage sheet.
+    private func clusterButton(_ group: NeedsYouListResponseGroupsItem, isAlert: Bool) -> some View {
+        let primary = group.sample.primaryRef
+        return Button {
+            destination = .cluster(group.clusterKey)
+        } label: {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                if isAlert {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(CubbyTokens.warning)
+                        .cubbyIconSlot()
+                        .accessibilityLabel("Alert")
+                } else if let entity = primary.flatMap({ EntityKey(rawValue: $0.entity.rawValue) }) {
+                    DomainMark(entity, style: .symbol, size: 15, hued: true)
+                        .cubbyIconSlot()
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(group.sample.prompt ?? "Needs your answer")
+                        .font(.subheadline.weight(isAlert ? .semibold : .regular))
+                        .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
+                    if let summary = group.sample.anomaly?.summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(2)
+                    } else if let fact = group.sample.missingFact?.fact, !fact.isEmpty {
+                        Text(fact)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(2)
+                    } else if let primary {
+                        let candidates = group.sample.candidateRefs
+                        Text(refsLine(primary: primary, candidates: candidates))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
+                            .task(id: group.sample.id) {
+                                for ref in [primary] + candidates.prefix(1) {
+                                    ref.recordReference?.requestTitle(in: appModel)
+                                }
+                            }
+                    }
+                }
+                Spacer(minLength: CubbyTokens.Space.sm)
+                if let anomaly = group.sample.anomaly {
+                    StatusPill(text: anomaly.codeLabel, tone: .warning)
+                } else if let suggestion = group.sample.aiSuggestion {
+                    NeedsYouAIBadge(confidence: suggestion.confidence)
+                }
+                // Cards sit under a heading that already carries the citron alert total, so each
+                // cluster states its own count plainly; quiet missing facts never draw a badge.
+                if style == .cards || !isAlert {
+                    Text(group.count, format: .number)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                } else {
+                    LiveCountBadge(count: group.count, attention: true)
+                }
+                Text("Review")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.interaction)
+            }
+            .modifier(ClusterFrame(style: style, isProposal: false))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("today.needsYou.\(group.clusterKey)")
     }
 
     /// A cluster's frame. Rows draw the proposal edge on a well-radius inset inside the section's

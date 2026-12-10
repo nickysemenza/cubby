@@ -1,0 +1,258 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "af6da66c-8211-4932-bf80-dff6b80cd1af",
+  "prevIds": [
+    "0d50ee2a-d6e3-4d9d-a025-9fdfb43ea5ac"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "FinancialTransaction",
+        "proofTier"
+      ],
+      "writes": [
+        "s|col|public.FinancialTransaction.proofTier",
+        "n|col|public.FinancialTransaction.proofTier",
+        "e|col|public.FinancialTransaction.proofTier"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "NeedsYouQuestion",
+        "urgency"
+      ],
+      "writes": [
+        "s|col|public.NeedsYouQuestion.urgency",
+        "n|col|public.NeedsYouQuestion.urgency",
+        "e|col|public.NeedsYouQuestion.urgency"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "FinancialTransaction",
+        "FinancialTransaction_proofTier_idx"
+      ],
+      "writes": [
+        "s|idx|public.FinancialTransaction_proofTier_idx",
+        "n|idx|public.FinancialTransaction_proofTier_idx",
+        "e|idx|public.FinancialTransaction_proofTier_idx",
+        "n|rel|public.FinancialTransaction_proofTier_idx"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public",
+        "n|col|public.FinancialTransaction.proofTier"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "NeedsYouQuestion",
+        "NeedsYouQuestion_open_urgency_idx"
+      ],
+      "writes": [
+        "s|idx|public.NeedsYouQuestion_open_urgency_idx",
+        "n|idx|public.NeedsYouQuestion_open_urgency_idx",
+        "e|idx|public.NeedsYouQuestion_open_urgency_idx",
+        "n|rel|public.NeedsYouQuestion_open_urgency_idx"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.urgency",
+        "n|col|public.NeedsYouQuestion.createdAt"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "FinancialTransaction"
+      ],
+      "writes": [
+        "s|ck|public.FinancialTransaction.FinancialTransaction_proofTier_check",
+        "n|ck|public.FinancialTransaction.FinancialTransaction_proofTier_check",
+        "e|ck|public.FinancialTransaction.FinancialTransaction_proofTier_check",
+        "n|con|public.FinancialTransaction.FinancialTransaction_proofTier_check"
+      ],
+      "reads": [
+        "n|tbl|public.FinancialTransaction",
+        "n|sch|public",
+        "n|col|public.FinancialTransaction.proofTier"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|ck|public.NeedsYouQuestion.NeedsYouQuestion_urgency_check",
+        "n|ck|public.NeedsYouQuestion.NeedsYouQuestion_urgency_check",
+        "e|ck|public.NeedsYouQuestion.NeedsYouQuestion_urgency_check",
+        "n|con|public.NeedsYouQuestion.NeedsYouQuestion_urgency_check"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.urgency"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|ck|public.NeedsYouQuestion.NeedsYouQuestion_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.kind",
+        "e|col|public.NeedsYouQuestion.kind"
+      ],
+      "sqlHash": "5e483cf6da848e7c"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "proofTier",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'proven'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "urgency",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'missing_fact'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "FinancialTransaction_proofTier_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proofTier",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_open_urgency_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "urgency",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"status\" = 'open'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "FinancialTransaction",
+        "name": "FinancialTransaction_proofTier_check",
+        "value": "\"proofTier\" IN ('member_pinned', 'proven', 'inferred', 'assumed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "NeedsYouQuestion",
+        "name": "NeedsYouQuestion_urgency_check",
+        "value": "\"urgency\" IN ('alert', 'missing_fact')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"NeedsYouQuestion\",\"NeedsYouQuestion_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('unmapped_account', 'duplicate_or_conflict', 'ambiguous_purchaser', 'triage_decision', 'world_anomaly')"
+      }
+    }
+  ]
+}

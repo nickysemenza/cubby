@@ -154,7 +154,7 @@ type TriageFunnelResult<TItem, TResult> = {
 };
 
 /** The in-memory key a judge and a page's planned answers share for one question. */
-const triageMemoKey = (
+export const triageMemoKey = (
   feature: { feature: string; promptVersion: string },
   subject: string,
 ) => `${feature.feature}:${feature.promptVersion}:${subject}`;
@@ -552,6 +552,7 @@ export async function previewFinanceDrainAiCost(
     to?: string | null;
     maxCostMicros?: number;
   },
+  ports?: TriageFunnelPorts,
 ): Promise<{
   totalOpenHeads: number;
   uniqueKeys: number;
@@ -598,21 +599,25 @@ export async function previewFinanceDrainAiCost(
       AND (${input.to ?? null}::date IS NULL OR h."statementDate" <= ${input.to ?? null}::date)
     GROUP BY 1, 2, 3, 4, 5
   `);
-  const preview = await runAiTriageFunnel(db, {
-    feature: TRIAGE_STATEMENT_KIND_FEATURE,
-    items: rows,
-    keyFor: (row) =>
-      statementKindSubject({
-        rawDescription: row.rawDescription,
-        merchant: row.merchant,
-        sourceCategory: row.sourceCategory,
-        accountKind: row.accountKind ?? "unknown",
-        // Only the sign reaches the subject.
-        amountMinor: row.outflow ? 1n : -1n,
-      }),
-    dryRun: true,
-    maxCostMicros: input.maxCostMicros,
-  });
+  const preview = await runAiTriageFunnel(
+    db,
+    {
+      feature: TRIAGE_STATEMENT_KIND_FEATURE,
+      items: rows,
+      keyFor: (row) =>
+        statementKindSubject({
+          rawDescription: row.rawDescription,
+          merchant: row.merchant,
+          sourceCategory: row.sourceCategory,
+          accountKind: row.accountKind ?? "unknown",
+          // Only the sign reaches the subject.
+          amountMinor: row.outflow ? 1n : -1n,
+        }),
+      dryRun: true,
+      maxCostMicros: input.maxCostMicros,
+    },
+    ports,
+  );
   return {
     totalOpenHeads: rows.reduce((total, row) => total + Number(row.heads), 0),
     uniqueKeys: preview.uniqueKeys,

@@ -10,7 +10,10 @@ import {
   AiSuggestionNote,
   ComparedRefs,
   comparedRefs,
-  orderBySuggestion,
+  isNeedsYouAlert,
+  NeedsYouDetail,
+  orderedActions,
+  UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
 import { useNeedsYouDecision } from "~/entity/machinery/needs-you-triage";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
@@ -47,9 +50,10 @@ function counterparts(
 }
 
 /**
- * One open question on a record's detail strip: its prompt, the records it is
- * compared with, any AI recommendation, and its answers keyed by action id
- * (the recommended one first and filled).
+ * One open question on a record's detail strip: its band, prompt, the records
+ * it is compared with, its anomaly or missing fact, any AI recommendation, and
+ * its answers keyed by action id (the recommended one, or an alert's
+ * Acknowledge, first and filled).
  */
 export function RecordNeedsYouQuestion({
   item,
@@ -64,16 +68,22 @@ export function RecordNeedsYouQuestion({
   if (decision.answered.has(item.id))
     return <output className="text-xs text-muted-foreground">Answered.</output>;
   const suggestedId = item.aiSuggestion?.actionId;
+  const alert = isNeedsYouAlert(item);
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <UrgencyBadge item={item} />
         <span className="min-w-0 text-foreground">{item.prompt}</span>
         <ComparedRefs refs={others} />
-        {orderBySuggestion(item.actions, item.aiSuggestion).map((action) => (
+        {orderedActions(item).map((action, index) => (
           <Button
             key={action.id}
             size="xs"
-            variant={action.id === suggestedId ? "default" : "outline"}
+            variant={
+              (suggestedId ? action.id === suggestedId : alert && index === 0)
+                ? "default"
+                : "outline"
+            }
             disabled={decision.pendingKey === item.id}
             onClick={() => decision.apply(item, action)}
           >
@@ -81,6 +91,7 @@ export function RecordNeedsYouQuestion({
           </Button>
         ))}
       </div>
+      <NeedsYouDetail item={item} />
       {item.aiSuggestion ? (
         <AiSuggestionNote
           suggestion={item.aiSuggestion}

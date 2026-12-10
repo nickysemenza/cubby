@@ -1,18 +1,23 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,
+  needsYouQuestionUrgency,
   type NeedsYouQuestionAction,
   type NeedsYouQuestionKind,
   type NeedsYouQuestionRow,
+  type NeedsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
 
 export type UpsertNeedsYouQuestionInput = {
   dedupeKey: string;
   kind: NeedsYouQuestionKind;
+  /** Badge band; defaults to the quiet `missing_fact`. */
+  urgency?: NeedsYouQuestionUrgency;
   clusterKey: string;
   prompt: string;
   primaryEntity: string;
@@ -34,12 +39,14 @@ export async function upsertNeedsYouQuestion(
   db: Database,
   input: UpsertNeedsYouQuestionInput,
 ): Promise<NeedsYouQuestionRow | null> {
+  const urgency = input.urgency ?? needsYouQuestionUrgency.enum.missing_fact;
   const rows = await repositoryQueries(db)
     .insert(needsYouQuestion)
     .values({
       dedupeKey: input.dedupeKey,
       kind: input.kind,
       status: needsYouQuestionStatus.enum.open,
+      urgency,
       clusterKey: input.clusterKey,
       prompt: input.prompt,
       primaryEntity: input.primaryEntity,
@@ -55,6 +62,7 @@ export async function upsertNeedsYouQuestion(
     .onConflictDoUpdate({
       target: needsYouQuestion.dedupeKey,
       set: {
+        urgency,
         clusterKey: input.clusterKey,
         prompt: input.prompt,
         primaryEntity: input.primaryEntity,
@@ -95,42 +103,74 @@ export async function dismissNeedsYouByDedupeKey(
   return rows.length;
 }
 
-/** Closes every open question targeting a specific entity record. */
+/**
+ * Closes the open questions targeting a specific entity record. On a
+ * `financialTransaction`, reconciliation (an order match, a transfer pair)
+ * settles only its own reconciliation cards: a `world_anomaly` or other
+ * `alert` row and a material missing-fact card (`metadata.missingFact`) stay
+ * open unless the caller opts in with `includeAlerts` / `includeMissingFacts`.
+ * Every other entity closes all of its open questions.
+ */
 export async function dismissNeedsYouForRecord(
   db: Database,
   entity: string,
   entityId: string,
+  options: { includeAlerts?: boolean; includeMissingFacts?: boolean } = {},
 ): Promise<number> {
+  const guarded = entity === "financialTransaction";
+  const includeAlerts = options.includeAlerts ?? !guarded;
+  const includeMissingFacts = options.includeMissingFacts ?? !guarded;
+  const conditions = [
+    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    or(
+      and(
+        eq(needsYouQuestion.primaryEntity, entity),
+        eq(needsYouQuestion.primaryEntityId, entityId),
+      ),
+      and(
+        eq(needsYouQuestion.secondaryEntity, entity),
+        eq(needsYouQuestion.secondaryEntityId, entityId),
+      ),
+    ),
+  ];
+  if (!includeAlerts)
+    conditions.push(
+      ne(needsYouQuestion.kind, "world_anomaly"),
+      ne(needsYouQuestion.urgency, needsYouQuestionUrgency.enum.alert),
+    );
+  if (!includeMissingFacts)
+    conditions.push(
+      sql`NOT coalesce(${needsYouQuestion.metadata} ? 'missingFact', false)`,
+    );
   const rows = await repositoryQueries(db)
     .update(needsYouQuestion)
     .set({
       status: needsYouQuestionStatus.enum.dismissed,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        or(
-          and(
-            eq(needsYouQuestion.primaryEntity, entity),
-            eq(needsYouQuestion.primaryEntityId, entityId),
-          ),
-          and(
-            eq(needsYouQuestion.secondaryEntity, entity),
-            eq(needsYouQuestion.secondaryEntityId, entityId),
-          ),
-        ),
-      ),
-    )
+    .where(and(...conditions))
     .returning({ id: needsYouQuestion.id });
   return rows.length;
 }
 
-/** Counts open `NeedsYouQuestion` rows and distinct clusters visible to the member. */
+export type OpenNeedsYouCounts = {
+  /** Badge count: open `alert` rows only. */
+  count: number;
+  alertCount: number;
+  missingFactCount: number;
+  totalCount: number;
+  clusterCount: number;
+};
+
+/**
+ * Counts open `NeedsYouQuestion` rows visible to the member by urgency band.
+ * `count` is the badge number and counts `alert` rows only; quiet
+ * `missing_fact` rows are reported separately.
+ */
 export async function countOpenNeedsYouQuestions(
   db: Database,
   memberPartyId?: string | null,
-): Promise<{ count: number; clusterCount: number }> {
+): Promise<OpenNeedsYouCounts> {
   const conditions = [
     eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
   ];
@@ -144,13 +184,19 @@ export async function countOpenNeedsYouQuestions(
   }
   const [row] = await repositoryQueries(db)
     .select({
-      count: sql<number>`count(*)::int`,
+      totalCount: sql<number>`count(*)::int`,
+      alertCount: sql<number>`(count(*) FILTER (WHERE ${needsYouQuestion.urgency} = ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}))::int`,
       clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
     })
     .from(needsYouQuestion)
     .where(and(...conditions));
+  const totalCount = row?.totalCount ?? 0;
+  const alertCount = row?.alertCount ?? 0;
   return {
-    count: row?.count ?? 0,
+    count: alertCount,
+    alertCount,
+    missingFactCount: totalCount - alertCount,
+    totalCount,
     clusterCount: row?.clusterCount ?? 0,
   };
 }

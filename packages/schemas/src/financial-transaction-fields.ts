@@ -57,6 +57,30 @@ export type FinancialTransactionStatus = z.infer<
   typeof financialTransactionStatus
 >;
 
+/**
+ * How firmly Cubby knows a booked transaction's classification and links.
+ * Every row books at its best hypothesis immediately; the tier says how that
+ * hypothesis was reached. `member_pinned` is a member's explicit answer and is
+ * never overwritten by automation.
+ */
+export const financialTransactionProofTier = z.enum([
+  "member_pinned",
+  "proven",
+  "inferred",
+  "assumed",
+]);
+export type FinancialTransactionProofTier = z.infer<
+  typeof financialTransactionProofTier
+>;
+
+/** Strength of each proof tier; higher is firmer. */
+export const PROOF_TIER_RANK: Record<FinancialTransactionProofTier, number> = {
+  assumed: 1,
+  inferred: 2,
+  proven: 3,
+  member_pinned: 4,
+};
+
 /** Posting state reported by the source, independent of Cubby classification. */
 export const financialTransactionProviderStatus = z.enum(["posted", "pending"]);
 

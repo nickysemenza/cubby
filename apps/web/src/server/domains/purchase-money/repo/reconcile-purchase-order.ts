@@ -82,8 +82,8 @@ import {
 } from "~/server/domains/financial-transaction/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/server/domains/financial-transaction/policy/settlement-window";
 import {
+  dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
-  upsertNeedsYouQuestion,
 } from "~/server/domains/needs-you/repo/needs-you";
 import {
   planLineMatch,
@@ -654,9 +654,22 @@ export type OrderMatchDecision =
   | {
       kind: "ambiguous";
       candidates: OrderPurchaseMatchCandidate[];
-      reason: string;
+      reason: OrderMatchTieReason;
     }
   | { kind: "create_new" };
+
+type OrderMatchTieReason =
+  | "multiple_order_id_matches"
+  | "multiple_itemized_matches"
+  | "bank_duplicate_requires_review"
+  | "multiple_bank_duplicates"
+  | "multiple_bank_purchases";
+
+/** An order match with every tie already broken: what reconcile executes. */
+export type ResolvedOrderMatchDecision = Exclude<
+  OrderMatchDecision,
+  { kind: "ambiguous" }
+>;
 
 function withinDateWindow(
   left: string | null,
@@ -833,6 +846,100 @@ export function matchOrderToExistingPurchases(
     };
   }
   return { kind: "create_new" };
+}
+
+/**
+ * Deterministic tie-break among Purchases that equally fit one charge or
+ * order: closest date to `targetDate`, then earliest date, then lowest id.
+ * Purchase-to-charge and order-to-Purchase links are reversible and later
+ * evidence can move them, so a tie is never a reason to stop and ask.
+ */
+export function pickBestPurchaseCandidate<
+  T extends { id: string; date: string | null },
+>(targetDate: string | null, candidates: readonly T[]): T | null {
+  const distance = (candidate: T): number =>
+    targetDate && candidate.date
+      ? Math.abs(plainDateDaysBetween(candidate.date, targetDate))
+      : Number.POSITIVE_INFINITY;
+  const byText = (left: string | null, right: string | null): number => {
+    if (left === right) return 0;
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return left < right ? -1 : 1;
+  };
+  let best: T | null = null;
+  for (const candidate of candidates) {
+    if (
+      best === null ||
+      (distance(candidate) - distance(best) ||
+        byText(candidate.date, best.date) ||
+        byText(candidate.id, best.id)) < 0
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Breaks an order-match tie into one concrete decision: a single winning
+ * Purchase (via `pickBestPurchaseCandidate`) anchors the order, and a
+ * contested bank duplicate leaves the order on its own Purchase rather than
+ * blocking it. Non-ambiguous decisions pass through unchanged.
+ */
+export function resolveOrderMatchTie(
+  orderInput: OrderMatchInput,
+  match: OrderMatchDecision,
+  candidates: readonly OrderPurchaseMatchCandidate[],
+  windowDays = DEFAULT_MATCH_WINDOW_DAYS,
+): ResolvedOrderMatchDecision {
+  if (match.kind !== "ambiguous") return match;
+  const [first, ...rest] = match.candidates;
+  if (!first) return { kind: "create_new" };
+  switch (match.reason) {
+    case "multiple_order_id_matches":
+    case "multiple_itemized_matches": {
+      const winner = pickBestPurchaseCandidate(
+        orderInput.date,
+        match.candidates,
+      )!;
+      // Anchoring on the winner leaves only bank-duplicate ties, below.
+      const anchoredInput = { ...orderInput, linkedPurchaseId: winner.id };
+      const anchored = matchOrderToExistingPurchases(
+        anchoredInput,
+        candidates,
+        windowDays,
+      );
+      return anchored.kind === "ambiguous" &&
+        (anchored.reason === "multiple_order_id_matches" ||
+          anchored.reason === "multiple_itemized_matches")
+        ? { kind: "existing_order", purchase: winner }
+        : resolveOrderMatchTie(anchoredInput, anchored, candidates, windowDays);
+    }
+    case "bank_duplicate_requires_review":
+      return { kind: "existing_order", purchase: first };
+    case "multiple_bank_duplicates": {
+      const bankDuplicate = pickBestPurchaseCandidate(orderInput.date, rest);
+      if (
+        bankDuplicate &&
+        first.hasItemizedLines &&
+        checkPurchaseMergeSet([first, bankDuplicate], first).length === 0 &&
+        hasCompatibleMergeAllocations(first, bankDuplicate)
+      ) {
+        return {
+          kind: "merge_bank_into_itemized",
+          survivor: first,
+          bankDuplicate,
+        };
+      }
+      return { kind: "existing_order", purchase: first };
+    }
+    case "multiple_bank_purchases":
+      return {
+        kind: "enrich_bank_purchase",
+        purchase: pickBestPurchaseCandidate(orderInput.date, match.candidates)!,
+      };
+  }
 }
 
 function sumMinor(values: readonly bigint[]): bigint {
@@ -1415,6 +1522,72 @@ async function restoreCancelledPurchaseIfBankProven(
   return true;
 }
 
+/** Automated proof tiers an order-backed allocation firms up to `proven`. */
+const ORDER_PROMOTABLE_PROOF_TIERS = ["inferred", "assumed"] as const;
+
+/**
+ * Bank charges allocated to an order-backed Purchase (one with a retailer
+ * order id or an order observation) are proven by that order: promote any
+ * `inferred` or `assumed` charge to `proven`. A `member_pinned` or already
+ * `proven` charge keeps its tier, as does one allocated to a Purchase only a
+ * bank charge backs.
+ */
+async function promoteOrderProvenTransactions(
+  tx: Database,
+  input: {
+    purchaseId: PurchaseId;
+    transactions: readonly (typeof financialTransaction.$inferSelect)[];
+    actor: ActorContext;
+  },
+): Promise<void> {
+  const promotable = new Set<string>(ORDER_PROMOTABLE_PROOF_TIERS);
+  const candidates = input.transactions.filter((ft) =>
+    promotable.has(ft.proofTier),
+  );
+  if (candidates.length === 0) return;
+  const q = repositoryQueries(tx);
+  const [orderBacked] = await q
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, input.purchaseId),
+        or(
+          isNotNull(purchase.orderId),
+          sql`EXISTS (SELECT 1 FROM ${sourceOrderObservation} so WHERE so."purchaseId" = ${purchase.id})`,
+        ),
+      ),
+    )
+    .limit(1);
+  if (!orderBacked) return;
+  const promoted = await q
+    .update(financialTransaction)
+    .set({ proofTier: "proven", updatedAt: new Date() })
+    .where(
+      and(
+        inArray(
+          financialTransaction.id,
+          candidates.map((ft) => ft.id),
+        ),
+        inArray(financialTransaction.proofTier, ORDER_PROMOTABLE_PROOF_TIERS),
+      ),
+    )
+    .returning({ id: financialTransaction.id });
+  const byId = new Map(candidates.map((ft) => [ft.id, ft]));
+  await Promise.all(
+    promoted.map(({ id }) =>
+      logAuditEntry(tx, input.actor, {
+        entityKind: "financialTransaction",
+        entityId: id,
+        action: "update",
+        changes: {
+          proofTier: { from: byId.get(id)?.proofTier ?? null, to: "proven" },
+        },
+      }),
+    ),
+  );
+}
+
 async function allocateBankTransactionToPurchase(
   tx: Database,
   input: {
@@ -1462,6 +1635,11 @@ async function allocateBankTransactionToPurchase(
     }),
     dismissNeedsYouForRecord(tx, "financialTransaction", ft.id),
   ]);
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId: targetPurchaseId,
+    transactions: [ft],
+    actor,
+  });
 
   return {
     kind: "allocated_existing",
@@ -1919,57 +2097,22 @@ async function reconcileBankTransactionTarget(
       windowDays,
     );
 
-    if (match.kind === "unique") {
-      const target = match.purchase;
+    // A tie between equally fitting Purchases is reversible: link the best
+    // one now (allocation dismisses this charge's stale questions) and let
+    // later evidence move it, rather than holding the charge for review.
+    const target =
+      match.kind === "unique"
+        ? match.purchase
+        : match.kind === "ambiguous"
+          ? pickBestPurchaseCandidate(txDate, match.purchases)
+          : null;
+    if (target) {
       return allocateBankTransactionToPurchase(tx, {
         ft,
         targetPurchaseId: parseEntityId("purchase", target.id),
         targetShortcode: target.shortcode,
         actor,
       });
-    }
-
-    if (match.kind === "ambiguous") {
-      for (const candidate of match.purchases) {
-        await upsertNeedsYouQuestion(tx, {
-          dedupeKey: `duplicate:tx-purchase:${ft.id}:${candidate.id}`,
-          kind: "duplicate_or_conflict",
-          clusterKey: `tx-purchase-match:${ft.id}`,
-          prompt: "Which purchase does this bank transaction settle?",
-          primaryEntity: "financialTransaction",
-          primaryEntityId: ft.id,
-          primaryShortcode: ft.shortcode,
-          secondaryEntity: "purchase",
-          secondaryEntityId: candidate.id,
-          secondaryShortcode: candidate.shortcode,
-          memberPartyId: purchaserId ?? account.ledgerPartyId ?? null,
-          actions: [
-            {
-              id: `match:${candidate.id}`,
-              label: `Matches ${candidate.shortcode}`,
-              kind: "merge_same",
-              payload: {
-                transactionId: ft.id,
-                purchaseId: candidate.id,
-              },
-            },
-            {
-              id: `distinct:${candidate.id}`,
-              label: `Different from ${candidate.shortcode}`,
-              kind: "keep_distinct",
-              payload: {
-                transactionId: ft.id,
-                purchaseId: candidate.id,
-              },
-            },
-          ],
-        });
-      }
-      return {
-        kind: "ambiguous",
-        transactionId: ft.id,
-        candidatePurchaseIds: match.purchases.map((p) => p.id),
-      };
     }
   }
 
@@ -3409,6 +3552,14 @@ async function tryAttachUnallocatedTransactionsForOrder(
     ]);
     attachedIds.push(matchedTx.id);
   }
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId,
+    transactions: attachedIds.flatMap((id) => {
+      const matchedTx = txById.get(id);
+      return matchedTx ? [matchedTx] : [];
+    }),
+    actor,
+  });
   return { matchedTransactionIds: attachedIds, paymentOutcomes: [] };
 }
 
@@ -4622,6 +4773,11 @@ async function handleCancelledExistingOrderPurchase(
             confirmsMerchant: true,
           });
         }
+        await promoteOrderProvenTransactions(tx, {
+          purchaseId: existingRow.id,
+          transactions: proof.map((leg) => leg.tx),
+          actor,
+        });
         await linkObservationToPurchase(
           tx,
           observation,
@@ -5433,6 +5589,11 @@ async function tryHandleBankProvenOrderRevision(
     });
     await dismissNeedsYouForRecord(tx, "financialTransaction", leg.tx.id);
   }
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId: existingRow.id,
+    transactions: bankProof.map((leg) => leg.tx),
+    actor,
+  });
 
   await writeLineRecordDecisions(tx, {
     eventKey,
@@ -5886,64 +6047,6 @@ async function handleExistingOrderPurchase(
   // aggregate -> bind observation to target Purchase so publishSourceOrderReconciliation
   // opens its reconcile_source_order review finding.
   return linkConflictingOrderSource(tx, input);
-}
-
-async function openAmbiguousOrderPurchaseQuestions(
-  tx: Database,
-  input: {
-    observation: typeof sourceOrderObservation.$inferSelect;
-    candidates: readonly OrderPurchaseMatchCandidate[];
-    orderDate: string | null;
-    purchaserId: LedgerPartyId | null;
-  },
-): Promise<ReconcilePurchaseOrderResult> {
-  const { observation, candidates, orderDate, purchaserId } = input;
-  const [primary, ...rest] = candidates;
-  if (primary) {
-    for (const secondary of rest) {
-      const pairKey = [primary.id, secondary.id].sort().join("|");
-      await upsertNeedsYouQuestion(tx, {
-        dedupeKey: `duplicate:purchase:${pairKey}`,
-        kind: "duplicate_or_conflict",
-        clusterKey: `purchase-duplicate:${observation.vendorId}:${orderDate ?? observation.id}`,
-        prompt: "Are these two purchases the same order?",
-        primaryEntity: "purchase",
-        primaryEntityId: primary.id,
-        primaryShortcode: primary.shortcode,
-        secondaryEntity: "purchase",
-        secondaryEntityId: secondary.id,
-        secondaryShortcode: secondary.shortcode,
-        memberPartyId: purchaserId,
-        actions: [
-          {
-            id: `merge:${primary.id}:${secondary.id}`,
-            label: `Same order — keep ${primary.shortcode}`,
-            kind: "merge_same",
-            payload: {
-              keepPurchaseId: primary.id,
-              mergePurchaseId: secondary.id,
-              observationId: observation.id,
-            },
-          },
-          {
-            id: `distinct:${primary.id}:${secondary.id}`,
-            label: `Different orders (${primary.shortcode} & ${secondary.shortcode})`,
-            kind: "keep_distinct",
-            payload: {
-              primaryPurchaseId: primary.id,
-              secondaryPurchaseId: secondary.id,
-              observationId: observation.id,
-            },
-          },
-        ],
-      });
-    }
-  }
-  return {
-    kind: "ambiguous",
-    observationId: observation.id,
-    candidatePurchaseIds: candidates.map((c) => c.id),
-  };
 }
 
 async function createNewPurchaseFromOrder(
@@ -6627,7 +6730,26 @@ function collectPriorAcceptedObservations(
   ];
 }
 
-function orderMatchPurchaseId(match: OrderMatchDecision): string | null {
+/** Closes the pair cards an earlier reconcile opened for a now-broken tie. */
+async function dismissTiedPurchaseQuestions(
+  tx: Database,
+  candidates: readonly OrderPurchaseMatchCandidate[],
+): Promise<void> {
+  const ids = candidates.map((candidate) => candidate.id).sort();
+  await Promise.all(
+    ids.flatMap((left, index) =>
+      ids
+        .slice(index + 1)
+        .map((right) =>
+          dismissNeedsYouByDedupeKey(tx, `duplicate:purchase:${left}|${right}`),
+        ),
+    ),
+  );
+}
+
+function orderMatchPurchaseId(
+  match: ResolvedOrderMatchDecision,
+): string | null {
   switch (match.kind) {
     case "existing_order":
     case "enrich_bank_purchase":
@@ -6759,16 +6881,25 @@ async function reconcileOrderObservationTarget(
     windowDays,
   });
 
-  const match = matchOrderToExistingPurchases(
-    {
-      vendorId: effectiveVendorId,
-      canonicalOrderId: canonOrderId,
-      date: initialBooking.date,
-      totalMinor: initialBooking.totalMinor,
-      purchaserId,
-      linkedPurchaseId,
-      distinctPurchaseIds: graph.distinctPurchaseIds,
-    },
+  const orderMatchInput: OrderMatchInput = {
+    vendorId: effectiveVendorId,
+    canonicalOrderId: canonOrderId,
+    date: initialBooking.date,
+    totalMinor: initialBooking.totalMinor,
+    purchaserId,
+    linkedPurchaseId,
+    distinctPurchaseIds: graph.distinctPurchaseIds,
+  };
+  const rawMatch = matchOrderToExistingPurchases(
+    orderMatchInput,
+    graph.matchCandidates,
+    windowDays,
+  );
+  // Ties never hold the order for review: the best Purchase wins now and
+  // later evidence can move the link.
+  const match = resolveOrderMatchTie(
+    orderMatchInput,
+    rawMatch,
     graph.matchCandidates,
     windowDays,
   );
@@ -6793,6 +6924,9 @@ async function reconcileOrderObservationTarget(
 
   if (outsideBankTriggerScope(bankTrigger, booking.cancelled, match)) {
     return { kind: "noop", reason: "outside_bank_trigger_scope" };
+  }
+  if (rawMatch.kind === "ambiguous") {
+    await dismissTiedPurchaseQuestions(tx, rawMatch.candidates);
   }
 
   const orderDate = booking.date;
@@ -6905,14 +7039,6 @@ async function reconcileOrderObservationTarget(
         actor,
       });
     }
-
-    case "ambiguous":
-      return openAmbiguousOrderPurchaseQuestions(tx, {
-        observation,
-        candidates: match.candidates,
-        orderDate,
-        purchaserId,
-      });
 
     case "create_new":
       return createNewPurchaseFromOrder(tx, {

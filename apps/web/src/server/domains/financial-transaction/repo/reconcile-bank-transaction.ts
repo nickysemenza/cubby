@@ -4,7 +4,12 @@ import {
   financialTransactionKind,
   type FinancialTransactionKind,
 } from "@cubby/schemas/financial-transaction";
-import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
+import {
+  financialTransactionProofTier,
+  financialTransactionStatus,
+  PROOF_TIER_RANK,
+  type FinancialTransactionProofTier,
+} from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
   type FinancialTransactionId,
@@ -37,7 +42,7 @@ import {
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
-import { shiftPlainDate } from "~/lib/household-date";
+import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import {
   duplicateJudgeSubject,
   isAutoApplyEligible,
@@ -74,11 +79,21 @@ import { decision } from "~/server/db/tables/field-provenance";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,
+  needsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
 import {
   computeBipartiteCopyMatches,
   isZeroAmountStatementRow,
 } from "~/server/domains/financial-transaction/policy/bipartite-dedup";
+import {
+  canSupersedeAutomatedBooking,
+  fungibleMerchantKey,
+  isDuplicateAttachAllowed,
+  pickFungibleAttachCandidate,
+  sourceAuthorityTier,
+  type FungibleExistingTx,
+  type SourceAuthorityTier,
+} from "~/server/domains/financial-transaction/policy/fungible-dedup";
 import {
   isStoredValueP2pAccount,
   matchesP2pPassThrough,
@@ -113,6 +128,7 @@ import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
   upsertNeedsYouQuestion,
+  type UpsertNeedsYouQuestionInput,
 } from "~/server/domains/needs-you/repo/needs-you";
 import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import {
@@ -161,7 +177,9 @@ export type BankAttachmentRule =
   | "unowned_copy"
   | "same_source_reexport"
   | "bipartite_copy"
-  | "ai_duplicate_judge";
+  | "fungible_snapshot_match"
+  | "ai_duplicate_judge"
+  | "book_always_fallback";
 
 /**
  * Opt-in model triage for rows no Decision, rule or category settles. A repo
@@ -211,6 +229,19 @@ export type ReconcileBankTransactionOptions = {
    * head of one statement history page and kept in step with its writes.
    */
   pageCache?: BankReconcilePageCache;
+  /**
+   * Book every row: one still held after rules and the fast model tier
+   * books at `proofTier: "assumed"` with a safe kind (raising one alert when
+   * large or a quiet missing fact when material), and a duplicate the
+   * judge cannot settle attaches to its closest fungible twin or books as an
+   * assumed new charge. Nothing waits on a member.
+   */
+  bookAlways?: boolean;
+  /**
+   * The row arrived through a live provider sync rather than a file export,
+   * which ranks a Monarch row above an aggregator CSV (`sourceAuthorityTier`).
+   */
+  isLiveSync?: boolean;
 };
 
 export type ReconcileBankTransactionResult =
@@ -256,7 +287,15 @@ export type ReconcileBankTransactionResult =
       transactionId: string;
       transactionShortcode: string;
       transactionKind: FinancialTransactionKind;
+      proofTier: FinancialTransactionProofTier;
       needsPurchaseReconcile: boolean;
+      /**
+       * The alerts and missing facts this booking raised. Already open unless
+       * the call passed `skipDownstream`; then the caller opens them with
+       * {@link openBookingSignals} after its own downstream pass, which would
+       * otherwise dismiss them when it allocates the transaction.
+       */
+      signals: UpsertNeedsYouQuestionInput[];
     }
   | {
       kind: "updated";
@@ -1205,8 +1244,10 @@ const voidTransaction = sqlEnumConstant(
 );
 
 /**
- * The distinct kinds and directions of live transactions per merchant key.
- * Every requested key gets an entry, empty when no transaction carries it.
+ * The distinct kinds and directions of live `member_pinned` or `proven`
+ * transactions per merchant key. Every requested key gets an entry, empty
+ * when no such transaction carries it. An `inferred` or `assumed` booking
+ * never votes, so a guess can never launder itself into a `proven` kind.
  * The SQL key is `statementMerchantKey`'s twin, so the live non-transfer arm
  * reads `FinancialTransaction_merchant_key_idx`.
  */
@@ -1232,6 +1273,7 @@ async function loadMerchantHistory(
       AND ft.merchant IS NOT NULL
       AND ${transfer}
       AND ft.status <> ${voidTransaction}
+      AND ft."proofTier" IN (${sqlEnumConstant(financialTransactionProofTier, "member_pinned")}, ${sqlEnumConstant(financialTransactionProofTier, "proven")})
       AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) IN (${keyList})`;
   const { rows } = await repositoryQueries(tx).execute<{
     merchantKey: string;
@@ -1274,19 +1316,41 @@ export function merchantHistoryKind(
   return kinds.size > 1 ? "mixed" : [...kinds][0]!;
 }
 
+/** A merchant's `member_pinned` or `proven` history, from the page when it read it. */
+async function loadMerchantHistoryEntries(
+  tx: Database,
+  merchant: string | null,
+  pageCache: BankReconcilePageCache | undefined,
+): Promise<readonly MerchantHistoryEntry[]> {
+  const key = merchant ? statementMerchantKey(merchant) : "";
+  if (!key) return [];
+  return (
+    pageCache?.merchantHistory.get(key) ??
+    (await loadMerchantHistory(tx, [key])).get(key) ??
+    []
+  );
+}
+
 async function loadMerchantHistoryKind(
   tx: Database,
   merchant: string | null,
   amountMinor: bigint,
   pageCache: BankReconcilePageCache | undefined,
 ): Promise<FinancialTransactionKind | "mixed" | null> {
-  const key = merchant ? statementMerchantKey(merchant) : "";
-  if (!key) return null;
-  const entries =
-    pageCache?.merchantHistory.get(key) ??
-    (await loadMerchantHistory(tx, [key])).get(key) ??
-    [];
-  return merchantHistoryKind(entries, amountMinor);
+  const entries = await loadMerchantHistoryEntries(tx, merchant, pageCache);
+  return entries.length ? merchantHistoryKind(entries, amountMinor) : null;
+}
+
+/** Whether a `member_pinned` or `proven` purchase at the merchant could explain a refund. */
+async function hasPriorMerchantPurchase(
+  tx: Database,
+  merchant: string | null,
+  pageCache: BankReconcilePageCache | undefined,
+): Promise<boolean> {
+  const entries = await loadMerchantHistoryEntries(tx, merchant, pageCache);
+  return entries.some(
+    (entry) => entry.kind === "purchase" && entry.direction === 1,
+  );
 }
 
 type FinancialTransactionRow = typeof financialTransaction.$inferSelect;
@@ -1968,6 +2032,8 @@ async function openUnmappedAccountQuestion(
   await upsertNeedsYouQuestion(tx, {
     dedupeKey: `unmapped_account:sourceTransactionRecord:${record.id}`,
     kind: "unmapped_account",
+    // An unmapped statement account blocks booking until a member maps it.
+    urgency: "alert",
     clusterKey,
     prompt,
     primaryEntity: "sourceTransactionRecord",
@@ -2007,6 +2073,30 @@ async function openUnmappedAccountQuestion(
   };
 }
 
+/** The most authoritative source among the transaction's other statement events. */
+async function bookedSourceTier(
+  tx: Database,
+  transactionId: FinancialTransactionId,
+  exceptEventId: SourceTransactionRecordId,
+): Promise<SourceAuthorityTier | undefined> {
+  const rows = await repositoryQueries(tx)
+    .selectDistinct({ source: sourceTransactionRecord.source })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(sourceTransactionRecord.acceptedTransactionId, transactionId),
+        ne(sourceTransactionRecord.id, exceptEventId),
+        notDeleted(sourceTransactionRecord),
+      ),
+    );
+  let best: SourceAuthorityTier | undefined;
+  for (const row of rows) {
+    const tier = sourceAuthorityTier({ source: row.source });
+    if (best === undefined || tier > best) best = tier;
+  }
+  return best;
+}
+
 async function refreshAcceptedBankTransaction(
   tx: Database,
   input: {
@@ -2014,11 +2104,11 @@ async function refreshAcceptedBankTransaction(
     acceptedTx: typeof financialTransaction.$inferSelect;
     resolvedAccount: EnrichedAccount;
     observationDescription: string;
+    effectiveAmount: bigint;
     dateKind: (typeof transactionImport.$inferSelect)["dateKind"];
     decisions: readonly (typeof decision.$inferSelect)[];
     actor: ActorContext;
-    skipDownstream?: boolean;
-    pageCache: BankReconcilePageCache | undefined;
+    options: ReconcileBankTransactionOptions | undefined;
   },
 ): Promise<ReconcileBankTransactionResult> {
   const {
@@ -2029,9 +2119,10 @@ async function refreshAcceptedBankTransaction(
     dateKind,
     decisions,
     actor,
-    skipDownstream,
-    pageCache,
+    options,
   } = input;
+  const skipDownstream = options?.skipDownstream;
+  const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
   const nextStatus = record.providerStatus ?? acceptedTx.status;
@@ -2046,13 +2137,19 @@ async function refreshAcceptedBankTransaction(
     kindDecision?.kind === "set"
       ? financialTransactionKind.safeParse(kindDecision.value)
       : null;
-  const nextKind = parsedKindDecision?.success
+  const memberKind = parsedKindDecision?.success
     ? parsedKindDecision.data
-    : acceptedTx.kind;
+    : null;
+  // A member's kind Decision always applies and pins the booking.
+  const next = memberKind
+    ? { kind: memberKind, proofTier: "member_pinned" as const }
+    : { kind: acceptedTx.kind, proofTier: acceptedTx.proofTier };
+  const nextKind = next.kind;
 
   const patchValues = {
     accountId: nextAccountId,
     kind: nextKind,
+    proofTier: next.proofTier,
     status: nextStatus,
     transactionDate: nextTransactionDate,
     postedDate: nextPostedDate,
@@ -2064,6 +2161,7 @@ async function refreshAcceptedBankTransaction(
   const changes = computeChanges(acceptedTx, patchValues, [
     "accountId",
     "kind",
+    "proofTier",
     "status",
     "transactionDate",
     "postedDate",
@@ -2668,6 +2766,136 @@ async function isP2pPassThrough(
   );
 }
 
+/**
+ * An open `nq` question purchase reconciliation could settle: never a
+ * `world_anomaly`, any other `alert`, or a missing-fact card, which stay open
+ * for the member and must not re-trigger `reconcilePurchaseOrder`.
+ */
+const reconcilableQuestion = sql`nq.kind <> ${"world_anomaly"}
+  AND nq.urgency IS DISTINCT FROM ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}
+  AND NOT coalesce(nq.metadata ? 'missingFact', false)`;
+
+/** The descriptive fields a more authoritative attached source may replace. */
+const ATTACH_UPGRADE_FIELDS = [
+  "merchant",
+  "rawDescription",
+  "sourceCategory",
+] as const;
+
+/** An automated upgrade a newly attached statement record brings its target. */
+type AttachUpgrade = {
+  isLiveSync?: boolean;
+};
+
+/**
+ * Self-correction on attach: when the incoming record is a strictly more
+ * authoritative source than every other one booked onto the target (an
+ * issuer-native export or a live sync attaching to an aggregator CSV
+ * booking), its merchant, descriptor and category replace the target's. Only through
+ * {@link canSupersedeAutomatedBooking}; a `member_pinned` booking, one with a
+ * member kind or merchant Decision, and a payment-app booking's merchant are
+ * never touched. Logs the change; null when nothing changed.
+ */
+async function upgradeAttachedBooking(
+  tx: Database,
+  input: {
+    record: SourceRecordRow;
+    owner: SourceRecordRow;
+    resolvedAccount: EnrichedAccount;
+    targetTxId: FinancialTransactionId;
+    actor: ActorContext;
+    observationDescription?: string;
+  } & AttachUpgrade,
+): Promise<Record<string, { from: unknown; to: unknown }> | null> {
+  const { record, targetTxId } = input;
+  const q = repositoryQueries(tx);
+  const [target] = await q
+    .select({
+      kind: financialTransaction.kind,
+      proofTier: financialTransaction.proofTier,
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+      sourceCategory: financialTransaction.sourceCategory,
+      memberDecided: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${decision} d
+        WHERE d.subject = ${`financialTransaction:${targetTxId}`}
+          AND d.channel = ${"assignment"}
+          AND d.slot IN (${"kind"}, ${"merchant"}))`,
+    })
+    .from(financialTransaction)
+    .where(
+      and(
+        eq(financialTransaction.id, targetTxId),
+        notDeleted(financialTransaction),
+      ),
+    )
+    .limit(1);
+  if (!target || target.proofTier === "member_pinned" || target.memberDecided)
+    return null;
+  const incomingSourceTier = sourceAuthorityTier({
+    source: record.source,
+    isLiveSync: input.isLiveSync === true,
+  });
+  const existingSourceTier = await bookedSourceTier(
+    tx,
+    targetTxId,
+    input.owner.id,
+  );
+  const patch: Partial<Record<(typeof ATTACH_UPGRADE_FIELDS)[number], string>> =
+    {};
+  if (
+    canSupersedeAutomatedBooking({
+      existingProofTier: target.proofTier,
+      incomingProofTier: target.proofTier,
+      existingSourceTier,
+      incomingSourceTier,
+    })
+  ) {
+    const names = accountNames(input.resolvedAccount);
+    const paymentApp = isStoredValueP2pAccount({
+      kind: input.resolvedAccount.identity.kind,
+      names,
+    });
+    const description = input.observationDescription || record.rawDescription;
+    if (!paymentApp && record.merchant && record.merchant !== target.merchant)
+      patch.merchant = record.merchant;
+    if (description && description !== target.rawDescription)
+      patch.rawDescription = description;
+    if (
+      record.sourceCategory &&
+      record.sourceCategory !== target.sourceCategory
+    )
+      patch.sourceCategory = record.sourceCategory;
+  }
+  const fields = ATTACH_UPGRADE_FIELDS.filter(
+    (field) => patch[field] !== undefined,
+  );
+  if (fields.length === 0) return null;
+  await q
+    .update(financialTransaction)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(financialTransaction.id, targetTxId));
+  const changes = Object.fromEntries(
+    fields.map((field) => [
+      field,
+      {
+        from: target[field] ?? null,
+        to: patch[field] ?? null,
+      },
+    ]),
+  );
+  await logAuditEntry(tx, input.actor, {
+    entityKind: "financialTransaction",
+    entityId: targetTxId,
+    action: "update",
+    changes: {
+      ...changes,
+      upgradedBy: { from: null, to: record.id },
+    },
+  });
+  return changes;
+}
+
 /** Links the record to an existing transaction and converges it downstream. */
 async function attachBankRecord(
   tx: Database,
@@ -2680,7 +2908,8 @@ async function attachBankRecord(
     actor: ActorContext;
     skipDownstream?: boolean;
     pageCache: BankReconcilePageCache | undefined;
-  },
+    observationDescription?: string;
+  } & AttachUpgrade,
 ): Promise<ReconcileBankTransactionResult> {
   const { record, owner, resolvedAccount, candidate, rule, actor, pageCache } =
     input;
@@ -2727,6 +2956,17 @@ async function attachBankRecord(
       ? [dismissOpenNeedsYou(tx, owner.id, pageCache)]
       : []),
   ]);
+  await upgradeAttachedBooking(tx, {
+    record,
+    owner,
+    resolvedAccount,
+    targetTxId,
+    actor,
+    ...(input.observationDescription !== undefined
+      ? { observationDescription: input.observationDescription }
+      : {}),
+    ...(input.isLiveSync !== undefined ? { isLiveSync: input.isLiveSync } : {}),
+  });
 
   const ftEntity = "financialTransaction";
   const [attachedTx] = await q
@@ -2746,6 +2986,7 @@ async function attachBankRecord(
       hasOpenQuestion: sql<boolean>`EXISTS (
         SELECT 1 FROM "NeedsYouQuestion" nq
         WHERE nq.status = ${needsYouQuestionStatus.enum.open}
+          AND ${reconcilableQuestion}
           AND ((nq."primaryEntity" = ${ftEntity} AND nq."primaryEntityId" = "FinancialTransaction".id)
             OR (nq."secondaryEntity" = ${ftEntity} AND nq."secondaryEntityId" = "FinancialTransaction".id)))`,
     })
@@ -2994,8 +3235,10 @@ type BankTriageContext = {
   p2pApp: PaymentAppVendorName | null;
 };
 
-type CreatePlan = {
+type BankCreatePlan = {
   createKind: BankCreateKind;
+  /** How firmly the kind is known; the booking is stamped with it. */
+  proofTier: FinancialTransactionProofTier;
   /** Who chose the kind when it was not a member or the category rules. */
   kindSource: string | null;
   notes: string | null;
@@ -3004,6 +3247,298 @@ type CreatePlan = {
   /** Optional spending category UUID from a matching StandingRule. */
   spendingCategoryId?: string | null;
 };
+
+/** The weaker of two proof tiers. */
+const weakerProofTier = (
+  left: FinancialTransactionProofTier,
+  right: FinancialTransactionProofTier,
+): FinancialTransactionProofTier =>
+  PROOF_TIER_RANK[left] <= PROOF_TIER_RANK[right] ? left : right;
+
+/** Account kinds whose unexplained outflows book as spending. */
+const ASSUMED_SPENDING_ACCOUNT_KINDS = new Set<
+  FinancialAccountIdentity["kind"]
+>(["credit_card", "bank_account", "stored_value", "cash"]);
+
+/**
+ * The safest kind for a row nothing could classify: `other` for a loan
+ * movement (never spending) or on a payment app (its merchant stays the app,
+ * never a person); spending for an outflow on a spending account so totals
+ * never under-count, else `other`; a refund for a card inflow at a merchant
+ * it bought from, else `other`.
+ */
+export function assumedFallbackKind(input: {
+  p2pApp: PaymentAppVendorName | null;
+  /** Cubby convention: positive is money out of the account. */
+  effectiveAmount: bigint;
+  accountKind: FinancialAccountIdentity["kind"];
+  /** The row moves a loan balance (escrow, principal, payoff). */
+  loanMovement: boolean;
+  /** An earlier purchase at the row's merchant that this inflow could refund. */
+  hasPriorMerchantPurchase: boolean;
+}): FinancialTransactionKind {
+  if (input.loanMovement || input.p2pApp) return "other";
+  if (input.effectiveAmount > 0n)
+    return ASSUMED_SPENDING_ACCOUNT_KINDS.has(input.accountKind)
+      ? "purchase"
+      : "other";
+  return input.accountKind === "credit_card" && input.hasPriorMerchantPurchase
+    ? "refund"
+    : "other";
+}
+
+/** A best-guess (`assumed`) booking raises an alert from `$500`… */
+const LARGE_ASSUMED_ALERT_MIN_MINOR = 50_000n;
+/** …and a quiet missing fact from `$250`; below that it books silently. */
+const MISSING_FACT_SINGLE_ROW_MIN_MINOR = 25_000n;
+
+const absBig = (value: bigint) => (value < 0n ? -value : value);
+
+/** `$12.34` for a minor amount, sign dropped. */
+const formatDollars = (minor: bigint) => {
+  const cents = absBig(minor);
+  return `$${(cents / 100n).toString()}.${(cents % 100n).toString().padStart(2, "0")}`;
+};
+
+/**
+ * The one card a best-guess (`assumed`) booking raises, read from the row
+ * alone with no extra query: a `large_assumed_charge` alert from `$500`, else
+ * a quiet `missing_fact` from `$250`, else none. Never both on one
+ * transaction. It names the booked transaction, so it never blocks a total.
+ */
+export function assumedBookingSignal(input: {
+  clusterKey: string;
+  transaction: { id: string; shortcode: string };
+  transactionKind: FinancialTransactionKind;
+  /** Cubby convention: positive is money out of the account. */
+  effectiveAmount: bigint;
+  descriptor: string;
+  accountName: string;
+  p2pApp: PaymentAppVendorName | null;
+  memberPartyId: string | null;
+}): UpsertNeedsYouQuestionInput | null {
+  const amount = absBig(input.effectiveAmount);
+  const kind = input.transactionKind.replaceAll("_", " ");
+  const direction = input.effectiveAmount > 0n ? "payment" : "deposit";
+  const what = `${formatDollars(amount)} ${direction} "${input.descriptor}" on ${input.accountName}`;
+  const primary = {
+    primaryEntity: "financialTransaction",
+    primaryEntityId: input.transaction.id,
+    primaryShortcode: input.transaction.shortcode,
+    memberPartyId: input.memberPartyId,
+  };
+  const dismiss = {
+    id: "dismiss",
+    label: "Dismiss",
+    kind: "dismiss",
+    payload: {},
+  } as const;
+  if (amount >= LARGE_ASSUMED_ALERT_MIN_MINOR) {
+    const summary = `Booked the ${what} as ${kind} on a best guess.`;
+    return {
+      dedupeKey: `anomaly:large_assumed_charge:${input.transaction.id}`,
+      kind: "world_anomaly",
+      urgency: "alert",
+      clusterKey: `anomaly:large_assumed_charge:${input.clusterKey}`,
+      prompt: summary,
+      ...primary,
+      actions: [
+        {
+          id: "acknowledge",
+          label: "Acknowledge",
+          kind: "acknowledge_alert",
+          payload: {},
+        },
+        dismiss,
+      ],
+      metadata: {
+        anomaly: {
+          code: "large_assumed_charge",
+          summary,
+          amountMinor: Number(input.effectiveAmount),
+        },
+      },
+    };
+  }
+  if (amount < MISSING_FACT_SINGLE_ROW_MIN_MINOR) return null;
+  const fact = `What the ${what} was for.`;
+  return {
+    dedupeKey: `missing-fact:row:${input.transaction.id}`,
+    kind: "triage_decision",
+    urgency: "missing_fact",
+    clusterKey: input.clusterKey,
+    prompt: `Booked as ${kind} on a best guess. ${fact}`,
+    ...primary,
+    actions: [
+      {
+        id: "upload_evidence",
+        label: "I added the evidence",
+        kind: "upload_evidence",
+        payload: {},
+      },
+      dismiss,
+    ],
+    metadata: {
+      missingFact: {
+        fact,
+        searchesTried: [
+          "active standing rules",
+          "statement category",
+          "merchant history",
+        ],
+        supplier: "member",
+        unblocksCount: 1,
+        materialityMinor: Number(amount),
+        suggestedDrop: input.p2pApp
+          ? `Export your ${input.p2pApp} statement to show who this was with and what it was for.`
+          : null,
+      },
+    },
+  };
+}
+
+/** Opens the alerts and missing facts a booking raised. */
+export async function openBookingSignals(
+  tx: Database,
+  signals: readonly UpsertNeedsYouQuestionInput[],
+): Promise<void> {
+  for (const signal of signals) await upsertNeedsYouQuestion(tx, signal);
+}
+
+/** A statement row's snapshot: its physical import, else its batch, else its source. */
+const snapshotKeyOf = (row: {
+  physicalImportId: string | null;
+  batchId: string | null;
+  source: string;
+}) => row.physicalImportId ?? row.batchId ?? row.source;
+
+/** The statement row a Tier 1 fungible match reads. */
+export type FungibleDuplicateRow = {
+  id: string;
+  source: string;
+  batchId: string;
+  physicalImportId: string | null;
+  statementDate: string;
+  providerAmount: bigint;
+  merchant: string | null;
+  rawDescription: string | null;
+};
+
+/**
+ * Tier 1 for an ambiguous duplicate. When the row and every candidate share
+ * one fungible class (same account and amount by construction, same
+ * normalized merchant), `pickFungibleAttachCandidate` settles it: attach to
+ * the closest-dated twin this snapshot has not booked, or book a distinct
+ * charge when this snapshot already booked them all. `ask` sends anything
+ * else (another merchant, an undated candidate, or open same-snapshot peers
+ * across several dates) on to the duplicate judge.
+ */
+export function settleFungibleDuplicate(input: {
+  row: FungibleDuplicateRow;
+  ownerId: string;
+  candidates: readonly BankDedupCandidate[];
+  peers: readonly BankDedupPeer[];
+}):
+  | { kind: "attach"; candidate: BankDedupCandidate }
+  | { kind: "create_distinct" }
+  | { kind: "ask" } {
+  const { row } = input;
+  const merchantKey = fungibleMerchantKey(row.merchant, row.rawDescription);
+  if (!merchantKey || input.candidates.length === 0) return { kind: "ask" };
+  const existing: FungibleExistingTx[] = [];
+  for (const candidate of input.candidates) {
+    const date = candidate.transactionDate ?? candidate.postedDate;
+    if (
+      !date ||
+      fungibleMerchantKey(candidate.merchant, candidate.rawDescription) !==
+        merchantKey
+    )
+      return { kind: "ask" };
+    existing.push({
+      id: candidate.id,
+      date,
+      bookedBySnapshots: candidate.owners.map(snapshotKeyOf),
+      bookedBySources: candidate.owners.map((owner) => owner.source),
+    });
+  }
+  const sameSnapshotPeerCount = input.peers.filter(
+    (peer) =>
+      peer.occurrenceId !== input.ownerId &&
+      peer.transactionId === null &&
+      peer.disposition === "open" &&
+      peer.reviewState === "ready" &&
+      peer.onSameAccount &&
+      peer.source === row.source &&
+      peer.batchId === row.batchId &&
+      peer.providerAmount === row.providerAmount &&
+      fungibleMerchantKey(peer.merchant, peer.rawDescription) === merchantKey,
+  ).length;
+  const pick = pickFungibleAttachCandidate({
+    incoming: {
+      id: row.id,
+      date: row.statementDate,
+      snapshotKey: snapshotKeyOf(row),
+      source: row.source,
+    },
+    candidates: existing,
+    windowDays: POSTING_WINDOW_DAYS,
+    sameSnapshotPeerCount,
+  });
+  if (pick.kind === "ambiguous") return { kind: "ask" };
+  if (pick.kind === "create_distinct") return pick;
+  return {
+    kind: "attach",
+    candidate: input.candidates.find(
+      (candidate) => candidate.id === pick.existingTxId,
+    )!,
+  };
+}
+
+/**
+ * The book-always fallback for a duplicate no tier settled: the closest-dated
+ * candidate (then earliest, then lowest id) at the row's normalized merchant
+ * that neither the row's snapshot nor its source already books, or null to
+ * book the row as its own assumed charge.
+ */
+export function closestFungibleCandidate(
+  row: FungibleDuplicateRow,
+  candidates: readonly BankDedupCandidate[],
+): BankDedupCandidate | null {
+  const merchantKey = fungibleMerchantKey(row.merchant, row.rawDescription);
+  if (!merchantKey) return null;
+  const snapshot = snapshotKeyOf(row);
+  const ranked = candidates.flatMap((candidate) => {
+    const date = candidate.transactionDate ?? candidate.postedDate;
+    if (
+      !date ||
+      fungibleMerchantKey(candidate.merchant, candidate.rawDescription) !==
+        merchantKey ||
+      candidate.owners.some(
+        (owner) =>
+          snapshotKeyOf(owner) === snapshot || owner.source === row.source,
+      )
+    )
+      return [];
+    return [
+      {
+        candidate,
+        date,
+        distance: Math.abs(plainDateDaysBetween(row.statementDate, date)),
+      },
+    ];
+  });
+  ranked.sort(
+    (left, right) =>
+      left.distance - right.distance ||
+      (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
+      (left.candidate.id < right.candidate.id
+        ? -1
+        : left.candidate.id > right.candidate.id
+          ? 1
+          : 0),
+  );
+  return ranked[0]?.candidate ?? null;
+}
 
 /** The duplicate judge's question for an ambiguous row and its candidates. */
 function ambiguousDuplicateSubject(
@@ -3057,13 +3592,44 @@ function heldRowKindSubject(input: AttachOrCreateInput): string {
   });
 }
 
+/** How many live transactions on the account move exactly `amount` within 15 days either side. */
+async function countSameAmountOnAccount(
+  tx: Database,
+  input: { accountId: string; amount: bigint; date: string },
+): Promise<number> {
+  const min = shiftPlainDate(input.date, -15);
+  const max = shiftPlainDate(input.date, 15);
+  const [row] = await repositoryQueries(tx)
+    .select({ count: sql<number>`count(*)::int` })
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        eq(
+          financialTransaction.accountId,
+          parseEntityId("financialAccount", input.accountId),
+        ),
+        eq(financialTransaction.amount, input.amount),
+        ne(financialTransaction.status, "void"),
+        sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate}) BETWEEN ${min}::date AND ${max}::date`,
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+/** Book the row as its own charge, no firmer than `proofTier`. */
+type CreateDistinct = { create: FinancialTransactionProofTier };
+
 /**
- * An ambiguous duplicate the model may settle: a confident attach under the
- * cap links it, a confident "distinct" creates the row's own transaction
- * (`create`), and anything else opens the record's one duplicate card with
- * the recommendation.
+ * An ambiguous duplicate no fungible match settled, put to the model: an
+ * attach the collision gate (`isDuplicateAttachAllowed`) admits links it, a
+ * confident "distinct" books the row as an inferred new charge. Past that a
+ * book-always row attaches only to its closest cross-source fungible twin
+ * (never collapsing two same-source rows), else books as an assumed new
+ * charge; any other row opens the record's one duplicate card with the
+ * recommendation.
  */
-async function settleAmbiguousDuplicate(
+export async function settleAmbiguousDuplicate(
   tx: Database,
   input: AttachOrCreateInput,
   context: BankTriageContext,
@@ -3072,8 +3638,8 @@ async function settleAmbiguousDuplicate(
     candidate: BankDedupCandidate,
     rule: BankAttachmentRule,
   ) => Promise<ReconcileBankTransactionResult>,
-): Promise<ReconcileBankTransactionResult | "create"> {
-  const { record, effectiveAmount } = input;
+): Promise<ReconcileBankTransactionResult | CreateDistinct> {
+  const { record, effectiveAmount, resolvedAccount } = input;
   const verdict = context.triage
     ? await context.triage.duplicate(
         ambiguousDuplicateSubject(input, candidates),
@@ -3086,18 +3652,46 @@ async function settleAmbiguousDuplicate(
           (candidate) => candidate.id === verdict.targetTransactionId,
         )
       : undefined;
-  const eligible = (kind: "duplicate_attach" | "duplicate_distinct") =>
-    verdict !== null &&
+  if (
+    target &&
+    verdict &&
+    isDuplicateAttachAllowed({
+      confidence: verdict.confidence,
+      sameAmountCountOnAccountIn30d: await countSameAmountOnAccount(tx, {
+        accountId: resolvedAccount.id,
+        amount: effectiveAmount,
+        date: record.statementDate,
+      }),
+      sameMerchantAndAmount:
+        fungibleMerchantKey(record.merchant, input.observationDescription) ===
+        fungibleMerchantKey(target.merchant, target.rawDescription),
+      crossSource: !target.owners.some(
+        (owner) => owner.source === record.source,
+      ),
+    })
+  ) {
+    return attach(target, "ai_duplicate_judge");
+  }
+  if (
+    verdict?.verdict === "distinct" &&
     isAutoApplyEligible({
       confidence: verdict.confidence,
       absAmountMinor: effectiveAmount,
-      kind,
-    });
-  if (target && eligible("duplicate_attach")) {
-    return attach(target, "ai_duplicate_judge");
+      kind: "duplicate_distinct",
+    })
+  ) {
+    return { create: "inferred" };
   }
-  if (verdict?.verdict === "distinct" && eligible("duplicate_distinct")) {
-    return "create";
+  if (input.options?.bookAlways) {
+    // Only a cross-source twin may absorb the row: two same-source rows are
+    // two real charges until a gate-admitted verdict or a member says not.
+    const closest = closestFungibleCandidate(
+      { ...record, rawDescription: input.observationDescription },
+      candidates,
+    );
+    if (closest && !closest.owners.some((o) => o.source === record.source))
+      return attach(closest, "book_always_fallback");
+    return { create: "assumed" };
   }
   await openDuplicateQuestion(tx, {
     record,
@@ -3127,7 +3721,7 @@ async function baseCreatePlan(
   tx: Database,
   input: AttachOrCreateInput,
   rule: StandingRuleRecord | null,
-): Promise<CreatePlan> {
+): Promise<BankCreatePlan> {
   const { record, resolvedAccount, accounts, observationDescription } = input;
   const kindDecision = latestDecision(input.decisions, "assignment", "kind");
   const explicitKind =
@@ -3137,6 +3731,7 @@ async function baseCreatePlan(
   if (explicitKind?.success) {
     return {
       createKind: { kind: "create", transactionKind: explicitKind.data },
+      proofTier: "member_pinned",
       kindSource: null,
       notes: null,
     };
@@ -3160,6 +3755,7 @@ async function baseCreatePlan(
     }
     return {
       createKind: { kind: "create", transactionKind: ruleKind },
+      proofTier: "inferred",
       kindSource: `standing_rule:${rule.shortcode}`,
       notes: null,
       spendingCategoryId: resolvedCategoryId,
@@ -3203,6 +3799,12 @@ async function baseCreatePlan(
       transfer: transferMove,
       options: input.options,
     }),
+    // A caller's kind or a member's go-ahead pins it; otherwise the category
+    // rules, loan movement or unanimous merchant history proved it.
+    proofTier:
+      input.options?.kindHint || input.options?.allowSignKind
+        ? "member_pinned"
+        : "proven",
     kindSource: null,
     notes: null,
   };
@@ -3211,15 +3813,17 @@ async function baseCreatePlan(
 /**
  * The model's plan for a row only its amount's sign classified: a payment-app
  * row asks who the counterparty is, any other row asks its kind. A confident
- * answer under its cap books (`CreatePlan`); otherwise the record's one
- * triage card opens with the recommendation (`held`). Null when no answer
- * came back, so the row holds as before.
+ * answer under its cap books at `inferred` (`BankCreatePlan`); otherwise the
+ * row is `held`, and the record's one triage card opens with the
+ * recommendation unless the row books anyway (`openCard: false`). Null when
+ * no answer came back, so the row holds as before.
  */
 async function triageHeldRow(
   tx: Database,
   input: AttachOrCreateInput,
   context: BankTriageContext & { triage: BankTriageJudge },
-): Promise<CreatePlan | "held" | null> {
+  openCard: boolean,
+): Promise<BankCreatePlan | "held" | null> {
   const { record, resolvedAccount, effectiveAmount } = input;
   const card = {
     record,
@@ -3241,6 +3845,7 @@ async function triageHeldRow(
       classification,
     });
     if (plan.kind === "hold_for_review") {
+      if (!openCard) return "held";
       await openTriageQuestion(tx, {
         ...card,
         suggestedKind: plan.recommendation?.transactionKind ?? null,
@@ -3255,6 +3860,7 @@ async function triageHeldRow(
     if (plan.kind === "pass_through_ignore") return null;
     return {
       createKind: { kind: "create", transactionKind: plan.transactionKind },
+      proofTier: "inferred",
       kindSource: `p2p_triage:${plan.kind}`,
       notes:
         plan.kind === "person_settle_up_expense"
@@ -3283,14 +3889,19 @@ async function triageHeldRow(
       confidence: answer.confidence,
       absAmountMinor: effectiveAmount,
       kind: suggestedKind,
+      // Book-always books a confident answer at any size; the amount cap
+      // only decides whether a member must look first.
+      allowAnyAmount: input.options?.bookAlways === true,
     })
   ) {
     return {
       createKind: { kind: "create", transactionKind: suggestedKind },
+      proofTier: "inferred",
       kindSource: "ai_triage",
       notes: null,
     };
   }
+  if (!openCard) return "held";
   await openTriageQuestion(tx, {
     ...card,
     suggestedKind,
@@ -3313,9 +3924,9 @@ async function triageHeldRow(
 async function createBankTransaction(
   tx: Database,
   input: AttachOrCreateInput,
-  plan: CreatePlan & { transactionKind: FinancialTransactionKind },
+  plan: BankCreatePlan & { transactionKind: FinancialTransactionKind },
   rule: StandingRuleRecord | null,
-): Promise<ReconcileBankTransactionResult> {
+): Promise<Extract<ReconcileBankTransactionResult, { kind: "created" }>> {
   const { record, owner, resolvedAccount, dateKind, actor } = input;
   const pageCache = input.options?.pageCache;
   const q = repositoryQueries(tx);
@@ -3330,6 +3941,7 @@ async function createBankTransaction(
         shortcode: generateShortcode("financialTransaction"),
         accountId: resolvedAccount.id,
         kind: plan.transactionKind,
+        proofTier: plan.proofTier,
         status: record.providerStatus ?? "observed",
         amount: input.effectiveAmount,
         transactionDate,
@@ -3382,6 +3994,7 @@ async function createBankTransaction(
         {
           accountId: createdTx.accountId,
           kind: createdTx.kind,
+          proofTier: createdTx.proofTier,
           status: createdTx.status,
           amount: createdTx.amount.toString(),
           transactionDate: createdTx.transactionDate,
@@ -3391,6 +4004,7 @@ async function createBankTransaction(
         [
           "accountId",
           "kind",
+          "proofTier",
           "status",
           "amount",
           "transactionDate",
@@ -3432,12 +4046,14 @@ async function createBankTransaction(
     transactionId: createdTx.id,
     transactionShortcode: createdTx.shortcode,
     transactionKind: createdTx.kind,
+    proofTier: createdTx.proofTier,
     needsPurchaseReconcile: bankPurchaseReconcileNeeded({
       ...createdTx,
       hasAllocation: false,
       hasBookedExpense: false,
       hasOpenQuestion: false,
     }),
+    signals: [],
   };
 }
 
@@ -3500,8 +4116,8 @@ async function bankTriageContext(
 /**
  * Where a row goes before any kind is chosen, read without writing: ignored by
  * its StandingRule, held as an unproven historical attach, attached to a proven
- * copy, ignored as a payment-app pass-through, or booked (after the duplicate
- * judge when `ambiguous` lists candidates).
+ * copy or its Tier 1 fungible twin, ignored as a payment-app pass-through, or
+ * booked (after the duplicate judge when `ambiguous` lists candidates).
  */
 type AttachOrCreateRoute =
   | {
@@ -3558,6 +4174,24 @@ async function routeAttachOrCreate(
   if (dedup.kind === "attach")
     return { route: "attach", candidate: dedup.candidate, rule: dedup.rule };
 
+  // Tier 1: identical charges of one fungible class pair by count and date.
+  let ambiguous = dedup.kind === "ambiguous" ? dedup.candidates : null;
+  if (ambiguous) {
+    const fungible = settleFungibleDuplicate({
+      row: { ...record, rawDescription: input.observationDescription },
+      ownerId: owner.id,
+      candidates: ambiguous,
+      peers: dedupContext.peers,
+    });
+    if (fungible.kind === "attach")
+      return {
+        route: "attach",
+        candidate: fungible.candidate,
+        rule: "fungible_snapshot_match",
+      };
+    if (fungible.kind === "create_distinct") ambiguous = null;
+  }
+
   // A payment-app row that mirrors a card or bank charge is the same money.
   if (
     context.p2pApp &&
@@ -3572,10 +4206,7 @@ async function routeAttachOrCreate(
   )
     return { route: "p2p_pass_through", app: context.p2pApp };
 
-  return {
-    route: "book",
-    ambiguous: dedup.kind === "ambiguous" ? dedup.candidates : null,
-  };
+  return { route: "book", ambiguous };
 }
 
 async function attachOrCreateBankTransaction(
@@ -3601,6 +4232,8 @@ async function attachOrCreateBankTransaction(
       actor,
       skipDownstream: options?.skipDownstream,
       pageCache,
+      observationDescription: input.observationDescription,
+      isLiveSync: options?.isLiveSync === true,
     });
 
   switch (route.route) {
@@ -3638,6 +4271,8 @@ async function attachOrCreateBankTransaction(
       break;
   }
 
+  // How firmly the row is known to be its own charge, when a judge decided.
+  let existenceTier: FinancialTransactionProofTier = "member_pinned";
   if (route.ambiguous) {
     const settled = await settleAmbiguousDuplicate(
       tx,
@@ -3646,24 +4281,66 @@ async function attachOrCreateBankTransaction(
       route.ambiguous,
       attach,
     );
-    if (settled !== "create") return settled;
+    if (!("create" in settled)) return settled;
+    existenceTier = settled.create;
   }
 
+  const bookAlways = options?.bookAlways === true;
   let plan = await baseCreatePlan(tx, input, rule);
+
+  // The fast model tier. A row it cannot decide holds behind the record's
+  // triage card, unless book-always books it below.
   if (plan.createKind.kind === "hold" && context.triage) {
-    const triaged = await triageHeldRow(tx, input, {
-      ...context,
-      triage: context.triage,
-    });
-    if (triaged === "held") {
+    const triaged = await triageHeldRow(
+      tx,
+      input,
+      { ...context, triage: context.triage },
+      !bookAlways,
+    );
+    if (triaged === "held" && !bookAlways) {
       return {
         kind: "needs_review",
         sourceRecordId: record.id,
         reason: plan.createKind.reason,
       };
     }
-    if (triaged) plan = triaged;
+    if (triaged && triaged !== "held") plan = triaged;
   }
+
+  // Book-always: the safest kind at `assumed`; nothing waits on a member.
+  let assumed = false;
+  if (
+    plan.createKind.kind === "hold" &&
+    bookAlways &&
+    !options?.requireHistoricalAttach
+  ) {
+    assumed = true;
+    const loanMovement = input.movementClass !== "standard";
+    const cardInflow =
+      input.effectiveAmount < 0n &&
+      resolvedAccount.identity.kind === "credit_card" &&
+      !loanMovement &&
+      !context.p2pApp;
+    plan = {
+      createKind: {
+        kind: "create",
+        transactionKind: assumedFallbackKind({
+          p2pApp: context.p2pApp,
+          effectiveAmount: input.effectiveAmount,
+          accountKind: resolvedAccount.identity.kind,
+          loanMovement,
+          hasPriorMerchantPurchase:
+            cardInflow &&
+            (await hasPriorMerchantPurchase(tx, record.merchant, pageCache)),
+        }),
+      },
+      proofTier: "assumed",
+      kindSource: "assumed_fallback",
+      notes: null,
+      ...(context.p2pApp ? { merchantOverride: context.p2pApp } : {}),
+    };
+  }
+
   if (plan.createKind.kind === "hold") {
     await dismissOpenNeedsYou(tx, record.id, pageCache);
     return {
@@ -3672,12 +4349,32 @@ async function attachOrCreateBankTransaction(
       reason: plan.createKind.reason,
     };
   }
-  return createBankTransaction(
+  const proofTier = weakerProofTier(plan.proofTier, existenceTier);
+  const created = await createBankTransaction(
     tx,
     input,
-    { ...plan, transactionKind: plan.createKind.transactionKind },
+    { ...plan, proofTier, transactionKind: plan.createKind.transactionKind },
     rule,
   );
+
+  const signal = assumed
+    ? assumedBookingSignal({
+        clusterKey: context.clusterKey,
+        transaction: {
+          id: created.transactionId,
+          shortcode: created.transactionShortcode,
+        },
+        transactionKind: created.transactionKind,
+        effectiveAmount: input.effectiveAmount,
+        descriptor: record.merchant ?? input.observationDescription,
+        accountName: resolvedAccount.name,
+        p2pApp: context.p2pApp,
+        memberPartyId: resolvedAccount.ledgerPartyId ?? null,
+      })
+    : null;
+  const signals = signal ? [signal] : [];
+  if (!options?.skipDownstream) await openBookingSignals(tx, signals);
+  return { ...created, signals };
 }
 
 /** A record by id, deleted included, from the page when it read it. */
@@ -3790,6 +4487,7 @@ type BankRecordInspection =
       acceptedTx: FinancialTransactionRow;
       resolvedAccount: EnrichedAccount;
       observationDescription: string;
+      effectiveAmount: bigint;
       dateKind: ImportDateKind;
       decisions: readonly DecisionRow[];
     }
@@ -3972,6 +4670,7 @@ async function inspectBankRecord(
       acceptedTx,
       resolvedAccount,
       observationDescription,
+      effectiveAmount,
       dateKind,
       decisions,
     };
@@ -4003,15 +4702,20 @@ async function inspectBankRecord(
  * 3. Ignores `$0.00` rows, rows an active `StandingRule` ignores, and
  *    payment-app rows that mirror a card or bank charge.
  * 4. Deduplicates cross-source copies, n-to-n identical charges, renamed-
- *    account re-exports, exact twins, and `#2809` legacy/positioned-to-provider
- *    upgrades; opens one `duplicate_or_conflict` card per record only on
- *    genuine ambiguity.
- * 5. Derives `kind` (member Decision, loan movement, `StandingRule`, category
- *    rules, then the optional model triage, which holds anything uncertain or
- *    over its cap as one `triage_decision` card), upserts
- *    `FinancialTransaction`, links `SourceTransactionRecord.acceptedTransactionId`,
- *    logs `AuditLog`, and converges downstream (`matchTransferPair` or
- *    `reconcilePurchaseOrder`).
+ *    account re-exports, exact twins, `#2809` legacy/positioned-to-provider
+ *    upgrades and Tier 1 fungible twins; asks the duplicate judge only when
+ *    candidates are not fungible, and opens one `duplicate_or_conflict` card
+ *    per record only on genuine ambiguity without `bookAlways`.
+ * 5. Derives `kind` and its `proofTier` (member Decision or caller kind:
+ *    `member_pinned`; loan movement or category rules: `proven`; then for a
+ *    held row an active `StandingRule` or the fast model tier: `inferred`;
+ *    with `bookAlways` the safest kind at `assumed`, raising one alert from
+ *    $500 or a quiet missing fact from $250), upserts `FinancialTransaction`,
+ *    links `SourceTransactionRecord.acceptedTransactionId`, logs `AuditLog`
+ *    and converges downstream (`matchTransferPair` or
+ *    `reconcilePurchaseOrder`, which may firm the booking up to `proven`). A
+ *    refresh applies a member's kind Decision and otherwise keeps the
+ *    booking's kind and tier.
  */
 export async function reconcileBankTransaction(
   db: Database,
@@ -4052,11 +4756,11 @@ export async function reconcileBankTransaction(
           acceptedTx: inspected.acceptedTx,
           resolvedAccount: inspected.resolvedAccount,
           observationDescription: inspected.observationDescription,
+          effectiveAmount: inspected.effectiveAmount,
           dateKind: inspected.dateKind,
           decisions: inspected.decisions,
           actor,
-          skipDownstream: options?.skipDownstream,
-          pageCache,
+          options,
         });
       case "attach_or_create":
         return attachOrCreateBankTransaction(tx, {
@@ -4072,12 +4776,13 @@ export async function reconcileBankTransaction(
  * Every model question one statement history page would ask, planned outside
  * the money lock through the same read-only inspection and routing that
  * {@link reconcileBankTransaction} applies under it. Places no write: a head
- * that settles without the model (guarded, booked, unmapped, ruled, attached,
- * a payment-app pass-through, or kind-classified) adds no question. A head
- * whose duplicate is ambiguous adds the judge's question, and a held one also
- * adds its kind or counterparty question so a `distinct` verdict still reads
- * from memory. Heads the page writes before reaching (a copy booked earlier in
- * the page) may add a question the lock never asks; that only warms the cache.
+ * that settles without the model (guarded, booked, unmapped, ruled, attached
+ * or a fungible twin, a payment-app pass-through, or kind-classified) adds
+ * nothing. A head whose duplicate is still ambiguous adds only the judge's
+ * question (a `distinct` verdict asks its kind under the lock); a held head
+ * adds its kind or counterparty question. Heads the page writes before
+ * reaching (a copy booked earlier in the page) may add a question the lock
+ * never asks; that only warms the cache.
  */
 export async function collectBankReconcileAiPrompts(
   db: Database,
@@ -4116,12 +4821,14 @@ export async function collectBankReconcileAiPrompts(
     if (!context.automatic) continue;
     const route = await routeAttachOrCreate(db, headInput, context);
     if (route.route !== "book") continue;
-    if (route.ambiguous)
+    if (route.ambiguous) {
       prompts.duplicateSubjects.push(
         ambiguousDuplicateSubject(headInput, route.ambiguous),
       );
-    const plan = await baseCreatePlan(db, headInput, context.rule);
-    if (plan.createKind.kind !== "hold") continue;
+      continue;
+    }
+    const createPlan = await baseCreatePlan(db, headInput, context.rule);
+    if (createPlan.createKind.kind !== "hold") continue;
     if (context.p2pApp)
       prompts.p2pSubjects.push(
         heldRowP2pSubject(headInput, context.direction, context.p2pApp),
@@ -4289,7 +4996,10 @@ export async function mergeTwinFinancialTransactions(
 
     // 6. Dismiss stale NeedsYouQuestion rows and write AuditLog undo trail.
     await Promise.all([
-      dismissNeedsYouForRecord(tx, "financialTransaction", loserEntityId),
+      dismissNeedsYouForRecord(tx, "financialTransaction", loserEntityId, {
+        includeAlerts: true,
+        includeMissingFacts: true,
+      }),
       logAuditEntry(tx, actor, {
         entityKind: "financialTransaction",
         entityId: keepEntityId,
