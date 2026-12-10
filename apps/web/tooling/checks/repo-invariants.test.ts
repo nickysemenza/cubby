@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   globSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -345,30 +346,78 @@ function findStaticImportCycles(options: {
   return cycles;
 }
 
-test("apps/web/src/server non-schema modules have no static import cycles", () => {
-  const webSrc = join(repoRoot, "apps/web/src");
-  const serverRoot = join(webSrc, "server");
+function findServerStaticImportCycles(serverRoot: string, webSrc: string) {
+  const generatedTablesRel = "generated/entity-table-definitions.gen.ts";
+  const normalizeServerRel = (file: string) =>
+    posix.normalize(file.slice(serverRoot.length + 1).replaceAll("\\", "/"));
   const isDrizzleTableSchema = (file: string) => {
-    const rel = posix.normalize(
-      file.slice(serverRoot.length + 1).replaceAll("\\", "/"),
-    );
+    const rel = normalizeServerRel(file);
     return (
       rel.startsWith("db/tables/") ||
-      rel === "generated/entity-table-definitions.gen.ts" ||
-      rel === "db/observability-schema.ts" ||
-      rel === "db/retained-tables.ts"
+      rel === generatedTablesRel ||
+      rel === "db/observability-schema.ts"
     );
   };
-  const cycles = findStaticImportCycles({
+  const nonSchemaCycles = findStaticImportCycles({
     rootDir: serverRoot,
     webSrc,
     ignoreCycle: (component) => component.every(isDrizzleTableSchema),
   });
-  assert.deepEqual(
-    cycles,
-    [],
-    `Found static import cycles in apps/web/src/server: ${JSON.stringify(cycles)}`,
+  const handWrittenCycles = findStaticImportCycles({
+    rootDir: serverRoot,
+    webSrc,
+    includeFile: (file) => normalizeServerRel(file) !== generatedTablesRel,
+  });
+  return { nonSchemaCycles, handWrittenCycles };
+}
+
+test("apps/web/src/server non-schema modules have no static import cycles", () => {
+  const webSrc = join(repoRoot, "apps/web/src");
+  const serverRoot = join(webSrc, "server");
+  const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
+    serverRoot,
+    webSrc,
   );
+  assert.deepEqual(
+    nonSchemaCycles,
+    [],
+    `Found static import cycles in apps/web/src/server: ${JSON.stringify(nonSchemaCycles)}`,
+  );
+  assert.deepEqual(
+    handWrittenCycles,
+    [],
+    `Hand-written schema modules must not import each other in a cycle: ${JSON.stringify(handWrittenCycles)}`,
+  );
+});
+
+test("two-pass cycle guard catches hand-written schema cycles hidden inside a gen↔A↔B SCC", () => {
+  const work = mkdtempSync(join(tmpdir(), "cubby-schema-cycle-"));
+  try {
+    const webSrc = join(work, "src");
+    const serverRoot = join(webSrc, "server");
+    mkdirSync(join(serverRoot, "generated"), { recursive: true });
+    mkdirSync(join(serverRoot, "db/tables"), { recursive: true });
+    writeFileSync(
+      join(serverRoot, "generated/entity-table-definitions.gen.ts"),
+      `import { tableA } from "~/server/db/tables/a";\nexport const gen = tableA;\n`,
+    );
+    writeFileSync(
+      join(serverRoot, "db/tables/a.ts"),
+      `import { gen } from "~/server/generated/entity-table-definitions.gen";\nimport { tableB } from "~/server/db/tables/b";\nexport const tableA = [gen, tableB];\n`,
+    );
+    writeFileSync(
+      join(serverRoot, "db/tables/b.ts"),
+      `import { tableA } from "~/server/db/tables/a";\nexport const tableB = [tableA];\n`,
+    );
+    const { nonSchemaCycles, handWrittenCycles } = findServerStaticImportCycles(
+      serverRoot,
+      webSrc,
+    );
+    assert.deepEqual(nonSchemaCycles, []);
+    assert.deepEqual(handWrittenCycles, [["db/tables/a.ts", "db/tables/b.ts"]]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
 
 test("apps/web/src non-server modules have no static import cycles", () => {

@@ -344,9 +344,27 @@ export const renderEntityTableDefinitionsArtifact = (
     .filter((entity) => !identityKeys.has(entity.key))
     .map((entity) => renderTable(entity, exportOf))
     .join("\n\n");
-  const retainedImports = externalTables.length
-    ? `import { ${externalTables.join(", ")} } from "~/server/db/retained-tables";\n`
-    : "";
+  const externalTableModules: Readonly<Record<string, string>> = {
+    externalSource: "~/server/db/external-identifier-tables",
+    imageDerivative: "~/server/db/tables/media",
+    imageProcessingSubmission: "~/server/db/tables/media",
+    orderMail: "~/server/db/tables/mail",
+  };
+  const externalImportsByModule = new Map<string, string[]>();
+  for (const name of externalTables) {
+    const modulePath =
+      externalTableModules[name] ?? "~/server/db/retained-tables";
+    const list = externalImportsByModule.get(modulePath) ?? [];
+    list.push(name);
+    externalImportsByModule.set(modulePath, list);
+  }
+  const retainedImports = [...externalImportsByModule.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([modulePath, names]) =>
+        `import { ${names.join(", ")} } from "${modulePath}";\n`,
+    )
+    .join("");
   const sharedImports =
     'import { user } from "~/server/db/auth.schema";\n' +
     'import { entityIdentity, entityIdentityFk } from "~/server/db/entity-identity-schema";\n';

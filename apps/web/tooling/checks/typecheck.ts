@@ -2,7 +2,7 @@
 // removed exports must disappear; a failed emit must never publish partial types.
 // The strict server program checks bodies; isolated declaration emission only
 // supplies the client boundary. Run the two programs sequentially for peak RSS.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   globSync,
@@ -46,14 +46,49 @@ for (const path of globSync("**/*.d.ts", { cwd: output })) {
 }
 rmSync(pending, { recursive: true, force: true });
 
+function compileAsync(args: string[]): Promise<number> {
+  return new Promise((accept, reject) => {
+    const child = spawn(process.execPath, [compiler, ...args], {
+      cwd: app,
+      stdio: "inherit",
+    });
+    child.on("error", reject);
+    child.on("close", (code) => accept(code ?? 1));
+  });
+}
+
 const [mode = "app", ...args] = process.argv.slice(2);
-if (mode === "app") {
+if (mode === "app" || mode === "full") {
   repositoryPrograms.build(compiler, compile, args);
   for (const config of [
     repositoryPrograms.serverConfig,
     "tsconfig.client.json",
   ])
     compile(["--build", config, ...args]);
+  if (mode === "full") {
+    const [tscResult, guardResult] = await Promise.allSettled([
+      compileAsync(["--noEmit", "-p", "tsconfig.json", ...args]),
+      checkTypecheckBoundaries(app, compiler),
+    ]);
+    let failed = false;
+    if (tscResult.status === "rejected") {
+      console.error(tscResult.reason);
+      failed = true;
+    } else if (tscResult.value !== 0) {
+      failed = true;
+    }
+    if (guardResult.status === "rejected") {
+      console.error(guardResult.reason);
+      failed = true;
+    }
+    if (failed) {
+      process.exit(
+        tscResult.status === "fulfilled" && tscResult.value !== 0
+          ? tscResult.value
+          : 1,
+      );
+    }
+  }
 } else if (mode === "guard") await checkTypecheckBoundaries(app, compiler);
 else if (mode === "repositories")
   repositoryPrograms.build(compiler, compile, args);

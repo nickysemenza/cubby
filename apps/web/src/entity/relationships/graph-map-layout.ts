@@ -56,7 +56,7 @@ export type GraphMapLayoutInput = z.infer<typeof graphMapLayoutInputSchema>;
 export type GraphMapLayoutOutput = z.infer<typeof graphMapLayoutOutputSchema>;
 
 export const GRAPH_CARD_WIDTH = 248;
-export const GRAPH_CARD_HEIGHT = 136;
+export const GRAPH_CARD_HEIGHT = 320;
 
 const DEFAULT_WIDTH = GRAPH_CARD_WIDTH;
 const DEFAULT_HEIGHT = GRAPH_CARD_HEIGHT;

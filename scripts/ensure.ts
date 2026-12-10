@@ -18,7 +18,18 @@ const validMode =
       (target === "apple-ffi" && mode === "--bindgen-fingerprint");
 if (!validMode || extra.length > 0) throw new Error(usage);
 
-function runNxTarget(target: string, args: string[] = []) {
+// Enclosing Nx tasks already declare `wasm` / `generate` in `dependsOn`, so a
+// nested no-mode `ensure.ts` is a pure no-op: exit before importing artifact or
+// Rust helpers or scanning generated directories again.
+if (mode === undefined && process.env.NX_TASK_TARGET_PROJECT !== undefined) {
+  process.exit(0);
+}
+
+function runNxTarget(
+  target: string,
+  args: string[] = [],
+  extraEnv: Record<string, string> = {},
+) {
   // Enclosing Nx tasks declare their prerequisites; nested Nx is refused.
   if (process.env.NX_TASK_TARGET_PROJECT !== undefined) return;
   let nx: string;
@@ -35,7 +46,7 @@ function runNxTarget(target: string, args: string[] = []) {
     {
       cwd: ROOT,
       stdio: "inherit",
-      env: { ...process.env, NX_DAEMON: "false" },
+      env: { ...process.env, NX_DAEMON: "false", ...extraEnv },
     },
   );
 }
@@ -57,7 +68,11 @@ if (target === "generate") {
   ) {
     console.log("generate: skipped (CUBBY_SKIP_POSTINSTALL_GENERATE)");
   } else {
-    runNxTarget("generate", mode === "--force" ? ["--skip-nx-cache"] : []);
+    runNxTarget(
+      "generate",
+      mode === "--force" ? ["--skip-nx-cache"] : [],
+      mode === "--force" ? { CUBBY_FORCE_GENERATE: "1" } : {},
+    );
     // Cache restoration writes expected files but cannot remove retired outputs.
     const { ARTIFACT_MANIFEST, removeExtraArtifacts } =
       await import("../apps/web/generator/artifacts.ts");

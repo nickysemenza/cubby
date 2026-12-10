@@ -28,7 +28,7 @@
     "test:e2e:ci:desktop": "NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test --project='Gmail profile tests' --project='Authenticated tests'",
     "test:e2e:ci:purchase-import": "NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test --project='Purchase import agent'",
     "test:e2e:install-browser": "playwright install",
-    "typecheck": "node ../../scripts/ensure.ts wasm && node ../../scripts/ensure.ts generate && node tooling/checks/typecheck.ts && node ../../scripts/tsc.ts --noEmit -p tsconfig.json && node tooling/checks/typecheck.ts guard",
+    "typecheck": "node ../../scripts/ensure.ts wasm && node ../../scripts/ensure.ts generate && node tooling/checks/typecheck.ts full",
     "typecheck:app": "node ../../scripts/ensure.ts wasm && node ../../scripts/ensure.ts generate && node tooling/checks/typecheck.ts",
     "db:generate": "node ../../scripts/ensure.ts generate && drizzle-kit generate",
     "db:check": "node ../../scripts/ensure.ts generate && drizzle-kit check && node tooling/dev-services/test-services.ts -- tsx tooling/db/db-check.ts",

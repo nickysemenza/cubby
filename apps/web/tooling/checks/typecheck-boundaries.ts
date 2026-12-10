@@ -44,8 +44,11 @@ export async function checkTypecheckBoundaries(
     join(app, "artifacts/server-contracts/"),
     repositoryPrograms.output + "/",
   ];
-  const graph = async (config: string): Promise<string[]> => {
+  const graph = async (
+    config: string,
+  ): Promise<{ files: string[]; failures: string[] }> => {
     const files: string[] = [];
+    const graphFailures: string[] = [];
     const child = spawn(
       process.execPath,
       [
@@ -82,14 +85,24 @@ export async function checkTypecheckBoundaries(
         line.includes("was not resolved.") &&
         !isBuiltin(specifier)
       )
-        failures.push(`Unresolved generated contract dependency: ${line}`);
+        graphFailures.push(`Unresolved generated contract dependency: ${line}`);
     }
     await completed;
-    return files;
+    return { files, failures: graphFailures };
   };
-  const repositories = await graph(repositoryPrograms.config);
-  const server = await graph(repositoryPrograms.serverConfig);
-  const client = await graph("tsconfig.client.json");
+  const [repositoriesGraph, serverGraph, clientGraph] = await Promise.all([
+    graph(repositoryPrograms.config),
+    graph(repositoryPrograms.serverConfig),
+    graph("tsconfig.client.json"),
+  ]);
+  failures.push(
+    ...repositoriesGraph.failures,
+    ...serverGraph.failures,
+    ...clientGraph.failures,
+  );
+  const repositories = repositoriesGraph.files;
+  const server = serverGraph.files;
+  const client = clientGraph.files;
   const serverRoot = join(app, "src/server/");
   for (const file of client) {
     if (

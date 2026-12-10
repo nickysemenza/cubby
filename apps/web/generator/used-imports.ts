@@ -1,18 +1,20 @@
-import { globSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSync } from "oxc-parser";
 
+import { walkFiles } from "./file-walk.ts";
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-const SCAN_GLOBS = [
-  "apps/web/src/**/*.{ts,tsx}",
-  "apps/web/tests/**/*.{ts,tsx}",
-  "apps/web/tooling/**/*.{ts,tsx}",
-  "apps/web/generator/**/*.ts",
-  "packages/schemas/src/**/*.ts",
-  "packages/shared/src/**/*.ts",
-  "packages/usda/src/**/*.ts",
+const SCAN_ROOTS: readonly { dir: string; tsx: boolean }[] = [
+  { dir: "apps/web/src", tsx: true },
+  { dir: "apps/web/tests", tsx: true },
+  { dir: "apps/web/tooling", tsx: true },
+  { dir: "apps/web/generator", tsx: false },
+  { dir: "packages/schemas/src", tsx: false },
+  { dir: "packages/shared/src", tsx: false },
+  { dir: "packages/usda/src", tsx: false },
 ];
 
 const isTargetGeneratedFile = (relPath: string): boolean =>
@@ -80,8 +82,12 @@ export function scanUsedGeneratedImports(
   const entityContracts = new Map<string, Set<string> | null>();
 
   const files = new Set<string>();
-  for (const pattern of SCAN_GLOBS) {
-    for (const rel of globSync(pattern, { cwd: root })) {
+  for (const { dir, tsx } of SCAN_ROOTS) {
+    for (const abs of walkFiles(resolve(root, dir), {
+      skip: (name) => name === "node_modules" || name === ".git",
+    })) {
+      if (!(abs.endsWith(".ts") || (tsx && abs.endsWith(".tsx")))) continue;
+      const rel = relative(root, abs).replaceAll("\\", "/");
       if (!isTargetGeneratedFile(rel)) files.add(rel);
     }
   }
