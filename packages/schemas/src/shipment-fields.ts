@@ -41,6 +41,7 @@ const SHIPMENT_CARRIER_FAMILIES = [
   "Better Trucks",
   "Pitney Bowes",
   "GLS",
+  "SwiftX",
 ] as const;
 export const shipmentCarrierFamily = z.enum(SHIPMENT_CARRIER_FAMILIES);
 export type ShipmentCarrierFamily = z.infer<typeof shipmentCarrierFamily>;
@@ -71,6 +72,7 @@ export const PREFIXED_CARRIER_TRACKING: readonly {
     pattern: "SPX[A-Z0-9]{10,20}",
     contextual: /\bspeed ?x\b/iu,
   },
+  { carrier: "SwiftX", pattern: "SWX[0-9]{12,22}" },
 ];
 
 export const USPS_TRACKING_NUMBER_PATTERN = new RegExp(

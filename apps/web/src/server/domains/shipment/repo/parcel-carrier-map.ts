@@ -25,6 +25,7 @@ const FAMILY_CODES: Record<CarrierFamily, ParcelCarrierCode | null> = {
   GLS: "gso",
   "Pitney Bowes": "pbi",
   "Amazon Shipping": "swiship",
+  SwiftX: null,
 };
 
 /** Service wording that picks a sibling Parcel code inside one carrier family. */
@@ -75,4 +76,22 @@ export function registrableParcelCarrierCode(input: {
 }): RegistrableParcelCarrierCode | null {
   const code = parcelCarrierCodeFor(input);
   return code === null || code === "amzlus" ? null : code;
+}
+
+/** Human-readable reason when a Shipment cannot be registered in Parcel. */
+export function unsupportedParcelCarrierReason(input: {
+  carrierName: string | null;
+  trackingNumber: string | null;
+}): string {
+  if (parcelCarrierCodeFor(input) === "amzlus")
+    return "Amazon Logistics is synced from Parcel's Amazon login, not registered.";
+  const number = input.trackingNumber
+    ? normalizeTrackingNumber(input.trackingNumber)
+    : null;
+  const recognized =
+    (input.carrierName ? carrierFamilyName(input.carrierName) : null) ??
+    (number ? carrierFromNumber(number) : null);
+  return recognized
+    ? `Parcel does not support ${recognized}.`
+    : "No registrable carrier is recognized for this number.";
 }

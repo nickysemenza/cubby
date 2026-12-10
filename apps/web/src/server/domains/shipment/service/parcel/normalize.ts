@@ -278,6 +278,8 @@ export type NormalizedParcelDelivery = {
   providerTrackingNumber: string;
   /** The carrier reference, or null when Parcel tracks an Amazon order. */
   trackingNumber: string | null;
+  /** Trimmed delivery description printed by Parcel, if any. */
+  description: string | null;
   amazon: { orderId: string; shipmentId: string | null } | null;
   statusCode: number;
   delivered: boolean;
@@ -350,6 +352,8 @@ export function normalizeParcelDelivery(
     ? { orderId: providerTrackingNumber, shipmentId: extra }
     : null;
   const trackingNumber = amazonOrder ? null : providerTrackingNumber;
+  const description =
+    delivery.description?.trim().replace(/\s+/gu, " ").slice(0, 120) || null;
   const carrierName = parcelCarrierName(carrierCode);
   const events = delivery.events ?? [];
   const statusCode = delivery.status_code;
@@ -460,6 +464,7 @@ export function normalizeParcelDelivery(
     carrierCode,
     providerTrackingNumber,
     trackingNumber,
+    description,
     amazon,
     statusCode,
     delivered,

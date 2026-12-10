@@ -34,6 +34,8 @@ import {
   vendorPackageLink,
 } from "~/server/domains/shipment/repo/carrier-recognition";
 import { shipmentObservationDaySql } from "~/server/domains/shipment/repo/delivery-state";
+import { linkShipmentFromSources } from "~/server/domains/shipment/repo/evidence-intake";
+import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 
 export type TrackingRegistrationRow =
   typeof shipmentTrackingRegistration.$inferSelect;
@@ -466,9 +468,12 @@ export async function recordTrackingRegistrationUnsupported(
     shipmentId: string;
     provider: TrackingApiProvider;
     trackingNumber: string;
+    lastError?: string;
     at: Date;
   },
 ) {
+  const lastError =
+    input.lastError ?? "No registrable carrier is recognized for this number.";
   await getDb(db)
     .insert(shipmentTrackingRegistration)
     .values({
@@ -476,7 +481,7 @@ export async function recordTrackingRegistrationUnsupported(
       provider: input.provider,
       trackingNumber: input.trackingNumber,
       status: "unsupported",
-      lastError: "No registrable carrier is recognized for this number.",
+      lastError,
       createdAt: input.at,
       updatedAt: input.at,
     })
@@ -488,7 +493,7 @@ export async function recordTrackingRegistrationUnsupported(
       set: {
         status: "unsupported",
         trackingNumber: input.trackingNumber,
-        lastError: "No registrable carrier is recognized for this number.",
+        lastError,
         updatedAt: input.at,
       },
       setWhere: and(
@@ -496,6 +501,60 @@ export async function recordTrackingRegistrationUnsupported(
         isNull(shipmentTrackingRegistration.claimToken),
       ),
     });
+}
+
+const AMAZON_PLACEHOLDER_NAMES = new Set([
+  "Package",
+  "Amazon Logistics",
+  "Amazon Shipping",
+]);
+
+/**
+ * Fills missing `orderId` and untitled placeholder names on a Shipment backed
+ * by an Amazon `amzlus` Parcel delivery, then tries order-id Purchase linking.
+ * Existing `orderId` values and non-placeholder names are never overwritten.
+ */
+export async function hydrateAmazonParcelShipment(
+  db: Database,
+  input: {
+    shipmentId: string;
+    orderId: string;
+    description: string | null;
+  },
+) {
+  const id = parseEntityId("shipment", input.shipmentId);
+  const [row] = await getDb(db)
+    .select({
+      id: shipment.id,
+      name: shipment.name,
+      orderId: shipment.orderId,
+      purchaseId: shipment.purchaseId,
+      purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+    })
+    .from(shipment)
+    .where(and(eq(shipment.id, id), notDeleted(shipment)))
+    .limit(1);
+  if (!row) return;
+  const nextName = AMAZON_PLACEHOLDER_NAMES.has(row.name)
+    ? (input.description ?? `Amazon · ${input.orderId}`)
+    : null;
+  const patch = {
+    ...(row.orderId === null ? { orderId: input.orderId } : {}),
+    ...(nextName && nextName !== row.name ? { name: nextName } : {}),
+  };
+  if (Object.keys(patch).length > 0)
+    await updateShipmentWhere(
+      db,
+      patch,
+      and(eq(shipment.id, id), notDeleted(shipment)),
+    );
+  const effectiveOrderId = row.orderId ?? input.orderId;
+  if (row.purchaseId === null && !row.purchaseAssociationReviewed)
+    await linkShipmentFromSources(
+      db,
+      { id: row.id, orderId: effectiveOrderId },
+      [input.orderId],
+    );
 }
 
 const REGISTRATION_RANK: Record<ShipmentTrackingRegistrationStatus, number> = {

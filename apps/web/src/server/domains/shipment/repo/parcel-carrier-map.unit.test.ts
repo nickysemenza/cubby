@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   parcelCarrierCodeFor,
   registrableParcelCarrierCode,
+  unsupportedParcelCarrierReason,
 } from "./parcel-carrier-map";
 
 const code = (
@@ -65,4 +66,22 @@ it("never registers Amazon Logistics or unknown carriers", () => {
       trackingNumber: "1Z999AA10123456784",
     }),
   ).toBe("ups");
+  expect(
+    registrableParcelCarrierCode({
+      carrierName: null,
+      trackingNumber: "SWX000000000000000001",
+    }),
+  ).toBeNull();
+  expect(
+    unsupportedParcelCarrierReason({
+      carrierName: null,
+      trackingNumber: "SWX000000000000000001",
+    }),
+  ).toBe("Parcel does not support SwiftX.");
+  expect(
+    unsupportedParcelCarrierReason({
+      carrierName: "Amazon Logistics",
+      trackingNumber: null,
+    }),
+  ).toContain("Amazon Logistics");
 });

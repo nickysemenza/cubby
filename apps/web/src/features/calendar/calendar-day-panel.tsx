@@ -191,7 +191,10 @@ function CalendarDayCard({
   const line2 = [card.detail, card.context].filter(Boolean).join(" · ") || null;
 
   // Line 3: attribution chips (purchaser / beneficiaries), quality gaps, or item metadata.
-  const purchaser = item.kind === "purchase" ? item.purchaser : null;
+  const purchaser =
+    item.kind === "purchase" || item.kind === "shipment"
+      ? item.purchaser
+      : null;
   const parties =
     item.kind === "expense" || item.kind === "purchase"
       ? (item.spendingContext?.parties ?? [])

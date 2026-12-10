@@ -48,6 +48,8 @@ describe("carrierFamilyName", () => {
     ["DHLGM", "DHL"],
     ["UniUni", "UniUni"],
     ["Uni Express", "UniUni"],
+    ["SwiftX", "SwiftX"],
+    ["Swift X", "SwiftX"],
   ])("resolves %s to %s", (name, family) => {
     expect(carrierFamilyName(name)).toBe(family);
   });
@@ -75,6 +77,7 @@ describe("tracking number formats", () => {
     ["GFUS01234567890123456", "GOFO"],
     ["UUS0123456789012345", "UniUni"],
     ["GM1234567890123456", "DHL"],
+    ["SWX000000000000000001", "SwiftX"],
   ])("recognizes %s as %s", (number, carrier) => {
     expect(carrierFromNumber(number)).toBe(carrier);
   });
@@ -116,6 +119,7 @@ describe("tracking number formats", () => {
     ["https://www.uniuni.com/tracking/#tracking-detail", "UniUni"],
     ["https://www.gofo.com/track?no=GFUS012345678901", "GOFO"],
     ["https://cirrotrack.com/track/GFUS012345678901", "GOFO"],
+    ["https://swiftx-express.com/track/SWX000000000000000001", "SwiftX"],
     ["https://example.com/track", null],
   ])("reads the carrier of %s", (href, carrier) => {
     expect(carrierFromHost(href)).toBe(carrier);

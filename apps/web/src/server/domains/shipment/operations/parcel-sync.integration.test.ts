@@ -105,8 +105,13 @@ const upsDelivery = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const amazonDelivery = (orderId: string, shipmentId: string) => ({
+const amazonDelivery = (
+  orderId: string,
+  shipmentId: string,
+  description?: string,
+) => ({
   carrier_code: "amzlus",
+  ...(description ? { description } : {}),
   status_code: 2,
   tracking_number: orderId,
   extra_information: shipmentId,
@@ -305,7 +310,11 @@ describe("Parcel tracking sync", () => {
   it("creates one standalone Amazon Shipment and keeps converging on it", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const { ports, fake } = parcelPorts(() => [
-      amazonDelivery("111-0000000-0000001", "SyntheticShipA1"),
+      amazonDelivery(
+        "111-0000000-0000001",
+        "SyntheticShipA1",
+        "Synthetic Kitchen Scale",
+      ),
     ]);
     const [summary] = await runParcelSync(ctx.db, "hourly", {}, ports);
     expect(summary).toMatchObject({
@@ -317,6 +326,10 @@ describe("Parcel tracking sync", () => {
     expect(second[0]).toMatchObject({ standaloneShipments: 0, error: null });
     const shipments = await getDb(ctx.db).select().from(shipment);
     expect(shipments).toHaveLength(1);
+    expect(shipments[0]).toMatchObject({
+      orderId: "111-0000000-0000001",
+      name: "Synthetic Kitchen Scale",
+    });
     const registration = await registrationFor(ctx.db, shipments[0]!.shortcode);
     expect(registration).toMatchObject({
       status: "synced_from_provider",
