@@ -9,7 +9,7 @@ import {
   type ShipmentId,
   type ShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
@@ -20,6 +20,7 @@ import { shipmentDisplayName } from "~/lib/shipment-label";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer, related } from "~/server/db/helpers/related";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import {
   product,
@@ -145,9 +146,46 @@ const loadShipmentDisplayNames = async (
   return out;
 };
 
+const shipmentVendorNameSql = related(
+  purchase,
+  (p) => sql`${p.id} = ${outer(shipment.purchaseId)}`,
+)
+  .join(vendor, (v, p) => sql`${v.id} = ${p.vendorId}`)
+  .value<string>((v) => v.name);
+
+const shipmentCarrierNameSql = related(
+  vendor,
+  (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
+).value<string>((c) => c.name);
+
+const shipmentTitleSql = sql`COALESCE(
+  NULLIF(
+    CASE
+      WHEN NULLIF(btrim(${outer(shipment.name)}), '') IS NOT NULL
+        AND lower(btrim(${outer(shipment.name)})) NOT IN ('package', 'amazon', 'amazon package')
+        AND (NULLIF(btrim(${outer(shipment.trackingNumber)}), '') IS NULL OR position(btrim(${outer(shipment.trackingNumber)}) IN btrim(${outer(shipment.name)})) = 0)
+        AND NOT ${related(
+          vendor,
+          (c) => sql`${c.id} = ${outer(shipment.carrierId)}`,
+        )
+          .where(
+            (c) =>
+              sql`lower(btrim(${outer(shipment.name)})) IN (lower(${c.name}), lower(${c.name}) || ' package')`,
+          )
+          .exists()}
+      THEN btrim(${outer(shipment.name)})
+    END,
+    ''
+  ),
+  ${shipmentVendorNameSql},
+  ${shipmentCarrierNameSql} || ' package',
+  'Package'
+)`;
+
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
   read: {
+    title: shipmentTitleSql,
     search: shipmentSearch,
     media: true,
     references: {
