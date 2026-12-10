@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 import { getDefaultShoppingRange } from "./meal-search";
@@ -18,7 +19,6 @@ import {
   buildShoppingRows,
   SHOPPING_CHECKED_STORAGE_KEY,
   type ShoppingRow,
-  toggleInSet,
 } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 

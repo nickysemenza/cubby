@@ -76,26 +76,53 @@ export function separatePair(
 }
 
 /**
- * Deterministic AABB overlap resolution in place. Unlocked pairs split the
- * shift; a locked rectangle never moves, so its partner takes all of it.
+ * Deterministic pairwise AABB separation in place, in `ids` order. Unlocked
+ * pairs split the shift; a locked rectangle never moves, so its partner takes
+ * all of it. `obstacles` are locked rectangles outside `ids` that push unlocked
+ * ones away first. `onMove` mirrors each shift onto what a rectangle stands
+ * for (a group frame's members).
  */
 export function resolveRectCollisions(
   ids: readonly string[],
-  positions: Record<string, LayoutRect>,
+  rects: Record<string, LayoutRect>,
   gap: number,
   maxIterations: number,
   locked: ReadonlySet<string> = NO_LOCKS,
+  {
+    obstacles = [],
+    onMove,
+  }: {
+    obstacles?: readonly LayoutRect[];
+    onMove?: (id: string, dx: number, dy: number) => void;
+  } = {},
 ): void {
   const halfGap = gap / 2;
+  const move = (id: string, rect: LayoutRect, dx: number, dy: number) => {
+    onMove?.(id, dx, dy);
+    rect.x += dx;
+    rect.y += dy;
+  };
   for (let iter = 0; iter < maxIterations; iter++) {
     let moved = false;
     for (let i = 0; i < ids.length; i++) {
       const idA = ids[i];
-      const a = idA ? positions[idA] : undefined;
+      const a = idA ? rects[idA] : undefined;
       if (!idA || !a) continue;
+
+      if (!locked.has(idA)) {
+        for (let k = 0; k < obstacles.length; k++) {
+          const obstacle = obstacles[k];
+          if (!obstacle) continue;
+          const sep = separatePair(obstacle, a, halfGap, i + k + 1, true);
+          if (!sep) continue;
+          moved = true;
+          move(idA, a, sep.dx, sep.dy);
+        }
+      }
+
       for (let j = i + 1; j < ids.length; j++) {
         const idB = ids[j];
-        const b = idB ? positions[idB] : undefined;
+        const b = idB ? rects[idB] : undefined;
         if (!idB || !b) continue;
 
         const aLocked = locked.has(idA);
@@ -105,16 +132,12 @@ export function resolveRectCollisions(
 
         moved = true;
         if (aLocked) {
-          b.x += sep.dx;
-          b.y += sep.dy;
+          move(idB, b, sep.dx, sep.dy);
         } else if (bLocked) {
-          a.x -= sep.dx;
-          a.y -= sep.dy;
+          move(idA, a, -sep.dx, -sep.dy);
         } else {
-          a.x -= sep.dx / 2;
-          a.y -= sep.dy / 2;
-          b.x += sep.dx / 2;
-          b.y += sep.dy / 2;
+          move(idA, a, -sep.dx / 2, -sep.dy / 2);
+          move(idB, b, sep.dx / 2, sep.dy / 2);
         }
       }
     }
@@ -167,81 +190,6 @@ export function pushRectOutOfFrame(
   else if (minShift === right) rect.x += right;
   else if (minShift === top) rect.y -= top;
   else rect.y += bottom;
-}
-
-/**
- * Pairwise separation of group frames. `translateGroup` moves a group's member
- * rectangles; the frames are shifted here to match. Locked groups and locked
- * obstacles stay put.
- */
-export function separateGroupFrames({
-  groupIds,
-  frames,
-  halfGap,
-  maxIterations,
-  translateGroup,
-  groupLocked = NO_LOCKS,
-  lockedObstacles = [],
-}: {
-  groupIds: readonly string[];
-  frames: Record<string, LayoutRect>;
-  halfGap: number;
-  maxIterations: number;
-  translateGroup: (groupId: string, dx: number, dy: number) => void;
-  groupLocked?: ReadonlySet<string>;
-  lockedObstacles?: readonly LayoutRect[];
-}): void {
-  for (let iter = 0; iter < maxIterations; iter++) {
-    let moved = false;
-    for (let i = 0; i < groupIds.length; i++) {
-      const idA = groupIds[i];
-      const a = idA ? frames[idA] : undefined;
-      if (!idA || !a) continue;
-
-      if (!groupLocked.has(idA)) {
-        for (let k = 0; k < lockedObstacles.length; k++) {
-          const obstacle = lockedObstacles[k];
-          if (!obstacle) continue;
-          const sep = separatePair(obstacle, a, halfGap, i + k + 1, true);
-          if (!sep) continue;
-          moved = true;
-          translateGroup(idA, sep.dx, sep.dy);
-          a.x += sep.dx;
-          a.y += sep.dy;
-        }
-      }
-
-      for (let j = i + 1; j < groupIds.length; j++) {
-        const idB = groupIds[j];
-        const b = idB ? frames[idB] : undefined;
-        if (!idB || !b) continue;
-
-        const aLocked = groupLocked.has(idA);
-        const bLocked = groupLocked.has(idB);
-        const sep = separatePair(a, b, halfGap, j - i, aLocked, bLocked);
-        if (!sep) continue;
-
-        moved = true;
-        if (aLocked) {
-          translateGroup(idB, sep.dx, sep.dy);
-          b.x += sep.dx;
-          b.y += sep.dy;
-        } else if (bLocked) {
-          translateGroup(idA, -sep.dx, -sep.dy);
-          a.x -= sep.dx;
-          a.y -= sep.dy;
-        } else {
-          translateGroup(idA, -sep.dx / 2, -sep.dy / 2);
-          translateGroup(idB, sep.dx / 2, sep.dy / 2);
-          a.x -= sep.dx / 2;
-          a.y -= sep.dy / 2;
-          b.x += sep.dx / 2;
-          b.y += sep.dy / 2;
-        }
-      }
-    }
-    if (!moved) break;
-  }
 }
 
 /**
@@ -316,13 +264,20 @@ export function minimizeLayerCrossings(
   }
 }
 
-/** The seed centre of the `slot`th member of a cluster around `centroid`. */
-export function clusterSeedPoint(
-  centroid: { x: number; y: number },
-  slot: number,
+/**
+ * The seed centre of the next member of cluster `key`, spiralling out from its
+ * centroid (the origin when the cluster has none); advances `slotByCluster`.
+ */
+export function nextClusterSeed(
+  key: string,
+  centroids: ReadonlyMap<string, { x: number; y: number }>,
+  slotByCluster: Map<string, number>,
   cardWidth: number,
   cardHeight: number,
 ): { x: number; y: number } {
+  const centroid = centroids.get(key) ?? { x: 0, y: 0 };
+  const slot = slotByCluster.get(key) ?? 0;
+  slotByCluster.set(key, slot + 1);
   const ring = 1 + Math.floor(slot / 6);
   const angle = -Math.PI / 2 + slot * GOLDEN_ANGLE;
   return {

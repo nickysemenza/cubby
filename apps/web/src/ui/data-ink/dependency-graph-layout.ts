@@ -1,14 +1,13 @@
 import type { GraphNode, PreparedGraph } from "./dependency-graph-model";
 import {
   buildUndirectedAdjacency,
-  clusterSeedPoint,
   type FramePadding,
   frameAroundMembers,
   type LayoutRect,
   minimizeLayerCrossings,
+  nextClusterSeed,
   pushRectOutOfFrame,
   resolveRectCollisions,
-  separateGroupFrames,
 } from "./graph-layout-geometry";
 
 export const CARD_WIDTH = 248;
@@ -300,10 +299,13 @@ function placeClusterGraph(
   graph.nodes.forEach((node, index) => {
     if (focus && node.id === focus) return;
     const key = clusterKeyFor(node);
-    const centroid = centroids.get(key) ?? { x: 0, y: 0 };
-    const slot = slotByCluster.get(key) ?? 0;
-    slotByCluster.set(key, slot + 1);
-    const seed = clusterSeedPoint(centroid, slot, CARD_WIDTH, CARD_HEIGHT);
+    const seed = nextClusterSeed(
+      key,
+      centroids,
+      slotByCluster,
+      CARD_WIDTH,
+      CARD_HEIGHT,
+    );
     cx[index] = seed.x;
     cy[index] = seed.y;
   });
@@ -431,12 +433,8 @@ function layoutDependencyGroupFrames(
 
   for (let round = 0; round < 3; round++) {
     recompute();
-    separateGroupFrames({
-      groupIds,
-      frames,
-      halfGap: GROUP_GAP / 2,
-      maxIterations: 30,
-      translateGroup,
+    resolveRectCollisions(groupIds, frames, GROUP_GAP, 30, undefined, {
+      onMove: translateGroup,
     });
 
     for (const id of ungroupedIds) {

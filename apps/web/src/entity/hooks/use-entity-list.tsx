@@ -86,6 +86,7 @@ import {
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { useDocumentTitle } from "~/lib/hooks/use-document-title";
 import { formatCount } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
   bulkActionPreview,
@@ -815,10 +816,7 @@ export function useEntityList<
       onToggle: (key) =>
         setCollapsedGroups((previous) => {
           const identity = JSON.stringify([entity, groupBy, key]);
-          const next = new Set(previous);
-          if (next.has(identity)) next.delete(identity);
-          else next.add(identity);
-          return next;
+          return toggleInSet(previous, identity);
         }),
       canFilter,
       onFilter: (group) => drillInto(drill, group.path),

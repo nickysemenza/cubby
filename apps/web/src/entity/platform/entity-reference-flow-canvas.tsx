@@ -54,6 +54,7 @@ import type { EntityColor } from "~/entity/types";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import {
   edgeHandlesBetween,
+  GraphDockButton,
   HiddenNodeHandles,
   pairKey,
   parallelEdgeGeometry,
@@ -532,29 +533,13 @@ function SchemaCanvasDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="Zoom controls"
         >
-          <LazyTooltip content="Zoom out">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom out"
-              onClick={onZoomOut}
-            >
-              <MinusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Zoom out" onClick={onZoomOut}>
+            <MinusIcon aria-hidden />
+          </GraphDockButton>
           <ZoomReadoutButton onReset={onZoomReset} />
-          <LazyTooltip content="Zoom in">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom in"
-              onClick={onZoomIn}
-            >
-              <PlusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Zoom in" onClick={onZoomIn}>
+            <PlusIcon aria-hidden />
+          </GraphDockButton>
           <LazyTooltip content="Fit all entities">
             <Button
               variant="ghost"

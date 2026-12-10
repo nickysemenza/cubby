@@ -24,6 +24,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import {
   edgeHandlesBetween,
   pairKey,
@@ -1121,9 +1122,7 @@ export function GraphMapCanvas({
   const handleTogglePin = useCallback(
     (key: string) => {
       setPinnedSet((old) => {
-        const next = new Set(old);
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
+        const next = toggleInSet(old, key);
         camera.pinned = [...next];
         return next;
       });
@@ -1288,12 +1287,7 @@ export function GraphMapCanvas({
       onToggleBranch: (branch) => onToggleBranch?.(branch),
       onMoreBranch: (branch) => onMoreBranch?.(branch),
       onToggleGroupCollapse: (groupId) => {
-        setCollapsedGroups((old) => {
-          const next = new Set(old);
-          if (next.has(groupId)) next.delete(groupId);
-          else next.add(groupId);
-          return next;
-        });
+        setCollapsedGroups((old) => toggleInSet(old, groupId));
         triggerAnimation();
       },
       onReRoot: (ref) => onReRoot?.(ref),

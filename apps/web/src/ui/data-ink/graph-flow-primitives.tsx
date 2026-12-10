@@ -1,4 +1,8 @@
 import { getBezierPath, Handle, Position } from "@xyflow/react";
+import type { ReactNode } from "react";
+
+import { Button } from "~/ui/primitives/button";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
  * React Flow pieces shared by the record graph canvases: the dependency
@@ -158,5 +162,41 @@ export function HiddenNodeHandles() {
         />
       ))}
     </>
+  );
+}
+
+/**
+ * An icon button in a graph canvas dock. `pressed` makes it a toggle: it
+ * renders `aria-pressed` and the secondary fill while on.
+ */
+export function GraphDockButton({
+  label,
+  tooltip = label,
+  pressed,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  tooltip?: ReactNode;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <LazyTooltip content={tooltip}>
+      <Button
+        variant={pressed ? "secondary" : "ghost"}
+        size="icon-sm"
+        mobileSize="compact"
+        aria-label={label}
+        aria-pressed={pressed}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {children}
+      </Button>
+    </LazyTooltip>
   );
 }

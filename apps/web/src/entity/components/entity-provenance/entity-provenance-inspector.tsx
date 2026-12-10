@@ -10,6 +10,7 @@ import { useState } from "react";
 import { z } from "zod";
 
 import { fieldExplanation } from "~/integrations/tanstack-query/generated/domains/fieldExplanation.gen";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Button } from "~/ui/primitives/button";
 
 import { ConcentricInfluenceRings } from "./concentric-influence-rings";
@@ -80,12 +81,7 @@ export function EntityProvenanceInspector({
   });
 
   const handleTogglePeelLayer = (layer: ProvenanceLayerKey) => {
-    setPeeledLayers((prev) => {
-      const next = new Set(prev);
-      if (next.has(layer)) next.delete(layer);
-      else next.add(layer);
-      return next;
-    });
+    setPeeledLayers((prev) => toggleInSet(prev, layer));
   };
 
   const pages = query.data?.pages ?? [];

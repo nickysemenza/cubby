@@ -321,17 +321,6 @@ export const findSubRecipeDecisionNodesForContribution = (
   return null;
 };
 
-/** Immutable Set toggle, shared by the exclude and check-off controls. */
-export const toggleInSet = (
-  set: ReadonlySet<string>,
-  key: string,
-): Set<string> => {
-  const next = new Set(set);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  return next;
-};
-
 /**
  * One check-off bucket, deliberately NOT keyed by date range.
  *

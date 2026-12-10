@@ -26,6 +26,7 @@ import { Panel, useStore } from "@xyflow/react";
 import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
+import { GraphDockButton } from "~/ui/data-ink/graph-flow-primitives";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenu,
@@ -41,7 +42,6 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Separator } from "~/ui/primitives/separator";
-import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 import type { FlowToolMode } from "./flow-studio-shell";
 import type {
@@ -471,42 +471,30 @@ export function GraphCanvasDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="Pointer tool"
         >
-          <LazyTooltip
-            content={
+          <GraphDockButton
+            label="Select tool"
+            tooltip={
               <span className="flex items-center gap-1.5">
                 Select <Kbd>V</Kbd>
               </span>
             }
+            pressed={toolMode === "select"}
+            onClick={() => onToolModeChange("select")}
           >
-            <Button
-              variant={toolMode === "select" ? "secondary" : "ghost"}
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Select tool"
-              aria-pressed={toolMode === "select"}
-              onClick={() => onToolModeChange("select")}
-            >
-              <CursorIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
-          <LazyTooltip
-            content={
+            <CursorIcon aria-hidden />
+          </GraphDockButton>
+          <GraphDockButton
+            label="Pan tool"
+            tooltip={
               <span className="flex items-center gap-1.5">
                 Pan <Kbd>H</Kbd>
               </span>
             }
+            pressed={toolMode === "pan"}
+            onClick={() => onToolModeChange("pan")}
           >
-            <Button
-              variant={toolMode === "pan" ? "secondary" : "ghost"}
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Pan tool"
-              aria-pressed={toolMode === "pan"}
-              onClick={() => onToolModeChange("pan")}
-            >
-              <HandIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+            <HandIcon aria-hidden />
+          </GraphDockButton>
         </fieldset>
 
         <Separator orientation="vertical" className="h-4" />
@@ -515,23 +503,17 @@ export function GraphCanvasDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="Zoom controls"
         >
-          <LazyTooltip
-            content={
+          <GraphDockButton
+            label="Zoom out"
+            tooltip={
               <span className="flex items-center gap-1.5">
                 Zoom out <Kbd>-</Kbd>
               </span>
             }
+            onClick={onZoomOut}
           >
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom out"
-              onClick={onZoomOut}
-            >
-              <MinusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+            <MinusIcon aria-hidden />
+          </GraphDockButton>
           <ZoomPresetMenu
             zoomPercent={zoomPercent}
             onZoomTo={onZoomTo}
@@ -539,23 +521,17 @@ export function GraphCanvasDock({
             onFitFocus={onFitFocus}
             onCenterSelection={onCenterSelection}
           />
-          <LazyTooltip
-            content={
+          <GraphDockButton
+            label="Zoom in"
+            tooltip={
               <span className="flex items-center gap-1.5">
                 Zoom in <Kbd>+</Kbd>
               </span>
             }
+            onClick={onZoomIn}
           >
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom in"
-              onClick={onZoomIn}
-            >
-              <PlusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+            <PlusIcon aria-hidden />
+          </GraphDockButton>
         </fieldset>
 
         <Separator orientation="vertical" className="h-4" />
@@ -564,30 +540,12 @@ export function GraphCanvasDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="History"
         >
-          <LazyTooltip content="Undo">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Undo"
-              disabled={!canUndo}
-              onClick={onUndo}
-            >
-              <ArrowUUpLeftIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
-          <LazyTooltip content="Redo">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Redo"
-              disabled={!canRedo}
-              onClick={onRedo}
-            >
-              <ArrowUUpRightIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Undo" disabled={!canUndo} onClick={onUndo}>
+            <ArrowUUpLeftIcon aria-hidden />
+          </GraphDockButton>
+          <GraphDockButton label="Redo" disabled={!canRedo} onClick={onRedo}>
+            <ArrowUUpRightIcon aria-hidden />
+          </GraphDockButton>
         </fieldset>
 
         <Separator orientation="vertical" className="h-4" />
@@ -606,31 +564,21 @@ export function GraphCanvasDock({
 
         <Separator orientation="vertical" className="h-4" />
 
-        <LazyTooltip content={locked ? "Unlock canvas" : "Lock canvas"}>
-          <Button
-            variant={locked ? "secondary" : "ghost"}
-            size="icon-sm"
-            mobileSize="compact"
-            aria-label={locked ? "Unlock canvas" : "Lock canvas"}
-            aria-pressed={locked}
-            onClick={onToggleLock}
-          >
-            {locked ? <LockIcon aria-hidden /> : <LockOpenIcon aria-hidden />}
-          </Button>
-        </LazyTooltip>
+        <GraphDockButton
+          label={locked ? "Unlock canvas" : "Lock canvas"}
+          pressed={locked}
+          onClick={onToggleLock}
+        >
+          {locked ? <LockIcon aria-hidden /> : <LockOpenIcon aria-hidden />}
+        </GraphDockButton>
 
-        <LazyTooltip content={showMiniMap ? "Hide minimap" : "Show minimap"}>
-          <Button
-            variant={showMiniMap ? "secondary" : "ghost"}
-            size="icon-sm"
-            mobileSize="compact"
-            aria-label={showMiniMap ? "Hide minimap" : "Show minimap"}
-            aria-pressed={showMiniMap}
-            onClick={onToggleMiniMap}
-          >
-            <MapTrifoldIcon aria-hidden />
-          </Button>
-        </LazyTooltip>
+        <GraphDockButton
+          label={showMiniMap ? "Hide minimap" : "Show minimap"}
+          pressed={showMiniMap}
+          onClick={onToggleMiniMap}
+        >
+          <MapTrifoldIcon aria-hidden />
+        </GraphDockButton>
 
         <DockMapOptionsMenu
           onReorganize={onReorganize}

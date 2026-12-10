@@ -2,14 +2,13 @@ import { z } from "zod";
 
 import {
   buildUndirectedAdjacency,
-  clusterSeedPoint,
   frameAroundMembers,
   GOLDEN_ANGLE,
   minimizeLayerCrossings,
+  nextClusterSeed,
   pushRectOutOfFrame,
   rectsOverlap,
   resolveRectCollisions,
-  separateGroupFrames,
 } from "~/ui/data-ink/graph-layout-geometry";
 
 const pointSchema = z.object({ x: z.number(), y: z.number() });
@@ -678,12 +677,10 @@ function initClusterState(
     if (node.id === rootId) continue;
 
     const key = node.groupId ?? node.entityKind ?? "default";
-    const centroid = centroids.get(key) ?? { x: 0, y: 0 };
-    const slot = slotByCluster.get(key) ?? 0;
-    slotByCluster.set(key, slot + 1);
-    const seed = clusterSeedPoint(
-      centroid,
-      slot,
+    const seed = nextClusterSeed(
+      key,
+      centroids,
+      slotByCluster,
       DEFAULT_WIDTH,
       DEFAULT_HEIGHT,
     );
@@ -961,14 +958,9 @@ function layoutGroupFrames(
 
   for (let round = 0; round < 3; round++) {
     recomputeFrames();
-    separateGroupFrames({
-      groupIds,
-      frames,
-      halfGap: GROUP_GAP / 2,
-      maxIterations: 40,
-      translateGroup,
-      groupLocked,
-      lockedObstacles,
+    resolveRectCollisions(groupIds, frames, GROUP_GAP, 40, groupLocked, {
+      obstacles: lockedObstacles,
+      onMove: translateGroup,
     });
 
     for (const ungroupedId of ungroupedIds) {

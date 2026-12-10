@@ -6,6 +6,7 @@ import { type ReactNode, useState } from "react";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
@@ -369,12 +370,7 @@ export function RunStepTimeline({
     () => new Set(initial ? [initial] : []),
   );
   const toggle = (key: string) =>
-    setOpen((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setOpen((current) => toggleInSet(current, key));
   return (
     <RecordList variant="timeline" aria-label="Steps">
       {steps.map((step) => {

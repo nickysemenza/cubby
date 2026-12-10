@@ -50,6 +50,7 @@ import {
 } from "react";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Image } from "~/ui/domain/image";
 import { Button } from "~/ui/primitives/button";
 import { Separator } from "~/ui/primitives/separator";
@@ -73,15 +74,16 @@ import {
 } from "./dependency-graph-model";
 import {
   edgeHandlesBetween,
+  GraphDockButton,
   HiddenNodeHandles,
   pairKey,
   parallelEdgeGeometry,
 } from "./graph-flow-primitives";
-import { frameAroundMembers } from "./graph-layout-geometry";
 
 import "@xyflow/react/dist/style.css";
 import "./graph-canvas.css";
 import "./dependency-graph.css";
+import { frameAroundMembers } from "./graph-layout-geometry";
 
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 2.5;
@@ -734,30 +736,20 @@ function DependencyGraphDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="Pointer tool"
         >
-          <LazyTooltip content="Select tool">
-            <Button
-              variant={toolMode === "select" ? "secondary" : "ghost"}
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Select tool"
-              aria-pressed={toolMode === "select"}
-              onClick={() => onToolModeChange("select")}
-            >
-              <CursorIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
-          <LazyTooltip content="Pan tool">
-            <Button
-              variant={toolMode === "pan" ? "secondary" : "ghost"}
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Pan tool"
-              aria-pressed={toolMode === "pan"}
-              onClick={() => onToolModeChange("pan")}
-            >
-              <HandIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton
+            label="Select tool"
+            pressed={toolMode === "select"}
+            onClick={() => onToolModeChange("select")}
+          >
+            <CursorIcon aria-hidden />
+          </GraphDockButton>
+          <GraphDockButton
+            label="Pan tool"
+            pressed={toolMode === "pan"}
+            onClick={() => onToolModeChange("pan")}
+          >
+            <HandIcon aria-hidden />
+          </GraphDockButton>
         </fieldset>
 
         <Separator orientation="vertical" className="h-4" />
@@ -788,29 +780,13 @@ function DependencyGraphDock({
           className="m-0 flex items-center gap-0.5 border-0 p-0"
           aria-label="Zoom controls"
         >
-          <LazyTooltip content="Zoom out">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom out"
-              onClick={onZoomOut}
-            >
-              <MinusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Zoom out" onClick={onZoomOut}>
+            <MinusIcon aria-hidden />
+          </GraphDockButton>
           <ZoomPercentButton onResetZoom={onResetZoom} />
-          <LazyTooltip content="Zoom in">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Zoom in"
-              onClick={onZoomIn}
-            >
-              <PlusIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton label="Zoom in" onClick={onZoomIn}>
+            <PlusIcon aria-hidden />
+          </GraphDockButton>
           <LazyTooltip content="Fit all">
             <Button
               variant="ghost"
@@ -829,44 +805,29 @@ function DependencyGraphDock({
         <Separator orientation="vertical" className="h-4" />
 
         {hasOverrides ? (
-          <LazyTooltip content="Reset dragged positions">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              mobileSize="compact"
-              aria-label="Reset dragged positions"
-              onClick={onReorganize}
-            >
-              <ArrowsClockwiseIcon aria-hidden />
-            </Button>
-          </LazyTooltip>
+          <GraphDockButton
+            label="Reset dragged positions"
+            onClick={onReorganize}
+          >
+            <ArrowsClockwiseIcon aria-hidden />
+          </GraphDockButton>
         ) : null}
 
-        <LazyTooltip content={locked ? "Unlock nodes" : "Lock nodes"}>
-          <Button
-            variant={locked ? "secondary" : "ghost"}
-            size="icon-sm"
-            mobileSize="compact"
-            aria-label={locked ? "Unlock nodes" : "Lock nodes"}
-            aria-pressed={locked}
-            onClick={onToggleLock}
-          >
-            {locked ? <LockIcon aria-hidden /> : <LockOpenIcon aria-hidden />}
-          </Button>
-        </LazyTooltip>
+        <GraphDockButton
+          label={locked ? "Unlock nodes" : "Lock nodes"}
+          pressed={locked}
+          onClick={onToggleLock}
+        >
+          {locked ? <LockIcon aria-hidden /> : <LockOpenIcon aria-hidden />}
+        </GraphDockButton>
 
-        <LazyTooltip content={showMiniMap ? "Hide minimap" : "Show minimap"}>
-          <Button
-            variant={showMiniMap ? "secondary" : "ghost"}
-            size="icon-sm"
-            mobileSize="compact"
-            aria-label={showMiniMap ? "Hide minimap" : "Show minimap"}
-            aria-pressed={showMiniMap}
-            onClick={onToggleMiniMap}
-          >
-            <MapTrifoldIcon aria-hidden />
-          </Button>
-        </LazyTooltip>
+        <GraphDockButton
+          label={showMiniMap ? "Hide minimap" : "Show minimap"}
+          pressed={showMiniMap}
+          onClick={onToggleMiniMap}
+        >
+          <MapTrifoldIcon aria-hidden />
+        </GraphDockButton>
       </div>
     </Panel>
   );
@@ -1037,12 +998,7 @@ export function DependencyGraphCanvas({
 
   const handleToggleGroupCollapse = useCallback(
     (groupId: string) => {
-      setCollapsedGroups((old) => {
-        const next = new Set(old);
-        if (next.has(groupId)) next.delete(groupId);
-        else next.add(groupId);
-        return next;
-      });
+      setCollapsedGroups((old) => toggleInSet(old, groupId));
       triggerAnimation();
     },
     [triggerAnimation],

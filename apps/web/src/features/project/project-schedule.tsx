@@ -30,6 +30,7 @@ import {
 } from "~/features/schedule/schedule-grid";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Panel } from "~/ui/surfaces/panel";
@@ -275,12 +276,7 @@ export function ProjectScheduleListSlot({ search }: ListSlotProps) {
   );
   const seededImages = useMemo(() => seedProjectImages(projects), [projects]);
   const toggle = useCallback((id: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setCollapsed((current) => toggleInSet(current, id));
   }, []);
 
   if (query.isError)
@@ -333,12 +329,7 @@ export function ProjectScheduleDetail({
     [allRows, collapsed],
   );
   const toggle = useCallback((id: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setCollapsed((current) => toggleInSet(current, id));
   }, []);
 
   if (query.isError) {

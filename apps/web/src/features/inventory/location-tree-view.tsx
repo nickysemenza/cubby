@@ -8,6 +8,7 @@ import {
 } from "~/features/location/location-browser-model";
 import { LocationOutline } from "~/features/location/location-outline";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { SearchField } from "~/ui/forms/search-field";
 import { Button } from "~/ui/primitives/button";
@@ -36,19 +37,9 @@ function LocationTree({ data }: { data: LocationTreeNode[] }) {
   );
   const searching = Boolean(query.trim());
   const toggle = (id: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setExpanded((current) => toggleInSet(current, id));
   const toggleContents = (id: string) => {
-    setOpenContents((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setOpenContents((current) => toggleInSet(current, id));
     setExpanded((current) => new Set([...current, id]));
   };
 
