@@ -8,6 +8,7 @@ import {
   type TriageStatementKind,
 } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db/database";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import {
   createBankTriageJudge,
@@ -260,7 +261,153 @@ describe("runAiTriageFunnel", () => {
   });
 });
 
+/** Ports whose calls wait a macrotask, recording the most calls in flight at once. */
+function slowPorts(fail?: (subject: string) => Error | null) {
+  const fake = fakePorts();
+  let inFlight = 0;
+  const seen = { maxInFlight: 0 };
+  const ports: TriageFunnelPorts = {
+    ...fake.ports,
+    async call(feature, subject) {
+      inFlight += 1;
+      seen.maxInFlight = Math.max(seen.maxInFlight, inFlight);
+      try {
+        const error = fail?.(subject);
+        if (error) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return await fake.ports.call(feature, subject);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  return { ...fake, ports, seen };
+}
+
+const subjects = (count: number) =>
+  Array.from({ length: count }, (_, index) => `synthetic-subject-${index}`);
+
+describe("runAiTriageFunnel concurrency", () => {
+  it("keeps up to `concurrency` uncached questions in flight", async () => {
+    const { ports, calls, seen } = slowPorts();
+    const result = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: subjects(8),
+        keyFor: (subject) => subject,
+        concurrency: 4,
+      },
+      ports,
+    );
+    expect(calls).toHaveLength(8);
+    expect(seen.maxInFlight).toBeGreaterThan(1);
+    expect(seen.maxInFlight).toBeLessThanOrEqual(4);
+    expect(result.paidCalls).toBe(8);
+    expect(result.items.map((item) => item.key)).toEqual(subjects(8));
+    expect(result.items.every((item) => item.source === "model")).toBe(true);
+  });
+
+  it("never launches past the ceiling while calls are in flight", async () => {
+    const { ports, calls } = slowPorts();
+    const result = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: subjects(6),
+        keyFor: (subject) => subject,
+        maxCostMicros: 2_000,
+      },
+      ports,
+    );
+    expect(calls).toHaveLength(2);
+    expect(result.paidCalls).toBe(2);
+    expect(result.spentCostMicros).toBe(2_000);
+    expect(result.items.map((item) => item.source)).toEqual([
+      "model",
+      "model",
+      "over_budget",
+      "over_budget",
+      "over_budget",
+      "over_budget",
+    ]);
+  });
+
+  it("stops queued questions on a funding stop and keeps answers already paid", async () => {
+    const stopAt = "synthetic-subject-1";
+    const { ports, calls, stored } = slowPorts((subject) =>
+      subject === stopAt
+        ? new WorkDeferredError(
+            "Synthetic funding stop.",
+            new Date(0),
+            "provider_capacity",
+          )
+        : null,
+    );
+    await expect(
+      runAiTriageFunnel(
+        db,
+        {
+          feature: TRIAGE_STATEMENT_KIND_FEATURE,
+          items: subjects(6),
+          keyFor: (subject) => subject,
+          concurrency: 2,
+        },
+        ports,
+      ),
+    ).rejects.toBeInstanceOf(WorkDeferredError);
+    // Subject 0 ran beside the stopped call and was paid; nothing queued started.
+    expect(calls).toEqual(["synthetic-subject-0"]);
+    expect(stored.size).toBe(1);
+  });
+});
+
 describe("createBankTriageJudge", () => {
+  it("serves pre-warmed answers from memory with no query and no call", async () => {
+    let reads = 0;
+    const { ports, calls } = fakePorts();
+    const counting: TriageFunnelPorts = {
+      ...ports,
+      async readAnswers(hashes) {
+        reads += 1;
+        return ports.readAnswers(hashes);
+      },
+    };
+    const feature = TRIAGE_STATEMENT_KIND_FEATURE;
+    const prewarmed = new Map<string, unknown>([
+      [
+        `${feature.feature}:${feature.promptVersion}:kind-subject`,
+        answer("fee"),
+      ],
+    ]);
+    const judge = createBankTriageJudge(db, { ports: counting, prewarmed });
+    const budget = { maxCostMicros: 0, spentCostMicros: { value: 0 } };
+    expect((await judge.statementKind("kind-subject", budget))?.kind).toBe(
+      "fee",
+    );
+    expect(reads).toBe(0);
+    expect(calls).toEqual([]);
+    expect(budget.spentCostMicros.value).toBe(0);
+  });
+
+  it("remembers its own answers for the rest of the page", async () => {
+    let reads = 0;
+    const { ports, calls } = fakePorts();
+    const counting: TriageFunnelPorts = {
+      ...ports,
+      async readAnswers(hashes) {
+        reads += 1;
+        return ports.readAnswers(hashes);
+      },
+    };
+    const judge = createBankTriageJudge(db, { ports: counting });
+    const budget = { spentCostMicros: { value: 0 } };
+    await judge.statementKind("kind-subject", budget);
+    await judge.statementKind("kind-subject", budget);
+    expect(reads).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+
   it("answers each question through the shared budget until it is spent", async () => {
     const { ports } = fakePorts(700);
     const judge = createBankTriageJudge(db, { ports });

@@ -19,6 +19,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
+  loadBankReconcilePageCache,
   loadLiveEnrichedAccounts,
   reconcileBankTransaction,
   type ReconcileBankTransactionResult,
@@ -58,7 +59,11 @@ type HistoryOut = z.infer<typeof statementHistoryOut>;
  */
 export type HistoryReconcileOptions = Omit<
   NonNullable<Parameters<typeof reconcileBankTransaction>[2]>,
-  "actor" | "skipDownstream" | "preloadedAccounts" | "requireHistoricalAttach"
+  | "actor"
+  | "skipDownstream"
+  | "preloadedAccounts"
+  | "requireHistoricalAttach"
+  | "pageCache"
 >;
 
 /**
@@ -410,6 +415,8 @@ export async function acceptStatementHistory(
           : ("member" as const);
     const actorId = actor.agentId ?? actor.userId;
 
+    // One prefetch serves every head's reads; reconcile keeps it in step.
+    const pageCache = await loadBankReconcilePageCache(tx, heads);
     let attached = 0;
     const applied = await applyHistoryHeads(
       heads,
@@ -420,6 +427,7 @@ export async function acceptStatementHistory(
           skipDownstream: true,
           preloadedAccounts: roster,
           requireHistoricalAttach: head.ownershipConflict,
+          pageCache,
         }),
       async (_head, outcome) => {
         if (outcome.kind === "attached") attached++;

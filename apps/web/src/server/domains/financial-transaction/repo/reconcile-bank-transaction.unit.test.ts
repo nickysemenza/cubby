@@ -1,12 +1,24 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
+
+import type { Database } from "~/server/db/database";
 
 import {
   bankPurchaseReconcileNeeded,
+  buildBankReconcilePageCache,
   computeObservationAliasKey,
   decideBankCreateKind,
+  dismissOpenNeedsYou,
   evaluateBankDedup,
   evaluateBankRecordCurrentGuard,
+  merchantHistoryKind,
+  pageCacheAcceptingOwners,
+  pageCacheCandidates,
+  pageCacheNearby,
   resolveDeterministicBankAccount,
+  syncPageCacheAttached,
+  syncPageCacheCreated,
+  syncPageCacheRecord,
   validateTwinTransactionMerge,
   type BankAccountCandidate,
   type BankDedupCandidate,
@@ -1073,5 +1085,225 @@ describe("evaluateBankDedup deterministic upgrades", () => {
       candidate: twin,
       rule: "exact_twin",
     });
+  });
+});
+
+type PageHead = Parameters<typeof buildBankReconcilePageCache>[0][number];
+type RecordRow = Parameters<typeof syncPageCacheRecord>[1];
+type TransactionRow = Parameters<typeof syncPageCacheCreated>[2];
+
+describe("BankReconcilePageCache", () => {
+  const accountId = ACCOUNT_A.id;
+  const id = (n: number) =>
+    `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const head = (n: number, date: string): PageHead => ({
+    occurrenceId: id(n),
+    observationId: id(n),
+    accountId,
+    date,
+    amount: "2450",
+  });
+  /** A live, open, unbooked anchor observation that is its own event. */
+  const anchor = (n: number, date: string): RecordRow =>
+    fromPartial<RecordRow>({
+      id: id(n),
+      eventId: id(n),
+      currentObservationId: id(n),
+      source: "monarch",
+      statementDate: date,
+      providerAmount: -2450n,
+      batchId: id(900),
+      accountId: null,
+      acceptedTransactionId: null,
+      disposition: "open",
+      deletedAt: null,
+      retiredAt: null,
+      withdrawnAt: null,
+      supersededByEventId: null,
+    });
+  const transaction = (
+    n: number,
+    over: Partial<TransactionRow> = {},
+  ): TransactionRow =>
+    fromPartial<TransactionRow>({
+      id: id(n),
+      accountId,
+      amount: 2450n,
+      kind: "purchase",
+      status: "observed",
+      transactionDate: "2026-03-10",
+      postedDate: null,
+      merchant: null,
+      deletedAt: null,
+      ...over,
+    });
+  const book = (owner: RecordRow, tx: TransactionRow): RecordRow => ({
+    ...owner,
+    acceptedTransactionId: tx.id as RecordRow["acceptedTransactionId"],
+    accountId: accountId as RecordRow["accountId"],
+  });
+
+  it("shows a transaction created for one head to the next head as a candidate", () => {
+    const first = anchor(1, "2026-03-10");
+    const second = anchor(2, "2026-03-11");
+    const cache = buildBankReconcilePageCache(
+      [head(1, "2026-03-10"), head(2, "2026-03-11")],
+      { records: [first, second], nearbyObs: [first, second] },
+    );
+    const lookup = { accountId, amount: 2450n, date: "2026-03-11" };
+    expect(pageCacheCandidates(cache, lookup)).toEqual([]);
+
+    const created = transaction(101);
+    syncPageCacheCreated(cache, book(first, created), created);
+
+    expect(pageCacheCandidates(cache, lookup)).toEqual([created]);
+    expect(pageCacheAcceptingOwners(cache, [created.id])).toEqual([
+      book(first, created),
+    ]);
+    expect(cache.acceptingHeadsById.get(first.id)).toEqual(
+      book(first, created),
+    );
+    expect(cache.recordsById.get(first.id)?.acceptedTransactionId).toBe(
+      created.id,
+    );
+    expect(
+      pageCacheNearby(cache, {
+        ownerId: second.id,
+        providerAmount: second.providerAmount,
+        date: second.statementDate,
+      })?.observations.map((r) => r.acceptedTransactionId),
+    ).toEqual([created.id]);
+    // A key the page never read still goes to the database.
+    expect(
+      pageCacheCandidates(cache, { ...lookup, date: "2026-04-01" }),
+    ).toBeNull();
+    expect(pageCacheCandidates(cache, { ...lookup, amount: -2450n })).toEqual(
+      [],
+    );
+  });
+
+  it("books an attached owner on a prefetched candidate only", () => {
+    const owner = anchor(1, "2026-03-10");
+    const existing = transaction(101);
+    const cache = buildBankReconcilePageCache([head(1, "2026-03-10")], {
+      records: [owner],
+      candidateTxs: [existing],
+    });
+    expect(pageCacheAcceptingOwners(cache, [existing.id])).toEqual([]);
+
+    syncPageCacheAttached(cache, book(owner, existing), existing.id);
+    expect(pageCacheAcceptingOwners(cache, [existing.id])).toEqual([
+      book(owner, existing),
+    ]);
+
+    const unread = transaction(102);
+    syncPageCacheAttached(cache, book(owner, unread), unread.id);
+    expect(pageCacheAcceptingOwners(cache, [unread.id])).toBeNull();
+  });
+
+  it("drops an ignored event from later heads' nearby peers", () => {
+    const own = anchor(1, "2026-03-10");
+    const peer = anchor(2, "2026-03-11");
+    const cache = buildBankReconcilePageCache([head(1, "2026-03-10")], {
+      records: [own],
+      nearbyObs: [own, peer],
+      nearbyOwners: [own, peer],
+    });
+    const nearby = () =>
+      pageCacheNearby(cache, {
+        ownerId: own.id,
+        providerAmount: own.providerAmount,
+        date: own.statementDate,
+      });
+    expect(nearby()?.owners).toEqual([peer]);
+
+    syncPageCacheRecord(cache, { ...peer, disposition: "ignored" });
+    expect(nearby()).toEqual({
+      observations: [{ ...peer, disposition: "ignored" }],
+      owners: [],
+    });
+  });
+
+  it("skips the NeedsYou UPDATE for a page record with no open question", async () => {
+    const dismissed: string[] = [];
+    const dismiss = async (_db: Database, entity: string, recordId: string) => {
+      dismissed.push(`${entity}:${recordId}`);
+      return 1;
+    };
+    const db = fromPartial<Database>({});
+    const cache = buildBankReconcilePageCache(
+      [head(1, "2026-03-10"), head(2, "2026-03-11")],
+      { openNeedsYouRecordIds: [id(1)] },
+    );
+
+    await dismissOpenNeedsYou(db, id(2), cache, dismiss);
+    expect(dismissed).toEqual([]);
+
+    await dismissOpenNeedsYou(db, id(1), cache, dismiss);
+    expect(dismissed).toEqual([`sourceTransactionRecord:${id(1)}`]);
+    expect(cache.openNeedsYouRecordIds.has(id(1))).toBe(false);
+    await dismissOpenNeedsYou(db, id(1), cache, dismiss);
+    expect(dismissed).toHaveLength(1);
+
+    // Outside the page, or without a page, the UPDATE always runs.
+    await dismissOpenNeedsYou(db, id(3), cache, dismiss);
+    await dismissOpenNeedsYou(db, id(2), undefined, dismiss);
+    expect(dismissed).toEqual([
+      `sourceTransactionRecord:${id(1)}`,
+      `sourceTransactionRecord:${id(3)}`,
+      `sourceTransactionRecord:${id(2)}`,
+    ]);
+  });
+
+  it("aggregates merchant history by kind and direction", () => {
+    expect(merchantHistoryKind([], 2450n)).toBeNull();
+    expect(
+      merchantHistoryKind([{ kind: "purchase", direction: 1 }], 2450n),
+    ).toBe("purchase");
+    expect(
+      merchantHistoryKind(
+        [
+          { kind: "purchase", direction: 1 },
+          { kind: "fee", direction: 1 },
+        ],
+        2450n,
+      ),
+    ).toBe("mixed");
+    const purchaseAndRefund = [
+      { kind: "purchase", direction: 1 },
+      { kind: "refund", direction: -1 },
+    ] as const;
+    expect(merchantHistoryKind(purchaseAndRefund, 2450n)).toBe("purchase");
+    expect(merchantHistoryKind(purchaseAndRefund, -2450n)).toBe("refund");
+    expect(merchantHistoryKind(purchaseAndRefund, 0n)).toBe("mixed");
+    expect(merchantHistoryKind([{ kind: "fee", direction: 0 }], -2450n)).toBe(
+      "fee",
+    );
+  });
+
+  it("adds a created transaction to merchant history the page already read", () => {
+    const owner = anchor(1, "2026-03-10");
+    const cache = buildBankReconcilePageCache([head(1, "2026-03-10")], {
+      records: [owner],
+      merchantHistory: new Map([
+        ["pinecone coffee", [{ kind: "purchase", direction: 1 }]],
+      ]),
+    });
+    const refund = transaction(101, {
+      merchant: "  Pinecone   COFFEE ",
+      kind: "refund",
+      amount: -2450n,
+    });
+    syncPageCacheCreated(cache, book(owner, refund), refund);
+    expect(
+      merchantHistoryKind(cache.merchantHistory.get("pinecone coffee")!, -1n),
+    ).toBe("refund");
+    expect(
+      merchantHistoryKind(cache.merchantHistory.get("pinecone coffee")!, 0n),
+    ).toBe("mixed");
+
+    const other = transaction(102, { merchant: "Cedar Market" });
+    syncPageCacheCreated(cache, book(owner, other), other);
+    expect(cache.merchantHistory.has("cedar market")).toBe(false);
   });
 });

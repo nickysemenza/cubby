@@ -3,7 +3,11 @@ import {
   systemActor,
   type ActorContext,
 } from "@cubby/schemas/context";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import type {
   DrainStatementHistoryInput,
   statementHistoryOut,
@@ -11,7 +15,10 @@ import type {
 import type { z } from "zod";
 
 import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
-import { createBankTriageJudge } from "~/server/ai/triage-funnel";
+import {
+  createBankTriageJudge,
+  prewarmFinanceTriagePage,
+} from "~/server/ai/triage-funnel";
 import type { Database } from "~/server/db";
 import { backfillOpenSourceRecordAccountIds } from "~/server/domains/financial-account/repo/financial-account";
 import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
@@ -111,24 +118,30 @@ export function drainStopAfterPage(
 export type DrainPageDependencies = {
   transaction: typeof withDrainTransaction;
   lockRun: typeof lockDrainRun;
+  /** Reads the Run outside the page transaction, before the money lock. */
+  readRun: typeof lockDrainRun;
   readProgress: typeof readDrainProgress;
   saveRun: typeof saveDrainRun;
   snapshotLedger: typeof snapshotExpenseLedger;
   loadRules: (db: Database) => ReturnType<typeof loadActiveStandingRules>;
   acceptPage: typeof acceptStatementHistory;
   judge: typeof createBankTriageJudge;
+  prewarm: typeof prewarmFinanceTriagePage;
   enqueue: typeof enqueueBackgroundJob;
 };
 
 const drainPageDependencies: DrainPageDependencies = {
   transaction: withDrainTransaction,
   lockRun: lockDrainRun,
+  // Outside a transaction the row lock ends with the statement: a plain read.
+  readRun: lockDrainRun,
   readProgress: readDrainProgress,
   saveRun: saveDrainRun,
   snapshotLedger: snapshotExpenseLedger,
   loadRules: (db) => loadActiveStandingRules(db, "finance"),
   acceptPage: acceptStatementHistory,
   judge: createBankTriageJudge,
+  prewarm: prewarmFinanceTriagePage,
   enqueue: enqueueBackgroundJob,
 };
 
@@ -200,11 +213,42 @@ export async function startStatementHistoryDrain(
 class PriorExpensesChanged extends Error {}
 
 /**
+ * Answer the page's AI questions before the money lock: only for a running
+ * AI drain still on this page with budget left. Returns the answers for the
+ * page's judge and what the pre-warm spent, or null when it did not run.
+ */
+async function prewarmDrainPage(
+  db: Database,
+  runId: RunId,
+  page: number,
+  deps: DrainPageDependencies,
+): Promise<{ prewarmed: Map<string, unknown>; spentMicros: number } | null> {
+  const run = await deps.readRun(db, runId);
+  if (!run || run.progress.pagesCompleted !== page) return null;
+  const { input, progress } = run;
+  if (!input.ai || progress.aiCostMicros >= input.maxCostMicros) return null;
+  const spent = { value: progress.aiCostMicros };
+  const prewarmed = await deps.prewarm(db, {
+    accountId: input.accountId,
+    from: input.from,
+    to: input.to,
+    after: progress.nextAfter,
+    standingRules: await deps.loadRules(db),
+    maxCostMicros: input.maxCostMicros,
+    spentCostMicros: spent,
+    runId,
+  });
+  return { prewarmed, spentMicros: spent.value - progress.aiCostMicros };
+}
+
+/**
  * One 100-head page under the money lock: snapshot the live Expense ledger,
  * accept the page with active finance standing rules (and the AI judge when
  * the drain allows it), snapshot again and fold the counters into the Run in
- * the same transaction. A change to any pre-existing live Expense rolls the
- * page back and stops the drain for review. A stale or duplicate message is
+ * the same transaction. An AI drain answers the page's kind and payment-app
+ * questions first, outside the lock, so the judge serves them from memory and
+ * the lock holds no model latency; that spend joins the page's budget. A
+ * change to any pre-existing live Expense rolls the page back and stops the drain for review. A stale or duplicate message is
  * dropped.
  */
 export async function executeDrainStatementHistoryPage(
@@ -213,6 +257,7 @@ export async function executeDrainStatementHistoryPage(
   deps: DrainPageDependencies = drainPageDependencies,
 ): Promise<void> {
   const runId = parseEntityId("run", message.runId);
+  const warmed = await prewarmDrainPage(db, runId, message.page, deps);
   let result: {
     progress: DrainRunProgress;
     stop: DrainStopReason | "completed" | null;
@@ -224,12 +269,22 @@ export async function executeDrainStatementHistoryPage(
       const { input, progress } = run;
       const budget = {
         maxCostMicros: input.maxCostMicros,
-        spentCostMicros: { value: progress.aiCostMicros },
+        spentCostMicros: {
+          value: progress.aiCostMicros + (warmed?.spentMicros ?? 0),
+        },
       };
       const options: HistoryReconcileOptions = {
         standingRules: await deps.loadRules(tx),
         ...(input.ai
-          ? { aiTriage: { judge: deps.judge(db, { runId }), budget } }
+          ? {
+              aiTriage: {
+                judge: deps.judge(db, {
+                  runId,
+                  ...(warmed ? { prewarmed: warmed.prewarmed } : {}),
+                }),
+                budget,
+              },
+            }
           : {}),
       };
       const dates = {

@@ -73,14 +73,26 @@ const snap = (priorDigest: string, totalMinor = 10_000n): LedgerSnapshot => ({
 function memoryDrain(options: {
   snapshots: LedgerSnapshot[];
   page: typeof page;
+  input?: DrainRunInput;
+  /** What the pre-warm spends on the shared counter. */
+  prewarmSpend?: number;
 }) {
-  let committed = { input, progress, status: "running" as string };
+  let committed = {
+    input: options.input ?? input,
+    progress,
+    status: "running" as string,
+  };
   const saves: { progress: DrainRunProgress; status?: string }[] = [];
   const enqueued: unknown[] = [];
   const selectors: unknown[] = [];
+  /** The order the page reached the pre-warm, the transaction and the judge. */
+  const events: string[] = [];
+  const judged: { prewarmed?: Map<string, unknown> }[] = [];
+  const prewarmed = new Map<string, unknown>([["synthetic:v1:subject", {}]]);
   let working = committed;
   const deps: DrainPageDependencies = {
     transaction: async (_db, work) => {
+      events.push("transaction");
       working = { ...committed };
       const value = await work(pageTransaction);
       committed = working;
@@ -89,6 +101,10 @@ function memoryDrain(options: {
     lockRun: async () =>
       working.status === "running"
         ? { input: working.input, progress: working.progress }
+        : null,
+    readRun: async () =>
+      committed.status === "running"
+        ? { input: committed.input, progress: committed.progress }
         : null,
     readProgress: async () => committed.progress,
     saveRun: async (_db, _runId, saved, status) => {
@@ -102,13 +118,31 @@ function memoryDrain(options: {
       selectors.push(selector);
       return options.page;
     },
-    judge: () => ({}) as ReturnType<DrainPageDependencies["judge"]>,
+    judge: (_db, context) => {
+      events.push("judge");
+      judged.push({ prewarmed: context?.prewarmed });
+      return {} as ReturnType<DrainPageDependencies["judge"]>;
+    },
+    prewarm: async (_db, request) => {
+      events.push("prewarm");
+      request.spentCostMicros.value += options.prewarmSpend ?? 0;
+      return prewarmed;
+    },
     enqueue: async (job) => {
       enqueued.push(job);
       return true;
     },
   };
-  return { deps, saves, enqueued, selectors, committed: () => committed };
+  return {
+    deps,
+    saves,
+    enqueued,
+    selectors,
+    events,
+    judged,
+    prewarmed,
+    committed: () => committed,
+  };
 }
 
 describe("drain policy", () => {
@@ -208,6 +242,34 @@ describe("executeDrainStatementHistoryPage", () => {
     expect(drain.selectors).toEqual([]);
     expect(drain.saves).toEqual([]);
     expect(drain.enqueued).toEqual([]);
+  });
+
+  it("pre-warms AI answers before the page transaction and books their spend", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("same"), snap("same")],
+      page,
+      prewarmSpend: 3_000,
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    expect(drain.events).toEqual(["prewarm", "transaction", "judge"]);
+    expect(drain.judged).toEqual([{ prewarmed: drain.prewarmed }]);
+    expect(drain.committed().progress.aiCostMicros).toBe(3_000);
+  });
+
+  it("skips the pre-warm when the drain runs without AI", async () => {
+    const drain = memoryDrain({
+      snapshots: [snap("same"), snap("same")],
+      page,
+      input: { ...input, ai: false },
+      prewarmSpend: 3_000,
+    });
+
+    await executeDrainStatementHistoryPage(db, message, drain.deps);
+
+    expect(drain.events).toEqual(["transaction"]);
+    expect(drain.committed().progress.aiCostMicros).toBe(0);
   });
 
   it("completes the Run when the selection ends", async () => {

@@ -4,6 +4,7 @@ import {
   financialTransactionKind,
   type FinancialTransactionKind,
 } from "@cubby/schemas/financial-transaction";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
   type FinancialTransactionId,
@@ -31,6 +32,7 @@ import {
   ne,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
@@ -66,7 +68,10 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
-import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import {
+  needsYouQuestion,
+  needsYouQuestionStatus,
+} from "~/server/db/tables/needs-you";
 import {
   computeBipartiteCopyMatches,
   isZeroAmountStatementRow,
@@ -198,6 +203,11 @@ export type ReconcileBankTransactionOptions = {
    */
   standingRules?: readonly StandingRuleRecord[];
   aiTriage?: BankAiTriage;
+  /**
+   * The page prefetch from {@link loadBankReconcilePageCache}, shared by every
+   * head of one statement history page and kept in step with its writes.
+   */
+  pageCache?: BankReconcilePageCache;
 };
 
 export type ReconcileBankTransactionResult =
@@ -1176,47 +1186,698 @@ async function loadHistoricalAliasTargets(
   return new Set(rows.map((r) => r.transactionId));
 }
 
+/** One distinct kind a merchant's live transactions carry, by money direction. */
+type MerchantHistoryEntry = {
+  kind: FinancialTransactionKind;
+  /** Sign of `amountMinor`: 1 money out, -1 money in, 0 zero. */
+  direction: number;
+};
+
+const amountDirection = (amountMinor: bigint): number =>
+  amountMinor > 0n ? 1 : amountMinor < 0n ? -1 : 0;
+
+const voidTransaction = sqlEnumConstant(
+  financialTransactionStatus,
+  financialTransactionStatus.enum.void,
+);
+
+/**
+ * The distinct kinds and directions of live transactions per merchant key.
+ * Every requested key gets an entry, empty when no transaction carries it.
+ * The SQL key is `statementMerchantKey`'s twin, so the live non-transfer arm
+ * reads `FinancialTransaction_merchant_key_idx`.
+ */
+async function loadMerchantHistory(
+  tx: Database,
+  keys: readonly string[],
+): Promise<Map<string, MerchantHistoryEntry[]>> {
+  const history = new Map(
+    keys.map((key): [string, MerchantHistoryEntry[]] => [key, []]),
+  );
+  if (keys.length === 0) return history;
+  const keyList = sql.join(
+    keys.map((key) => sql`${key}`),
+    sql`, `,
+  );
+  // UNION ALL, not OR: the partial index covers only rows outside a transfer.
+  const arm = (transfer: SQL) => sql`
+    SELECT btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) AS "merchantKey",
+      ft.kind,
+      CASE WHEN ft."amountMinor" > 0 THEN 1 WHEN ft."amountMinor" < 0 THEN -1 ELSE 0 END AS direction
+    FROM "FinancialTransaction" ft
+    WHERE ${notDeleted("ft")}
+      AND ft.merchant IS NOT NULL
+      AND ${transfer}
+      AND ft.status <> ${voidTransaction}
+      AND btrim(regexp_replace(lower(ft.merchant), '\\s+', ' ', 'g')) IN (${keyList})`;
+  const { rows } = await repositoryQueries(tx).execute<{
+    merchantKey: string;
+    kind: FinancialTransactionKind;
+    direction: number;
+  }>(sql`
+    SELECT DISTINCT "merchantKey", kind, direction FROM (
+      ${arm(sql`ft."ledgerTransferId" IS NULL`)}
+      UNION ALL
+      ${arm(sql`ft."ledgerTransferId" IS NOT NULL`)}
+    ) history`);
+  for (const row of rows) {
+    history
+      .get(row.merchantKey)
+      ?.push({ kind: row.kind, direction: Number(row.direction) });
+  }
+  return history;
+}
+
+/**
+ * The kind a merchant's history votes for a row moving `amountMinor`: its one
+ * kind, `mixed`, or null. Opposite-direction history does not vote.
+ */
+export function merchantHistoryKind(
+  entries: readonly MerchantHistoryEntry[],
+  amountMinor: bigint,
+): FinancialTransactionKind | "mixed" | null {
+  const direction = amountDirection(amountMinor);
+  const kinds = new Set(
+    entries
+      .filter(
+        (entry) =>
+          direction === 0 ||
+          entry.direction === 0 ||
+          entry.direction === direction,
+      )
+      .map((entry) => entry.kind),
+  );
+  if (kinds.size === 0) return null;
+  return kinds.size > 1 ? "mixed" : [...kinds][0]!;
+}
+
 async function loadMerchantHistoryKind(
   tx: Database,
   merchant: string | null,
   amountMinor: bigint,
-  excludeTransactionId: string | null,
+  pageCache: BankReconcilePageCache | undefined,
 ): Promise<FinancialTransactionKind | "mixed" | null> {
-  if (!merchant || !merchant.trim()) return null;
-  const targetKey = statementMerchantKey(merchant);
-  if (!targetKey) return null;
-  const q = repositoryQueries(tx);
-  const rows = await q
-    .select({
-      id: financialTransaction.id,
-      kind: financialTransaction.kind,
-      amount: financialTransaction.amount,
-      merchant: financialTransaction.merchant,
-    })
-    .from(financialTransaction)
-    .where(
-      and(
-        notDeleted(financialTransaction),
-        ne(financialTransaction.status, "void"),
-        sql`${financialTransaction.merchant} IS NOT NULL`,
-      ),
-    )
-    .limit(500);
+  const key = merchant ? statementMerchantKey(merchant) : "";
+  if (!key) return null;
+  const entries =
+    pageCache?.merchantHistory.get(key) ??
+    (await loadMerchantHistory(tx, [key])).get(key) ??
+    [];
+  return merchantHistoryKind(entries, amountMinor);
+}
 
-  const direction = amountMinor > 0n ? 1 : amountMinor < 0n ? -1 : 0;
-  const kinds = new Set<FinancialTransactionKind>();
-  for (const row of rows) {
-    if (excludeTransactionId && row.id === excludeTransactionId) continue;
-    if (!row.merchant || statementMerchantKey(row.merchant) !== targetKey) {
-      continue;
-    }
-    const rowDir = row.amount > 0n ? 1 : row.amount < 0n ? -1 : 0;
-    if (direction !== 0 && rowDir !== 0 && rowDir !== direction) continue;
-    kinds.add(row.kind);
+type FinancialTransactionRow = typeof financialTransaction.$inferSelect;
+type DecisionRow = typeof decision.$inferSelect;
+type ImportDateKind = (typeof transactionImport.$inferSelect)["dateKind"];
+
+/** One head a statement history page reconciles. */
+type BankReconcilePageHead = {
+  occurrenceId: string;
+  observationId: string;
+  accountId: string;
+  date: string;
+  /** Absolute provider amount in minor units. */
+  amount: string;
+};
+
+/**
+ * What one statement history page reads before it reconciles its heads, so
+ * each head reads memory instead of Neon. Every lookup answers only a key the
+ * page prefetched and otherwise falls back to the database, and every write
+ * the page makes to a cached row is mirrored here before the next head reads.
+ */
+export type BankReconcilePageCache = {
+  /** Head observations and events and every observation of those events, deleted included. */
+  recordsById: Map<string, SourceRecordRow>;
+  /** Every observation of each head's event, deleted included. */
+  eventObservationsByEventId: Map<string, SourceRecordRow[]>;
+  decisionSubjects: ReadonlySet<string>;
+  /** Decisions by subject and identity decisions by `other`, ranked `at desc, id desc`. */
+  decisionsByKey: Map<string, { rank: number; row: DecisionRow }[]>;
+  dateKindByBatchId: Map<string, ImportDateKind>;
+  /** Records whose open NeedsYou questions the page read. */
+  needsYouScope: ReadonlySet<string>;
+  openNeedsYouRecordIds: Set<string>;
+  /** `accountId:absAmount:date` of every head whose candidates were read. */
+  candidateKeys: ReadonlySet<string>;
+  candidatesByAccountAmount: Map<string, FinancialTransactionRow[]>;
+  /** Live event anchors booking each candidate, for every candidate read. */
+  acceptingOwnersByTxId: Map<string, SourceRecordRow[]>;
+  /** Current observations of accepting owners; null when deleted or gone. */
+  acceptingHeadsById: Map<string, SourceRecordRow | null>;
+  /** `absAmount:date` of every head whose nearby observations were read. */
+  nearbyKeys: ReadonlySet<string>;
+  nearbyObsByAmount: Map<string, SourceRecordRow[]>;
+  /** Unretired, unwithdrawn, unsuperseded anchors of the nearby observations. */
+  nearbyOwnersById: Map<string, SourceRecordRow>;
+  merchantHistory: Map<string, MerchantHistoryEntry[]>;
+};
+
+type BankReconcilePageRows = {
+  records: readonly SourceRecordRow[];
+  /** Ordered `at desc, id desc`. */
+  decisions: readonly DecisionRow[];
+  openNeedsYouRecordIds: readonly string[];
+  candidateTxs: readonly FinancialTransactionRow[];
+  acceptingOwners: readonly SourceRecordRow[];
+  acceptingHeads: readonly SourceRecordRow[];
+  nearbyObs: readonly SourceRecordRow[];
+  nearbyOwners: readonly SourceRecordRow[];
+  imports: readonly { id: string; dateKind: ImportDateKind }[];
+  merchantHistory: Map<string, MerchantHistoryEntry[]>;
+};
+
+const absMinor = (amount: bigint): string =>
+  (amount < 0n ? -amount : amount).toString();
+
+const withinDates = (date: string | null, min: string, max: string) =>
+  date !== null && date >= min && date <= max;
+
+function pushTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function pageDecisionSubjects(
+  heads: readonly BankReconcilePageHead[],
+): string[] {
+  return [
+    ...new Set(
+      heads.flatMap((head) => [
+        `bank:${head.occurrenceId}`,
+        `sourceTransactionRecord:${head.occurrenceId}`,
+        `sourceTransactionRecord:${head.observationId}`,
+      ]),
+    ),
+  ];
+}
+
+/** Indexes one page's prefetched rows; pure so the page's reads are testable. */
+export function buildBankReconcilePageCache(
+  heads: readonly BankReconcilePageHead[],
+  rows: Partial<BankReconcilePageRows>,
+): BankReconcilePageCache {
+  const recordsById = new Map<string, SourceRecordRow>(
+    (rows.records ?? []).map((r) => [r.id, r]),
+  );
+  const eventObservationsByEventId = new Map(
+    heads.map((head): [string, SourceRecordRow[]] => [head.occurrenceId, []]),
+  );
+  for (const record of rows.records ?? []) {
+    eventObservationsByEventId.get(record.eventId)?.push(record);
   }
-  if (kinds.size === 0) return null;
-  if (kinds.size > 1) return "mixed";
-  return [...kinds][0]!;
+
+  const decisionsByKey: BankReconcilePageCache["decisionsByKey"] = new Map();
+  for (const [rank, row] of (rows.decisions ?? []).entries()) {
+    pushTo(decisionsByKey, row.subject, { rank, row });
+    if (row.channel === "identity" && row.other && row.other !== row.subject) {
+      pushTo(decisionsByKey, row.other, { rank, row });
+    }
+  }
+
+  const importById = new Map(
+    (rows.imports ?? []).map((row) => [row.id, row.dateKind]),
+  );
+  const dateKindByBatchId = new Map<string, ImportDateKind>();
+  for (const head of heads) {
+    const batchId = recordsById.get(head.observationId)?.batchId;
+    if (batchId) {
+      dateKindByBatchId.set(batchId, importById.get(batchId) ?? "unknown");
+    }
+  }
+
+  const candidatesByAccountAmount: BankReconcilePageCache["candidatesByAccountAmount"] =
+    new Map();
+  const acceptingOwnersByTxId = new Map<string, SourceRecordRow[]>();
+  for (const candidate of rows.candidateTxs ?? []) {
+    pushTo(
+      candidatesByAccountAmount,
+      `${candidate.accountId}:${candidate.amount}`,
+      candidate,
+    );
+    acceptingOwnersByTxId.set(candidate.id, []);
+  }
+  const acceptingHeadsById = new Map<string, SourceRecordRow | null>();
+  for (const owner of rows.acceptingOwners ?? []) {
+    if (owner.acceptedTransactionId) {
+      pushTo(acceptingOwnersByTxId, owner.acceptedTransactionId, owner);
+    }
+    if (owner.currentObservationId) {
+      acceptingHeadsById.set(owner.currentObservationId, null);
+    }
+  }
+  for (const head of rows.acceptingHeads ?? []) {
+    acceptingHeadsById.set(head.id, head);
+  }
+
+  const nearbyObsByAmount = new Map<string, SourceRecordRow[]>();
+  for (const observation of rows.nearbyObs ?? []) {
+    pushTo(
+      nearbyObsByAmount,
+      absMinor(observation.providerAmount),
+      observation,
+    );
+  }
+
+  return {
+    recordsById,
+    eventObservationsByEventId,
+    decisionSubjects: new Set(pageDecisionSubjects(heads)),
+    decisionsByKey,
+    dateKindByBatchId,
+    needsYouScope: new Set(
+      heads.flatMap((head) => [head.occurrenceId, head.observationId]),
+    ),
+    openNeedsYouRecordIds: new Set(rows.openNeedsYouRecordIds ?? []),
+    candidateKeys: new Set(
+      heads.map((head) => `${head.accountId}:${head.amount}:${head.date}`),
+    ),
+    candidatesByAccountAmount,
+    acceptingOwnersByTxId,
+    acceptingHeadsById,
+    nearbyKeys: new Set(heads.map((head) => `${head.amount}:${head.date}`)),
+    nearbyObsByAmount,
+    nearbyOwnersById: new Map(
+      (rows.nearbyOwners ?? []).map((owner) => [owner.id, owner]),
+    ),
+    merchantHistory: rows.merchantHistory ?? new Map(),
+  };
+}
+
+/**
+ * Prefetches everything {@link reconcileBankTransaction} reads per head for a
+ * whole statement history page in two batched rounds, instead of a dozen
+ * round trips per head.
+ */
+export async function loadBankReconcilePageCache(
+  tx: Database,
+  heads: readonly BankReconcilePageHead[],
+): Promise<BankReconcilePageCache> {
+  if (heads.length === 0) return buildBankReconcilePageCache(heads, {});
+  const q = repositoryQueries(tx);
+  const recordId = (id: string) => parseEntityId("sourceTransactionRecord", id);
+  const occurrenceIds = [...new Set(heads.map((h) => h.occurrenceId))].map(
+    recordId,
+  );
+  const recordIds = [
+    ...new Set(heads.flatMap((h) => [h.occurrenceId, h.observationId])),
+  ].map(recordId);
+  const subjects = pageDecisionSubjects(heads);
+  const pageHeads = sql`jsonb_to_recordset(${JSON.stringify(
+    heads.map(({ accountId, date, amount }) => ({ accountId, date, amount })),
+  )}::jsonb) AS h("accountId" uuid, date date, amount bigint)`;
+  const window = sql`${POSTING_WINDOW_DAYS}::int`;
+  const stEntity = "sourceTransactionRecord";
+
+  const [records, decisions, openQuestions, candidateTxs, nearbyObs] =
+    await Promise.all([
+      // includes-deleted: the current-row guard inspects deletedAt.
+      q
+        .select()
+        .from(sourceTransactionRecord)
+        .where(
+          or(
+            inArray(sourceTransactionRecord.id, recordIds),
+            inArray(sourceTransactionRecord.eventId, occurrenceIds),
+          ),
+        ),
+      q
+        .select()
+        .from(decision)
+        .where(
+          or(
+            inArray(decision.subject, subjects),
+            and(
+              eq(decision.channel, "identity"),
+              inArray(decision.other, subjects),
+            ),
+          ),
+        )
+        .orderBy(desc(decision.at), desc(decision.id)),
+      q
+        .select({
+          primaryEntity: needsYouQuestion.primaryEntity,
+          primaryEntityId: needsYouQuestion.primaryEntityId,
+          secondaryEntity: needsYouQuestion.secondaryEntity,
+          secondaryEntityId: needsYouQuestion.secondaryEntityId,
+        })
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+            or(
+              and(
+                eq(needsYouQuestion.primaryEntity, stEntity),
+                inArray(needsYouQuestion.primaryEntityId, recordIds),
+              ),
+              and(
+                eq(needsYouQuestion.secondaryEntity, stEntity),
+                inArray(needsYouQuestion.secondaryEntityId, recordIds),
+              ),
+            ),
+          ),
+        ),
+      q
+        .select()
+        .from(financialTransaction)
+        .where(
+          and(
+            notDeleted(financialTransaction),
+            ne(financialTransaction.status, "void"),
+            sql`EXISTS (SELECT 1 FROM ${pageHeads}
+              WHERE ${financialTransaction.accountId} = h."accountId"
+                AND ${financialTransaction.amount} IN (h.amount, -h.amount)
+                AND (${financialTransaction.transactionDate} BETWEEN h.date - ${window} AND h.date + ${window}
+                  OR ${financialTransaction.postedDate} BETWEEN h.date - ${window} AND h.date + ${window}))`,
+          ),
+        ),
+      q
+        .select()
+        .from(sourceTransactionRecord)
+        .where(
+          and(
+            notDeleted(sourceTransactionRecord),
+            sql`EXISTS (SELECT 1 FROM ${pageHeads}
+              WHERE ${sourceTransactionRecord.providerAmount} IN (h.amount, -h.amount)
+                AND ${sourceTransactionRecord.statementDate} BETWEEN h.date - ${window} AND h.date + ${window})`,
+          ),
+        ),
+    ]);
+
+  const headObservations = heads.flatMap((head) => {
+    const row = records.find((r) => r.id === head.observationId);
+    return row ? [row] : [];
+  });
+  const batchIds = [...new Set(headObservations.map((r) => r.batchId))];
+  const merchantKeys = [
+    ...new Set(
+      headObservations.flatMap((r) =>
+        r.merchant ? [statementMerchantKey(r.merchant)] : [],
+      ),
+    ),
+  ].filter((key) => key.length > 0);
+  const candidateIds = candidateTxs.map((c) => c.id);
+  const candidateIdList = sql.join(
+    candidateIds.map((id) => sql`${id}`),
+    sql`, `,
+  );
+  const nearbyEventIds = [...new Set(nearbyObs.map((r) => r.eventId))];
+
+  const [acceptingOwners, acceptingHeads, nearbyOwners, imports, history] =
+    await Promise.all([
+      candidateIds.length > 0
+        ? // includes-deleted: anchor event lifecycle uses retiredAt.
+          q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(
+              and(
+                inArray(
+                  sourceTransactionRecord.acceptedTransactionId,
+                  candidateIds,
+                ),
+                eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+                isNull(sourceTransactionRecord.retiredAt),
+              ),
+            )
+        : Promise.resolve([]),
+      candidateIds.length > 0
+        ? q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(
+              and(
+                notDeleted(sourceTransactionRecord),
+                sql`${sourceTransactionRecord.id} IN (
+                  SELECT o."currentObservationId" FROM "SourceTransactionRecord" o
+                  WHERE o."acceptedTransactionId" IN (${candidateIdList})
+                    AND o.id = o."eventId" AND o."retiredAt" IS NULL)`,
+              ),
+            )
+        : Promise.resolve([]),
+      nearbyEventIds.length > 0
+        ? // includes-deleted: anchor event lifecycle uses retiredAt.
+          q
+            .select()
+            .from(sourceTransactionRecord)
+            .where(
+              and(
+                inArray(sourceTransactionRecord.id, nearbyEventIds),
+                eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+                isNull(sourceTransactionRecord.retiredAt),
+                isNull(sourceTransactionRecord.withdrawnAt),
+                isNull(sourceTransactionRecord.supersededByEventId),
+              ),
+            )
+        : Promise.resolve([]),
+      batchIds.length > 0
+        ? q
+            .select({
+              id: transactionImport.id,
+              dateKind: transactionImport.dateKind,
+            })
+            .from(transactionImport)
+            .where(
+              and(
+                inArray(transactionImport.id, batchIds),
+                notDeleted(transactionImport),
+              ),
+            )
+        : Promise.resolve([]),
+      loadMerchantHistory(tx, merchantKeys),
+    ]);
+
+  return buildBankReconcilePageCache(heads, {
+    records,
+    decisions,
+    openNeedsYouRecordIds: openQuestions.flatMap((question) => [
+      ...(question.primaryEntity === stEntity
+        ? [question.primaryEntityId]
+        : []),
+      ...(question.secondaryEntity === stEntity && question.secondaryEntityId
+        ? [question.secondaryEntityId]
+        : []),
+    ]),
+    candidateTxs,
+    acceptingOwners,
+    acceptingHeads,
+    nearbyObs,
+    nearbyOwners,
+    imports,
+    merchantHistory: history,
+  });
+}
+
+/** The page's decisions for `subjects`, or null when it did not read them all. */
+function pageCacheDecisions(
+  cache: BankReconcilePageCache,
+  subjects: readonly string[],
+): DecisionRow[] | null {
+  if (!subjects.every((subject) => cache.decisionSubjects.has(subject))) {
+    return null;
+  }
+  const byId = new Map<string, { rank: number; row: DecisionRow }>();
+  for (const subject of subjects) {
+    for (const entry of cache.decisionsByKey.get(subject) ?? []) {
+      byId.set(entry.row.id, entry);
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => a.rank - b.rank)
+    .map((entry) => entry.row);
+}
+
+/**
+ * Live, non-void transactions on `accountId` moving exactly `amount` within
+ * the posting window of `date`, or null when the page did not read that key.
+ */
+export function pageCacheCandidates(
+  cache: BankReconcilePageCache,
+  input: { accountId: string; amount: bigint; date: string },
+): FinancialTransactionRow[] | null {
+  if (
+    !cache.candidateKeys.has(
+      `${input.accountId}:${absMinor(input.amount)}:${input.date}`,
+    )
+  ) {
+    return null;
+  }
+  const min = shiftPlainDate(input.date, -POSTING_WINDOW_DAYS);
+  const max = shiftPlainDate(input.date, POSTING_WINDOW_DAYS);
+  return (
+    cache.candidatesByAccountAmount.get(`${input.accountId}:${input.amount}`) ??
+    []
+  ).filter(
+    (row) =>
+      withinDates(row.transactionDate, min, max) ||
+      withinDates(row.postedDate, min, max),
+  );
+}
+
+/** Event anchors booking any of `candidateIds`, or null when one was not read. */
+export function pageCacheAcceptingOwners(
+  cache: BankReconcilePageCache,
+  candidateIds: readonly string[],
+): SourceRecordRow[] | null {
+  const owners: SourceRecordRow[] = [];
+  for (const id of candidateIds) {
+    const booked = cache.acceptingOwnersByTxId.get(id);
+    if (!booked) return null;
+    owners.push(...booked);
+  }
+  return owners;
+}
+
+/**
+ * Live observations of other events moving the same absolute amount within
+ * the posting window, with their open-or-held anchors, or null when the page
+ * did not read that key.
+ */
+export function pageCacheNearby(
+  cache: BankReconcilePageCache,
+  input: { ownerId: string; providerAmount: bigint; date: string },
+): { observations: SourceRecordRow[]; owners: SourceRecordRow[] } | null {
+  const amount = absMinor(input.providerAmount);
+  if (!cache.nearbyKeys.has(`${amount}:${input.date}`)) return null;
+  const min = shiftPlainDate(input.date, -POSTING_WINDOW_DAYS);
+  const max = shiftPlainDate(input.date, POSTING_WINDOW_DAYS);
+  const observations = (cache.nearbyObsByAmount.get(amount) ?? []).filter(
+    (row) =>
+      row.deletedAt === null &&
+      row.eventId !== input.ownerId &&
+      withinDates(row.statementDate, min, max),
+  );
+  const owners = [...new Set(observations.map((row) => row.eventId))].flatMap(
+    (eventId) => {
+      const owner = cache.nearbyOwnersById.get(eventId);
+      return owner && owner.disposition !== "ignored" ? [owner] : [];
+    },
+  );
+  return { observations, owners };
+}
+
+function replaceById(
+  list: SourceRecordRow[] | undefined,
+  row: SourceRecordRow,
+): void {
+  const index = list?.findIndex((r) => r.id === row.id) ?? -1;
+  if (list && index >= 0) list[index] = row;
+}
+
+/** Puts a record row the page just wrote everywhere the cache holds it. */
+export function syncPageCacheRecord(
+  cache: BankReconcilePageCache,
+  row: SourceRecordRow,
+): void {
+  if (cache.recordsById.has(row.id)) cache.recordsById.set(row.id, row);
+  replaceById(cache.eventObservationsByEventId.get(row.eventId), row);
+  for (const owners of cache.acceptingOwnersByTxId.values()) {
+    replaceById(owners, row);
+  }
+  if (cache.acceptingHeadsById.get(row.id)) {
+    cache.acceptingHeadsById.set(row.id, row);
+  }
+  replaceById(cache.nearbyObsByAmount.get(absMinor(row.providerAmount)), row);
+  if (cache.nearbyOwnersById.has(row.id)) {
+    cache.nearbyOwnersById.set(row.id, row);
+  }
+}
+
+/** Mirrors an owner the page just linked to `transactionId`. */
+export function syncPageCacheAttached(
+  cache: BankReconcilePageCache,
+  owner: SourceRecordRow,
+  transactionId: string,
+): void {
+  syncPageCacheRecord(cache, owner);
+  const owners = cache.acceptingOwnersByTxId.get(transactionId);
+  if (
+    !owners ||
+    owner.id !== owner.eventId ||
+    owner.retiredAt !== null ||
+    owners.some((o) => o.id === owner.id)
+  ) {
+    return;
+  }
+  owners.push(owner);
+  const headId = owner.currentObservationId;
+  const head = headId ? cache.recordsById.get(headId) : undefined;
+  if (headId && head && !cache.acceptingHeadsById.has(headId)) {
+    cache.acceptingHeadsById.set(headId, head.deletedAt === null ? head : null);
+  }
+}
+
+/** Mirrors a transaction the page just created and the owner it books. */
+export function syncPageCacheCreated(
+  cache: BankReconcilePageCache,
+  owner: SourceRecordRow,
+  created: FinancialTransactionRow,
+): void {
+  if (created.deletedAt === null && created.status !== "void") {
+    pushTo(
+      cache.candidatesByAccountAmount,
+      `${created.accountId}:${created.amount}`,
+      created,
+    );
+    cache.acceptingOwnersByTxId.set(created.id, []);
+    const history = created.merchant
+      ? cache.merchantHistory.get(statementMerchantKey(created.merchant))
+      : undefined;
+    const direction = amountDirection(created.amount);
+    if (
+      history &&
+      !history.some((e) => e.kind === created.kind && e.direction === direction)
+    ) {
+      history.push({ kind: created.kind, direction });
+    }
+  }
+  syncPageCacheAttached(cache, owner, created.id);
+}
+
+/** Mirrors an accepted transaction the page just refreshed in place. */
+function syncPageCacheRefreshed(
+  cache: BankReconcilePageCache,
+  before: FinancialTransactionRow,
+  after: FinancialTransactionRow,
+): void {
+  for (const [key, rows] of cache.candidatesByAccountAmount) {
+    cache.candidatesByAccountAmount.set(
+      key,
+      rows.filter((row) => row.id !== before.id),
+    );
+  }
+  if (after.deletedAt === null && after.status !== "void") {
+    pushTo(
+      cache.candidatesByAccountAmount,
+      `${after.accountId}:${after.amount}`,
+      after,
+    );
+  }
+  // A distinct-kind summary cannot drop one row, so re-read these keys.
+  for (const merchant of [before.merchant, after.merchant]) {
+    if (merchant) cache.merchantHistory.delete(statementMerchantKey(merchant));
+  }
+}
+
+/**
+ * Closes the record's open NeedsYou questions, skipping the UPDATE when the
+ * page knows none is open.
+ */
+export async function dismissOpenNeedsYou(
+  tx: Database,
+  recordId: string,
+  pageCache: BankReconcilePageCache | undefined,
+  dismiss: typeof dismissNeedsYouForRecord = dismissNeedsYouForRecord,
+): Promise<void> {
+  if (
+    pageCache?.needsYouScope.has(recordId) &&
+    !pageCache.openNeedsYouRecordIds.has(recordId)
+  ) {
+    return;
+  }
+  await dismiss(tx, "sourceTransactionRecord", recordId);
+  pageCache?.openNeedsYouRecordIds.delete(recordId);
 }
 
 async function runDownstreamConvergence(
@@ -1281,6 +1942,7 @@ async function openUnmappedAccountQuestion(
     row: StatementAccountRow;
     accounts: readonly EnrichedAccount[];
     ambiguousCandidates: readonly EnrichedAccount[];
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<ReconcileBankTransactionResult> {
   const { record, owner, row, accounts, ambiguousCandidates } = input;
@@ -1333,6 +1995,7 @@ async function openUnmappedAccountQuestion(
       eventId: owner.id,
     },
   });
+  input.pageCache?.openNeedsYouRecordIds.add(record.id);
   return {
     kind: "needs_account",
     sourceRecordId: record.id,
@@ -1352,6 +2015,7 @@ async function refreshAcceptedBankTransaction(
     decisions: readonly (typeof decision.$inferSelect)[];
     actor: ActorContext;
     skipDownstream?: boolean;
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<ReconcileBankTransactionResult> {
   const {
@@ -1363,6 +2027,7 @@ async function refreshAcceptedBankTransaction(
     decisions,
     actor,
     skipDownstream,
+    pageCache,
   } = input;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
@@ -1415,8 +2080,14 @@ async function refreshAcceptedBankTransaction(
       action: "update",
       changes,
     });
+    if (pageCache) {
+      syncPageCacheRefreshed(pageCache, acceptedTx, {
+        ...acceptedTx,
+        ...patchValues,
+      });
+    }
   }
-  await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id);
+  await dismissOpenNeedsYou(tx, record.id, pageCache);
   await runDownstreamConvergence(
     tx,
     { id: acceptedTx.id, kind: nextKind },
@@ -1433,6 +2104,149 @@ async function refreshAcceptedBankTransaction(
   };
 }
 
+/** Live, non-void transactions on the account moving `amount` in the window. */
+async function loadDedupCandidates(
+  tx: Database,
+  pageCache: BankReconcilePageCache | undefined,
+  input: {
+    accountId: EnrichedAccount["id"];
+    amount: bigint;
+    date: string;
+    min: string;
+    max: string;
+  },
+): Promise<FinancialTransactionRow[]> {
+  const cached = pageCache ? pageCacheCandidates(pageCache, input) : null;
+  if (cached) return cached;
+  return repositoryQueries(tx)
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        eq(financialTransaction.accountId, input.accountId),
+        eq(financialTransaction.amount, input.amount),
+        ne(financialTransaction.status, "void"),
+        or(
+          and(
+            gte(financialTransaction.transactionDate, input.min),
+            lte(financialTransaction.transactionDate, input.max),
+          ),
+          and(
+            gte(financialTransaction.postedDate, input.min),
+            lte(financialTransaction.postedDate, input.max),
+          ),
+        ),
+      ),
+    );
+}
+
+/** Event anchors booking any candidate, and their live current observations. */
+async function loadAcceptingOwners(
+  tx: Database,
+  pageCache: BankReconcilePageCache | undefined,
+  candidateIds: readonly FinancialTransactionId[],
+): Promise<{ owners: SourceRecordRow[]; heads: SourceRecordRow[] }> {
+  if (candidateIds.length === 0) return { owners: [], heads: [] };
+  const q = repositoryQueries(tx);
+  const owners =
+    (pageCache && pageCacheAcceptingOwners(pageCache, candidateIds)) ??
+    // includes-deleted: anchor event lifecycle uses retiredAt.
+    (await q
+      .select()
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          inArray(sourceTransactionRecord.acceptedTransactionId, [
+            ...candidateIds,
+          ]),
+          eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+          isNull(sourceTransactionRecord.retiredAt),
+        ),
+      ));
+  const heads: SourceRecordRow[] = [];
+  const unreadIds = owners
+    .map((o) => o.currentObservationId)
+    .filter((id): id is SourceTransactionRecordId => id !== null)
+    .filter((id) => {
+      if (!pageCache) return true;
+      const head = pageCache.acceptingHeadsById.has(id)
+        ? pageCache.acceptingHeadsById.get(id)
+        : pageCache.recordsById.get(id);
+      if (head === undefined) return true;
+      if (head?.deletedAt === null) heads.push(head);
+      return false;
+    });
+  if (unreadIds.length > 0) {
+    heads.push(
+      ...(await q
+        .select()
+        .from(sourceTransactionRecord)
+        .where(
+          and(
+            inArray(sourceTransactionRecord.id, unreadIds),
+            notDeleted(sourceTransactionRecord),
+          ),
+        )),
+    );
+  }
+  return { owners, heads };
+}
+
+/**
+ * Live observations of other events moving the same absolute amount in the
+ * window, and their unretired, open-or-held anchors.
+ */
+async function loadDedupNearby(
+  tx: Database,
+  pageCache: BankReconcilePageCache | undefined,
+  input: {
+    ownerId: SourceTransactionRecordId;
+    providerAmount: bigint;
+    date: string;
+    min: string;
+    max: string;
+  },
+): Promise<{ observations: SourceRecordRow[]; owners: SourceRecordRow[] }> {
+  const cached = pageCache ? pageCacheNearby(pageCache, input) : null;
+  if (cached) return cached;
+  const q = repositoryQueries(tx);
+  const observations = await q
+    .select()
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        notDeleted(sourceTransactionRecord),
+        ne(sourceTransactionRecord.eventId, input.ownerId),
+        or(
+          eq(sourceTransactionRecord.providerAmount, input.providerAmount),
+          eq(sourceTransactionRecord.providerAmount, -input.providerAmount),
+        ),
+        gte(sourceTransactionRecord.statementDate, input.min),
+        lte(sourceTransactionRecord.statementDate, input.max),
+      ),
+    );
+  const ownerIds = [...new Set(observations.map((r) => r.eventId))];
+  const owners =
+    ownerIds.length > 0
+      ? // includes-deleted: anchor event lifecycle uses retiredAt.
+        await q
+          .select()
+          .from(sourceTransactionRecord)
+          .where(
+            and(
+              inArray(sourceTransactionRecord.id, ownerIds),
+              eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
+              isNull(sourceTransactionRecord.retiredAt),
+              isNull(sourceTransactionRecord.withdrawnAt),
+              isNull(sourceTransactionRecord.supersededByEventId),
+              ne(sourceTransactionRecord.disposition, "ignored"),
+            ),
+          )
+      : [];
+  return { observations, owners };
+}
+
 async function loadBankDedupContext(
   tx: Database,
   input: {
@@ -1442,6 +2256,7 @@ async function loadBankDedupContext(
     effectiveAmount: bigint;
     accounts: readonly EnrichedAccount[];
     decisions: readonly (typeof decision.$inferSelect)[];
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<BankDedupInput> {
   const {
@@ -1451,37 +2266,18 @@ async function loadBankDedupContext(
     effectiveAmount,
     accounts,
     decisions,
+    pageCache,
   } = input;
-  const q = repositoryQueries(tx);
-  const minDate = shiftPlainDate(
-    observation.statementDate,
-    -POSTING_WINDOW_DAYS,
-  );
-  const maxDate = shiftPlainDate(
-    observation.statementDate,
-    POSTING_WINDOW_DAYS,
-  );
-  const candidateTxs = await q
-    .select()
-    .from(financialTransaction)
-    .where(
-      and(
-        notDeleted(financialTransaction),
-        eq(financialTransaction.accountId, resolvedAccount.id),
-        eq(financialTransaction.amount, effectiveAmount),
-        ne(financialTransaction.status, "void"),
-        or(
-          and(
-            gte(financialTransaction.transactionDate, minDate),
-            lte(financialTransaction.transactionDate, maxDate),
-          ),
-          and(
-            gte(financialTransaction.postedDate, minDate),
-            lte(financialTransaction.postedDate, maxDate),
-          ),
-        ),
-      ),
-    );
+  const window = {
+    min: shiftPlainDate(observation.statementDate, -POSTING_WINDOW_DAYS),
+    max: shiftPlainDate(observation.statementDate, POSTING_WINDOW_DAYS),
+  };
+  const candidateTxs = await loadDedupCandidates(tx, pageCache, {
+    accountId: resolvedAccount.id,
+    amount: effectiveAmount,
+    date: observation.statementDate,
+    ...window,
+  });
 
   const windowCandidates = candidateTxs.filter((row) => {
     const d = row.transactionDate ?? row.postedDate;
@@ -1489,92 +2285,31 @@ async function loadBankDedupContext(
   });
 
   const candidateIds = windowCandidates.map((c) => c.id);
+  // Evidence that only ranks candidates is unread without one.
   const [
-    acceptingOwners,
-    nearbyObs,
+    { owners: acceptingOwners, heads: acceptingHeads },
+    nearby,
     legacyProviderPartner,
     historicalTargetIds,
   ] = await Promise.all([
+    loadAcceptingOwners(tx, pageCache, candidateIds),
+    loadDedupNearby(tx, pageCache, {
+      ownerId: owner.id,
+      providerAmount: observation.providerAmount,
+      date: observation.statementDate,
+      ...window,
+    }),
     candidateIds.length > 0
-      ? // includes-deleted: anchor event lifecycle uses retiredAt.
-        q
-          .select()
-          .from(sourceTransactionRecord)
-          .where(
-            and(
-              inArray(
-                sourceTransactionRecord.acceptedTransactionId,
-                candidateIds,
-              ),
-              eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
-              isNull(sourceTransactionRecord.retiredAt),
-            ),
-          )
-      : Promise.resolve([]),
-    q
-      .select()
-      .from(sourceTransactionRecord)
-      .where(
-        and(
-          notDeleted(sourceTransactionRecord),
-          ne(sourceTransactionRecord.eventId, owner.id),
-          or(
-            eq(
-              sourceTransactionRecord.providerAmount,
-              observation.providerAmount,
-            ),
-            eq(
-              sourceTransactionRecord.providerAmount,
-              -observation.providerAmount,
-            ),
-          ),
-          gte(sourceTransactionRecord.statementDate, minDate),
-          lte(sourceTransactionRecord.statementDate, maxDate),
-        ),
-      ),
-    loadLegacyProviderPartner(tx, owner),
+      ? loadLegacyProviderPartner(tx, owner)
+      : Promise.resolve(null),
     candidateIds.length > 0
       ? loadHistoricalAliasTargets(tx, owner.id)
       : Promise.resolve(new Set<string>()),
   ]);
-
-  const acceptingHeadIds = acceptingOwners
-    .map((o) => o.currentObservationId)
-    .filter((id): id is SourceTransactionRecordId => id !== null);
-  const nearbyOwnerIds = [...new Set(nearbyObs.map((r) => r.eventId))];
-
-  const [acceptingHeads, nearbyOwners] = await Promise.all([
-    acceptingHeadIds.length > 0
-      ? q
-          .select()
-          .from(sourceTransactionRecord)
-          .where(
-            and(
-              inArray(sourceTransactionRecord.id, acceptingHeadIds),
-              notDeleted(sourceTransactionRecord),
-            ),
-          )
-      : Promise.resolve([]),
-    nearbyOwnerIds.length > 0
-      ? // includes-deleted: anchor event lifecycle uses retiredAt.
-        q
-          .select()
-          .from(sourceTransactionRecord)
-          .where(
-            and(
-              inArray(sourceTransactionRecord.id, nearbyOwnerIds),
-              eq(sourceTransactionRecord.id, sourceTransactionRecord.eventId),
-              isNull(sourceTransactionRecord.retiredAt),
-              isNull(sourceTransactionRecord.withdrawnAt),
-              isNull(sourceTransactionRecord.supersededByEventId),
-              ne(sourceTransactionRecord.disposition, "ignored"),
-            ),
-          )
-      : Promise.resolve([]),
-  ]);
+  const nearbyObs = nearby.observations;
 
   const acceptingHeadById = new Map(acceptingHeads.map((h) => [h.id, h]));
-  const nearbyOwnerById = new Map(nearbyOwners.map((o) => [o.id, o]));
+  const nearbyOwnerById = new Map(nearby.owners.map((o) => [o.id, o]));
 
   const sameSourceTargetIds = new Set<string>();
   const independentTargetIds = new Set<string>();
@@ -1802,18 +2537,29 @@ async function ignoreStatementRecord(
     reason: SourceTransactionRecordDispositionReason;
     note: string;
     standingRule?: string;
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<void> {
-  const { record, owner, actor } = input;
+  const { record, owner, actor, pageCache } = input;
+  const updatedAt = new Date();
   await repositoryQueries(tx)
     .update(sourceTransactionRecord)
     .set({
       disposition: "ignored",
       dispositionReason: input.reason,
       dispositionNote: input.note,
-      updatedAt: new Date(),
+      updatedAt,
     })
     .where(eq(sourceTransactionRecord.id, owner.id));
+  if (pageCache) {
+    syncPageCacheRecord(pageCache, {
+      ...owner,
+      disposition: "ignored",
+      dispositionReason: input.reason,
+      dispositionNote: input.note,
+      updatedAt,
+    });
+  }
   await Promise.all([
     logAuditEntry(tx, actor, {
       entityKind: "sourceTransactionRecord",
@@ -1828,9 +2574,9 @@ async function ignoreStatementRecord(
           : {}),
       },
     }),
-    dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id),
+    dismissOpenNeedsYou(tx, record.id, pageCache),
     ...(owner.id !== record.id
-      ? [dismissNeedsYouForRecord(tx, "sourceTransactionRecord", owner.id)]
+      ? [dismissOpenNeedsYou(tx, owner.id, pageCache)]
       : []),
   ]);
 }
@@ -1930,20 +2676,35 @@ async function attachBankRecord(
     rule: BankAttachmentRule;
     actor: ActorContext;
     skipDownstream?: boolean;
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<ReconcileBankTransactionResult> {
-  const { record, owner, resolvedAccount, candidate, rule, actor } = input;
+  const { record, owner, resolvedAccount, candidate, rule, actor, pageCache } =
+    input;
   const q = repositoryQueries(tx);
   const targetTxId = parseEntityId("financialTransaction", candidate.id);
   const nextOwnerAccountId = owner.accountId ?? resolvedAccount.id;
+  const updatedAt = new Date();
   await q
     .update(sourceTransactionRecord)
     .set({
       acceptedTransactionId: targetTxId,
       accountId: nextOwnerAccountId,
-      updatedAt: new Date(),
+      updatedAt,
     })
     .where(eq(sourceTransactionRecord.id, owner.id));
+  if (pageCache) {
+    syncPageCacheAttached(
+      pageCache,
+      {
+        ...owner,
+        acceptedTransactionId: targetTxId,
+        accountId: nextOwnerAccountId,
+        updatedAt,
+      },
+      targetTxId,
+    );
+  }
 
   await Promise.all([
     logAuditEntry(tx, actor, {
@@ -1958,9 +2719,9 @@ async function attachBankRecord(
           : {}),
       },
     }),
-    dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id),
+    dismissOpenNeedsYou(tx, record.id, pageCache),
     ...(owner.id !== record.id
-      ? [dismissNeedsYouForRecord(tx, "sourceTransactionRecord", owner.id)]
+      ? [dismissOpenNeedsYou(tx, owner.id, pageCache)]
       : []),
   ]);
 
@@ -2042,6 +2803,7 @@ async function openDuplicateQuestion(
     candidates: readonly BankDedupCandidate[];
     clusterKey: string;
     suggestion: CardSuggestion | null;
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<void> {
   const { record, owner, candidates } = input;
@@ -2106,6 +2868,7 @@ async function openDuplicateQuestion(
       ...suggestionMetadata(input.suggestion),
     },
   });
+  input.pageCache?.openNeedsYouRecordIds.add(record.id);
 }
 
 /**
@@ -2122,6 +2885,7 @@ async function openTriageQuestion(
     suggestedKind: FinancialTransactionKind | null;
     suggestion: Omit<CardSuggestion, "actionId"> | null;
     metadata?: Record<string, unknown>;
+    pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<void> {
   const { record, owner, suggestedKind } = input;
@@ -2167,6 +2931,7 @@ async function openTriageQuestion(
       ),
     },
   });
+  input.pageCache?.openNeedsYouRecordIds.add(record.id);
 }
 
 /** The StandingRule a confident kind answer proposes for its descriptor. */
@@ -2296,6 +3061,7 @@ async function settleAmbiguousDuplicate(
     resolvedAccount: input.resolvedAccount,
     candidates,
     clusterKey: context.clusterKey,
+    pageCache: input.options?.pageCache,
     suggestion:
       verdict && (target || verdict.verdict === "distinct")
         ? {
@@ -2378,7 +3144,7 @@ async function baseCreatePlan(
     tx,
     record.merchant,
     input.effectiveAmount,
-    null,
+    input.options?.pageCache,
   );
   return {
     createKind: decideBankCreateKind({
@@ -2416,6 +3182,7 @@ async function triageHeldRow(
     owner: input.owner,
     resolvedAccount,
     clusterKey: context.clusterKey,
+    pageCache: input.options?.pageCache,
   };
   if (context.p2pApp) {
     const classification = await context.triage.p2pCounterparty(
@@ -2519,6 +3286,7 @@ async function createBankTransaction(
   rule: StandingRuleRecord | null,
 ): Promise<ReconcileBankTransactionResult> {
   const { record, owner, resolvedAccount, dateKind, actor } = input;
+  const pageCache = input.options?.pageCache;
   const q = repositoryQueries(tx);
   const transactionDate = dateKind === "posted" ? null : record.statementDate;
   const postedDate = dateKind === "posted" ? record.statementDate : null;
@@ -2551,14 +3319,27 @@ async function createBankTransaction(
   }
 
   const nextOwnerAccountId = owner.accountId ?? resolvedAccount.id;
+  const updatedAt = new Date();
   await q
     .update(sourceTransactionRecord)
     .set({
       acceptedTransactionId: createdTx.id,
       accountId: nextOwnerAccountId,
-      updatedAt: new Date(),
+      updatedAt,
     })
     .where(eq(sourceTransactionRecord.id, owner.id));
+  if (pageCache) {
+    syncPageCacheCreated(
+      pageCache,
+      {
+        ...owner,
+        acceptedTransactionId: createdTx.id,
+        accountId: nextOwnerAccountId,
+        updatedAt,
+      },
+      createdTx,
+    );
+  }
 
   await Promise.all([
     logAuditEntry(tx, actor, {
@@ -2601,9 +3382,9 @@ async function createBankTransaction(
           : {}),
       },
     }),
-    dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id),
+    dismissOpenNeedsYou(tx, record.id, pageCache),
     ...(owner.id !== record.id
-      ? [dismissNeedsYouForRecord(tx, "sourceTransactionRecord", owner.id)]
+      ? [dismissOpenNeedsYou(tx, owner.id, pageCache)]
       : []),
   ]);
 
@@ -2689,6 +3470,7 @@ async function attachOrCreateBankTransaction(
   input: AttachOrCreateInput,
 ): Promise<ReconcileBankTransactionResult> {
   const { record, owner, resolvedAccount, options, actor } = input;
+  const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   // Precedence: a member's kind Decision, then a loan movement class, then an
   // active StandingRule, then the category rules, then the optional model.
@@ -2703,6 +3485,7 @@ async function attachOrCreateBankTransaction(
       reason: rule.outcome.dispositionReason ?? "not_a_purchase",
       note: `Ignored by standing rule ${rule.shortcode}.`,
       standingRule: rule.shortcode,
+      pageCache,
     });
     return { kind: "skipped", reason: "standing_rule_ignored" };
   }
@@ -2714,6 +3497,7 @@ async function attachOrCreateBankTransaction(
     effectiveAmount: input.effectiveAmount,
     accounts: input.accounts,
     decisions: input.decisions,
+    pageCache,
   });
   const dedup = evaluateBankDedup(dedupContext);
 
@@ -2749,6 +3533,7 @@ async function attachOrCreateBankTransaction(
       rule: attachmentRule,
       actor,
       skipDownstream: options?.skipDownstream,
+      pageCache,
     });
 
   if (dedup.kind === "attach") return attach(dedup.candidate, dedup.rule);
@@ -2771,6 +3556,7 @@ async function attachOrCreateBankTransaction(
       actor,
       reason: "duplicate_of_other_source",
       note: `${context.p2pApp} row mirrors a card or bank charge.`,
+      pageCache,
     });
     return { kind: "skipped", reason: "p2p_pass_through" };
   }
@@ -2802,7 +3588,7 @@ async function attachOrCreateBankTransaction(
     if (triaged) plan = triaged;
   }
   if (plan.createKind.kind === "hold") {
-    await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", record.id);
+    await dismissOpenNeedsYou(tx, record.id, pageCache);
     return {
       kind: "needs_review",
       sourceRecordId: record.id,
@@ -2815,6 +3601,82 @@ async function attachOrCreateBankTransaction(
     { ...plan, transactionKind: plan.createKind.transactionKind },
     rule,
   );
+}
+
+/** A record by id, deleted included, from the page when it read it. */
+async function readSourceRecord(
+  tx: Database,
+  id: SourceTransactionRecordId,
+  pageCache: BankReconcilePageCache | undefined,
+): Promise<SourceRecordRow | undefined> {
+  if (pageCache?.recordsById.has(id)) return pageCache.recordsById.get(id);
+  // includes-deleted: strict current-row guard inspects deletedAt to dismiss stale holds.
+  const [row] = await repositoryQueries(tx)
+    .select()
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.id, id))
+    .limit(1);
+  return row;
+}
+
+/** Decisions on `subjects` and identity decisions naming them, latest first. */
+async function readDecisions(
+  tx: Database,
+  subjects: readonly string[],
+  pageCache: BankReconcilePageCache | undefined,
+): Promise<DecisionRow[]> {
+  const cached = pageCache ? pageCacheDecisions(pageCache, subjects) : null;
+  if (cached) return cached;
+  return repositoryQueries(tx)
+    .select()
+    .from(decision)
+    .where(
+      or(
+        inArray(decision.subject, [...subjects]),
+        and(
+          eq(decision.channel, "identity"),
+          inArray(decision.other, [...subjects]),
+        ),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id));
+}
+
+/** The live observations of one event. */
+async function readEventObservations(
+  tx: Database,
+  eventId: SourceTransactionRecordId,
+  pageCache: BankReconcilePageCache | undefined,
+): Promise<SourceRecordRow[]> {
+  const cached = pageCache?.eventObservationsByEventId.get(eventId);
+  if (cached) return cached.filter((r) => r.deletedAt === null);
+  return repositoryQueries(tx)
+    .select()
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(sourceTransactionRecord.eventId, eventId),
+        notDeleted(sourceTransactionRecord),
+      ),
+    );
+}
+
+/** The import's date kind; `unknown` when the import is gone. */
+async function readImportDateKind(
+  tx: Database,
+  batchId: SourceRecordRow["batchId"],
+  pageCache: BankReconcilePageCache | undefined,
+): Promise<ImportDateKind> {
+  const cached = pageCache?.dateKindByBatchId.get(batchId);
+  if (cached) return cached;
+  const [batch] = await repositoryQueries(tx)
+    .select({ dateKind: transactionImport.dateKind })
+    .from(transactionImport)
+    .where(
+      and(eq(transactionImport.id, batchId), notDeleted(transactionImport)),
+    )
+    .limit(1);
+  return batch?.dateKind ?? "unknown";
 }
 
 /**
@@ -2844,34 +3706,25 @@ export async function reconcileBankTransaction(
   options?: ReconcileBankTransactionOptions,
 ): Promise<ReconcileBankTransactionResult> {
   const actor = options?.actor ?? systemActor();
+  const pageCache = options?.pageCache;
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
     const recordId = parseEntityId("sourceTransactionRecord", sourceRecordId);
 
-    // includes-deleted: strict current-row guard inspects deletedAt to dismiss stale holds.
-    const [record] = await q
-      .select()
-      .from(sourceTransactionRecord)
-      .where(eq(sourceTransactionRecord.id, recordId))
-      .limit(1);
+    const record = await readSourceRecord(tx, recordId, pageCache);
 
     if (!record) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "not_current" };
     }
 
-    // includes-deleted: anchor event lifecycle uses retiredAt.
-    const [owner] =
+    const owner =
       record.id === record.eventId
-        ? [record]
-        : await q
-            .select()
-            .from(sourceTransactionRecord)
-            .where(eq(sourceTransactionRecord.id, record.eventId))
-            .limit(1);
+        ? record
+        : await readSourceRecord(tx, record.eventId, pageCache);
 
     if (!owner) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "not_current" };
     }
 
@@ -2885,19 +3738,7 @@ export async function reconcileBankTransaction(
         ? [`financialTransaction:${owner.acceptedTransactionId}`]
         : []),
     ];
-    const decisions = await q
-      .select()
-      .from(decision)
-      .where(
-        or(
-          inArray(decision.subject, decisionSubjects),
-          and(
-            eq(decision.channel, "identity"),
-            inArray(decision.other, decisionSubjects),
-          ),
-        ),
-      )
-      .orderBy(desc(decision.at), desc(decision.id));
+    const decisions = await readDecisions(tx, decisionSubjects, pageCache);
 
     const currentObsChoice = latestDecision(
       decisions,
@@ -2931,19 +3772,19 @@ export async function reconcileBankTransaction(
       effectiveDisposition,
     });
     if (!guard.current) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "not_current" };
     }
 
     if (
       decisions.some((d) => d.channel === "rejection" && d.kind === "reject")
     ) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "rejected" };
     }
 
     if (owner.reviewState !== "ready") {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "review_state_not_ready" };
     }
 
@@ -2962,7 +3803,7 @@ export async function reconcileBankTransaction(
         acceptedTx.deletedAt !== null ||
         acceptedTx.status === "void")
     ) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "accepted_transaction_inactive" };
     }
 
@@ -2981,6 +3822,7 @@ export async function reconcileBankTransaction(
         actor,
         reason: "not_a_purchase",
         note: "Zero-amount statement entry.",
+        pageCache,
       });
       return { kind: "skipped", reason: "zero_amount" };
     }
@@ -3013,20 +3855,17 @@ export async function reconcileBankTransaction(
         row,
         accounts,
         ambiguousCandidates: accountResolution.ambiguousCandidates,
+        pageCache,
       });
     }
 
     const resolvedAccount = accountResolution.account;
     const observationDescription = resolveRawDescription(record);
-    const eventObservations = await q
-      .select()
-      .from(sourceTransactionRecord)
-      .where(
-        and(
-          eq(sourceTransactionRecord.eventId, owner.id),
-          notDeleted(sourceTransactionRecord),
-        ),
-      );
+    const eventObservations = await readEventObservations(
+      tx,
+      owner.id,
+      pageCache,
+    );
     const movement = statementEffectiveMovement({
       providerAmountMinor: record.providerAmount,
       description: observationDescription,
@@ -3044,7 +3883,7 @@ export async function reconcileBankTransaction(
       ),
     });
     if (movement.reviewReason) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return {
         kind: "needs_review",
         sourceRecordId: record.id,
@@ -3054,21 +3893,11 @@ export async function reconcileBankTransaction(
 
     const effectiveAmount = movement.effectiveAmountMinor;
     if (effectiveAmount === 0n) {
-      await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+      await dismissOpenNeedsYou(tx, recordId, pageCache);
       return { kind: "skipped", reason: "zero_amount" };
     }
 
-    const [batch] = await q
-      .select({ dateKind: transactionImport.dateKind })
-      .from(transactionImport)
-      .where(
-        and(
-          eq(transactionImport.id, record.batchId),
-          notDeleted(transactionImport),
-        ),
-      )
-      .limit(1);
-    const dateKind = batch?.dateKind ?? "unknown";
+    const dateKind = await readImportDateKind(tx, record.batchId, pageCache);
 
     if (acceptedTx) {
       return refreshAcceptedBankTransaction(tx, {
@@ -3080,6 +3909,7 @@ export async function reconcileBankTransaction(
         decisions,
         actor,
         skipDownstream: options?.skipDownstream,
+        pageCache,
       });
     }
 
