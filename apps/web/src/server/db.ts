@@ -1,4 +1,7 @@
-import { drizzle as drizzleNodePostgres } from "drizzle-orm/node-postgres";
+import {
+  drizzle as drizzleNodePostgres,
+  nodePgRawTextTypes,
+} from "drizzle-orm/node-postgres";
 import pg from "pg";
 
 import { Database } from "./db/database";
@@ -92,6 +95,9 @@ const createPoolRuntime = (
   const pool = new pg.Pool({
     connectionString,
     max,
+    // Raw `execute` rows keep date, timestamp and interval values as Postgres
+    // text, the same decoding Drizzle applies per query to its mapped reads.
+    types: nodePgRawTextTypes,
     ...(connectionTimeoutMillis !== undefined && { connectionTimeoutMillis }),
     ...(idleTimeoutMillis !== undefined && { idleTimeoutMillis }),
     Client: createDatabaseClientConstructor(role, nextClientOrdinal),

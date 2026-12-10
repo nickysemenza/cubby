@@ -1,6 +1,6 @@
 {
   "type": "diff",
-  "version": "9",
+  "version": "10",
   "dialect": "postgres",
   "id": "6800a7e0-f674-4afb-b79a-0c0befd78310",
   "prevIds": [
@@ -189,7 +189,6 @@
         "where": "\"deletedAt\" IS NULL AND (\"embeddedTextHash\" IS NULL OR (\"embeddingTextHash\" IS NOT NULL AND \"embeddedTextHash\" <> \"embeddingTextHash\"))",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     },
@@ -213,7 +212,6 @@
         "where": "\"deletedAt\" IS NOT NULL AND \"embeddedAt\" IS NOT NULL",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     },
