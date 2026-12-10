@@ -382,9 +382,7 @@ export const noRawDetailsRule = defineRule({
 });
 
 /** Class builders carry classes in their arguments, including standalone .ts recipes. */
-export function isClassBuilder(
-  node: ESTree.Node,
-): node is ESTree.CallExpression {
+function isClassBuilder(node: ESTree.Node): node is ESTree.CallExpression {
   return (
     node.type === "CallExpression" &&
     node.callee.type === "Identifier" &&
@@ -402,7 +400,7 @@ function propertyName(
 }
 
 /** Named class recipes outside JSX, such as density.cellClass or MENU_CLASS. */
-export function isClassRecipe(node: ESTree.Node): boolean {
+function isClassRecipe(node: ESTree.Node): boolean {
   const name =
     node.type === "Property"
       ? propertyName(node)
@@ -458,7 +456,7 @@ function cvaClasses(node: ESTree.Node): string {
  * Conditions and variant metadata are excluded: they select classes, not CSS.
  * Dynamic template holes stay separated so fragments cannot invent a utility.
  */
-export function classNameText(node: ESTree.Node): string | undefined {
+function classNameText(node: ESTree.Node): string | undefined {
   const join = (nodes: (ESTree.Node | null)[]) =>
     nodes
       .flatMap((child) => (child ? [classNameText(child)] : []))

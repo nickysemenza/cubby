@@ -121,4 +121,4 @@ export const badgeVariantColor: Record<BadgeVariant, string> = {
 };
 
 
-export { Badge, badgeVariants, type BadgeProps }
+export { Badge, badgeVariants }

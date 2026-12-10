@@ -9,7 +9,7 @@ const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
-export const noPlainErrorRefusalBaselinePath =
+const noPlainErrorRefusalBaselinePath =
   "tools/oxlint/cubby/no-plain-error-refusal-baseline.json";
 const baseline = z
   .record(z.number().int().positive())

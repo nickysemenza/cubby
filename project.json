@@ -97,7 +97,7 @@
       // --no-gitignore: generated modules are gitignored but import
       // hand-written code, so knip must read them. Config hints fail the gate
       // so stale knip.json entries are removed when they stop matching.
-      "command": "knip --no-gitignore --treat-config-hints-as-errors && pnpm knip:production",
+      "command": "knip --no-gitignore --treat-config-hints-as-errors --cache && pnpm knip:production",
       // Knip loads vitest.config.ts, whose ensures defer to this graph.
       "dependsOn": ["wasm", "generate"],
       "cache": true,
