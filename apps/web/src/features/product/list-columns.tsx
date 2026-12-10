@@ -347,7 +347,7 @@ export const productListOverride = defineListOverride<
                       className="tabular-nums"
                       title="Item prices only; service averages are excluded."
                     >
-                      {formatCurrency(total)}
+                      {formatCurrency(total, 2, { fixedCents: true })}
                     </span>
                   ) : null;
                 },

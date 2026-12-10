@@ -101,7 +101,7 @@ export function ExpenseLedgerSummary({
     filters.projectId || filters.projectPresenceFilter ? "Allocated " : "";
   const money = (value: number | undefined) =>
     value !== undefined
-      ? formatCurrency(value)
+      ? formatCurrency(value, 2, { fixedCents: true })
       : summaryQuery.isError
         ? "Unavailable"
         : "…";

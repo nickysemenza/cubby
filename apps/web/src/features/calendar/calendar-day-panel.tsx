@@ -280,7 +280,7 @@ function CalendarDayCard({
           {parties.map((party) => (
             <span
               key={party.id}
-              className="inline-flex items-center gap-1 rounded-chip border border-border/70 bg-background px-1.5 py-px text-[10.5px] text-foreground"
+              className="inline-flex items-center gap-1 rounded-chip border border-border/70 bg-background px-1.5 py-px text-2xs text-foreground"
             >
               <MemberAvatar
                 name={party.name}
@@ -296,7 +296,7 @@ function CalendarDayCard({
           {categories.slice(0, 2).map((category) => (
             <span
               key={category.id}
-              className="inline-flex items-center gap-1 rounded-chip bg-well px-1.5 py-px text-[10.5px] text-muted-foreground"
+              className="inline-flex items-center gap-1 rounded-chip bg-well px-1.5 py-px text-2xs text-muted-foreground"
             >
               {category.emoji ? (
                 <span aria-hidden>{category.emoji}</span>
@@ -307,7 +307,7 @@ function CalendarDayCard({
           {trailingBadges.map((badge) => (
             <span
               key={badge}
-              className="rounded-chip border border-border/70 bg-well px-1.5 py-px text-[10.5px] font-medium text-muted-foreground"
+              className="rounded-chip border border-border/70 bg-well px-1.5 py-px text-2xs font-medium text-muted-foreground"
             >
               {badge}
             </span>

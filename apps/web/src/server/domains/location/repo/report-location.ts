@@ -99,7 +99,10 @@ export async function locationContentsValuationReport(
             columns: ["Manufacturer", "Value"],
             rows: breakdown.map((row) => ({
               id: row.brandName,
-              cells: [row.brandName, formatCurrency(row.total)],
+              cells: [
+                row.brandName,
+                formatCurrency(row.total, 2, { fixedCents: true }),
+              ],
             })),
           },
         ]

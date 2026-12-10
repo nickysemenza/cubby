@@ -116,19 +116,27 @@ function usdText(value: number, minimum: number, maximum: number): string {
 
 /**
  * Format a number as USD currency (en-US, half away from zero), matching the
- * Rust formatter shared with native.
+ * Rust formatter shared with native (`format_money` / `format_currency`).
+ * A whole-dollar amount drops its `.00` (`$2,270`) and any other amount keeps
+ * its cents (`$2,270.50`).
  * @param value - The number to format
  * @param decimals - Maximum fraction digits (default: 2)
  * @param options - `minimumFractionDigits`, for a precision that doesn't fit
- * a single "decimals" knob (e.g. sub-cent AI usage costs).
+ * a single "decimals" knob (e.g. sub-cent AI usage costs). `fixedCents`
+ * keeps `.00` for figures in a column aligned by digit.
  */
 export function formatCurrency(
   value: number,
   decimals = 2,
-  options: { minimumFractionDigits?: number } = {},
+  options: { minimumFractionDigits?: number; fixedCents?: boolean } = {},
 ): string {
   const minimum = options.minimumFractionDigits ?? Math.min(2, decimals);
-  return usdText(value, minimum, Math.max(decimals, minimum));
+  const text = usdText(value, minimum, Math.max(decimals, minimum));
+  const trims =
+    !options.fixedCents &&
+    options.minimumFractionDigits === undefined &&
+    decimals === 2;
+  return trims && text.endsWith(".00") ? text.slice(0, -3) : text;
 }
 
 /** Binary64's shortest decimal needs at most 324 fractional places. */
@@ -157,8 +165,8 @@ export function formatAiCostSubtotal(
 /** `$3.20` or `$3.20–$4.10`; a missing upper, or one that renders the same
  * cents (an immaterial spread), prints once. */
 export function formatCurrencyRange(lower: number, upper?: number): string {
-  const lowerText = usdText(lower, 2, 2);
-  const upperText = upper == null ? lowerText : usdText(upper, 2, 2);
+  const lowerText = formatCurrency(lower);
+  const upperText = upper == null ? lowerText : formatCurrency(upper);
   return upperText === lowerText ? lowerText : `${lowerText}–${upperText}`;
 }
 

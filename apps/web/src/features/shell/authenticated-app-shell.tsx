@@ -508,7 +508,7 @@ function SidebarExpandedDomainGroup({
         onClick={onToggleFolded}
         aria-expanded={!folded}
         aria-controls={routesId}
-        className="group/fold flex h-5 w-full items-center gap-1.5 rounded-well px-1.5 text-[10px] font-semibold tracking-[0.06em] text-muted-foreground uppercase hover:text-foreground"
+        className="group/fold flex h-5 w-full items-center gap-1.5 rounded-well px-1.5 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase hover:text-foreground"
       >
         {group.domain ? (
           <DomainDot domain={group.domain} className="size-1.5" />

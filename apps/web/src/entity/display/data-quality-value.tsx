@@ -5,12 +5,14 @@ import {
   fieldValueOf,
   type ReadableFieldEnvelope,
 } from "@cubby/schemas/field-envelope";
+import { countLabel } from "@cubby/shared/pluralize";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { SealCheckIcon } from "@phosphor-icons/react/dist/csr/SealCheck";
 import { WarningCircleIcon } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import { XCircleIcon } from "@phosphor-icons/react/dist/csr/XCircle";
 import { cn } from "cn";
+import pluralize from "pluralize";
 import { z } from "zod";
 
 import { WhyValue } from "~/entity/fields/explanation/why-value";
@@ -101,7 +103,7 @@ export function DataQualityValue({
   }
   const isDefect = quality.status === "defect";
   const Icon = isDefect ? XCircleIcon : WarningCircleIcon;
-  const detailText = `${label} · ${quality.missing} ${isDefect ? (quality.missing === 1 ? "issue" : "issues") : "missing"}`;
+  const detailText = `${label} · ${countLabel(quality.missing, isDefect ? "issue" : "gap")}`;
   return (
     <LazyTooltip content={detailText}>
       <span
@@ -113,7 +115,11 @@ export function DataQualityValue({
       >
         <Icon aria-hidden className="size-3.5 shrink-0" />
         <span>{quality.missing}</span>
-        {dense ? null : <span className="font-sans">missing</span>}
+        {dense ? null : (
+          <span className="font-sans">
+            {pluralize(isDefect ? "issue" : "gap", quality.missing)}
+          </span>
+        )}
         <span className="sr-only">, {label}</span>
       </span>
     </LazyTooltip>

@@ -233,9 +233,11 @@ export function TradeCostMatrixAggregate({
           cellClassName: "font-semibold text-primary",
           cell: (key) => {
             const costType = costTypeForKey(key);
-            return formatCurrency(costType ? columnTotals[costType] : 0);
+            return formatCurrency(costType ? columnTotals[costType] : 0, 2, {
+              fixedCents: true,
+            });
           },
-          pinnedCell: () => formatCurrency(grandTotal),
+          pinnedCell: () => formatCurrency(grandTotal, 2, { fixedCents: true }),
         },
       ]}
       renderColumnHeader={({ key }) => capitalize(key)}
@@ -256,7 +258,10 @@ export function TradeCostMatrixAggregate({
         const trade = row.trade;
         const costType = costTypeForKey(key);
         const value = costType ? row.cells[costType] : 0;
-        const label = value !== 0 ? formatCurrency(value) : EMPTY_MARK;
+        const label =
+          value !== 0
+            ? formatCurrency(value, 2, { fixedCents: true })
+            : EMPTY_MARK;
         if (!onCellClick || trade === null) return label;
         const heat =
           value === 0 ? emptyCell : HEAT_CLASSES[heatBucket(value, maxCell)];

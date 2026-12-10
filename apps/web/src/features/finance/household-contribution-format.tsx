@@ -36,7 +36,9 @@ export function ContributionGapsTable({
           headClassName: "w-28 text-right",
           cellClassName: "text-right font-mono text-xs tabular-nums",
           cell: (gap) =>
-            gap.amount === undefined ? "—" : formatCurrency(gap.amount),
+            gap.amount === undefined
+              ? "—"
+              : formatCurrency(gap.amount, 2, { fixedCents: true }),
         },
         {
           id: "column-2",

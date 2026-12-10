@@ -77,9 +77,12 @@ export function CurrencyValue({
     callerClassName,
     surface === "table" && "font-mono text-xs",
   );
-  const displayed = formatCurrency(value, decimals);
+  // A table column aligns by digit, so it keeps whole-dollar cents.
+  const fixed = formatCurrency(value, decimals, { fixedCents: true });
+  const displayed =
+    surface === "table" ? fixed : formatCurrency(value, decimals);
   const exact = formatExactCurrency(value);
-  if (displayed === exact)
+  if (fixed === exact)
     return (
       <span className={className} title={exact}>
         {displayed}

@@ -140,8 +140,8 @@ describe("EntityTimeline", () => {
       { wrapper: harness.wrapper },
     );
     expect(await screen.findByText("Toolco · Order 42")).toBeInTheDocument();
-    expect(screen.getByText("$120.00")).toBeInTheDocument();
-    expect(screen.getByText("$80.00 recovered")).toBeInTheDocument();
+    expect(screen.getByText("$120")).toBeInTheDocument();
+    expect(screen.getByText("$80 recovered")).toBeInTheDocument();
     expect(screen.getByText("1 planned movement is omitted.")).toBeVisible();
     expect(screen.getByRole("link", { name: "Bench vise" })).toHaveAttribute(
       "href",

@@ -756,7 +756,7 @@ describe("declared entity displays", () => {
     );
     // `spend` declares `format: signedCurrency`, which the detail honours.
     expect(screen.getByText("0")).toBeInTheDocument();
-    expect(screen.getByText("$0.00")).toBeInTheDocument();
+    expect(screen.getByText("$0")).toBeInTheDocument();
   });
 
   it("places a Purchase's own identity before embedded relation facts", () => {

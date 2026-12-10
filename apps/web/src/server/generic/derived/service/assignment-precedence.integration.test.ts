@@ -97,7 +97,7 @@ describe("assignment and stored projection precedence", () => {
         },
       },
     });
-    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$2.00/ea");
+    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$2/ea");
     const sorted = await executeEntity(context(), {
       action: "list",
       entity: "product",
@@ -140,7 +140,7 @@ describe("assignment and stored projection precedence", () => {
     });
     expect(resetTotals.meta).toMatchObject({
       incompleteSums: ["price"],
-      totalLabels: { price: "Incomplete · $7.00 known" },
+      totalLabels: { price: "Incomplete · $7 known" },
     });
     expect(resetTotals.meta.sums).not.toHaveProperty("price");
     const priced = await executeEntity(context(), {
@@ -271,7 +271,7 @@ describe("assignment and stored projection precedence", () => {
       kind: "item",
       amount: 13,
     });
-    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$13.00/ea");
+    expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$13/ea");
     expect(detail.fields.unitPriceDetailLabel.result).toMatchObject({
       kind: "live",
       decision: { provenance: { kind: "computed" } },
@@ -293,7 +293,7 @@ describe("assignment and stored projection precedence", () => {
       field: "unitPrice",
       surface: "detail",
     });
-    expect(fieldValueOf(explanation.envelope)).toBe("$13.00/ea");
+    expect(fieldValueOf(explanation.envelope)).toBe("$13/ea");
     expect(explanation.sources).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

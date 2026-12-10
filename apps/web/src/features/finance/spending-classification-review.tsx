@@ -266,21 +266,30 @@ function ClassificationReview({
                 header: "Before",
                 headClassName: "text-right",
                 cellClassName: "text-right tabular-nums",
-                cell: (row) => formatCurrency(Number(row.beforeCents) / 100),
+                cell: (row) =>
+                  formatCurrency(Number(row.beforeCents) / 100, 2, {
+                    fixedCents: true,
+                  }),
               },
               {
                 id: "delta",
                 header: "Change",
                 headClassName: "text-right",
                 cellClassName: "text-right tabular-nums",
-                cell: (row) => formatCurrency(Number(row.deltaCents) / 100),
+                cell: (row) =>
+                  formatCurrency(Number(row.deltaCents) / 100, 2, {
+                    fixedCents: true,
+                  }),
               },
               {
                 id: "after",
                 header: "After",
                 headClassName: "text-right",
                 cellClassName: "text-right tabular-nums",
-                cell: (row) => formatCurrency(Number(row.afterCents) / 100),
+                cell: (row) =>
+                  formatCurrency(Number(row.afterCents) / 100, 2, {
+                    fixedCents: true,
+                  }),
               },
             ]}
           />

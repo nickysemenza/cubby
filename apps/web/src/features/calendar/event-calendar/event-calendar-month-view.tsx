@@ -110,7 +110,7 @@ function EventCalendarMonthView({
   const slots = useEventCalendarMonthSlots();
   const railed = Boolean(slots.renderWeekRail);
   const gridTemplateColumns = `repeat(${headerDays.length}, minmax(0, 1fr))${
-    railed ? " var(--ec-week-rail-w, 6.75rem)" : ""
+    railed ? " var(--ec-week-rail-w, 8.5rem)" : ""
   }`;
   // Each row's busiest day and bar lanes, as one string so the selector stays
   // referentially stable between unrelated store updates.

@@ -16,15 +16,21 @@ public enum ValueFormat {
         }
     }
 
-    /// USD, en-US, half away from zero (`-$5.00`).
-    public static func currency(_ value: Double, minFractionDigits: UInt32 = 2, maxFractionDigits: UInt32 = 2)
+    /// USD, en-US, half away from zero; whole dollars drop `.00` (`$2,270`, `-$5`) and other
+    /// amounts keep their cents (`$2,270.50`).
+    public static func currency(_ value: Double) -> String {
+        CubbyFFI.formatMoney(value: value)
+    }
+
+    /// USD with explicit precision (`-$5.00`), for digit-aligned columns and sub-cent costs.
+    public static func currency(_ value: Double, minFractionDigits: UInt32, maxFractionDigits: UInt32 = 2)
         -> String
     {
         CubbyFFI.formatCurrency(
             value: value, minFractionDigits: minFractionDigits, maxFractionDigits: maxFractionDigits)
     }
 
-    /// Two USD values joined by an en dash (`$2.00–$3.00`), collapsing identical cents.
+    /// Two USD values joined by an en dash (`$2–$3.50`), collapsing identical cents.
     public static func currencyRange(lower: Double, upper: Double? = nil) -> String {
         CubbyFFI.formatCurrencyRange(lower: lower, upper: upper)
     }

@@ -64,6 +64,7 @@ struct ValueFormatTests {
         let amount: [AmountVector]
         let currency: [MoneyVector]
         let signedCurrency: [MoneyVector]
+        let money: [MoneyVector]
         let plainDate: [DateVector]
         let text: [TextVector]
         let count: [CountVector]
@@ -81,12 +82,22 @@ struct ValueFormatTests {
 
     @Test func currencyMatchesTheSharedVectors() throws {
         for vector in try vectors().currency {
-            #expect(ValueFormat.currency(vector.value) == vector.out, "value \(vector.value)")
+            #expect(
+                ValueFormat.currency(vector.value, minFractionDigits: 2) == vector.out,
+                "value \(vector.value)")
         }
     }
 
     @Test func signedCurrencyMatchesTheSharedVectors() throws {
         for vector in try vectors().signedCurrency {
+            #expect(
+                ValueFormat.currency(vector.value, minFractionDigits: 2) == vector.out,
+                "value \(vector.value)")
+        }
+    }
+
+    @Test func moneyMatchesTheSharedVectors() throws {
+        for vector in try vectors().money {
             #expect(ValueFormat.currency(vector.value) == vector.out, "value \(vector.value)")
         }
     }
