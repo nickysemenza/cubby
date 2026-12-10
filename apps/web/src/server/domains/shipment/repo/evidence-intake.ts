@@ -1915,10 +1915,9 @@ async function admitAndWriteShipment(
           }
         : {
             values: {
-              name:
-                [suggestion.primary.carrier?.name ?? "Package", number]
-                  .filter(Boolean)
-                  .join(" · ") || "Package",
+              name: suggestion.primary.carrier?.name
+                ? `${suggestion.primary.carrier.name} package`
+                : "Package",
               purchaseId,
               carrierId: carrier.id,
               trackingNumber: number,

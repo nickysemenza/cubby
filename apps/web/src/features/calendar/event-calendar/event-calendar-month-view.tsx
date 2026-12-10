@@ -209,6 +209,7 @@ function EventCalendarMonthView({
               // plans against - and earn the ledger's band rule.
               divider={period === "fortnight" ? "rule" : "hairline"}
               lanes={demands[rowIndex]?.lanes ?? 0}
+              isFirstRow={rowIndex === 0}
             />
           ))}
         </div>
@@ -228,11 +229,13 @@ function EventCalendarMonthWeek({
   gridTemplateColumns,
   divider,
   lanes,
+  isFirstRow,
 }: {
   week: Date[];
   gridTemplateColumns: string;
   divider: "hairline" | "rule";
   lanes: number;
+  isFirstRow: boolean;
 }) {
   const settings = useEventCalendarSettings();
   const slots = useEventCalendarMonthSlots();
@@ -339,6 +342,7 @@ function EventCalendarMonthWeek({
           key={day.getTime()}
           day={day}
           lanes={lanes}
+          isFirst={isFirstRow && col === 0}
           isLast={col === week.length - 1}
         />
       ))}
@@ -418,11 +422,14 @@ function EventCalendarMonthWeek({
 function EventCalendarMonthCell({
   day,
   lanes,
+  isFirst,
   isLast,
 }: {
   day: Date;
   /** Bar lanes the row draws over every cell before its own events. */
   lanes: number;
+  /** Very first cell in the grid — prints the month label on week-aligned grids. */
+  isFirst: boolean;
   /** Last column in the row - drops the right border so the grid's outer edge
    *  is owned by the container, not a doubled cell border. Passed explicitly
    *  because the bar overlay renders after the cells, so `:last-child` is
@@ -541,7 +548,7 @@ function EventCalendarMonthCell({
             isToday && "bg-primary font-normal text-primary-foreground",
           )}
         >
-          {zonedDay.getDate() === 1 && period === "month"
+          {zonedDay.getDate() === 1 || (isFirst && period !== "month")
             ? format(zonedDay, "MMM d", { locale: settings.locale })
             : format(zonedDay, settings.i18n.formats.monthCellDay, {
                 locale: settings.locale,

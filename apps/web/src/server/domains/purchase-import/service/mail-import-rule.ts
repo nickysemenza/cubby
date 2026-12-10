@@ -251,7 +251,7 @@ export function carrierNotices(evidence: {
       carrierName: "USPS",
       trackingNumber,
       rawStatus: subject,
-      kind: "unknown",
+      kind: "delivered",
       day,
       timeBasis: "estimate",
       identityGuard: "exclude_rivals",

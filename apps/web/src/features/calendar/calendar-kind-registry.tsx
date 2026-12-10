@@ -4,6 +4,7 @@ import {
   type CalendarItemKind,
 } from "@cubby/schemas/calendar";
 import { dataQuality } from "@cubby/schemas/data-quality-shape";
+import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
   MEAL_KIND_LABELS,
@@ -24,11 +25,13 @@ import {
 } from "@cubby/schemas/task-fields";
 import { capitalize } from "@cubby/shared";
 import { countLabel } from "@cubby/shared/pluralize";
+import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
 import { PauseCircleIcon } from "@phosphor-icons/react/dist/csr/PauseCircle";
+import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import type { Icon } from "@phosphor-icons/react/lib";
 import { differenceInCalendarDays } from "date-fns";
 
@@ -42,6 +45,7 @@ import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialo
 import { formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
+import { compactTrackingNumber } from "~/lib/shipment-label";
 
 import { mealTypeIcon } from "../meal/meal-options";
 import {
@@ -74,8 +78,21 @@ type CalendarCardLines = {
   markLabel?: string;
   /** Whether the record's display image replaces the glyph. */
   image: boolean;
-  money: { text: string; tone: CalendarMoneyTone } | null;
+  money: { text: string; tone: CalendarMoneyTone; icon?: Icon } | null;
   context: string | null;
+  /** Render `context` in SF Mono tabular numerals (e.g. tail-truncated tracking numbers). */
+  contextMono?: boolean;
+  /** Full un-truncated tooltip for `context` when compacted in narrow cells. */
+  contextTitle?: string;
+  /** Optional tiny brand mark shown beside `context` (e.g. carrier logo on shipments). */
+  contextMark?: {
+    entity: "vendor";
+    id: string;
+    name: string;
+    image: DisplayImageSummary | null;
+  } | null;
+  /** Visual tentativeness for prospective delivery estimates. */
+  tentative?: "future" | "today" | "late";
   detail: string | null;
   gap: string | null;
 };
@@ -375,20 +392,51 @@ const calendarKindRegistry = {
     event: () => ({ color: "var(--brand-domain-garden)", priority: 10 }),
   },
   shipment: {
-    card: (item) => ({
-      mark: KIND_ICONS.shipment,
-      image: true,
-      money:
-        item.stage === "delivered"
-          ? { text: "Delivered", tone: "positive" }
-          : { text: "ETA", tone: "muted" },
-      context: join([
-        item.carrierName,
-        item.stage === "eta" ? item.statusLabel : null,
-      ]),
-      detail: item.trackingNumber,
-      gap: null,
-    }),
+    card: (item, today) => {
+      const isEta = item.stage === "eta";
+      const isPastEta = isEta && Boolean(today && item.startDate < today);
+      const isTodayEta = isEta && Boolean(today && item.startDate === today);
+      const money: CalendarCardLines["money"] = !isEta
+        ? { text: "Delivered", tone: "positive", icon: CheckIcon }
+        : isPastEta
+          ? { text: "Late", tone: "warning", icon: WarningIcon }
+          : isTodayEta
+            ? {
+                text:
+                  item.statusLabel && item.statusLabel !== "Delivered"
+                    ? item.statusLabel
+                    : "Arriving today",
+                tone: "default",
+              }
+            : { text: "Expected", tone: "muted" };
+      const tentative: CalendarCardLines["tentative"] = !isEta
+        ? undefined
+        : isPastEta
+          ? "late"
+          : isTodayEta
+            ? "today"
+            : "future";
+      return {
+        mark: KIND_ICONS.shipment,
+        image: true,
+        money,
+        context: compactTrackingNumber(item.trackingNumber),
+        contextMono: Boolean(item.trackingNumber),
+        contextTitle: item.trackingNumber ?? undefined,
+        contextMark:
+          item.carrierId && item.carrierName
+            ? {
+                entity: "vendor",
+                id: item.carrierId,
+                name: item.carrierName,
+                image: item.carrierImage,
+              }
+            : null,
+        tentative,
+        detail: null,
+        gap: null,
+      };
+    },
     event: (item) => ({
       color: "var(--brand-domain-purchases)",
       dashed: item.stage === "eta",

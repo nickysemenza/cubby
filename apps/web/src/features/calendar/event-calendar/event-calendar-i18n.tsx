@@ -61,9 +61,9 @@ function functions(
 ): EventCalendarI18nConfig["functions"] {
   return {
     formatTitle: (view, { date, activeRange, locale }) => {
-      // A fortnight straddles months as often as not, so its label has to name the
-      // range; every other view is titled by the month containing the anchor.
-      if (view !== "fortnight")
+      // Multi-week rolling spans straddle months as often as not, so their
+      // label names the range; week and month title by the anchor month.
+      if (view !== "fortnight" && view !== "4-weeks")
         return format(date, cfg.formats.monthTitle, { locale });
       const last = addDays(activeRange.end, -1);
       return `${format(activeRange.start, "MMM d", { locale })} \u2013 ${format(last, "MMM d, yyyy", { locale })}`;

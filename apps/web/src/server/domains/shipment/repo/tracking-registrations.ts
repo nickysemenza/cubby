@@ -17,6 +17,7 @@ import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { isPlaceholderShipmentName } from "~/lib/shipment-label";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -535,9 +536,11 @@ export async function hydrateAmazonParcelShipment(
     .where(and(eq(shipment.id, id), notDeleted(shipment)))
     .limit(1);
   if (!row) return;
-  const nextName = AMAZON_PLACEHOLDER_NAMES.has(row.name)
-    ? (input.description ?? `Amazon · ${input.orderId}`)
-    : null;
+  const nextName =
+    AMAZON_PLACEHOLDER_NAMES.has(row.name) ||
+    isPlaceholderShipmentName(row.name)
+      ? (input.description ?? null)
+      : null;
   const patch = {
     ...(row.orderId === null ? { orderId: input.orderId } : {}),
     ...(nextName && nextName !== row.name ? { name: nextName } : {}),

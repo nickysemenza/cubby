@@ -8,6 +8,7 @@ import { CalendarConnectDialog } from "~/features/calendar/calendar-connect-dial
 import { CalendarFilterBar } from "~/features/calendar/calendar-filter-bar";
 import { useCalendarMetadata } from "~/features/calendar/calendar-filter-specs";
 import { buildCalendarFilters } from "~/features/calendar/calendar-filters";
+import { DEFAULT_CALENDAR_PERIOD } from "~/features/calendar/calendar-period";
 import { UnifiedCalendar } from "~/features/calendar/unified-calendar";
 
 const route = getRouteApi("/_authenticated/calendar");
@@ -63,12 +64,17 @@ function ReadyCalendarBody() {
 
   return (
     <UnifiedCalendar
-      period={search.period ?? "month"}
+      period={search.period ?? DEFAULT_CALENDAR_PERIOD}
       date={search.date}
       day={search.day}
       filters={filters}
       onShowAllKinds={() =>
-        onSearchChange({ kinds: undefined, kindsExclude: undefined })
+        onSearchChange({
+          kinds: undefined,
+          kindsExclude: undefined,
+          members: undefined,
+          membersExclude: undefined,
+        })
       }
       filterBar={
         <CalendarFilterBar
@@ -81,7 +87,7 @@ function ReadyCalendarBody() {
         void navigate({
           search: (previous) => ({
             ...previous,
-            period: period === "month" ? undefined : period,
+            period: period === DEFAULT_CALENDAR_PERIOD ? undefined : period,
             day: period === "schedule" ? undefined : previous.day,
           }),
           replace: true,

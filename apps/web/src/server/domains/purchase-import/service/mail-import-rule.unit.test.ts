@@ -311,7 +311,7 @@ describe("carrierNotices", () => {
   const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
   const number = "9400111111111111111111";
 
-  it("keeps a USPS forecast as an estimate on its stated day", () => {
+  it("keeps a USPS forecast as a delivery estimate on its stated day", () => {
     expect(
       notice(
         usps,
@@ -320,7 +320,7 @@ describe("carrierNotices", () => {
     ).toMatchObject({
       carrierName: "USPS",
       trackingNumber: number,
-      kind: "unknown",
+      kind: "delivered",
       day: "2026-03-27",
       timeBasis: "estimate",
     });

@@ -111,21 +111,56 @@ describe("Calendar Shipment card presentation", () => {
       },
     });
     const deliveredPres = calendarItemPresentation(delivered, "2026-10-10");
-    expect(deliveredPres.card.money).toEqual({
+    expect(deliveredPres.card.money).toMatchObject({
       text: "Delivered",
       tone: "positive",
     });
+    expect(deliveredPres.card.money?.icon).toBeDefined();
+    expect(deliveredPres.card.context).toBe("1Z999");
+    expect(deliveredPres.card.contextMono).toBe(true);
+    expect(deliveredPres.card.detail).toBeNull();
+    expect(deliveredPres.card.tentative).toBeUndefined();
     expect(deliveredPres.event.dashed).toBe(false);
 
-    const eta = {
+    const futureEta = {
       ...delivered,
       stage: "eta" as const,
       statusLabel: "In transit",
+      startDate: "2026-10-14",
+      endDateExclusive: "2026-10-15",
     };
-    const etaPres = calendarItemPresentation(eta, "2026-10-10");
-    expect(etaPres.card.money).toEqual({ text: "ETA", tone: "muted" });
-    expect(etaPres.card.context).toBe("UPS · In transit");
-    expect(etaPres.event.dashed).toBe(true);
+    const futurePres = calendarItemPresentation(futureEta, "2026-10-10");
+    expect(futurePres.card.money).toEqual({ text: "Expected", tone: "muted" });
+    expect(futurePres.card.tentative).toBe("future");
+    expect(futurePres.event.dashed).toBe(true);
+
+    const todayEta = {
+      ...delivered,
+      stage: "eta" as const,
+      statusLabel: "Out for delivery",
+    };
+    const todayPres = calendarItemPresentation(todayEta, "2026-10-10");
+    expect(todayPres.card.money).toEqual({
+      text: "Out for delivery",
+      tone: "default",
+    });
+    expect(todayPres.card.tentative).toBe("today");
+
+    const lateEta = {
+      ...delivered,
+      stage: "eta" as const,
+      statusLabel: "In transit",
+      startDate: "2026-10-07",
+      endDateExclusive: "2026-10-08",
+    };
+    const latePres = calendarItemPresentation(lateEta, "2026-10-10");
+    expect(latePres.card.money).toMatchObject({
+      text: "Late",
+      tone: "warning",
+    });
+    expect(latePres.card.money?.icon).toBeDefined();
+    expect(latePres.card.tentative).toBe("late");
+    expect(latePres.event.dashed).toBe(true);
   });
 });
 

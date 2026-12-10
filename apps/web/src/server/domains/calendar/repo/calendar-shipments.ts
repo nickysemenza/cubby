@@ -21,8 +21,9 @@ import { shipmentScaffold } from "~/server/domains/shipment/repo/entity-reposito
 
 const calendarShipmentRead = rawShipmentOut.pick({
   id: true,
-  name: true,
+  displayName: true,
   vendorName: true,
+  carrierId: true,
   carrierName: true,
   trackingNumber: true,
   purchaseId: true,
@@ -115,19 +116,15 @@ export async function loadCalendarShipmentItems(
     const meta = byCode.get(row.id);
     if (!meta) return [];
     const productNames = row.products.map((product) => product.name);
-    const title =
-      row.vendorName && productNames.length > 0
-        ? productNames.length === 1
-          ? `${row.vendorName} · ${productNames[0]}`
-          : `${row.vendorName} · ${productNames.length} items`
-        : row.vendorName || row.name;
     return [
       {
         kind: "shipment",
         id: parseShortcodeFor("shipment", row.id),
-        title,
+        title: row.displayName,
         stage: meta.stage,
+        carrierId: row.carrierId,
         carrierName: row.carrierName,
+        carrierImage: null,
         vendorName: row.vendorName,
         trackingNumber: row.trackingNumber,
         purchaseId: row.purchaseId,

@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/filter-sentinel-fields";
 import type { Icon } from "@phosphor-icons/react/lib";
 import { cn } from "cn";
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
 
@@ -81,6 +81,8 @@ interface FilterPillsProps {
   search: FilterPillSearch;
   onSearchChange: (params: Record<string, string | undefined>) => void;
   icons?: Readonly<Partial<Record<string, Icon>>>;
+  /** Custom leading visual per option (e.g. a member avatar). Overrides `icons`. */
+  renderPrefix?: (value: string) => ReactNode;
   /** Labels the pill group for assistive technology. */
   label: string;
   className?: string;
@@ -97,6 +99,7 @@ export function FilterPills({
   search,
   onSearchChange,
   icons,
+  renderPrefix,
   label,
   className,
 }: FilterPillsProps) {
@@ -170,7 +173,11 @@ export function FilterPills({
                 : "border-border bg-sheet text-muted-foreground line-through decoration-muted-foreground/60 hover:bg-well hover:text-foreground",
             )}
           >
-            {Glyph && <Glyph className="size-3 shrink-0" aria-hidden />}
+            {renderPrefix ? (
+              renderPrefix(option.value)
+            ) : Glyph ? (
+              <Glyph className="size-3 shrink-0" aria-hidden />
+            ) : null}
             <span>{option.label}</span>
           </button>
         );

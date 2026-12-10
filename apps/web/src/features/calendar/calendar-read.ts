@@ -44,6 +44,10 @@ function calendarRead({
   const kinds = lockedKinds
     ? { kinds: nonEmpty(lockedKinds) }
     : { kinds: filters?.kinds, kindsExclude: filters?.kindsExclude };
+  const members = {
+    members: filters?.members,
+    membersExclude: filters?.membersExclude,
+  };
   if (period === "schedule") {
     // Schedule's server read evaluates its two sources against the same
     // kind sides, so a Show filter naming neither is an empty Schedule.
@@ -53,6 +57,7 @@ function calendarRead({
         startDate: formatPlainDate(range.activeStart),
         endDateExclusive: formatPlainDate(range.activeEnd),
         ...kinds,
+        ...members,
         filters: {
           task: filters?.filters?.task,
           planting: filters?.filters?.planting,
@@ -67,6 +72,7 @@ function calendarRead({
       endDateExclusive: formatPlainDate(range.visibleEnd),
       filters: filters?.filters,
       ...kinds,
+      ...members,
     },
   };
 }

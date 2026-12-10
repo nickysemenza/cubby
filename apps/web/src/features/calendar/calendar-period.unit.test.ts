@@ -21,26 +21,41 @@ describe("calendar period", () => {
     ).toBe("2028");
   });
 
-  it("aligns quarters and halves and navigates by the complete period", () => {
+  it("starts 3-month and 6-month spans on the anchor month and navigates by the complete span", () => {
     const anchor = new TZDate(2026, 10, 30, zone);
     const quarter = getCalendarPeriodRange(anchor, "quarter");
     const half = getCalendarPeriodRange(anchor, "half-year");
-    expect(formatPlainDate(quarter.activeStart)).toBe("2026-10-01");
-    expect(formatPlainDate(quarter.activeEnd)).toBe("2027-01-01");
-    expect(formatPlainDate(half.activeStart)).toBe("2026-07-01");
-    expect(formatPlainDate(half.activeEnd)).toBe("2027-01-01");
+    expect(formatPlainDate(quarter.activeStart)).toBe("2026-11-01");
+    expect(formatPlainDate(quarter.activeEnd)).toBe("2027-02-01");
+    expect(formatPlainDate(half.activeStart)).toBe("2026-11-01");
+    expect(formatPlainDate(half.activeEnd)).toBe("2027-05-01");
     expect(formatPlainDate(shiftCalendarPeriod(anchor, "quarter", 1))).toBe(
-      "2027-01-01",
+      "2027-02-01",
     );
     expect(formatPlainDate(shiftCalendarPeriod(anchor, "half-year", -1))).toBe(
-      "2026-01-01",
+      "2026-05-01",
     );
     expect(formatPlainDate(shiftCalendarPeriod(anchor, "year", 1))).toBe(
       "2027-01-01",
     );
     expect(
       formatCalendarPeriodTitle(half.activeStart, "half-year", half.activeEnd),
-    ).toBe("Jul–Dec 2026");
+    ).toBe("Nov 2026–Apr 2027");
+  });
+
+  it("snaps 4 weeks to the anchor week and spans twenty-eight days", () => {
+    const range = getCalendarPeriodRange(
+      new TZDate(2026, 11, 24, 12, 0, 0, zone),
+      "4-weeks",
+    );
+
+    expect(formatPlainDate(range.activeStart)).toBe("2026-12-20");
+    expect(formatPlainDate(range.activeEnd)).toBe("2027-01-17");
+    expect(range.visibleStart).toBe(range.activeStart);
+    expect(range.visibleEnd).toBe(range.activeEnd);
+    expect(
+      formatCalendarPeriodTitle(range.activeStart, "4-weeks", range.activeEnd),
+    ).toBe("Dec 20, 2026–Jan 16, 2027");
   });
 
   it("builds an exact Sunday-to-Sunday week across spring-forward", () => {

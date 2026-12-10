@@ -17,6 +17,7 @@ import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { CopyLastWeekButton } from "~/features/meal/copy-meals";
 
 import { calendarEntityFilterSpecs } from "./calendar-filter-specs";
+import { DEFAULT_CALENDAR_PERIOD } from "./calendar-period";
 import { calendarPeriodParam, calendarDateParam } from "./calendar-search";
 import { UnifiedCalendar } from "./unified-calendar";
 
@@ -33,7 +34,8 @@ export function entityCalendar(kind: CalendarItemKind) {
       () => calendarEntityFilterSpecs(queryClient, source),
       [queryClient],
     );
-    const period = calendarPeriodParam.parse(search.period) ?? "month";
+    const period =
+      calendarPeriodParam.parse(search.period) ?? DEFAULT_CALENDAR_PERIOD;
     const filterOptions = useDeferredReferenceFilterOptions(
       calendarSourceEntity(source),
     );
@@ -72,7 +74,10 @@ export function entityCalendar(kind: CalendarItemKind) {
             : undefined
         }
         onPeriodChange={(next) =>
-          navigate({ period: next === "month" ? undefined : next }, REPLACE)
+          navigate(
+            { period: next === DEFAULT_CALENDAR_PERIOD ? undefined : next },
+            REPLACE,
+          )
         }
         onDateChange={(next) => navigate({ calendarDate: next }, REPLACE)}
       />

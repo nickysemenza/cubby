@@ -23,6 +23,7 @@ import {
   calendarSources,
   calendarItemKey,
   calendarSourceMatches,
+  matchesCalendarMembers,
 } from "@cubby/schemas/calendar";
 import type { RawCalendarItem } from "@cubby/schemas/calendar-raw-read";
 import { entityRefKey } from "@cubby/schemas/entity";
@@ -69,7 +70,10 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
+  ledgerParty,
   meal,
+  mealFoodEntry,
+  mealRecipePortion,
   planting,
   product,
   productCategory,
@@ -200,6 +204,7 @@ const calendarTaskRead = rawTaskOut.pick({
   due: true,
   status: true,
   trade: true,
+  assigneeId: true,
   fieldResolutions: true,
   projectName: true,
   subjectProductName: true,
@@ -674,6 +679,86 @@ const loadSpendingContext = async (
   };
 };
 
+const loadHouseholdMemberShortcodes = async (
+  db: Database,
+): Promise<string[]> => {
+  const rows = await getDb(db)
+    .select({ shortcode: ledgerParty.shortcode })
+    .from(ledgerParty)
+    .where(and(notDeleted(ledgerParty), eq(ledgerParty.kind, "member")));
+  return rows.map((row) => row.shortcode);
+};
+
+const loadMealMemberShortcodes = async (
+  db: Database,
+  mealShortcodes: readonly string[],
+): Promise<Map<string, string[]>> => {
+  const out = new Map<string, string[]>();
+  const unique = [...new Set(mealShortcodes)];
+  if (unique.length === 0) return out;
+  const q = getDb(db);
+  const [foodRows, portionRows] = await Promise.all([
+    q
+      .select({
+        mealCode: meal.shortcode,
+        partyCode: ledgerParty.shortcode,
+      })
+      .from(mealFoodEntry)
+      .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
+      .innerJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, mealFoodEntry.ledgerPartyId),
+          notDeleted(ledgerParty),
+          eq(ledgerParty.kind, "member"),
+        ),
+      )
+      .where(inArray(meal.shortcode, unique)),
+    q
+      .select({
+        mealCode: meal.shortcode,
+        partyCode: ledgerParty.shortcode,
+      })
+      .from(mealRecipePortion)
+      .innerJoin(
+        meal,
+        and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
+      )
+      .innerJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, mealRecipePortion.ledgerPartyId),
+          notDeleted(ledgerParty),
+          eq(ledgerParty.kind, "member"),
+        ),
+      )
+      .where(inArray(meal.shortcode, unique)),
+  ]);
+  for (const row of [...foodRows, ...portionRows]) {
+    const list = out.get(row.mealCode) ?? [];
+    if (!list.includes(row.partyCode)) list.push(row.partyCode);
+    out.set(row.mealCode, list);
+  }
+  return out;
+};
+
+const loadProjectAssigneeShortcodes = async (
+  db: Database,
+  projectShortcodes: readonly string[],
+): Promise<Map<string, string[]>> => {
+  const out = new Map<string, string[]>();
+  const unique = [...new Set(projectShortcodes)];
+  if (unique.length === 0) return out;
+  const read = await projectScaffold.get(db, unique, ["id", "assigneeId"]);
+  for (const row of read.data) {
+    const id = typeof row.id === "string" ? row.id : null;
+    const assigneeId =
+      typeof row.assigneeId === "string" ? row.assigneeId : null;
+    if (id && assigneeId) out.set(id, [assigneeId]);
+  }
+  return out;
+};
+
 /**
  * One bounded read for the unified planning calendar. Date-only comparisons
  * stay as YYYY-MM-DD strings; ReUI Date conversion is a client boundary.
@@ -778,16 +863,43 @@ async function getCalendarItems(
       ),
     ),
   ].map((entityId) => ({ entityKind: "product" as const, entityId }));
+  const carrierCoverRefs = [
+    ...new Set(
+      items.flatMap((item) =>
+        item.kind === "shipment" && item.carrierId ? [item.carrierId] : [],
+      ),
+    ),
+  ].map((entityId) => ({ entityKind: "vendor" as const, entityId }));
+  const hasMemberFilter = Boolean(
+    input.members?.length || input.membersExclude?.length,
+  );
   // The cover query is the range's slowest statement; spending reads run beside it.
   const [
     { spendingByLine, allocations, spendingCategoryEmoji, beneficiarySources },
     covers,
+    householdMemberIds,
+    mealMembersById,
+    projectMembersById,
   ] = await Promise.all([
     loadSpendingContext(db, spendingLineCodes, contexts),
     resolvePublicEntityDisplayCovers(db, [
       ...items.map((item) => ({ entityKind: item.kind, entityId: item.id })),
       ...productCoverRefs,
+      ...carrierCoverRefs,
     ]),
+    hasMemberFilter ? loadHouseholdMemberShortcodes(db) : Promise.resolve([]),
+    hasMemberFilter
+      ? loadMealMemberShortcodes(
+          db,
+          mealItems.map((item) => item.id),
+        )
+      : Promise.resolve(new Map<string, string[]>()),
+    hasMemberFilter
+      ? loadProjectAssigneeShortcodes(
+          db,
+          projectItems.map((item) => item.id),
+        )
+      : Promise.resolve(new Map<string, string[]>()),
   ]);
   type SpendingParty = NonNullable<
     Extract<CalendarItem, { kind: "expense" }>["spendingContext"]
@@ -854,6 +966,11 @@ async function getCalendarItems(
     // and the range operation validates the assembled items at its output.
     return {
       ...item,
+      ...(item.kind === "shipment" && {
+        carrierImage: item.carrierId
+          ? (covers.get(entityRefKey("vendor", item.carrierId)) ?? null)
+          : null,
+      }),
       ...(item.kind === "purchase" && {
         lines: item.lines.map((line) => ({
           ...line,
@@ -922,8 +1039,52 @@ async function getCalendarItems(
       }),
     } as CalendarItem;
   });
+  let filtered = hydrated;
+  if (hasMemberFilter) {
+    const householdSet = new Set(householdMemberIds);
+    const taskAssigneeById = new Map(
+      taskPage.rows.flatMap((row) =>
+        row.assigneeId ? [[row.id, row.assigneeId] as const] : [],
+      ),
+    );
+    const memberIdsFor = (item: CalendarItem): string[] => {
+      switch (item.kind) {
+        case "meal":
+          return mealMembersById.get(item.id) ?? [];
+        case "task": {
+          const assignee = taskAssigneeById.get(item.id);
+          return assignee ? [assignee] : [];
+        }
+        case "project":
+          return projectMembersById.get(item.id) ?? [];
+        case "planting":
+          return [];
+        case "shipment":
+          return item.purchaser ? [item.purchaser.id] : [];
+        case "expense":
+          return (item.spendingContext?.parties ?? []).map((party) => party.id);
+        case "purchase": {
+          const parties = item.spendingContext?.parties ?? [];
+          const individual = parties
+            .filter((party) => householdSet.has(party.id))
+            .map((party) => party.id);
+          if (individual.length > 0) return individual;
+          if (parties.length > 0) return [];
+          return item.purchaser ? [item.purchaser.id] : [];
+        }
+      }
+    };
+    filtered = hydrated.filter((item) =>
+      matchesCalendarMembers(
+        memberIdsFor(item),
+        householdMemberIds,
+        input.members,
+        input.membersExclude,
+      ),
+    );
+  }
   return {
-    items: sortCalendarItems(hydrated),
+    items: sortCalendarItems(filtered),
     hasMore:
       mealPage.hasMore ||
       taskPage.hasMore ||
@@ -1044,7 +1205,10 @@ export async function getCalendarSchedule(
       ? loadSchedulePlantingIds(db, input, endInclusive, plantingCondition)
       : [],
   ]);
-  const [tasks, plantings] = await Promise.all([
+  const hasMemberFilter = Boolean(
+    input.members?.length || input.membersExclude?.length,
+  );
+  const [rawTasks, rawPlantings, householdMemberIds] = await Promise.all([
     readTasksByIds(
       db,
       taskIds.map((row) => row.id),
@@ -1053,7 +1217,28 @@ export async function getCalendarSchedule(
       db,
       plantingIds.map((row) => parseEntityId("planting", row.id)),
     ),
+    hasMemberFilter ? loadHouseholdMemberShortcodes(db) : Promise.resolve([]),
   ]);
+  const tasks = hasMemberFilter
+    ? rawTasks.filter((row) =>
+        matchesCalendarMembers(
+          row.assigneeId ? [row.assigneeId] : [],
+          householdMemberIds,
+          input.members,
+          input.membersExclude,
+        ),
+      )
+    : rawTasks;
+  const plantings = hasMemberFilter
+    ? rawPlantings.filter(() =>
+        matchesCalendarMembers(
+          [],
+          householdMemberIds,
+          input.members,
+          input.membersExclude,
+        ),
+      )
+    : rawPlantings;
   tasks.sort(
     (a, b) =>
       (a.due?.start ?? a.due?.end ?? "9999-12-31").localeCompare(

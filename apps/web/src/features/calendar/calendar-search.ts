@@ -14,12 +14,13 @@ export const calendarDateParam = z
   .catch(undefined);
 
 export const calendarPeriodParam = z
-  .enum(["month", "fortnight", "week"])
+  .enum(["4-weeks", "month", "fortnight", "week"])
   .optional()
   .catch(undefined);
 
 const calendarViewPeriodParam = z
   .enum([
+    "4-weeks",
     "month",
     "fortnight",
     "week",
@@ -42,6 +43,13 @@ export const calendarKinds: CalendarSourceKind[] = [
 export const CALENDAR_KINDS_FILTER = "kinds";
 export const calendarKindsFilterCore = multiFilterSpec({
   columnId: CALENDAR_KINDS_FILTER,
+  kind: "multiselect",
+});
+
+/** The household-member filter; its URL keys are `members` and `membersExclude`. */
+export const CALENDAR_MEMBERS_FILTER = "members";
+export const calendarMembersFilterCore = multiFilterSpec({
+  columnId: CALENDAR_MEMBERS_FILTER,
   kind: "multiselect",
 });
 
