@@ -125,9 +125,8 @@ packageExtensions:
     peerDependencies:
       zod: ^4.0.0
 
-# Upstream peer ranges lag the versions Cubby validates in both TypeScript
-# engines. Keep these exceptions narrow and remove them when Triplit and Sentry
-# publish compatible ranges.
+# Upstream peer ranges lag the versions Cubby uses. Keep these exceptions narrow
+# and remove them when upstream publishes compatible ranges.
 peerDependencyRules:
   allowedVersions:
     "@cloudflare/workers-types": ">=4 <6"
@@ -137,7 +136,6 @@ peerDependencyRules:
     better-call: "2"
     # Its optional peer pins an Effect 4 beta for the unused `/effect` entry.
     "@opencode-ai/models>effect": "4"
-    typescript: ">=5 <8"
 
 # Reuse completed dependency graphs across fresh worktrees.
 virtualStoreType: global
