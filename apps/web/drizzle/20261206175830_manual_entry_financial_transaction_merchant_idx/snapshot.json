@@ -1,6 +1,6 @@
 {
   "type": "diff",
-  "version": "9",
+  "version": "10",
   "dialect": "postgres",
   "id": "29541833-154a-4288-8626-fb32166e1f4c",
   "prevIds": [
@@ -49,7 +49,6 @@
         "where": "\"entity\" = 'financialTransaction' AND (\"payload\"->>'merchant') IS NOT NULL",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     }

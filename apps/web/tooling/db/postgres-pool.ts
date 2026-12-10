@@ -1,3 +1,4 @@
+import { nodePgRawTextTypes } from "drizzle-orm/node-postgres";
 import { Pool, type PoolConfig, type PoolClient } from "pg";
 import { z } from "zod";
 
@@ -118,7 +119,8 @@ export async function terminateOtherPostgresConnections(
 
 /** Pool.end must close sockets before a caller releases a disposable database. */
 export function createPostgresPool(config: PoolConfig): Pool {
-  const pool = new Pool(config);
+  // Match production (src/server/db.ts): raw `execute` keeps date/time text.
+  const pool = new Pool({ types: nodePgRawTextTypes, ...config });
   const openSockets = new Set<Promise<void>>();
   const clients = new Map<PoolClient, Promise<void>>();
   clientClosures.set(pool, clients);

@@ -19,7 +19,6 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { inventoryValuationFacts } from "@cubby/schemas/inventory-fields";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { and, type AnyColumn, inArray, type SQL, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -28,8 +27,6 @@ import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { loadExactEffectivePrices } from "~/server/domains/product/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
@@ -60,19 +57,17 @@ const loadValuationGraphs = async (
   const ids = uniq([...productIds]);
   if (ids.length === 0) return new Map();
 
-  const rows = await getRelationalDb(db).query.product.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(inArray(product.id, ids), notDeleted(product)),
-        ),
-    },
+  const rows = await unwrapDb(db)
     // `shortcode` alongside id/price because `getAllUnitMappingsFromProduct`
     // stamps it into the synthesized edge's provenance — handing it a uuid
     // there is a trap this repo has closed before.
-    columns: { id: true, shortcode: true, price: true },
-  });
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      price: product.price,
+    })
+    .from(product)
+    .where(and(inArray(product.id, ids), notDeleted(product)));
   if (rows.length === 0) return new Map();
 
   const [exactPrices, storedMappings] = await Promise.all([

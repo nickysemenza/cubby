@@ -12,7 +12,6 @@ import {
   type RawProjectOut,
 } from "@cubby/schemas/work-raw-read";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -24,9 +23,7 @@ import {
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, task } from "~/server/db/schema";
 import { effectiveExpenseProjectSql } from "~/server/domains/expense/repo/expense-inheritance";
 import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
@@ -101,14 +98,11 @@ async function wouldCreateProjectCycle(
   while (currentId && hops < MAX_PROJECT_TREE_DEPTH) {
     if (currentId === projectId) return true;
     const ancestorId: ProjectId = currentId;
-    const row: { parentProjectId: ProjectId | null } | undefined =
-      await getRelationalDb(tx).query.project.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(project.id, ancestorId)),
-        },
-        columns: { parentProjectId: true },
-      });
+    const [row]: { parentProjectId: ProjectId | null }[] = await tx
+      .select({ parentProjectId: project.parentProjectId })
+      .from(project)
+      .where(eq(project.id, ancestorId))
+      .limit(1);
     currentId = row?.parentProjectId ?? null;
     hops++;
   }
@@ -469,13 +463,10 @@ const refuseEffectiveMembers =
     assertNoDependents({
       offendingParentIds: (await fetch(tx, ids)).map((row) => row.projectId),
       fetchNames: (failedIds) =>
-        getRelationalDb(tx).query.project.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, inArray(project.id, failedIds)),
-          },
-          columns: { name: true },
-        }),
+        tx
+          .select({ name: project.name })
+          .from(project)
+          .where(inArray(project.id, failedIds)),
       reason,
       message: (count, names) =>
         `Cannot delete ${count} project(s): ${names} still have ${noun}. Delete or reassign them first.`,

@@ -44,7 +44,6 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import {
@@ -67,7 +66,6 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   imageDerivative,
@@ -76,7 +74,6 @@ import {
   imageProcessingJob,
   imageProcessingSubmissionJob,
 } from "~/server/db/image-processing-schema";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   repositoryAfterCommit,
   repositoryParentDatabase,
@@ -403,26 +400,23 @@ export async function findCachedImageDescriptionAnalysis(
     inputFingerprint: string;
   },
 ): Promise<ImageDescriptionResult | null> {
-  const cached = await getRelationalDb(db).query.aiAnalysis.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(aiAnalysis.entityKind, "image"),
-            eq(aiAnalysis.entityId, input.imageId),
-            eq(aiAnalysis.feature, "image-description"),
-            eq(aiAnalysis.provider, input.provider),
-            eq(aiAnalysis.model, input.model),
-            eq(aiAnalysis.promptVersion, input.promptVersion),
-            eq(aiAnalysis.resultSchemaRevision, input.resultSchemaRevision),
-            eq(aiAnalysis.inputFingerprint, input.inputFingerprint),
-            notDeleted(aiAnalysis),
-          ),
-        ),
-    },
-    columns: { result: true },
-  });
+  const [cached] = await getDb(db)
+    .select({ result: aiAnalysis.result })
+    .from(aiAnalysis)
+    .where(
+      and(
+        eq(aiAnalysis.entityKind, "image"),
+        eq(aiAnalysis.entityId, input.imageId),
+        eq(aiAnalysis.feature, "image-description"),
+        eq(aiAnalysis.provider, input.provider),
+        eq(aiAnalysis.model, input.model),
+        eq(aiAnalysis.promptVersion, input.promptVersion),
+        eq(aiAnalysis.resultSchemaRevision, input.resultSchemaRevision),
+        eq(aiAnalysis.inputFingerprint, input.inputFingerprint),
+        notDeleted(aiAnalysis),
+      ),
+    )
+    .limit(1);
   const parsed = imageDescriptionResult.safeParse(cached?.result);
   return parsed.success ? parsed.data : null;
 }
@@ -537,26 +531,25 @@ export async function createTransparentDerivativeAndJob(
         processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
       })
       .onConflictDoNothing();
-    const derivative = await getRelationalDb(
-      tx,
-    ).query.imageDerivative.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(imageDerivative.imageId, input.imageId),
-              eq(imageDerivative.purpose, "transparent"),
-              eq(imageDerivative.sourceContentHash, input.sourceContentHash),
-              eq(
-                imageDerivative.processorRevision,
-                IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-              ),
-            ),
+    const [derivative] = await tx
+      .select({
+        id: imageDerivative.id,
+        status: imageDerivative.status,
+        failureReason: imageDerivative.failureReason,
+      })
+      .from(imageDerivative)
+      .where(
+        and(
+          eq(imageDerivative.imageId, input.imageId),
+          eq(imageDerivative.purpose, "transparent"),
+          eq(imageDerivative.sourceContentHash, input.sourceContentHash),
+          eq(
+            imageDerivative.processorRevision,
+            IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
           ),
-      },
-      columns: { id: true, status: true, failureReason: true },
-    });
+        ),
+      )
+      .limit(1);
     if (!derivative) throw new Error("Image derivative was not persisted");
 
     const job = await ensureImageProcessingJob(tx, {
@@ -2251,13 +2244,11 @@ export async function getImageProcessingReadProjection(
   db: Database,
   imageId: ImageId,
 ) {
-  const source = await getRelationalDb(db).query.image.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(image.id, imageId), notDeleted(image))),
-    },
-    columns: { shortcode: true, sha256: true },
-  });
+  const [source] = await getDb(db)
+    .select({ shortcode: image.shortcode, sha256: image.sha256 })
+    .from(image)
+    .where(and(eq(image.id, imageId), notDeleted(image)))
+    .limit(1);
   if (!source) throw new Error("Image not found");
   const representations = (
     await loadImageRepresentations(db, [source.shortcode])

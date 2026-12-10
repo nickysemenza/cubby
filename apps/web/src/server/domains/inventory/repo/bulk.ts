@@ -21,7 +21,7 @@ import { match } from "ts-pattern";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { withTransaction } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -82,31 +82,27 @@ export const getInventoryLocationSnapshotToken = async (
   locationId: LocationId,
   placement: InventoryPlacement | "all" = "stock",
 ): Promise<string> => {
-  const rows = await getRelationalDb(db).query.inventoryEntry.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(inventoryEntry.locationId, locationId),
-            placement === "all"
-              ? undefined
-              : eq(inventoryEntry.placement, placement),
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    columns: {
-      id: true,
-      productId: true,
-      locationId: true,
-      placement: true,
-      ownershipMode: true,
-      ownerLedgerPartyId: true,
-      amountValue: true,
-      amountUnit: true,
-    },
-  });
+  const rows = await getDb(db)
+    .select({
+      id: inventoryEntry.id,
+      productId: inventoryEntry.productId,
+      locationId: inventoryEntry.locationId,
+      placement: inventoryEntry.placement,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+      amountValue: inventoryEntry.amountValue,
+      amountUnit: inventoryEntry.amountUnit,
+    })
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.locationId, locationId),
+        placement === "all"
+          ? undefined
+          : eq(inventoryEntry.placement, placement),
+        notDeleted(inventoryEntry),
+      ),
+    );
   return await inventorySnapshotToken(rows);
 };
 

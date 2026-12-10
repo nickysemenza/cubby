@@ -16,8 +16,7 @@ import {
   nullableMinorToMoney,
 } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { groupBy, uniq, isEqual } from "es-toolkit";
 
 import { LOAN_ESCROW_DISBURSEMENT_FEATURE } from "~/server/ai/policy/features";
@@ -122,18 +121,15 @@ async function transactionsForBooking(
     knownRows
       ? knownRows.map((row) => [row.id, row] as const)
       : (
-          await getRelationalDb(db).query.financialTransaction.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(financialTransaction.id, ids),
-                    notDeleted(financialTransaction),
-                  ),
-                ),
-            },
-          })
+          await getDb(db)
+            .select()
+            .from(financialTransaction)
+            .where(
+              and(
+                inArray(financialTransaction.id, ids),
+                notDeleted(financialTransaction),
+              ),
+            )
         ).map((row) => [row.id, transactionDollars(row)] as const),
   );
   return inputs.map((input, index) => {
@@ -207,15 +203,10 @@ async function bookingGraphs(
 ) {
   const ids = [...new Set(purchaseIds)];
   const storedTargets = ids.length
-    ? await getRelationalDb(db).query.purchase.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(inArray(purchase.id, ids), notDeleted(purchase)),
-            ),
-        },
-      })
+    ? await getDb(db)
+        .select()
+        .from(purchase)
+        .where(and(inArray(purchase.id, ids), notDeleted(purchase)))
     : [];
   // Retained booking fingerprints keep their original dollar-number shape.
   const targets = storedTargets.map((row) => ({
@@ -704,19 +695,16 @@ async function liveBookingCategories(
     (knownCategories
       ? knownCategories.flatMap((category) => (category ? [category] : []))
       : wanted.length
-        ? await getRelationalDb(db).query.spendingCategory.findMany({
-            where: {
-              RAW: (category) =>
-                relationalSql(
-                  category,
-                  and(
-                    // SAFETY: wanted ids come from resolved or stored category references.
-                    inArray(spendingCategory.id, wanted as never[]),
-                    notDeleted(spendingCategory),
-                  ),
-                ),
-            },
-          })
+        ? await getDb(db)
+            .select()
+            .from(spendingCategory)
+            .where(
+              and(
+                // SAFETY: wanted ids come from resolved or stored category references.
+                inArray(spendingCategory.id, wanted as never[]),
+                notDeleted(spendingCategory),
+              ),
+            )
         : []
     ).map((category) => [category.id, category]),
   );
@@ -737,15 +725,12 @@ async function bookingPurchasers(
     (knownParties
       ? knownParties.flatMap((party) => (party ? [party] : []))
       : wanted.length
-        ? await getRelationalDb(db).query.ledgerParty.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(inArray(ledgerParty.id, wanted), notDeleted(ledgerParty)),
-                ),
-            },
-          })
+        ? await getDb(db)
+            .select()
+            .from(ledgerParty)
+            .where(
+              and(inArray(ledgerParty.id, wanted), notDeleted(ledgerParty)),
+            )
         : []
     ).map((member) => [member.id, member]),
   );
@@ -874,24 +859,19 @@ async function prepareBookingPreviews(
   const storedAllocations = groupBy(
     (known?.fresh
       ? []
-      : await getRelationalDb(db).query.financialTransactionAllocation.findMany(
-          {
-            where: {
-              RAW: (allocation) =>
-                relationalSql(
-                  allocation,
-                  and(
-                    inArray(
-                      financialTransactionAllocation.transactionId,
-                      uniq(rows.map((row) => row.id)),
-                    ),
-                    notDeleted(financialTransactionAllocation),
-                  ),
-                ),
-            },
-            orderBy: (allocation, { asc }) => asc(allocation.purchaseId),
-          },
-        )
+      : await getDb(db)
+          .select()
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              inArray(
+                financialTransactionAllocation.transactionId,
+                uniq(rows.map((row) => row.id)),
+              ),
+              notDeleted(financialTransactionAllocation),
+            ),
+          )
+          .orderBy(asc(financialTransactionAllocation.purchaseId))
     ).map(allocationDollars),
     (allocation) => allocation.transactionId,
   );
@@ -1222,16 +1202,15 @@ async function replayBooking(
     return constraintViolation(
       "The approved account or purchaser evidence changed.",
     );
-  const allocations = await getRelationalDb(db)
-    .query.financialTransactionAllocation.findMany({
-      where: {
-        RAW: (allocation, { eq }) =>
-          relationalSql(
-            allocation,
-            and(eq(allocation.transactionId, row.id), notDeleted(allocation)),
-          ),
-      },
-    })
+  const allocations = await getDb(db)
+    .select()
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, row.id),
+        notDeleted(financialTransactionAllocation),
+      ),
+    )
     .then((rows) => rows.map(allocationDollars));
   const allocation = allocations[0];
   if (

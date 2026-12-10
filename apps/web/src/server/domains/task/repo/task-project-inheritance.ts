@@ -21,14 +21,11 @@ import { tradeSchema, type Trade } from "@cubby/schemas/task-fields";
  * accidentally changing row cardinality.
  */
 import { and, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { ledgerParty, product, project, task } from "~/server/db/schema";
 import { inheritedFieldResolutionsSql } from "~/server/generic/derived/repo/inherited-resolution";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -109,43 +106,39 @@ async function assignmentReferences(
   ];
   const [projects, products, assignees] = await Promise.all([
     projectIds.length
-      ? getRelationalDb(db).query.project.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(inArray(project.id, projectIds), notDeleted(project)),
-              ),
-          },
-          columns: { id: true, shortcode: true, name: true, deletedAt: true },
-        })
+      ? getDb(db)
+          .select({
+            id: project.id,
+            shortcode: project.shortcode,
+            name: project.name,
+            deletedAt: project.deletedAt,
+          })
+          .from(project)
+          .where(and(inArray(project.id, projectIds), notDeleted(project)))
       : [],
     productIds.length
-      ? getRelationalDb(db).query.product.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(inArray(product.id, productIds), notDeleted(product)),
-              ),
-          },
-          columns: { id: true, shortcode: true, name: true, deletedAt: true },
-        })
+      ? getDb(db)
+          .select({
+            id: product.id,
+            shortcode: product.shortcode,
+            name: product.name,
+            deletedAt: product.deletedAt,
+          })
+          .from(product)
+          .where(and(inArray(product.id, productIds), notDeleted(product)))
       : [],
     assigneeIds.length
-      ? getRelationalDb(db).query.ledgerParty.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  inArray(ledgerParty.id, assigneeIds),
-                  notDeleted(ledgerParty),
-                ),
-              ),
-          },
-          columns: { id: true, shortcode: true, name: true, deletedAt: true },
-        })
+      ? getDb(db)
+          .select({
+            id: ledgerParty.id,
+            shortcode: ledgerParty.shortcode,
+            name: ledgerParty.name,
+            deletedAt: ledgerParty.deletedAt,
+          })
+          .from(ledgerParty)
+          .where(
+            and(inArray(ledgerParty.id, assigneeIds), notDeleted(ledgerParty)),
+          )
       : [],
   ]);
   return {

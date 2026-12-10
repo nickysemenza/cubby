@@ -21,7 +21,6 @@ import type {
   PurchaseProductOut,
 } from "@cubby/schemas/purchase";
 import { and, asc, count, eq, inArray, type SQL, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -36,8 +35,6 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   expense,
@@ -578,16 +575,11 @@ async function preflightAttachPurchaseProducts(
   const { rows, codeById } = await loadRelationProducts(dbc, requested);
   const liveIds = new Set(rows.filter((row) => row.live).map((row) => row.id));
 
-  const livePurchase = await getRelationalDb(dbc).query.purchase.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(purchase.id, purchaseId), notDeleted(purchase)),
-        ),
-    },
-    columns: { id: true },
-  });
+  const [livePurchase] = await dbc
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+    .limit(1);
   const alreadyLive = await livePurchaseProductIds(dbc, purchaseId, requested);
   return {
     ...emptyPreflight(),

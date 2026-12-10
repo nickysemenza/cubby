@@ -4,15 +4,12 @@ import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { setCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { product, ingredient as ingredientTable } from "~/server/db/schema";
 import { findOrCreateIngredient } from "~/server/domains/ingredient/repo/crud";
 import {
@@ -165,12 +162,13 @@ describe("mutation response demand", () => {
       ),
     ).rejects.toThrow("expected array");
     expect(
-      await getRelationalDb(ctx.db).query.product.findFirst({
-        where: {
-          RAW: (table: PgTable) => relationalSql(table, eq(product.name, name)),
-        },
-        columns: { id: true },
-      }),
+      (
+        await getDb(ctx.db)
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.name, name))
+          .limit(1)
+      )[0],
     ).toBeUndefined();
   });
 
@@ -192,12 +190,13 @@ describe("mutation response demand", () => {
       ),
     ).rejects.toThrow("Unknown mutation response field");
     expect(
-      await getRelationalDb(ctx.db).query.product.findFirst({
-        where: {
-          RAW: (table: PgTable) => relationalSql(table, eq(product.name, name)),
-        },
-        columns: { id: true },
-      }),
+      (
+        await getDb(ctx.db)
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.name, name))
+          .limit(1)
+      )[0],
     ).toBeUndefined();
   });
 
@@ -303,15 +302,11 @@ describe("mutation response demand", () => {
             ) => {
               for (const { body } of messages) {
                 // The queue consumer uses a fresh connection, outside the write transaction.
-                const visible = await getRelationalDb(
-                  ctx.db,
-                ).query.product.findFirst({
-                  where: {
-                    RAW: (table: PgTable) =>
-                      relationalSql(table, eq(product.name, expectedName)),
-                  },
-                  columns: { name: true },
-                });
+                const [visible] = await getDb(ctx.db)
+                  .select({ name: product.name })
+                  .from(product)
+                  .where(eq(product.name, expectedName))
+                  .limit(1);
                 expect(visible?.name).toBe(expectedName);
                 published.push(body);
               }

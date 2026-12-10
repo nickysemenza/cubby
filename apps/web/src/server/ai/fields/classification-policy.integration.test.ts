@@ -5,7 +5,6 @@ import {
 } from "@cubby/schemas/ai";
 import { moneyToMinor } from "@cubby/shared";
 import { eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
@@ -15,8 +14,6 @@ import { z } from "zod";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   financialTransaction,
@@ -399,13 +396,15 @@ describe("reviewed linked finance category suggestions", () => {
       spendingProfile: "food_retail",
     });
     const vendorDefaults = () =>
-      getRelationalDb(ctx.db).query.vendor.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(vendorTable.id, f.vendor.id)),
-        },
-        columns: { defaultSpendingCategoryId: true, spendingProfile: true },
-      });
+      getDb(ctx.db)
+        .select({
+          defaultSpendingCategoryId: vendorTable.defaultSpendingCategoryId,
+          spendingProfile: vendorTable.spendingProfile,
+        })
+        .from(vendorTable)
+        .where(eq(vendorTable.id, f.vendor.id))
+        .limit(1)
+        .then((rows) => rows[0]);
     const before = await vendorDefaults();
     await getDb(ctx.db)
       .update(vendorTable)

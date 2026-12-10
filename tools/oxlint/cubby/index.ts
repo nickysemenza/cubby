@@ -54,6 +54,7 @@ import {
 } from "./rules/react-query-patterns.ts";
 import { requireSoftDeleteFilterRule } from "./rules/require-soft-delete-filter.ts";
 import {
+  noFlatRqbQueryRule,
   noRqbObjectWhereRule,
   noUnparenthesizedSqlOrInAndRule,
 } from "./rules/sql-and-rqb-safety.ts";
@@ -94,6 +95,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-unstable-hook-default": noUnstableHookDefaultRule,
     "require-use-queries-combine": requireUseQueriesCombineRule,
     "no-rqb-object-where": noRqbObjectWhereRule,
+    "no-flat-rqb-query": noFlatRqbQueryRule,
     "no-unparenthesized-sql-or-in-and": noUnparenthesizedSqlOrInAndRule,
     "no-disabled-or-retried-tests": noDisabledOrRetriedTestsRule,
     "no-e2e-worker-scoped-use": noE2eWorkerScopedUseRule,

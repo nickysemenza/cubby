@@ -66,7 +66,11 @@ function hasTopLevelSqlOr(quasis: readonly ESTree.TemplateElement[]): boolean {
   return false;
 }
 
-/** Drizzle rc.5 RQB `where` must use `{ RAW: (table) => relationalSql(table, ...) }`, not object filters. */
+/**
+ * Drizzle RQB `where` must use `{ RAW: (table) => relationalSql(table, ...) }`,
+ * not object filters: on `drizzle-orm` 1.0.0-rc.6 an object filter still drops a
+ * bare `Date` value (drizzle-team/drizzle-orm#6638) and throws on undefined keys.
+ */
 export const noRqbObjectWhereRule = defineRule({
   meta: {
     type: "problem",
@@ -76,7 +80,7 @@ export const noRqbObjectWhereRule = defineRule({
     },
     messages: {
       objectWhere:
-        "Use `{ RAW: (table) => relationalSql(table, ...) }` instead of an RQB object filter; Drizzle rc.5 drops bare Date values and throws on undefined keys.",
+        "Use `{ RAW: (table) => relationalSql(table, ...) }` instead of an RQB object filter; Drizzle rc.6 still drops bare Date values (drizzle-orm#6638) and throws on undefined keys.",
     },
   },
   createOnce(context) {
@@ -97,6 +101,49 @@ export const noRqbObjectWhereRule = defineRule({
           if (!hasRawOrSpread)
             context.report({ node: property.value, messageId: "objectWhere" });
         }
+      },
+    };
+  },
+});
+
+function hasRelationalShape(options: ESTree.ObjectExpression): boolean {
+  return options.properties.some((property) => {
+    if (property.type === "SpreadElement") return true;
+    const key = propertyKeyName(property);
+    return key === "with" || key === "extras";
+  });
+}
+
+/**
+ * Flat single-table RQB reads (`.query.<table>.findFirst/findMany` with no
+ * `with`, `extras`, or preset spread) belong on `select().from(<table>)`, so a
+ * Worker closure that never needs a relation graph does not pull in
+ * `relationalSchema`. Options passed through a variable are not inspected.
+ */
+export const noFlatRqbQueryRule = defineRule({
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Require select().from(table) instead of flat single-table RQB reads.",
+    },
+    messages: {
+      flatQuery:
+        "Use `select().from(<table>)` (with `.limit(1)` for findFirst) for a single-table read; reserve `.query.<table>.find*` for `with`/`extras` graph reads so `relationalSchema` stays off light Worker closures.",
+    },
+  },
+  createOnce(context) {
+    return {
+      CallExpression(node) {
+        if (!isRqbQueryCall(node.callee)) return;
+        const options = node.arguments[0];
+        if (options === undefined) {
+          context.report({ node, messageId: "flatQuery" });
+          return;
+        }
+        if (options.type !== "ObjectExpression") return;
+        if (!hasRelationalShape(options))
+          context.report({ node, messageId: "flatQuery" });
       },
     };
   },

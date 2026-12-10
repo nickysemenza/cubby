@@ -519,16 +519,11 @@ const getMealIdForRecipe = async (
   db: Database,
   id: MealRecipeId,
 ): Promise<MealId> => {
-  const row = await getRelationalDb(db).query.mealRecipe.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(mealRecipe.id, id), notDeleted(mealRecipe)),
-        ),
-    },
-    columns: { mealId: true },
-  });
+  const [row] = await getDb(db)
+    .select({ mealId: mealRecipe.mealId })
+    .from(mealRecipe)
+    .where(and(eq(mealRecipe.id, id), notDeleted(mealRecipe)))
+    .limit(1);
   if (!row) {
     throw createAppError(
       "MEAL_RECIPE_NOT_FOUND",

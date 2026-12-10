@@ -1,12 +1,9 @@
 import type { ExternalIdKind } from "@cubby/schemas/external-id";
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { entityExternalId } from "~/server/db/schema";
 import { lockProductIdentifierParents } from "~/server/domains/product/repo/identifier-locks";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -55,20 +52,18 @@ export async function learnPurchaseProductExternalId(
     { entityId: input.productId, entityKind: "product" },
   ]);
   const source = input.source.trim().toLowerCase();
-  const existing = await getRelationalDb(tx).query.entityExternalId.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityExternalId.source, source),
-            eq(entityExternalId.kind, input.kind),
-            eq(entityExternalId.externalId, input.externalId),
-            notDeleted(entityExternalId),
-          ),
-        ),
-    },
-  });
+  const [existing] = await tx
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.source, source),
+        eq(entityExternalId.kind, input.kind),
+        eq(entityExternalId.externalId, input.externalId),
+        notDeleted(entityExternalId),
+      ),
+    )
+    .limit(1);
 
   if (existing) {
     if (existing.entityId !== input.productId) {
@@ -82,22 +77,19 @@ export async function learnPurchaseProductExternalId(
     return "already_present";
   }
 
-  const primary = await getRelationalDb(tx).query.entityExternalId.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityExternalId.entityId, input.productId),
-            eq(entityExternalId.source, source),
-            eq(entityExternalId.kind, input.kind),
-            eq(entityExternalId.isPrimary, true),
-            notDeleted(entityExternalId),
-          ),
-        ),
-    },
-    columns: { id: true },
-  });
+  const [primary] = await tx
+    .select({ id: entityExternalId.id })
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, input.productId),
+        eq(entityExternalId.source, source),
+        eq(entityExternalId.kind, input.kind),
+        eq(entityExternalId.isPrimary, true),
+        notDeleted(entityExternalId),
+      ),
+    )
+    .limit(1);
 
   await ensureExternalSources(tx, [source]);
   const [inserted] = await tx
@@ -119,20 +111,18 @@ export async function learnPurchaseProductExternalId(
   // Another transaction may have won either unique-index race. Re-read the
   // global identifier first so an identifier claimed by another Product is
   // never reinterpreted as a harmless primary-slot race.
-  const winner = await getRelationalDb(tx).query.entityExternalId.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityExternalId.source, source),
-            eq(entityExternalId.kind, input.kind),
-            eq(entityExternalId.externalId, input.externalId),
-            notDeleted(entityExternalId),
-          ),
-        ),
-    },
-  });
+  const [winner] = await tx
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.source, source),
+        eq(entityExternalId.kind, input.kind),
+        eq(entityExternalId.externalId, input.externalId),
+        notDeleted(entityExternalId),
+      ),
+    )
+    .limit(1);
   if (winner?.entityId === input.productId) return "already_present";
   if (winner) {
     throw new PurchaseProductExternalIdCollisionError({
@@ -161,22 +151,18 @@ export async function learnPurchaseProductExternalId(
     .returning({ id: entityExternalId.id });
   if (secondary) return "learned";
 
-  const secondaryWinner = await getRelationalDb(
-    tx,
-  ).query.entityExternalId.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityExternalId.source, source),
-            eq(entityExternalId.kind, input.kind),
-            eq(entityExternalId.externalId, input.externalId),
-            notDeleted(entityExternalId),
-          ),
-        ),
-    },
-  });
+  const [secondaryWinner] = await tx
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.source, source),
+        eq(entityExternalId.kind, input.kind),
+        eq(entityExternalId.externalId, input.externalId),
+        notDeleted(entityExternalId),
+      ),
+    )
+    .limit(1);
   if (secondaryWinner?.entityId === input.productId) return "already_present";
   if (secondaryWinner) {
     throw new PurchaseProductExternalIdCollisionError({

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { buildNutrition } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -12,9 +13,9 @@ import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
 import {
   runAfterCommit,
   withTransactionDatabase,
+  getDb,
 } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
+import { auditLog, meal as mealTable, task } from "~/server/db/schema";
 import type {
   CalDavCollection,
   CalDavResource,
@@ -77,11 +78,12 @@ const reminder = (fields: Partial<CalDavTodoInput> = {}): CalDavTodoInput => ({
 describe("CalDAV canonical mutation seam", () => {
   const ctx = withTestDb();
   const storedTask = async (shortcode: string) =>
-    getRelationalDb(ctx.db).query.task.findFirst({
-      where: {
-        RAW: (row, { eq }) => relationalSql(row, eq(row.shortcode, shortcode)),
-      },
-    });
+    getDb(ctx.db)
+      .select()
+      .from(task)
+      .where(eq(task.shortcode, shortcode))
+      .limit(1)
+      .then((rows) => rows[0]);
   const createReminder = (
     input: CalDavTodoInput,
     classifyTrade: () => Promise<"plumbing" | null> = async () => "plumbing",
@@ -144,7 +146,7 @@ describe("CalDAV canonical mutation seam", () => {
       status: 422,
       message: expect.stringContaining("household member"),
     });
-    expect(await getRelationalDb(ctx.db).query.task.findMany()).toHaveLength(0);
+    expect(await getDb(ctx.db).select().from(task)).toHaveLength(0);
     await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic reminders member",
       kind: "member",
@@ -203,11 +205,10 @@ describe("CalDAV canonical mutation seam", () => {
     };
     const audits = async () =>
       (
-        await getRelationalDb(ctx.db).query.auditLog.findMany({
-          where: {
-            RAW: (row, { eq }) => relationalSql(row, eq(row.channel, "caldav")),
-          },
-        })
+        await getDb(ctx.db)
+          .select()
+          .from(auditLog)
+          .where(eq(auditLog.channel, "caldav"))
       ).length;
 
     const done = await put(event.projection, {
@@ -434,11 +435,10 @@ describe("CalDAV canonical mutation seam", () => {
         dueEndDate: "2026-09-07",
       }),
     );
-    const audit = await getRelationalDb(ctx.db).query.auditLog.findMany({
-      where: {
-        RAW: (row, { eq }) => relationalSql(row, eq(row.channel, "caldav")),
-      },
-    });
+    const audit = await getDb(ctx.db)
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.channel, "caldav"));
     expect(audit).toHaveLength(1);
 
     const unchanged = await executeCalDavWrite(ctx.db, {
@@ -461,11 +461,10 @@ describe("CalDAV canonical mutation seam", () => {
       dueDate: "2026-09-07",
     });
     expect(
-      await getRelationalDb(ctx.db).query.auditLog.findMany({
-        where: {
-          RAW: (row, { isNull }) => relationalSql(row, isNull(row.provenance)),
-        },
-      }),
+      await getDb(ctx.db)
+        .select()
+        .from(auditLog)
+        .where(isNull(auditLog.provenance)),
     ).toHaveLength(1);
 
     let committed: CalDavCommitReceipt | undefined;
@@ -562,7 +561,7 @@ describe("CalDAV canonical mutation seam", () => {
     expect(
       await hasCalDavCommitReceipt(ctx.db, { ...abandoned, entity: "task" }),
     ).toBe(false);
-    expect(await getRelationalDb(ctx.db).query.task.findMany()).toHaveLength(0);
+    expect(await getDb(ctx.db).select().from(task)).toHaveLength(0);
   });
 
   it("keeps an unnamed meal unnamed when its generated title is echoed, then updates it canonically", async () => {
@@ -590,11 +589,11 @@ describe("CalDAV canonical mutation seam", () => {
         mealType: "breakfast",
       },
     });
-    const mealRow = await getRelationalDb(ctx.db).query.meal.findFirst({
-      where: {
-        RAW: (row, { eq }) => relationalSql(row, eq(row.shortcode, meal.id)),
-      },
-    });
+    const [mealRow] = await getDb(ctx.db)
+      .select()
+      .from(mealTable)
+      .where(eq(mealTable.shortcode, meal.id))
+      .limit(1);
     if (!mealRow) throw new Error("meal row missing");
     expect((await readMealById(ctx.db, mealRow.id))?.name).toBeNull();
 

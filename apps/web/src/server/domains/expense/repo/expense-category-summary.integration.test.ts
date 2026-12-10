@@ -4,7 +4,6 @@ import { splitExpenseInput } from "@cubby/schemas/purchase";
 import { spendingCategorySummarySchema } from "@cubby/schemas/spending-classification";
 import { nullableWholeCentToMinor } from "@cubby/shared";
 import { and, eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity, createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -17,8 +16,6 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { expense, ledgerParty } from "~/server/db/schema";
 import { expenseAnalyzeWorkflow } from "~/server/domains/expense/operations/expense.server";
 import {
@@ -956,13 +953,12 @@ describe("atomic split classification intent", () => {
     expect(rows.reduce((sum, row) => sum + (row.cost ?? 0), 0)).toBe(60);
     expect(
       (
-        await getRelationalDb(ctx.db).query.expense.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(expense.id, original.id)),
-          },
-        })
-      )?.deletedAt,
+        await getDb(ctx.db)
+          .select()
+          .from(expense)
+          .where(eq(expense.id, original.id))
+          .limit(1)
+      )[0]?.deletedAt,
     ).not.toBeNull();
   });
   it("refuses a Product on an unitemized allocation before retiring the source", async () => {

@@ -9,7 +9,6 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { reconcilePurchase, splitExpenseInput } from "@cubby/schemas/purchase";
 import type { RawExpenseOut } from "@cubby/schemas/work-raw-read";
 import { and, eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -21,9 +20,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   auditLog,
   entityAttachment,
@@ -644,20 +641,15 @@ describe("purchase repository — mergePurchases", () => {
 
     // Documents follow their charge: a new join row against the keeper, and the
     // loser's own row tombstoned in the same transaction.
-    const keeperDocs = await getRelationalDb(
-      ctx.db,
-    ).query.entityAttachment.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(entityAttachment.entityId, keeperUuid),
-              eq(entityAttachment.imageId, loserDoc.imageId),
-            ),
-          ),
-      },
-    });
+    const keeperDocs = await getDb(ctx.db)
+      .select()
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, keeperUuid),
+          eq(entityAttachment.imageId, loserDoc.imageId),
+        ),
+      );
     expect(keeperDocs).toHaveLength(1);
     expect(keeperDocs[0]?.deletedAt).toBeNull();
 

@@ -18,7 +18,6 @@ import { taskFiltersSchema } from "@cubby/schemas/project";
 import type { Trade } from "@cubby/schemas/task-fields";
 import { rawTaskOut, type RawTaskOut } from "@cubby/schemas/work-raw-read";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import { type ListReadRow } from "~/entity/model/list-read-fields";
 import { householdLocalDate } from "~/lib/household-date";
@@ -37,9 +36,7 @@ import {
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { product, task } from "~/server/db/schema";
 import { validateLiveEffectiveTrades } from "~/server/domains/expense/repo/inheritance-validation";
 import { syncEntityImages } from "~/server/domains/image/repo/entity-image-sync";
@@ -102,16 +99,11 @@ async function validateParentTask(
   id: TaskId;
   parentTaskId: TaskId | null;
 }> {
-  const parent = await getRelationalDb(tx).query.task.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(task.id, parentId), notDeleted(task))),
-    },
-    columns: {
-      id: true,
-      parentTaskId: true,
-    },
-  });
+  const [parent] = await tx
+    .select({ id: task.id, parentTaskId: task.parentTaskId })
+    .from(task)
+    .where(and(eq(task.id, parentId), notDeleted(task)))
+    .limit(1);
   if (!parent) {
     throw createAppError("TASK_NOT_FOUND", `Parent task ${parentId} not found`);
   }
@@ -164,13 +156,11 @@ async function assertSubjectProductLive(
   tx: DrizzleTransaction,
   id: ProductId,
 ): Promise<void> {
-  const subject = await getRelationalDb(tx).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(product.id, id), notDeleted(product))),
-    },
-    columns: { id: true },
-  });
+  const [subject] = await tx
+    .select({ id: product.id })
+    .from(product)
+    .where(and(eq(product.id, id), notDeleted(product)))
+    .limit(1);
   if (!subject) {
     throw createAppError("PRODUCT_NOT_FOUND", `Product ${id} not found`);
   }
@@ -189,13 +179,10 @@ async function assertNoLiveSubtasks(
   tx: DrizzleTransaction,
   id: TaskId,
 ): Promise<void> {
-  const subtasks = await getRelationalDb(tx).query.task.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(task.parentTaskId, id), notDeleted(task))),
-    },
-    columns: { id: true },
-  });
+  const subtasks = await tx
+    .select({ id: task.id })
+    .from(task)
+    .where(and(eq(task.parentTaskId, id), notDeleted(task)));
   if (subtasks.length > 0) {
     throw createAppError(
       "TASK_HAS_SUBTASKS",
@@ -713,12 +700,11 @@ export const reorderTasks = async (
         movePatchProjectId !== undefined ||
         move.patch.trade !== undefined;
       if (hasAxisPatch) {
-        const before = await getRelationalDb(tx).query.task.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, and(eq(task.id, moveId), notDeleted(task))),
-          },
-        });
+        const [before] = await tx
+          .select()
+          .from(task)
+          .where(and(eq(task.id, moveId), notDeleted(task)))
+          .limit(1);
         const axisValues = buildPartialUpdateValues({
           status: move.patch.status,
           completedOn: before
@@ -846,16 +832,14 @@ type TaskQueryClient = DrizzleClient | DrizzleTransaction;
  * `deleteTasks`' one-level cascade expansion.
  */
 const liveSubtasks = (dbc: TaskQueryClient, ids: TaskId[]) =>
-  getRelationalDb(dbc).query.task.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(inArray(task.parentTaskId, ids), notDeleted(task)),
-        ),
-    },
-    columns: { id: true, shortcode: true, parentTaskId: true },
-  });
+  dbc
+    .select({
+      id: task.id,
+      shortcode: task.shortcode,
+      parentTaskId: task.parentTaskId,
+    })
+    .from(task)
+    .where(and(inArray(task.parentTaskId, ids), notDeleted(task)));
 
 /**
  * Soft-delete tasks. One-level cascade: a deleted task's live subtasks have

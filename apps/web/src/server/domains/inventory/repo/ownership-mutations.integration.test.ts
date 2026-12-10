@@ -9,7 +9,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
 import {
   raceUniqueInsert,
@@ -21,9 +20,7 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   financialAccount,
@@ -371,18 +368,15 @@ describe("inventory ownership mutations", () => {
       status: "rejected",
       error: { reason: "CONSTRAINT_VIOLATION" },
     });
-    const rows = await getRelationalDb(ctx.db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(inventoryEntry.productId, subject.product.entityId),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-    });
+    const rows = await getDb(ctx.db)
+      .select()
+      .from(inventoryEntry)
+      .where(
+        and(
+          eq(inventoryEntry.productId, subject.product.entityId),
+          notDeleted(inventoryEntry),
+        ),
+      );
     expect(
       rows.reduce((total, row) => total + amountFromColumns(row).value, 0),
     ).toBe(10);

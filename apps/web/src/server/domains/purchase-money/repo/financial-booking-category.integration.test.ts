@@ -1,7 +1,6 @@
 import { financialBookingInput } from "@cubby/schemas/financial-booking";
 import { nullableWholeCentToMinor } from "@cubby/shared";
-import { eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { eq, and, isNull } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -10,8 +9,6 @@ import { describe, expect, it } from "vitest";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   expense,
   financialTransaction,
@@ -167,12 +164,11 @@ describe("reviewed booking category and refund capacity", () => {
     );
     expect(preview.purchaserId).toBe(owner.output.id);
     const saved = await commitFinancialBooking(ctx.db, preview, ctx.actor);
-    const stored = await getRelationalDb(ctx.db).query.purchase.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(purchaseTable.shortcode, saved.purchaseId)),
-      },
-    });
+    const [stored] = await getDb(ctx.db)
+      .select()
+      .from(purchaseTable)
+      .where(eq(purchaseTable.shortcode, saved.purchaseId))
+      .limit(1);
     expect(stored?.purchaserOverrideId).not.toBeNull();
   });
   it("refuses replay when linked itemized spending no longer covers its settlement", async () => {
@@ -212,12 +208,10 @@ describe("reviewed booking category and refund capacity", () => {
         ),
       ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
     }
-    const stored = await getRelationalDb(ctx.db).query.expense.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(expense.purchaseId, purchase.id)),
-      },
-    });
+    const stored = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.purchaseId, purchase.id));
     expect(stored).toHaveLength(1);
     expect(stored[0]?.cost).toBe(-2500n);
   });
@@ -226,13 +220,11 @@ describe("reviewed booking category and refund capacity", () => {
     const { preview, result } = await book(25);
     expect(preview.categoryOverride).toBeNull();
     expect(preview.spendingCategoryId).toBe(category.shortcode);
-    const storedPurchase = await getRelationalDb(
-      ctx.db,
-    ).query.purchase.findFirst({
-      where: {
-        RAW: (row, { eq }) => relationalSql(row, eq(row.id, purchase.id)),
-      },
-    });
+    const [storedPurchase] = await getDb(ctx.db)
+      .select()
+      .from(purchaseTable)
+      .where(eq(purchaseTable.id, purchase.id))
+      .limit(1);
     expect(storedPurchase?.spendingCategoryId).toBeNull();
     if (!result.expenseId) throw new Error("Expected aggregate Expense");
     const [storedLine] = await getDb(ctx.db)
@@ -289,33 +281,23 @@ describe("reviewed booking category and refund capacity", () => {
     const saved = await commitFinancialBooking(ctx.db, review, ctx.actor);
     const savedExpenseId = saved.expenseId;
     if (!savedExpenseId) throw new Error("Expected aggregate Expense");
-    const storedPurchase = await getRelationalDb(
-      ctx.db,
-    ).query.purchase.findFirst({
-      where: {
-        RAW: (row, { eq }) =>
-          relationalSql(row, eq(row.shortcode, saved.purchaseId)),
-      },
-    });
-    const storedLine = await getRelationalDb(ctx.db).query.expense.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(expense.shortcode, savedExpenseId)),
-      },
-    });
+    const [storedPurchase] = await getDb(ctx.db)
+      .select()
+      .from(purchaseTable)
+      .where(eq(purchaseTable.shortcode, saved.purchaseId))
+      .limit(1);
+    const [storedLine] = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.shortcode, savedExpenseId))
+      .limit(1);
     expect(storedPurchase?.spendingCategoryId).toBeNull();
     expect(storedLine?.spendingCategoryId).toBe(category.id);
-    const storedSource = await getRelationalDb(
-      ctx.db,
-    ).query.financialTransaction.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            eq(financialTransaction.shortcode, source.output.id),
-          ),
-      },
-    });
+    const [storedSource] = await getDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.shortcode, source.output.id))
+      .limit(1);
     expect(storedSource?.spendingCategoryId).toBe(sourceCategory.id);
   });
   it("links itemized spending without overwriting differing classifications", async () => {
@@ -350,19 +332,16 @@ describe("reviewed booking category and refund capacity", () => {
     );
     expect(review.action).toBe("link_existing");
     await commitFinancialBooking(ctx.db, review, ctx.actor);
-    const storedLine = await getRelationalDb(ctx.db).query.expense.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(expense.id, receiptLine.id)),
-      },
-    });
-    const storedPurchase = await getRelationalDb(
-      ctx.db,
-    ).query.purchase.findFirst({
-      where: {
-        RAW: (row, { eq }) => relationalSql(row, eq(row.id, purchase.id)),
-      },
-    });
+    const [storedLine] = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.id, receiptLine.id))
+      .limit(1);
+    const [storedPurchase] = await getDb(ctx.db)
+      .select()
+      .from(purchaseTable)
+      .where(eq(purchaseTable.id, purchase.id))
+      .limit(1);
     expect(storedLine?.spendingCategoryId).toBe(otherCategory.id);
     expect(storedPurchase?.spendingCategoryId).toBe(otherCategory.id);
   });
@@ -392,12 +371,11 @@ describe("reviewed booking category and refund capacity", () => {
     await commitFinancialBookingCorrection(ctx.db, review, ctx.actor);
     const bookedExpenseId = booked.expenseId;
     if (!bookedExpenseId) throw new Error("Expected reimbursement Expense");
-    const storedLine = await getRelationalDb(ctx.db).query.expense.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(expense.shortcode, bookedExpenseId)),
-      },
-    });
+    const [storedLine] = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.shortcode, bookedExpenseId))
+      .limit(1);
     expect(storedLine?.purchaseId).toBe(purchase.id);
     expect(storedLine?.spendingCategoryId).toBe(category.id);
     expect(await readPurchaseById(ctx.db, purchase.id)).toMatchObject({
@@ -454,12 +432,13 @@ describe("reviewed booking category and refund capacity", () => {
       coverage: { booking: "not_applicable" },
     });
     expect(
-      await getRelationalDb(ctx.db).query.expense.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(expense.shortcode, converted.expenseId)),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(expense)
+          .where(eq(expense.shortcode, converted.expenseId))
+          .limit(1)
+      )[0],
     ).toMatchObject({ deletedAt: expect.any(Date) });
 
     const stale = await transferReview(25);
@@ -473,27 +452,26 @@ describe("reviewed booking category and refund capacity", () => {
       commitFinancialBookingCorrection(ctx.db, stale.review, ctx.actor),
     ).rejects.toThrow(/original booking was edited/);
     expect(
-      await getRelationalDb(ctx.db).query.expense.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(expense.shortcode, stale.expenseId)),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(expense)
+          .where(eq(expense.shortcode, stale.expenseId))
+          .limit(1)
+      )[0],
     ).toMatchObject({
       deletedAt: null,
       cost: 2500n,
       notes: "Synthetic reviewed note change",
     });
     expect(
-      await getRelationalDb(ctx.db).query.financialTransaction.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              eq(financialTransaction.id, stale.source.entityId),
-            ),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(financialTransaction)
+          .where(eq(financialTransaction.id, stale.source.entityId))
+          .limit(1)
+      )[0],
     ).toMatchObject({ kind: "purchase", ledgerTransferId: null });
   });
   it("refuses first approval when the classification catalog changes after review", async () => {
@@ -512,15 +490,12 @@ describe("reviewed booking category and refund capacity", () => {
     await expect(
       commitFinancialBooking(ctx.db, review, ctx.actor),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
-    const live = await getRelationalDb(ctx.db).query.expense.findMany({
-      where: {
-        RAW: (row, { and, eq, isNull }) =>
-          relationalSql(
-            row,
-            and(eq(row.purchaseId, purchase.id), isNull(row.deletedAt)),
-          ),
-      },
-    });
+    const live = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, purchase.id), isNull(expense.deletedAt)),
+      );
     expect(live).toEqual([]);
   });
   it("records a new vendor credit against an existing positive receipt", async () => {

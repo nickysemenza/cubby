@@ -14,7 +14,6 @@ import { photoRunImageState } from "@cubby/schemas/photo-import-run";
 import { testShortcode } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { asc, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
@@ -28,8 +27,6 @@ import {
   galleryBinding,
   insertAndReturn,
 } from "~/server/db/helpers/crud";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   image,
@@ -113,11 +110,11 @@ const mkPhotoInventoryRun = async (db: Database) => {
     buildActorContext(userId.parse(actor.id), "web"),
     { purpose: "photo_inventory", trigger: "manual", execution: false },
   );
-  const run = await getRelationalDb(db).query.run.findFirst({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, eq(runTable.id, id)),
-    },
-  });
+  const [run] = await getDb(db)
+    .select()
+    .from(runTable)
+    .where(eq(runTable.id, id))
+    .limit(1);
   if (!run) throw new Error("Expected photo inventory Run");
   return run;
 };

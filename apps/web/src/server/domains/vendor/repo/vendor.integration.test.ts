@@ -9,7 +9,6 @@ import {
   type VendorMergePreviewOut,
 } from "@cubby/schemas/vendor";
 import { and, eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
@@ -21,9 +20,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityAttachment,
   expense,
@@ -823,20 +820,15 @@ describe("vendor repository — mergeVendors", () => {
       ]),
     );
     expect(afterLedger.parties).toEqual(ledger.parties);
-    const survivorDocs = await getRelationalDb(
-      ctx.db,
-    ).query.entityAttachment.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(entityAttachment.entityId, survivor),
-              notDeleted(entityAttachment),
-            ),
-          ),
-      },
-    });
+    const survivorDocs = await getDb(ctx.db)
+      .select()
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, survivor),
+          notDeleted(entityAttachment),
+        ),
+      );
     expect(survivorDocs.map((d) => d.imageId).sort()).toEqual(
       [survivorDoc.imageId, deadDoc.imageId].sort(),
     );

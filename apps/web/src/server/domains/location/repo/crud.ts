@@ -154,19 +154,13 @@ const throwIfDuplicateLocation = async (
   if (!isUniqueViolation(error, "Location_name_key")) return;
   // `lower(name) = lower($1)` rather than ilike, so the planner uses the same
   // functional index that raised the violation (see findOrCreateLocationByName).
-  const existing = await getRelationalDb(db).query.location.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            sql`lower(${location.name}) = lower(${name})`,
-            notDeleted(location),
-          ),
-        ),
-    },
-    columns: { name: true, shortcode: true },
-  });
+  const [existing] = await getDb(db)
+    .select({ name: location.name, shortcode: location.shortcode })
+    .from(location)
+    .where(
+      and(sql`lower(${location.name}) = lower(${name})`, notDeleted(location)),
+    )
+    .limit(1);
   throw createAppError(
     "DUPLICATE_RECORD",
     existing
@@ -346,14 +340,14 @@ export const ensureGlobalUnknownLocation = async (
   db: Database,
   actor: ActorContext,
 ) => {
-  const findUnknown = () =>
-    getRelationalDb(db).query.location.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, isGlobalUnknownLocation()),
-      },
-      columns: { id: true },
-    });
+  const findUnknown = async () => {
+    const [row] = await getDb(db)
+      .select({ id: location.id })
+      .from(location)
+      .where(isGlobalUnknownLocation())
+      .limit(1);
+    return row;
+  };
 
   const existing = await findUnknown();
 
@@ -473,15 +467,11 @@ export const updateLocation = defineMutationWriter({
     };
 
     const runUpdate = async (tx: DrizzleTransaction) => {
-      const before = await getRelationalDb(tx).query.location.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(eq(location.id, id), notDeleted(location)),
-            ),
-        },
-      });
+      const [before] = await tx
+        .select()
+        .from(location)
+        .where(and(eq(location.id, id), notDeleted(location)))
+        .limit(1);
       const parentId = await resolveUpdatedParentId(tx);
       // `type` (form factor) and `productId` (identity) are independent facts
       // now — neither write clears the other.
@@ -929,12 +919,10 @@ const loadLocationCoverImages = async (
     ),
   ];
   if (!codes.length) return new Map();
-  const rows = await getRelationalDb(db).query.image.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, inArray(image.shortcode, codes)),
-    },
-  });
+  const rows = await getDb(db)
+    .select()
+    .from(image)
+    .where(inArray(image.shortcode, codes));
   const records = await hydrateImageReadProjection(
     db,
     mapImages(rows.map((image) => ({ image }))),

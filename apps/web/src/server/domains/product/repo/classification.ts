@@ -6,12 +6,9 @@ import {
   projectResourceFeatureLabels,
 } from "@cubby/schemas/product-category-relations";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   entityLink,
@@ -37,31 +34,21 @@ export async function assertProductCategoryChange(
   productId: ProductId,
   requestedCategoryId: ProductCategoryId | null,
 ): Promise<ProductCategoryId | null> {
-  const current = await getRelationalDb(tx).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(product.id, productId), notDeleted(product)),
-        ),
-    },
-    columns: { fdc_id: true, ingredientId: true },
-  });
+  const [current] = await tx
+    .select({ fdc_id: product.fdc_id, ingredientId: product.ingredientId })
+    .from(product)
+    .where(and(eq(product.id, productId), notDeleted(product)))
+    .limit(1);
   if (!current) throw createAppError("PRODUCT_NOT_FOUND", "Product not found");
-  const externalIds = await getRelationalDb(tx).query.entityExternalId.findMany(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(entityExternalId.entityId, productId),
-              notDeleted(entityExternalId),
-            ),
-          ),
-      },
-    },
-  );
+  const externalIds = await tx
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, productId),
+        notDeleted(entityExternalId),
+      ),
+    );
   const requiredFeature = impliedProductFeature({
     fdc_id: current.fdc_id,
     ingredientId: current.ingredientId,
@@ -76,32 +63,22 @@ export async function assertProductCategoryChange(
   const feature = categoryId
     ? (requiredFeature ?? (await getCategoryFeature(tx, categoryId)))
     : null;
-  const projectUsage = await getRelationalDb(tx).query.entityLink.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(entityLink.toEntityId, productId), liveLinks("projectTool")),
-        ),
-    },
-    columns: { id: true },
-  });
+  const [projectUsage] = await tx
+    .select({ id: entityLink.id })
+    .from(entityLink)
+    .where(and(eq(entityLink.toEntityId, productId), liveLinks("projectTool")))
+    .limit(1);
   if (projectUsage && !isProjectResourceFeature(feature)) {
     throw createAppError(
       "PRODUCT_CATEGORY_INELIGIBLE",
       `A Product used as a project resource must be in a category that allows project resources (${projectResourceFeatureLabels}).`,
     );
   }
-  const gardenSource = await getRelationalDb(tx).query.planting.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(planting.sourceProductId, productId), notDeleted(planting)),
-        ),
-    },
-    columns: { id: true },
-  });
+  const [gardenSource] = await tx
+    .select({ id: planting.id })
+    .from(planting)
+    .where(and(eq(planting.sourceProductId, productId), notDeleted(planting)))
+    .limit(1);
   if (gardenSource && !isPlantingSourceFeature(feature)) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",

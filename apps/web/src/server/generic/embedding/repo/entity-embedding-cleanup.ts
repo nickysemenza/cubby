@@ -3,17 +3,15 @@ import type {
   SearchableEntityRef,
 } from "@cubby/schemas/search";
 import { and, eq, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
   runAfterCommit,
+  unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { getOrphanedSearchDocumentRefs } from "~/server/generic/search/repo/search-document";
@@ -108,18 +106,15 @@ export async function getSearchDocumentDeletedAtForRef(
   db: Database | DrizzleTransaction,
   ref: SearchableEntityRef,
 ): Promise<Date | null | undefined> {
-  const row = await getRelationalDb(db).query.searchDocument.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(searchDocument.entityKind, ref.entityKind),
-            eq(searchDocument.entityId, ref.entityId),
-          ),
-        ),
-    },
-    columns: { deletedAt: true },
-  });
+  const [row] = await unwrapDb(db)
+    .select({ deletedAt: searchDocument.deletedAt })
+    .from(searchDocument)
+    .where(
+      and(
+        eq(searchDocument.entityKind, ref.entityKind),
+        eq(searchDocument.entityId, ref.entityId),
+      ),
+    )
+    .limit(1);
   return row?.deletedAt;
 }

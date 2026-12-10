@@ -1177,16 +1177,14 @@ const removeExpensesWithPurchaseEffects = async (
   result: DeleteExpensesWithPurchaseEffectsOut;
 }> =>
   withTransactionOn(db, async (tx) => {
-    const qualityTargets = await getRelationalDb(tx).query.expense.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(expense.id, ids), notDeleted(expense)),
-          ),
-      },
-      columns: { shortcode: true, productId: true, purchaseId: true },
-    });
+    const qualityTargets = await tx
+      .select({
+        shortcode: expense.shortcode,
+        productId: expense.productId,
+        purchaseId: expense.purchaseId,
+      })
+      .from(expense)
+      .where(and(inArray(expense.id, ids), notDeleted(expense)));
     const affectedPurchaseDbIds = uniq(
       qualityTargets
         .map((row) => row.purchaseId)
@@ -1220,35 +1218,27 @@ const removeExpensesWithPurchaseEffects = async (
     const purchases =
       affectedPurchaseDbIds.length === 0
         ? []
-        : await getRelationalDb(tx).query.purchase.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(purchase.id, affectedPurchaseDbIds),
-                    notDeleted(purchase),
-                  ),
-                ),
-            },
-            columns: { id: true, shortcode: true },
-          });
+        : await tx
+            .select({ id: purchase.id, shortcode: purchase.shortcode })
+            .from(purchase)
+            .where(
+              and(
+                inArray(purchase.id, affectedPurchaseDbIds),
+                notDeleted(purchase),
+              ),
+            );
     const liveExpensePurchaseIds =
       affectedPurchaseDbIds.length === 0
         ? []
-        : await getRelationalDb(tx).query.expense.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(expense.purchaseId, affectedPurchaseDbIds),
-                    notDeleted(expense),
-                  ),
-                ),
-            },
-            columns: { purchaseId: true },
-          });
+        : await tx
+            .select({ purchaseId: expense.purchaseId })
+            .from(expense)
+            .where(
+              and(
+                inArray(expense.purchaseId, affectedPurchaseDbIds),
+                notDeleted(expense),
+              ),
+            );
     const purchasesWithLiveExpenses = new Set(
       liveExpensePurchaseIds
         .map((row) => row.purchaseId)

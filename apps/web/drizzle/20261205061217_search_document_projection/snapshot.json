@@ -1,6 +1,6 @@
 {
   "type": "diff",
-  "version": "9",
+  "version": "10",
   "dialect": "postgres",
   "id": "70b0b3f8-d437-44fd-beab-ba4e44045fd6",
   "prevIds": [
@@ -287,7 +287,6 @@
         "where": "\"deletedAt\" IS NULL AND \"groupProductId\" IS NOT NULL",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     }

@@ -1,5 +1,3 @@
-import type { PgTable } from "drizzle-orm/pg-core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -9,7 +7,6 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
 import { account as googleAccount } from "~/server/db/auth.schema";
-import { getRelationalDb } from "~/server/db/relational";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { resolveDateRange } from "~/lib/date-range-presets";
 import { householdLocalDate } from "~/lib/household-date";
@@ -133,18 +130,16 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   expect(accounts.some((account) => account.providerId === "google")).toBe(
     true,
   );
-  const connected = await getRelationalDb(database).query.account.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(googleAccount.userId, actor.userId),
-            eq(googleAccount.providerId, "google"),
-          ),
-        ),
-    },
-  });
+  const [connected] = await database
+    .select()
+    .from(googleAccount)
+    .where(
+      and(
+        eq(googleAccount.userId, actor.userId),
+        eq(googleAccount.providerId, "google"),
+      ),
+    )
+    .limit(1);
   if (!connected?.accessToken)
     throw new Error("Google callback did not retain its access token");
   const client = createGmailApiClient({
@@ -183,31 +178,22 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   expect(retained).toHaveLength(1);
   // Acquiring an original must not book spend or claim household ownership.
   expect(
-    await getRelationalDb(database).query.purchase.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, notDeleted(schema.purchase)),
-      },
-      columns: { id: true },
-    }),
+    await database
+      .select({ id: schema.purchase.id })
+      .from(schema.purchase)
+      .where(notDeleted(schema.purchase)),
   ).toEqual([]);
   expect(
-    await getRelationalDb(database).query.expense.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, notDeleted(schema.expense)),
-      },
-      columns: { id: true },
-    }),
+    await database
+      .select({ id: schema.expense.id })
+      .from(schema.expense)
+      .where(notDeleted(schema.expense)),
   ).toEqual([]);
   expect(
-    await getRelationalDb(database).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, notDeleted(schema.inventoryEntry)),
-      },
-      columns: { id: true },
-    }),
+    await database
+      .select({ id: schema.inventoryEntry.id })
+      .from(schema.inventoryEntry)
+      .where(notDeleted(schema.inventoryEntry)),
   ).toEqual([]);
   expect(provider.events()).toEqual(
     expect.arrayContaining([

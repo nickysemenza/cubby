@@ -12,7 +12,6 @@ import type {
 import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
 import { type MealFoodAmount } from "@cubby/schemas/meal";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import { ledgerPartyRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.ledgerParty.gen";
@@ -20,14 +19,12 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   amountJsonSql,
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   expenseAttribution,
   financialAccount,
@@ -595,25 +592,16 @@ export const ledgerPartyMergeEdgeHandlers = (context: {
       onPortions(await foldMealRecipePortions(tx, keepId, loserIds));
     },
     moveInventoryOwnership: async () => {
-      const ownedInventory = await getRelationalDb(
-        tx,
-      ).query.inventoryEntry.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                inArray(inventoryEntry.ownerLedgerPartyId, loserIds),
-                notDeleted(inventoryEntry),
-              ),
-            ),
-        },
-        columns: { id: true },
-        orderBy: (table: PgTable) =>
-          [inventoryEntry.id]
-            .flat()
-            .map((value) => relationalSql(table, value)),
-      });
+      const ownedInventory = await tx
+        .select({ id: inventoryEntry.id })
+        .from(inventoryEntry)
+        .where(
+          and(
+            inArray(inventoryEntry.ownerLedgerPartyId, loserIds),
+            notDeleted(inventoryEntry),
+          ),
+        )
+        .orderBy(inventoryEntry.id);
       for (const row of ownedInventory) {
         await applyInventoryOwnershipInTransaction(
           tx,

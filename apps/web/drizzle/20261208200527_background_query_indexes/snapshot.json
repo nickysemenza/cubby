@@ -1,6 +1,6 @@
 {
   "type": "diff",
-  "version": "9",
+  "version": "10",
   "dialect": "postgres",
   "id": "98ab309a-b2d8-4c0a-ad34-1911af6f366c",
   "prevIds": [
@@ -110,7 +110,6 @@
         "where": "\"deletedAt\" IS NULL",
         "with": "fastupdate=off",
         "method": "gin",
-        "concurrently": false,
         "entityType": "indexes"
       }
     },
@@ -141,7 +140,6 @@
         "where": "\"runId\" IS NOT NULL AND \"askId\" IS NOT NULL",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     },
@@ -179,7 +177,6 @@
         "where": "\"channel\" = 'assignment' AND \"kind\" = 'set' AND \"field\" = 'importReview'",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     },
@@ -203,7 +200,6 @@
         "where": "\"field\" = 'importReview'",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     }

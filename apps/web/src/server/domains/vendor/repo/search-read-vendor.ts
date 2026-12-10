@@ -1,16 +1,13 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { vendor as searchTablevendor } from "~/server/db/schema";
 import { vendor } from "~/server/db/schema";
-import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildVendorEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
   EmbeddingLoadOptions,
@@ -22,28 +19,27 @@ async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const queryConfig = withOptionalLimit(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              notDeleted(vendor),
-              options.ids?.length
-                ? inArray(
-                    vendor.id,
-                    options.ids.map((id) => parseEntityId("vendor", id)),
-                  )
-                : undefined,
-            ),
-          ),
-      },
-      columns: { id: true, name: true, website: true, notes: true },
-    },
-    options.limit,
-  );
-  const rows = await getRelationalDb(db).query.vendor.findMany(queryConfig);
+  const query = unwrapDb(db)
+    .select({
+      id: vendor.id,
+      name: vendor.name,
+      website: vendor.website,
+      notes: vendor.notes,
+    })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        options.ids?.length
+          ? inArray(
+              vendor.id,
+              options.ids.map((id) => parseEntityId("vendor", id)),
+            )
+          : undefined,
+      ),
+    );
+  const rows =
+    options.limit == null ? await query : await query.limit(options.limit);
   return rows.map((row) => ({
     entityKind: "vendor",
     entityId: row.id,

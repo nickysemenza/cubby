@@ -1,13 +1,10 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { testEntityId } from "@cubby/schemas/testing";
 import { count, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { ingredient, plant, product, searchDocument } from "~/server/db/schema";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
@@ -145,12 +142,13 @@ describe("ingredient", () => {
     );
 
     expect(
-      await getRelationalDb(ctx.db).query.plant.findFirst({
-        where: {
-          RAW: (table: PgTable) => relationalSql(table, eq(plant.id, grownId)),
-        },
-        columns: { ingredientId: true },
-      }),
+      (
+        await getDb(ctx.db)
+          .select({ ingredientId: plant.ingredientId })
+          .from(plant)
+          .where(eq(plant.id, grownId))
+          .limit(1)
+      )[0],
     ).toEqual({ ingredientId: keeperId });
   });
 
@@ -209,14 +207,11 @@ describe("ingredient", () => {
     // The alias row is HARD-deleted, so its search document can't be re-read
     // by id — verify its SearchDocument row was soft-deleted in the same
     // transaction.
-    const docRow = await getRelationalDb(ctx.db).query.searchDocument.findFirst(
-      {
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(searchDocument.entityId, alias.id)),
-        },
-      },
-    );
+    const [docRow] = await getDb(ctx.db)
+      .select()
+      .from(searchDocument)
+      .where(eq(searchDocument.entityId, alias.id))
+      .limit(1);
     expect(docRow?.deletedAt).not.toBeNull();
   });
 
@@ -235,11 +230,11 @@ describe("ingredient", () => {
       ),
     ).rejects.toThrow(/not found/i);
 
-    const keeper = await getRelationalDb(ctx.db).query.ingredient.findFirst({
-      where: {
-        RAW: (table: PgTable) => relationalSql(table, eq(ingredient.id, a.id)),
-      },
-    });
+    const [keeper] = await getDb(ctx.db)
+      .select()
+      .from(ingredient)
+      .where(eq(ingredient.id, a.id))
+      .limit(1);
     expect(keeper).toBeDefined();
     expect(keeper!.aliases).toHaveLength(0);
   });

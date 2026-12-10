@@ -9,16 +9,19 @@ import {
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { cents } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
-import { financialTransaction, purchase } from "~/server/db/schema";
+import {
+  financialTransaction,
+  financialTransactionAllocation,
+  project,
+  purchase,
+  spendingCategory,
+} from "~/server/db/schema";
 import {
   deleteExpenses,
   updateExpense,
@@ -53,28 +56,27 @@ async function reimbursementDestination(
       "Only reimbursement credits can move to the original Purchase.",
     );
   const purchaseId = await resolveOrThrow(db, "purchase", purchaseCode);
-  const target = await getRelationalDb(db).query.purchase.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(purchase.id, purchaseId), notDeleted(purchase)),
-        ),
-    },
-  });
+  const [target] = await getDb(db)
+    .select()
+    .from(purchase)
+    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+    .limit(1);
   if (!target)
     return constraintViolation("The original Purchase is no longer live.");
   const spendingCategoryId = target.spendingCategoryId;
   const category = spendingCategoryId
-    ? await getRelationalDb(db).query.spendingCategory.findFirst({
-        where: {
-          RAW: (category, { eq }) =>
-            relationalSql(
-              category,
-              and(eq(category.id, spendingCategoryId), notDeleted(category)),
+    ? (
+        await getDb(db)
+          .select()
+          .from(spendingCategory)
+          .where(
+            and(
+              eq(spendingCategory.id, spendingCategoryId),
+              notDeleted(spendingCategory),
             ),
-        },
-      })
+          )
+          .limit(1)
+      )[0]
     : null;
   const categoryName = category?.name ?? null;
   const categoryId = category
@@ -83,17 +85,13 @@ async function reimbursementDestination(
   const categoryEmoji = category?.emoji ?? null;
   let trade = target.defaultTrade;
   if (target.defaultProjectId) {
-    const project = await getRelationalDb(db).query.project.findFirst({
-      where: {
-        RAW: (project, { eq }) =>
-          relationalSql(
-            project,
-            and(eq(project.id, target!.defaultProjectId!), notDeleted(project)),
-          ),
-      },
-    });
-    projectName = project?.name ?? null;
-    trade ??= project?.defaultTrade ?? null;
+    const [defaultProject] = await getDb(db)
+      .select()
+      .from(project)
+      .where(and(eq(project.id, target.defaultProjectId), notDeleted(project)))
+      .limit(1);
+    projectName = defaultProject?.name ?? null;
+    trade ??= defaultProject?.defaultTrade ?? null;
   }
   const targetName = target.displayLabel ?? target.orderId ?? target.shortcode;
   return {
@@ -116,20 +114,14 @@ export async function previewFinancialBookingCorrection(
     "financialTransaction",
     input.transactionId,
   );
-  const row = await getRelationalDb(db)
-    .query.financialTransaction.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(financialTransaction.id, id),
-              notDeleted(financialTransaction),
-            ),
-          ),
-      },
-    })
-    .then((row) => (row ? transactionDollars(row) : row));
+  const row = await getDb(db)
+    .select()
+    .from(financialTransaction)
+    .where(
+      and(eq(financialTransaction.id, id), notDeleted(financialTransaction)),
+    )
+    .limit(1)
+    .then(([row]) => (row ? transactionDollars(row) : row));
   if (!row || row.status !== "posted" || row.ledgerTransferId)
     return constraintViolation(
       "Choose a live posted booking before correcting it.",
@@ -167,16 +159,15 @@ export async function previewFinancialBookingCorrection(
     return constraintViolation(
       "The original booking was edited. Review its Expense changes before correcting settlement.",
     );
-  const allocations = await getRelationalDb(db)
-    .query.financialTransactionAllocation.findMany({
-      where: {
-        RAW: (allocation, { eq }) =>
-          relationalSql(
-            allocation,
-            and(eq(allocation.transactionId, id), notDeleted(allocation)),
-          ),
-      },
-    })
+  const allocations = await getDb(db)
+    .select()
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, id),
+        notDeleted(financialTransactionAllocation),
+      ),
+    )
     .then((rows) => rows.map(allocationDollars));
   if (
     allocations.length !== 1 ||
@@ -255,20 +246,17 @@ export async function commitFinancialBookingCorrection(
       "financialTransaction",
       review.transactionId,
     );
-    const current = await getRelationalDb(txDb)
-      .query.financialTransaction.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                eq(financialTransaction.id, transactionId),
-                notDeleted(financialTransaction),
-              ),
-            ),
-        },
-      })
-      .then((row) => (row ? transactionDollars(row) : row));
+    const current = await getDb(txDb)
+      .select()
+      .from(financialTransaction)
+      .where(
+        and(
+          eq(financialTransaction.id, transactionId),
+          notDeleted(financialTransaction),
+        ),
+      )
+      .limit(1)
+      .then(([row]) => (row ? transactionDollars(row) : row));
     if (current?.bookingCorrectionReceipt) {
       const receipt = z
         .object({

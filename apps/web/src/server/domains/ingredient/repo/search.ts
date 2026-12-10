@@ -124,16 +124,15 @@ export const getIngredientMatches = async (
   for (const n of names) map[n] = null;
   if (names.length === 0) return map;
 
-  const rows = await getRelationalDb(db).query.ingredient.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          buildIngredientWhere(true, names[0]!, names.slice(1)),
-        ),
-    },
-    columns: { id: true, shortcode: true, name: true, aliases: true },
-  });
+  const rows = await getDb(db)
+    .select({
+      id: ingredient.id,
+      shortcode: ingredient.shortcode,
+      name: ingredient.name,
+      aliases: ingredient.aliases,
+    })
+    .from(ingredient)
+    .where(buildIngredientWhere(true, names[0]!, names.slice(1)));
 
   // Index each row by its lowercased name + aliases, then assign every requested
   // name that matches. Aliases are returned so callers (e.g. instruction

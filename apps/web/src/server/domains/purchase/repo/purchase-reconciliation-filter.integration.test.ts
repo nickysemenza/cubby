@@ -7,7 +7,6 @@ import { rawPurchaseListItemOut } from "@cubby/schemas/purchase-raw-read";
 import { testShortcode } from "@cubby/schemas/testing";
 import { moneyToMinor, nullableWholeCentToMinor } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vitest";
@@ -17,8 +16,6 @@ import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { expense, purchase as purchaseTable } from "~/server/db/schema";
 import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -488,12 +485,11 @@ describe("purchase category origin", () => {
     expect(reviewed.dataQuality.gaps.map((gap) => gap.check)).not.toContain(
       "purchase_spending_category_origin",
     );
-    const stored = await getRelationalDb(ctx.db).query.purchase.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(purchaseTable.id, purchase.id)),
-      },
-    });
+    const [stored] = await getDb(ctx.db)
+      .select()
+      .from(purchaseTable)
+      .where(eq(purchaseTable.id, purchase.id))
+      .limit(1);
     expect(stored?.spendingCategoryId).toBe(category.id);
   });
 });

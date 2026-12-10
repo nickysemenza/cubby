@@ -14,15 +14,12 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { PurchasePaymentAccountOut } from "@cubby/schemas/purchase";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { entityLink, financialAccount, purchase } from "~/server/db/schema";
 import { purchasePayingAccountIdsSql } from "~/server/domains/financial-transaction/repo/settlement-conflicts";
 import { linkRelationAdapter } from "~/server/entity-kernel/repo/relation-mutation-adapter";
@@ -146,16 +143,11 @@ async function preflightAttach(
   const live = new Set(
     accounts.filter((row) => row.deletedAt === null).map((row) => row.id),
   );
-  const livePurchase = await getRelationalDb(dbc).query.purchase.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(purchase.id, purchaseId), notDeleted(purchase)),
-        ),
-    },
-    columns: { id: true },
-  });
+  const [livePurchase] = await dbc
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+    .limit(1);
   const already = await linkedAccountIds(dbc, purchaseId, requested);
   return {
     ...emptyPreflight<FinancialAccountId>(),

@@ -8,12 +8,13 @@ import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { decideProductVariantComparisons } from "~/server/ai/semantic-decisions";
 import { getDb } from "~/server/db/helpers/core";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   image,
   sourceOrderObservation,
   user,
+  expense,
+  purchase,
 } from "~/server/db/schema";
 import { createUploadedImageRecord } from "~/server/domains/image/repo/image";
 import { memberImport } from "~/server/domains/purchase-import/operations/order-import.fixtures";
@@ -366,7 +367,7 @@ describe("photo product candidates", () => {
       .select()
       .from(acceptedOrders)
       .limit(1);
-    const line = await getRelationalDb(ctx.db).query.expense.findFirst();
+    const [line] = await getDb(ctx.db).select().from(expense).limit(1);
     if (!association || !line)
       throw new Error("Known accepted fixture missing");
     const input = { name: item.name, brandName: "Synthetic Outfit" };
@@ -451,10 +452,11 @@ describe("photo product candidates", () => {
       .select()
       .from(acceptedOrders)
       .limit(1);
-    const originalPurchase = await getRelationalDb(
-      ctx.db,
-    ).query.purchase.findFirst();
-    const line = await getRelationalDb(ctx.db).query.expense.findFirst();
+    const [originalPurchase] = await getDb(ctx.db)
+      .select()
+      .from(purchase)
+      .limit(1);
+    const [line] = await getDb(ctx.db).select().from(expense).limit(1);
     if (!association || !originalPurchase || !line)
       throw new Error("Synthetic accepted merge fixture missing");
     const [originalEvidence] = await getDb(ctx.db)

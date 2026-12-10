@@ -7,14 +7,11 @@ import type {
   ProjectGraphEdge,
   ProjectGraphNode,
 } from "@cubby/schemas/project-dependency-graph";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { entityLink, project, task } from "~/server/db/schema";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
@@ -62,19 +59,17 @@ const fetchGraphRows = async (db: Database): Promise<GraphRows> => {
   const dbClient = getDb(db);
   const [projects, tasks, projectDependencies, taskDependencies] =
     await Promise.all([
-      getRelationalDb(dbClient).query.project.findMany({
-        where: {
-          RAW: (table: PgTable) => relationalSql(table, notDeleted(project)),
-        },
-        columns: {
-          id: true,
-          shortcode: true,
-          name: true,
-          status: true,
-          parentProjectId: true,
-          locations: true,
-        },
-      }),
+      dbClient
+        .select({
+          id: project.id,
+          shortcode: project.shortcode,
+          name: project.name,
+          status: project.status,
+          parentProjectId: project.parentProjectId,
+          locations: project.locations,
+        })
+        .from(project)
+        .where(notDeleted(project)),
       dbClient
         .select({
           id: task.id,

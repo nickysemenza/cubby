@@ -9,15 +9,12 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
  */
 import type { IngredientWithUnusedAliases } from "@cubby/schemas/problems-raw-read";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import { wasm } from "~/lib/wasm";
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   recipe,
@@ -180,16 +177,13 @@ export const pruneUnusedAliases = async (
     for (const item of items) {
       if (item.remove.length === 0) continue;
       const removeLower = new Set(item.remove.map((a) => a.toLowerCase()));
-      const row = await getRelationalDb(tx).query.ingredient.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(eq(ingredient.id, item.ingredientId), notDeleted(ingredient)),
-            ),
-        },
-        columns: { aliases: true },
-      });
+      const [row] = await tx
+        .select({ aliases: ingredient.aliases })
+        .from(ingredient)
+        .where(
+          and(eq(ingredient.id, item.ingredientId), notDeleted(ingredient)),
+        )
+        .limit(1);
       if (!row) continue;
       const keep = row.aliases.filter((a) => !removeLower.has(a.toLowerCase()));
       if (keep.length === row.aliases.length) continue;

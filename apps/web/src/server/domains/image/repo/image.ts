@@ -758,22 +758,22 @@ export async function getImageCaptureState(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<ImageCaptureStateRow | undefined> {
-  return getRelationalDb(db).query.image.findFirst({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, eq(image.id, imageId)),
-    },
-    columns: {
-      source: true,
-      captureAttribution: true,
-      capturedAt: true,
-      capturedAtOffsetMinutes: true,
-      captureLocation: true,
-      capturePlaceName: true,
-      captureDeviceLabel: true,
-      capturedByPartyId: true,
-      provenanceEvidence: true,
-    },
-  });
+  const [row] = await unwrapDb(db)
+    .select({
+      source: image.source,
+      captureAttribution: image.captureAttribution,
+      capturedAt: image.capturedAt,
+      capturedAtOffsetMinutes: image.capturedAtOffsetMinutes,
+      captureLocation: image.captureLocation,
+      capturePlaceName: image.capturePlaceName,
+      captureDeviceLabel: image.captureDeviceLabel,
+      capturedByPartyId: image.capturedByPartyId,
+      provenanceEvidence: image.provenanceEvidence,
+    })
+    .from(image)
+    .where(eq(image.id, imageId))
+    .limit(1);
+  return row;
 }
 
 export async function setImageCaptureState(
@@ -799,12 +799,11 @@ export async function getImageEmbeddedMetadataForCapture(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<StoredImageEmbeddedMetadata | null> {
-  const row = await getRelationalDb(db).query.image.findFirst({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, eq(image.id, imageId)),
-    },
-    columns: { embeddedMetadata: true },
-  });
+  const [row] = await unwrapDb(db)
+    .select({ embeddedMetadata: image.embeddedMetadata })
+    .from(image)
+    .where(eq(image.id, imageId))
+    .limit(1);
   return row?.embeddedMetadata ?? null;
 }
 
@@ -871,27 +870,24 @@ export async function getLiveSightingsForCapture(
   db: Database | DrizzleTransaction,
   imageId: ImageId,
 ): Promise<SightingCaptureRow[]> {
-  return getRelationalDb(db).query.imageSighting.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(imageSighting.imageId, imageId))),
-    },
-    columns: {
-      ledgerPartyId: true,
-      sourceType: true,
-      matchKind: true,
-      hashDistance: true,
-      aspectGate: true,
-      mediaSubtypes: true,
-      originalFilename: true,
-      location: true,
-      placeName: true,
-      capturedAtOffsetMinutes: true,
-      camera: true,
-      capturedAt: true,
-      addedAt: true,
-    },
-  });
+  return unwrapDb(db)
+    .select({
+      ledgerPartyId: imageSighting.ledgerPartyId,
+      sourceType: imageSighting.sourceType,
+      matchKind: imageSighting.matchKind,
+      hashDistance: imageSighting.hashDistance,
+      aspectGate: imageSighting.aspectGate,
+      mediaSubtypes: imageSighting.mediaSubtypes,
+      originalFilename: imageSighting.originalFilename,
+      location: imageSighting.location,
+      placeName: imageSighting.placeName,
+      capturedAtOffsetMinutes: imageSighting.capturedAtOffsetMinutes,
+      camera: imageSighting.camera,
+      capturedAt: imageSighting.capturedAt,
+      addedAt: imageSighting.addedAt,
+    })
+    .from(imageSighting)
+    .where(and(eq(imageSighting.imageId, imageId)));
 }
 
 /** Only the field `classifyImageProvenance` needs from a `photo-local-analysis` result. */
@@ -1625,17 +1621,16 @@ export const getImageByKey = async (
   url: string;
   key: string;
 } | null> => {
-  const imageRecord = await getRelationalDb(db).query.image.findFirst({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, eq(image.key, key)),
-    },
-    columns: {
-      id: true,
+  const [imageRecord] = await getDb(db)
+    .select({
+      id: image.id,
       // Selected because callers report the PUBLIC id back to a client.
-      shortcode: true,
-      key: true,
-    },
-  });
+      shortcode: image.shortcode,
+      key: image.key,
+    })
+    .from(image)
+    .where(eq(image.key, key))
+    .limit(1);
 
   return imageRecord
     ? { ...imageRecord, url: getR2PublicUrl(imageRecord.key) }
@@ -1667,24 +1662,23 @@ export const getImageForR2EventByKey = async (
     | null;
   verifiedAt: Date | null;
 } | null> => {
-  const row = await getRelationalDb(db).query.image.findFirst({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, eq(image.key, key)),
-    },
-    columns: {
-      id: true,
-      key: true,
-      status: true,
-      contentType: true,
-      size: true,
-      width: true,
-      height: true,
-      detectedContentType: true,
-      sha256: true,
-      storageStatus: true,
-      verifiedAt: true,
-    },
-  });
+  const [row] = await getDb(db)
+    .select({
+      id: image.id,
+      key: image.key,
+      status: image.status,
+      contentType: image.contentType,
+      size: image.size,
+      width: image.width,
+      height: image.height,
+      detectedContentType: image.detectedContentType,
+      sha256: image.sha256,
+      storageStatus: image.storageStatus,
+      verifiedAt: image.verifiedAt,
+    })
+    .from(image)
+    .where(eq(image.key, key))
+    .limit(1);
   return row ?? null;
 };
 
@@ -2583,16 +2577,16 @@ export async function getImageMetadataExtractionRow(
   db: Database,
   imageId: ImageId,
 ): Promise<ImageMetadataExtractionRow | undefined> {
-  const row = await getRelationalDb(db).query.image.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(image.id, imageId), metadataExtractionCandidateWhere),
-        ),
-    },
-    columns: { id: true, key: true, contentType: true, updatedAt: true },
-  });
+  const [row] = await getDb(db)
+    .select({
+      id: image.id,
+      key: image.key,
+      contentType: image.contentType,
+      updatedAt: image.updatedAt,
+    })
+    .from(image)
+    .where(and(eq(image.id, imageId), metadataExtractionCandidateWhere))
+    .limit(1);
   if (!row) return undefined;
   const { updatedAt, ...source } = row;
   return {

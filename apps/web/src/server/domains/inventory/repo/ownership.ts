@@ -23,7 +23,6 @@ import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { OWNER_FILTER_HOUSEHOLD } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import { householdLocalDate } from "~/lib/household-date";
@@ -37,8 +36,6 @@ import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { quotedTable } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
   expense,
@@ -1076,21 +1073,16 @@ export async function loadEffectiveInventoryOwnershipById(
   db: Database | DrizzleTransaction,
   id: InventoryId,
 ): Promise<EffectiveInventoryOwnership | null> {
-  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
-        ),
-    },
-    columns: {
-      id: true,
-      productId: true,
-      ownershipMode: true,
-      ownerLedgerPartyId: true,
-    },
-  });
+  const [row] = await unwrapDb(db)
+    .select({
+      id: inventoryEntry.id,
+      productId: inventoryEntry.productId,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+    })
+    .from(inventoryEntry)
+    .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
+    .limit(1);
   if (!row) return null;
   return (await loadEffectiveInventoryOwnership(db, [row])).get(id) ?? null;
 }
@@ -1101,16 +1093,11 @@ export async function inventoryOwnerResetResolution(
   id: InventoryId,
   patch: Pick<OwnershipEntry, "ownershipMode" | "ownerLedgerPartyId">,
 ): Promise<FieldResolution> {
-  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
-        ),
-    },
-    columns: { id: true, productId: true },
-  });
+  const [row] = await unwrapDb(db)
+    .select({ id: inventoryEntry.id, productId: inventoryEntry.productId })
+    .from(inventoryEntry)
+    .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
+    .limit(1);
   if (!row) throw new Error("Reset preview record was not found");
   const trace = (
     await loadInventoryOwnershipTraces(db, [{ ...row, ...patch }])
@@ -1124,21 +1111,16 @@ export async function inventoryAcquisitionPurchaseResetResolution(
   db: Database | DrizzleTransaction,
   id: InventoryId,
 ): Promise<FieldResolution> {
-  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
-        ),
-    },
-    columns: {
-      id: true,
-      productId: true,
-      ownershipMode: true,
-      ownerLedgerPartyId: true,
-    },
-  });
+  const [row] = await unwrapDb(db)
+    .select({
+      id: inventoryEntry.id,
+      productId: inventoryEntry.productId,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+    })
+    .from(inventoryEntry)
+    .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
+    .limit(1);
   if (!row) throw new Error("Reset preview record was not found");
   const trace = (await loadInventoryOwnershipTraces(db, [row])).get(id);
   if (!trace) throw new Error("Inventory ownership trace was not found");
@@ -1152,16 +1134,11 @@ export async function assertIndividualOwner(
   db: DrizzleClient | DrizzleTransaction,
   ownerId: LedgerPartyId,
 ): Promise<void> {
-  const row = await getRelationalDb(db).query.ledgerParty.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(ledgerParty.id, ownerId), notDeleted(ledgerParty)),
-        ),
-    },
-    columns: { kind: true },
-  });
+  const [row] = await db
+    .select({ kind: ledgerParty.kind })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.id, ownerId), notDeleted(ledgerParty)))
+    .limit(1);
   if (!row || !isIndividual(row)) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",

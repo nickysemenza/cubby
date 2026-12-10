@@ -55,7 +55,7 @@ import {
 import { recipeOutSignature } from "~/lib/recipe-signature";
 import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associateUploadedImages,
   galleryBinding,
@@ -238,16 +238,13 @@ export const getCookbookRecipeCoverageRefs = async (
   db: Database,
   cookbookId: CookbookId,
 ): Promise<CookbookRecipeCoverageRef[]> => {
-  const rows = await getRelationalDb(db).query.recipe.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)),
-        ),
-    },
-    columns: { name: true, cookbookSourceRecipeId: true },
-  });
+  const rows = await getDb(db)
+    .select({
+      name: recipe.name,
+      cookbookSourceRecipeId: recipe.cookbookSourceRecipeId,
+    })
+    .from(recipe)
+    .where(and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)));
   return rows.map((r) => ({
     name: r.name,
     cookbookSourceRecipeId: r.cookbookSourceRecipeId,
@@ -266,16 +263,10 @@ export const getCookbookRecipesForDiff = async (
     hasImage: boolean;
   }>
 > => {
-  const rows = await getRelationalDb(db).query.recipe.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)),
-        ),
-    },
-    columns: { id: true, name: true, shortcode: true },
-  });
+  const rows = await getDb(db)
+    .select({ id: recipe.id, name: recipe.name, shortcode: recipe.shortcode })
+    .from(recipe)
+    .where(and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)));
   const recipes = await getRecipesByIDs(
     db,
     rows.map((r) => r.id),
@@ -311,16 +302,10 @@ export const getCookbookRecipeIdsByTitle = async (
   db: Database,
   cookbookId: CookbookId,
 ): Promise<Map<string, RecipeId>> => {
-  const rows = await getRelationalDb(db).query.recipe.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)),
-        ),
-    },
-    columns: { id: true, name: true },
-  });
+  const rows = await getDb(db)
+    .select({ id: recipe.id, name: recipe.name })
+    .from(recipe)
+    .where(and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)));
   return new Map(rows.map((r) => [normalizeTitle(r.name), r.id]));
 };
 
@@ -1036,10 +1021,11 @@ const upsertRecipeMatching = async (
       return { id: updatedRecipe.id, shortcode: updatedRecipe.shortcode };
     });
 
-  const existingRecipe = await getRelationalDb(db).query.recipe.findFirst({
-    where: { RAW: (table: PgTable) => relationalSql(table, matchWhere) },
-    columns: { id: true, shortcode: true },
-  });
+  const [existingRecipe] = await getDb(db)
+    .select({ id: recipe.id, shortcode: recipe.shortcode })
+    .from(recipe)
+    .where(matchWhere)
+    .limit(1);
   if (existingRecipe) {
     return updateMatched(existingRecipe.id);
   }
@@ -1053,10 +1039,11 @@ const upsertRecipeMatching = async (
       return await createRecipeReturningId(db, input, actor, provenance);
     },
     async (error) => {
-      const winner = await getRelationalDb(db).query.recipe.findFirst({
-        where: { RAW: (table: PgTable) => relationalSql(table, matchWhere) },
-        columns: { id: true, shortcode: true },
-      });
+      const [winner] = await getDb(db)
+        .select({ id: recipe.id, shortcode: recipe.shortcode })
+        .from(recipe)
+        .where(matchWhere)
+        .limit(1);
       if (!winner) throw error;
       return updateMatched(winner.id);
     },
@@ -1154,14 +1141,12 @@ export const updateRecipe = defineMutationWriter({
             },
             with: { sections: { with: { ingredients: true } } },
           })
-        : await getRelationalDb(db)
-            .query.recipe.findFirst({
-              where: {
-                RAW: (table: PgTable) =>
-                  relationalSql(table, eq(recipe.id, id)),
-              },
-            })
-            .then((row) => (row ? { ...row, sections: [] } : undefined));
+        : await getDb(db)
+            .select()
+            .from(recipe)
+            .where(eq(recipe.id, id))
+            .limit(1)
+            .then(([row]) => (row ? { ...row, sections: [] } : undefined));
 
     if (!existingRecipe) {
       throw createAppError(
@@ -1329,16 +1314,10 @@ export const deleteRecipesByCookbookTx = async (
   cookbookId: CookbookId,
   actor: ActorContext,
 ): Promise<{ recipeIds: RecipeId[]; detachedImageKeys: string[] }> => {
-  const rows = await getRelationalDb(tx).query.recipe.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)),
-        ),
-    },
-    columns: { id: true, shortcode: true },
-  });
+  const rows = await tx
+    .select({ id: recipe.id, shortcode: recipe.shortcode })
+    .from(recipe)
+    .where(and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)));
   const ids = rows.map((r) => r.id);
   const { detachedImageKeys } = await deleteRecipes(tx, ids, actor);
   return { recipeIds: ids, detachedImageKeys };

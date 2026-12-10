@@ -36,7 +36,6 @@ import {
   ne,
   sql,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
@@ -49,8 +48,6 @@ import {
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, task } from "~/server/db/schema";
 import {
   executeExpenseDerivedBatch,
@@ -85,21 +82,20 @@ export async function projectPortfolioAnalytics(
   const completionIds = wholeTree
     ? completionScopeIds(filters, wholeTree.allRows, wholeTree.dateWindows)
     : undefined;
-  const projectRows = await getRelationalDb(db).query.project.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            buildDashboardProjectWhere(filters, completionIds),
-            selection ? inArray(project.shortcode, [...selection]) : undefined,
-          ),
-        ),
-    },
-    orderBy: (table: PgTable) =>
-      [[asc(project.name)]].flat().map((value) => relationalSql(table, value)),
-    columns: { id: true, shortcode: true, name: true },
-  });
+  const projectRows = await getDb(db)
+    .select({
+      id: project.id,
+      shortcode: project.shortcode,
+      name: project.name,
+    })
+    .from(project)
+    .where(
+      and(
+        buildDashboardProjectWhere(filters, completionIds),
+        selection ? inArray(project.shortcode, [...selection]) : undefined,
+      ),
+    )
+    .orderBy(asc(project.name));
   const ids = projectRows.map((r) => r.id);
   if (ids.length === 0) return EMPTY_OUT;
 

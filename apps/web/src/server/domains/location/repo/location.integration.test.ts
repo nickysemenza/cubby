@@ -1,7 +1,6 @@
 import type { LocationShortcode } from "@cubby/schemas/identifiers";
 import { parseEntityId, shortcode } from "@cubby/schemas/identifiers";
 import { count, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import {
   raceUniqueInsert,
   TEST_HOME_ID,
@@ -11,8 +10,6 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import type { EntityMutationCommand } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -95,13 +92,11 @@ describe("location storage integrity", () => {
   const ctx = withTestDb();
 
   it("enforces the parent foreign key while keeping Home parentless", async () => {
-    const home = await getRelationalDb(ctx.db).query.location.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(location.id, TEST_HOME_ID)),
-      },
-      columns: { parentId: true },
-    });
+    const [home] = await getDb(ctx.db)
+      .select({ parentId: location.parentId })
+      .from(location)
+      .where(eq(location.id, TEST_HOME_ID))
+      .limit(1);
     expect(home?.parentId).toBeNull();
 
     await expect(

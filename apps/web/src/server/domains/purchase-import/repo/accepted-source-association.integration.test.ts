@@ -6,15 +6,12 @@ import { importWriterInput } from "@cubby/schemas/purchase-import";
 import { importSourceKind } from "@cubby/schemas/purchase-import";
 import { nullableMinorToMoney } from "@cubby/shared";
 import { eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
@@ -255,15 +252,13 @@ describe("reviewed accepted source Product association", () => {
       seedWorld(multi, unboundSecond),
     );
     const db = getDb(ctx.db);
-    let association =
-      await getRelationalDb(db).query.importSourceOrder.findFirst();
-    const item = await getRelationalDb(db)
-      .query.expense.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(expense.name, "Synthetic household item")),
-        },
-      })
+    let [association] = await db.select().from(importSourceOrder).limit(1);
+    const item = await db
+      .select()
+      .from(expense)
+      .where(eq(expense.name, "Synthetic household item"))
+      .limit(1)
+      .then((rows) => rows[0])
       .then(dollarExpense);
     if (!association && item?.purchaseId) {
       const [original] = await db.select().from(sourceOrderObservation);
@@ -346,16 +341,12 @@ describe("reviewed accepted source Product association", () => {
         eq(expense.id, item.id),
       );
     const retainedItem = multi
-      ? await getRelationalDb(db)
-          .query.expense.findFirst({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  eq(expense.name, "Synthetic retained item"),
-                ),
-            },
-          })
+      ? await db
+          .select()
+          .from(expense)
+          .where(eq(expense.name, "Synthetic retained item"))
+          .limit(1)
+          .then((rows) => rows[0])
           .then(dollarExpense)
       : null;
     const resolution = {
@@ -427,12 +418,11 @@ describe("reviewed accepted source Product association", () => {
       .set({ sourceKind: "browser_order" });
     const committed = await seeded.commit();
     expect(committed).toMatchObject({ alreadyApplied: false });
-    const updated = await getRelationalDb(seeded.db).query.expense.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(expense.id, seeded.item.id)),
-      },
-    });
+    const [updated] = await seeded.db
+      .select()
+      .from(expense)
+      .where(eq(expense.id, seeded.item.id))
+      .limit(1);
     expect(updated?.productId).toBe(seeded.photographed.entityId);
   });
 
@@ -497,9 +487,7 @@ describe("reviewed accepted source Product association", () => {
     externalKey: string,
     checksum?: string,
   ) => {
-    const alias = await getRelationalDb(
-      w.db,
-    ).query.importSourceClaim.findFirst();
+    const [alias] = await w.db.select().from(importSourceClaim).limit(1);
     if (!alias) throw new Error("Synthetic source alias missing");
     const [root] = await w.db
       .insert(importSourceClaim)
@@ -671,16 +659,12 @@ describe("reviewed accepted source Product association", () => {
       expect(await snapshot()).toEqual(before);
       expect(
         (
-          await getRelationalDb(w.db).query.importSourceOrder.findFirst({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  eq(importSourceOrder.id, w.association.id),
-                ),
-            },
-          })
-        )?.acceptedObservationId,
+          await w.db
+            .select()
+            .from(importSourceOrder)
+            .where(eq(importSourceOrder.id, w.association.id))
+            .limit(1)
+        )[0]?.acceptedObservationId,
       ).toBe(unaccepted ? null : w.association.acceptedObservationId);
     },
   );
@@ -703,12 +687,11 @@ describe("reviewed accepted source Product association", () => {
             date: "2026-09-01",
             orderId: null,
           });
-          const current = await getRelationalDb(w.db).query.purchase.findFirst({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(table, eq(purchase.id, survivingPurchase)),
-            },
-          });
+          const [current] = await w.db
+            .select()
+            .from(purchase)
+            .where(eq(purchase.id, survivingPurchase))
+            .limit(1);
           if (!current) throw new Error("Synthetic source Purchase missing");
           await mergePurchases(
             ctx.db,
@@ -723,19 +706,19 @@ describe("reviewed accepted source Product association", () => {
           const keeper = await insertWithShortcode(ctx.db, "vendor", {
             name: `Synthetic merged retailer ${step}`,
           });
-          const current = await getRelationalDb(w.db).query.purchase.findFirst({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(table, eq(purchase.id, survivingPurchase)),
-            },
-          });
+          const [current] = await w.db
+            .select()
+            .from(purchase)
+            .where(eq(purchase.id, survivingPurchase))
+            .limit(1);
           const previous = current
-            ? await getRelationalDb(w.db).query.vendor.findFirst({
-                where: {
-                  RAW: (table: PgTable) =>
-                    relationalSql(table, eq(vendorTable.id, current.vendorId)),
-                },
-              })
+            ? (
+                await w.db
+                  .select()
+                  .from(vendorTable)
+                  .where(eq(vendorTable.id, current.vendorId))
+                  .limit(1)
+              )[0]
             : null;
           if (!previous) throw new Error("Synthetic source Vendor missing");
           await mergeVendors(
@@ -799,9 +782,7 @@ describe("reviewed accepted source Product association", () => {
       ctx.actor,
     );
     const before = await w.snapshot();
-    const claim = await getRelationalDb(
-      w.db,
-    ).query.importSourceClaim.findFirst();
+    const [claim] = await w.db.select().from(importSourceClaim).limit(1);
     if (!claim || !w.association.originalOrder)
       throw new Error("Synthetic accepted source missing");
     const result = await memberImport(ctx.db, ctx.actor, {
@@ -851,9 +832,7 @@ describe("reviewed accepted source Product association", () => {
       vendorId: w.vendor.id,
       ledgerPartyId: w.party.id,
     });
-    const claim = await getRelationalDb(
-      w.db,
-    ).query.importSourceClaim.findFirst();
+    const [claim] = await w.db.select().from(importSourceClaim).limit(1);
     if (!claim || !w.association.originalOrder)
       throw new Error("Synthetic accepted source missing");
     await updatePurchaseEventWhere(
@@ -890,12 +869,10 @@ describe("reviewed accepted source Product association", () => {
       vendorAccountsMoved: 0,
     });
 
-    const accounts = await getRelationalDb(w.db).query.vendorAccount.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(vendorAccount.ledgerPartyId, w.party.id)),
-      },
-    });
+    const accounts = await w.db
+      .select()
+      .from(vendorAccount)
+      .where(eq(vendorAccount.ledgerPartyId, w.party.id));
     expect(
       accounts.filter((row) => row.deletedAt === null).map((row) => row.id),
     ).toEqual([keeperAccount.id]);
@@ -978,14 +955,11 @@ describe("reviewed accepted source Product association", () => {
         "synthetic:canonical-replay-source",
         "c".repeat(64),
       );
-      const historical = await getRelationalDb(
-        w.db,
-      ).query.importSourceClaim.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(importSourceClaim.id, alias.id)),
-        },
-      });
+      const [historical] = await w.db
+        .select()
+        .from(importSourceClaim)
+        .where(eq(importSourceClaim.id, alias.id))
+        .limit(1);
       const before = await w.snapshot();
       const checksum =
         revision === "exact" ? w.association.checksum : "b".repeat(64);
@@ -1018,34 +992,34 @@ describe("reviewed accepted source Product association", () => {
       expect(result.committed.items[0]?.outcome).toBe(
         revision === "exact" ? "replayed" : "updated",
       );
-      const replayRun = await getRelationalDb(w.db).query.run.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              eq(
-                runTable.shortcode,
-                parseShortcodeFor("run", result.prepared.runId),
-              ),
-            ),
-        },
-      });
+      const [replayRun] = await w.db
+        .select()
+        .from(runTable)
+        .where(
+          eq(
+            runTable.shortcode,
+            parseShortcodeFor("run", result.prepared.runId),
+          ),
+        )
+        .limit(1);
       if (!replayRun) throw new Error("Synthetic replay Run missing");
       expect(
-        await getRelationalDb(w.db).query.importSourceClaim.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(importSourceClaim.id, alias.id)),
-          },
-        }),
+        (
+          await w.db
+            .select()
+            .from(importSourceClaim)
+            .where(eq(importSourceClaim.id, alias.id))
+            .limit(1)
+        )[0],
       ).toEqual(historical);
       expect(
-        await getRelationalDb(w.db).query.importSourceClaim.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(importSourceClaim.id, root.id)),
-          },
-        }),
+        (
+          await w.db
+            .select()
+            .from(importSourceClaim)
+            .where(eq(importSourceClaim.id, root.id))
+            .limit(1)
+        )[0],
       ).toMatchObject({
         checksum,
         firstRunId: root.firstRunId,
@@ -1196,20 +1170,20 @@ describe("reviewed accepted source Product association", () => {
       expect(review.resolution.lines[2]?.productId).toBeNull();
       expect(await refusalSnapshot(w)).toEqual(before);
       expect((await w.commit(resolution)).alreadyApplied).toBe(false);
-      const bound = await getRelationalDb(w.db).query.expense.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(expense.id, w.item.id)),
-        },
-      });
+      const [bound] = await w.db
+        .select()
+        .from(expense)
+        .where(eq(expense.id, w.item.id))
+        .limit(1);
       const boundProductId = bound?.productId;
       const created = boundProductId
-        ? await getRelationalDb(w.db).query.product.findFirst({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(table, eq(product.id, boundProductId)),
-            },
-          })
+        ? (
+            await w.db
+              .select()
+              .from(product)
+              .where(eq(product.id, boundProductId))
+              .limit(1)
+          )[0]
         : null;
       if (!created) throw new Error("Synthetic bound Product missing");
       const keep = await createProductIdentityFixture(
@@ -1306,12 +1280,11 @@ describe("reviewed accepted source Product association", () => {
     expect(await w.snapshot()).toEqual(before);
     expect(await w.db.select().from(product)).toEqual(productsBefore);
     await w.commit(resolution);
-    const created = await getRelationalDb(w.db).query.product.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(product.name, "Synthetic household item")),
-      },
-    });
+    const [created] = await w.db
+      .select()
+      .from(product)
+      .where(eq(product.name, "Synthetic household item"))
+      .limit(1);
     if (!created) throw new Error("Reviewed accepted Product not created");
     const after = await w.snapshot();
     expect(after.expenses.find((row) => row.id === w.item.id)).toMatchObject({
@@ -1330,9 +1303,7 @@ describe("reviewed accepted source Product association", () => {
     expect(
       after.observations.find((row) => row.id === before.observations[0]?.id),
     ).toEqual(before.observations[0]);
-    const accepted = await getRelationalDb(
-      w.db,
-    ).query.importSourceOrder.findFirst();
+    const [accepted] = await w.db.select().from(importSourceOrder).limit(1);
     expect(accepted?.originalOrder).toEqual(w.association.originalOrder);
     // The unchanged command recognizes its own applied binding: no fork.
     expect((await w.commit(resolution)).alreadyApplied).toBe(true);
@@ -1427,16 +1398,12 @@ describe("reviewed accepted source Product association", () => {
     const after = await w.snapshot();
     expect(after.expenses.find((row) => row.id === w.item.id)?.productId).toBe(
       (
-        await getRelationalDb(w.db).query.product.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                eq(product.name, "Synthetic household item"),
-              ),
-          },
-        })
-      )?.id,
+        await w.db
+          .select()
+          .from(product)
+          .where(eq(product.name, "Synthetic household item"))
+          .limit(1)
+      )[0]?.id,
     );
     expect(after.payments).toEqual(before.payments);
     expect(
@@ -1555,20 +1522,20 @@ describe("reviewed accepted source Product association", () => {
   it("replays a new Product decision after a catalog Product merge retaining the Expense item identity", async () => {
     const w = await world();
     await w.commit(w.newProductResolution);
-    const bound = await getRelationalDb(w.db).query.expense.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(expense.id, w.item.id)),
-      },
-    });
+    const [bound] = await w.db
+      .select()
+      .from(expense)
+      .where(eq(expense.id, w.item.id))
+      .limit(1);
     const boundProductId = bound?.productId;
     const created = boundProductId
-      ? await getRelationalDb(w.db).query.product.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(product.id, boundProductId)),
-          },
-        })
+      ? (
+          await w.db
+            .select()
+            .from(product)
+            .where(eq(product.id, boundProductId))
+            .limit(1)
+        )[0]
       : null;
     if (!created) throw new Error("Synthetic created Product missing");
     await mergeProducts(
@@ -1637,17 +1604,11 @@ describe("reviewed accepted source Product association", () => {
     checksumDigit: string,
     extraction: AcceptedExtraction | null,
   ) {
-    const primary = await getRelationalDb(
-      w.db,
-    ).query.importSourceClaim.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            eq(importSourceClaim.id, w.association.sourceClaimId),
-          ),
-      },
-    });
+    const [primary] = await w.db
+      .select()
+      .from(importSourceClaim)
+      .where(eq(importSourceClaim.id, w.association.sourceClaimId))
+      .limit(1);
     if (!primary) throw new Error("Synthetic primary source missing");
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: w.party.id,
@@ -1909,9 +1870,7 @@ describe("reviewed accepted source Product association", () => {
     "returns explicit review for %s accepted-source replay with new Product choices",
     async (revision) => {
       const w = await world();
-      const claim = await getRelationalDb(
-        w.db,
-      ).query.importSourceClaim.findFirst();
+      const [claim] = await w.db.select().from(importSourceClaim).limit(1);
       const original = w.association.originalOrder;
       if (!claim || !original?.extraction.candidate)
         throw new Error("Synthetic original missing");
@@ -1947,7 +1906,7 @@ describe("reviewed accepted source Product association", () => {
         findingCount: 1,
       });
       expect(
-        (await getRelationalDb(w.db).query.importSourceOrder.findFirst())
+        (await w.db.select().from(importSourceOrder).limit(1))[0]
           ?.originalOrder,
       ).toEqual(original);
       const after = await w.snapshot();

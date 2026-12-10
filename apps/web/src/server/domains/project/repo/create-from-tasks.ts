@@ -13,14 +13,11 @@ import type { ProjectId, TaskId } from "@cubby/schemas/identifiers";
 import type { CreateProjectFromTasksInput } from "@cubby/schemas/project";
 import type { RawProjectOut, RawTaskOut } from "@cubby/schemas/work-raw-read";
 import { and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { task } from "~/server/db/schema";
 import { setProjectExternalUrls } from "~/server/domains/project/repo/external-links";
 import { readTasksByIds } from "~/server/domains/task/repo/crud";
@@ -97,16 +94,10 @@ export async function createProjectFromTasks(
       action: "create",
     });
 
-    const before = await getRelationalDb(tx).query.task.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(task.id, taskIdsUuid), notDeleted(task)),
-          ),
-      },
-      columns: { id: true, projectId: true },
-    });
+    const before = await tx
+      .select({ id: task.id, projectId: task.projectId })
+      .from(task)
+      .where(and(inArray(task.id, taskIdsUuid), notDeleted(task)));
 
     if (before.length > 0) {
       await tx

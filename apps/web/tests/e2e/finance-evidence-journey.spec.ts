@@ -1,10 +1,7 @@
-import type { PgTable } from "drizzle-orm/pg-core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { recordSourceTransactionRecordsOut } from "@cubby/schemas/source-transaction-record";
 import { eq, and, desc } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
-import { getRelationalDb } from "~/server/db/relational";
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { dispatchesOperation } from "./support/dispatch-wire";
 import {
@@ -51,26 +48,17 @@ test("source evidence uses generic records while provider facts remain immutable
   const receipt = recordSourceTransactionRecordsOut.parse(recorded.body);
   const batchId = receipt.batchId;
   if (!batchId) throw new Error("Source evidence collection missing");
-  const collection = await getRelationalDb(
-    db,
-  ).query.transactionImport.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(schema.transactionImport.shortcode, batchId)),
-    },
-  });
+  const [collection] = await getDb(db)
+    .select()
+    .from(schema.transactionImport)
+    .where(eq(schema.transactionImport.shortcode, batchId))
+    .limit(1);
   if (!collection) throw new Error("Retained transaction import missing");
-  const evidence = await getRelationalDb(
-    db,
-  ).query.sourceTransactionRecord.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          eq(schema.sourceTransactionRecord.batchId, collection.id),
-        ),
-    },
-  });
+  const [evidence] = await getDb(db)
+    .select()
+    .from(schema.sourceTransactionRecord)
+    .where(eq(schema.sourceTransactionRecord.batchId, collection.id))
+    .limit(1);
   if (!evidence || !collection)
     throw new Error("Retained source evidence missing");
 
@@ -113,17 +101,11 @@ test("source evidence uses generic records while provider facts remain immutable
       .getByText("Synthetic judgment reviewed against source", { exact: true })
       .first(),
   ).toBeVisible();
-  const retained = await getRelationalDb(
-    db,
-  ).query.sourceTransactionRecord.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          eq(schema.sourceTransactionRecord.id, evidence.id),
-        ),
-    },
-  });
+  const [retained] = await getDb(db)
+    .select()
+    .from(schema.sourceTransactionRecord)
+    .where(eq(schema.sourceTransactionRecord.id, evidence.id))
+    .limit(1);
   expect(retained).toMatchObject({
     rawDescription: description,
     providerAmount: -1234n,

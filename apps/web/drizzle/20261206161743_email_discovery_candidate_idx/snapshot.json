@@ -1,6 +1,6 @@
 {
   "type": "diff",
-  "version": "9",
+  "version": "10",
   "dialect": "postgres",
   "id": "d3beb2a3-f624-42bb-a16e-e1e9b5e2efed",
   "prevIds": [
@@ -49,7 +49,6 @@
         "where": "\"deletedAt\" IS NULL AND \"orderMailId\" IS NOT NULL AND \"classification\" = 'related' AND (\"status\" NOT IN ('completed', 'excluded', 'deleted') OR \"runId\" IS NULL)",
         "with": "",
         "method": "btree",
-        "concurrently": false,
         "entityType": "indexes"
       }
     }
