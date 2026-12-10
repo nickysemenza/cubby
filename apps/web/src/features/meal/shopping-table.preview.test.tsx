@@ -2,7 +2,7 @@ import {
   shoppingListContribution,
   shoppingListItem,
 } from "@cubby/schemas/meal";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -16,7 +16,7 @@ const items = [
   shoppingListItem.parse({
     ingredientId: "ING-4K7M",
     name: "Synthetic lentils",
-    categoryName: null,
+    categoryName: "Grains & pasta",
     basisUnit: "g",
     needValue: 1250,
     haveValue: 250,
@@ -48,16 +48,34 @@ const items = [
   }),
 ];
 const excluded: ReadonlySet<string> = new Set();
-function ShoppingFixture() {
+function ShoppingFixture({
+  initialGroupByCategory = false,
+}: {
+  initialGroupByCategory?: boolean;
+}) {
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
+  const [groupByCategory, setGroupByCategory] = useState(
+    initialGroupByCategory,
+  );
   return (
-    <ShoppingTable
-      rows={buildShoppingRows(items, checked)}
-      excluded={excluded}
-      onToggleCheck={(key) =>
-        setChecked((current) => (current.has(key) ? new Set() : new Set([key])))
-      }
-    />
+    <>
+      <button
+        type="button"
+        onClick={() => setGroupByCategory((current) => !current)}
+      >
+        Toggle category
+      </button>
+      <ShoppingTable
+        rows={buildShoppingRows(items, checked)}
+        excluded={excluded}
+        groupByCategory={groupByCategory}
+        onToggleCheck={(key) =>
+          setChecked((current) =>
+            current.has(key) ? new Set() : new Set([key]),
+          )
+        }
+      />
+    </>
   );
 }
 let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -96,3 +114,18 @@ it.each([1440, 402])(
     ).toBeChecked();
   },
 );
+
+it("auto-expands category headers when toggling into category grouping", async () => {
+  await page.viewport(1440, 900);
+  render(<ShoppingFixture />, { wrapper: harness.wrapper });
+
+  const table = await screen.findByRole("table");
+  expect(within(table).getByText("Synthetic lentils")).toBeVisible();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Toggle category" }),
+  );
+
+  expect(await within(table).findByText("Grains & pasta")).toBeVisible();
+  expect(within(table).getByText("Synthetic lentils")).toBeVisible();
+});

@@ -653,7 +653,7 @@ export const PRODUCT_IDENTIFICATION_FEATURE = defineFeature({
   maxTokens: 500,
   effort: "low",
   cache: true,
-  promptVersion: "2026-09-11.1",
+  promptVersion: "2026-12-10.1",
   schema: productIdentificationSchema,
 }) satisfies AiStructuredFeature<ProductIdentification>;
 

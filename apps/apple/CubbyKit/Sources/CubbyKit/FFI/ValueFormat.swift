@@ -96,6 +96,28 @@ public enum ValueFormat {
         CubbyFFI.formatAmountShopper(unit: unit ?? "", value: value, upperValue: upperValue)
     }
 
+    /// Table/shopping quantity display (`format_display_quantity`), matching web's multi-unit readouts.
+    public static func displayQuantity(value: Double, unit: String) -> String {
+        CubbyFFI.formatDisplayQuantity(value: value, unit: unit)
+    }
+
+    /// Dual metric + US weight label (`200 g · 7.05 oz`, `1.45 kg · 3.2 lb`) powered by Rust's
+    /// `format_display_quantity` so native and web never drift.
+    public static func dualWeight(grams: Double) -> String {
+        guard grams.isFinite else { return "—" }
+        let absGrams = abs(grams)
+        let metric =
+            absGrams >= 1000
+            ? displayQuantity(value: grams / 1000, unit: "kg")
+            : displayQuantity(value: grams, unit: "g")
+        let oz = grams / 28.349523125
+        let us =
+            abs(oz) >= 16
+            ? displayQuantity(value: grams / 453.59237, unit: "lb")
+            : displayQuantity(value: oz, unit: "oz")
+        return "\(metric) · \(us)"
+    }
+
     /// Which number rule a long-form estimate label uses.
     public enum EstimateMeasure: Sendable {
         /// USD with cents.

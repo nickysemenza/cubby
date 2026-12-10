@@ -88,26 +88,6 @@ const decisionNodeOut = z.object({
 });
 export type DecisionNode = z.infer<typeof decisionNodeOut>;
 
-const ingredientAvailabilityOut = z.object({
-  ingredientId: ingredientShortcode.nullable(),
-  name: z.string(),
-  need: amount.nullable(),
-  basisUnit: z.string().nullable(),
-  needValue: z.number().nullable(),
-  haveValue: z.number().nullable(),
-  status: ingredientAvailabilityStatus,
-  usuallyOnHand: z.boolean(),
-  covered: z.boolean(),
-  availabilitySource: availabilitySource.nullable(),
-  quantityIssues: z.array(quantityIssue),
-  via: z.array(needViaOut),
-  /** Set only on `subrecipe` rows — why the expansion failed. */
-  blockedReason: subRecipeBlockReason.nullable(),
-  /** Option index of the alternate ingredient that satisfied/improved coverage. */
-  satisfiedByOptionIndex: z.number().int().nonnegative().nullable().optional(),
-});
-export type IngredientAvailability = z.infer<typeof ingredientAvailabilityOut>;
-
 const quantityFamily = z.enum(["weight", "volume", "count"]);
 
 const unitSystem = z.enum(["metric", "us", "count"]);
@@ -138,6 +118,32 @@ const quantityPresentationOut = z.object({
   package: packagePresentationOut.nullable(),
 });
 export type QuantityPresentation = z.infer<typeof quantityPresentationOut>;
+
+const ingredientAvailabilityOut = z.object({
+  ingredientId: ingredientShortcode.nullable(),
+  name: z.string(),
+  need: amount.nullable(),
+  basisUnit: z.string().nullable(),
+  needValue: z.number().nullable(),
+  haveValue: z.number().nullable(),
+  status: ingredientAvailabilityStatus,
+  usuallyOnHand: z.boolean(),
+  covered: z.boolean(),
+  availabilitySource: availabilitySource.nullable(),
+  quantityIssues: z.array(quantityIssue),
+  via: z.array(needViaOut),
+  /** Set only on `subrecipe` rows — why the expansion failed. */
+  blockedReason: subRecipeBlockReason.nullable(),
+  /** Option index of the alternate ingredient that satisfied/improved coverage. */
+  satisfiedByOptionIndex: z.number().int().nonnegative().nullable().optional(),
+  /** Fractional consumption cost of the shortfall when pricing is loaded. */
+  estimatedCost: moneyNullable.optional(),
+  /** Whole-package checkout cost of the shortfall when package pricing is available. */
+  checkoutCost: moneyNullable.optional(),
+  /** Multi-unit + retail package presentation metadata. */
+  presentation: quantityPresentationOut.nullable().optional(),
+});
+export type IngredientAvailability = z.infer<typeof ingredientAvailabilityOut>;
 
 export const aggregatedNeedOut = z.object({
   ingredientId: ingredientShortcode.nullable(),

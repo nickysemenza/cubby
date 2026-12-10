@@ -108,7 +108,7 @@ struct MealNutritionPeopleView: View {
                     .foregroundStyle(.secondary)
             }
             if let amount = food.amount, amount.unit != "g", let weight = food.weight {
-                Text("Weight: \(weight.formatted(calories: false)) g")
+                Text("Weight: \(Self.formattedFoodWeight(weight))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -120,6 +120,16 @@ struct MealNutritionPeopleView: View {
             }
         }
         .padding(.vertical, CubbyTokens.Space.xs)
+    }
+
+    private static func formattedFoodWeight(_ weight: MeasureEstimate) -> String {
+        switch weight {
+        case .complete(let known)
+        where known.upper == nil || abs((known.upper ?? known.lower) - known.lower) < 0.5:
+            return ValueFormat.dualWeight(grams: known.lower)
+        default:
+            return "\(weight.formatted(calories: false)) g"
+        }
     }
 
     @ViewBuilder private func foodLink(_ food: MealNutritionFood) -> some View {

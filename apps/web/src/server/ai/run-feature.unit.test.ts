@@ -67,6 +67,7 @@ const PRODUCT_IDENTIFICATION_FIXTURE = {
   name: "n",
   manufacturer: "m",
   model: null,
+  packageForm: null,
   confidence: "high",
   reasoning: "r",
 };

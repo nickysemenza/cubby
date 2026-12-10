@@ -292,6 +292,18 @@ const recipeIngredientAvailabilityForGroup = (
     via: first.via,
     blockedReason: null,
     satisfiedByOptionIndex: group.result?.satisfied_by_option_index ?? null,
+    estimatedCost:
+      availability.quantityIssues.length > 0
+        ? null
+        : (group.result?.estimated_cost ?? null),
+    checkoutCost:
+      availability.quantityIssues.length > 0
+        ? null
+        : (group.result?.checkout_cost ?? null),
+    presentation:
+      availability.quantityIssues.length > 0
+        ? null
+        : fromWPresentation(group.result?.presentation),
   };
 };
 

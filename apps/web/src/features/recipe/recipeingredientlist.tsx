@@ -522,8 +522,8 @@ export const RecipeIngredientList: React.FC<{
         id: "amounts",
         header: "Amounts",
         enableSorting: false,
-        size: 136,
-        minSize: 128,
+        size: 160,
+        minSize: 156,
         meta: {
           numeric: true,
         },

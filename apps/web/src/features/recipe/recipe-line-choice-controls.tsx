@@ -199,6 +199,9 @@ function LineDefaultActionsMenu({
   excluded,
   subDefault,
   isMutating,
+  occurrenceCount,
+  singleOnly,
+  onToggleSingleOnly,
   onPromoteOption,
   onSetSubRecipeDefault,
 }: {
@@ -209,6 +212,9 @@ function LineDefaultActionsMenu({
   excluded: boolean;
   subDefault: SubRecipeDefaultInfo;
   isMutating: boolean;
+  occurrenceCount?: number;
+  singleOnly?: boolean;
+  onToggleSingleOnly?: () => void;
   onPromoteOption?: (
     ownerRecipeId: RecipeShortcode,
     lineId: string,
@@ -219,6 +225,9 @@ function LineDefaultActionsMenu({
     ingredientId: IngredientShortcode | null,
   ) => void;
 }) {
+  const canToggleScope = Boolean(
+    onToggleSingleOnly && occurrenceCount != null && occurrenceCount > 1,
+  );
   const canPromote =
     Boolean(ownerRecipeId && onPromoteOption) &&
     !excluded &&
@@ -234,20 +243,45 @@ function LineDefaultActionsMenu({
     subDefault.subRecipeId !== null &&
     subDefault.defaultSubId !== null;
 
-  if (!canPromote && !canAlwaysStoreBought && !canClearStoreBought) return null;
+  if (
+    !canToggleScope &&
+    !canPromote &&
+    !canAlwaysStoreBought &&
+    !canClearStoreBought
+  )
+    return null;
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         type="button"
         disabled={isMutating}
-        aria-label={`Default options for ${label}`}
-        title="Save choice as default"
-        className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground opacity-70 transition-opacity hover:bg-well hover:text-foreground hover:opacity-100"
+        aria-label={`Line options for ${label}`}
+        title={
+          singleOnly
+            ? "Changes apply to this line only — open menu to change scope or defaults"
+            : "Line options and defaults"
+        }
+        className={cn(
+          "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-well hover:opacity-100",
+          singleOnly
+            ? "bg-primary/10 text-primary opacity-100"
+            : "text-muted-foreground opacity-70 hover:text-foreground",
+        )}
       >
         <DotsThreeIcon className="size-3.5" weight="bold" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
+        {canToggleScope && onToggleSingleOnly && (
+          <DropdownMenuItem onClick={onToggleSingleOnly}>
+            <span className="flex items-center gap-1.5">
+              {singleOnly && <CheckIcon className="size-3 text-primary" />}
+              {singleOnly
+                ? `This line only (switch to all ${occurrenceCount})`
+                : `Apply to this line only (${occurrenceCount} occurrences)`}
+            </span>
+          </DropdownMenuItem>
+        )}
         {canPromote && ownerRecipeId && activeOptionIndex != null && (
           <DropdownMenuItem
             disabled={isMutating}
@@ -420,7 +454,7 @@ export function RecipeLineChoiceControls({
       {chips.length > 0 ? (
         <span
           className={cn(
-            "inline-flex min-w-44 flex-nowrap items-center gap-1 overflow-hidden",
+            "inline-flex min-w-36 flex-nowrap items-center gap-1 overflow-hidden",
             resolved.excluded && "line-through",
           )}
         >
@@ -492,29 +526,6 @@ export function RecipeLineChoiceControls({
         </button>
       )}
 
-      {hasMultipleOccurrences &&
-        onDecisionsChange &&
-        (hasOptionChips || canMarkAlreadyMade) && (
-          <button
-            type="button"
-            onClick={() => setSingleOnly((current) => !current)}
-            aria-pressed={singleOnly}
-            title={
-              singleOnly
-                ? "Changes apply to this line only — click to update all occurrences"
-                : `Changes update all ${subRecipePaths.length} occurrences — click for this line only`
-            }
-            className={cn(
-              "inline-flex shrink-0 cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight whitespace-nowrap transition-colors",
-              singleOnly
-                ? "border-primary/50 bg-primary/10 text-primary"
-                : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
-            )}
-          >
-            This line only
-          </button>
-        )}
-
       <LineDefaultActionsMenu
         label={resolved.name}
         ownerRecipeId={ownerRecipeId}
@@ -523,6 +534,21 @@ export function RecipeLineChoiceControls({
         excluded={resolved.excluded}
         subDefault={subDefault}
         isMutating={isMutating}
+        occurrenceCount={
+          hasMultipleOccurrences &&
+          onDecisionsChange &&
+          (hasOptionChips || canMarkAlreadyMade)
+            ? subRecipePaths.length
+            : undefined
+        }
+        singleOnly={singleOnly}
+        onToggleSingleOnly={
+          hasMultipleOccurrences &&
+          onDecisionsChange &&
+          (hasOptionChips || canMarkAlreadyMade)
+            ? () => setSingleOnly((current) => !current)
+            : undefined
+        }
         onPromoteOption={onPromoteOption}
         onSetSubRecipeDefault={onSetSubRecipeDefault}
       />

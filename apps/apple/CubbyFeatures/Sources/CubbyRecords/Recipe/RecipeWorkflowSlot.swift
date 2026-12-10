@@ -139,7 +139,7 @@ struct RecipeWorkflowView: View {
         if let baseWeight {
             HStack {
                 TextField(
-                    "Target total weight (g) — now \(Int((baseWeight * factor).rounded()))",
+                    "Target total weight (g) — now \(ValueFormat.dualWeight(grams: baseWeight * factor))",
                     text: $weightText
                 )
                 #if os(iOS)

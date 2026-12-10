@@ -121,6 +121,14 @@ Set `kind` (`consumable` or `durable`) only when the published product or the
 order context makes it clear; never guess, and leave it unset when uncertain. It
 only informs project suggestions and is independent of `stockTracked`.
 
+For packaged grocery and pantry Products, set `packageForm` (`can`, `bottle`,
+`jar`, `bag`, `box`, `carton`, `pouch`, `tub`, `pack`, `jug`, `tin`, `tube`,
+`tray`, `roll`, `bar`, `sleeve`, `bunch`, `head`, `loaf`, `stick`, `packet`, or
+`container`) when the retailer listing or packaging photo establishes the retail
+container noun; shopping lists and meal views use it to render buy counts such
+as `4 × 15.5 oz cans` or `2 × 750 ml bottles`. Leave `packageForm` null for
+loose produce, durable goods, or when the container is unclear.
+
 Patch `externalIds` with `entity.update product` (`{op: "add"|"replace"|"remove", key, value?, expect?}`) so unrelated IDs stay intact. Check `product_enrichment_read.external_id_collisions` or `product_enrichment_read.bulk_product_candidates` (`targetProductId`) before adding an ID. Brand renaming never relabels an existing tuple; follow [identity merge proof](references/product-identity.md#either-side-first) for collisions. `product_enrichment.verify_images` checks R2 storage integrity independently of visual fit.
 
 Research individually, then batch settled writes: collision checks up to 100,

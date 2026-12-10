@@ -2,6 +2,7 @@ import type { QuantityPresentation } from "@cubby/schemas/availability";
 import { cn } from "cn";
 
 import {
+  groupEquivalentsByFamily,
   resolvePackageBuy,
   resolveQuantityDisplay,
   UNIT_SYSTEM_PREFERENCE_OPTIONS,
@@ -10,17 +11,11 @@ import {
 import { Picker } from "~/ui/forms/picker";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-const SYSTEM_LABELS: Record<string, string> = {
-  us: "US",
-  metric: "Metric",
-  count: "Count",
-};
-
 /**
  * Shared multi-unit quantity readout used across Shopping List, Meal detail,
  * and Recipe detail. Displays the primary unit plus muted secondary (and extra
  * units in `"all"` mode), with a tooltip exposing every reachable conversion
- * across US, Metric, Weight, Volume, and Count.
+ * grouped cleanly by dimension (Count, Weight, Volume).
  */
 export function QuantityDisplay({
   value,
@@ -82,20 +77,27 @@ export function QuantityDisplay({
 
   if (!hasMultipleSystems) return content;
 
+  const familyGroups = groupEquivalentsByFamily(
+    resolved.equivalents,
+    resolved.primaryUnit,
+  );
+
   return (
     <LazyTooltip
       content={
         <div className="space-y-1 py-0.5 text-left">
           <div className="text-2xs font-medium text-muted-foreground">
-            All unit equivalents
+            Unit equivalents
           </div>
           <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-xs tabular-nums">
-            {resolved.equivalents.map((eq) => (
-              <div key={eq.unit} className="contents">
+            {familyGroups.map((group) => (
+              <div key={group.family} className="contents">
                 <span className="font-sans text-2xs text-muted-foreground">
-                  {SYSTEM_LABELS[eq.system] ?? eq.system}
+                  {group.label}
                 </span>
-                <span className="text-right font-medium">{eq.label}</span>
+                <span className="text-right font-medium">
+                  {group.items.map((item) => item.label).join(" · ")}
+                </span>
               </div>
             ))}
           </div>
@@ -183,12 +185,17 @@ export function PackageBuyDisplay({
                 Exact shortfall
               </div>
               <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono text-xs tabular-nums">
-                {resolvedNeed.equivalents.map((eq) => (
-                  <div key={eq.unit} className="contents">
+                {groupEquivalentsByFamily(
+                  resolvedNeed.equivalents,
+                  resolvedNeed.primaryUnit,
+                ).map((group) => (
+                  <div key={group.family} className="contents">
                     <span className="font-sans text-2xs text-muted-foreground">
-                      {SYSTEM_LABELS[eq.system] ?? eq.system}
+                      {group.label}
                     </span>
-                    <span className="text-right">{eq.label}</span>
+                    <span className="text-right">
+                      {group.items.map((item) => item.label).join(" · ")}
+                    </span>
                   </div>
                 ))}
               </div>

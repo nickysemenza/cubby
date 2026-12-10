@@ -514,7 +514,7 @@ export function ProductLabelNutritionField({
 /** The form port `IdentifyProductButton` accepts — see its own `form` prop. */
 interface ProductIdentityFormPort {
   setValue(update: {
-    field: "name" | "brandId" | "model";
+    field: "name" | "brandId" | "model" | "packageForm";
     value: string;
   }): void;
 }
