@@ -355,7 +355,7 @@ export const shoppingListDecisionNode = z.object({
   excluded: z.boolean(),
   subRecipeId: recipeShortcode.nullable(),
   subRecipeMode: subRecipeDecisionMode,
-  activeOptionIndex: z.number().int().nonnegative(),
+  activeOptionIndex: z.number().int().nonnegative().nullable(),
   decisionSource: decisionSourceSchema,
   options: z.array(decisionNodeOptionOut),
   currentDecisions: recipeDecisions,

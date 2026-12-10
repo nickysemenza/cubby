@@ -16,9 +16,11 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { formatAmount } from "./meal-format";
 import {
+  activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
   buildDecisionUpdateForOption,
   buildDecisionUpdateForSubRecipeOnHand,
+  isDecisionNodeOptionActive,
   siblingSubRecipeLinePaths,
 } from "./shopping-model";
 
@@ -51,13 +53,12 @@ function DecisionNodeSubject({
         className={cn(node.excluded && "opacity-50")}
       >
         {node.options.map((opt, idx) => {
-          const isActive =
-            !node.excluded && node.activeOptionIndex === opt.optionIndex;
+          const isActive = isDecisionNodeOptionActive(node, opt);
           const amountLabel = opt.amount
             ? formatAmount(opt.amount.value, opt.amount.unit)
             : null;
           return (
-            <Fragment key={opt.optionIndex}>
+            <Fragment key={opt.optionIndex ?? `default-${opt.targetId}`}>
               {idx > 0 && (
                 <span className="text-2xs text-muted-foreground">or</span>
               )}
@@ -69,6 +70,11 @@ function DecisionNodeSubject({
                 disabled={isPending || node.excluded}
                 showTypeCode={hasMixedKinds}
                 fact={amountLabel}
+                badge={
+                  isActive && node.decisionSource === "recipe_default"
+                    ? "default"
+                    : null
+                }
                 onSelect={() =>
                   onUpdateDecisions(
                     node.mealRecipeId,
@@ -151,9 +157,7 @@ function DecisionNodeRow({
   const hasMultipleUses = siblingPaths.length > 1;
   const scope = onlyThisLine ? "single" : "all";
   const isOnHand = node.subRecipeMode === "on_hand";
-  const activeOption =
-    node.options.find((opt) => opt.optionIndex === node.activeOptionIndex) ??
-    node.options[0];
+  const activeOption = activeDecisionNodeOption(node) ?? node.options[0];
   const activeIsSubRecipe =
     !node.excluded &&
     node.subRecipeId !== null &&

@@ -55,9 +55,11 @@ import {
   summarizeRecipeDecisions,
 } from "./recipe-decision-summary";
 import {
+  activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
   buildDecisionUpdateForOption,
   buildDecisionUpdateForSubRecipeOnHand,
+  isDecisionNodeOptionActive,
   siblingSubRecipeLinePaths,
 } from "./shopping-model";
 
@@ -150,7 +152,11 @@ function InlineDecisionControls({
 }) {
   if (!onUpdateDecisions) return null;
   const siblingPaths = siblingSubRecipeLinePaths(allNodes, node);
-  const canMarkOnHand = !node.excluded && node.subRecipeId != null;
+  const activeOption = activeDecisionNodeOption(node) ?? node.options[0];
+  const canMarkOnHand =
+    !node.excluded &&
+    node.subRecipeId != null &&
+    (activeOption ? activeOption.kind === "recipe" : true);
   const isOnHand = node.subRecipeMode === "on_hand";
 
   return (
@@ -233,13 +239,12 @@ function DecisionOptionsInline({
       )}
     >
       {node.options.map((opt, idx) => {
-        const isActive =
-          !node.excluded && node.activeOptionIndex === opt.optionIndex;
+        const isActive = isDecisionNodeOptionActive(node, opt);
         const amountLabel = opt.amount
           ? formatAmount(opt.amount.value, opt.amount.unit)
           : null;
         return (
-          <Fragment key={opt.optionIndex}>
+          <Fragment key={opt.optionIndex ?? `default-${opt.targetId}`}>
             {idx > 0 ? (
               <span className="text-2xs text-muted-foreground">or</span>
             ) : null}
@@ -251,6 +256,11 @@ function DecisionOptionsInline({
               disabled={disabled || node.excluded || !onUpdateDecisions}
               showTypeCode={hasMixedKinds}
               fact={amountLabel}
+              badge={
+                isActive && node.decisionSource === "recipe_default"
+                  ? "default"
+                  : null
+              }
               onSelect={() => {
                 if (!onUpdateDecisions) return;
                 onUpdateDecisions(

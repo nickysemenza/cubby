@@ -64,12 +64,13 @@ export const decisionSourceSchema = z.enum([
 ]);
 
 export const decisionNodeOptionOut = z.object({
-  optionIndex: z.number().int().nonnegative(),
+  optionIndex: z.number().int().nonnegative().nullable(),
   kind: z.enum(["ingredient", "recipe"]),
   targetId: z.string(),
   name: z.string(),
   amount: amount.nullable(),
   modifier: z.string().nullable(),
+  isRecipeDefault: z.boolean(),
 });
 
 const decisionNodeOut = z.object({
@@ -82,7 +83,7 @@ const decisionNodeOut = z.object({
   excluded: z.boolean(),
   subRecipeId: recipeShortcode.nullable(),
   subRecipeMode: subRecipeDecisionMode,
-  activeOptionIndex: z.number().int().nonnegative(),
+  activeOptionIndex: z.number().int().nonnegative().nullable(),
   decisionSource: decisionSourceSchema,
   options: z.array(decisionNodeOptionOut),
 });

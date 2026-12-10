@@ -21,7 +21,11 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 
 import { formatAmount, haveText, shortText } from "./meal-format";
-import { isAssumedTapWater, type ShoppingRow } from "./shopping-model";
+import {
+  activeDecisionNodeOption,
+  isAssumedTapWater,
+  type ShoppingRow,
+} from "./shopping-model";
 
 export type MealTreeRow =
   | {
@@ -128,9 +132,7 @@ const formatContributionAmount = (
 };
 
 const decisionAmountLabel = (node: ShoppingListDecisionNode): string | null => {
-  const active =
-    node.options.find((opt) => opt.optionIndex === node.activeOptionIndex) ??
-    node.options[0];
+  const active = activeDecisionNodeOption(node) ?? node.options[0];
   if (!active?.amount) return null;
   return formatAmount(active.amount.value, active.amount.unit);
 };

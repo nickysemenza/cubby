@@ -270,7 +270,7 @@ function LineDefaultActionsMenu({
                 )
               }
             >
-              Always use store-bought
+              Default to store-bought everywhere
             </DropdownMenuItem>
           )}
         {canClearStoreBought && subDefault.subRecipeId && (

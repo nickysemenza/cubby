@@ -80,6 +80,18 @@ function RecipeSourceBadges({ recipe }: { recipe: RecipeOut }) {
           </RecordPillHost>
         </Row>
       )}
+      {recipe.defaultSubstituteIngredientId && (
+        <Row align="center" gap="sm">
+          <span>Defaults to store-bought when used as sub-recipe:</span>
+          <RecordPillHost host="prose">
+            <EntityRefLink
+              entity="ingredient"
+              id={recipe.defaultSubstituteIngredientId}
+              name={recipe.defaultSubstituteIngredientName}
+            />
+          </RecordPillHost>
+        </Row>
+      )}
     </>
   );
 }

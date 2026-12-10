@@ -896,3 +896,215 @@ fn out_of_bounds_option_index_fallback_and_cycle_safety() {
     assert_eq!(needs_res.blocked[0].recipe_id, "rec-a");
     assert_eq!(needs_res.blocked[0].reason, WNeedsBlockReason::Cycle);
 }
+
+#[test]
+fn needs_decision_nodes_surface_authored_and_synthetic_recipe_defaults() {
+    // Sub-recipe 1: homemade syrup with store-bought default `syrup-bottle`.
+    let syrup_recipe = WNeedsRecipe {
+        id: "rec-syrup".to_string(),
+        name: "Homemade Citrus Syrup".to_string(),
+        recipe_yield: Some(amt(450.0, "ml")),
+        default_substitute_ingredient_id: Some("syrup-bottle".to_string()),
+        default_substitute_ingredient_name: Some("commercial syrup".to_string()),
+        rows: vec![
+            WNeedsRow {
+                id: "r-sugar".to_string(),
+                kind: WRowKind::Ingredient,
+                target_id: "sugar".to_string(),
+                name: "sugar".to_string(),
+                amounts: vec![amt(250.0, "g")],
+                ..Default::default()
+            },
+            WNeedsRow {
+                id: "r-acid".to_string(),
+                kind: WRowKind::Ingredient,
+                target_id: "citric-acid".to_string(),
+                name: "citric acid".to_string(),
+                amounts: vec![amt(25.0, "g")],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    // Sub-recipe 2: homemade spice blend with store-bought default `blend-jar`,
+    // NOT listed as an authored option on the parent line (synthetic default).
+    let blend_recipe = WNeedsRecipe {
+        id: "rec-blend".to_string(),
+        name: "Homemade Spice Blend".to_string(),
+        recipe_yield: Some(amt(100.0, "g")),
+        default_substitute_ingredient_id: Some("blend-jar".to_string()),
+        default_substitute_ingredient_name: Some("jarred spice blend".to_string()),
+        rows: vec![WNeedsRow {
+            id: "r-seed".to_string(),
+            kind: WRowKind::Ingredient,
+            target_id: "whole-spice".to_string(),
+            name: "whole spice".to_string(),
+            amounts: vec![amt(100.0, "g")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let drink_recipe = WNeedsRecipe {
+        id: "rec-drink".to_string(),
+        name: "Citrus Drink".to_string(),
+        rows: vec![
+            WNeedsRow {
+                id: "r-syrup".to_string(),
+                kind: WRowKind::Recipe,
+                target_id: "rec-syrup".to_string(),
+                name: "Homemade Citrus Syrup".to_string(),
+                amounts: vec![amt(27.0, "ml")],
+                options: vec![WLineOption {
+                    kind: WRowKind::Ingredient,
+                    target_id: "syrup-bottle".to_string(),
+                    name: "commercial syrup".to_string(),
+                    amounts: vec![amt(40.0, "ml")],
+                    quantity: None,
+                    modifier: None,
+                    density_qualifier: None,
+                }],
+                ..Default::default()
+            },
+            WNeedsRow {
+                id: "r-blend".to_string(),
+                kind: WRowKind::Recipe,
+                target_id: "rec-blend".to_string(),
+                name: "Homemade Spice Blend".to_string(),
+                amounts: vec![amt(2.0, "g")],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    // 1. Run both default (line 0) and explicit `option_index: 0` override (line 1)
+    // in one expansion pass at scale 25.
+    let mut explicit = BTreeMap::new();
+    explicit.insert(
+        "r-syrup".to_string(),
+        WRecipeLineDecision {
+            option_index: Some(0),
+            ..Default::default()
+        },
+    );
+    explicit.insert(
+        "r-blend".to_string(),
+        WRecipeLineDecision {
+            option_index: Some(0),
+            ..Default::default()
+        },
+    );
+    let res = expand_recipe_needs_impl(&WNeedsInput {
+        lines: vec![
+            WNeedsLine {
+                recipe_id: "rec-drink".to_string(),
+                scale: 25.0,
+                line_index: 0,
+                decisions: BTreeMap::new(),
+            },
+            WNeedsLine {
+                recipe_id: "rec-drink".to_string(),
+                scale: 25.0,
+                line_index: 1,
+                decisions: explicit,
+            },
+        ],
+        recipes: vec![drink_recipe, syrup_recipe, blend_recipe],
+    })
+    .expect("expand succeeds");
+
+    // Line 0 (no explicit decisions): both sub-recipes resolve via `recipe_default`.
+    let syrup_need = res
+        .needs
+        .iter()
+        .find(|n| n.line_index == 0 && n.ingredient_id == "syrup-bottle")
+        .expect("commercial syrup selected by recipe_default");
+    close(syrup_need.amount.as_ref().unwrap().value, 1000.0);
+
+    let blend_need = res
+        .needs
+        .iter()
+        .find(|n| n.line_index == 0 && n.ingredient_id == "blend-jar")
+        .expect("jarred spice blend selected by synthetic recipe_default");
+    close(blend_need.amount.as_ref().unwrap().value, 50.0);
+
+    // Authored-option node: Option 1 is active and marked `is_recipe_default`.
+    let syrup_node = res
+        .decision_nodes
+        .iter()
+        .find(|n| n.line_index == 0 && n.line_path == "r-syrup")
+        .expect("syrup decision node");
+    assert_eq!(syrup_node.decision_source, WDecisionSource::RecipeDefault);
+    assert_eq!(syrup_node.active_option_index, Some(1));
+    assert_eq!(syrup_node.options.len(), 2);
+    assert_eq!(syrup_node.options[0].option_index, Some(0));
+    assert!(!syrup_node.options[0].is_recipe_default);
+    close(syrup_node.options[0].amount.as_ref().unwrap().value, 675.0);
+    assert_eq!(syrup_node.options[1].option_index, Some(1));
+    assert!(syrup_node.options[1].is_recipe_default);
+    close(syrup_node.options[1].amount.as_ref().unwrap().value, 1000.0);
+
+    // Synthetic-default node: `active_option_index` stays `None` (NOT coerced to 0!),
+    // and `options` appends a synthetic option with `option_index: None, is_recipe_default: true`.
+    let blend_node = res
+        .decision_nodes
+        .iter()
+        .find(|n| n.line_index == 0 && n.line_path == "r-blend")
+        .expect("blend decision node");
+    assert_eq!(blend_node.decision_source, WDecisionSource::RecipeDefault);
+    assert_eq!(blend_node.active_option_index, None);
+    assert_eq!(blend_node.options.len(), 2);
+    assert_eq!(blend_node.options[0].option_index, Some(0));
+    assert_eq!(blend_node.options[0].kind, WRowKind::Recipe);
+    assert!(!blend_node.options[0].is_recipe_default);
+    assert_eq!(blend_node.options[1].option_index, None);
+    assert_eq!(blend_node.options[1].kind, WRowKind::Ingredient);
+    assert_eq!(blend_node.options[1].target_id, "blend-jar");
+    assert_eq!(blend_node.options[1].name, "jarred spice blend");
+    assert!(blend_node.options[1].is_recipe_default);
+    close(blend_node.options[1].amount.as_ref().unwrap().value, 50.0);
+
+    // Line 1 (explicit `option_index: 0`): expands homemade children while keeping
+    // the synthetic default option visible for switching back.
+    // 675 ml / 450 ml = 1.5x syrup batch -> 375g sugar, 37.5g citric acid; 50g / 100g = 0.5x blend -> 50g whole spice.
+    assert!(
+        res.needs
+            .iter()
+            .filter(|n| n.line_index == 1)
+            .all(|n| n.ingredient_id != "syrup-bottle" && n.ingredient_id != "blend-jar")
+    );
+    let sugar_need = res
+        .needs
+        .iter()
+        .find(|n| n.line_index == 1 && n.ingredient_id == "sugar")
+        .unwrap();
+    close(sugar_need.amount.as_ref().unwrap().value, 375.0);
+    let acid_need = res
+        .needs
+        .iter()
+        .find(|n| n.line_index == 1 && n.ingredient_id == "citric-acid")
+        .unwrap();
+    close(acid_need.amount.as_ref().unwrap().value, 37.5);
+    let spice_need = res
+        .needs
+        .iter()
+        .find(|n| n.line_index == 1 && n.ingredient_id == "whole-spice")
+        .unwrap();
+    close(spice_need.amount.as_ref().unwrap().value, 50.0);
+
+    let blend_override_node = res
+        .decision_nodes
+        .iter()
+        .find(|n| n.line_index == 1 && n.line_path == "r-blend")
+        .unwrap();
+    assert_eq!(
+        blend_override_node.decision_source,
+        WDecisionSource::Decision
+    );
+    assert_eq!(blend_override_node.active_option_index, Some(0));
+    assert_eq!(blend_override_node.options.len(), 2);
+    assert!(blend_override_node.options[1].is_recipe_default);
+    assert_eq!(blend_override_node.options[1].option_index, None);
+}

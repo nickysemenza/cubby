@@ -173,11 +173,14 @@ pub struct WExpandedNeed {
     pub alternate_options: Vec<WExpandedNeedOption>,
 }
 
-/// One selectable option rendered on a [`WDecisionNode`] (Option 0 + Options 1..N).
+/// One selectable option rendered on a [`WDecisionNode`] (Option 0 + Options 1..N,
+/// plus an optional synthetic store-bought option for `Recipe.default_substitute_ingredient_id`).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[cfg_attr(feature = "wasm", derive(Tsify))]
 pub struct WDecisionNodeOption {
-    pub option_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
+    pub option_index: Option<u32>,
     pub kind: WRowKind,
     pub target_id: String,
     pub name: String,
@@ -187,6 +190,11 @@ pub struct WDecisionNodeOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
+    /// True when this option represents the target sub-recipe's
+    /// `Recipe.default_substitute_ingredient_id` (authored or synthetic).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub is_recipe_default: bool,
 }
 
 /// One interactive decision point discovered during recipe expansion (rows with
@@ -205,7 +213,9 @@ pub struct WDecisionNode {
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub sub_recipe_id: Option<String>,
     pub sub_recipe_mode: WSubRecipeDecisionMode,
-    pub active_option_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
+    pub active_option_index: Option<u32>,
     pub decision_source: WDecisionSource,
     pub options: Vec<WDecisionNodeOption>,
 }
@@ -409,7 +419,7 @@ struct PartialDecisionNode {
     excluded: bool,
     sub_recipe_id: Option<String>,
     sub_recipe_mode: WSubRecipeDecisionMode,
-    active_option_index: u32,
+    active_option_index: Option<u32>,
     decision_source: WDecisionSource,
     options: Vec<WDecisionNodeOption>,
 }
@@ -571,26 +581,56 @@ impl<'a> Expander<'a> {
                 || resolved.decision_source != WDecisionSource::Primary;
 
             if should_emit_node {
-                let mut node_options = Vec::with_capacity(row.options.len() + 1);
+                let default_sub_clean = default_sub.and_then(|(id, name)| {
+                    let clean_id = id.trim();
+                    (!clean_id.is_empty()).then_some((
+                        clean_id,
+                        name.map(str::trim).filter(|value| !value.is_empty()),
+                    ))
+                });
+                let mut node_options = Vec::with_capacity(row.options.len() + 2);
                 node_options.push(WDecisionNodeOption {
-                    option_index: 0,
+                    option_index: Some(0),
                     kind: row.kind,
                     target_id: row.target_id.clone(),
                     name: row.name.clone(),
                     amount: canonical_w_amount(&primary_amounts),
                     modifier: row.modifier.clone(),
+                    is_recipe_default: false,
                 });
+                let mut matched_default_option = false;
                 for (i, opt) in row.options.iter().enumerate() {
                     let (raw_amts, raw_qty) =
                         option_amounts_or_primary(opt, row.quantity.as_ref(), &row.amounts);
                     let opt_amts = resolve_row_amounts(raw_qty.as_ref(), &raw_amts);
+                    let is_recipe_default = default_sub_clean.is_some_and(|(sub_id, _)| {
+                        opt.kind == WRowKind::Ingredient && opt.target_id == sub_id
+                    });
+                    if is_recipe_default {
+                        matched_default_option = true;
+                    }
                     node_options.push(WDecisionNodeOption {
-                        option_index: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                        option_index: Some(u32::try_from(i + 1).unwrap_or(u32::MAX)),
                         kind: opt.kind,
                         target_id: opt.target_id.clone(),
                         name: opt.name.clone(),
                         amount: canonical_w_amount(&opt_amts),
                         modifier: opt.modifier.clone().or_else(|| row.modifier.clone()),
+                        is_recipe_default,
+                    });
+                }
+                if row.kind == WRowKind::Recipe
+                    && let Some((sub_id, sub_name)) = default_sub_clean
+                    && !matched_default_option
+                {
+                    node_options.push(WDecisionNodeOption {
+                        option_index: None,
+                        kind: WRowKind::Ingredient,
+                        target_id: sub_id.to_string(),
+                        name: sub_name.unwrap_or(&row.name).to_string(),
+                        amount: canonical_w_amount(&primary_amounts),
+                        modifier: row.modifier.clone(),
+                        is_recipe_default: true,
                     });
                 }
                 let sub_recipe_id = if resolved.kind == WRowKind::Recipe {
@@ -609,7 +649,7 @@ impl<'a> Expander<'a> {
                     excluded: resolved.excluded,
                     sub_recipe_id,
                     sub_recipe_mode: resolved.sub_recipe_mode,
-                    active_option_index: resolved.active_option_index.unwrap_or(0),
+                    active_option_index: resolved.active_option_index,
                     decision_source: resolved.decision_source,
                     options: node_options,
                 });

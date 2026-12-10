@@ -771,6 +771,24 @@ describe("MCP catalog schemas", () => {
       [...uuidExceptions].filter((key) => !stillExceptional.has(key)).sort(),
     ).toEqual([]);
   });
+
+  it("documents defaultSubstituteIngredientId override semantics on recipe create and update MCP schemas", () => {
+    const entityTool = compiledMcpTools(
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+    ).find((tool) => tool.name === "entity");
+    expect(entityTool).toBeDefined();
+    for (const actionName of ["create", "update"] as const) {
+      const action = entityTool?.actions.get(actionName);
+      expect(action).toBeDefined();
+      const serialized = JSON.stringify(
+        safeToJsonSchema(action!.publishedInput ?? action!.input, "input"),
+      );
+      expect(serialized).toContain("defaultSubstituteIngredientId");
+      expect(serialized).toContain("overrides homemade");
+      expect(serialized).toContain("optionIndex: 0");
+    }
+  });
 });
 
 /** Kernel tools keep full schemas; capability tools publish compact envelopes

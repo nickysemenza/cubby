@@ -586,15 +586,16 @@ export class AvailabilityService {
           ? parseShortcodeFor("recipe", node.sub_recipe_id)
           : null,
         subRecipeMode: node.sub_recipe_mode,
-        activeOptionIndex: node.active_option_index,
+        activeOptionIndex: node.active_option_index ?? null,
         decisionSource: node.decision_source,
         options: node.options.map((opt) => ({
-          optionIndex: opt.option_index,
+          optionIndex: opt.option_index ?? null,
           kind: opt.kind,
           targetId: opt.target_id,
           name: opt.name,
           amount: opt.amount ? fromWAmount(opt.amount) : null,
           modifier: opt.modifier ?? null,
+          isRecipeDefault: opt.is_recipe_default ?? false,
         })),
       }),
     );

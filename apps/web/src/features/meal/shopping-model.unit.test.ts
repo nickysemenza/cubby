@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
   buildDecisionUpdateForOption,
   buildDecisionUpdateForSubRecipeOnHand,
@@ -21,6 +22,7 @@ import {
   buildShoppingRows,
   findSubRecipeDecisionNodesForContribution,
   groupShoppingDecisionNodes,
+  isDecisionNodeOptionActive,
   shoppingRowsToText,
   siblingSubRecipeLinePaths,
 } from "./shopping-model";
@@ -359,6 +361,7 @@ const decisionNode = (
         name: "GARAM MASALA",
         amount: { value: 1, unit: "tbsp" },
         modifier: null,
+        isRecipeDefault: false,
       },
       {
         optionIndex: 1,
@@ -367,6 +370,7 @@ const decisionNode = (
         name: "garam masala",
         amount: { value: 1, unit: "tbsp" },
         modifier: null,
+        isRecipeDefault: false,
       },
     ],
     currentDecisions: {},
@@ -453,6 +457,101 @@ describe("shopping decision helpers", () => {
 
     expect(buildDecisionUpdateForExcluded(n1, true)).toEqual({
       "marinade/gm": { excluded: true },
+    });
+  });
+
+  it("handles authored and synthetic recipe_default options and preserves homemade across on_hand toggles", () => {
+    const syntheticNode = decisionNode({
+      linePath: "line-blend",
+      lineId: "line-blend",
+      name: "jarred blend",
+      activeOptionIndex: null,
+      decisionSource: "recipe_default",
+      options: [
+        {
+          optionIndex: 0,
+          kind: "recipe",
+          targetId: testShortcode("recipe", "RCP-9"),
+          name: "Homemade Blend",
+          amount: { value: 50, unit: "g" },
+          modifier: null,
+          isRecipeDefault: false,
+        },
+        {
+          optionIndex: null,
+          kind: "ingredient",
+          targetId: testShortcode("ingredient", "ING-9"),
+          name: "jarred blend",
+          amount: { value: 50, unit: "g" },
+          modifier: null,
+          isRecipeDefault: true,
+        },
+      ],
+    });
+
+    // Active option detection recognizes the synthetic recipe_default option.
+    expect(
+      isDecisionNodeOptionActive(syntheticNode, syntheticNode.options[0]!),
+    ).toBe(false);
+    expect(
+      isDecisionNodeOptionActive(syntheticNode, syntheticNode.options[1]!),
+    ).toBe(true);
+    expect(activeDecisionNodeOption(syntheticNode)?.targetId).toBe(
+      testShortcode("ingredient", "ING-9"),
+    );
+
+    // Selecting homemade (optionIndex 0) persists explicit `optionIndex: 0` to override recipe_default.
+    const toHomemade = buildDecisionUpdateForOption(
+      syntheticNode,
+      0,
+      ["line-blend"],
+      "all",
+    );
+    expect(toHomemade).toEqual({ "line-blend": { optionIndex: 0 } });
+
+    // Selecting the synthetic recipe_default chip clears explicit optionIndex so Layer 2 takes over.
+    const backToDefault = buildDecisionUpdateForOption(
+      {
+        ...syntheticNode,
+        activeOptionIndex: 0,
+        decisionSource: "decision",
+        currentDecisions: toHomemade,
+      },
+      null,
+      ["line-blend"],
+      "all",
+    );
+    expect(backToDefault).toEqual({});
+
+    // Toggling "Already made" ON and then OFF preserves `optionIndex: 0` instead of reverting to store-bought.
+    const homemadeNode: ShoppingListDecisionNode = {
+      ...syntheticNode,
+      activeOptionIndex: 0,
+      decisionSource: "decision",
+      currentDecisions: toHomemade,
+    };
+    const markedOnHand = buildDecisionUpdateForSubRecipeOnHand(
+      homemadeNode,
+      true,
+      ["line-blend"],
+      "all",
+    );
+    expect(markedOnHand).toEqual({
+      "line-blend": { optionIndex: 0, subRecipeMode: "on_hand" },
+    });
+
+    const unmarkedOnHand = buildDecisionUpdateForSubRecipeOnHand(
+      {
+        ...homemadeNode,
+        subRecipeMode: "on_hand",
+        currentDecisions: markedOnHand,
+      },
+      false,
+      ["line-blend"],
+      "all",
+    );
+    expect(unmarkedOnHand).toEqual({
+      "line-blend": { optionIndex: 0 },
     });
   });
 

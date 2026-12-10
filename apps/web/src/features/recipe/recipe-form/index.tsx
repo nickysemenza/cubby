@@ -116,8 +116,8 @@ const RecipeDefaultSubstituteField: FC<{
         form={form}
         name="defaultSubstituteIngredient"
         label="Default store-bought substitute (Optional)"
-        placeholder="None — make from scratch"
-        description="Used automatically when this recipe is referenced as a sub-recipe elsewhere."
+        placeholder="None — default to homemade"
+        description="Used BY DEFAULT (overriding homemade) in costing, nutrition, and shopping lists whenever another recipe references this sub-recipe. Leave blank if you only want an optional fallback."
         items={items}
         {...paging}
         onSearchChange={onSearchChange}
