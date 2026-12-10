@@ -12,6 +12,7 @@ import {
 } from "@cubby/schemas/field-explanation";
 import { parseShortcode } from "@cubby/shared";
 import { InfoIcon } from "@phosphor-icons/react/dist/csr/Info";
+import { XIcon } from "@phosphor-icons/react/dist/csr/X";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
@@ -49,6 +50,7 @@ import {
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
+import { usePanelDrill } from "~/ui/surfaces/panel-drill";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FieldChain } from "./decision-chain";
@@ -405,10 +407,64 @@ export function WhyValue({
   resolution,
 }: WhyValueProps) {
   const [open, setOpen] = useState(false);
+  const panelDrill = usePanelDrill();
   // Off the list, a value with a known decision opens from its inline
   // provenance glyph (↳ / ✦ / ◆ / ⚠) rather than an info icon.
   const glyph = surface === "list" ? null : provenanceKindOf(resolution);
   const triggerLabel = `How ${label.toLowerCase()} is determined`;
+  const isUnassessedQuality =
+    field === "dataQuality" &&
+    !z.enum(scoredEntities).safeParse(entity).success;
+
+  // Inside a SidePanel or PeekPopover, drill cleanly in-place instead of
+  // stacking a second floating popover on top of the current surface.
+  if (panelDrill && surface !== "list") {
+    const openDrill = () =>
+      panelDrill.push({
+        key: `why:${entity}:${id}:${field}`,
+        backLabel: "Back to record",
+        title: `How ${label} is determined`,
+        content: isUnassessedQuality ? (
+          <UnassessedQualityExplanation entity={entity} id={id} />
+        ) : (
+          <WhyValueContents
+            entity={entity}
+            id={id}
+            field={field}
+            label={label}
+            surface={surface}
+            scope={scope}
+            onSet={onSet}
+            resolution={resolution}
+            inDrill
+          />
+        ),
+      });
+    return glyph ? (
+      <button
+        type="button"
+        onClick={openDrill}
+        className="relative z-[1] inline-flex rounded-chip outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ProvenanceGlyph kind={glyph} />
+        <span className="sr-only">
+          : how {label.toLowerCase()} is determined
+        </span>
+      </button>
+    ) : (
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        mobileSize="touch"
+        className="relative z-[1] text-muted-foreground"
+        aria-label={triggerLabel}
+        onClick={openDrill}
+      >
+        <InfoIcon className="size-3.5" />
+      </Button>
+    );
+  }
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       {glyph ? (
@@ -445,10 +501,8 @@ export function WhyValue({
           <InfoIcon className={surface === "list" ? "size-3" : "size-3.5"} />
         </PopoverTrigger>
       )}
-      <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet p-0">
-        {open &&
-        field === "dataQuality" &&
-        !z.enum(scoredEntities).safeParse(entity).success ? (
+      <PopoverContent className="max-h-[min(42rem,85dvh,var(--available-height))] w-[min(25rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-sheet border-hairline-strong p-0 shadow-overlay">
+        {open && isUnassessedQuality ? (
           <UnassessedQualityExplanation entity={entity} id={id} />
         ) : open ? (
           <WhyValueContents
@@ -460,6 +514,7 @@ export function WhyValue({
             scope={scope}
             onSet={onSet}
             resolution={resolution}
+            onClose={() => setOpen(false)}
           />
         ) : null}
       </PopoverContent>
@@ -479,7 +534,9 @@ export function WhyValueContents({
   pendingSuggestion,
   scope,
   resolution,
-}: WhyValueProps) {
+  inDrill = false,
+  onClose,
+}: WhyValueProps & { inDrill?: boolean; onClose?: () => void }) {
   const queryClient = useQueryClient();
   const refresh = useMutation({
     mutationFn: async () => {
@@ -547,166 +604,189 @@ export function WhyValueContents({
   const glyph = provenanceKindOf(result.data?.envelope ?? resolution);
   // Long rule identifiers must wrap inside the viewport-bounded popover.
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3">
-      <PopoverTitle className="flex min-w-0 items-center gap-2 text-sm font-semibold">
-        <span className="min-w-0 flex-1">Provenance & What-If · {label}</span>
+    <div className="flex flex-col">
+      <div className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/35 px-3.5 py-2.5">
+        {inDrill ? (
+          <h3 className="min-w-0 flex-1 text-sm font-semibold text-foreground-strong">
+            How {label} is determined
+          </h3>
+        ) : (
+          <PopoverTitle className="min-w-0 flex-1 text-sm font-semibold text-foreground-strong">
+            How {label} is determined
+          </PopoverTitle>
+        )}
         {glyph ? <ProvenanceGlyph kind={glyph} /> : null}
-      </PopoverTitle>
-      {/* One chain at every load state: the row's envelope fills the deciding
+        {onClose ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <XIcon />
+          </Button>
+        ) : null}
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3.5">
+        {/* One chain at every load state: the row's envelope fills the deciding
           level before the explanation arrives; suggestion review stays
           available while it loads or fails. */}
-      <FieldChain
-        entity={entity}
-        id={id}
-        field={field}
-        envelope={result.data?.envelope ?? resolution ?? null}
-        data={result.data}
-        pending={pendingSuggestion}
-        onSet={onSet}
-      />
-      {result.isPending ? (
-        <p className="text-xs text-muted-foreground">Loading evidence…</p>
-      ) : result.isError && result.data === undefined ? (
-        <Stack gap="sm">
-          <ErrorDisplay error={result.error} title="this explanation" />
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void result.refetch()}
-            disabled={result.isFetching}
-          >
-            Retry explanation
-          </Button>
-        </Stack>
-      ) : result.data.publication?.kind === "superseded" ? (
-        <Stack gap="sm">
-          <p className="text-xs leading-5">{result.data.publication.reason}</p>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={refresh.isPending}
-            onClick={() => refresh.mutate()}
-          >
-            Refresh value and explanation
-          </Button>
-          {refresh.isError ? (
-            <ErrorDisplay
-              live="alert"
-              error={refresh.error}
-              title="refreshing this value"
-            />
-          ) : null}
-        </Stack>
-      ) : (
-        <>
-          {result.isError ? (
-            <div className="grid gap-1">
-              <ErrorDisplay
-                error={result.error}
-                title="refreshing this explanation"
-              />
-              <Button
-                size="xs"
-                variant="link"
-                onClick={() => void result.refetch()}
-              >
-                Retry explanation
-              </Button>
-            </div>
-          ) : null}
-          {result.data.interpretation ? (
-            <div className="grid gap-1 text-xs leading-5">
-              {!result.data.resolutionEvidence ? (
-                <p className="font-medium">
-                  {result.data.interpretation.result}
-                </p>
-              ) : null}
-              <p>{result.data.interpretation.summary}</p>
-              {!result.data.qualityBreakdown ? (
-                <>
-                  {result.data.interpretation.caveats.map((caveat) => (
-                    <p key={caveat} className="text-muted-foreground">
-                      {caveat}
-                    </p>
-                  ))}
-                  {result.data.interpretation.nextSteps.map((step) => (
-                    <p key={step}>{step}</p>
-                  ))}
-                </>
-              ) : null}
-            </div>
-          ) : null}
-          {result.data.envelope.result.kind === "cached" &&
-          result.data.resolutionEvidence ? (
-            <p className="text-xs font-medium">Current resolution evidence</p>
-          ) : null}
-          {result.data.publication?.kind === "unavailable" ? (
-            <p className="text-xs leading-5 text-muted-foreground">
+        <FieldChain
+          entity={entity}
+          id={id}
+          field={field}
+          envelope={result.data?.envelope ?? resolution ?? null}
+          data={result.data}
+          pending={pendingSuggestion}
+          onSet={onSet}
+        />
+        {result.isPending ? (
+          <p className="text-xs text-muted-foreground">Loading evidence…</p>
+        ) : result.isError && result.data === undefined ? (
+          <Stack gap="sm">
+            <ErrorDisplay error={result.error} title="this explanation" />
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void result.refetch()}
+              disabled={result.isFetching}
+            >
+              Retry explanation
+            </Button>
+          </Stack>
+        ) : result.data.publication?.kind === "superseded" ? (
+          <Stack gap="sm">
+            <p className="text-xs leading-5">
               {result.data.publication.reason}
             </p>
-          ) : null}
-          <ResolutionEvidence
-            evidence={result.data.resolutionEvidence}
-            renderFieldWhy={(props) => <WhyValue {...props} />}
-          />
-          {result.data.imageChain ? (
-            <ImageChain chain={result.data.imageChain} />
-          ) : null}
-          {result.data.qualityBreakdown ? (
-            <QualityCalculation
-              breakdown={result.data.qualityBreakdown}
-              entityId={id}
-              currentControls={result.data.currentQualityControls}
-            />
-          ) : null}
-          {currentQualityControls.length > 0 ? (
-            <section className="grid gap-2 border-t border-border pt-2">
-              <h3 className={sectionLabelClassName}>
-                Current exception controls
-              </h3>
-              {currentQualityControls.map((check) => (
-                <div key={check.check} className="grid gap-1 text-xs">
-                  <p>{check.label}</p>
-                  <ExceptionControls entityId={id} check={check} />
-                </div>
-              ))}
-            </section>
-          ) : null}
-          {!result.data.qualityBreakdown && qualityChecks?.length ? (
-            <PropertyQualityChecks
-              entity={entity}
-              id={id}
-              checks={qualityChecks}
-            />
-          ) : null}
-          {visibleSources(result.data).length > 0 ? (
-            <section className="grid gap-2 border-t border-border pt-3">
-              <h3 className={sectionLabelClassName}>Evidence</h3>
-              <ExplanationSources
-                data={result.data}
-                sources={visibleSources(result.data).slice(0, 6)}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={refresh.isPending}
+              onClick={() => refresh.mutate()}
+            >
+              Refresh value and explanation
+            </Button>
+            {refresh.isError ? (
+              <ErrorDisplay
+                live="alert"
+                error={refresh.error}
+                title="refreshing this value"
               />
-              {visibleSources(result.data).length > 6 ? (
-                <Disclosure
-                  summary={`Show ${visibleSources(result.data).length - 6} more evidence entries`}
+            ) : null}
+          </Stack>
+        ) : (
+          <>
+            {result.isError ? (
+              <div className="grid gap-1">
+                <ErrorDisplay
+                  error={result.error}
+                  title="refreshing this explanation"
+                />
+                <Button
+                  size="xs"
+                  variant="link"
+                  onClick={() => void result.refetch()}
                 >
-                  <ExplanationSources
-                    data={result.data}
-                    sources={visibleSources(result.data).slice(6)}
-                  />
-                </Disclosure>
-              ) : null}
-            </section>
-          ) : null}
-          {result.data.truncated ? (
-            <p className="text-xs leading-5 text-muted-foreground">
-              Evidence is bounded; the displayed sources are not an exhaustive
-              list.
-            </p>
-          ) : null}
-          <ExplanationTechnicalDetails data={result.data} />
-        </>
-      )}
+                  Retry explanation
+                </Button>
+              </div>
+            ) : null}
+            {result.data.interpretation ? (
+              <div className="grid gap-1 text-xs leading-5">
+                {!result.data.resolutionEvidence ? (
+                  <p className="font-medium">
+                    {result.data.interpretation.result}
+                  </p>
+                ) : null}
+                <p>{result.data.interpretation.summary}</p>
+                {!result.data.qualityBreakdown ? (
+                  <>
+                    {result.data.interpretation.caveats.map((caveat) => (
+                      <p key={caveat} className="text-muted-foreground">
+                        {caveat}
+                      </p>
+                    ))}
+                    {result.data.interpretation.nextSteps.map((step) => (
+                      <p key={step}>{step}</p>
+                    ))}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {result.data.envelope.result.kind === "cached" &&
+            result.data.resolutionEvidence ? (
+              <p className="text-xs font-medium">Current resolution evidence</p>
+            ) : null}
+            {result.data.publication?.kind === "unavailable" ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                {result.data.publication.reason}
+              </p>
+            ) : null}
+            <ResolutionEvidence
+              evidence={result.data.resolutionEvidence}
+              renderFieldWhy={(props) => <WhyValue {...props} />}
+            />
+            {result.data.imageChain ? (
+              <ImageChain chain={result.data.imageChain} />
+            ) : null}
+            {result.data.qualityBreakdown ? (
+              <QualityCalculation
+                breakdown={result.data.qualityBreakdown}
+                entityId={id}
+                currentControls={result.data.currentQualityControls}
+              />
+            ) : null}
+            {currentQualityControls.length > 0 ? (
+              <section className="grid gap-2 border-t border-border pt-2">
+                <h3 className={sectionLabelClassName}>
+                  Current exception controls
+                </h3>
+                {currentQualityControls.map((check) => (
+                  <div key={check.check} className="grid gap-1 text-xs">
+                    <p>{check.label}</p>
+                    <ExceptionControls entityId={id} check={check} />
+                  </div>
+                ))}
+              </section>
+            ) : null}
+            {!result.data.qualityBreakdown && qualityChecks?.length ? (
+              <PropertyQualityChecks
+                entity={entity}
+                id={id}
+                checks={qualityChecks}
+              />
+            ) : null}
+            {visibleSources(result.data).length > 0 ? (
+              <section className="grid gap-2 border-t border-border pt-3">
+                <h3 className={sectionLabelClassName}>Evidence</h3>
+                <ExplanationSources
+                  data={result.data}
+                  sources={visibleSources(result.data).slice(0, 6)}
+                />
+                {visibleSources(result.data).length > 6 ? (
+                  <Disclosure
+                    summary={`Show ${visibleSources(result.data).length - 6} more evidence entries`}
+                  >
+                    <ExplanationSources
+                      data={result.data}
+                      sources={visibleSources(result.data).slice(6)}
+                    />
+                  </Disclosure>
+                ) : null}
+              </section>
+            ) : null}
+            {result.data.truncated ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                Evidence is bounded; the displayed sources are not an exhaustive
+                list.
+              </p>
+            ) : null}
+            <ExplanationTechnicalDetails data={result.data} />
+          </>
+        )}
+      </div>
     </div>
   );
 }

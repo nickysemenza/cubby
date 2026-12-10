@@ -70,7 +70,7 @@ export function ReadableExplanationValue({
       <ExplanationEntityLink entity={reference.type} id={reference.shortcode} />
     );
   if (textValue.success) {
-    const formatted = readableExplanationText(textValue.data);
+    const formatted = readableExplanationText(textValue.data, property);
     if (formatted) return formatted;
   }
   const amount = property === "amount" ? z.number().safeParse(value) : null;
@@ -130,7 +130,18 @@ export function ReadableExplanationValue({
   return <ReadableExplanationRecord value={value} depth={depth} />;
 }
 
-function readableExplanationText(value: string) {
+function humanizeSnakeOrCamel(value: string): string {
+  const spaced = value
+    .replaceAll("_", " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .trim();
+  if (!spaced) return value;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1).toLowerCase();
+}
+
+const SNAKE_ENUM_PATTERN = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+
+function readableExplanationText(value: string, property?: string) {
   if (/^https?:\/\//i.test(value) && z.url().safeParse(value).success)
     return (
       <ExternalLinkText
@@ -142,8 +153,24 @@ function readableExplanationText(value: string) {
     return <DateDisplay timestamp={value} />;
   if (z.iso.date().safeParse(value).success)
     return <DateDisplay start={value} />;
+  if (property === "basis" || SNAKE_ENUM_PATTERN.test(value))
+    return <span>{humanizeSnakeOrCamel(value)}</span>;
   return null;
 }
+
+const allocationRecordSchema = z.object({
+  partyId: z.string().nullable().optional(),
+  partyName: z.string().nullable().optional(),
+  allocationKey: z.string().nullable().optional(),
+  weight: z.number().nullable().optional(),
+  basis: z.string().nullable().optional(),
+});
+
+const typedEntityRefRecordSchema = z.object({
+  entityKind: entitySchema,
+  entityId: z.string(),
+  name: z.string().nullable().optional(),
+});
 
 function ReadableExplanationRecord({
   value,
@@ -154,6 +181,71 @@ function ReadableExplanationRecord({
 }) {
   const record = explanationRecord.safeParse(value);
   if (!record.success) return <span>Unavailable</span>;
+
+  // Contributor / typed entity ref objects (`{ entityKind, entityId, name }`).
+  const typedRef = typedEntityRefRecordSchema.safeParse(record.data);
+  if (typedRef.success) {
+    const rest = Object.fromEntries(
+      Object.entries(record.data).filter(
+        ([key]) => key !== "entityKind" && key !== "entityId" && key !== "name",
+      ),
+    );
+    return (
+      <div className="grid gap-1.5">
+        <ExplanationEntityLink
+          entity={typedRef.data.entityKind}
+          id={typedRef.data.entityId}
+          name={typedRef.data.name ?? null}
+        />
+        {Object.keys(rest).length > 0 ? (
+          <ReadableExplanationValue value={rest} depth={depth + 1} />
+        ) : null}
+      </div>
+    );
+  }
+
+  // Beneficiary / funder allocation portions (`{ partyId, partyName, weight, basis, allocationKey }`).
+  if (
+    "partyId" in record.data ||
+    ("partyName" in record.data &&
+      ("weight" in record.data || "basis" in record.data))
+  ) {
+    const allocation = allocationRecordSchema.safeParse(record.data);
+    if (allocation.success) {
+      const { partyId, partyName, weight, basis } = allocation.data;
+      const partyRef = partyId ? parseShortcode(partyId) : null;
+      return (
+        <div className="flex flex-col gap-0.5 rounded-sm border border-border/60 bg-muted/25 px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="min-w-0 truncate">
+              {partyRef ? (
+                <ExplanationEntityLink
+                  entity={partyRef.type}
+                  id={partyRef.shortcode}
+                  name={partyName ?? null}
+                />
+              ) : (
+                <span className="font-medium text-foreground">
+                  {partyName ?? "Unassigned"}
+                </span>
+              )}
+            </span>
+            {typeof weight === "number" ? (
+              <span className="shrink-0 font-mono text-xs font-medium text-foreground tabular-nums">
+                {formatCurrency(weight / 100)}
+              </span>
+            ) : null}
+          </div>
+          {basis ? (
+            <span className="text-[11px] text-muted-foreground">
+              {humanizeSnakeOrCamel(basis)}
+            </span>
+          ) : null}
+        </div>
+      );
+    }
+  }
+
   const recordID = z.string().safeParse(record.data.id);
   const recordReference = recordID.success
     ? parseShortcode(recordID.data)
@@ -180,11 +272,11 @@ function ReadableExplanationRecord({
   }
   return (
     <div className="@container">
-      <dl className="grid gap-x-3 gap-y-1 text-xs @min-[18rem]:grid-cols-[minmax(5rem,0.35fr)_minmax(0,1fr)]">
+      <dl className="grid gap-x-3 gap-y-1.5 text-xs @min-[18rem]:grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)]">
         {Object.entries(record.data).map(([key, item]) => (
           <div key={key} className="contents">
-            <dt className="break-words text-muted-foreground">
-              {explanationFactLabel(key) ?? <code>{key}</code>}
+            <dt className="text-muted-foreground @min-[18rem]:whitespace-nowrap">
+              {explanationFactLabel(key) ?? humanizeSnakeOrCamel(key)}
             </dt>
             <dd className="min-w-0">
               <ReadableExplanationValue

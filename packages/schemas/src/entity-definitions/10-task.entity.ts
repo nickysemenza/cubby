@@ -358,7 +358,11 @@ export const { definition, readSchemas } = defineEntityModel({
       {
         key: "status",
         kind: "enum",
-        control: { kind: "select", options: selectControlOptions.taskStatus },
+        control: {
+          kind: "select",
+          width: "half",
+          options: selectControlOptions.taskStatus,
+        },
         display: {
           columnGroup: "Work",
           mobile: { slot: "subtitle", priority: 10 },
@@ -373,7 +377,7 @@ export const { definition, readSchemas } = defineEntityModel({
           entity: "ledgerParty",
           filters: [{ field: "kind", values: ["member"] }],
         },
-        control: entitySelect(),
+        control: entitySelect({ width: "half" }),
         display: {
           columnGroup: "Assignment",
           columnLabel: "Assignee",

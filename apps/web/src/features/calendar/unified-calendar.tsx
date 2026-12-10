@@ -9,13 +9,12 @@ import {
 } from "@cubby/schemas/calendar";
 import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { CatchBoundary } from "@tanstack/react-router";
+import { CatchBoundary, useNavigate } from "@tanstack/react-router";
 import { addDays } from "date-fns";
 import type { ComponentProps } from "react";
 import {
@@ -29,28 +28,34 @@ import {
 import { toast } from "sonner";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import type { EntityEditDialog as EntityEditDialogComponent } from "~/entity/editing/entity-edit-dialog";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
+import {
+  browserEntityDetailLink,
+  isBrowserRoutedEntity,
+} from "~/entity/entities";
+import type { EntityWorkbenchInspector as EntityWorkbenchInspectorComponent } from "~/entity/entity-detail/entity-workbench-inspector";
 import {
   EntityDisplayImagesProvider,
   entityDisplayImageKey,
 } from "~/entity/entity-media/entity-display-images";
-import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
+import { prefetchEntityPreview } from "~/entity/entity-query";
+import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import {
   EventCalendarGrid,
   type EventCalendarRenderEventProps,
-  type EventCalendarRenderEventRoot,
 } from "~/features/calendar/event-calendar/event-calendar";
 import type {
   CalendarEvent,
   CalendarPeriod,
   EventCalendarProposedUpdate,
 } from "~/features/calendar/event-calendar/event-calendar-types";
+import { DuplicateMealButton } from "~/features/meal/copy-meals";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
 import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
-import { formatEstimate } from "~/lib/nutrition-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -61,25 +66,28 @@ import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
-import { createPopoverHandle, PopoverTrigger } from "~/ui/primitives/popover";
 import { QuerySection } from "~/ui/primitives/query-section";
-import { Overlay } from "~/ui/surfaces/overlay";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
+import { SidePanelLayout } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { CalendarAgenda } from "./calendar-agenda";
-import type { CalendarCreateDialog as CalendarCreateDialogComponent } from "./calendar-create-dialog";
-import { CalendarDayList, isOngoingItem } from "./calendar-day-list";
+import { isOngoingItem } from "./calendar-day-list";
+import {
+  CalendarDayPanel,
+  type CalendarCreatableKind,
+} from "./calendar-day-panel";
 import type { CalendarFilters } from "./calendar-filters";
 import { KIND_ICONS } from "./calendar-icons";
-import { CalendarItemInspector } from "./calendar-item-inspector";
 import {
-  calendarDayLineClassName,
   CalendarItemPresentation,
   calendarItemTriggerClassName,
 } from "./calendar-item-row";
-import { calendarItemPresentation } from "./calendar-kind-registry";
+import {
+  calendarItemCreateRequest,
+  calendarItemPresentation,
+} from "./calendar-kind-registry";
 import { CalendarOngoingStrip } from "./calendar-ongoing-strip";
 import {
   formatCalendarPeriodTitle,
@@ -105,12 +113,9 @@ const CALENDAR_ACTIVATION = {
   touchDelayMs: 350,
   touchTolerancePx: 12,
 } as const;
-const CREATE_KINDS = ["meal", "task", "expense", "project"] as const;
-type CreatableKind = (typeof CREATE_KINDS)[number];
-
-function defaultCreateKind(source?: CalendarSourceKind): CreatableKind {
+function defaultCreateKind(source?: CalendarSourceKind): CalendarCreatableKind {
   const entity = calendarSourceEntity(source ?? "meal");
-  return entity === "planting" ? "task" : entity;
+  return entity === "planting" || entity === "shipment" ? "task" : entity;
 }
 const NO_ITEMS: CalendarItem[] = [];
 const NO_EVENTS: CalendarEvent<CalendarItem>[] = [];
@@ -153,31 +158,38 @@ const PERIOD_NOUNS = {
   schedule: "month",
 } satisfies Record<CalendarViewPeriod, string>;
 
-const LazyCalendarCreateDialog = browserOnlyLazy<
-  ComponentProps<typeof CalendarCreateDialogComponent>
+const LazyEntityEditDialog = browserOnlyLazy<
+  ComponentProps<typeof EntityEditDialogComponent>
 >(
   import.meta.env.SSR
     ? null
     : () =>
-        import("./calendar-create-dialog").then(({ CalendarCreateDialog }) => ({
-          default: CalendarCreateDialog,
-        })),
+        import("~/entity/editing/entity-edit-dialog").then(
+          ({ EntityEditDialog }) => ({
+            default: EntityEditDialog,
+          }),
+        ),
 );
 
-const KIND_LABELS = {
-  meal: "Meals",
-  task: "Tasks",
-  expense: "Expenses",
-  purchase: "Purchases",
-  project: "Projects",
-  // Never indexed at runtime: `CREATE_KINDS` (this file's day-sheet
-  // creatable-kind list) never includes "planting" — see the `create`-field
-  // note on `CalendarKindSpec` in calendar-kind-registry.tsx. Present only so
-  // this `satisfies Record<CalendarItemKind, string>` still compiles.
-  planting: "Plantings",
-} satisfies Record<CalendarItemKind, string>;
+const LazyEntityWorkbenchInspector = browserOnlyLazy<
+  ComponentProps<typeof EntityWorkbenchInspectorComponent>
+>(
+  import.meta.env.SSR
+    ? null
+    : () =>
+        import("~/entity/entity-detail/entity-workbench-inspector").then(
+          ({ EntityWorkbenchInspector }) => ({
+            default: EntityWorkbenchInspector,
+          }),
+        ),
+);
 
-type CreateKind = CreatableKind | null;
+type CreateKind = CalendarCreatableKind | null;
+type InspectedCalendarTarget = {
+  entityKind: CalendarItemKind;
+  id: string;
+  name: string;
+};
 
 interface UnifiedCalendarProps {
   period: CalendarViewPeriod;
@@ -328,7 +340,6 @@ export function UnifiedCalendar({
       ? "month"
       : requestedPeriod;
   const surface = calendarSurface(period, isMobile);
-  const { inspectRow, PreviewSheet } = useEntityPreview();
   const today = householdLocalDate();
   useHouseholdToday(today);
   const anchorDate = date ?? today;
@@ -478,22 +489,17 @@ export function UnifiedCalendar({
               defaultCreate={defaultCreateKind(
                 (lockedKinds ?? filters?.kinds)?.[0],
               )}
-              onInspect={(item) =>
-                inspectRow({ original: { id: item.id, entityKind: item.kind } })
-              }
             />
           )}
         </QuerySection>
       </Stack>
 
-      <PreviewSheet />
-
       {createKind ? (
         <Suspense fallback={null}>
-          <LazyCalendarCreateDialog
-            kind={createKind}
-            date={selectedDay}
+          <LazyEntityEditDialog
+            open
             onOpenChange={onCreateOpenChange}
+            request={calendarItemCreateRequest(createKind, selectedDay)}
           />
         </Suspense>
       ) : null}
@@ -641,7 +647,6 @@ function CalendarRangeRead({
   onDayChange,
   onCreate,
   defaultCreate,
-  onInspect,
 }: {
   surface: Exclude<CalendarSurface, { kind: "schedule" }>;
   input: CalendarRangeInput;
@@ -651,11 +656,12 @@ function CalendarRangeRead({
   today: string;
   selectedDay?: string;
   onDayChange: (day?: string) => void;
-  onCreate: (kind: CreatableKind) => void;
+  onCreate: (kind: CalendarCreatableKind) => void;
   /** The kind an empty agenda's "Add something" creates. */
-  defaultCreate: CreatableKind;
-  onInspect: (item: CalendarItem) => void;
+  defaultCreate: CalendarCreatableKind;
 }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const { data, isError, error, refetch } = useSuspenseQuery(
     calendar.range.queryOptions(input),
   );
@@ -675,7 +681,35 @@ function CalendarRangeRead({
       ),
     [items],
   );
-  const editorHandle = useMemo(() => createPopoverHandle<CalendarItem>(), []);
+  const [inspected, setInspected] = useState<InspectedCalendarTarget | null>(
+    null,
+  );
+  const openInspector = useCallback(
+    (item: CalendarItem, options?: { keepDay?: boolean }) => {
+      if (surface.kind === "agenda" && isBrowserRoutedEntity(item.kind)) {
+        void navigate({
+          ...browserEntityDetailLink(item.kind, item.id),
+          state: recordOpeningState(item.id, { title: item.title }),
+        });
+        return;
+      }
+      if (!options?.keepDay) onDayChange(undefined);
+      void prefetchEntityPreview(queryClient, item.kind, item.id);
+      setInspected({ entityKind: item.kind, id: item.id, name: item.title });
+    },
+    [navigate, onDayChange, queryClient, surface.kind],
+  );
+  const selectDay = useCallback(
+    (nextDay?: string) => {
+      setInspected(null);
+      onDayChange(nextDay);
+    },
+    [onDayChange],
+  );
+  const closePanel = useCallback(() => {
+    setInspected(null);
+    onDayChange(undefined);
+  }, [onDayChange]);
 
   const sourceEvents = useMemo(
     () => items.map((item) => toEvent(item, today)),
@@ -751,26 +785,17 @@ function CalendarRangeRead({
     [expenseCommands, mealCommands, taskCommands],
   );
 
-  const renderEventRoot = useCallback<
-    EventCalendarRenderEventRoot<CalendarItem>
-  >(
-    ({ occurrence }) => (
-      <PopoverTrigger handle={editorHandle} payload={occurrence.event.data} />
-    ),
-    [editorHandle],
-  );
-
   const renderAgendaItem = useCallback(
     (item: CalendarItem) => (
-      <PopoverTrigger
-        handle={editorHandle}
-        payload={item}
+      <button
+        type="button"
+        onClick={() => openInspector(item)}
         className={calendarItemTriggerClassName}
       >
         <CalendarItemPresentation item={item} variant="card" />
-      </PopoverTrigger>
+      </button>
     ),
-    [editorHandle],
+    [openInspector],
   );
 
   // Which items a day holds is the server's `days[day].itemIds`, not a span
@@ -821,119 +846,152 @@ function CalendarRangeRead({
   );
   const showWeekRail = periodSpend.actual !== 0 || periodSpend.planned !== 0;
 
+  const dockedPanel = inspected ? (
+    <Suspense fallback={null}>
+      <LazyEntityWorkbenchInspector
+        key={`${inspected.entityKind}:${inspected.id}`}
+        entity={inspected.entityKind}
+        id={inspected.id}
+        seedName={inspected.name}
+        back={
+          selectedDay
+            ? {
+                label: formatCalendarDay(
+                  householdCalendarDate(selectedDay),
+                  "monthDay",
+                ),
+                onBack: () => setInspected(null),
+              }
+            : undefined
+        }
+        onClose={closePanel}
+        overviewSupplement={
+          inspected.entityKind === "meal" ? (
+            <div className="flex items-center justify-end border-b border-border/60 px-4 py-1.5">
+              <DuplicateMealButton mealId={inspected.id} />
+            </div>
+          ) : undefined
+        }
+      />
+    </Suspense>
+  ) : selectedDay && surface.kind !== "planner" ? (
+    <CalendarDayPanel
+      day={selectedDay}
+      items={selectedItems}
+      summary={selectedSummary}
+      today={today}
+      onDayChange={selectDay}
+      onClose={closePanel}
+      onCreate={onCreate}
+      onInspect={(item) => openInspector(item, { keepDay: true })}
+    />
+  ) : null;
+
+  const panelTitle = inspected
+    ? inspected.name
+    : selectedDay
+      ? formatCalendarDay(
+          householdCalendarDate(selectedDay),
+          "weekdayLongMonthDay",
+        )
+      : "Calendar inspector";
+
   return (
     <EntityDisplayImagesProvider refs={imageRefs} seeded={seededImages}>
-      {isError && (
-        <CalendarRangeError error={error} onRetry={() => void refetch()} />
-      )}
-      {surface.kind !== "agenda" && items.length === 0 && (
-        <output className="text-sm text-muted-foreground">
-          No events in this period.
-        </output>
-      )}
-      {surface.kind === "agenda" ? (
-        <Stack gap="xs">
-          {ongoingItems.length > 0 && (
-            <div className="border border-b-0">
-              <CalendarOngoingStrip
-                items={ongoingItems}
-                viewStart={activePeriod.startDate}
-                today={today}
-                handle={editorHandle}
-              />
-            </div>
-          )}
-          <CalendarAgenda
-            items={agendaItems}
-            includesDay={itemIncludesDay}
-            range={activePeriod}
-            today={today}
-            showAllDays={surface.period !== "month"}
-            onDayClick={onDayChange}
-            renderDayMeta={(agendaDay) => (
-              <DaySpend summary={summaries[agendaDay]} />
+      <SidePanelLayout
+        panel={dockedPanel}
+        title={panelTitle}
+        onClose={closePanel}
+      >
+        {isError && (
+          <CalendarRangeError error={error} onRetry={() => void refetch()} />
+        )}
+        {surface.kind !== "agenda" && items.length === 0 && (
+          <output className="text-sm text-muted-foreground">
+            No events in this period.
+          </output>
+        )}
+        {surface.kind === "agenda" ? (
+          <Stack gap="xs">
+            {ongoingItems.length > 0 && (
+              <div className="border border-b-0">
+                <CalendarOngoingStrip
+                  items={ongoingItems}
+                  viewStart={activePeriod.startDate}
+                  today={today}
+                  onInspect={(item) => openInspector(item)}
+                />
+              </div>
             )}
-            renderItem={renderAgendaItem}
-            emptyMessage={
-              <Description>
-                Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
-                <button
-                  type="button"
-                  className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                  onClick={() => onCreate(defaultCreate)}
-                >
-                  Add something
-                </button>
-                .
-              </Description>
+            <CalendarAgenda
+              items={agendaItems}
+              includesDay={itemIncludesDay}
+              range={activePeriod}
+              today={today}
+              showAllDays={surface.period !== "month"}
+              onDayClick={selectDay}
+              renderDayMeta={(agendaDay) => (
+                <DaySpend summary={summaries[agendaDay]} />
+              )}
+              renderItem={renderAgendaItem}
+              emptyMessage={
+                <Description>
+                  Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                    onClick={() => onCreate(defaultCreate)}
+                  >
+                    Add something
+                  </button>
+                  .
+                </Description>
+              }
+            />
+          </Stack>
+        ) : surface.kind === "planner" ? (
+          <CalendarPlanner
+            start={activePeriod.startDate}
+            end={activePeriod.endDateExclusive}
+            items={items}
+            summaries={summaries}
+            today={today}
+            selectedDay={selectedDay}
+            onDayChange={selectDay}
+            onInspect={(item) =>
+              openInspector(item, { keepDay: Boolean(selectedDay) })
             }
           />
-        </Stack>
-      ) : surface.kind === "planner" ? (
-        <CalendarPlanner
-          start={activePeriod.startDate}
-          end={activePeriod.endDateExclusive}
-          items={items}
-          summaries={summaries}
-          today={today}
-          selectedDay={selectedDay}
-          onDayChange={onDayChange}
-          onInspect={onInspect}
-        />
-      ) : (
-        // Dates, headers and the strip's place match the placeholder grid.
-        <div className="flex min-w-0 flex-col border">
-          <CalendarOngoingStrip
-            items={ongoingItems}
-            viewStart={input.startDate}
-            today={today}
-            handle={editorHandle}
-          />
-          <EventCalendarGrid<CalendarItem>
-            period={surface.period}
-            events={events}
-            date={anchor}
-            timeZone={HOUSEHOLD_TIMEZONE}
-            activation={CALENDAR_ACTIVATION}
-            renderEvent={CalendarGridEvent}
-            renderEventRoot={renderEventRoot}
-            renderDayMeta={renderDayMeta}
-            renderWeekRail={showWeekRail ? renderWeekRail : undefined}
-            onEventsChange={onEventsChange}
-            onEventUpdate={persistMove}
-            canDropEvent={canDropCalendarEvent}
-            onSlotClick={(slot) => onDayChange(formatPlainDate(slot.date))}
-            className="border-0"
-          />
-        </div>
-      )}
-
-      {surface.kind !== "planner" && (
-        <CalendarDaySheet
-          day={selectedDay}
-          items={selectedItems}
-          summary={selectedSummary}
-          onOpenChange={(open) => {
-            if (!open) onDayChange(undefined);
-          }}
-          onCreate={onCreate}
-          renderItem={(item) => (
-            <PopoverTrigger
-              handle={editorHandle}
-              payload={item}
-              className={calendarDayLineClassName}
-              onClick={() => {
-                // Close the day sheet after the editor popover has anchored to this trigger.
-                requestAnimationFrame(() => onDayChange(undefined));
+        ) : (
+          // Dates, headers and the strip's place match the placeholder grid.
+          <div className="flex min-w-0 flex-col border">
+            <CalendarOngoingStrip
+              items={ongoingItems}
+              viewStart={input.startDate}
+              today={today}
+              onInspect={(item) => openInspector(item)}
+            />
+            <EventCalendarGrid<CalendarItem>
+              period={surface.period}
+              events={events}
+              date={anchor}
+              timeZone={HOUSEHOLD_TIMEZONE}
+              activation={CALENDAR_ACTIVATION}
+              renderEvent={CalendarGridEvent}
+              renderDayMeta={renderDayMeta}
+              renderWeekRail={showWeekRail ? renderWeekRail : undefined}
+              onEventsChange={onEventsChange}
+              onEventClick={(occurrence) => {
+                if (occurrence.event.data) openInspector(occurrence.event.data);
               }}
-            >
-              <CalendarItemPresentation item={item} variant="row" />
-            </PopoverTrigger>
-          )}
-        />
-      )}
-
-      <CalendarItemInspector handle={editorHandle} />
+              onEventUpdate={persistMove}
+              canDropEvent={canDropCalendarEvent}
+              onSlotClick={(slot) => selectDay(formatPlainDate(slot.date))}
+              className="border-0"
+            />
+          </div>
+        )}
+      </SidePanelLayout>
     </EntityDisplayImagesProvider>
   );
 }
@@ -1130,84 +1188,6 @@ function WeekSpendRail({
         </ul>
       )}
     </div>
-  );
-}
-
-function CalendarDaySheet({
-  day,
-  items,
-  summary,
-  onOpenChange,
-  onCreate,
-  renderItem,
-}: {
-  day?: string;
-  items: CalendarItem[];
-  summary: CalendarDaySummary;
-  onOpenChange: (open: boolean) => void;
-  onCreate: (kind: CreatableKind) => void;
-  renderItem: (item: CalendarItem) => ReactNode;
-}) {
-  return (
-    <Overlay
-      placement="panel"
-      open={Boolean(day)}
-      onOpenChange={onOpenChange}
-      title={
-        day
-          ? formatCalendarDay(householdCalendarDate(day), "weekdayLongMonthDay")
-          : "Calendar day"
-      }
-      description={
-        items.length === 0
-          ? "Nothing planned yet."
-          : [
-              `${items.length} calendar ${items.length === 1 ? "item" : "items"}`,
-              summary.actualSpend
-                ? `${formatCurrency(summary.actualSpend)} recorded`
-                : null,
-              summary.plannedSpend
-                ? `${formatCurrency(summary.plannedSpend)} planned`
-                : null,
-              summary.taskCount
-                ? `${summary.taskCount} ${summary.taskCount === 1 ? "task" : "tasks"}`
-                : null,
-              summary.mealKcal.status === "unavailable" ||
-              summary.mealKcal.status === "pending"
-                ? null
-                : formatEstimate(summary.mealKcal, "kcal", "kcal"),
-            ]
-              .filter(Boolean)
-              .join(" · ")
-      }
-      className="sm:max-w-md"
-    >
-      <Stack gap="md">
-        <Stack gap="xs">
-          <span className="text-xs font-medium text-slate">Add</span>
-          <Row wrap gap="xs">
-            {CREATE_KINDS.map((kind) => {
-              const Icon = KIND_ICONS[kind];
-              return (
-                <Button
-                  key={kind}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onCreate(kind)}
-                >
-                  <PlusIcon />
-                  <Icon />
-                  {kind === "expense" ? "Planned expense" : KIND_LABELS[kind]}
-                </Button>
-              );
-            })}
-          </Row>
-        </Stack>
-
-        <CalendarDayList items={items} renderItem={renderItem} />
-      </Stack>
-    </Overlay>
   );
 }
 

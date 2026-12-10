@@ -3,7 +3,7 @@ import { seedTaskPrerequisite } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("calendar events open an anchored editor, save atomically, and restore focus", async ({
+test("calendar events open the docked inspector, edit through the dialog, and close on Escape", async ({
   page,
 }, testInfo) => {
   const name = `e2e inline calendar task ${Date.now()}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}`;
@@ -16,17 +16,21 @@ test("calendar events open an anchored editor, save atomically, and restore focu
 
   const event = page.getByRole("button", { name: `${name}, All day` }).first();
   await event.click();
-  const editor = page.getByRole("dialog", { name });
+  const inspector = page.getByRole("complementary", { name: "Task inspector" });
+  await expect(inspector).toBeVisible();
+  await inspector.getByRole("button", { name: "Edit record" }).click();
+
+  const editor = page.getByRole("dialog", { name: "Edit Task" });
   await editor.getByLabel("Name").fill(updatedName);
   const committed = waitForDndMutation(page, "task");
-  await editor.getByRole("button", { name: "Save" }).click();
+  await editor.getByRole("button", { name: "Save changes" }).click();
   await committed;
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   const updatedEvent = page
     .getByRole("button", { name: `${updatedName}, All day` })
     .first();
-  await updatedEvent.click();
+  await expect(updatedEvent).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(updatedEvent).toBeFocused();
+  await expect(inspector).toHaveCount(0);
 });

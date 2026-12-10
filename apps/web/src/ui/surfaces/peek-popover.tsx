@@ -5,6 +5,11 @@ import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
+import {
+  PanelBackBar,
+  PanelDrillProvider,
+  usePanelDrillState,
+} from "~/ui/surfaces/panel-drill";
 
 interface ContinuumKeys {
   onPrev?: () => void;
@@ -127,87 +132,117 @@ export function PeekPopover({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const isDesktop = useMediaQuery(PEEK_DESKTOP_QUERY, false);
+  const drill = usePanelDrillState();
+  const activeDrill = drill.current;
   useContinuumKeys(ref, isDesktop, {
-    onPrev,
-    onNext,
-    onClose,
-    onExpand,
+    onPrev: activeDrill ? undefined : onPrev,
+    onNext: activeDrill ? undefined : onNext,
+    onClose: activeDrill ? drill.pop : onClose,
+    onExpand: activeDrill ? undefined : onExpand,
     onOpenFull,
   });
   useDialogFocus(ref, isDesktop);
   return (
-    // A non-modal <dialog open>: the list under it stays live.
-    <dialog
-      open
-      ref={ref}
-      tabIndex={-1}
-      aria-label={label}
-      data-peek-popover=""
-      className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
-    >
-      <header className="flex min-w-0 items-center gap-2.5">
-        {leading ? <div className="shrink-0">{leading}</div> : null}
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm leading-5 font-bold text-foreground-strong">
-            {title}
-          </h2>
-          {subtitle ? (
-            <div className="flex min-w-0 items-center gap-1.5 truncate font-mono text-2xs text-muted-foreground">
-              {subtitle}
-            </div>
-          ) : null}
-        </div>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Close peek"
-          aria-keyshortcuts="Escape"
-          onClick={onClose}
-        >
-          <XIcon />
-        </Button>
-      </header>
-      <div className="min-h-0 overflow-y-auto overscroll-contain">
-        {children}
-      </div>
-      <footer className="flex shrink-0 items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          className="flex-1"
-          aria-keyshortcuts="Enter"
-          onClick={onExpand}
-        >
-          Expand sheet <Kbd>↵</Kbd>
-        </Button>
-        {onOpenFull ? (
-          <Button
-            size="sm"
-            className="flex-1"
-            aria-keyshortcuts="Meta+Enter Control+Enter"
-            onClick={onOpenFull}
-          >
-            Full dossier{" "}
-            <Kbd className="bg-primary-foreground/20 text-primary-foreground">
-              ⌘↵
-            </Kbd>
-          </Button>
-        ) : null}
-      </footer>
-      <p
-        aria-hidden
-        className="flex items-center gap-3 text-2xs text-muted-foreground"
+    <PanelDrillProvider controller={drill}>
+      {/* A non-modal <dialog open>: the list under it stays live. */}
+      <dialog
+        open
+        ref={ref}
+        tabIndex={-1}
+        aria-label={label}
+        data-peek-popover=""
+        className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
       >
-        <span className="inline-flex items-center gap-1">
-          <Kbd>J</Kbd>
-          <Kbd>K</Kbd>
-          step
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <Kbd>Esc</Kbd>
-          close
-        </span>
-      </p>
-    </dialog>
+        {activeDrill ? (
+          <>
+            <div className="-mx-3.5 -mt-3.5">
+              <PanelBackBar
+                label={activeDrill.backLabel ?? "Back"}
+                onBack={drill.pop}
+                trailing={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Close peek"
+                    onClick={onClose}
+                  >
+                    <XIcon />
+                  </Button>
+                }
+              />
+            </div>
+            <div className="-mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {activeDrill.content}
+            </div>
+          </>
+        ) : (
+          <>
+            <header className="flex min-w-0 items-center gap-2.5">
+              {leading ? <div className="shrink-0">{leading}</div> : null}
+              <div className="min-w-0 flex-1">
+                <h2 className="truncate text-sm leading-5 font-bold text-foreground-strong">
+                  {title}
+                </h2>
+                {subtitle ? (
+                  <div className="flex min-w-0 items-center gap-1.5 truncate font-mono text-2xs text-muted-foreground">
+                    {subtitle}
+                  </div>
+                ) : null}
+              </div>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Close peek"
+                aria-keyshortcuts="Escape"
+                onClick={onClose}
+              >
+                <XIcon />
+              </Button>
+            </header>
+            <div className="min-h-0 overflow-y-auto overscroll-contain">
+              {children}
+            </div>
+            <footer className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1"
+                aria-keyshortcuts="Enter"
+                onClick={onExpand}
+              >
+                Expand sheet <Kbd>↵</Kbd>
+              </Button>
+              {onOpenFull ? (
+                <Button
+                  size="sm"
+                  className="flex-1"
+                  aria-keyshortcuts="Meta+Enter Control+Enter"
+                  onClick={onOpenFull}
+                >
+                  Full dossier{" "}
+                  <Kbd className="bg-primary-foreground/20 text-primary-foreground">
+                    ⌘↵
+                  </Kbd>
+                </Button>
+              ) : null}
+            </footer>
+            <p
+              aria-hidden
+              className="flex items-center gap-3 text-2xs text-muted-foreground"
+            >
+              <span className="inline-flex items-center gap-1">
+                <Kbd>J</Kbd>
+                <Kbd>K</Kbd>
+                step
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>Esc</Kbd>
+                close
+              </span>
+            </p>
+          </>
+        )}
+      </dialog>
+    </PanelDrillProvider>
   );
 }

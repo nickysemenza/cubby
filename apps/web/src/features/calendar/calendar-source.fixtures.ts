@@ -1,16 +1,11 @@
 import {
   calendarMealSource,
   calendarTaskSource,
-  calendarExpenseSource,
   calendarPurchaseSource,
   calendarPlantingSource,
 } from "@cubby/schemas/calendar";
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
-import type {
-  ExpenseShortcode,
-  MealShortcode,
-  TaskShortcode,
-} from "@cubby/schemas/identifiers";
+import type { MealShortcode, TaskShortcode } from "@cubby/schemas/identifiers";
 import type { MealKind, MealType } from "@cubby/schemas/meal-classification";
 import type { Trade } from "@cubby/schemas/project";
 import type { z } from "zod";
@@ -58,29 +53,6 @@ export const taskCalendarSourceFixture = (
       trade: fieldValueFixture(
         calendarTaskSource.shape.fields.shape.trade,
         trade,
-      ),
-    },
-  });
-export const expenseCalendarSourceFixture = (
-  id: ExpenseShortcode,
-  trade: Trade | null = "other",
-  vendor: string | null = null,
-  displayImages: DisplayImageSummary[] = [],
-) =>
-  entityReadFixture(calendarExpenseSource, {
-    id,
-    fields: {
-      displayImages: fieldValueFixture(
-        calendarExpenseSource.shape.fields.shape.displayImages,
-        displayImages,
-      ),
-      trade: fieldValueFixture(
-        calendarExpenseSource.shape.fields.shape.trade,
-        trade,
-      ),
-      vendor: fieldValueFixture(
-        calendarExpenseSource.shape.fields.shape.vendor,
-        vendor,
       ),
     },
   });

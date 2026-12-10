@@ -82,6 +82,7 @@ export function EntityInspectorFrame({
   headerActions,
   activeTab,
   onTabChange,
+  back,
   onClose,
   onPrev,
   onNext,
@@ -100,6 +101,8 @@ export function EntityInspectorFrame({
   headerActions?: ReactNode;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
+  /** Optional top back strip when drilled in from another panel (e.g. Calendar Day). */
+  back?: { label: string; onBack: () => void };
   onClose?: () => void;
   /** J/K; defaults step the docked table's current row. */
   onPrev?: () => void;
@@ -140,6 +143,7 @@ export function EntityInspectorFrame({
     <SidePanel
       label={`${label} inspector`}
       code={id}
+      back={back}
       // Never "Product / Product": a loading record says so rather than
       // printing its type as its name.
       title={

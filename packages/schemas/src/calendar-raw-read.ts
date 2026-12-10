@@ -8,12 +8,14 @@ import {
   calendarPurchaseItem,
   calendarProjectItem,
   calendarPlantingItem,
+  calendarShipmentItem,
   rawCalendarMealSource,
   rawCalendarTaskSource,
   rawCalendarExpenseSource,
   rawCalendarPurchaseSource,
   rawCalendarProjectSource,
   rawCalendarPlantingSource,
+  rawCalendarShipmentSource,
 } from "./calendar";
 const media = { displayImages: displayImagesField.default([]) };
 const rawCalendarItem = z.discriminatedUnion("kind", [
@@ -28,6 +30,10 @@ const rawCalendarItem = z.discriminatedUnion("kind", [
   calendarPlantingItem.extend({
     ...media,
     source: rawCalendarPlantingSource.optional(),
+  }),
+  calendarShipmentItem.extend({
+    ...media,
+    source: rawCalendarShipmentSource.optional(),
   }),
 ]);
 export type RawCalendarItem = z.infer<typeof rawCalendarItem>;

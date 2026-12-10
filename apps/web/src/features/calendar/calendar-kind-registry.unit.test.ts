@@ -1,106 +1,57 @@
 import {
   calendarMealItem,
-  calendarMealSource,
   calendarPurchaseItem,
+  calendarShipmentItem,
+  calendarShipmentSource,
 } from "@cubby/schemas/calendar";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
-import { createEditorTestQueryClient } from "#web/tests/editor-metadata.fixtures.ts";
-import {
-  initialEntityEditValues,
-  resolveEntityEdit,
-} from "~/entity/editing/kernel";
+import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 import { mock } from "~/lib/test/mock-schema";
 
-import {
-  calendarItemEditDescriptor,
-  calendarItemPresentation,
-} from "./calendar-kind-registry";
+import { calendarItemPresentation } from "./calendar-kind-registry";
 import {
   mealCalendarSourceFixture,
   purchaseCalendarSourceFixture,
 } from "./calendar-source.fixtures";
 
-const queryClient = createEditorTestQueryClient();
-
-describe("Calendar Meal editor source intent", () => {
-  it("seeds the stored assignment and retains current controls when the effective value differs", () => {
+describe("Calendar Meal card presentation", () => {
+  it("formats partial meal cost compactly so the title is never crushed", () => {
     const id = testShortcode("meal", "MEL-4K7M");
-    const base = mealCalendarSourceFixture({
+    const source = mealCalendarSourceFixture({
       id,
-      name: "Synthetic supper",
+      name: "Thai chicken larb",
       date: "2026-10-10",
       mealType: "dinner",
-    });
-    const source = calendarMealSource.parse({
-      ...base,
-      fields: {
-        ...base.fields,
-        mealType: {
-          ...base.fields.mealType,
-          result: {
-            kind: "live",
-            decision: {
-              outcome: { kind: "value", value: "lunch" },
-              provenance: { kind: "computed" },
-            },
-          },
-        },
-      },
     });
     const item = mock(calendarMealItem, {
       overrides: {
         id,
-        name: source.name,
-        startDate: source.date,
+        title: "Thai chicken larb",
+        name: "Thai chicken larb",
+        startDate: "2026-10-10",
         endDateExclusive: "2026-10-11",
         source,
-      },
-    });
-    const edit = calendarItemEditDescriptor(item);
-    if (edit.mode !== "editable" || edit.entity !== "meal")
-      throw new Error("Synthetic Meal must be editable");
-    expect(edit.record).toBe(item.source);
-    expect(edit.record).not.toHaveProperty("mealType");
-    const request = {
-      entity: "meal",
-      operation: "update",
-      intent: "calendar",
-      surface: "calendar",
-      record: edit.record,
-    } as const;
-    const resolved = resolveEntityEdit(queryClient, request);
-    if (!("definition" in resolved))
-      throw new Error("Synthetic Meal editor must resolve");
-    const values = initialEntityEditValues(resolved, request);
-    expect(values.mealType).toBe("dinner");
-    expect(values.date).toBe("2026-10-10");
-    expect(source.fields.mealType.current.controls).toEqual(
-      base.fields.mealType.current.controls,
-    );
-  });
-  it("honors current read-only controls even when a usable effective value exists", () => {
-    const id = testShortcode("meal", "MEL-4K7M");
-    const base = mealCalendarSourceFixture({ id, mealType: "dinner" });
-    const source = calendarMealSource.parse({
-      ...base,
-      fields: {
-        ...base.fields,
-        mealType: {
-          ...base.fields.mealType,
-          current: {
-            ...base.fields.mealType.current,
-            controls: { kind: "readonly", reason: "not_allowed" },
+        mealTotals: {
+          cost: {
+            status: "partial",
+            lower: 9.74,
+            upper: null,
+            coverage: { covered: 1, total: 2 },
+          },
+          kcal: {
+            status: "partial",
+            lower: 929,
+            upper: null,
+            coverage: { covered: 1, total: 2 },
           },
         },
       },
     });
-    const item = mock(calendarMealItem, { overrides: { id, source } });
-    expect(calendarItemEditDescriptor(item)).toMatchObject({
-      mode: "read-only",
-      entity: "meal",
-    });
+    const { card } = calendarItemPresentation(item, "2026-10-10");
+    expect(card.money).toEqual({ text: "~$9.74", tone: "muted" });
+    expect(card.context).toBe("Dinner · 929+ kcal");
   });
 
   it("omits pending cost and calorie estimates from the compact meal card", () => {
@@ -128,6 +79,53 @@ describe("Calendar Meal editor source intent", () => {
     const { card } = calendarItemPresentation(item, "2026-10-10");
     expect(card.money).toBeNull();
     expect(card.context).toBe("Dinner");
+  });
+});
+
+describe("Calendar Shipment card presentation", () => {
+  it("renders solid delivered rows and dashed ETA rows", () => {
+    const id = testShortcode("shipment", "SHP-8M2P");
+    const source = calendarShipmentSource.parse({
+      id,
+      fields: {
+        displayImages: fieldValueFixture(
+          calendarShipmentSource.shape.fields.shape.displayImages,
+          [],
+        ),
+      },
+    });
+    const delivered = mock(calendarShipmentItem, {
+      overrides: {
+        id,
+        title: "Acme · 2 items",
+        stage: "delivered",
+        carrierName: "UPS",
+        vendorName: "Acme",
+        trackingNumber: "1Z999",
+        purchaseId: null,
+        productNames: ["Widget", "Gadget"],
+        statusLabel: "Delivered",
+        startDate: "2026-10-10",
+        endDateExclusive: "2026-10-11",
+        source,
+      },
+    });
+    const deliveredPres = calendarItemPresentation(delivered, "2026-10-10");
+    expect(deliveredPres.card.money).toEqual({
+      text: "Delivered",
+      tone: "positive",
+    });
+    expect(deliveredPres.event.dashed).toBe(false);
+
+    const eta = {
+      ...delivered,
+      stage: "eta" as const,
+      statusLabel: "In transit",
+    };
+    const etaPres = calendarItemPresentation(eta, "2026-10-10");
+    expect(etaPres.card.money).toEqual({ text: "ETA", tone: "muted" });
+    expect(etaPres.card.context).toBe("UPS · In transit");
+    expect(etaPres.event.dashed).toBe(true);
   });
 });
 

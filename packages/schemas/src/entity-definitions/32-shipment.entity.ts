@@ -257,7 +257,11 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "purchase" },
-        display: { columnGroup: "Purchase", labelPath: "purchaseName" },
+        display: {
+          columnGroup: "Purchase",
+          labelPath: "purchaseName",
+          preview: true,
+        },
         validation: readOnly(shortcodeSchema("purchase").nullable()),
       },
       readField(
@@ -310,7 +314,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "vendor" },
-        display: { labelPath: "vendorName" },
+        display: { labelPath: "vendorName", preview: true },
         validation: readOnly(shortcodeSchema("vendor").nullable()),
       },
       readField("vendorName", "text", z.string().nullable(), {
@@ -326,6 +330,7 @@ export const { definition, readSchemas } = defineEntityModel({
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Tracking",
           labelPath: "carrierName",
+          preview: true,
         },
         validation: {
           read: shortcodeSchema("vendor").nullable(),
@@ -345,6 +350,7 @@ export const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Tracking",
+          preview: true,
         },
         validation: readOnly(z.string().nullable()),
       },
@@ -430,7 +436,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "date",
         nullable: true,
         label: "Last event",
-        display: { columnGroup: "Events", format: "plainDate" },
+        display: { columnGroup: "Events", format: "plainDate", preview: true },
         provenance: {
           kind: "derived",
           sources: [{ label: "Tracking events" }],

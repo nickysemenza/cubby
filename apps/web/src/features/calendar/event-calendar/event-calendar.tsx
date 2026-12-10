@@ -150,5 +150,5 @@ function EventCalendarGrid<TData = unknown>({
   );
 }
 
-export type { EventCalendarRenderEventProps, EventCalendarRenderEventRoot };
+export type { EventCalendarRenderEventProps };
 export { EventCalendarGrid };

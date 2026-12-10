@@ -75,18 +75,21 @@ function ReadyCalendarBody() {
             day: period === "schedule" ? undefined : previous.day,
           }),
           replace: true,
+          resetScroll: false,
         })
       }
       onDateChange={(date) =>
         void navigate({
           search: (previous) => ({ ...previous, date }),
           replace: true,
+          resetScroll: false,
         })
       }
       onDayChange={(day) =>
         void navigate({
           search: (previous) => ({ ...previous, day }),
           replace: true,
+          resetScroll: false,
         })
       }
     />

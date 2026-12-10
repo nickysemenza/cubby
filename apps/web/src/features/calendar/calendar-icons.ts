@@ -3,6 +3,7 @@ import { CalendarBlankIcon } from "@phosphor-icons/react/dist/csr/CalendarBlank"
 import { CheckSquareIcon } from "@phosphor-icons/react/dist/csr/CheckSquare";
 import { CookingPotIcon } from "@phosphor-icons/react/dist/csr/CookingPot";
 import { CurrencyCircleDollarIcon } from "@phosphor-icons/react/dist/csr/CurrencyCircleDollar";
+import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
 import type { Icon } from "@phosphor-icons/react/lib";
 
@@ -21,4 +22,5 @@ export const KIND_ICONS = {
   purchase: CurrencyCircleDollarIcon,
   project: CalendarBlankIcon,
   planting: PlantIcon,
+  shipment: PackageIcon,
 } satisfies Record<CalendarItemKind, Icon>;

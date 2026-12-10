@@ -1256,13 +1256,8 @@ function buildFieldGroups(
  * back to back across sections, since `buildFieldGroups` already separated
  * them into different `fields` arrays by then.
  */
-// SAFETY: no entity declares `control.width: "half"` yet (PR 3 does
-// product), so the generator's `satisfies`-typed field model infers `width`
-// as the literal `null` from today's actual data alone; widen it back to the
-// schema's real `"half" | null` until some entity's data makes that literal
-// appear on its own.
 const isHalfWidthField = (field: PrimitiveFieldModel): boolean =>
-  (field.control?.width as "half" | null | undefined) === "half";
+  field.control?.width === "half";
 
 function pairHalfWidthFields(
   fields: readonly PrimitiveFieldModel[],

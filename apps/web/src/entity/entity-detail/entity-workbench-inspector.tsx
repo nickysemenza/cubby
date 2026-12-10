@@ -30,6 +30,7 @@ import { InspectorRecord } from "./inspector-record";
 type EntityWorkbenchInspectorProps = {
   entity: Entity;
   id: string;
+  back?: { label: string; onBack: () => void };
   onClose?: () => void;
   overviewSupplement?: ReactNode;
   /** The name the list row already holds, shown until the record loads. */
@@ -50,6 +51,7 @@ function recordImages(record: unknown) {
 export function EntityWorkbenchInspector({
   entity,
   id,
+  back,
   onClose,
   overviewSupplement,
   seedName,
@@ -65,6 +67,7 @@ export function EntityWorkbenchInspector({
         key={`${entity}:${id}`}
         entity={entity}
         id={id}
+        back={back}
         onClose={onClose}
         overviewSupplement={overviewSupplement}
         seedName={seedName}
@@ -76,6 +79,7 @@ export function EntityWorkbenchInspector({
 function EntityWorkbenchInspectorContent({
   entity,
   id,
+  back,
   onClose,
   overviewSupplement,
   seedName,
@@ -137,6 +141,7 @@ function EntityWorkbenchInspectorContent({
       }
       activeTab={activeTab}
       onTabChange={setActiveTab}
+      back={back}
       onClose={onClose}
       overview={
         <div>

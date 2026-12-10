@@ -10,6 +10,7 @@ export const calendarSourceKind = z.enum([
   "spending",
   "project",
   "planting",
+  "shipment",
 ]);
 export type CalendarSourceKind = z.infer<typeof calendarSourceKind>;
 
