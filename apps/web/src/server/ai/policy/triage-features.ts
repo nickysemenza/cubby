@@ -206,3 +206,47 @@ export function statementKindSubject(row: StatementKindSubjectRow): string {
     direction: row.amountMinor > 0n ? "outflow" : "inflow",
   });
 }
+
+/**
+ * The canonical duplicate-judge question for one observation against candidate
+ * transactions, with candidates and `bookedBySources` canonically sorted so
+ * out-of-lock pre-warming and in-lock reconciliation produce the exact same
+ * cache key regardless of SQL return order.
+ */
+export function duplicateJudgeSubject(
+  observation: {
+    date: string;
+    amountMinor: bigint;
+    description: string;
+    merchant: string | null;
+    source: string;
+  },
+  candidates: readonly {
+    id: string;
+    transactionDate: string | null;
+    postedDate: string | null;
+    description: string | null;
+    merchant: string | null;
+    bookedBySources: readonly string[];
+  }[],
+): string {
+  return JSON.stringify({
+    observation: {
+      date: observation.date,
+      amountMinor: observation.amountMinor.toString(),
+      description: observation.description,
+      merchant: observation.merchant,
+      source: observation.source,
+    },
+    candidates: [...candidates]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((candidate) => ({
+        id: candidate.id,
+        transactionDate: candidate.transactionDate,
+        postedDate: candidate.postedDate,
+        description: candidate.description,
+        merchant: candidate.merchant,
+        bookedBySources: [...candidate.bookedBySources].sort(),
+      })),
+  });
+}

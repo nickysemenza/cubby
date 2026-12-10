@@ -39,6 +39,7 @@ import { z } from "zod";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import {
+  duplicateJudgeSubject,
   isAutoApplyEligible,
   statementKindSubject,
   type BankTriageBudget,
@@ -3016,15 +3017,15 @@ async function settleAmbiguousDuplicate(
   const { record, effectiveAmount } = input;
   const verdict = context.triage
     ? await context.triage.duplicate(
-        JSON.stringify({
-          observation: {
+        duplicateJudgeSubject(
+          {
             date: record.statementDate,
-            amountMinor: effectiveAmount.toString(),
+            amountMinor: effectiveAmount,
             description: input.observationDescription,
             merchant: record.merchant,
             source: record.source,
           },
-          candidates: candidates.map((candidate) => ({
+          candidates.map((candidate) => ({
             id: candidate.id,
             transactionDate: candidate.transactionDate,
             postedDate: candidate.postedDate,
@@ -3032,7 +3033,7 @@ async function settleAmbiguousDuplicate(
             merchant: candidate.merchant,
             bookedBySources: candidate.owners.map((booked) => booked.source),
           })),
-        }),
+        ),
         context.budget,
       )
     : null;
