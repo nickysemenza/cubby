@@ -11,6 +11,7 @@ export const durableSqlBinding = z.enum([
   "PURCHASE_IMPORT_RUN",
   "SHOP_ACCOUNT",
   "USDA_RELEASE",
+  "WEB_FETCH_EGRESS",
 ]);
 
 export const durableSqlTarget = z.union([

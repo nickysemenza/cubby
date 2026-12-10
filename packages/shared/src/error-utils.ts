@@ -65,6 +65,8 @@ export const AppErrors = {
   PROVIDER_GATE_KEY_INVALID: "BAD_REQUEST",
   // Research for a field Cubby does not fill, from outside a member session, or with an invalid value.
   FIELD_RESEARCH_REFUSED: "BAD_REQUEST",
+  // A web-fetch probe or replay whose URL the SSRF guard refuses, or whose replay target is gone.
+  WEB_FETCH_REFUSED: "BAD_REQUEST",
   OPERATION_METHOD_NOT_ALLOWED: "METHOD_NOT_ALLOWED",
 
   // Entity not found — one `<ENTITY>_NOT_FOUND` per shortcode entity, derived

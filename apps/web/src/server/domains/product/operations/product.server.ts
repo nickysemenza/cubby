@@ -547,16 +547,27 @@ export const productHandlers = implementOperationDomain(productContract, {
   bulkProductCandidates: (context, input) =>
     lookupBulkProductCandidates(context.db, input),
   fetchPageMarkdown: async (context, input) => {
-    const options = { useBrowserFallback: input.useBrowserFallback };
+    const attribution = {
+      caller: "product_enrichment" as const,
+      runId: context.actorContext.runId ?? null,
+    };
     if (input.url) {
-      return fetchPageMarkdownWithBrowserFallback(input.url, options);
+      return fetchPageMarkdownWithBrowserFallback(input.url, {
+        ...attribution,
+        useBrowserFallback: input.useBrowserFallback,
+      });
     }
     const id = await productShortcodes.one(context.db, input.productId!);
     return fetchProductPageMarkdownForProduct(
       context.db,
       id,
       fetchPageMarkdownWithBrowserFallback,
-      options,
+      {
+        ...attribution,
+        entityType: "product",
+        entityId: id,
+        useBrowserFallback: input.useBrowserFallback,
+      },
     );
   },
   verifyImages: async (context, input) => {

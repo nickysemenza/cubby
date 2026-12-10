@@ -35,3 +35,4 @@ export { PurchaseImportRunAgent } from "~/server/domains/purchase-import/operati
 export { DurableObjectSql } from "~/server/durable-sql-entrypoint";
 export { ImageProcessingDurableObject } from "~/server/domains/image-processing/operations/durable-object";
 export { CronGateDurableObject } from "~/server/machinery/cron-gate/durable-object";
+export { WebFetchEgressDurableObject } from "~/server/generic/web-fetch/web-fetch-egress-durable-object";

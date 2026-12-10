@@ -5,6 +5,7 @@ import { ChartLineIcon } from "@phosphor-icons/react/dist/csr/ChartLine";
 import { ChartPieSliceIcon } from "@phosphor-icons/react/dist/csr/ChartPieSlice";
 import { CpuIcon } from "@phosphor-icons/react/dist/csr/Cpu";
 import { FlowArrowIcon } from "@phosphor-icons/react/dist/csr/FlowArrow";
+import { GlobeSimpleIcon } from "@phosphor-icons/react/dist/csr/GlobeSimple";
 import { GraphIcon } from "@phosphor-icons/react/dist/csr/Graph";
 import { LightbulbIcon } from "@phosphor-icons/react/dist/csr/Lightbulb";
 import { PlantIcon } from "@phosphor-icons/react/dist/csr/Plant";
@@ -231,6 +232,12 @@ export const HUBS: readonly Hub[] = [
         icon: SealCheckIcon,
       },
       { to: "/system/infra", label: "Infra", name: "Infra", icon: CpuIcon },
+      {
+        to: "/system/fetches",
+        label: "Fetches",
+        name: "Web fetches",
+        icon: GlobeSimpleIcon,
+      },
       {
         to: "/system/schema",
         label: "Schema",

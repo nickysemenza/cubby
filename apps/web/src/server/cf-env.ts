@@ -265,6 +265,9 @@ export const getCronGateNamespace = () => currentEnv()?.CRON_GATE;
 export const getAiGatewayEgress = (gatewayId: string) =>
   currentEnv()?.AI_GATEWAY_EGRESS?.getByName(gatewayId);
 
+/** The web-fetch telemetry and budget object; absent in unit tests. */
+export const getWebFetchEgressNamespace = () => currentEnv()?.WEB_FETCH_EGRESS;
+
 export const getAppOrigin = () => currentEnv()?.APP_ORIGIN;
 
 /** Native R2 bucket binding for user media and documents (`env.MEDIA_BUCKET`). */

@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, gte, lte, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -12,12 +12,20 @@ import {
   shopOrder as shopOrderTable,
 } from "~/server/db/schema";
 import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
+import {
+  loadShipmentDeliveryStates,
+  orderShipmentIds,
+} from "~/server/domains/shipment/repo/delivery-state";
 
 /**
  * What else the household already holds around one claimed Email, so the
  * coordinator links a lifecycle notice without searching: the sender's and
  * thread's other Emails within two weeks, ShopOrders printing its order
- * number, and Shipments carrying its tracking numbers.
+ * number, Shipments carrying its tracking numbers, and the open Shipments its
+ * order reaches through a Purchase, a ShopOrder or a sibling Email printing the
+ * same order number (`orderShipmentIds`). Order-reached Shipments let a
+ * trackingless shipping, delay or delivery notice update its parcel before any
+ * receipt is itemized.
  */
 
 const SIBLING_WINDOW_MS = 14 * 24 * 3_600_000;
@@ -44,6 +52,9 @@ export type MailClaimContext = {
     trackingNumber: string | null;
     purpose: string;
     purchaseId: string | null;
+    /** `tracking`: prints this Email's number; `order`: open on its order. */
+    via: "tracking" | "order";
+    status?: string | null;
   }[];
 };
 
@@ -57,6 +68,10 @@ export async function readMailClaimContext(
     receivedAt: Date | null;
     orderKeys: readonly string[];
     trackingNumbers: readonly string[];
+    /** The sender's Vendor, so another Vendor's order never matches. */
+    vendorId?: string | null;
+    /** Purchase shortcodes already keyed to this Email's order. */
+    purchaseIds?: readonly string[];
   },
 ): Promise<MailClaimContext> {
   const database = getDb(db);
@@ -73,7 +88,7 @@ export async function readMailClaimContext(
     input.threadId ? eq(emailTable.threadId, input.threadId) : undefined,
     input.sender ? eq(emailTable.sender, input.sender) : undefined,
   );
-  const [siblings, shopOrders, shipments] = await Promise.all([
+  const [siblings, shopOrders, tracked, onOrder] = await Promise.all([
     related
       ? database
           .select({
@@ -150,7 +165,12 @@ export async function readMailClaimContext(
           )
           .limit(MATCHES_MAX)
       : [],
+    readOrderShipments(db, { ...input, ledgerPartyId }),
   ]);
+  const shipments = [
+    ...tracked.map((row) => ({ ...row, via: "tracking" as const })),
+    ...onOrder.filter((row) => !tracked.some((known) => known.id === row.id)),
+  ];
   return {
     siblings: siblings.map((row) => ({
       id: row.id,
@@ -162,4 +182,74 @@ export async function readMailClaimContext(
     shopOrders,
     shipments,
   };
+}
+
+/** Open Shipments this Email's order reaches without a printed tracking number. */
+async function readOrderShipments(
+  db: Database,
+  input: {
+    emailId: string;
+    ledgerPartyId: string;
+    orderKeys: readonly string[];
+    vendorId?: string | null;
+    purchaseIds?: readonly string[];
+  },
+): Promise<MailClaimContext["shipments"]> {
+  if (!input.orderKeys.length && !input.purchaseIds?.length) return [];
+  const database = getDb(db);
+  const purchaseIds = input.purchaseIds?.length
+    ? (
+        await database
+          .select({ id: purchaseTable.id })
+          .from(purchaseTable)
+          .where(
+            and(
+              inArray(purchaseTable.shortcode, [...input.purchaseIds]),
+              notDeleted(purchaseTable),
+            ),
+          )
+      ).map((row) => row.id)
+    : [];
+  const reached = await orderShipmentIds(db, {
+    ledgerPartyId: input.ledgerPartyId,
+    purchaseIds,
+    orderKeys: input.orderKeys,
+    vendorId: input.vendorId ?? null,
+    excludeEmailId: input.emailId,
+  });
+  const states = await loadShipmentDeliveryStates(db, reached.shipmentIds);
+  const open = [...states.values()]
+    .filter((state) => state.lifecycle === "active")
+    .slice(0, MATCHES_MAX);
+  if (!open.length) return [];
+  const rows = await database
+    .select({
+      id: shipmentTable.id,
+      shortcode: shipmentTable.shortcode,
+      trackingNumber: shipmentTable.trackingNumber,
+      purpose: shipmentTable.purpose,
+      purchaseId: purchaseTable.shortcode,
+    })
+    .from(shipmentTable)
+    .leftJoin(
+      purchaseTable,
+      and(
+        eq(purchaseTable.id, shipmentTable.purchaseId),
+        notDeleted(purchaseTable),
+      ),
+    )
+    .where(
+      inArray(
+        shipmentTable.id,
+        open.map((state) => parseEntityId("shipment", state.id)),
+      ),
+    );
+  return rows.map((row) => ({
+    id: row.shortcode,
+    trackingNumber: row.trackingNumber,
+    purpose: row.purpose,
+    purchaseId: row.purchaseId,
+    via: "order" as const,
+    status: states.get(row.id)?.status ?? null,
+  }));
 }

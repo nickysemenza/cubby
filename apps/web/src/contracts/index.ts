@@ -71,6 +71,7 @@ export { taskContract } from "./task.contract";
 export { upcContract } from "./upc.contract";
 export { usdaFoodContract } from "./usda.contract";
 export { vendorContract } from "./vendor.contract";
+export { webFetchContract } from "./web-fetch.contract";
 
 export { fieldAuthorityContract } from "./field-authority.contract";
 export { fieldExplanationContract } from "./field-explanation.contract";

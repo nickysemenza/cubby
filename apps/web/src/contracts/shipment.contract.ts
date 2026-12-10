@@ -11,6 +11,8 @@ import {
   shipmentTimelineInput,
   shipmentTimelineOut,
 } from "@cubby/schemas/shipment-evidence";
+import { webFetchProbeOut } from "@cubby/schemas/web-fetch";
+import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
@@ -65,6 +67,16 @@ export const shipmentContract = defineContract(
       },
       input: fetchShipmentTrackingLinksInput,
       output: fetchShipmentTrackingLinksOut,
+      invalidates: ["shipment", "purchase"],
+    }),
+    replay_tracking_link: mutation({
+      exposure: "view",
+      note: "System → Fetches console replay of one recorded tracking-page fetch; agents poll through fetch_tracking_links",
+      openWorld: true,
+      description:
+        "Re-read one registered tracking link from its row and poll it now, outside the schedule and the daily Browser Run budget. A closed link is refused.",
+      input: z.strictObject({ trackingLinkId: z.uuid() }),
+      output: webFetchProbeOut,
       invalidates: ["shipment", "purchase"],
     }),
     timeline: query({

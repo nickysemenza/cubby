@@ -54,6 +54,10 @@ export const testWorker = defineWorker({
       worker: "cubby-calendar-test",
       exportName: "CronGateDurableObject",
     }),
+    WEB_FETCH_EGRESS: bindings.durableObject({
+      worker: "cubby-calendar-test",
+      exportName: "WebFetchEgressDurableObject",
+    }),
     LOADER: bindings.workerLoader(),
   },
   exports: {
@@ -70,6 +74,10 @@ export const testWorker = defineWorker({
     UsdaReleaseDurableObject: { type: "durable-object", storage: "sqlite" },
     PurchaseImportRunAgent: { type: "durable-object", storage: "sqlite" },
     CronGateDurableObject: { type: "durable-object", storage: "sqlite" },
+    WebFetchEgressDurableObject: {
+      type: "durable-object",
+      storage: "sqlite",
+    },
   },
 });
 

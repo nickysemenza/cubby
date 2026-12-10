@@ -139,7 +139,7 @@ import {
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
-import { resolveOrderShipmentMatch } from "~/server/domains/shipment/repo/delivery-state";
+import { resolveOrderShipmentTargets } from "~/server/domains/shipment/repo/delivery-state";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1709,20 +1709,49 @@ function shipmentSettlementId(input: MailResolveInput, automatic: boolean) {
   return input.disposition.shipmentId;
 }
 
-function assertRuleShipmentsRecorded(
+/**
+ * Submitted packets must land. A deterministic rule needs every printed package
+ * recorded; any resolution refuses when the packets recorded no Shipment or no
+ * observation because intake held them for review, so the Email is never
+ * completed while its delivery evidence silently went nowhere.
+ */
+function assertShipmentsRecorded(
   automatic: boolean,
-  count: number,
+  packets: readonly { observations: readonly unknown[] }[],
   recorded: Awaited<ReturnType<typeof recordShipmentEvidence>>,
 ) {
   if (
     automatic &&
     (recorded.unresolvedPackages?.length ||
-      recorded.shipmentIds.length !== count)
+      recorded.shipmentIds.length !== packets.length)
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The printed packages need individual Shipment evidence review.",
     );
+  const submitted = packets.reduce(
+    (total, packet) => total + packet.observations.length,
+    0,
+  );
+  const landed = recorded.insertedObservations + recorded.repeatedObservations;
+  if (
+    packets.length &&
+    (recorded.shipmentIds.length === 0 || (submitted > 0 && landed === 0))
+  ) {
+    const reasons = (recorded.unresolvedPackages ?? [])
+      .map((held) => held.reason)
+      .filter(Boolean);
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      [
+        "disposition.shipments recorded no Shipment observation; intake held every packet for review, so this Email stays open.",
+        reasons.length ? `Held: ${[...new Set(reasons)].join(" ")}` : null,
+        "Name the existing Shipment with shipmentId when the order match is unambiguous, drop the conflicting carrierName/carrierId, or resolve without shipments and leave the packet to Shipment review.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
 }
 
 async function prepareFinancialMailResolution(
@@ -2261,11 +2290,7 @@ export async function resolveMail(
             actor,
             discovery ? "discovery" : undefined,
           );
-          assertRuleShipmentsRecorded(
-            Boolean(rule),
-            packet.shipments.length,
-            recorded,
-          );
+          assertShipmentsRecorded(Boolean(rule), packet.shipments, recorded);
         }
       } else if (disposition.event === "delivered" && targets.length === 1) {
         const [onlyTarget] = targets;
@@ -2855,7 +2880,11 @@ async function recordDeliveredForSoleOpenShipment(
   tdb: Database,
   input: {
     mail: Parameters<typeof mailboxRow>[1];
-    target: { id: (typeof purchase.$inferSelect)["id"]; shortcode: string };
+    target: {
+      id: (typeof purchase.$inferSelect)["id"];
+      shortcode: string;
+      vendorId: (typeof purchase.$inferSelect)["vendorId"];
+    };
     checksum: string;
     actor: ActorContext;
     discovery?: boolean;
@@ -2864,12 +2893,20 @@ async function recordDeliveredForSoleOpenShipment(
   const message = await mailboxRow(tdb, input.mail);
   if (!message?.orderMailId) return;
   const content = mailReadContent(input.mail.content, {});
-  const match = await resolveOrderShipmentMatch(tdb, {
+  const match = await resolveOrderShipmentTargets(tdb, {
+    ledgerPartyId: message.ledgerPartyId,
     purchaseIds: [input.target.id],
+    orderKeys:
+      message.mailKeysChecksum === input.checksum
+        ? (message.orderKeys ?? [])
+        : [],
+    vendorId: input.target.vendorId,
+    excludeEmailId: message.id,
     text: [message.subject, content.bodyText].filter(Boolean).join("\n"),
   });
-  // Several open boxes and no item that picks one: the Email stays linked to
-  // the Purchase and the choice is left to review rather than guessed.
+  // Several open boxes, or one box while the order still has unshipped items,
+  // and no item that picks one: the Email stays linked to the Purchase and the
+  // choice is left to review rather than guessed.
   if (match.kind !== "unique") return;
   const onlyShipment = match.shipment;
   const day = householdLocalDate(message.receivedAt ?? new Date());

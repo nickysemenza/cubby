@@ -133,14 +133,16 @@ export async function productShopIdentifiers(db: Database, id: ProductId) {
   ];
 }
 
-export async function fetchProductPageMarkdownForProduct(
+export async function fetchProductPageMarkdownForProduct<
+  Options extends { useBrowserFallback?: boolean },
+>(
   db: Database,
   productId: ProductId,
   fetchMarkdown: (
     url: string,
-    options?: { useBrowserFallback?: boolean },
+    options?: Options,
   ) => Promise<ProductFetchPageMarkdownOut>,
-  options?: { useBrowserFallback?: boolean },
+  options?: Options,
 ): Promise<ProductFetchPageMarkdownOut> {
   const urls = await resolveProductPublicUrls(
     db,

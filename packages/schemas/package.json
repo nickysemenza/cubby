@@ -225,6 +225,7 @@
     "./shipment": "./src/shipment.ts",
     "./shipment-fields": "./src/shipment-fields.ts",
     "./shipment-evidence": "./src/shipment-evidence.ts",
+    "./web-fetch": "./src/web-fetch.ts",
     "./purchase-agent-services": "./src/purchase-agent-services.ts",
     "./purchase-order-identity": "./src/purchase-order-identity.ts",
     "./purchase-import": "./src/purchase-import.ts",

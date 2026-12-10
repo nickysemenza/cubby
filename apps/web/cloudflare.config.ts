@@ -209,6 +209,10 @@ export const productionWorker = defineWorker({
       worker: "cubby",
       exportName: "CronGateDurableObject",
     }),
+    WEB_FETCH_EGRESS: bindings.durableObject({
+      worker: "cubby",
+      exportName: "WebFetchEgressDurableObject",
+    }),
 
     AI: bindings.ai({}),
     IMAGES: bindings.images({}),
@@ -236,6 +240,9 @@ export const productionWorker = defineWorker({
       storage: "sqlite",
     }),
     AiResponseCacheDurableObject: exports.durableObject({
+      storage: "sqlite",
+    }),
+    WebFetchEgressDurableObject: exports.durableObject({
       storage: "sqlite",
     }),
     ChatGptPlanDurableObject: exports.durableObject({
