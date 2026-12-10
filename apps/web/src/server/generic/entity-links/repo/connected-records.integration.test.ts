@@ -256,6 +256,7 @@ describe("complete connected record tables", () => {
       {
         defaultSpendingCategoryId: null,
         spendingProfile: "unspecified",
+        kind: "business",
         aliases: [],
         name: "Example supplier",
         website: null,

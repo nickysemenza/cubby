@@ -196,6 +196,52 @@ describe("data quality: list filters, sort and hydration agree", () => {
     ]);
   });
 
+  it("exempts individual Vendors from business logo, website and display-image checks", async () => {
+    const business = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic business seller",
+      website: null,
+      orderEvidence: "online_account",
+    });
+    const individual = await createRepoIdentity(ctx, "vendor", {
+      name: "Synthetic individual contractor",
+      kind: "individual",
+      website: null,
+      orderEvidence: "online_account",
+    });
+    for (const seller of [business, individual]) {
+      for (const n of [1, 2, 3]) {
+        await createRepoIdentity(ctx, "purchase", {
+          vendorId: seller.output.id,
+          orderId: `synthetic-${seller.output.id}-${n}`,
+        });
+      }
+    }
+    const states = new Map(
+      (
+        await prepareQualityPublications(ctx.db, "vendor", [
+          business.entityId,
+          individual.entityId,
+        ])
+      ).map(({ entityId, checks }) => [
+        entityId,
+        [
+          checks.vendor_logo,
+          checks.vendor_website,
+          checks.vendor_display_image,
+        ],
+      ]),
+    );
+    expect(states).toEqual(
+      new Map([
+        [business.entityId, ["gap", "gap", "gap"]],
+        [
+          individual.entityId,
+          ["not_applicable", "not_applicable", "not_applicable"],
+        ],
+      ]),
+    );
+  });
+
   it("missing display images prevent perfect quality even without inventory", async () => {
     const row = await createProductFixture(
       ctx.db,

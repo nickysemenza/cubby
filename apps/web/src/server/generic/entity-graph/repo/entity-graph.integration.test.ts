@@ -258,6 +258,7 @@ describe("entity graph repository", () => {
       {
         defaultSpendingCategoryId: null,
         spendingProfile: "unspecified",
+        kind: "business",
         aliases: [],
         name: "Evidence graph vendor",
         website: null,

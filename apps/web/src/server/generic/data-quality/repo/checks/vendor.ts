@@ -4,7 +4,11 @@ import {
 } from "@cubby/schemas/data-quality-shape";
 import { imageAssociationRole } from "@cubby/schemas/image-processing";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
-import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
+import {
+  type VendorKind,
+  vendorKind,
+  vendorOrderEvidence,
+} from "@cubby/schemas/vendor-import-fields";
 import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -37,7 +41,9 @@ const availableOrderEvidence = sqlEnumList(vendorOrderEvidence, [
   vendorOrderEvidence.enum.receipt_only,
 ]);
 
-const VENDOR_QUALITY_RULES_VERSION = 2;
+const individualKind = sqlEnumConstant(vendorKind, vendorKind.enum.individual);
+
+const VENDOR_QUALITY_RULES_VERSION = 3;
 
 const livePurchases = (t: typeof vendor) => sql`
   SELECT 1 FROM "Purchase" dq_vendor_purchase
@@ -45,8 +51,9 @@ const livePurchases = (t: typeof vendor) => sql`
     AND ${notDeleted("dq_vendor_purchase")}
 `;
 
+// Logos and websites are business identity; an individual Vendor has neither.
 const catalogResearchApplies = (t: typeof vendor) => sql`
-  ${t.systemKey} IS NULL AND (
+  ${t.systemKey} IS NULL AND ${t.kind} <> ${individualKind} AND (
     ${t.orderEvidence} IN (${availableOrderEvidence})
     OR EXISTS (
       SELECT 1 FROM "Product" dq_brand_product
@@ -93,7 +100,10 @@ export const vendorChecks = defineStoredEntityChecks({
   load: loadVendorQualityRecords,
   liveChecks,
   checks: {
-    vendor_display_image: qualityCheck.hasImage,
+    vendor_display_image: qualityCheck.when<{
+      kind: VendorKind;
+      hasDisplayImage: boolean;
+    }>((r) => r.kind !== vendorKind.enum.individual, qualityCheck.hasImage),
     vendor_order_evidence: (r) => r.vendor_order_evidence,
     vendor_order_evidence_conflict: (r) => r.vendor_order_evidence_conflict,
     vendor_logo: (r) => r.vendor_logo,
@@ -110,6 +120,7 @@ async function loadVendorQualityRecords(
     .select({
       id: vendor.id,
       shortcode: vendor.shortcode,
+      kind: vendor.kind,
       ...liveChecks(vendor),
       hasDisplayImage: sql<boolean>`${entityDisplayImagePresenceSql(
         "vendor",
