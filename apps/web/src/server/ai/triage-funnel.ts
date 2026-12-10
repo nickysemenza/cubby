@@ -1,3 +1,4 @@
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 /**
  * The shared AI triage funnel: one cheap, cached, budgeted path from many
  * held records to a few model questions. Items collapse onto their canonical
@@ -13,6 +14,7 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
+import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import { getErrorMessage } from "@cubby/shared";
 import { providerFor, type SupportedChatModel } from "@cubby/shared/ai/models";
 import type { AiAvoidedUsage } from "@cubby/shared/ai/pricing";
@@ -33,11 +35,22 @@ import {
 } from "~/server/ai/policy/triage-features";
 import { estimateAiUsageCostUsd } from "~/server/ai/pricing";
 import { runStructuredFeature } from "~/server/ai/run-feature";
+import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
+import { liveHouseholdLoan } from "~/server/domains/financial-account/policy/purchaser";
+import {
+  isStoredValueP2pAccount,
+  paymentAppVendorName,
+} from "~/server/domains/financial-transaction/policy/p2p-stored-value";
+import { loadLiveEnrichedAccounts } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import { matchFinanceStandingRule } from "~/server/domains/standing-rules/policy/match-standing-rule";
+import { resolveRawDescription } from "~/server/domains/transaction-import/policy/source-intake-plan";
+import { statementTransactionKind } from "~/server/domains/transaction-import/policy/statement-transaction-kind";
+import { selectedAccountSql } from "~/server/domains/transaction-import/repo/statement-history";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
 export {
@@ -54,6 +67,27 @@ export {
  * books its priced usage instead when the catalog can price it.
  */
 const ESTIMATED_TRIAGE_CALL_COST_MICROS = 1_000;
+
+/** Uncached questions one live funnel run keeps in flight at once. */
+const DEFAULT_TRIAGE_CONCURRENCY = 12;
+
+/**
+ * Estimates reserved by calls still in flight, per shared spend counter, so
+ * concurrent funnel runs that share one counter never launch past the ceiling.
+ */
+const inFlightReservations = new WeakMap<
+  { value: number },
+  { value: number }
+>();
+
+function reservationFor(spent: { value: number }) {
+  let reserved = inFlightReservations.get(spent);
+  if (!reserved) {
+    reserved = { value: 0 };
+    inFlightReservations.set(spent, reserved);
+  }
+  return reserved;
+}
 
 type TriageFeature<T> = AiStructuredFeature<T> & {
   request: (subject: string) => AiChatRequest;
@@ -104,6 +138,12 @@ type TriageFunnelResult<TItem, TResult> = {
   maxCostMicros: number;
   exceedsBudget: boolean;
 };
+
+/** The in-memory key a judge and a page pre-warm share for one question. */
+const triageMemoKey = (
+  feature: { feature: string; promptVersion: string },
+  subject: string,
+) => `${feature.feature}:${feature.promptVersion}:${subject}`;
 
 const answerHash = (
   feature: { feature: string; promptVersion: string },
@@ -192,9 +232,12 @@ function databasePorts(
  * value. The key is the whole question: it is what the model reads and what
  * the stored `Answer` is keyed by, so two items with one key share one
  * answer. `dryRun` places no call and returns the exact unique-key, cached
- * and uncached counts and the estimated spend. A live run calls uncached keys
- * in order until the next estimated call would take `spentCostMicros` past
- * `maxCostMicros`; the rest come back `over_budget`.
+ * and uncached counts and the estimated spend. A live run asks uncached keys
+ * in order, up to `concurrency` at once. Each launch reserves the per-call
+ * estimate on the shared counter until it settles, and a key whose launch
+ * would take spent plus reserved past `maxCostMicros` comes back
+ * `over_budget`. A funding stop starts no further key, lets launched calls
+ * settle (their paid answers are stored), then rethrows.
  */
 export async function runAiTriageFunnel<TItem, TResult>(
   db: Database,
@@ -208,6 +251,8 @@ export async function runAiTriageFunnel<TItem, TResult>(
     spentCostMicros?: { value: number };
     operation?: string;
     runId?: RunId;
+    /** Uncached questions in flight at once; defaults to 12. */
+    concurrency?: number;
   },
   ports: TriageFunnelPorts = databasePorts(db, {
     operation: input.operation ?? input.feature.feature,
@@ -239,40 +284,65 @@ export async function runAiTriageFunnel<TItem, TResult>(
   const estimatedCostMicros =
     uncached.length * ESTIMATED_TRIAGE_CALL_COST_MICROS;
   let paidCalls = 0;
-  for (const { key, hash } of uncached) {
-    if (input.dryRun) {
+  if (input.dryRun) {
+    for (const { key } of uncached)
       answers.set(key, { result: null, source: "dry_run" });
-      continue;
-    }
-    if (spent.value + ESTIMATED_TRIAGE_CALL_COST_MICROS > maxCostMicros) {
-      answers.set(key, { result: null, source: "over_budget" });
-      continue;
-    }
-    try {
+  } else {
+    const reserved = reservationFor(spent);
+    const funding: { stop: WorkDeferredError | null } = { stop: null };
+    const ask = async ({ key, hash }: { key: string; hash: string }) => {
+      if (
+        spent.value + reserved.value + ESTIMATED_TRIAGE_CALL_COST_MICROS >
+        maxCostMicros
+      ) {
+        answers.set(key, { result: null, source: "over_budget" });
+        return;
+      }
+      reserved.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
       paidCalls += 1;
-      const called = await ports.call(feature, key);
-      spent.value += called.costMicros;
-      await ports.writeAnswer({
-        inputHash: hash,
-        feature: feature.feature,
-        promptVersion: feature.promptVersion,
-        output: called.value,
-        model: called.model,
-        tier: feature.tier,
-        costMicros: called.costMicros,
-        runId: input.runId ?? null,
-      });
-      answers.set(key, { result: called.value, source: "model" });
-    } catch (error) {
-      // A funding stop pauses the whole drain; one unusable answer holds only its key.
-      if (error instanceof WorkDeferredError) throw error;
-      spent.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
-      answers.set(key, {
-        result: null,
-        source: "failed",
-        error: getErrorMessage(error),
-      });
-    }
+      try {
+        const called = await ports.call(feature, key);
+        spent.value += called.costMicros;
+        await ports.writeAnswer({
+          inputHash: hash,
+          feature: feature.feature,
+          promptVersion: feature.promptVersion,
+          output: called.value,
+          model: called.model,
+          tier: feature.tier,
+          costMicros: called.costMicros,
+          runId: input.runId ?? null,
+        });
+        answers.set(key, { result: called.value, source: "model" });
+      } catch (error) {
+        // A funding stop pauses the whole drain; one unusable answer holds only its key.
+        if (error instanceof WorkDeferredError) {
+          funding.stop ??= error;
+          return;
+        }
+        spent.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
+        answers.set(key, {
+          result: null,
+          source: "failed",
+          error: getErrorMessage(error),
+        });
+      } finally {
+        reserved.value -= ESTIMATED_TRIAGE_CALL_COST_MICROS;
+      }
+    };
+    let next = 0;
+    const worker = async () => {
+      while (!funding.stop && next < uncached.length)
+        await ask(uncached[next++]!);
+    };
+    const concurrency = Math.max(
+      1,
+      Math.floor(input.concurrency ?? DEFAULT_TRIAGE_CONCURRENCY),
+    );
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, uncached.length) }, worker),
+    );
+    if (funding.stop) throw funding.stop;
   }
 
   return {
@@ -295,16 +365,28 @@ export async function runAiTriageFunnel<TItem, TResult>(
 /**
  * The bank reconciler's model judge: each question runs as a one-item funnel,
  * so it reads and writes the same `Answer` cache and spends from the caller's
- * budget. Null when the budget is spent or the answer failed; the row then
- * stays with a member.
+ * budget. A question already in `prewarmed` (or answered by this judge)
+ * returns from memory with no query and no call. Null when the budget is
+ * spent or the answer failed; the row then stays with a member.
  */
 export function createBankTriageJudge(
   db: Database,
-  context: { runId?: RunId; ports?: TriageFunnelPorts } = {},
+  context: {
+    runId?: RunId;
+    ports?: TriageFunnelPorts;
+    /** Answers `prewarmFinanceTriagePage` read or paid for outside the money lock. */
+    prewarmed?: Map<string, unknown>;
+  } = {},
 ): BankTriageJudge {
+  const memo = context.prewarmed ?? new Map<string, unknown>();
   const ask =
     <T>(feature: TriageFeature<T>) =>
     async (subject: string, budget: BankTriageBudget): Promise<T | null> => {
+      const memoKey = triageMemoKey(feature, subject);
+      if (memo.has(memoKey)) {
+        const remembered = feature.schema.safeParse(memo.get(memoKey));
+        if (remembered.success) return remembered.data;
+      }
       const { items } = await runAiTriageFunnel(
         db,
         {
@@ -317,13 +399,190 @@ export function createBankTriageJudge(
         },
         context.ports,
       );
-      return items[0]?.result ?? null;
+      const result = items[0]?.result ?? null;
+      if (result !== null) memo.set(memoKey, result);
+      return result;
     };
   return {
     statementKind: ask(TRIAGE_STATEMENT_KIND_FEATURE),
     p2pCounterparty: ask(TRIAGE_P2P_COUNTERPARTY_FEATURE),
     duplicate: ask(TRIAGE_DUPLICATE_JUDGE_FEATURE),
   };
+}
+
+/**
+ * Answer the kind and payment-app questions the next drain page will ask,
+ * before its money lock is taken. Reads up to `limit` open, ready, unbooked,
+ * non-zero heads after `after` in the page's own order and selection, keeps
+ * only rows the reconciler would hand the model (resolved non-loan account,
+ * no member kind Decision, no active StandingRule, a kind only the amount's
+ * sign speaks to), then runs both funnels concurrently on the shared budget.
+ * Returns every cached and freshly paid answer keyed for
+ * `createBankTriageJudge`'s `prewarmed`. Rows it misreads simply fall back to
+ * the judge's own funnel under the lock.
+ */
+export async function prewarmFinanceTriagePage(
+  db: Database,
+  input: {
+    accountId?: string | null;
+    from?: string | null;
+    to?: string | null;
+    after?: string | null;
+    standingRules: readonly StandingRuleRecord[];
+    maxCostMicros: number;
+    spentCostMicros: { value: number };
+    runId?: RunId;
+    concurrency?: number;
+    limit?: number;
+  },
+): Promise<Map<string, unknown>> {
+  const prewarmed = new Map<string, unknown>();
+  const roster = await loadLiveEnrichedAccounts(db);
+  const selected = input.accountId
+    ? roster.find((account) => account.shortcode === input.accountId)
+    : null;
+  if (input.accountId && !selected) return prewarmed;
+
+  const assignment = sqlEnumConstant(decisionChannel, "assignment");
+
+  const { rows } = await repositoryQueries(db).execute<{
+    rawDescription: string | null;
+    merchant: string | null;
+    sourceCategory: string | null;
+    providerData: unknown;
+    source: string;
+    amountMinor: string;
+    account: string | null;
+  }>(sql`
+    SELECT r."rawDescription", r.merchant, r."sourceCategory",
+      r."providerData" AS "providerData", r.source,
+      r."providerAmountMinor"::text AS "amountMinor",
+      CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account
+    -- includes-deleted: anchor event lifecycle uses retiredAt.
+    FROM "SourceTransactionRecord" o
+    JOIN "SourceTransactionRecord" r
+      ON r.id = o."currentObservationId"
+     AND r."eventId" = o.id
+     AND ${notDeleted("r")}
+    LEFT JOIN LATERAL (
+      SELECT d.id, d.value, d.kind FROM "Decision" d
+      WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
+        AND d.channel = ${assignment} AND d.slot = 'accountId'
+      ORDER BY d.at DESC, d.id DESC LIMIT 1
+    ) account ON account.kind <> ${sqlEnumConstant(decisionKind, "release")}
+    WHERE o.id = o."eventId"
+      AND o."retiredAt" IS NULL
+      AND o."acceptedTransactionId" IS NULL
+      AND o.disposition = ${sqlEnumConstant(sourceTransactionRecordDisposition, "open")}
+      AND o."reviewState" = ${sqlEnumConstant(sourceOccurrenceReviewState, "ready")}
+      AND o."withdrawnAt" IS NULL
+      AND o."supersededByEventId" IS NULL
+      AND o."replacementObservationId" IS NULL
+      AND r."providerAmountMinor" <> 0
+      ${input.from ? sql`AND r."statementDate" >= ${input.from}::date` : sql``}
+      ${input.to ? sql`AND r."statementDate" <= ${input.to}::date` : sql``}
+      ${selectedAccountSql(selected?.id ?? null)}
+      ${input.after ? sql`AND o.shortcode > ${input.after}` : sql``}
+      AND (SELECT d.kind FROM "Decision" d
+        WHERE d.subject = 'bank:' || o.id
+          AND d.channel = ${sqlEnumConstant(decisionChannel, "rejection")}
+        ORDER BY d.at DESC, d.id DESC LIMIT 1)
+        IS DISTINCT FROM ${sqlEnumConstant(decisionKind, "reject")}
+      AND NOT ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)}
+      AND NOT EXISTS (SELECT 1 FROM "Decision" d
+        WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id, 'sourceTransactionRecord:' || r.id)
+          AND d.channel = ${assignment} AND d.slot = ${"kind"})
+    ORDER BY o.shortcode
+    LIMIT ${input.limit ?? 100}
+  `);
+
+  const kindSubjects: string[] = [];
+  const p2pSubjects: string[] = [];
+  for (const row of rows) {
+    const account = roster.find(
+      (candidate) =>
+        candidate.id === row.account || candidate.shortcode === row.account,
+    );
+    // A household loan reads its movement class first; the model never sees it.
+    if (!account || liveHouseholdLoan(account)) continue;
+    if (input.accountId && account.shortcode !== input.accountId) continue;
+    const amountMinor = -BigInt(row.amountMinor);
+    const accountKind = account.identity.kind;
+    const description = resolveRawDescription(row);
+    const direction = amountMinor > 0n ? "outflow" : "inflow";
+    const rule = matchFinanceStandingRule(input.standingRules, {
+      accountId: account.shortcode,
+      accountKind,
+      source: row.source,
+      direction,
+      descriptor: description,
+      merchant: row.merchant,
+      category: row.sourceCategory,
+    });
+    if (rule) continue;
+    const kind = statementTransactionKind({
+      sourceCategory: row.sourceCategory,
+      accountKind,
+      rawDescription: description,
+      amountMinor,
+      movementClass: "standard",
+    });
+    if (kind.kindSource !== "sign") continue;
+    const names = [
+      account.name,
+      ...account.institutions,
+      ...account.sourceAliases.map((alias) => alias.alias),
+    ];
+    const app = isStoredValueP2pAccount({ kind: accountKind, names })
+      ? paymentAppVendorName(names)
+      : null;
+    if (app)
+      p2pSubjects.push(
+        JSON.stringify({
+          app,
+          direction,
+          amountMinor: amountMinor.toString(),
+          description,
+          merchant: row.merchant,
+          category: row.sourceCategory,
+        }),
+      );
+    else
+      kindSubjects.push(
+        statementKindSubject({
+          rawDescription: description,
+          merchant: row.merchant,
+          sourceCategory: row.sourceCategory,
+          accountKind,
+          amountMinor,
+        }),
+      );
+  }
+
+  const warm = async <T>(feature: TriageFeature<T>, subjects: string[]) => {
+    if (!subjects.length) return;
+    const { items } = await runAiTriageFunnel(db, {
+      feature,
+      items: subjects,
+      keyFor: (subject) => subject,
+      maxCostMicros: input.maxCostMicros,
+      spentCostMicros: input.spentCostMicros,
+      runId: input.runId,
+      concurrency: input.concurrency ?? DEFAULT_TRIAGE_CONCURRENCY,
+    });
+    for (const item of items)
+      if (item.result !== null)
+        prewarmed.set(triageMemoKey(feature, item.key), item.result);
+  };
+  // Both funnels share one counter and its reservations, so neither can
+  // launch past the ceiling; a funding stop rethrows once both settle.
+  const settled = await Promise.allSettled([
+    warm(TRIAGE_STATEMENT_KIND_FEATURE, kindSubjects),
+    warm(TRIAGE_P2P_COUNTERPARTY_FEATURE, p2pSubjects),
+  ]);
+  for (const outcome of settled)
+    if (outcome.status === "rejected") throw outcome.reason;
+  return prewarmed;
 }
 
 /**
