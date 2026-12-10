@@ -244,6 +244,8 @@ const loadCalendarMeals = async (
     db,
     codes.map((row) => row.code),
     Object.keys(calendarMealRead.shape),
+    undefined,
+    { includeFieldReads: true },
   );
   return {
     rows: read.data.map((row) => calendarMealRead.parse(row)),
@@ -280,6 +282,8 @@ const loadCalendarTasks = async (
     db,
     codes.map((row) => row.code),
     Object.keys(calendarTaskRead.shape),
+    undefined,
+    { includeFieldReads: true },
   );
   return {
     rows: read.data.map((row) => calendarTaskRead.parse(row)),
@@ -314,6 +318,8 @@ const loadCalendarExpenses = async (
     db,
     codes.map((row) => row.code),
     Object.keys(calendarExpenseRead.shape),
+    undefined,
+    { includeFieldReads: true },
   );
   return {
     rows: read.data.map((row) => calendarExpenseRead.parse(row)),

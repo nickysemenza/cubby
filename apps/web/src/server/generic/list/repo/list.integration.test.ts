@@ -23,6 +23,7 @@ import {
 } from "~/server/db/schema";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
+import { taskScaffold } from "~/server/domains/task/repo/lookup";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
@@ -408,5 +409,61 @@ describe("declared rollups", () => {
         ["spend", 7.3],
       ]),
     );
+  });
+
+  it("keeps fieldReads opt-in, defaults batch get to stored quality, and chunks large batches", async () => {
+    const created = await Promise.all(
+      Array.from({ length: 105 }, (_, index) =>
+        insertWithShortcode(ctx.db, "task", {
+          name: `Batch Task ${String(index).padStart(3, "0")}`,
+        }),
+      ),
+    );
+    const shortcodes = created.map((row) => row.shortcode);
+    const ids = created.map((row) => row.id);
+
+    const withoutFieldReads = await taskScaffold.get(
+      ctx.db,
+      [shortcodes[0]!],
+      ["id", "name", "dataQuality"],
+    );
+    expect(withoutFieldReads.fieldReads).toBeUndefined();
+    expect(withoutFieldReads.data).toHaveLength(1);
+    const singleQuality = withoutFieldReads.data[0]?.dataQuality as
+      | { status?: string; gaps?: unknown[] }
+      | undefined;
+    expect(singleQuality?.status).toBeDefined();
+    expect(singleQuality?.status).not.toBe("not_assessed");
+
+    // Multi-record batches chunk across >100 rows and merge fieldReads when opted in.
+    const chunked = await taskScaffold.get(
+      ctx.db,
+      shortcodes,
+      ["id", "name", "dataQuality"],
+      undefined,
+      { includeFieldReads: true },
+    );
+    expect(chunked.data).toHaveLength(105);
+    expect(chunked.fieldReads?.size).toBe(105);
+    const batchQuality = chunked.data[0]?.dataQuality as
+      | { status?: string }
+      | undefined;
+    // Unpublished batch rows use stored quality instead of running live checks across N rows.
+    expect(batchQuality?.status).toBe("not_assessed");
+
+    const liveOverride = await taskScaffold.get(
+      ctx.db,
+      shortcodes.slice(0, 2),
+      ["id", "dataQuality"],
+      undefined,
+      { qualitySource: "live" },
+    );
+    expect(liveOverride.data[0]?.dataQuality).toEqual(singleQuality);
+
+    // getByIds chunks too and preserves requested id order.
+    const reversedIds = [...ids].reverse();
+    const byIds = await taskScaffold.getByIds(ctx.db, reversedIds, ["id"]);
+    expect(byIds.fieldReads).toBeUndefined();
+    expect(byIds.data.map((row) => row.id)).toEqual([...shortcodes].reverse());
   });
 });

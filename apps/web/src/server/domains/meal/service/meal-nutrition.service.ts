@@ -78,8 +78,6 @@ export async function getMealNutrition(
     db,
     codes.map((code) => code.toUpperCase()),
     Object.keys(nutritionProduct.shape),
-    undefined,
-    { includeFieldReads: false },
   );
   const products = await batchEnrichWithFood(
     selected.data.map((row) => nutritionProduct.parse(row)),

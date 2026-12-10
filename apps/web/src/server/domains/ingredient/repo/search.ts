@@ -465,8 +465,6 @@ const loadIngredientProducts = async <S extends z.ZodObject>(
     db,
     links.map((link) => link.shortcode),
     Object.keys(schema.shape),
-    undefined,
-    { includeFieldReads: false },
   );
   const byCode = new Map(
     data.map((row) => {

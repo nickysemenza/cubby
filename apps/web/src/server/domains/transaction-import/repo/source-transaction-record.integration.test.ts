@@ -493,6 +493,9 @@ describe("statement row ledger", () => {
       const complete = await sourceTransactionRecordScaffold.get(
         ctx.db,
         expectedFacts.map((row) => row.id),
+        undefined,
+        undefined,
+        { includeFieldReads: true },
       );
       for (const row of expectedFacts) {
         const expectedValues = new Map(Object.entries(row));

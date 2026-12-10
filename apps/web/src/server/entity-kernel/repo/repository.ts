@@ -925,14 +925,18 @@ export function defineRepository<
     ctx,
     ids,
     projection,
-  ) => scaffold.get(ctx.db, ids, projection, readerOf(ctx));
+  ) =>
+    scaffold.get(ctx.db, ids, projection, readerOf(ctx), {
+      includeFieldReads: true,
+    });
   const repository: EntityRepository<E, SchemasFor<E>> = {
     scaffold,
     updatePolicy: spec.updatePolicy,
     listRead,
     read,
     get: async (ctx, id) => {
-      const [row] = (await read(ctx, [id])).data;
+      const [row] = (await scaffold.get(ctx.db, [id], undefined, readerOf(ctx)))
+        .data;
       // SAFETY: the binding's repositoryDetail schema is SchemasFor<E>'s; the
       // generated record widens it to the union across entities.
       return row === undefined

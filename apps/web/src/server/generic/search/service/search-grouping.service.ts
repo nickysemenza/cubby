@@ -585,6 +585,8 @@ async function loadProductPlacements(db: Database, productIds: string[]) {
     db,
     rows.map((row) => row.id),
     [],
+    undefined,
+    { includeFieldReads: true },
   );
   const canonical = await publicFieldEnvelopeRows({
     db,

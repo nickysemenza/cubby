@@ -370,7 +370,13 @@ async function loadSearchDocumentProjections(
       ].filter((key): key is string => key !== undefined && allowed.has(key));
       if (!keys.length) return;
       const shortcodes = group.map((source) => source.shortcode);
-      const read = await binding.repository.scaffold.get(db, shortcodes, keys);
+      const read = await binding.repository.scaffold.get(
+        db,
+        shortcodes,
+        keys,
+        undefined,
+        { includeFieldReads: true },
+      );
       if (read.data.length === 0) return;
       const selected = validateListReadRows(
         binding.repository.scaffold.readSchema,
