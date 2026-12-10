@@ -84,10 +84,43 @@ export const recipeRecomputeAllOut = z.object({
   processed: z.number().int().nonnegative(),
 });
 
+export const DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE = 50;
+export const DRY_RUN_RECOMPUTE_MAX_PAGE_SIZE = 100;
+
+export const recipeDryRunRecomputeTotalsInput = z.strictObject({
+  cursor: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe(
+      "Opaque cursor from the previous page's nextCursor; omit for the first page.",
+    ),
+  pageSize: z
+    .number()
+    .int()
+    .min(1)
+    .max(DRY_RUN_RECOMPUTE_MAX_PAGE_SIZE)
+    .default(DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE)
+    .describe(
+      `Recipes to evaluate in this page (default ${DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE}, max ${DRY_RUN_RECOMPUTE_MAX_PAGE_SIZE}).`,
+    ),
+});
+export type RecipeDryRunRecomputeTotalsInput = z.output<
+  typeof recipeDryRunRecomputeTotalsInput
+>;
+
 export const recipeDryRunRecomputeTotalsOut = z.object({
   wouldChange: z.number().int().nonnegative(),
+  scanned: z.number().int().nonnegative(),
   total: z.number().int().nonnegative(),
+  pageSize: z.number().int().positive(),
+  nextCursor: z.string().min(1).nullable(),
+  changedRecipeIds: z.array(recipeShortcode),
 });
+export type RecipeDryRunRecomputeTotalsOut = z.output<
+  typeof recipeDryRunRecomputeTotalsOut
+>;
 
 export const cookbookFilterFields = {
   ...auditDateFilterFields,

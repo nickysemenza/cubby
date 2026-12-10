@@ -68,6 +68,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { PgColumn, PgAsyncSelect, PgTable } from "drizzle-orm/pg-core";
+import { chunk, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import type { ListFacet } from "~/contracts/entity-list.contract";
@@ -108,7 +109,10 @@ import {
   storedFieldAvailableSql,
   type PageStoredMeta,
 } from "~/server/generic/derived/repo/read";
-import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
+import type {
+  FieldReadContext,
+  PageFieldReadContexts,
+} from "~/server/generic/derived/repo/read-context";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { relatedWhereConditions } from "~/server/generic/entity-links/repo/related-view";
 import type { EvidenceLoader } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
@@ -562,6 +566,29 @@ export const repositoryConnectionRows = (
 /** The canonical list read schema's entity, or null for a non-list entity. */
 const listEntityOf = (entity: Entity): ListEntity | null =>
   listEntities.find((key) => key === entity) ?? null;
+
+/**
+ * Upper bound on ids sent to one `scaffold.get` / `getByIds` / `fieldReads`
+ * query so bulk internal reads never issue giant `IN (...)` clauses or overload
+ * relation/external-id/stock loaders.
+ */
+const SCAFFOLD_GET_CHUNK_SIZE = 100;
+
+type ScaffoldGetOptions = {
+  /**
+   * Hydrate per-row field-authority contexts (`fieldReads`) for envelope
+   * rendering (`publicFieldEnvelopeRows`). Opt-in so `.data`-only callers never
+   * pay for `FieldAssertion` / stored-derived envelope reads.
+   */
+  includeFieldReads?: boolean;
+  /**
+   * Data-quality source when `dataQuality` is in the projection. Defaults to
+   * `"live"` for single-record detail reads and `"stored"` for multi-record
+   * batch reads so bulk callers never trip `loadDataQualities`'s 3s live
+   * statement budget.
+   */
+  qualitySource?: "live" | "stored";
+};
 
 /**
  * `entity`/`table` scope the helpers to one entity's list. Build once per
@@ -1881,15 +1908,17 @@ export function listScaffold<
     /**
      * Live records by public code through the same declared read, with the
      * detail projection by default: no filter compilation, ordering or
-     * count. Absent, foreign and deleted codes are simply missing. Quality
-     * evaluates live, as every record read does.
+     * count. Absent, foreign and deleted codes are simply missing. Single-code
+     * reads evaluate quality live; multi-code batch reads use published quality
+     * and chunk internally at {@link SCAFFOLD_GET_CHUNK_SIZE}.
      */
     async fieldReads(
       db: RepositoryQueryInput,
       codes: readonly string[],
       keys?: readonly string[],
     ): Promise<PageFieldReadContexts> {
-      if (!codes.length) return new Map();
+      const uniqueCodes = uniq(codes);
+      if (!uniqueCodes.length) return new Map();
       const source: PgTable = table;
       const demand = compileReadDemand(entity, keys);
       const tableColumns = getTableColumns(source);
@@ -1923,18 +1952,34 @@ export function listScaffold<
       const selected = Object.fromEntries(
         Object.entries(tableColumns).filter(([key]) => needed.has(key)),
       );
-      const rows = await repositoryQueries(db)
-        .select(selected)
-        .from(source)
-        .where(
-          and(inArray(table.shortcode, [...codes]), scaffold.plan({}).where),
-        );
-      return (
-        await withPageFields(db, entity, rows, () => [], {
-          demand,
-          physicalColumns: new Set(Object.keys(selected)),
-        })
-      ).fieldReads;
+      const physicalColumns = new Set(Object.keys(selected));
+      const readBatch = async (batchCodes: readonly string[]) => {
+        const rows = await repositoryQueries(db)
+          .select(selected)
+          .from(source)
+          .where(
+            and(
+              inArray(table.shortcode, [...batchCodes]),
+              scaffold.plan({}).where,
+            ),
+          );
+        return (
+          await withPageFields(db, entity, rows, () => [], {
+            demand,
+            physicalColumns,
+          })
+        ).fieldReads;
+      };
+      if (uniqueCodes.length <= SCAFFOLD_GET_CHUNK_SIZE) {
+        return readBatch(uniqueCodes);
+      }
+      const merged = new Map<string, FieldReadContext>();
+      for (const batch of chunk(uniqueCodes, SCAFFOLD_GET_CHUNK_SIZE)) {
+        for (const [key, value] of await readBatch(batch)) {
+          merged.set(key, value);
+        }
+      }
+      return merged;
     },
 
     async get(
@@ -1942,70 +1987,102 @@ export function listScaffold<
       codes: readonly string[],
       projection: ListProjection = readPlan().fields.detail,
       reader?: ListReader,
-      { includeFieldReads = true }: { includeFieldReads?: boolean } = {},
+      { includeFieldReads = false, qualitySource }: ScaffoldGetOptions = {},
     ): Promise<{ data: ListReadRow[]; fieldReads?: PageFieldReadContexts }> {
-      if (codes.length === 0) return { data: [] };
+      const uniqueCodes = uniq(codes);
+      if (uniqueCodes.length === 0) return { data: [] };
       const plan = readPlan();
       const demand = compileReadDemand(entity, projection, plan.fields.detail);
-      projection = demand.projection;
-      plan.validate(projection);
-      const context = (
-        await scaffold.context(db, {
-          filters: { ids: [...codes] },
-          projection,
-        })
-      ).withReader(reader);
-      const where = scaffold.plan({ ids: [...codes] }, { context }).where;
-      if (where === undefined) throw new Error("A read needs a WHERE");
-      const selection = readRows(db, context, projection);
-      const rows = selection.load
-        ? await selection.load(where, projection)
-        : await selection.select(
-            { where, orderBy: [], limit: codes.length, offset: 0 },
-            projection,
-          );
-      if (rows.length === 0) return { data: [] };
-      const ids = rows.map((row) => listRowIdSchema.parse(row).id);
+      const resolvedProjection = demand.projection;
+      plan.validate(resolvedProjection);
+      const resolvedQualitySource =
+        qualitySource ?? (uniqueCodes.length <= 1 ? "live" : "stored");
       const storedKeys = [
         ...new Set([
           ...(includeFieldReads ? (demand.facts?.stored ?? []) : []),
-          ...plan.storedKeys(projection, "detail"),
+          ...plan.storedKeys(resolvedProjection, "detail"),
         ]),
       ];
-      const stored = storedKeys.length
-        ? loadStoredDerived(db, entity, ids, storedKeys)
-        : undefined;
-      stored?.catch(() => undefined);
-      const prefetched = plan.prefetch(
-        db,
-        ids,
-        projection,
-        "detail",
-        context,
-        stored,
-      );
-      try {
-        const hydrate = () =>
-          plan.read(
-            db,
-            rows,
-            projection,
-            context,
-            "live",
-            prefetched,
-            "detail",
-          );
-        return includeFieldReads
-          ? await withPageFields(db, entity, rows, hydrate, {
-              stored,
-              demand,
-              physicalColumns: selection.physicalColumns,
-            })
-          : { data: await hydrate() };
-      } finally {
-        await prefetched.abandon();
-        await stored?.catch(() => undefined);
+
+      const readBatch = async (
+        batchCodes: readonly string[],
+      ): Promise<{
+        data: ListReadRow[];
+        fieldReads?: PageFieldReadContexts;
+      }> => {
+        const context = (
+          await scaffold.context(db, {
+            filters: { ids: [...batchCodes] },
+            projection: resolvedProjection,
+          })
+        ).withReader(reader);
+        const where = scaffold.plan(
+          { ids: [...batchCodes] },
+          { context },
+        ).where;
+        if (where === undefined) throw new Error("A read needs a WHERE");
+        const selection = readRows(db, context, resolvedProjection);
+        const rows = selection.load
+          ? await selection.load(where, resolvedProjection)
+          : await selection.select(
+              { where, orderBy: [], limit: batchCodes.length, offset: 0 },
+              resolvedProjection,
+            );
+        if (rows.length === 0) return { data: [] };
+        const ids = rows.map((row) => listRowIdSchema.parse(row).id);
+        const stored = storedKeys.length
+          ? loadStoredDerived(db, entity, ids, storedKeys)
+          : undefined;
+        stored?.catch(() => undefined);
+        const prefetched = plan.prefetch(
+          db,
+          ids,
+          resolvedProjection,
+          "detail",
+          context,
+          stored,
+        );
+        try {
+          const hydrate = () =>
+            plan.read(
+              db,
+              rows,
+              resolvedProjection,
+              context,
+              resolvedQualitySource,
+              prefetched,
+              "detail",
+            );
+          return includeFieldReads
+            ? await withPageFields(db, entity, rows, hydrate, {
+                stored,
+                demand,
+                physicalColumns: selection.physicalColumns,
+              })
+            : { data: await hydrate() };
+        } finally {
+          await prefetched.abandon();
+          await stored?.catch(() => undefined);
+        }
+      };
+
+      if (uniqueCodes.length <= SCAFFOLD_GET_CHUNK_SIZE) {
+        return readBatch(uniqueCodes);
       }
+      const data: ListReadRow[] = [];
+      const fieldReads = includeFieldReads
+        ? new Map<string, FieldReadContext>()
+        : undefined;
+      for (const batch of chunk(uniqueCodes, SCAFFOLD_GET_CHUNK_SIZE)) {
+        const part = await readBatch(batch);
+        data.push(...part.data);
+        if (fieldReads && part.fieldReads) {
+          for (const [key, value] of part.fieldReads) {
+            fieldReads.set(key, value);
+          }
+        }
+      }
+      return fieldReads ? { data, fieldReads } : { data };
     },
 
     /** {@link get} by internal ids, for writers that hold the row they wrote. */
@@ -2014,21 +2091,28 @@ export function listScaffold<
       ids: readonly string[],
       projection?: ListProjection,
       reader?: ListReader,
+      options?: ScaffoldGetOptions,
     ) {
       if (ids.length === 0) return { data: [] };
+      const uniqueIds = uniq(ids);
       // Apply population once in get, with explicit identities rather than default list filters.
-      const codes = await unwrapDb(db)
-        .select({
-          id: sql<string>`${table.id}`,
-          code: sql<string>`${table.shortcode}`,
-        })
-        .from(listTable)
-        .where(inArray(table.id, [...ids]));
+      const codes: Array<{ id: string; code: string }> = [];
+      for (const batch of chunk(uniqueIds, SCAFFOLD_GET_CHUNK_SIZE)) {
+        const found = await unwrapDb(db)
+          .select({
+            id: sql<string>`${table.id}`,
+            code: sql<string>`${table.shortcode}`,
+          })
+          .from(listTable)
+          .where(inArray(table.id, batch));
+        codes.push(...found);
+      }
       const read = await scaffold.get(
         db,
         codes.map((row) => row.code),
         projection,
         reader,
+        options,
       );
       // Rows come back keyed by public id; restore the requested id order.
       const byCode = new Map(

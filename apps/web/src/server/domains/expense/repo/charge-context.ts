@@ -51,6 +51,8 @@ export async function expenseChargeContextWorkflow(
           "vendorName",
           "purchaserId",
         ],
+        undefined,
+        { includeFieldReads: true },
       );
       const row = read.data[0];
       if (!row) return null;

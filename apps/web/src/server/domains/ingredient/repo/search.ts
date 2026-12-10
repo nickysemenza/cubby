@@ -438,7 +438,7 @@ const ingredientProductSummarySchema =
   rawIngredientList.shape.productSummaries.unwrap().element;
 
 /** Each ingredient's live products, read through the requested Product scaffold projection. */
-export const loadIngredientProducts = async <S extends z.ZodObject>(
+const loadIngredientProducts = async <S extends z.ZodObject>(
   db: Database | DrizzleTransaction,
   ids: readonly string[],
   schema: S,
@@ -465,8 +465,6 @@ export const loadIngredientProducts = async <S extends z.ZodObject>(
     db,
     links.map((link) => link.shortcode),
     Object.keys(schema.shape),
-    undefined,
-    { includeFieldReads: false },
   );
   const byCode = new Map(
     data.map((row) => {

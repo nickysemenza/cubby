@@ -13,10 +13,10 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import {
   type IngredientId,
   type IngredientShortcode,
+  parseEntityId,
   type RecipeId,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { RawIngredientWithFoodLean as IngredientWithFoodLeanOut } from "@cubby/schemas/ingredient-raw-read";
 import {
   estimateCoverage,
   hasKnownEstimate,
@@ -24,7 +24,12 @@ import {
   nutrientKey,
   withMacros,
 } from "@cubby/schemas/nutrition";
-import type { RawRecipeGraph as RecipeGraphOut } from "@cubby/schemas/recipe-raw-read";
+import {
+  DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE,
+  DRY_RUN_RECOMPUTE_MAX_PAGE_SIZE,
+  type RecipeDryRunRecomputeTotalsInput,
+  type RecipeDryRunRecomputeTotalsOut,
+} from "@cubby/schemas/recipe";
 import type {
   RecipeCostingExplain,
   RecipeDecisions,
@@ -51,20 +56,23 @@ import {
 } from "~/lib/recipe-graph";
 import type { Database } from "~/server/db";
 import {
-  getIngredientsByIDs,
-  enrichPreparedIngredients,
+  type CostingIngredient,
+  enrichCostingIngredients,
+  getCostingIngredientsByIDs,
+  getCostingIngredientsByIDsLean,
 } from "~/server/domains/ingredient/repo/ingredient-with-food";
-import { getIngredientsByIDsLean } from "~/server/domains/ingredient/repo/search";
 import { enumerateStaleMealRecipeDecisionTotals } from "~/server/domains/meal/repo/decision-totals";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import {
-  getRecipesByIDs,
+  type CostingRecipeGraph,
+  getRecipesForCosting,
   getSubRecipeClosure,
 } from "~/server/domains/recipe/repo/crud";
 import {
   commitRecipeTotals,
   getRecipeTotalsState,
   markRecipesStale,
+  selectActiveRecipeIdPage,
   selectAllActiveRecipeIds,
   selectAllStaleRecipeIds,
 } from "~/server/domains/recipe/repo/totals";
@@ -72,11 +80,19 @@ import type { UsdaFoodBatchPort } from "~/server/domains/usda-food/repo/usda-hel
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
-import {
-  resolveAllPresent,
-  resolveLiveShortcodes,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveAllPresent } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { jsonCursor } from "~/server/lib/json-cursor";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
+
+const dryRunRecomputeCursor = jsonCursor(
+  z.object({
+    afterId: z.uuid().transform((value) => parseEntityId("recipe", value)),
+  }),
+  {
+    prefix: "rcp_dry_run_",
+    invalid: "Invalid recipe dry-run cursor",
+  },
+);
 
 const toRecipeTotals = (totals: CalculateTotalsResult): RecipeTotals =>
   totals.estimates;
@@ -143,7 +159,7 @@ interface RecipeRecomputeDispatchMetadata {
 // An fdc_id lookup miss is transient, not evidence of absent nutrition data.
 const usdaMissesFor = (
   rows: readonly IngredientDataItem[],
-  ingMap: Record<string, IngredientWithFoodLeanOut>,
+  ingMap: Record<string, CostingIngredient>,
 ): { ingredientName: string; productName: string; fdcId: number }[] => {
   const misses: {
     ingredientName: string;
@@ -205,29 +221,23 @@ export class RecipeCostingService {
   async computeStoredTotals(
     ids: RecipeId[],
   ): Promise<Map<string, RecipeTotals | null>> {
-    const recipes = await getRecipesByIDs(this.db, ids);
-    const identities = await resolveLiveShortcodes(
-      this.db,
-      recipes.map((recipe) => recipe.id),
-      "recipe",
-    );
+    const recipes = await getRecipesForCosting(this.db, ids);
     const computed = await this.computeTotals(recipes);
     const result = new Map<string, RecipeTotals | null>(
       ids.map((id) => [id, null]),
     );
     for (const recipe of recipes) {
-      const id = identities.get(recipe.id);
-      if (id) result.set(id, computed.get(recipe.id)?.totals ?? null);
+      result.set(recipe.internalId, computed.get(recipe.id)?.totals ?? null);
     }
     return result;
   }
 
   /** Fingerprint authoritative inputs before provider/WASM work can fail. */
   async prepareRefresh(recipeId: RecipeId) {
-    const recipes = await getRecipesByIDs(this.db, [recipeId]);
+    const recipes = await getRecipesForCosting(this.db, [recipeId]);
     const recipeMap = await getSubRecipeClosure(this.db, recipes);
     const closure = [...recipes, ...Object.values(recipeMap)];
-    const initialIngredients = await getIngredientsByIDsLean(
+    const initialIngredients = await getCostingIngredientsByIDsLean(
       this.db,
       await resolveAllPresent(
         this.db,
@@ -245,7 +255,7 @@ export class RecipeCostingService {
     );
     const derivedSources =
       derivedSourceCodes.length > 0
-        ? await getIngredientsByIDsLean(
+        ? await getCostingIngredientsByIDsLean(
             this.db,
             await resolveAllPresent(this.db, "ingredient", derivedSourceCodes),
           )
@@ -282,7 +292,7 @@ export class RecipeCostingService {
       compute: async (): Promise<RecipeTotals | null> => {
         const recipe = recipes[0];
         if (!recipe) return null;
-        const enriched = await enrichPreparedIngredients(
+        const enriched = await enrichCostingIngredients(
           this.usdaClient,
           ingredients,
         );
@@ -299,8 +309,8 @@ export class RecipeCostingService {
     recipes: RecipeCostingInput[],
     extraDecisions: readonly (RecipeDecisions | null | undefined)[] = [],
   ): Promise<{
-    ingMap: Record<string, IngredientWithFoodLeanOut>;
-    recipeMap: Record<string, RecipeGraphOut>;
+    ingMap: Record<string, CostingIngredient>;
+    recipeMap: Record<string, CostingRecipeGraph>;
   }> {
     return withTrace(
       TraceNames.service("recipeCosting", "loadContext"),
@@ -319,7 +329,7 @@ export class RecipeCostingService {
           Object.keys(recipeMap).length,
         );
         span.setAttribute("ingredient.count", ingredientIds.length);
-        const initialIngredients = await getIngredientsByIDs(
+        const initialIngredients = await getCostingIngredientsByIDs(
           this.db,
           this.usdaClient,
           await resolveAllPresent(this.db, "ingredient", ingredientIds),
@@ -335,7 +345,7 @@ export class RecipeCostingService {
         );
         const derivedSources =
           derivedSourceCodes.length > 0
-            ? await getIngredientsByIDs(
+            ? await getCostingIngredientsByIDs(
                 this.db,
                 this.usdaClient,
                 await resolveAllPresent(
@@ -368,21 +378,14 @@ export class RecipeCostingService {
     if (entries.length === 0) return result;
 
     const distinctIds = uniq(entries.map((entry) => entry.recipeId));
-    const recipes = await getRecipesByIDs(this.db, distinctIds);
-    const identities = await resolveLiveShortcodes(
-      this.db,
-      recipes.map((recipe) => recipe.id),
-      "recipe",
+    const recipes = await getRecipesForCosting(this.db, distinctIds);
+    const byInternalId = new Map<RecipeId, CostingRecipeGraph>(
+      recipes.map((recipe) => [recipe.internalId, recipe]),
     );
-    const byInternalId = new Map<RecipeId, RecipeGraphOut>();
-    for (const recipe of recipes) {
-      const internalId = identities.get(recipe.id);
-      if (internalId) byInternalId.set(internalId, recipe);
-    }
 
     const active: Array<{
       index: number;
-      recipe: RecipeGraphOut;
+      recipe: CostingRecipeGraph;
       decisions: RecipeDecisions;
     }> = [];
     for (const [index, entry] of entries.entries()) {
@@ -491,7 +494,7 @@ export class RecipeCostingService {
    * would resolve it.
    */
   async costingWithContext(recipeId: RecipeId, decisions?: RecipeDecisions) {
-    const [recipe] = await getRecipesByIDs(this.db, [recipeId]);
+    const [recipe] = await getRecipesForCosting(this.db, [recipeId]);
     if (!recipe) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
     const { ingMap, recipeMap } = await this.loadContext(
       [recipe],
@@ -515,7 +518,7 @@ export class RecipeCostingService {
   ): Promise<RecipeCostingExplain> {
     const [state, recipes] = await Promise.all([
       getRecipeTotalsState(this.db, recipeId),
-      getRecipesByIDs(this.db, [recipeId]),
+      getRecipesForCosting(this.db, [recipeId]),
     ]);
     const recipe = recipes[0];
     if (!state || !recipe) {
@@ -653,22 +656,45 @@ export class RecipeCostingService {
     return ids.length;
   }
 
-  async dryRunRecomputeTotals(): Promise<{
-    wouldChange: number;
-    total: number;
-  }> {
+  async dryRunRecomputeTotals(
+    input: Partial<RecipeDryRunRecomputeTotalsInput> = {},
+  ): Promise<RecipeDryRunRecomputeTotalsOut> {
+    const pageSize = Math.min(
+      Math.max(input.pageSize ?? DRY_RUN_RECOMPUTE_DEFAULT_PAGE_SIZE, 1),
+      DRY_RUN_RECOMPUTE_MAX_PAGE_SIZE,
+    );
+    let afterId: RecipeId | undefined;
+    if (input.cursor) {
+      try {
+        afterId = dryRunRecomputeCursor.decode(input.cursor).afterId;
+      } catch (error) {
+        throw createAppError(
+          "INVALID_LIST_INPUT",
+          error instanceof Error
+            ? error.message
+            : "Invalid recipe dry-run cursor",
+        );
+      }
+    }
     return withTrace(
       TraceNames.service("recipeCosting", "dryRunRecomputeTotals"),
       async (span) => {
-        const ids = await selectAllActiveRecipeIds(this.db);
-        const CHUNK = 25;
+        const { ids, total, hasMore } = await selectActiveRecipeIdPage(
+          this.db,
+          { afterId, limit: pageSize },
+        );
+        const CHUNK = 50;
         const chunkCount = Math.ceil(ids.length / CHUNK);
         span.setAttributes({
-          "recipe.total": ids.length,
+          "recipe.total": total,
+          "page.size": pageSize,
+          "page.count": ids.length,
           "chunk.size": CHUNK,
           "chunk.count": chunkCount,
         });
         let wouldChange = 0;
+        let scanned = 0;
+        const changedRecipeIds: RecipeShortcode[] = [];
         for (let i = 0; i < ids.length; i += CHUNK) {
           const chunkIds = ids.slice(i, i + CHUNK);
           await withTrace(
@@ -678,18 +704,37 @@ export class RecipeCostingService {
                 "chunk.index": i / CHUNK,
                 "chunk.recipe_count": chunkIds.length,
               });
-              const recipes = await getRecipesByIDs(this.db, chunkIds);
+              const recipes = await getRecipesForCosting(this.db, chunkIds);
               const totalsMap = await this.computeTotals(recipes);
               for (const r of recipes) {
+                scanned++;
                 const computed = totalsMap.get(r.id);
-                if (computed && totalsDiffer(r.totals, computed.totals))
+                if (computed && totalsDiffer(r.totals, computed.totals)) {
                   wouldChange++;
+                  changedRecipeIds.push(r.id);
+                }
               }
             },
           );
         }
-        span.setAttribute("recipe.would_change", wouldChange);
-        return { wouldChange, total: ids.length };
+        const lastId = ids.at(-1);
+        const nextCursor =
+          hasMore && lastId
+            ? dryRunRecomputeCursor.encode({ afterId: lastId })
+            : null;
+        span.setAttributes({
+          "recipe.scanned": scanned,
+          "recipe.would_change": wouldChange,
+          "page.has_more": nextCursor !== null,
+        });
+        return {
+          wouldChange,
+          scanned,
+          total,
+          pageSize,
+          nextCursor,
+          changedRecipeIds,
+        };
       },
     );
   }

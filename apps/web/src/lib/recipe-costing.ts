@@ -63,7 +63,7 @@ export type RecipeCostingIngredient = Pick<
       "derivedFromIngredientId" | "yieldFactor" | "nutritionMode"
     >
   > & {
-    product: Pick<
+    product: (Pick<
       RawProductWithMappingsAndFood,
       | "id"
       | "price"
@@ -72,7 +72,12 @@ export type RecipeCostingIngredient = Pick<
       | "labelNutrition"
       | "fdc_id"
       | "primaryGtin"
-    >[];
+    > & {
+      pricing?: Pick<
+        RawProductWithMappingsAndFood["pricing"],
+        "effectivePrice"
+      >;
+    })[];
   };
 
 // The costing engine (two-pass totals, consumption model, sub-recipe yield
@@ -348,8 +353,9 @@ export const toWProductInput = (
   p: Pick<
     RawProductWithMappingsAndFood,
     "id" | "price" | "unitMappings" | "food" | "labelNutrition"
-  > &
-    Partial<Pick<RawProductWithMappingsAndFood, "pricing">>,
+  > & {
+    pricing?: Pick<RawProductWithMappingsAndFood["pricing"], "effectivePrice">;
+  },
 ): WProductInput => ({
   id: p.id,
   // Repository computations carry private pricing; client DTOs supply the selected price.

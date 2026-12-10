@@ -24,7 +24,6 @@ import {
   parseShortcodeFor,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { RawRecipeGraph as RecipeGraphOut } from "@cubby/schemas/recipe-raw-read";
 import type {
   DensityQualifier,
   IngredientUsage,
@@ -51,7 +50,8 @@ import {
 } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getInventoryForIngredients } from "~/server/domains/inventory/repo/crud";
 import {
-  getRecipesByIDs,
+  type CostingRecipeGraph,
+  getRecipesForCosting,
   getSubRecipeClosure,
 } from "~/server/domains/recipe/repo/crud";
 import { createAppError } from "~/server/errors/app-error";
@@ -121,7 +121,7 @@ type EvaluatedNeeds = {
   groups: NeedGroup[];
   blocked: BlockedSubRecipe[];
   decisionNodes: DecisionNode[];
-  rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
+  rootsByShortcode: Map<RecipeShortcode, CostingRecipeGraph>;
 };
 
 const aggregatedNeedSources = (group: NeedGroup): AggregatedNeed["sources"] => {
@@ -237,7 +237,7 @@ const recipeIngredientAvailabilityForGroup = (
   };
 };
 
-const toWNeedsRecipe = (recipe: RecipeGraphOut): WNeedsRecipe => ({
+const toWNeedsRecipe = (recipe: CostingRecipeGraph): WNeedsRecipe => ({
   id: recipe.id,
   name: recipe.name,
   recipe_yield: recipe.yield ? toWAmount(recipe.yield) : null,
@@ -304,7 +304,7 @@ type ExpandedInputs = {
   contributions: NeedContribution[];
   blocked: BlockedSubRecipe[];
   decisionNodes: DecisionNode[];
-  rootsByShortcode: Map<RecipeShortcode, RecipeGraphOut>;
+  rootsByShortcode: Map<RecipeShortcode, CostingRecipeGraph>;
   ingMap: Map<IngredientShortcode, AvailabilityIngredient>;
   inventoryByProduct: Map<string, Amount[]>;
 };
@@ -384,7 +384,7 @@ const buildAvailabilityGroupInput = (
 };
 
 const buildRecipeAvailability = (
-  recipe: Pick<RecipeGraphOut, "id" | "name">,
+  recipe: Pick<CostingRecipeGraph, "id" | "name">,
   groups: readonly NeedGroup[],
   blocked: readonly BlockedSubRecipe[],
 ): RecipeAvailability => {
@@ -451,19 +451,16 @@ export class AvailabilityService {
     if (lines.length === 0) return empty;
 
     const distinctRecipeIds = uniq(lines.map((l) => l.recipeId));
-    const roots = await getRecipesByIDs(
+    const roots = await getRecipesForCosting(
       this.db,
       await resolveAllPresent(this.db, "recipe", distinctRecipeIds),
-      { displayImage: false },
     );
     const rootsByShortcode = new Map(roots.map((r) => [r.id, r]));
     if (roots.length === 0) return empty;
 
     // Sub-recipe bodies aren't on the parent (a `recipe` row carries only a
     // pointer + metadata), so the closure has to be fetched before expansion.
-    const closure = await getSubRecipeClosure(this.db, roots, {
-      displayImage: false,
-    });
+    const closure = await getSubRecipeClosure(this.db, roots);
 
     const expanded = expandRecipeNeeds({
       // Only lines whose recipe actually loaded: a deleted recipe is skipped

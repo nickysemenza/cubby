@@ -958,9 +958,18 @@ export const productScaffold = listScaffold<
           },
           { scope: "detail" },
         ),
+        pricing.fields(
+          rawProductList.pick({ pricing: true }),
+          (row, loaded) => {
+            const value = loaded.get(row.id);
+            if (!value)
+              throw new Error("Product pricing binding omitted a selected row");
+            return { pricing: value };
+          },
+          { storedKeys: ["readFacts", "price"] },
+        ),
         stock.fields(
           rawProductList.pick({
-            pricing: true,
             fieldResolutions: true,
             quantityLedger: true,
             quantityVariance: true,
@@ -990,7 +999,6 @@ export const productScaffold = listScaffold<
               pricing,
             );
             return {
-              pricing,
               fieldResolutions,
               quantityLedger,
               quantityVariance: snapshot.quantityVariance,

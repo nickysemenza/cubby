@@ -50,6 +50,7 @@ import { nutritionEstimate } from "@cubby/schemas/nutrition";
 import {
   recipeCooccurrenceInput,
   recipeCookbookScopeInput,
+  recipeDryRunRecomputeTotalsInput,
   recipeDryRunRecomputeTotalsOut,
   recipeGraphListOut,
   recipeIdInput,
@@ -303,8 +304,8 @@ export const recipeContract = defineContract(
     dryRunRecomputeTotals: query({
       exposure: "capability",
       description:
-        "Preview recipes whose derived totals would change under the current calculation rules. This is read-only; use recompute_one only for the reviewed recipe.",
-      input: z.undefined(),
+        "Preview one bounded page of recipes whose derived totals would change under the current calculation rules. Pass nextCursor back as cursor until it is null. This is read-only; use recompute_one only for a reviewed recipe.",
+      input: recipeDryRunRecomputeTotalsInput,
       output: recipeDryRunRecomputeTotalsOut,
       cache: { tags: [["recipe", "dryRun"]] },
     }),
