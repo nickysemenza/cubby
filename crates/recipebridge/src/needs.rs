@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ingredient::unit::{Measure, MeasureKind};
-use ingredient::{DensityQualifier, IngredientUsage, yield_ratio};
+use ingredient::{DensityQualifier, IngredientUsage, classify_usage, yield_ratio};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -23,7 +23,7 @@ use tsify_next::Tsify;
 use wasm_bindgen::prelude::*;
 
 use crate::WAmount;
-use crate::costing::WRowKind;
+use crate::costing::{ComponentSource, WRowKind, plan_for};
 use crate::decisions::{
     PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
     has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
@@ -54,6 +54,12 @@ pub struct WNeedsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub modifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub raw_line: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub section_name: Option<String>,
     /// Optional ingredient lines do not trigger required shortfalls.
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional))]
@@ -661,13 +667,40 @@ impl<'a> Expander<'a> {
 
             match resolved.kind {
                 WRowKind::Ingredient => {
+                    let kept_primary_ingredient =
+                        row.kind == WRowKind::Ingredient && resolved.active_option_index == Some(0);
+                    let effective_usage = match row.usage {
+                        Some(u) if kept_primary_ingredient && u != IngredientUsage::Normal => u,
+                        _ => classify_usage(
+                            &resolved.name,
+                            resolved.modifier.as_deref(),
+                            row.raw_line.as_deref(),
+                            row.section_name.as_deref(),
+                        ),
+                    };
                     // Unmeasured seasonings ("salt to taste", `usage = Seasoning`
                     // with no amount) must not poison salt groups with a
                     // missing-amount entry.
-                    if resolved_amounts.is_empty() && row.usage == Some(IngredientUsage::Seasoning)
+                    if resolved_amounts.is_empty() && effective_usage == IngredientUsage::Seasoning
                     {
                         continue;
                     }
+                    // Unmeasured garnish / pan-grease lines reuse the costing
+                    // consumption model's flat gram estimate (e.g. 5 g garnish,
+                    // 10 g pan grease) instead of poisoning measured groups with
+                    // `missingAmount`.
+                    let need_amount = if resolved_amounts.is_empty() {
+                        match plan_for(effective_usage, false).cost {
+                            ComponentSource::FlatGrams { grams } => Some(WAmount {
+                                value: grams,
+                                unit: "g".to_string(),
+                                upper_value: None,
+                            }),
+                            _ => None,
+                        }
+                    } else {
+                        canonical_w_amount(&resolved_amounts)
+                    };
                     let mut alternate_options = Vec::new();
                     if row.kind == WRowKind::Ingredient && resolved.active_option_index != Some(0) {
                         alternate_options.push(WExpandedNeedOption {
@@ -696,12 +729,12 @@ impl<'a> Expander<'a> {
                     out.needs.push(PartialNeed {
                         ingredient_id: resolved.target_id,
                         name: resolved.name,
-                        amount: canonical_w_amount(&resolved_amounts),
+                        amount: need_amount,
                         line_path: row.id.clone(),
                         active_option_index: resolved.active_option_index.unwrap_or(0),
                         via: Vec::new(),
                         optional: effective_optional,
-                        usage: row.usage,
+                        usage: Some(effective_usage),
                         density_qualifier: resolved.density_qualifier,
                         alternate_options,
                     });

@@ -545,3 +545,71 @@ fn prefers_mass_canonical_amount_for_multi_amount_ingredient() {
     assert_eq!(broth.unit, "cup");
     close(broth.value, 4.0);
 }
+
+#[test]
+fn unmeasured_garnish_pan_grease_and_seasoning_follow_costing_usage_model() {
+    let (needs, blocked) = expand(WNeedsInput {
+        lines: vec![line("curry", 4.0, 0)],
+        recipes: vec![recipe(
+            "curry",
+            None,
+            vec![
+                ingredient_row("ginger", "g", 10.0),
+                WNeedsRow {
+                    id: "r-garnish".into(),
+                    kind: WRowKind::Ingredient,
+                    target_id: "ginger".into(),
+                    name: "ginger".into(),
+                    amounts: vec![],
+                    modifier: Some("cut into matchsticks, to garnish".into()),
+                    raw_line: Some("Ginger matchsticks".into()),
+                    section_name: Some("TO GARNISH".into()),
+                    usage: Some(ingredient::IngredientUsage::Normal),
+                    ..Default::default()
+                },
+                WNeedsRow {
+                    id: "r-pan".into(),
+                    kind: WRowKind::Ingredient,
+                    target_id: "butter".into(),
+                    name: "butter".into(),
+                    amounts: vec![],
+                    modifier: Some("for the pan".into()),
+                    ..Default::default()
+                },
+                WNeedsRow {
+                    id: "r-salt".into(),
+                    kind: WRowKind::Ingredient,
+                    target_id: "salt".into(),
+                    name: "salt".into(),
+                    amounts: vec![],
+                    modifier: Some("to taste".into()),
+                    ..Default::default()
+                },
+            ],
+        )],
+    });
+
+    assert!(blocked.is_empty(), "{blocked:?}");
+    // Measured ginger (10 g * 4 = 40 g) + unmeasured garnish (5 g * 4 = 20 g) — no None entry!
+    let ginger_needs: Vec<f64> = needs
+        .iter()
+        .filter(|n| n.ingredient_id == "ginger")
+        .map(|n| {
+            let amt = n.amount.as_ref().expect("garnish gets flat gram estimate");
+            assert_eq!(amt.unit, "g");
+            amt.value
+        })
+        .collect();
+    assert_eq!(ginger_needs, vec![40.0, 20.0]);
+
+    // Unmeasured pan grease (10 g * 4 = 40 g).
+    let butter = need(&needs, "butter")
+        .amount
+        .as_ref()
+        .expect("pan grease estimate");
+    assert_eq!(butter.unit, "g");
+    close(butter.value, 40.0);
+
+    // Unmeasured seasoning ("salt to taste") is omitted so it never poisons salt groups.
+    assert!(needs.iter().all(|n| n.ingredient_id != "salt"));
+}

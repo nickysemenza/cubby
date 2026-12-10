@@ -325,6 +325,8 @@ const toWNeedsRecipe = (recipe: CostingRecipeGraph): WNeedsRecipe => ({
         amounts: si.amounts.map(toWAmount),
         ...(si.quantity ? { quantity: si.quantity } : {}),
         ...(si.modifier != null ? { modifier: si.modifier } : {}),
+        ...(si.rawLine != null ? { raw_line: si.rawLine } : {}),
+        ...(section.name != null ? { section_name: section.name } : {}),
         optional: si.optional ?? false,
         ...(si.usage ? { usage: si.usage } : {}),
         ...(si.densityQualifier
