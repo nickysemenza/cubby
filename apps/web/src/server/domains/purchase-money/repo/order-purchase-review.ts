@@ -998,7 +998,10 @@ export async function readKeyedOrderTargets(
             AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
         (SELECT upper(so."shopifyOrderId") FROM "ShopOrder" so
           WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
-            AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1))`,
+            AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}) LIMIT 1),
+        (SELECT s."orderId" FROM "Shipment" s
+          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+            AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)} LIMIT 1))`,
     })
     .from(purchase)
     .innerJoin(vendor, eq(vendor.id, purchase.vendorId))
@@ -1012,9 +1015,9 @@ export async function readKeyedOrderTargets(
     .where(
       and(
         eq(purchase.vendorId, input.vendorId),
-        // The printed order id, or a Shop identity (Shopify order id, order
-        // status token) retained on the Purchase or its linked ShopOrder, so
-        // mail citing either converges on the same Purchase.
+        // The printed order id, a Shop identity retained on the Purchase or its
+        // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
+        // Shipment's orderId so mail citing it converges on the same Purchase.
         or(
           vendorOrderIdsSql(purchase.orderId, orderKeys),
           sql`EXISTS (SELECT 1 FROM "EntityExternalId" x
@@ -1024,6 +1027,12 @@ export async function readKeyedOrderTargets(
           sql`EXISTS (SELECT 1 FROM "ShopOrder" so
             WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
               AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}))`,
+          and(
+            isNull(purchase.orderId),
+            sql`EXISTS (SELECT 1 FROM "Shipment" s
+              WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+                AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)})`,
+          ),
         ),
         notDeleted(purchase),
       ),

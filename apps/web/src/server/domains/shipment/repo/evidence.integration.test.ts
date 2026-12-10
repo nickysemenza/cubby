@@ -35,6 +35,7 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { readKeyedOrderTargets } from "~/server/domains/purchase-money/repo/order-purchase-review";
 import { shipmentTrackingReport } from "~/server/domains/shipment/repo/report-shipment";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 import { mergeVendors } from "~/server/domains/vendor/repo/vendor";
@@ -2026,5 +2027,27 @@ describe("Shipment retained evidence", () => {
     const byId = new Map(rows.map((row) => [row.id, row.purchaseId]));
     expect(byId.get(box2.id)).toBe(orderless.id);
     expect(byId.get(unlinkedConflict.id)).toBeNull();
+
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Split Member",
+      kind: "member",
+    });
+    const matched = await readKeyedOrderTargets(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: merchant.id,
+      orderKeys: ["SYN-SPLIT-42"],
+    });
+    expect(matched).toHaveLength(1);
+    expect(matched[0]).toMatchObject({
+      purchaseId: orderless.shortcode,
+      orderId: "SYN-SPLIT-42",
+    });
+    expect(
+      await readKeyedOrderTargets(ctx.db, {
+        ledgerPartyId: party.id,
+        vendorId: merchant.id,
+        orderKeys: ["SYN-CONFLICT-77"],
+      }),
+    ).toEqual([]);
   });
 });

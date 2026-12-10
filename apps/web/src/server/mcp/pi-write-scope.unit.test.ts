@@ -6,7 +6,10 @@ import { shipmentShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
 import type { RetainedShipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vitest";
 
-import { verifyClaimedPackages } from "./pi-write-scope";
+import {
+  verifyClaimedPackages,
+  verifyCommitExistingProductCandidate,
+} from "./pi-write-scope";
 
 const packet = (
   overrides: Partial<RetainedShipmentEvidence> = {},
@@ -69,5 +72,40 @@ describe("Mail import Run package gate", () => {
     expect(() => verifyClaimedPackages([packet()], [])).toThrow(
       /no retained tracking number at this checksum/u,
     );
+  });
+});
+
+describe("Mail import Run commit product candidate gate", () => {
+  it("accepts a Product returned on the prepared line even when claim candidates are empty", () => {
+    expect(() =>
+      verifyCommitExistingProductCandidate({
+        productId: "PRD-SYN1",
+        stableLineId: "line-1",
+        claimCandidates: new Set(),
+        preparedCandidates: [{ productId: "PRD-SYN1" }],
+      }),
+    ).not.toThrow();
+  });
+
+  it("accepts a Product from the claim candidates", () => {
+    expect(() =>
+      verifyCommitExistingProductCandidate({
+        productId: "PRD-SYN2",
+        stableLineId: "line-2",
+        claimCandidates: new Set(["PRD-SYN2"]),
+        preparedCandidates: [],
+      }),
+    ).not.toThrow();
+  });
+
+  it("names the line and Product when refusing an unoffered Product", () => {
+    expect(() =>
+      verifyCommitExistingProductCandidate({
+        productId: "PRD-SYN9",
+        stableLineId: "line-9",
+        claimCandidates: new Set(["PRD-SYN1"]),
+        preparedCandidates: [{ productId: "PRD-SYN2" }],
+      }),
+    ).toThrow(/product PRD-SYN9 for line line-9 is not among/u);
   });
 });
