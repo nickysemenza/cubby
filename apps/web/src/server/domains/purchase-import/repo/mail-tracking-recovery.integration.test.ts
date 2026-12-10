@@ -3,6 +3,8 @@
  * `uncertain` by reconciliation; a feed Email read before its ETA was kept
  * never gains the estimate; the backlog returns an Email it already settled.
  */
+import { createHash } from "node:crypto";
+
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import { eq } from "drizzle-orm";
@@ -71,7 +73,7 @@ describe("carrier-feed recovery", () => {
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: partyId,
       messageId,
-      checksum: messageId.padEnd(64, "0").slice(0, 64),
+      checksum: createHash("sha256").update(messageId).digest("hex"),
       sender: "FedEx Tracking <TrackingUpdates@fedex.com>",
       subject: `Your shipment is on the way ${tracking}`,
       bodyText: `Tracking number ${tracking}\nScheduled delivery: ${printed(eta)}`,

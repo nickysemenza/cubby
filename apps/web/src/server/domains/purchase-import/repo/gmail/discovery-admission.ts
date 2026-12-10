@@ -212,8 +212,11 @@ function parkedAskOwnsScope(
 
 async function readMailboxDiscoveryRuns(
   db: Database,
-  input: { ledgerPartyId: string; mailboxId: string },
+  input: { ledgerPartyId: string; mailboxId: string; now?: Date },
 ): Promise<MailboxDiscoveryRun[]> {
+  const effectiveClock = input.now
+    ? sql`${input.now.toISOString()}::timestamp`
+    : clock;
   const successor = alias(run, "mail_admission_successor");
   const execution = {
     id: sql`${run.id}`,
@@ -232,7 +235,7 @@ async function readMailboxDiscoveryRuns(
       controlled: sql<boolean>`${run.input}->'controlled' IS NOT NULL`,
       memberRequested: runMemberRequestedSql,
       live: sql<boolean>`(${notDeleted(run)} AND ${run.retiredAt} IS NULL AND ${runHasLivePass(execution)})`,
-      admissionReady: sql<boolean>`(${firstStartAtSql(clock, sql`NOT ${runMemberRequestedSql}`)} <= ${clock})`,
+      admissionReady: sql<boolean>`(${firstStartAtSql(effectiveClock, sql`NOT ${runMemberRequestedSql}`)} <= ${effectiveClock})`,
       pageScopedKey: sql<
         string | null
       >`${run.progress}->${mailboxDiscoveryProgress.keyof().enum.page}->>'scopedKey'`,
@@ -395,7 +398,11 @@ function decideAdmission(
  */
 export async function mailDiscoveryAdmission(
   db: Database,
-  input: AdmissionRequest & { ledgerPartyId: string; mailboxId: string },
+  input: AdmissionRequest & {
+    ledgerPartyId: string;
+    mailboxId: string;
+    now?: Date;
+  },
 ): Promise<AdmissionDecision> {
   return decideAdmission(await readMailboxDiscoveryRuns(db, input), input);
 }
@@ -427,10 +434,15 @@ export async function mailDiscoveryActiveConflict(
  */
 export async function mailDiscoveryWaitersToRelease(
   db: Database,
-  input: { ledgerPartyId: string; mailboxId: string; except?: RunId },
+  input: {
+    ledgerPartyId: string;
+    mailboxId: string;
+    except?: RunId;
+    now?: Date;
+  },
 ): Promise<RunId[]> {
   const owners = await readMailboxDiscoveryRuns(db, input);
-  const observedAt = new Date().toISOString();
+  const observedAt = (input.now ?? new Date()).toISOString();
   const waiting = owners.filter(
     (owner) =>
       owner.id !== input.except &&
