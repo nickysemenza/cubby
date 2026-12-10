@@ -1,8 +1,17 @@
+import type {
+  MessageIntakeChannel,
+  MessageIntakeDomain,
+  MessageIntakeEntityRef,
+  MessageIntakeParserStage,
+  MessageIntakeStatus,
+} from "@cubby/schemas/message-intake";
 import type { ParcelSyncMode } from "@cubby/schemas/parcel";
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -81,6 +90,50 @@ export const parcelSyncReceipt = pgTable(
     index("ParcelSyncReceipt_ledgerPartyId_idx").on(
       t.ledgerPartyId,
       t.completedAt,
+    ),
+  ],
+);
+
+/**
+ * One forwarded text through message intake. Only `{ receiptId }` rides the
+ * queue: the body waits in `pendingContent` and is cleared when the receipt
+ * settles. `retainedSnippet` keeps an unmatched or failed domain text for
+ * review; ignored texts keep none. Pruned after 30 days by `retention`.
+ */
+export const messageIntakeReceipt = pgTable(
+  "MessageIntakeReceipt",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    externalKey: text().notNull(),
+    userId: text().notNull(),
+    ledgerPartyId: uuid().notNull(),
+    channel: text().notNull().$type<MessageIntakeChannel>(),
+    sender: text().notNull(),
+    receivedAt: timestamp({ withTimezone: true }).notNull(),
+    status: text().notNull().$type<MessageIntakeStatus>(),
+    domain: text().$type<MessageIntakeDomain>(),
+    parserStage: text().$type<MessageIntakeParserStage>(),
+    entityRefsJson: jsonb()
+      .notNull()
+      .$type<MessageIntakeEntityRef[]>()
+      .default(sql`'[]'::jsonb`),
+    summary: text(),
+    pendingContent: text(),
+    retainedSnippet: text(),
+    error: text(),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp({ withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("MessageIntakeReceipt_externalKey_key").on(t.externalKey),
+    index("MessageIntakeReceipt_createdAt_idx").on(t.createdAt),
+    index("MessageIntakeReceipt_status_createdAt_idx").on(
+      t.status,
+      t.createdAt,
+    ),
+    index("MessageIntakeReceipt_entityRefsJson_gin_idx").using(
+      "gin",
+      sql`${t.entityRefsJson} jsonb_path_ops`,
     ),
   ],
 );

@@ -1,3 +1,4 @@
+import { withMessageIntakeProvenance } from "~/server/domains/message-intake/repo/operator-provenance";
 import { purchaseFinance } from "~/server/domains/purchase/repo/report-dependencies";
 import { purchaseFinancialSettlementReport } from "~/server/domains/purchase/repo/report-purchase-financial-settlement";
 import { purchaseOperatorReport } from "~/server/domains/purchase/repo/report-purchase-operator";
@@ -15,7 +16,13 @@ import {
 import { recordRunsReport } from "~/server/generic/entity-report/repo/records";
 
 export const reportBindings = {
-  "purchase.operator": reportBuilder(purchaseOperatorReport),
+  "purchase.operator": reportBuilder(async (db, code) =>
+    withMessageIntakeProvenance(
+      db,
+      { entity: "purchase", id: code },
+      await purchaseOperatorReport(db, code),
+    ),
+  ),
   "purchase.runs": reportDependency(async (execution) => {
     const party = await execution.read(reportMember);
     const { db } = execution.request;

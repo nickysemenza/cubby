@@ -56,7 +56,7 @@ RETURNS TABLE(first_day date, last_day date) LANGUAGE sql STABLE AS $$
   LEFT JOIN "Email" e ON e.id = c."emailId"
   CROSS JOIN LATERAL (SELECT CASE
     WHEN c.source->>'kind' = 'email' THEN (e."receivedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles')::date
-    WHEN c.source->>'kind' = 'sms_export' THEN shipment_event_day(jsonb_build_object('time', c.source->'sentAt'))
+    WHEN c.source->>'kind' IN ('sms_export', 'sms_message') THEN shipment_event_day(jsonb_build_object('time', c.source->'sentAt'))
     END AS day) n
   WHERE o."shipmentId" = p_id AND o."supersededById" IS NULL
 $$;

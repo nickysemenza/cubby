@@ -427,6 +427,7 @@ package final class AppModel {
             await syncDeviceParticipation()
             await PhotoImportNotificationCoordinator.shared.resumeRegistration()
             storedLibraryMetadataSync?.setSignedIn(true)
+            Task { await syncMessageIntake() }
             if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey)
             {
                 Task { await startAutomaticPhotoMatching() }
@@ -520,8 +521,31 @@ package final class AppModel {
         await syncDeviceParticipation()
         await PhotoImportNotificationCoordinator.shared.resumeRegistration()
         storedLibraryMetadataSync?.setSignedIn(true)
+        Task { await syncMessageIntake() }
         if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
             Task { await startAutomaticPhotoMatching() }
+        }
+    }
+
+    /// Refreshes the cached message cues and sends texts the Send Message to Cubby automation
+    /// queued while the phone was offline or signed out. Runs at sign-in, on foreground and when
+    /// the network returns.
+    package func syncMessageIntake() async {
+        guard phase == .signedIn else { return }
+        let client = client
+        do {
+            try await MessageIntakeRulesStore.refresh(using: client)
+        } catch {
+            Diagnostics.report(error, context: "imports.messageIntakeRules")
+        }
+        guard let store = PendingMessageIntakeStore.shared else { return }
+        do {
+            try await store.flush { item in
+                _ = try await client.forwardMessage(
+                    sender: item.sender, content: item.content, receivedAt: item.receivedAt)
+            }
+        } catch {
+            Diagnostics.report(error, context: "imports.ingestMessage.flush")
         }
     }
 

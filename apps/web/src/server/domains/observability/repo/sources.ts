@@ -15,6 +15,7 @@ import {
   run,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
+import { readMessageIntakeTimeline } from "~/server/domains/message-intake/repo/receipt-queries";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 
 import {
@@ -221,6 +222,7 @@ export async function readSourcesOverview(
   const coverageCalendar = await readCoverageCalendar(db);
   const shop = await shopTimeline(db, gate);
   const parcel = await parcelTimeline(db, ports.parcelAccount);
+  const messageIntakeTimeline = await readMessageIntakeTimeline(db);
   const purchaseConvergence = await readConvergence(db);
   const orderRecoveryInbox = await readRecovery(db);
   const bankBalanceSheet = await readBankBalanceSheet(db);
@@ -232,6 +234,7 @@ export async function readSourcesOverview(
     coverageCalendar,
     shopTimeline: shop,
     parcelTimeline: parcel,
+    messageIntakeTimeline,
     providerGates,
     purchaseConvergence,
     orderRecoveryInbox,

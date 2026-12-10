@@ -1,0 +1,359 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type { IngestMessageInput } from "@cubby/schemas/message-intake";
+import type { ShipmentEvidence } from "@cubby/schemas/shipment-evidence";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vitest";
+
+import { getDb } from "~/server/db/helpers/core";
+import {
+  meal,
+  messageIntakeReceipt,
+  purchase,
+  shipment,
+  shipmentSourceCapture,
+  vendor,
+} from "~/server/db/schema";
+import { memberImportWorld } from "~/server/domains/purchase-import/operations/order-import.fixtures";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
+
+import { messageIntakeOperatorReport } from "../repo/operator-provenance";
+import { messageIntakeOperatorBlock } from "../repo/report-message-intake";
+import { ingestMessage } from "./ingest-message";
+import type { MessageIntakeDeps } from "./process-message-job";
+import type { ToastReceiptDeps } from "./toast-receipt-handler";
+
+// All senders, numbers, merchants and links below are synthetic.
+const NOW = new Date("2026-07-15T23:30:00Z"); // 16:30 in Los Angeles
+const TRACKING = "1Z999AA10123456784";
+
+const message = (
+  content: string,
+  overrides: Partial<IngestMessageInput> = {},
+): IngestMessageInput => ({
+  channel: "sms",
+  sender: "12345",
+  content,
+  receivedAt: "2026-07-15T16:00:00-07:00",
+  hint: "auto",
+  dryRun: false,
+  ...overrides,
+});
+
+const TOAST_PAGE = `
+# Synthetic Noodle House
+123 Example St
+Check #42
+7/15/2026 12:15 PM
+Dine In
+| 2 x Synthetic Dumplings | $14.00 |
+| Synthetic Noodle Bowl | $16.50 |
+| Subtotal | $30.50 |
+| Tax | $2.76 |
+| Tip | $5.00 |
+| Total | $38.26 |
+| Visa 4242 | $38.26 |
+`;
+
+const fetchPage =
+  (markdown: string): NonNullable<ToastReceiptDeps["fetchPage"]> =>
+  async (url) =>
+    ({
+      outcome: "ok",
+      url,
+      finalUrl: url,
+      title: "Receipt",
+      markdown,
+      source: "fetch",
+      status: 200,
+      truncated: false,
+      browserMsUsed: 0,
+    }) as Awaited<ReturnType<NonNullable<ToastReceiptDeps["fetchPage"]>>>;
+
+/** Inline processing, no network, no model. */
+const deps = (extra: Partial<MessageIntakeDeps> = {}): MessageIntakeDeps => ({
+  enqueue: async () => false,
+  now: () => NOW,
+  extractors: {
+    sms: async () => {
+      throw new Error("No model in tests.");
+    },
+    toast: async () => {
+      throw new Error("No model in tests.");
+    },
+  },
+  ...extra,
+});
+
+const incoming = (key: string): ShipmentEvidence => ({
+  shipmentId: null,
+  sourceShipmentKey: key,
+  distinctPackageEvidence: null,
+  carrierId: null,
+  carrierName: "UPS",
+  trackingNumber: null,
+  extraTrackingNumbers: [],
+  purpose: "incoming",
+  observations: [
+    {
+      sourceEventKey: `${key}-shipped`,
+      kind: "vendor_shipped",
+      timeBasis: "stated_event",
+      time: { kind: "instant", value: "2026-07-13T18:00:00Z" },
+      rawStatus: "Synthetic shipped",
+      location: null,
+      carrierId: null,
+      carrierName: "UPS",
+      trackingNumber: null,
+    },
+  ],
+});
+
+describe("imports.ingestMessage", () => {
+  const ctx = withTestDb();
+
+  const member = async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    return { userId: ctx.actor.userId, ledgerPartyId: party.id };
+  };
+  const receipts = () => getDb(ctx.db).select().from(messageIntakeReceipt);
+
+  it("dry runs write nothing", async () => {
+    const who = await member();
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message(`UPS: Your package ${TRACKING} was delivered today at 2:14 PM.`, {
+        dryRun: true,
+      }),
+      deps(),
+    );
+    expect(result).toMatchObject({
+      status: "recorded",
+      dryRun: true,
+      receiptId: null,
+      parserStage: "deterministic",
+    });
+    expect(result.preview).toContain(TRACKING);
+    expect(await receipts()).toHaveLength(0);
+    expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(0);
+  });
+
+  it("records a carrier text inline once per day and reports it on the Shipment", async () => {
+    const who = await member();
+    const text = `UPS: Your package ${TRACKING} was delivered today at 2:14 PM.`;
+    const first = await ingestMessage(ctx.db, who, message(text), deps());
+    expect(first).toMatchObject({
+      status: "recorded",
+      domain: "shipment",
+      parserStage: "deterministic",
+    });
+    const ref = first.entityRefs.find((entry) => entry.entity === "shipment");
+    expect(ref).toBeDefined();
+
+    // Same sender, same body, later the same household day: the offline flush.
+    const again = await ingestMessage(
+      ctx.db,
+      who,
+      message(`  ${text}  `, { receivedAt: "2026-07-15T16:20:00-07:00" }),
+      deps(),
+    );
+    expect(again).toMatchObject({
+      status: "duplicate",
+      receiptId: first.receiptId,
+    });
+    expect(await receipts()).toHaveLength(1);
+
+    const captures = await getDb(ctx.db).select().from(shipmentSourceCapture);
+    expect(captures).toHaveLength(1);
+    expect(captures[0]?.sourceKey).toMatch(/^sms_message:/u);
+
+    const [row] = await receipts();
+    expect(row).toMatchObject({ status: "recorded", pendingContent: null });
+
+    const block = await messageIntakeOperatorBlock(ctx.db, ref!);
+    expect(block?.health).not.toBe("warning");
+    expect(block?.block).toMatchObject({ key: "operator:message-intake" });
+  });
+
+  it("drops verification codes without keeping their text", async () => {
+    const who = await member();
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message("Your verification code is 123456. Do not share it."),
+      deps(),
+    );
+    expect(result.status).toBe("ignored");
+    const [row] = await receipts();
+    expect(row).toMatchObject({
+      status: "ignored",
+      pendingContent: null,
+      retainedSnippet: null,
+    });
+  });
+
+  it("refuses an inline SMS capture from an unattended Run", async () => {
+    await member();
+    const runActor = {
+      ...ctx.actor,
+      runId: "00000000-0000-4000-8000-000000000001",
+    } as ActorContext;
+    await expect(
+      recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "sms_message",
+            externalKey: "synthetic-key",
+            sender: "12345",
+            sentAt: { kind: "instant", value: "2026-07-15T23:00:00Z" },
+            capturedAt: "2026-07-15T23:00:00Z",
+            content: `UPS: ${TRACKING} delivered`,
+          },
+          purchaseId: null,
+          shipments: [{ ...incoming("run"), trackingNumber: TRACKING }],
+        },
+        runActor,
+      ),
+    ).rejects.toThrow(/interactive shipment captures/u);
+  });
+
+  it("attaches a trackingless text only to its one matching Shipment", async () => {
+    const who = await member();
+    const seed = async (key: string, orderId: string) => {
+      const created = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: "https://tracking.example/package",
+            externalKey: key,
+            capturedAt: "2026-07-14T09:00:00Z",
+            content: `Synthetic tracking evidence ${key}`,
+          },
+          purchaseId: null,
+          shipments: [
+            {
+              ...incoming(key),
+              carrierName: null,
+              trackingNumber: `SYNTHETIC-${key.toUpperCase()}`,
+              observations: incoming(key).observations.map((observation) => ({
+                ...observation,
+                carrierName: null,
+              })),
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      const code = created.shipmentIds[0]!;
+      await updateShipmentWhere(
+        ctx.db,
+        { orderId },
+        eq(shipment.shortcode, code),
+      );
+      return code;
+    };
+    const only = await seed("one", "SYN-1001");
+    await seed("twin-a", "SYN-2002");
+    await seed("twin-b", "SYN-2002");
+
+    const matched = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: A package for order #SYN-1001 was delivered today at 1:05 PM.",
+      ),
+      deps(),
+    );
+    expect(matched.status).toBe("recorded");
+    expect(matched.entityRefs).toContainEqual({ entity: "shipment", id: only });
+
+    const ambiguous = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: A package for order #SYN-2002 was delivered today at 1:10 PM.",
+      ),
+      deps(),
+    );
+    expect(ambiguous.status).toBe("unmatched");
+    expect(ambiguous.candidates).toHaveLength(2);
+
+    const missing = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: A package for order #SYN-3003 was delivered today at 1:15 PM.",
+      ),
+      deps(),
+    );
+    expect(missing).toMatchObject({ status: "unmatched", candidates: [] });
+
+    const kept = (await receipts()).filter((row) => row.status === "unmatched");
+    expect(kept).toHaveLength(2);
+    for (const row of kept) {
+      expect(row.pendingContent).toBeNull();
+      expect(row.retainedSnippet).toContain("SYN-");
+    }
+  });
+
+  it("books a Toast receipt as a Vendor, Purchase and Meal", async () => {
+    const who = await member();
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "Thanks for dining with us! https://www.toasttab.com/receipts/synthetic-token-1",
+        { sender: "Synthetic Noodle House" },
+      ),
+      deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+    );
+    expect(result).toMatchObject({ status: "recorded", domain: "receipt" });
+    const entities = result.entityRefs.map((ref) => ref.entity).sort();
+    expect(entities).toEqual(["meal", "purchase", "vendor"]);
+
+    const [restaurant] = await getDb(ctx.db)
+      .select()
+      .from(vendor)
+      .where(eq(vendor.name, "Synthetic Noodle House"));
+    expect(restaurant?.aliases).toContain("TST* Synthetic Noodle House");
+    const purchases = await getDb(ctx.db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.vendorId, restaurant!.id));
+    expect(purchases).toHaveLength(1);
+    const meals = await getDb(ctx.db).select().from(meal);
+    expect(meals).toHaveLength(1);
+    expect(meals[0]).toMatchObject({
+      date: "2026-07-15",
+      mealType: "lunch",
+      mealKind: "eating_out",
+    });
+
+    const [row] = await receipts();
+    expect(row).toMatchObject({ status: "recorded", pendingContent: null });
+
+    const mealRef = result.entityRefs.find((ref) => ref.entity === "meal")!;
+    const report = await messageIntakeOperatorReport(ctx.db, mealRef);
+    expect(report.blocks).not.toHaveLength(0);
+  });
+
+  it("fails a Toast receipt whose totals do not conserve cents", async () => {
+    const who = await member();
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message("Receipt: https://www.toasttab.com/receipts/synthetic-token-2"),
+      deps({
+        fetchPage: fetchPage(TOAST_PAGE.replaceAll("$38.26", "$39.26")),
+      }),
+    );
+    expect(result.status).toBe("failed");
+    expect(await getDb(ctx.db).select().from(meal)).toHaveLength(0);
+    const [row] = await receipts();
+    expect(row?.retainedSnippet).toContain("toasttab.com/receipts");
+  });
+});

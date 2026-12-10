@@ -15,6 +15,7 @@ export const webFetchCaller = z.enum([
   "tracking_api",
   "shop_mcp",
   "admin_test",
+  "receipt_page",
 ]);
 export type WebFetchCaller = z.infer<typeof webFetchCaller>;
 

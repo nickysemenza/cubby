@@ -545,27 +545,31 @@ export async function retainSourceCapture(
         "Unattended mail processing cannot submit interactive shipment captures.",
       );
     assertNotFuture("capturedAt", source.capturedAt);
-    if (source.kind === "sms_export" && source.sentAt.kind === "instant")
-      assertNotFuture("sentAt", source.sentAt.value);
+    const sms =
+      source.kind === "sms_export" || source.kind === "sms_message"
+        ? source
+        : null;
+    if (sms && sms.sentAt.kind === "instant")
+      assertNotFuture("sentAt", sms.sentAt.value);
     sourceKey =
       source.kind === "tracking_page"
         ? `tracking_page:${actor.userId}:${source.url}:${source.externalKey}`
-        : `sms_export:${actor.userId}:${source.externalKey}`;
+        : `${source.kind}:${actor.userId}:${source.externalKey}`;
     checksum = await sha256Hex(
-      source.kind === "sms_export"
+      sms
         ? canonical({
-            sender: source.sender,
-            sentAt: source.sentAt,
-            content: source.content,
+            sender: sms.sender,
+            sentAt: sms.sentAt,
+            content: sms.content,
           })
         : source.content,
     );
-    if (source.kind === "sms_export") {
+    if (sms) {
       notificationDate =
-        source.sentAt.kind === "instant"
-          ? householdLocalDate(new Date(source.sentAt.value))
-          : source.sentAt.kind === "date" || source.sentAt.kind === "local"
-            ? source.sentAt.value.slice(0, 10)
+        sms.sentAt.kind === "instant"
+          ? householdLocalDate(new Date(sms.sentAt.value))
+          : sms.sentAt.kind === "date" || sms.sentAt.kind === "local"
+            ? sms.sentAt.value.slice(0, 10)
             : null;
       const prior = await getDb(db)
         .select({ checksum: shipmentSourceCapture.checksum })
@@ -574,7 +578,7 @@ export async function retainSourceCapture(
         .limit(1);
       if (prior[0] && prior[0].checksum !== checksum)
         return constraintViolation(
-          "The exported SMS source changed; review its original instead of replacing it.",
+          "The retained SMS source changed; review its original instead of replacing it.",
         );
     }
   }
@@ -1926,7 +1930,8 @@ async function admitAndWriteShipment(
               ),
               purpose:
                 packet.purpose === "unknown" &&
-                input.source.kind === "sms_export"
+                (input.source.kind === "sms_export" ||
+                  input.source.kind === "sms_message")
                   ? ("incoming" as const)
                   : packet.purpose,
             },

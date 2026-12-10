@@ -57,7 +57,7 @@ domain owns its own.
 | Entity                    | What it traces                                                                                     | Commands                                                                  |
 | ------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `email`                   | Fetched → signals and unwrapped links → classified → fast path or import → settled; refusal reason | Reprocess email, Reclassify, Fetch tracking links, Dismiss non-actionable |
-| `shipment`                | Delivery state, tracking sources, carrier recognition, tracking pages, items in the box            | Fetch tracking links now                                                  |
+| `shipment`                | Delivery state, tracking sources, carrier recognition, tracking pages, items in the box, texts     | Fetch tracking links now                                                  |
 | `shopOrder`               | Raw against derived delivery status, sync Runs, rate-limit gates, parcels                          | Sync Shop now                                                             |
 | `purchase`                | Money conservation (stated total, expenses, settlements), sources by authority, delivery           |                                                                           |
 | `financialTransaction`    | Provider claims, account mapping, transfer pair, allocations, settlement candidates                |                                                                           |
@@ -66,6 +66,11 @@ domain owns its own.
 | `image`                   | R2 integrity, decode, metadata, photo embedding, processing jobs and events, attachments           | Retry failed processing                                                   |
 | `recipe`                  | Import source, ingredient-line parse trace, how fresh the nutrition totals are                     |                                                                           |
 | `vendor`                  | Order senders with classification hits and misses, browser domains, website and logo               | Fetch or refresh logo                                                     |
+| `meal`                    | The forwarded receipt text (message intake) that logged it                                         |                                                                           |
+
+Shipments, Purchases and Meals a forwarded text wrote also show a **Message
+intake** block: each `MessageIntakeReceipt` naming the record, its parser and
+any error (`message-intake/repo/operator-provenance.ts`).
 
 Commands run existing operations. An operation needs `command` metadata in its
 contract before a report can offer it.

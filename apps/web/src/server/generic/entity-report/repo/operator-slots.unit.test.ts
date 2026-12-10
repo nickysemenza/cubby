@@ -22,6 +22,7 @@ const DEEP_INSPECTORS = [
   "image",
   "recipe",
   "vendor",
+  "meal",
 ] as const;
 
 describe("operator slots", () => {
