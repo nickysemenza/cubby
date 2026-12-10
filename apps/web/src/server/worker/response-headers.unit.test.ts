@@ -4,7 +4,7 @@ import {
   withHtmlNoCache,
   withRequestId,
   withResponseDiagnostics,
-} from "./http-cache";
+} from "./response-headers";
 
 describe("withHtmlNoCache", () => {
   it("decorates HTML while preserving the streamed response metadata", async () => {

@@ -3,8 +3,8 @@ import {
   type RequestMiddlewareAfterServer,
 } from "@tanstack/react-start";
 
-import { withRequestId } from "~/lib/http-cache";
 import { getRequestId } from "~/server/observability/tracing";
+import { withRequestId } from "~/server/worker/response-headers";
 
 export function privateServerFunctionResponse(
   handlerType: string,
