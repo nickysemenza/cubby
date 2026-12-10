@@ -36,12 +36,10 @@ import {
   type RawProjectListItemOut,
 } from "@cubby/schemas/work-raw-read";
 import { and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import { groupForest } from "~/lib/forest";
 import type { Database } from "~/server/db";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
+import { getDb } from "~/server/db/helpers/core";
 import { project } from "~/server/db/schema";
 
 import { projectScaffold } from "./lookup";
@@ -78,21 +76,18 @@ export const projectTreePage = async (
   });
   const whereClause = projectScaffold.where(filters, { context });
   const orderByArray = projectScaffold.orderBy(sorts, {}, filters, context);
-  // The full matching set, ordered but unpaginated — ids only. Run through
-  // RQB (not `select().from(project)`) because the effective-start ORDER BY is
-  // `sql.raw` with the `"project"` alias spelled out by hand, and only the
-  // relational builder aliases the root table that way. See the comment on
-  // `effectiveStartSortSql` in lookup.ts.
+  // The full matching set, ordered but unpaginated — ids only. The scaffold's
+  // where/order SQL is the same the paginated list applies to
+  // `select().from(project)`.
   //
   // The footer sum is independent of root selection, so it runs alongside
   // this scan rather than after it.
   const [matchingRows, sums] = await Promise.all([
-    getRelationalDb(db).query.project.findMany({
-      columns: { id: true, parentProjectId: true },
-      where: { RAW: (table: PgTable) => relationalSql(table, whereClause) },
-      orderBy: (table: PgTable) =>
-        [orderByArray].flat().map((value) => relationalSql(table, value)),
-    }),
+    getDb(db)
+      .select({ id: project.id, parentProjectId: project.parentProjectId })
+      .from(project)
+      .where(whereClause)
+      .orderBy(...[orderByArray].flat()),
     projectScaffold
       .totals(db, filters, context)
       .then((totals) => ({ costEstimate: totals?.costEstimate ?? 0 })),
@@ -125,15 +120,11 @@ export const projectTreePage = async (
 
   // `whereClause` is re-applied on top of the id set: the closure is only ever
   // allowed to NARROW the matching set, never widen it.
-  const rows = await getRelationalDb(db).query.project.findMany({
-    columns: { id: true },
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(inArray(project.id, [...keep]), whereClause)),
-    },
-    orderBy: (table: PgTable) =>
-      [orderByArray].flat().map((value) => relationalSql(table, value)),
-  });
+  const rows = await getDb(db)
+    .select({ id: project.id })
+    .from(project)
+    .where(and(inArray(project.id, [...keep]), whereClause))
+    .orderBy(...[orderByArray].flat());
 
   return {
     data: (

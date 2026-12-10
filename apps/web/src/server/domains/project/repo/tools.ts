@@ -681,16 +681,11 @@ async function preflightAttachProjectResources(
 ): Promise<RelationPreflight> {
   const requested = uniq([...productIds]);
   const { rows, codeById } = await loadRelationProducts(dbc, requested);
-  const liveProject = await getRelationalDb(dbc).query.project.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(project.id, projectId), notDeleted(project)),
-        ),
-    },
-    columns: { id: true },
-  });
+  const [liveProject] = await dbc
+    .select({ id: project.id })
+    .from(project)
+    .where(and(eq(project.id, projectId), notDeleted(project)))
+    .limit(1);
   const alreadyLive = await liveResourceProductIds(dbc, projectId, requested);
   const byId = new Map(rows.map((row) => [row.id, row]));
   return {
@@ -1063,13 +1058,10 @@ async function liveProjectCodes(
       .filter((row) => row.productId === productId)
       .map((row) => row.projectId);
     if (projectIds.length === 0) return [];
-    const rows = await getRelationalDb(tx).query.project.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, inArray(project.id, projectIds)),
-      },
-      columns: { shortcode: true },
-    });
+    const rows = await tx
+      .select({ shortcode: project.shortcode })
+      .from(project)
+      .where(inArray(project.id, projectIds));
     return rows.map((row) => row.shortcode).sort();
   }
   const rows = await tx
@@ -1086,16 +1078,11 @@ async function assertReusableResource(
   productId: ProductId,
   role: string,
 ): Promise<{ shortcode: string }> {
-  const row = await getRelationalDb(dbc).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(product.id, productId), notDeleted(product)),
-        ),
-    },
-    columns: { shortcode: true, categoryId: true },
-  });
+  const [row] = await dbc
+    .select({ shortcode: product.shortcode, categoryId: product.categoryId })
+    .from(product)
+    .where(and(eq(product.id, productId), notDeleted(product)))
+    .limit(1);
   if (!row) {
     throw createAppError(
       "PRODUCT_NOT_FOUND",

@@ -696,6 +696,16 @@
       }
     },
     {
+      "files": [
+        "apps/web/src/server/**/*.ts",
+        "apps/web/tests/**/*.ts",
+        "apps/web/tooling/**/*.ts"
+      ],
+      "rules": {
+        "cubby/no-flat-rqb-query": "error"
+      }
+    },
+    {
       "files": ["apps/web/src/server/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",

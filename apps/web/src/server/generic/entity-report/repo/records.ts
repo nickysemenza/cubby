@@ -307,16 +307,15 @@ export const ingredientRecipeUsagesReport = async (
   code: string,
 ) => {
   const id = await resolveOrThrow(db, "ingredient", code);
-  const row = await getRelationalDb(db).query.ingredient.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(ingredient.id, id), notDeleted(ingredient)),
-        ),
-    },
-    columns: { id: true, name: true, aliases: true },
-  });
+  const [row] = await getDb(db)
+    .select({
+      id: ingredient.id,
+      name: ingredient.name,
+      aliases: ingredient.aliases,
+    })
+    .from(ingredient)
+    .where(and(eq(ingredient.id, id), notDeleted(ingredient)))
+    .limit(1);
   if (!row) return records([], "Not used in any recipes yet.");
   return recipeUsagesReport(db, row);
 };

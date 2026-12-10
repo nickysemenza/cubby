@@ -500,16 +500,10 @@ export const findLinkedProductIds = async (
   db: Database,
   ingredientId: IngredientId,
 ): Promise<ProductId[]> => {
-  const linked = await getRelationalDb(db).query.product.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(product.ingredientId, ingredientId), notDeleted(product)),
-        ),
-    },
-    columns: { id: true },
-  });
+  const linked = await getDb(db)
+    .select({ id: product.id })
+    .from(product)
+    .where(and(eq(product.ingredientId, ingredientId), notDeleted(product)));
   return linked.map((p) => p.id);
 };
 

@@ -128,19 +128,19 @@ const validatePlantingSource = async (
   sourceProductId: string | null,
 ): Promise<void> => {
   if (!sourceProductId) return;
-  const source = await getRelationalDb(db).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(product.id, parseEntityId("product", sourceProductId)),
-            notDeleted(product),
-          ),
-        ),
-    },
-    columns: { categoryId: true, growsPlantId: true },
-  });
+  const [source] = await unwrapDb(db)
+    .select({
+      categoryId: product.categoryId,
+      growsPlantId: product.growsPlantId,
+    })
+    .from(product)
+    .where(
+      and(
+        eq(product.id, parseEntityId("product", sourceProductId)),
+        notDeleted(product),
+      ),
+    )
+    .limit(1);
   if (!source) return;
   if (
     !isPlantingSourceFeature(await getCategoryFeature(db, source.categoryId))
@@ -588,15 +588,11 @@ export const updatePlanting = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const result = await withTransaction(db, async (tx) => {
-      const before = await getRelationalDb(tx).query.planting.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(eq(planting.id, id), notDeleted(planting)),
-            ),
-        },
-      });
+      const [before] = await tx
+        .select()
+        .from(planting)
+        .where(and(eq(planting.id, id), notDeleted(planting)))
+        .limit(1);
       if (!before) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -714,15 +710,11 @@ export const updateGardenEntry = defineMutationWriter({
     actor: ActorContext,
   ) =>
     withTransaction(db, async (tx) => {
-      const before = await getRelationalDb(tx).query.gardenEntry.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(eq(gardenEntry.id, id), notDeleted(gardenEntry)),
-            ),
-        },
-      });
+      const [before] = await tx
+        .select()
+        .from(gardenEntry)
+        .where(and(eq(gardenEntry.id, id), notDeleted(gardenEntry)))
+        .limit(1);
       if (!before) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",

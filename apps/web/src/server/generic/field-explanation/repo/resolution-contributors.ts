@@ -9,16 +9,18 @@ import {
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import { and, eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
-import { inventoryEntry, location, purchase } from "~/server/db/schema";
+import {
+  inventoryEntry,
+  location,
+  product,
+  purchase,
+} from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { readExpense } from "~/server/domains/expense/repo/crud";
 import { loadExpenseSpendingCategoryEvidence } from "~/server/domains/expense/repo/expense-category-resolution";
@@ -213,24 +215,18 @@ async function inventoryOwnershipFieldSteps(
   shortcode: string,
   resolution: FieldResolution | null,
 ): Promise<FieldSteps> {
-  const row = await getRelationalDb(db).query.inventoryEntry.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(inventoryEntry.shortcode, shortcode),
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    columns: {
-      id: true,
-      productId: true,
-      ownershipMode: true,
-      ownerLedgerPartyId: true,
-    },
-  });
+  const [row] = await getDb(db)
+    .select({
+      id: inventoryEntry.id,
+      productId: inventoryEntry.productId,
+      ownershipMode: inventoryEntry.ownershipMode,
+      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+    })
+    .from(inventoryEntry)
+    .where(
+      and(eq(inventoryEntry.shortcode, shortcode), notDeleted(inventoryEntry)),
+    )
+    .limit(1);
   const trace = row
     ? (await loadInventoryOwnershipTraces(db, [row])).get(row.id)
     : undefined;
@@ -925,18 +921,12 @@ async function productOwnersEvidence(
   db: Database,
   shortcode: string,
 ): Promise<{ evidence: Evidence; truncated: boolean }> {
-  const productId = (
-    await getRelationalDb(db).query.product.findFirst({
-      where: {
-        RAW: (table, { and: both, eq: equals, isNull }) =>
-          relationalSql(
-            table,
-            both(equals(table.shortcode, shortcode), isNull(table.deletedAt)),
-          ),
-      },
-      columns: { id: true },
-    })
-  )?.id;
+  const [productRow] = await getDb(db)
+    .select({ id: product.id })
+    .from(product)
+    .where(and(eq(product.shortcode, shortcode), notDeleted(product)))
+    .limit(1);
+  const productId = productRow?.id;
   if (!productId)
     return {
       evidence: {

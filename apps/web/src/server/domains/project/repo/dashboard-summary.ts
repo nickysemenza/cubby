@@ -32,7 +32,6 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
 
 import { householdDaysFromNow, householdLocalDate } from "~/lib/household-date";
@@ -42,8 +41,6 @@ import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { countWhere } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { expense, project, task } from "~/server/db/schema";
 import { expenseDerivedCostRead } from "~/server/domains/expense/repo/expense-derived-read";
 import { projectScaffold } from "~/server/domains/project/repo/lookup";
@@ -122,13 +119,11 @@ export async function projectDashboardSummary(
     taskYearRows,
     projectYearRows,
   ] = await Promise.all([
-    getRelationalDb(db).query.project.findMany({
-      where: { RAW: (table: PgTable) => relationalSql(table, scopedWhere) },
-      orderBy: (table: PgTable) =>
-        [[asc(project.name)]]
-          .flat()
-          .map((value) => relationalSql(table, value)),
-    }),
+    getDb(db)
+      .select()
+      .from(project)
+      .where(scopedWhere)
+      .orderBy(asc(project.name)),
     // Portfolio headline stats keep a fixed status. `completedCount` is fully
     // unscoped because its link applies only the Completed saved filter; the
     // number and destination therefore use the exact same predicate.
