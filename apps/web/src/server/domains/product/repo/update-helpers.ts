@@ -11,6 +11,7 @@ import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { isCanonicalPriceMapping } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import type { DrizzleTransaction } from "~/server/db";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import {
   applyImageOrder,
   associateUploadedImages,
@@ -28,6 +29,7 @@ import { lockProductIdentifierParents } from "~/server/domains/product/repo/iden
 import { assertProductIdentifierIssuerSources } from "~/server/domains/product/repo/product-identifier-source";
 import { unitMappingColumns } from "~/server/domains/product/repo/unit-mappings";
 import { createAppError } from "~/server/errors/app-error";
+import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import {
   resolveAllPresent,
@@ -134,14 +136,19 @@ export async function syncProductUnitMappings(
     );
   }
 
+  let createdIds: string[] = [];
   if (toCreate.length > 0) {
-    await tx.insert(productUnitMappings).values(
-      toCreate.map((mapping) => ({
-        productId,
-        ...unitMappingColumns(mapping),
-        source: mapping.source,
-      })),
-    );
+    const inserted = await tx
+      .insert(productUnitMappings)
+      .values(
+        toCreate.map((mapping) => ({
+          productId,
+          ...unitMappingColumns(mapping),
+          source: mapping.source,
+        })),
+      )
+      .returning({ id: productUnitMappings.id });
+    createdIds = inserted.map((row) => row.id);
   }
 
   for (const mapping of toUpdate) {
@@ -152,6 +159,22 @@ export async function syncProductUnitMappings(
         source: mapping.source,
       })
       .where(eq(productUnitMappings.id, mapping.id));
+  }
+
+  const affectedIds = [
+    ...toDelete.map((m) => m.id),
+    ...createdIds,
+    ...toUpdate.map((m) => m.id),
+  ];
+  if (affectedIds.length > 0) {
+    await requestDerivedForWrite(databaseForTransaction(tx), {
+      table: "ProductUnitMapping",
+      entity: "productUnitMapping",
+      ids: affectedIds,
+      columns: ["productId", "aValue", "aUnit", "bValue", "bUnit"],
+      created: createdIds.length > 0,
+      before: existingMappings,
+    });
   }
 }
 

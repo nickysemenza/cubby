@@ -366,6 +366,12 @@ async function runScheduledJob(
           (claim) => rebuildSnapshotPage(db, derivedComputes, null, claim),
           singletonSweep("derived_snapshot"),
         );
+        // Also kick off catch-up as a daily backstop for stale Recipe.totals,
+        // MealRecipe.decisionTotals, and unindexed SearchDocuments.
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_catch_up",
+        });
         break;
       default: {
         const unreachable: never = jobKey;
@@ -465,6 +471,7 @@ async function runBackgroundJobV4(
         (await markMealRecipeDecisionTotalsStaleForWrite(db, {
           table: message.table,
           ids: message.ids,
+          previous: message.previous,
         })) > 0
       )
         await requestDerivedCatchUp(db);

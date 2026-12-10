@@ -68,9 +68,17 @@ export const decisionTotalsNeedDrain = (
  */
 export const markMealRecipeDecisionTotalsStaleForWrite = async (
   db: Db,
-  write: { table: string; ids: readonly string[] },
+  write: {
+    table: string;
+    ids: readonly string[];
+    previous?: Readonly<Record<string, readonly string[]>>;
+  },
 ): Promise<number> => {
-  if (write.ids.length === 0) return 0;
+  const previousProductIds =
+    write.table === "ProductUnitMapping"
+      ? (write.previous?.productId ?? [])
+      : [];
+  if (write.ids.length === 0 && previousProductIds.length === 0) return 0;
   const baseIngredientIds =
     write.table === "Ingredient"
       ? sql`SELECT id FROM "Ingredient" WHERE id = ANY(${uuidArrayParam(write.ids)})`
@@ -79,10 +87,19 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
             WHERE p.id = ANY(${uuidArrayParam(write.ids)})
               AND p."ingredientId" IS NOT NULL`
         : write.table === "ProductUnitMapping"
-          ? sql`SELECT p."ingredientId" AS id FROM "ProductUnitMapping" m
-              JOIN "Product" p ON p.id = m."productId"
-              WHERE m.id = ANY(${uuidArrayParam(write.ids)})
-                AND p."ingredientId" IS NOT NULL`
+          ? previousProductIds.length > 0
+            ? sql`SELECT p."ingredientId" AS id FROM "ProductUnitMapping" m
+                JOIN "Product" p ON p.id = m."productId"
+                WHERE m.id = ANY(${uuidArrayParam(write.ids)})
+                  AND p."ingredientId" IS NOT NULL
+                UNION
+                SELECT p."ingredientId" AS id FROM "Product" p
+                WHERE p.id = ANY(${uuidArrayParam(previousProductIds)})
+                  AND p."ingredientId" IS NOT NULL`
+            : sql`SELECT p."ingredientId" AS id FROM "ProductUnitMapping" m
+                JOIN "Product" p ON p.id = m."productId"
+                WHERE m.id = ANY(${uuidArrayParam(write.ids)})
+                  AND p."ingredientId" IS NOT NULL`
           : null;
   if (!baseIngredientIds) return 0;
   const result = await getDb(db).execute<{ id: string }>(sql`
