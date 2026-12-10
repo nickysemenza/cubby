@@ -1,33 +1,18 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
-    // Root-level gate scripts and Apple host tooling. They are listed
-    // individually rather than as a glob so knip still reports a genuinely
-    // orphaned script. Web tooling entries live in the apps/web workspace.
+    // Root gate scripts and Apple host tooling enter through package.json
+    // scripts, so knip still reports a genuinely orphaned script. They are
+    // dev tooling, outside the production project. Web tooling entries live
+    // in the apps/web workspace.
     ".": {
-      "entry": [
-        "neon.ts!",
-        "apps/apple/tooling/apple.ts!",
-        "apps/apple/tooling/apple-release.ts!",
-        "scripts/ensure.ts!",
-        "scripts/design-tokens.ts!",
-        "scripts/check-docs.ts!"
-      ],
-      "project": [
-        "neon.ts!",
-        "scripts/**/*.ts!",
-        "apps/apple/tooling/**/*.ts!"
-      ],
-      // Invoked as child commands beyond Knip's script parser; agent-device is
-      // spawned by the simulator runner in apps/web/tooling/native/sim-e2e.ts.
-      // neon-env is installed for interactive branch environment commands.
+      "entry": ["neon.ts!"],
+      "project": ["scripts/**/*.ts", "apps/apple/tooling/**/*.ts"],
       "ignoreDependencies": [
         // Invoked directly by .husky/pre-commit, without a package-manager process.
         "lint-staged",
-        "vitest",
-        "vite",
         "concurrently",
-        "agent-device",
+        // Installed for interactive branch environment commands.
         "@neon/env",
         // Root postinstall runs the web-owned generator during native installs
         // without web node_modules; these ancestor dependency links are required.
@@ -36,29 +21,14 @@
         "@faker-js/faker",
         "@phosphor-icons/react",
         "cf",
-        "drizzle-orm",
-        // scripts/tsc.ts resolves its bin through import.meta.resolve.
-        "tsrs"
+        "drizzle-orm"
       ],
-      // xcode-select: apps/apple/tooling/apple-check.sh (the `apple` Nx targets) uses it
-      // to detect a machine without Xcode (so it can skip, not fail). pkill:
-      // apple.ts quits the running Mac app before relaunching. container: the
-      // Apple test-service runtime. All are system tools, never npm
-      // dependencies.
-      "ignoreBinaries": [
-        "xcode-select",
-        "plutil",
-        "pkill",
-        "container",
-        "wrangler"
-      ]
+      // The Apple test-service runtime: a system tool, never an npm dependency.
+      "ignoreBinaries": ["container"]
     },
     "apps/web": {
       "entry": [
-        "src/start.ts!",
-        "src/router.tsx!",
         "src/routes/**/*.{ts,tsx}!",
-        "src/server.ts!",
         "src/cf-server.ts!",
         "vite.config.ts!",
         "cloudflare.config.ts!",
@@ -68,10 +38,7 @@
         "src/contracts/index.ts!",
         // The `<entity>ListItem` exports name the generated client models; the
         // generator reads them, nothing in the web app does.
-        "src/server/entity-reads/list-contracts.ts!",
-        // The evidence-facts kernel's public entry: domain modules, commands
-        // and imports call it (ADR 0029 section 3).
-        "src/server/kernel/api.ts!",
+        "src/server/entity-reads/list-contracts.ts",
         // Type-only port existence checks; nothing imports them by design.
         "src/entity/generated/entity-port-checks.gen.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
@@ -84,45 +51,30 @@
         "src/**/*.live-eval.ts!",
         "tests/**/*.{ts,tsx}!",
         "tooling/**/*.{ts,tsx}!",
-        "generator/main.ts!",
-        // `generate:claude-plugin` rewrites the committed Claude plugin.
-        "generator/claude-plugin.ts!",
         "tooling/e2e/e2e-db-watchdog.mjs!",
         "drizzle*.config.ts!"
       ],
-      // Test seams (fixtures, mocks, harnesses) are reached only from tests;
-      // production mode leaves them out of the file graph.
+      // Test seams (fixtures, mocks, harnesses) are reached only from tests,
+      // and the generator and its read-contract inputs only from
+      // `pnpm generate`; production mode leaves them out of the file graph.
       "project": [
-        "src/**/*.{ts,tsx}!",
-        "generator/**/*.ts!",
+        "src/**/*.{ts,tsx,css}!",
+        "generator/**/*.ts",
         "!src/**/*.fixtures.{ts,tsx}!",
         "!src/**/*-test-helpers.{ts,tsx}!",
         "!src/lib/test/**!",
-        "!src/server/testing/**!"
+        "!src/server/testing/**!",
+        "!src/server/entity-reads/{list,detail}-contracts.ts!",
+        // Transient oxlint rule fixtures written by anti-slop-rules.test.ts.
+        "!src/server/.lint-fixture-*/**"
       ],
       "paths": {
         "~/*": ["./src/*"],
         "tooling/*": ["./tooling/*"]
       },
-      "ignoreBinaries": [
-        "rsvg-convert",
-        "magick",
-        "apple",
-        "openssl",
-        "security",
-        "ditto",
-        "osascript",
-        "screencapture"
-      ],
-      "ignoreDependencies": [
-        "@testing-library/.+",
-        "@vitest/.+",
-        "@tailwindcss/vite",
-        "cloudflare",
-        "shadcn",
-        "vite-plugin-wasm",
-        "vite-plugin-top-level-await"
-      ],
+      // System tool driven by the Mac import harness.
+      "ignoreBinaries": ["screencapture"],
+      "ignoreDependencies": ["shadcn"],
       "vitest": { "config": "vitest.config.ts" },
       // Analyze the config imports above without executing local startup guards.
       "vite": { "config": [] },
@@ -135,7 +87,6 @@
       // keep their export with an `@public` tag naming that consumer.
       "includeEntryExports": true,
       "entry": [
-        "src/index.ts!",
         "src/**/*.test.ts!",
         "src/**/*.typecheck.ts!",
         "src/entity-definitions/*.entity.ts!",
@@ -149,43 +100,31 @@
       "entry": [
         "src/index.ts!",
         "public/dashboard.js!",
-        "cloudflare.config.ts!",
-        "vite.config.ts!"
+        "cloudflare.config.ts!"
+      ],
+      // Scoped so local build output (dist/, .wrangler/) stays out of the graph.
+      "project": [
+        "src/**/*.ts!",
+        "public/**/*.js!",
+        "tests/**/*.mjs",
+        "*.config.ts"
       ]
     },
     "packages/shared": {
       "includeEntryExports": true,
-      "entry": ["src/index.ts!", "src/**/*.test.ts!"],
+      "entry": ["src/**/*.test.ts!"],
       "project": ["src/**/*.ts!"]
     },
     "packages/usda": {
       "includeEntryExports": true,
-      "entry": [
-        "src/index.ts!",
-        "src/contract.ts!",
-        "src/**/*.test.ts!",
-        "scripts/*.ts!"
-      ],
+      "entry": ["src/**/*.test.ts!", "scripts/*.ts!"],
       "project": ["src/**/*.ts!", "scripts/*.ts!"]
     },
     "packages/worker-tracing": {
-      "entry": ["src/index.ts!", "src/**/*.test.ts!"],
-      "project": ["src/**/*.ts!"],
-      "ignoreDependencies": ["cloudflare"]
+      "entry": ["src/**/*.test.ts!"],
+      "project": ["src/**/*.ts!"]
     }
   },
-  // Run with --no-gitignore (project.json): generated modules are gitignored
-  // but import hand-written code, so knip must read them. These are the
-  // gitignored trees that are not source.
-  "ignore": [
-    "artifacts/**",
-    "apps/web/src/server/.lint-fixture-*/**",
-    ".claude/**",
-    "**/dist/**",
-    "**/.wrangler/**",
-    "**/.cloudflare/**",
-    "apps/apple/{App,CubbyKit,Generated,docs,e2e}/**"
-  ],
   // Registry copies stay whole so `shadcn add --overwrite` diffs cleanly;
   // their unused parts are expected.
   "ignoreIssues": {
@@ -195,8 +134,8 @@
     "packages/shared/src/generated/**": ["exports", "types"],
     "apps/web/src/ui/primitives/**": ["exports", "types"]
   },
-  "ignoreDependencies": ["zod"],
-  "ignoreBinaries": ["wasm-pack", "vitest"],
+  // scripts/wasm.ts shells out to the Rust toolchain's wasm-pack.
+  "ignoreBinaries": ["wasm-pack"],
   "ignoreWorkspaces": ["packages/wasm"],
   "rules": {
     "duplicates": "error",

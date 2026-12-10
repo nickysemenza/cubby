@@ -40,7 +40,7 @@
     "test": "NX_DAEMON=false nx run-many --projects=cubby-checks -t fast-tests --outputStyle=static-failures-only",
     "test:postgres": "pnpm --filter @cubby/web test:postgres",
     "test:file": "pnpm --filter @cubby/web test:file",
-    "knip:production": "knip --production --no-gitignore --include files,dependencies",
+    "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors",
     "test:scripts": "pnpm --dir apps/web exec vitest run --project scripts",
     "test:e2e": "pnpm --filter @cubby/web test:e2e",
     "test:e2e:household": "pnpm --filter @cubby/web test:e2e:household",
