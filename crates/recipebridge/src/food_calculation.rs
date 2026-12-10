@@ -286,6 +286,21 @@ fn recipe_factor(
         return Err(WUnavailableReason::YieldMissing);
     }
 
+    // Distinguish `recipe` (1x the unscaled base recipe = 1/scale of the
+    // scaled batch) from `batch` (100% of the scaled preparation).
+    if ingredient::unit::singular(amount.unit.trim()).eq_ignore_ascii_case("recipe") {
+        let lower = amount.value / scale;
+        let upper = amount
+            .upper_value
+            .filter(|u| u.is_finite() && *u > amount.value)
+            .map(|u| u / scale)
+            .filter(|u| u.is_finite() && *u > lower);
+        if lower.is_finite() && lower > 0.0 {
+            return Ok((lower, upper));
+        }
+        return Err(WUnavailableReason::NoData);
+    }
+
     let one_batch = WAmount {
         value: 1.0,
         upper_value: None,
@@ -894,6 +909,53 @@ mod tests {
         match &result.totals.nutrition[0].estimate {
             WMeasureEstimate::Complete { lower, .. } => assert!((lower - 358.0).abs() < 0.5),
             other => panic!("expected complete kcal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recipe_unit_is_one_unscaled_recipe_while_batch_is_full_scaled_batch() {
+        let one_recipe = recipe_food(
+            Some(amount(1.0, "recipe")),
+            batch(),
+            basis(2000.0, None),
+            Some(amount(1.0, "serving")),
+            vec![],
+            None,
+            20.0,
+        );
+        match one_recipe.batch_share {
+            WMeasureEstimate::Complete { lower, .. } => {
+                assert!((lower - 0.05).abs() < 1e-6, "expected 1/20, got {lower}")
+            }
+            other => panic!("expected complete batch_share, got {other:?}"),
+        }
+        match one_recipe.totals.cost {
+            WMeasureEstimate::Complete { lower, .. } => {
+                assert!((lower - 1.0).abs() < 1e-3, "expected $1.00, got {lower}")
+            }
+            other => panic!("expected complete cost, got {other:?}"),
+        }
+
+        let one_batch = recipe_food(
+            Some(amount(1.0, "batch")),
+            batch(),
+            basis(2000.0, None),
+            Some(amount(1.0, "serving")),
+            vec![],
+            None,
+            20.0,
+        );
+        match one_batch.batch_share {
+            WMeasureEstimate::Complete { lower, .. } => {
+                assert!((lower - 1.0).abs() < 1e-6, "expected 1.0, got {lower}")
+            }
+            other => panic!("expected complete batch_share, got {other:?}"),
+        }
+        match one_batch.totals.cost {
+            WMeasureEstimate::Complete { lower, .. } => {
+                assert!((lower - 20.0).abs() < 1e-3, "expected $20.00, got {lower}")
+            }
+            other => panic!("expected complete cost, got {other:?}"),
         }
     }
 }

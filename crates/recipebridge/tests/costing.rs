@@ -1084,24 +1084,31 @@ fn physical_routes_keep_package_identities_and_disclose_ambiguity() {
     }
 }
 
-/// Cross-product completion must survive the isolation: a priced product with
-/// no mappings at all (branded eggs) still reaches `each` through a sibling's
-/// package edge, exactly as before.
+/// A priced product with no `each` package mapping of its own must NOT borrow
+/// a different sibling product's package size (e.g. fresh pineapple $2.99 must
+/// not borrow dried pineapple rings' 5.5 oz bag).
 #[test]
-fn unmapped_priced_product_borrows_a_siblings_package() {
-    let eggs = multi_product(
-        "eggs",
+fn unmapped_priced_product_does_not_borrow_a_siblings_package() {
+    let pineapple = multi_product(
+        "pineapple",
         vec![
-            packaged("generic", None, vec![mapping((1.0, "each"), (50.0, "g"))]),
-            packaged("branded", Some(4.0), vec![]),
+            packaged(
+                "dried-rings",
+                None,
+                vec![mapping((1.0, "each"), (156.0, "g"))],
+            ),
+            packaged("fresh-unmapped", Some(2.99), vec![]),
         ],
     );
     let r = cost(
-        vec![row("eggs", "eggs", Some((100.0, "g")), None, None)],
-        vec![eggs],
+        vec![row("pineapple", "pineapple", Some((1000.0, "g")), None, None)],
+        vec![pineapple],
         vec![],
     );
-    assert_close(r.price, 8.0, 1e-9, "price");
+    assert!(
+        !r.missing_by_type.price.is_empty(),
+        "price-only product without its own package size must remain unpriced"
+    );
 }
 
 /// Only package edges are isolated per product; a sibling's density (or any

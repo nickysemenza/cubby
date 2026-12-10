@@ -4283,6 +4283,28 @@ Rules:
             message:
               "Priced ingredient-linked product has no unit mapping to convert package price.",
           },
+          {
+            id: "product_whole_unit_mapping",
+            satisfiedLabel: "Count mapping fits a single item",
+            placement: { section: "unit-mappings" },
+            facet: "integrity",
+            kind: "defect",
+            scoring: "unscored",
+            label: "Package mapped as whole",
+            message:
+              'A packaged product maps "whole" to a package weight or volume. "whole" is a count unit shared by every product of the ingredient, so a recipe line like "2 bay leaves" weighs and prices as two jars. Map the package as "1 each" instead.',
+          },
+          {
+            id: "product_manual_kcal_mapping",
+            satisfiedLabel: "Energy comes from nutrition data",
+            placement: { section: "unit-mappings" },
+            facet: "integrity",
+            kind: "defect",
+            scoring: "unscored",
+            label: "Manual calorie mapping",
+            message:
+              'A unit mapping converts to kcal directly. It bypasses USDA and label nutrition, and a typo such as "1 g = 0.0001 kcal" silently rewrites the energy of every recipe that uses this product. Remove it and record label nutrition or a USDA food.',
+          },
         ],
       },
       images: {

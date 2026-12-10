@@ -24,6 +24,27 @@ import { isPgDeadlock } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+/**
+ * Mark stored decision totals stale for planned occurrences of `recipeIds`
+ * without touching `MealRecipe.updatedAt`. Kept inline so `totals.ts` stays
+ * inside the repository-only typecheck boundary.
+ */
+const markDecisionTotalsStaleForRecipes = async (
+  db: Database | DrizzleTransaction,
+  recipeIds: readonly RecipeId[],
+): Promise<number> => {
+  if (recipeIds.length === 0) return 0;
+  const result = await unwrapDb(db).execute<{ id: string }>(sql`
+    UPDATE "MealRecipe" mr
+    SET "decisionTotalsComputedAt" = NULL
+    WHERE mr."recipeId" = ANY(${uuidArrayParam(recipeIds)})
+      AND mr."decisionTotals" IS NOT NULL
+      AND mr."decisionTotalsComputedAt" IS NOT NULL
+      AND ${notDeleted("mr")}
+    RETURNING mr.id`);
+  return result.rows.length;
+};
+
 const retryTopLevelDeadlock = <T>(
   db: Database | DrizzleTransaction,
   run: () => Promise<T>,
@@ -82,12 +103,18 @@ const updateRecipeTotalsBatch = async (
     WHERE ${recipe.id} = v.id AND previous.id = v.id
     RETURNING "Recipe".id, (previous.totals IS DISTINCT FROM v.totals OR previous.stale) AS changed
   `);
-  if (changed.rows.some((row) => row.changed))
+  const changedIds = changed.rows
+    .filter((row) => row.changed)
+    .map((row) => row.id);
+  if (changedIds.length > 0) {
     await recordChange(db, {
       kind: "projection",
       categories: ["recipe"],
     });
-  return changed.rows.filter((row) => row.changed).map((row) => row.id);
+    // Planned occurrences with decisions derive from these totals.
+    await markDecisionTotalsStaleForRecipes(db, changedIds);
+  }
+  return changedIds;
 };
 
 /**
@@ -144,6 +171,7 @@ export const markRecipesStale = async (
         FROM locked
         WHERE ${recipe.id} = locked.id
       `);
+      await markDecisionTotalsStaleForRecipes(tx, ids);
       await recordChange(tx, { kind: "source", categories: ["recipe"] });
     }),
   );

@@ -16,6 +16,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 
 import { CopyJsonButton } from "./copy-debug-button";
+import { rowWarningLabels } from "./row-warning-labels";
 
 /**
  * Debug-mode card explaining how this recipe's cost/calorie totals were
@@ -95,6 +96,20 @@ const DIAGNOSTIC_COLUMNS: StaticTableColumn<RowDiagnosticOut>[] = [
             {d.sectionName}
           </span>
         )}
+        {d.warnings?.map((warning) => (
+          <StatusText
+            key={warning.code}
+            as="div"
+            tone="warning"
+            className="text-2xs"
+            title={rowWarningLabels[warning.code].explanation}
+          >
+            {rowWarningLabels[warning.code].label}
+            <span className="block text-muted-foreground">
+              {warning.message}
+            </span>
+          </StatusText>
+        ))}
       </>
     ),
   },

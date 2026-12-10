@@ -1,0 +1,99 @@
+import { buildNutrition, type MeasureEstimate } from "@cubby/schemas/nutrition";
+import type {
+  RecipeDecisions,
+  StoredRecipeTotals,
+} from "@cubby/schemas/recipe-shared";
+import { describe, expect, it } from "vitest";
+
+import {
+  effectiveMealRecipeTotals,
+  needsLiveDecisionTotals,
+  rollupMealTotals,
+} from "./helpers";
+
+const complete = (lower: number): MeasureEstimate => ({
+  status: "complete",
+  lower,
+  upper: null,
+  coverage: { covered: 1, total: 1 },
+});
+
+const stored = (kcal: number): StoredRecipeTotals => ({
+  cost: complete(kcal / 100),
+  nutrition: buildNutrition((key) =>
+    key === "kcal"
+      ? complete(kcal)
+      : { status: "unavailable", reason: "no_data" },
+  ),
+});
+
+const recipeTotals = stored(800);
+const adjustedTotals = stored(600);
+const computedAt = new Date("2026-01-01T00:00:00Z");
+const excluded: RecipeDecisions = { "line-a": { excluded: true } };
+const onHandOnly: RecipeDecisions = { "line-b": { subRecipeMode: "on_hand" } };
+
+const occurrence = (
+  overrides: Partial<Parameters<typeof effectiveMealRecipeTotals>[0]> = {},
+) => ({
+  decisions: excluded,
+  decisionTotals: adjustedTotals,
+  decisionTotalsComputedAt: computedAt,
+  recipe: { totals: recipeTotals, totalsComputedAt: computedAt },
+  ...overrides,
+});
+
+describe("effective planned recipe totals", () => {
+  it("prefers stored decision totals while decisions affect totals", () => {
+    expect(effectiveMealRecipeTotals(occurrence())).toEqual({
+      totals: adjustedTotals,
+      computedAt,
+    });
+    expect(needsLiveDecisionTotals(occurrence())).toBe(false);
+  });
+
+  it("falls back to recipe totals when decisions do not affect totals", () => {
+    const entry = occurrence({ decisions: onHandOnly, decisionTotals: null });
+    expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    expect(needsLiveDecisionTotals(entry)).toBe(false);
+  });
+
+  it("falls back to recipe totals until the drain stores decision totals", () => {
+    const entry = occurrence({
+      decisionTotals: null,
+      decisionTotalsComputedAt: null,
+    });
+    expect(effectiveMealRecipeTotals(entry).totals).toBe(recipeTotals);
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
+  });
+
+  it("reads stale stored decision totals as stale", () => {
+    const entry = occurrence({ decisionTotalsComputedAt: null });
+    expect(effectiveMealRecipeTotals(entry)).toEqual({
+      totals: adjustedTotals,
+      computedAt: null,
+    });
+    expect(needsLiveDecisionTotals(entry)).toBe(true);
+    const rolled = rollupMealTotals([
+      {
+        ...entry,
+        deletedAt: null,
+        scale: 1,
+        recipe: { ...entry.recipe, deletedAt: null },
+      },
+    ]);
+    expect(rolled.nutrition.kcal.status).toBe("pending");
+  });
+
+  it("rolls up decision-adjusted totals into meal totals", () => {
+    const rolled = rollupMealTotals([
+      {
+        ...occurrence(),
+        deletedAt: null,
+        scale: 1,
+        recipe: { ...occurrence().recipe, deletedAt: null },
+      },
+    ]);
+    expect(rolled.nutrition.kcal).toMatchObject({ lower: 600 });
+  });
+});

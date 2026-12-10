@@ -301,6 +301,9 @@ pub struct WRowPaths {
 pub enum WRowWarningCode {
     RawCookedMismatch,
     SubrecipeWeightYieldMissing,
+    SubrecipeYieldUnitMismatch,
+    SuspiciousUnitConversion,
+    ImprobableEnergyDensity,
 }
 
 /// Non-fatal per-row diagnostic warning (e.g. cooked line linked to raw USDA food).

@@ -932,6 +932,18 @@ mod tests {
     }
 
     #[test]
+    fn garnish_section_classifies_as_garnish_while_serving_stays_normal() {
+        assert_eq!(
+            ingredient::usage::classify_usage("ginger matchsticks", None, None, Some("TO GARNISH")),
+            IngredientUsage::Garnish
+        );
+        assert_eq!(
+            ingredient::usage::classify_usage("naan", None, None, Some("TO SERVE")),
+            IngredientUsage::Normal
+        );
+    }
+
+    #[test]
     fn parse_ingredient_golden_shape() {
         let parsed = parse_ingredient("2 1/2 cups flour");
         assert_eq!(parsed.primary_name(), "flour");

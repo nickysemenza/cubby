@@ -142,6 +142,7 @@ pub struct PrimaryLine<'a> {
     pub modifier: Option<&'a str>,
     pub density_qualifier: Option<DensityQualifier>,
     pub retained_fraction: Option<f64>,
+    pub optional: bool,
     pub options: &'a [WLineOption],
 }
 
@@ -281,7 +282,8 @@ pub fn resolve_line(
     default_sub: Option<(&str, Option<&str>)>,
 ) -> ResolvedLine {
     let decision = decisions.get(line_path);
-    let excluded = decision.is_some_and(|d| d.excluded == Some(true));
+    let explicit_excluded = decision.and_then(|d| d.excluded);
+    let excluded = explicit_excluded.unwrap_or(primary.optional);
     let sub_recipe_mode = decision
         .and_then(|d| d.sub_recipe_mode)
         .unwrap_or(WSubRecipeDecisionMode::Expand);
@@ -383,7 +385,7 @@ pub fn resolve_line(
             primary,
             excluded,
             sub_recipe_mode,
-            if excluded {
+            if explicit_excluded.is_some() {
                 WDecisionSource::Decision
             } else {
                 WDecisionSource::Primary
@@ -408,7 +410,7 @@ pub fn resolve_line(
         resolved.decision_source = WDecisionSource::Decision;
     }
 
-    if excluded {
+    if explicit_excluded.is_some() {
         resolved.decision_source = WDecisionSource::Decision;
     }
 
@@ -436,6 +438,9 @@ pub struct WDecisionLineInput {
     pub density_qualifier: Option<DensityQualifier>,
     #[serde(default)]
     pub retained_fraction: Option<f64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub optional: bool,
     #[serde(default)]
     pub options: Vec<WLineOption>,
     #[serde(default)]
@@ -546,6 +551,7 @@ pub fn resolve_line_choice(input: WResolveLineChoiceInput) -> WResolvedLineChoic
         modifier: line.modifier.as_deref(),
         density_qualifier: line.density_qualifier,
         retained_fraction: line.retained_fraction,
+        optional: line.optional,
         options: &line.options,
     };
     let default_id = input
@@ -625,6 +631,7 @@ pub fn resolve_recipe_decisions(
                 modifier: line.modifier.as_deref(),
                 density_qualifier: line.density_qualifier,
                 retained_fraction: line.retained_fraction,
+                optional: line.optional,
                 options: &line.options,
             };
             let resolved = resolve_line(

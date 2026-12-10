@@ -409,24 +409,15 @@ fn evaluate_against(
     let covered_by_inventory = status == WAvailabilityStatus::Ok;
     let covered = covered_by_inventory || usually_on_hand;
     let shortfall = need_value.and_then(|need| shortfall_for(need, have_value, status));
+    let prices: Vec<Option<f64>> = products.iter().map(|p| p.product.price).collect();
     let estimated_cost = shortfall
         .filter(|sf| *sf > 0.0 && !basis_unit.is_empty())
         .and_then(|sf| {
-            let target = Measure::new(&basis_unit, sf);
-            products
-                .iter()
-                .filter(|p| p.product.price.is_some())
-                .filter_map(|p| {
-                    let pairs: Vec<_> = crate::food_mappings::product_mappings(&p.product)
-                        .into_iter()
-                        .map(|m| m.to_pair())
-                        .collect();
-                    target
-                        .convert_measure_via_mappings(MeasureKind::Money, &pairs)
-                        .map(|m| m.value())
-                        .and_then(finite)
-                })
-                .min_by(f64::total_cmp)
+            let target = [Measure::new(&basis_unit, sf)];
+            graphs
+                .cheapest_money(&prices, &target, None)
+                .map(|resolved| resolved.measure.value())
+                .and_then(finite)
         });
     WAvailabilityGroupResult {
         key: key.to_string(),
@@ -1210,5 +1201,39 @@ mod tests {
         assert!((second.value - 158.0 / 2.3).abs() < 1e-4);
 
         assert!(out.source_amounts[2].is_none());
+    }
+
+    #[test]
+    fn shortfall_cost_bridges_density_across_sibling_products() {
+        let priced_bag = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-bag".into(),
+                price: Some(10.0),
+                unit_mappings: vec![mapping(1.0, "each", 500.0, "g")],
+                food: None,
+            },
+            on_hand: vec![],
+        };
+        let density_sibling = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-density".into(),
+                price: None,
+                unit_mappings: vec![mapping(1.0, "cup", 200.0, "g")],
+                food: None,
+            },
+            on_hand: vec![],
+        };
+        let result = evaluate_group(&WAvailabilityGroup {
+            key: "flour".into(),
+            usually_on_hand: false,
+            products: vec![priced_bag, density_sibling],
+            needs: vec![need(1.0, "cup", 0)],
+            alternates: vec![],
+        });
+        assert_eq!(result.status, WAvailabilityStatus::Missing);
+        let cost = result
+            .estimated_cost
+            .expect("shortfall cost bridged via sibling density");
+        assert!((cost - 4.0).abs() < 1e-6, "expected $4.00, got {cost}");
     }
 }

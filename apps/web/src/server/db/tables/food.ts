@@ -18,6 +18,7 @@ import type {
   StoredIngredientQuantity,
   StoredParseQuality,
   StoredRecipeInstruction,
+  StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
 import { sql, getTableName } from "drizzle-orm";
 import {
@@ -284,6 +285,13 @@ export const mealRecipe = pgTable(
     estimatedYieldGrams: integer("estimatedYieldGrams"),
     actualYieldGrams: integer("actualYieldGrams"),
     decisions: jsonb("decisions").$type<RecipeDecisions>(),
+    // Decision-adjusted recipe totals (unscaled), stored only while `decisions`
+    // affect cost/nutrition. `decisionTotalsComputedAt IS NULL` with decisions
+    // set marks the row stale for the derived catch-up drain.
+    decisionTotals: jsonb("decisionTotals").$type<StoredRecipeTotals>(),
+    decisionTotalsComputedAt: timestamp("decisionTotalsComputedAt", {
+      mode: "date",
+    }),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -304,6 +312,11 @@ export const mealRecipe = pgTable(
     }),
     index("MealRecipe_mealId_idx").on(table.mealId),
     index("MealRecipe_recipeId_idx").on(table.recipeId),
+    index("MealRecipe_decisionTotals_stale_idx")
+      .on(table.id)
+      .where(
+        sql`${table.decisions} IS NOT NULL AND ${table.decisionTotalsComputedAt} IS NULL AND ${table.deletedAt} IS NULL`,
+      ),
     check(
       "MealRecipe_estimatedYieldGrams_check",
       sql`${table.estimatedYieldGrams} IS NULL OR ${table.estimatedYieldGrams} > 0`,

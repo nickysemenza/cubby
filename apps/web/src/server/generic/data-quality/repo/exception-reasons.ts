@@ -74,6 +74,10 @@ const EXCEPTION_REASONS = {
   // Ingredient-linked foods without a public nutrition source or priced by count.
   product_nutrition: ["unavailable", "not_applicable"],
   product_package_size: ["unavailable", "not_applicable"],
+  // Heuristic integrity checks: a genuinely countable item the category
+  // reading missed, or a hand-entered energy edge with no other source.
+  product_whole_unit_mapping: ["not_applicable"],
+  product_manual_kcal_mapping: ["unavailable", "not_applicable"],
   purchase_date: ["unavailable"],
   unpriced_expense: ["unavailable", "history_expired"],
   expense_cost: ["unavailable", "history_expired"],

@@ -335,7 +335,8 @@ function mergeDirtySearchRefs(
 
 /**
  * Schedule the immediate catalog-lane catch-up for updated `SearchDocument`
- * rows, stale `Recipe.totals`, and missing `SearchDocument` rows. Coalesces
+ * rows, stale `Recipe.totals`, stale `MealRecipe.decisionTotals`, and missing
+ * `SearchDocument` rows. Coalesces
  * per transaction via `runAfterCommit` and adds zero SQL statements to the
  * caller's write transaction.
  */
@@ -366,6 +367,7 @@ export async function requestDerivedCatchUp(
           cursor: {
             phase: "recipe_totals",
             afterRecipeId: null,
+            afterMealRecipeId: null,
             kindIndex: 0,
             skippedIds: [],
             dirtySearchRefs: requestedDirty,

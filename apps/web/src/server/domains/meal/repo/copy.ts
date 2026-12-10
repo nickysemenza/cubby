@@ -105,6 +105,9 @@ const copyMealsTx = async (
       scale: occurrence.scale,
       sortOrder: occurrence.sortOrder,
       decisions: occurrence.decisions,
+      // Same recipe and decisions: the stored decision totals carry over as-is.
+      decisionTotals: occurrence.decisionTotals,
+      decisionTotalsComputedAt: occurrence.decisionTotalsComputedAt,
     });
     occurrenceMap.set(occurrence.id, created.id);
   }

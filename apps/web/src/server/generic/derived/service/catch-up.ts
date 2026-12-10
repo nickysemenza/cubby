@@ -5,6 +5,10 @@ import {
 
 import type { Database } from "~/server/db/database";
 import {
+  MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
+  enumerateStaleMealRecipeDecisionTotals,
+} from "~/server/domains/meal/repo/decision-totals";
+import {
   isDerivedSink,
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
@@ -33,10 +37,12 @@ import {
 } from "~/server/workflows/background-tasks/embedding";
 
 const RECIPE_TOTALS_BATCH_SIZE = 20;
+const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 
 /**
- * Immediate catalog-lane catch-up for stale `Recipe.totals` and missing
+ * Immediate catalog-lane catch-up for stale `Recipe.totals`, then stale
+ * `MealRecipe.decisionTotals` (which derive from them), and missing
  * `SearchDocument` rows. Runs ahead of the full `derived.snapshot` cycle so
  * newly imported recipes and bulk writes become searchable and costed within
  * seconds instead of waiting behind full quality sweeps.
@@ -60,6 +66,7 @@ export async function catchUpDerivedPage(
     const nextCursor: DerivedCatchUpCursor = {
       phase: "recipe_totals",
       afterRecipeId: null,
+      afterMealRecipeId: null,
       kindIndex: 0,
       skippedIds: [],
       dirtySearchRefs: remaining,
@@ -99,8 +106,50 @@ export async function catchUpDerivedPage(
       const prepared = await compute.prepare(db, ids);
       const moreRecipes = ids.length === RECIPE_TOTALS_BATCH_SIZE;
       const nextCursor: DerivedCatchUpCursor = {
-        phase: moreRecipes ? "recipe_totals" : "search",
+        phase: moreRecipes ? "recipe_totals" : "meal_recipe_decision_totals",
         afterRecipeId: moreRecipes ? (ids.at(-1) ?? null) : null,
+        afterMealRecipeId: null,
+        kindIndex: 0,
+        skippedIds: [],
+        dirtySearchRefs: [],
+        processed: cursor.processed + ids.length,
+      };
+      return {
+        cursor: nextCursor,
+        done: false,
+        async publish(tx) {
+          await compute.publish(tx, ids, prepared, 0);
+        },
+      };
+    }
+  }
+
+  if (
+    cursor.phase === "recipe_totals" ||
+    cursor.phase === "meal_recipe_decision_totals"
+  ) {
+    const afterId =
+      cursor.phase === "meal_recipe_decision_totals"
+        ? cursor.afterMealRecipeId
+        : null;
+    const ids = await enumerateStaleMealRecipeDecisionTotals(
+      db,
+      afterId,
+      MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE,
+    );
+    if (ids.length > 0) {
+      const compute = computes[MEAL_RECIPE_DECISION_TOTALS_COMPUTE];
+      if (!compute || !isDerivedSink(compute)) {
+        throw new Error(
+          `Catch-up compute missing or not a sink: ${MEAL_RECIPE_DECISION_TOTALS_COMPUTE}`,
+        );
+      }
+      const prepared = await compute.prepare(db, ids);
+      const more = ids.length === MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE;
+      const nextCursor: DerivedCatchUpCursor = {
+        phase: more ? "meal_recipe_decision_totals" : "search",
+        afterRecipeId: null,
+        afterMealRecipeId: more ? (ids.at(-1) ?? null) : null,
         kindIndex: 0,
         skippedIds: [],
         dirtySearchRefs: [],
@@ -153,6 +202,7 @@ export async function catchUpDerivedPage(
     const nextCursor: DerivedCatchUpCursor = {
       phase: "search",
       afterRecipeId: null,
+      afterMealRecipeId: null,
       kindIndex: nextKindIndex,
       skippedIds: moreInKind ? nextSkipped : [],
       dirtySearchRefs: [],
@@ -183,6 +233,7 @@ export async function catchUpDerivedPage(
     cursor: {
       phase: "search",
       afterRecipeId: null,
+      afterMealRecipeId: null,
       kindIndex: searchDeclarations.length,
       skippedIds: [],
       dirtySearchRefs: [],

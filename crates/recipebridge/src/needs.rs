@@ -553,9 +553,13 @@ impl<'a> Expander<'a> {
                 modifier: row.modifier.as_deref(),
                 density_qualifier: row.density_qualifier,
                 retained_fraction: None,
+                optional: row.optional,
                 options: &row.options,
             };
             let resolved = resolve_line(&primary, &full_path, decisions, default_sub);
+            let explicitly_included =
+                decisions.get(&full_path).and_then(|d| d.excluded) == Some(false);
+            let effective_optional = row.optional && !explicitly_included;
             let primary_amounts = resolve_row_amounts(row.quantity.as_ref(), &row.amounts);
             let resolved_amounts = resolved.effective_w_amounts();
 
@@ -656,7 +660,7 @@ impl<'a> Expander<'a> {
                         line_path: row.id.clone(),
                         active_option_index: resolved.active_option_index.unwrap_or(0),
                         via: Vec::new(),
-                        optional: row.optional,
+                        optional: effective_optional,
                         usage: row.usage,
                         density_qualifier: resolved.density_qualifier,
                         alternate_options,
@@ -708,7 +712,7 @@ impl<'a> Expander<'a> {
                             line_path: join_path(&row.id, &need.line_path),
                             active_option_index: need.active_option_index,
                             via: prepend(&hop, need.via),
-                            optional: row.optional || need.optional,
+                            optional: effective_optional || need.optional,
                             usage: need.usage,
                             density_qualifier: need.density_qualifier,
                             alternate_options: scale_expanded_options(
@@ -1067,8 +1071,8 @@ mod tests {
 
         let res = expand_recipe_needs_impl(&input).expect("expands");
         assert!(res.blocked.is_empty());
-        // Unmeasured seasoning is suppressed; only tomato (from 1 batch sub) + buttermilk remain.
-        assert_eq!(res.needs.len(), 2);
+        // Unmeasured seasoning is suppressed and optional buttermilk is excluded by default.
+        assert_eq!(res.needs.len(), 1);
         let tomato = res
             .needs
             .iter()
@@ -1078,12 +1082,29 @@ mod tests {
         assert_eq!(tomato_amt.unit, "oz");
         assert!((tomato_amt.value - 29.0).abs() < 1e-6);
 
-        let buttermilk = res
+        // Optional buttermilk still appears in decision_nodes as excluded by default.
+        let buttermilk_node = res
+            .decision_nodes
+            .iter()
+            .find(|n| n.line_id == "r-buttermilk")
+            .expect("buttermilk decision node");
+        assert!(buttermilk_node.optional);
+        assert!(buttermilk_node.excluded);
+
+        // Explicitly opting in (`excluded: false`) includes buttermilk as a required need.
+        let mut opted_in_input = input;
+        opted_in_input.lines[0].decisions = serde_json::from_value(serde_json::json!({
+            "r-buttermilk": { "excluded": false }
+        }))
+        .unwrap();
+        let opted_in_res = expand_recipe_needs_impl(&opted_in_input).expect("expands opted-in");
+        assert_eq!(opted_in_res.needs.len(), 2);
+        let buttermilk = opted_in_res
             .needs
             .iter()
             .find(|n| n.ingredient_id == "buttermilk")
             .expect("buttermilk need");
-        assert!(buttermilk.optional);
+        assert!(!buttermilk.optional);
         assert_eq!(buttermilk.alternate_options.len(), 1);
         assert_eq!(buttermilk.alternate_options[0].ingredient_id, "yogurt");
         assert_eq!(buttermilk.alternate_options[0].option_index, 1);

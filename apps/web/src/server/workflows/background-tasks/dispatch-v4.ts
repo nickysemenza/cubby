@@ -27,6 +27,7 @@ import { ringDueDeviceWork } from "~/server/domains/image-processing/repo/image-
 import { dispatchDueCloudImageJobs } from "~/server/domains/image-processing/service/dispatch";
 import { extractAndStoreImageMetadata } from "~/server/domains/image/service/image-metadata-extraction.service";
 import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
+import { markMealRecipeDecisionTotalsStaleForWrite } from "~/server/domains/meal/repo/decision-totals";
 import { runDirectProductCoverLookup } from "~/server/domains/product/service/cover-lookup";
 import {
   reconcileHistoricalMailDiscovery,
@@ -39,6 +40,7 @@ import { pollDueTrackingLinks } from "~/server/domains/shipment/operations/track
 import { runDirectShopDiscovery } from "~/server/domains/shop/operations/sync";
 import { executeDrainStatementHistoryPage } from "~/server/domains/transaction-import/service/drain-statement-history";
 import { withWorkContext } from "~/server/errors/work-errors";
+import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import {
@@ -457,6 +459,15 @@ async function runBackgroundJobV4(
           kind: "derived_target_sweep",
           target,
         });
+      // A substitute ingredient sits outside its recipe's inputs, so its
+      // change reaches planned decision totals only through this match.
+      if (
+        (await markMealRecipeDecisionTotalsStaleForWrite(db, {
+          table: message.table,
+          ids: message.ids,
+        })) > 0
+      )
+        await requestDerivedCatchUp(db);
       return;
     }
     case "derived_target_sweep": {

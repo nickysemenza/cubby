@@ -55,6 +55,7 @@ import {
   enrichPreparedIngredients,
 } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getIngredientsByIDsLean } from "~/server/domains/ingredient/repo/search";
+import { enumerateStaleMealRecipeDecisionTotals } from "~/server/domains/meal/repo/decision-totals";
 import { foodLookupParamFromProduct } from "~/server/domains/product/repo/helpers";
 import {
   getRecipesByIDs,
@@ -590,7 +591,17 @@ export class RecipeCostingService {
       return value ? [{ id, totals: value }] : [];
     });
     if (updates.length === 0) return 0;
-    await commitRecipeTotals(this.db, { updates, freshOnlyIds: [] });
+    const changed = await commitRecipeTotals(this.db, {
+      updates,
+      freshOnlyIds: [],
+    });
+    if (
+      changed.length > 0 &&
+      (await enumerateStaleMealRecipeDecisionTotals(this.db, null, 1)).length >
+        0
+    ) {
+      await requestDerivedCatchUp(this.db);
+    }
     return updates.length;
   }
 

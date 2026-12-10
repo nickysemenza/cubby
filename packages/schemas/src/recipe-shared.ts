@@ -245,6 +245,9 @@ const conversionStep = z.object({
 const rowWarningCode = z.enum([
   "raw_cooked_mismatch",
   "subrecipe_weight_yield_missing",
+  "subrecipe_yield_unit_mismatch",
+  "suspicious_unit_conversion",
+  "improbable_energy_density",
 ]);
 
 const rowWarning = z.object({

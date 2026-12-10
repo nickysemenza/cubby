@@ -1,3 +1,4 @@
+import { type ProductId, productShortcode } from "@cubby/schemas/identifiers";
 import { and, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -5,11 +6,22 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { ingredient } from "~/server/db/retained-tables";
+import { product } from "~/server/db/schema";
+import { loadProductPricing } from "~/server/domains/product/repo/pricing";
+import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+import { getProductDisplays } from "~/server/lib/product-display";
 
-const INGREDIENT_QUALITY_RULES_VERSION = 1;
+import {
+  comparableUnitPrice,
+  type SiblingPriceVerdict,
+  type SiblingUnitPrice,
+  siblingPriceVerdict,
+} from "./food-mapping-signals";
+
+const INGREDIENT_QUALITY_RULES_VERSION = 2;
 
 type IngredientQualityRecord = Awaited<
   ReturnType<typeof loadIngredientQualityRecords>
@@ -40,6 +52,12 @@ export const ingredientChecks = defineStoredEntityChecks({
       (record) => record.recipeId !== null,
       observed((record) => record.hasLiveRecipe),
     ),
+    // A prepared dip or lemonade box linked to fresh garlic or lemon juice
+    // shows up as a >5x $/g spread against its siblings.
+    ingredient_product_price_outlier: when(
+      (record) => record.siblingPrice !== "insufficient",
+      observed((record) => record.siblingPrice === "consistent"),
+    ),
   },
 });
 
@@ -48,6 +66,95 @@ async function loadIngredientQualityRecords(
   ids: readonly string[],
 ) {
   if (!ids.length) return [];
+  const [rows, siblingPrices] = await Promise.all([
+    loadIngredientRows(db, ids),
+    loadSiblingPriceVerdicts(db, ids),
+  ]);
+  return rows.map((row) => ({
+    ...row,
+    siblingPrice: siblingPrices.get(row.id) ?? "insufficient",
+  }));
+}
+
+/**
+ * One page of live linked Products, their stored mappings and batched pricing,
+ * quoted per gram (or per milliliter) through one WASM display batch.
+ */
+async function loadSiblingPriceVerdicts(
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+): Promise<Map<string, SiblingPriceVerdict>> {
+  const products = await unwrapDb(db)
+    .select({
+      id: product.id,
+      shortcode: product.shortcode,
+      ingredientId: product.ingredientId,
+      price: product.price,
+      labelNutrition: product.labelNutrition,
+    })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        sql`${product.ingredientId} = ANY(${uuidArrayParam(ids)})`,
+      ),
+    );
+  const byIngredient = new Map<string, typeof products>();
+  for (const row of products) {
+    if (row.ingredientId === null) continue;
+    byIngredient.set(row.ingredientId, [
+      ...(byIngredient.get(row.ingredientId) ?? []),
+      row,
+    ]);
+  }
+  // Only an Ingredient with two or more Products has siblings to compare.
+  const candidates = [...byIngredient.values()]
+    .filter((siblings) => siblings.length >= 2)
+    .flat();
+  if (candidates.length === 0) return new Map();
+  const productIds: ProductId[] = candidates.map((row) => row.id);
+  const [pricing, mappingsById] = await Promise.all([
+    loadProductPricing(db, candidates),
+    getProductUnitMappingsByProductIds(db, productIds),
+  ]);
+  const priced = candidates.flatMap((row) => {
+    const price = pricing.get(row.id)?.effectivePrice ?? null;
+    const unitMappings = mappingsById[row.id] ?? [];
+    return price !== null && price > 0 && unitMappings.length > 0
+      ? [{ row, price, unitMappings }]
+      : [];
+  });
+  const quotes = getProductDisplays(
+    priced.map(({ row, price, unitMappings }) => ({
+      id: productShortcode.parse(row.shortcode),
+      unitMappings,
+      food: null,
+      labelNutrition: row.labelNutrition,
+      price,
+    })),
+  );
+  const pricesByIngredient = new Map<string, SiblingUnitPrice[]>();
+  priced.forEach(({ row }, index) => {
+    const quote = quotes[index];
+    const unitPrice = quote && comparableUnitPrice(row.id, quote.unitPrice);
+    if (!unitPrice || row.ingredientId === null) return;
+    pricesByIngredient.set(row.ingredientId, [
+      ...(pricesByIngredient.get(row.ingredientId) ?? []),
+      unitPrice,
+    ]);
+  });
+  return new Map(
+    [...pricesByIngredient].map(([ingredientId, prices]) => [
+      ingredientId,
+      siblingPriceVerdict(prices),
+    ]),
+  );
+}
+
+async function loadIngredientRows(
+  db: Database | DrizzleTransaction,
+  ids: readonly string[],
+) {
   return unwrapDb(db)
     .select({
       id: ingredient.id,

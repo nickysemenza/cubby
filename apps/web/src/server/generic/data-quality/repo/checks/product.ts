@@ -30,9 +30,12 @@ import {
 import { orphanedProductCondition } from "~/server/domains/product/repo/orphan-condition";
 import { loadProductPricing } from "~/server/domains/product/repo/pricing";
 import { serviceCategorySql } from "~/server/domains/product/repo/service-category";
+import { getProductUnitMappingsByProductIds } from "~/server/domains/product/repo/unit-mappings";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
 import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+import { isEnergyMapping, wholeMappingVerdict } from "./food-mapping-signals";
 
 const asinKind = sqlEnumConstant(externalIdKind, externalIdKind.enum.asin);
 const durableKind = sqlEnumConstant(
@@ -137,6 +140,16 @@ const hasLiveIngredient = (t: Product) => sql`EXISTS (
 const hasUnitMapping = (t: Product) => sql`EXISTS (
   SELECT 1 FROM "ProductUnitMapping" dq_um
   WHERE dq_um."productId" = ${outer(t.id)} AND ${notDeleted("dq_um")}
+)`;
+
+// The category's own name and its ancestors' names (max depth 3), lowercased,
+// for the fresh-produce versus packaged-goods reading of a `whole` mapping.
+const categoryPath = (t: Product) => sql<string | null>`(
+  SELECT lower(concat_ws(' / ', dq_cp0."name", dq_cp1."name", dq_cp2."name"))
+  FROM "ProductCategory" dq_cp0
+  LEFT JOIN "ProductCategory" dq_cp1 ON dq_cp1."id" = dq_cp0."parentId" AND ${notDeleted("dq_cp1")}
+  LEFT JOIN "ProductCategory" dq_cp2 ON dq_cp2."id" = dq_cp1."parentId" AND ${notDeleted("dq_cp2")}
+  WHERE dq_cp0."id" = ${outer(t.categoryId)} AND ${notDeleted("dq_cp0")}
 )`;
 
 const hasNutrition = (t: Product) =>
@@ -251,7 +264,7 @@ const liveChecks = (t: Product) => ({
     WHEN ${hasDisplayableImage(t)} THEN ${entityQualityCheckState.enum.pass}::text ELSE ${entityQualityCheckState.enum.gap}::text END`,
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 6;
+const PRODUCT_QUALITY_RULES_VERSION = 7;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>
@@ -309,6 +322,19 @@ export const productChecks = defineStoredEntityChecks({
         r.hasPrice,
       observed((r) => r.hasUnitMapping),
     ),
+    // `whole` is a count unit shared by every sibling Product of an
+    // Ingredient; a package mapped as `whole` prices a recipe's "2 bay
+    // leaves" as two jars. Fresh countable produce keeps its `whole`.
+    product_whole_unit_mapping: when(
+      (r) => r.wholeMapping !== "none",
+      observed((r) => r.wholeMapping !== "package"),
+    ),
+    // A stored kcal edge bypasses USDA and label nutrition resolution, so one
+    // typo (`1 g = 0.0001 kcal`) silently rewrites every recipe's energy.
+    product_manual_kcal_mapping: when(
+      (r) => r.hasUnitMapping,
+      observed((r) => !r.hasEnergyMapping),
+    ),
   },
 });
 
@@ -344,6 +370,9 @@ async function loadProductQualityRecords(
       hasIngredient: sql<boolean>`${hasLiveIngredient(product)}`,
       hasNutrition: sql<boolean>`${hasNutrition(product)}`,
       hasUnitMapping: sql<boolean>`${hasUnitMapping(product)}`,
+      branded: sql<boolean>`${product.brandId} IS NOT NULL`,
+      hasLabelNutrition: sql<boolean>`${product.labelNutrition} IS NOT NULL`,
+      categoryPath: categoryPath(product),
     })
     .from(product)
     .where(
@@ -352,9 +381,27 @@ async function loadProductQualityRecords(
         sql`${product.id} = ANY(${uuidArrayParam(ids)})`,
       ),
     );
-  const pricing = await loadProductPricing(db, rows);
-  return rows.map((row) => ({
-    ...row,
-    hasPrice: pricing.get(row.id)?.effectivePrice != null,
-  }));
+  const [pricing, mappingsById] = await Promise.all([
+    loadProductPricing(db, rows),
+    getProductUnitMappingsByProductIds(
+      db,
+      rows.filter((row) => row.hasUnitMapping).map((row) => row.id),
+    ),
+  ]);
+  return rows.map(
+    ({ branded, hasLabelNutrition, categoryPath: path, ...row }) => {
+      const mappings = mappingsById[row.id] ?? [];
+      return {
+        ...row,
+        hasPrice: pricing.get(row.id)?.effectivePrice != null,
+        wholeMapping: wholeMappingVerdict({
+          mappings,
+          categoryPath: path,
+          branded,
+          hasLabelNutrition,
+        }),
+        hasEnergyMapping: mappings.some(isEnergyMapping),
+      };
+    },
+  );
 }
