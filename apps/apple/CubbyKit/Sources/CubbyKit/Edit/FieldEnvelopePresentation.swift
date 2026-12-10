@@ -260,8 +260,12 @@ public enum FieldEnvelopePresentation {
         return nil
     }
 
-    /// Allocated references can be complete even when there is no singular target.
-    public static func allocatedReferenceLabel(in raw: JSONValue, field: FieldDescriptor) -> String? {
+    /// Allocated references can be complete even when there is no singular target. `naming`
+    /// names a share the projection sent without its name.
+    public static func allocatedReferenceLabel(
+        in raw: JSONValue, field: FieldDescriptor,
+        naming: (EntityKey, String) -> String? = { _, _ in nil }
+    ) -> String? {
         guard let reference = field.reference, FieldEnvelope.of(raw, field: field)?.isAllocated == true
         else {
             return nil
@@ -271,12 +275,13 @@ public enum FieldEnvelopePresentation {
         var labels: [String] = []
         var incomplete = shares.isEmpty
         for share in shares {
-            guard share["\(stem)Id"]?.stringValue != nil else {
+            guard let id = share["\(stem)Id"]?.stringValue else {
                 incomplete = true
                 continue
             }
             let label =
-                share["\(stem)Name"]?.stringValue ?? EntityCatalog[reference.entity].linkedRecordLabel
+                share["\(stem)Name"]?.stringValue ?? naming(reference.entity, id)
+                ?? EntityCatalog[reference.entity].linkedRecordLabel
             if !labels.contains(label) { labels.append(label) }
             incomplete = incomplete || share["incomplete"]?.boolValue == true
         }

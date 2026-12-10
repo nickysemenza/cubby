@@ -594,7 +594,8 @@ struct FieldsSectionView: View {
     private func displayText(_ field: FieldDescriptor) -> String? {
         let envelope = FieldEnvelope.of(row.raw, field: field)
         let value =
-            FieldEnvelopePresentation.allocatedReferenceLabel(in: row.raw, field: field)
+            FieldEnvelopePresentation.allocatedReferenceLabel(
+                in: row.raw, field: field, naming: ReferenceTitleStore.shared.name)
             ?? EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
             ?? envelope?.visibleEmptyLabel(field: field)
         if summary, value == nil,

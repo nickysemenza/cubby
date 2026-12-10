@@ -574,7 +574,8 @@ struct WhyThisValueView: View {
 
     private func valueText(_ value: JSONValue) -> String? {
         if let reference = field.reference, let id = value.stringValue {
-            return resolvedSourceName(id) ?? EntityCatalog[reference.entity].linkedRecordLabel
+            return resolvedSourceName(id) ?? appModel.referenceTitles.name(for: reference.entity, id: id)
+                ?? EntityCatalog[reference.entity].linkedRecordLabel
         }
         // Explanation values are field-root values; restore that root so the declaration's
         // display projection applies just as it does in the ordinary detail row.

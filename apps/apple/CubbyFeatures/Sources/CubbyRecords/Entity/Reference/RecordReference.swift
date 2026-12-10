@@ -91,7 +91,7 @@ package struct RecordReference: Hashable {
     /// Asks the store for this reference's name when it came without one.
     package func requestTitle(in appModel: AppModel?) {
         guard !isNamed, opens || state == .current, let appModel else { return }
-        appModel.referenceTitles.request(entity, id: targetID, client: appModel.client)
+        appModel.referenceTitles.request(entity, id: targetID)
     }
 
     /// What the reference reads as: its name less a repeated qualifier, never its code.

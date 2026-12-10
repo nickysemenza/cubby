@@ -260,7 +260,8 @@ private struct GlanceFieldCell: View {
     }
 
     private var text: String? {
-        FieldEnvelopePresentation.allocatedReferenceLabel(in: row.raw, field: field)
+        FieldEnvelopePresentation.allocatedReferenceLabel(
+            in: row.raw, field: field, naming: ReferenceTitleStore.shared.name)
             ?? EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
     }
 

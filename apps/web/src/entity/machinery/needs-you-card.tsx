@@ -6,6 +6,7 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
   AiSuggestionNote,
   ComparedRefs,
@@ -39,6 +40,7 @@ export function NeedsYouCard({
   showClusterReview?: boolean;
   onAnswer: (action: NeedsYouActionWire) => void;
 }) {
+  const labelFor = useActionLabels(item);
   const suggestedId = item.aiSuggestion?.actionId;
   const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
   const inlineActions =
@@ -77,6 +79,7 @@ export function NeedsYouCard({
             className="mt-1.5"
             suggestion={item.aiSuggestion}
             actions={item.actions}
+            labelFor={labelFor}
           />
         ) : null}
       </div>
@@ -91,7 +94,7 @@ export function NeedsYouCard({
             data-suggested={action.id === suggestedId ? "true" : undefined}
             onClick={() => onAnswer(action)}
           >
-            {action.label}
+            {labelFor(action)}
           </Button>
         ))}
         {showClusterReview ? (

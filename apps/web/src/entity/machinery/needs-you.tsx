@@ -2,6 +2,7 @@ import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
+import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
 import {
   clusterBulkable,
@@ -72,6 +73,15 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
     setSaveRule(false);
     setRuleLabel("");
   };
+  // Shared answers carry one action id, so they name the same records on
+  // every question; the first one's refs name them all.
+  const labelFor = useActionLabels(
+    read.data?.items.find(
+      (item) =>
+        !decision.answered.has(item.id) &&
+        (wholeCluster ? bulkable(item) : selected.has(item.id)),
+    ),
+  );
   if (read.isPending)
     return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
   if (read.isError)
@@ -201,7 +211,7 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
                 }}
                 options={options.map((option) => ({
                   value: option.id,
-                  label: option.label,
+                  label: labelFor(option),
                 }))}
               />
               {canSaveRule ? (

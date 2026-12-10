@@ -5,6 +5,7 @@ import type {
 import { workQueueRecordInput } from "@cubby/schemas/work-queue";
 import { useQuery } from "@tanstack/react-query";
 
+import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
   AiSuggestionNote,
   ComparedRefs,
@@ -58,6 +59,7 @@ export function RecordNeedsYouQuestion({
   recordId: string;
 }) {
   const decision = useNeedsYouDecision();
+  const labelFor = useActionLabels(item);
   const others = counterparts(item, recordId);
   if (decision.answered.has(item.id))
     return <output className="text-xs text-muted-foreground">Answered.</output>;
@@ -75,7 +77,7 @@ export function RecordNeedsYouQuestion({
             disabled={decision.pendingKey === item.id}
             onClick={() => decision.apply(item, action)}
           >
-            {action.label}
+            {labelFor(action)}
           </Button>
         ))}
       </div>
@@ -83,6 +85,7 @@ export function RecordNeedsYouQuestion({
         <AiSuggestionNote
           suggestion={item.aiSuggestion}
           actions={item.actions}
+          labelFor={labelFor}
         />
       ) : null}
     </div>

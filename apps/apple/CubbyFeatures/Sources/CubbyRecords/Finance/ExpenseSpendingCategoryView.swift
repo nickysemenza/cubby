@@ -59,11 +59,10 @@ struct ExpenseSpendingCategoryView: View {
                     }
                 } label: {
                     if let id = allocation.spendingCategoryId {
-                        NavigationLink(value: Route.entityDetail(.spendingCategory, id: id)) {
-                            Text(
-                                allocation.spendingCategoryName
-                                    ?? EntityCatalog[.spendingCategory].linkedRecordLabel)
-                        }
+                        RecordReferenceLink(
+                            ref: RecordReference(
+                                entity: .spendingCategory, id: id, title: allocation.spendingCategoryName),
+                            hasMenu: false)
                     } else {
                         Text("Unclassified")
                     }

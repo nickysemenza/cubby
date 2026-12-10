@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
+import { namedActionLabel } from "./needs-you-action-label";
 import { NeedsYouCard } from "./needs-you-card";
 import { inlineActions } from "./needs-you-triage";
 
@@ -167,5 +168,27 @@ describe("inlineActions", () => {
       "classify:account_transfer",
       "dismiss",
     ]);
+  });
+});
+
+describe("namedActionLabel", () => {
+  it("names a compared record instead of its code", () => {
+    expect(
+      namedActionLabel("Matches PUR-AAA1", [
+        { id: "PUR-AAA1", name: "Synthetic cafe" },
+      ]),
+    ).toBe("Matches Synthetic cafe");
+  });
+
+  it("keeps the code while the name is unknown or shared", () => {
+    expect(
+      namedActionLabel("Matches PUR-AAA1", [{ id: "PUR-AAA1", name: null }]),
+    ).toBe("Matches PUR-AAA1");
+    expect(
+      namedActionLabel("Same transaction (FTX-AAA1)", [
+        { id: "FTX-AAA1", name: "Synthetic cafe" },
+        { id: "FTX-AAA2", name: "Synthetic cafe" },
+      ]),
+    ).toBe("Same transaction (Synthetic cafe · FTX-AAA1)");
   });
 });
