@@ -1,9 +1,6 @@
-import { getTableName, is } from "drizzle-orm";
-import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import type {
   CompiledEntity,
   EntityArtifacts,
@@ -14,17 +11,21 @@ import {
   writeArtifacts,
 } from "./artifacts.ts";
 import { EntityDeclarationError } from "./entities/source.ts";
-import { renderShortcodeRegistryArtifacts } from "./entities/shortcode-registry.ts";
-
-// Traversable relationship provenance kinds; the schema module itself
-// imports generated files, which do not exist yet when this validation runs.
-const traversableProvenance = z.object({
-  kind: z.enum(["local-path", "query"]),
-});
+import {
+  canSkipGeneration,
+  computeGeneratorInputDigest,
+  GENERATOR_INPUT_DIGEST_PATH,
+} from "./input-digest.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 const validateConnectedViews = async (entities: readonly CompiledEntity[]) => {
+  const { z } = await import("zod");
+  // Traversable relationship provenance kinds; the schema module itself
+  // imports generated files, which do not exist yet when this validation runs.
+  const traversableProvenance = z.object({
+    kind: z.enum(["local-path", "query"]),
+  });
   const { curatedConnectionViews } =
     await import("@cubby/schemas/compiler/connected-view-definitions");
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
@@ -87,6 +88,20 @@ const main = async () => {
       `Unknown arguments: ${unknownArguments.join(", ")}.`,
     );
   }
+
+  const inputDigest = computeGeneratorInputDigest(ROOT);
+  if (
+    process.env.CUBBY_FORCE_GENERATE !== "1" &&
+    canSkipGeneration(ROOT, inputDigest)
+  ) {
+    console.log("Generated artifacts are unchanged (fast path).");
+    return;
+  }
+
+  const { getTableName, is } = await import("drizzle-orm");
+  const { getTableConfig, PgTable } = await import("drizzle-orm/pg-core");
+  const { renderShortcodeRegistryArtifacts } =
+    await import("./entities/shortcode-registry.ts");
 
   const written: EntityArtifacts[] = [];
   const changed: string[] = [];
@@ -219,6 +234,12 @@ const main = async () => {
     `${JSON.stringify(written.map(({ relativePath }) => relativePath).sort(), null, 2)}\n`,
   );
   await writeRouteTree(ROOT);
+  const digestPath = resolve(ROOT, GENERATOR_INPUT_DIGEST_PATH);
+  await mkdir(dirname(digestPath), { recursive: true });
+  await writeFile(
+    digestPath,
+    `${JSON.stringify({ digest: inputDigest }, null, 2)}\n`,
+  );
   console.log(
     changed.length === 0 && removed.length === 0
       ? "Generated artifacts are unchanged."
