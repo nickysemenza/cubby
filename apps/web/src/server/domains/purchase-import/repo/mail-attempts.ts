@@ -35,6 +35,9 @@ const attemptReceipt = mailAttemptInput.extend({
   replayedFromRunId: z.string().optional(),
 });
 
+/** Charged slots `recordMailAttempt` allows per stage before `exhausted`. */
+const STAGE_SLOTS = { primary: 2, escalation: 1 } as const;
+
 /** Evidence-scoped receipts survive coordinator retirement and successor Runs. */
 export async function recordMailAttempt(
   db: Database,
@@ -249,7 +252,7 @@ export async function recordMailAttempt(
             : `candidate:${row.identity}`,
         ),
     );
-    if (!replay && charged.size >= (input.stage === "primary" ? 2 : 1))
+    if (!replay && charged.size >= STAGE_SLOTS[input.stage])
       return mailAttemptResult.parse({ kind: "exhausted" });
     const prior = saved.find(
       (row) =>
@@ -346,6 +349,71 @@ export async function readMailAttemptRecovery(
       ?.proposal,
   ).data;
   return proposal ? { tool: EXTRACT_ORDER_TOOL, arguments: proposal } : null;
+}
+
+/**
+ * One Email's durable extraction budget at its current checksum, across every
+ * Mail import that held it: charged primary and escalation slots under the
+ * slot identity `recordMailAttempt` counts, and whether an uncertain commit
+ * still waits for replay.
+ */
+export async function readMailAttemptBudget(
+  db: Database,
+  source: {
+    ledgerPartyId: LedgerPartyId;
+    mailboxId: string;
+    messageId: string;
+    checksum: string;
+  },
+) {
+  const rows = await getDb(db)
+    .select({ runId: runOperation.runId, result: runOperation.result })
+    .from(runOperation)
+    // Terminal and erased owners' receipts still count, as in admission.
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.ledgerPartyId, source.ledgerPartyId),
+        eq(run.purpose, "mail_import"),
+        // The literal kind lets generic plans use the partial lookup index.
+        sql`${runOperation.kind} = 'mail_extraction_attempt'`,
+        sql`md5(${runOperation.result} #>> '{source,messageId}') = md5(${source.messageId}::text)`,
+        sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
+        sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
+        sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
+      ),
+    );
+  const receipts = rows.flatMap((row) => {
+    const receipt = attemptReceipt.safeParse(row.result);
+    return receipt.success ? [{ ...receipt.data, ownerRunId: row.runId }] : [];
+  });
+  const reconciled = new Set(
+    receipts
+      .filter((row) => row.charged && !row.pending)
+      .map((row) => row.identity),
+  );
+  const charged = (stage: keyof typeof STAGE_SLOTS) =>
+    Math.min(
+      STAGE_SLOTS[stage],
+      new Set(
+        receipts
+          .filter((row) => row.stage === stage && row.charged)
+          .map((row) =>
+            row.rejected && !row.replayedFromRunId
+              ? `invalid:${row.ownerRunId}:${row.invocation}`
+              : `candidate:${row.identity}`,
+          ),
+      ).size,
+    );
+  return {
+    primaryCharged: charged("primary"),
+    primarySlots: STAGE_SLOTS.primary,
+    escalationCharged: charged("escalation"),
+    escalationSlots: STAGE_SLOTS.escalation,
+    hasPendingCommit: receipts.some(
+      (row) => row.pending && !reconciled.has(row.identity),
+    ),
+  };
 }
 
 /**

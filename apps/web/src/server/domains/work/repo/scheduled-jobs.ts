@@ -95,6 +95,8 @@ const JOB_SWEEP_POOLS: Partial<Record<string, string>> = {
   "derived-rebuild": "derived_snapshot",
   "embedding-sync": "embedding_sync",
   "photo-embedding-sync": "photo_embedding_sync",
+  "purchase-discovery": "purchase_discovery",
+  retention: "retention",
 };
 
 const sweepProgress = (sweep: CronGateSweepProgress): ScheduledJobProgress => ({

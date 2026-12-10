@@ -38,6 +38,19 @@ const populated: SourcesOverview = {
       unsettled: 8,
       approximateInboxNote: "Synthetic inbox totals are approximate.",
     },
+    mailImportQueue: {
+      readyToImport: 14,
+      waitingClassification: 3,
+      researching: 24,
+      activeRuns: 4,
+      maxActiveRuns: 4,
+      oldestReadyReceivedAt: at(-3 * 24 * 60),
+      newestReadyReceivedAt: at(-5),
+      lastHourCompletedRuns: 3,
+      lastHourCompletedEmails: 30,
+      lastHourAvgEmailsPerRun: 10,
+      lastHourMedianDurationSec: 125,
+    },
     vendorFunnels: [
       {
         vendorShortcode: vendorShortcode.parse("VEN-AAAA"),
@@ -284,6 +297,17 @@ describe("SourcesObservability", () => {
     expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
     expect(screen.getByText(/^Snapshot .*ago$/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    const importQueue = screen
+      .getByRole("heading", { name: "Import queue" })
+      .closest("section");
+    expect(importQueue).toHaveTextContent(
+      "14 (newest 5 min ago · oldest 3d ago)",
+    );
+    expect(importQueue).toHaveTextContent("Waiting classification3");
+    expect(importQueue).toHaveTextContent("4 / 4");
+    expect(importQueue).toHaveTextContent(
+      "30 emails · 3 runs · 10/run · 2m 5s median",
+    );
     expect(
       screen.getByRole("region", { name: "Template drift alerts" }),
     ).toHaveTextContent("Fixture Hardware");

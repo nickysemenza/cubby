@@ -249,11 +249,11 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
     return `${job.kind}:${job.target}`;
   if (
     job.kind === "scheduled_job" &&
-    job.jobKey === "purchase-discovery" &&
+    (job.jobKey === "purchase-discovery" || job.jobKey === "retention") &&
     job.cursor == null &&
     !job.manual
   )
-    return "purchase_discovery";
+    return job.jobKey === "retention" ? "retention" : "purchase_discovery";
   return null;
 }
 

@@ -16,7 +16,7 @@ import {
   type RecordShipmentEvidenceInput,
 } from "@cubby/schemas/shipment-evidence";
 import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
-import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
@@ -68,6 +68,7 @@ import {
 import {
   deliveredOrderMailEvidence,
   pendingDeliveredOrderMail,
+  pendingDeliveredPurchaseIdsSql,
 } from "./delivered-mail";
 import {
   assertPurchaseSourceOwner,
@@ -339,10 +340,11 @@ export async function convergeDeliveredOrderMail(
 }
 
 /**
- * One bounded catch-up page by Shipment UUID, even when the page has nothing
- * eligible: joins unlinked, unreviewed Shipments through the one
- * authoritative linker, then records pending `delivered` order Emails on the
- * page's linked Purchases.
+ * One bounded catch-up page by Shipment UUID over only the live Shipments
+ * with convergence work: unlinked, unreviewed ones join through the one
+ * authoritative linker, and linked ones whose Purchase has a pending
+ * `delivered` order Email (`pendingDeliveredPurchaseIdsSql`) record it. A
+ * page may still converge nothing; the cursor advances past it.
  */
 export async function convergeShipmentsPage(
   db: Database,
@@ -350,15 +352,25 @@ export async function convergeShipmentsPage(
 ) {
   return withMoneyLock(db, async (tx) => {
     const size = 50;
-    // includes-deleted: page by primary key before evaluating eligibility.
     const page = await getDb(tx)
-      .select({
-        id: shipment.id,
-        purchaseId: shipment.purchaseId,
-        live: sql<boolean>`${shipment.deletedAt} IS NULL`,
-      })
+      .select({ id: shipment.id, purchaseId: shipment.purchaseId })
       .from(shipment)
-      .where(after ? gt(shipment.id, after) : undefined)
+      .where(
+        and(
+          notDeleted(shipment),
+          or(
+            and(
+              isNull(shipment.purchaseId),
+              eq(shipment.purchaseAssociationReviewed, false),
+            ),
+            and(
+              isNotNull(shipment.purchaseId),
+              sql`${shipment.purchaseId} IN (${pendingDeliveredPurchaseIdsSql()})`,
+            ),
+          ),
+          after ? gt(shipment.id, after) : undefined,
+        ),
+      )
       .orderBy(shipment.id)
       .limit(size);
     const linked = await convergeUnlinkedShipments(
@@ -368,9 +380,7 @@ export async function convergeShipmentsPage(
     await convergeDeliveredOrderMail(tx, {
       purchaseIds: [
         ...linked,
-        ...page.flatMap((row) =>
-          row.live && row.purchaseId ? [row.purchaseId] : [],
-        ),
+        ...page.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
       ],
     });
     return page.length === size ? page.at(-1)!.id : null;

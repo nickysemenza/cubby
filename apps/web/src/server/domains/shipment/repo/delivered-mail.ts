@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
@@ -25,6 +25,39 @@ export type PendingDeliveredOrderMail = Awaited<
 >[number];
 
 /**
+ * Pairs of a live Email and a live Purchase (from the `purchases` relation of
+ * `id`) linked by an active link on a current `OrderMailEvent(event =
+ * 'delivered')` whose delivery no Shipment of that Purchase records yet.
+ */
+const pendingDeliveredPairsSql = (purchases: SQL, emailId: EmailId | null) =>
+  sql`FROM ${emailLinkDecisionsForPurchasesSql(purchases)} link
+          JOIN "OrderMailEvent" event ON event.id = link."eventId"
+            AND event.event = ${"delivered"} AND event."supersededAt" IS NULL
+          JOIN "Email" e ON e.id = link."emailId" AND e."orderMailId" = event."orderMailId"
+            AND ${notDeleted("e")}
+          JOIN "Purchase" p ON p.id = link."purchaseId" AND ${notDeleted("p")}
+          WHERE link.active AND link.decision = ${"linked"}
+            AND (${emailId}::uuid IS NULL OR e.id = ${emailId}::uuid)
+            AND NOT EXISTS (
+              SELECT 1 FROM "ShipmentObservation" o
+              JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+              WHERE s."purchaseId" = p.id
+                AND o."sourceEventKey" = e.shortcode || ${":delivered"}
+            )`;
+
+/**
+ * Live Purchases of live Shipments with a pending `delivered` order Email
+ * (`pendingDeliveredOrderMail`'s exact predicate), as one uncorrelated
+ * relation of `id` that a Shipment page filters by.
+ */
+export const pendingDeliveredPurchaseIdsSql = () =>
+  sql`SELECT DISTINCT p.id ${pendingDeliveredPairsSql(
+    sql`SELECT DISTINCT shipped."purchaseId" AS id FROM "Shipment" shipped
+      WHERE shipped."purchaseId" IS NOT NULL AND ${notDeleted("shipped")}`,
+    null,
+  )}`;
+
+/**
  * Live Emails linked to these live Purchases by an active link on a current
  * `OrderMailEvent(event = 'delivered')` whose delivery no Shipment of that
  * Purchase records yet, with the member who owns each. Bounded; each
@@ -41,20 +74,10 @@ export async function pendingDeliveredOrderMail(
     .parse([
       ...(await getDb(db).execute(
         sql`SELECT DISTINCT e.id::text AS "emailId", p.id::text AS "purchaseId"
-          FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT unnest(${uuidArrayParam(purchaseIds)}) AS id`)} link
-          JOIN "OrderMailEvent" event ON event.id = link."eventId"
-            AND event.event = ${"delivered"} AND event."supersededAt" IS NULL
-          JOIN "Email" e ON e.id = link."emailId" AND e."orderMailId" = event."orderMailId"
-            AND ${notDeleted("e")}
-          JOIN "Purchase" p ON p.id = link."purchaseId" AND ${notDeleted("p")}
-          WHERE link.active AND link.decision = ${"linked"}
-            AND (${input.emailId ?? null}::uuid IS NULL OR e.id = ${input.emailId ?? null}::uuid)
-            AND NOT EXISTS (
-              SELECT 1 FROM "ShipmentObservation" o
-              JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
-              WHERE s."purchaseId" = p.id
-                AND o."sourceEventKey" = e.shortcode || ${":delivered"}
-            )
+          ${pendingDeliveredPairsSql(
+            sql`SELECT unnest(${uuidArrayParam(purchaseIds)}) AS id`,
+            input.emailId ?? null,
+          )}
           ORDER BY 1, 2
           LIMIT 50`,
         "objects",

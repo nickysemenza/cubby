@@ -14,6 +14,7 @@ import type { OwnedEmail } from "~/server/domains/purchase-import/repo/gmail/rec
 import { readRetainedClassificationQuestion } from "~/server/domains/purchase-import/repo/gmail/retained-classification-admission";
 import type { RunRow } from "~/server/domains/run/repo/ai-work-state";
 import { WorkEvidenceObsoleteError } from "~/server/errors/work-errors";
+import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
 
 import { publishGmailEvidence } from "../../repo/gmail/admitted-source";
 import {
@@ -132,5 +133,8 @@ export async function classifyRetainedEmail(
   if (outcome && outcome.outcome !== "frozen") {
     await reconcileEmail(db, email.id);
   }
+  // A newly related Email is ready for Mail import now, not at the next tick.
+  if (outcome?.outcome === "replaced" && outcome.classification === "related")
+    await wakePurchaseDiscovery("retained_reclassified_related");
   return outcome ?? result("frozen");
 }

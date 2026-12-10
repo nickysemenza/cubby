@@ -60,6 +60,24 @@ export const sourcesOverviewData = z.object({
     unsettled: count,
     approximateInboxNote: z.string(),
   }),
+  /**
+   * Mail import's live queue: Emails ready for first admission, upstream
+   * classification and in-flight research, Run slots, and the last hour's
+   * completed throughput.
+   */
+  mailImportQueue: z.object({
+    readyToImport: count,
+    waitingClassification: count,
+    researching: count,
+    activeRuns: count,
+    maxActiveRuns: count,
+    oldestReadyReceivedAt: z.iso.datetime().nullable(),
+    newestReadyReceivedAt: z.iso.datetime().nullable(),
+    lastHourCompletedRuns: count,
+    lastHourCompletedEmails: count,
+    lastHourAvgEmailsPerRun: z.number().nullable(),
+    lastHourMedianDurationSec: z.number().nullable(),
+  }),
   vendorFunnels: z.array(
     funnel.extend({ ...vendor, unattributedCount: count }),
   ),
