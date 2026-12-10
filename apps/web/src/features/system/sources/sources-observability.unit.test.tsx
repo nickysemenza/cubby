@@ -10,6 +10,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { SourcesObservability } from "./sources-observability";
+import type { SourcesView } from "./sources-search";
 
 const NOW = Date.now();
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
@@ -318,23 +319,48 @@ afterEach(() => {
   harness.dispose();
 });
 
-function renderConsole() {
-  render(<SourcesObservability mailCoverage={<p>Mail coverage slot</p>} />, {
-    wrapper: harness.wrapper,
-  });
+function renderConsole(view: SourcesView = "overview") {
+  render(
+    <SourcesObservability
+      view={view}
+      mailCoverage={<p>Mail coverage slot</p>}
+    />,
+    {
+      wrapper: harness.wrapper,
+    },
+  );
 }
 
 describe("SourcesObservability", () => {
-  it("renders every source section from a populated snapshot", async () => {
+  it("renders the overview table, template drift alerts, and provider gates", async () => {
     serve(populated);
-    renderConsole();
+    renderConsole("overview");
+
+    expect(
+      await screen.findByRole("heading", { name: "Ingestion sources" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^Snapshot .*ago$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(
+      screen.getByRole("region", { name: "Template drift alerts" }),
+    ).toHaveTextContent("Fixture Hardware");
+    const gates = screen.getByRole("table", { name: "Provider gates" });
+    expect(gates).toHaveTextContent("Shop · Fixture Member");
+    expect(gates).toHaveTextContent("Rate limited");
+    expect(gates.textContent).toMatch(/\(\+1[12] min( \d+ s)?\)/);
+    expect(gates).toHaveTextContent("Synthetic 429: slow down");
+    expect(gates).toHaveTextContent("Gmail · Fixture Member");
+    expect(gates).toHaveTextContent("Open");
+  });
+
+  it("renders the mail intake funnel, import queue, coverage slot, and per-vendor table", async () => {
+    serve(populated);
+    renderConsole("mail");
 
     expect(
       await screen.findByRole("heading", { name: "Email intake" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
-    expect(screen.getByText(/^Snapshot .*ago$/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
     const importQueue = screen
       .getByRole("heading", { name: "Import queue" })
       .closest("section");
@@ -347,21 +373,35 @@ describe("SourcesObservability", () => {
       "30 emails · 3 runs · 10/run · 2m 5s median",
     );
     expect(
-      screen.getByRole("region", { name: "Template drift alerts" }),
-    ).toHaveTextContent("Fixture Hardware");
-    expect(
       screen.getByRole("link", { name: "Fixture Grocer" }),
     ).toHaveAttribute("href", "/vendors/VEN-AAAA");
+  });
+
+  it("renders purchase convergence, order recovery, and bank balance sheet in reconciliation view", async () => {
+    serve(populated);
+    renderConsole("reconciliation");
+
     expect(
-      screen.getByText("Mar 2026 Mail: Searched, found orders, 14 emails"),
+      await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
+    ).toHaveAttribute("href", "/purchases/PUR-AAAA");
+    expect(screen.getByText("✓ Email mirror")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Review charges" }),
+    ).toHaveAttribute("href", "/financial-transactions");
+    expect(
+      screen.getByRole("table", { name: "Bank import balance sheet" }),
+    ).toHaveTextContent("Declared CSV rows");
+  });
+
+  it("renders historical coverage calendar, Shop/Parcel syncs, and attachment search in history view", async () => {
+    serve(populated);
+    renderConsole("history");
+
+    expect(
+      await screen.findByText(
+        "Mar 2026 Mail: Searched, found orders, 14 emails",
+      ),
     ).toBeInTheDocument();
-    const gates = screen.getByRole("table", { name: "Provider gates" });
-    expect(gates).toHaveTextContent("Shop · Fixture Member");
-    expect(gates).toHaveTextContent("Rate limited");
-    expect(gates.textContent).toMatch(/\(\+1[12] min( \d+ s)?\)/);
-    expect(gates).toHaveTextContent("Synthetic 429: slow down");
-    expect(gates).toHaveTextContent("Gmail · Fixture Member");
-    expect(gates).toHaveTextContent("Open");
     expect(
       screen.getByRole("table", { name: "Recent Shop sync windows" }),
     ).toBeInTheDocument();
@@ -375,16 +415,6 @@ describe("SourcesObservability", () => {
       .closest("section");
     expect(parcel).toHaveTextContent("4/18 reads · 3/15 adds");
     expect(parcel).toHaveTextContent("holds 172 of 200 deliveries");
-    expect(
-      await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
-    ).toHaveAttribute("href", "/purchases/PUR-AAAA");
-    expect(screen.getByText("✓ Email mirror")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Review charges" }),
-    ).toHaveAttribute("href", "/financial-transactions");
-    expect(
-      screen.getByRole("table", { name: "Bank import balance sheet" }),
-    ).toHaveTextContent("Declared CSV rows");
     const attachmentSearch = screen
       .getByRole("heading", { name: "Attachment search" })
       .closest("section");
@@ -394,7 +424,7 @@ describe("SourcesObservability", () => {
 
   it("keeps Mail coverage and explains the cold night when no snapshot exists", async () => {
     serve(coldNight);
-    renderConsole();
+    renderConsole("mail");
 
     expect(
       await screen.findByText(/No snapshot was retained before quiet hours/),

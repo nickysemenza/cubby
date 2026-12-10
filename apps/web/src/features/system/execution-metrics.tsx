@@ -1,19 +1,31 @@
 import type { ExecutionMetrics } from "@cubby/schemas/ai";
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
+import { useMemo } from "react";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import { formatDuration } from "~/lib/format-duration";
+import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatCount } from "~/lib/number-format";
+import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import { ResponsiveBar } from "~/ui/data-ink/nivo-responsive";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { Facts } from "~/ui/domain/facts";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -181,99 +193,271 @@ function LaneContention({
   );
 }
 
-/**
- * The last 24 hours of database wakes by Pacific hour. Quiet hours are
- * shaded; a routine wake inside them is marked as unexpected.
- */
+type NeonBarDatum = {
+  hour: string;
+  label: string;
+  pacificHour: number;
+  daytime: number;
+  quietInteractive: number;
+  quietRoutine: number;
+  maxAcquireMs: number;
+  quietNoProgressClaims: number;
+};
+
+/** Last 24 hours of Neon database wakes by Pacific hour as a Nivo stacked bar chart. */
 function NeonTimeline({
   timeline,
-  quietWakes,
 }: {
   timeline: ExecutionMetrics["neonTimeline"];
-  quietWakes: ExecutionMetrics["quietWakes"];
 }) {
-  const max = Math.max(1, ...timeline.map((hour) => hour.wakeCount));
-  const unexpectedRoutine = sum(timeline.map((hour) => hour.quietRoutineWakes));
-  const quietNoProgress = sum(
-    timeline.map((hour) => hour.quietNoProgressClaims),
+  const chartData = useMemo<NeonBarDatum[]>(
+    () =>
+      timeline.map((hour) => {
+        const quiet = isQuietHour(hour.pacificHour);
+        const quietRoutine = quiet ? hour.quietRoutineWakes : 0;
+        const quietInteractive = quiet
+          ? Math.max(0, hour.wakeCount - quietRoutine)
+          : 0;
+        const daytime = quiet ? 0 : hour.wakeCount;
+        return {
+          hour: hour.hour,
+          label: `${String(hour.pacificHour).padStart(2, "0")}:00`,
+          pacificHour: hour.pacificHour,
+          daytime,
+          quietInteractive,
+          quietRoutine,
+          maxAcquireMs: hour.maxAcquireMs,
+          quietNoProgressClaims: hour.quietNoProgressClaims,
+        };
+      }),
+    [timeline],
   );
-  const total = sum(timeline.map((hour) => hour.wakeCount));
-  const captionParts = [
-    unexpectedRoutine
-      ? `${formatCount(unexpectedRoutine)} routine ${unexpectedRoutine === 1 ? "wake" : "wakes"} during quiet hours`
-      : null,
-    quietNoProgress
-      ? `${formatCount(quietNoProgress)} no-progress pass ${quietNoProgress === 1 ? "claim" : "claims"} during quiet hours`
-      : null,
-  ].filter(Boolean);
-  const quietClientWakes = sum(
-    quietWakes.filter((row) => !row.routine).map((row) => row.invocations),
+
+  const tickValues = useMemo(
+    () =>
+      chartData
+        .filter((datum) => datum.pacificHour % 4 === 0)
+        .map((datum) => datum.hour),
+    [chartData],
   );
-  const caption = captionParts.length
-    ? captionParts.join(" · ")
-    : quietClientWakes
-      ? `No routine wakes during quiet hours; ${formatCount(quietClientWakes)} interactive or client ${quietClientWakes === 1 ? "wake" : "wakes"}`
-      : "No unexpected wakes during quiet hours";
+  const labelByHour = useMemo(
+    () => new Map(chartData.map((datum) => [datum.hour, datum.label])),
+    [chartData],
+  );
+
   return (
     <Section
       headingAs="h3"
       compact
-      title="Database wakes, last 24 hours"
-      caption={caption}
+      title="Neon wakes (24h, Pacific)"
+      caption="Daytime wakes vs. quiet-hours (23:00–07:00 PT) interactive and routine wakes."
     >
-      {/* oxlint-disable jsx-a11y/prefer-tag-over-role -- A drawn bar chart is one image to assistive tech; its label carries the totals. */}
-      <div
-        role="img"
-        aria-label={`${formatCount(total)} wakes in 24 hours; ${formatCount(unexpectedRoutine)} routine wakes and ${formatCount(quietNoProgress)} no-progress pass claims during quiet hours`}
-        className="grid h-20 grid-cols-24 items-end gap-px border-b border-border"
-      >
-        {timeline.map((hour) => {
-          const quiet = isQuietHour(hour.pacificHour);
-          const flagged =
-            hour.quietRoutineWakes > 0 || hour.quietNoProgressClaims > 0;
-          return (
-            <div
-              key={hour.hour}
-              title={`${String(hour.pacificHour).padStart(2, "0")}:00 PT · ${formatCount(hour.wakeCount)} wakes · max acquire ${formatDuration(hour.maxAcquireMs)}${hour.quietRoutineWakes ? ` · ${formatCount(hour.quietRoutineWakes)} routine during quiet hours` : ""}${hour.quietNoProgressClaims ? ` · ${formatCount(hour.quietNoProgressClaims)} no-progress pass claims during quiet hours` : ""}`}
-              className={cn(
-                "flex h-full flex-col justify-end",
-                quiet && "bg-muted",
-              )}
-            >
-              <div
-                className={cn(
-                  "w-full rounded-t-[2px]",
-                  flagged ? "bg-destructive" : "bg-muted-foreground/60",
-                )}
-                style={{
-                  height: hour.wakeCount
-                    ? `${Math.max(4, (hour.wakeCount / max) * 100)}%`
-                    : 0,
-                }}
-              />
-            </div>
-          );
-        })}
-      </div>
-      {/* oxlint-enable jsx-a11y/prefer-tag-over-role */}
-      <div className="grid grid-cols-24 gap-px font-mono text-xs text-muted-foreground tabular-nums">
-        {timeline.map((hour) => (
-          <span key={hour.hour} className="text-center">
-            {hour.pacificHour % 6 === 0
-              ? String(hour.pacificHour).padStart(2, "0")
-              : ""}
-          </span>
-        ))}
+      <div className="h-44 w-full">
+        <ResponsiveBar
+          data={chartData}
+          keys={["daytime", "quietInteractive", "quietRoutine"]}
+          indexBy="hour"
+          groupMode="stacked"
+          colors={({ id }) =>
+            id === "quietRoutine"
+              ? "var(--destructive)"
+              : id === "quietInteractive"
+                ? "var(--chart-2)"
+                : "var(--chart-1)"
+          }
+          margin={{ top: 8, right: 12, bottom: 28, left: 48 }}
+          padding={0.25}
+          {...nivoBarChrome}
+          theme={nivoChartTheme}
+          enableLabel={false}
+          enableGridY
+          enableGridX={false}
+          axisBottom={{
+            tickSize: 0,
+            tickPadding: 6,
+            tickValues,
+            format: (value) => labelByHour.get(String(value)) ?? "",
+          }}
+          axisLeft={{
+            tickValues: 4,
+            format: (value) => formatCount(Number(value)),
+          }}
+          tooltip={({ data: datum }) => {
+            const daytime = Number(datum.daytime ?? 0);
+            const quietInteractive = Number(datum.quietInteractive ?? 0);
+            const quietRoutine = Number(datum.quietRoutine ?? 0);
+            const maxAcquireMs = Number(datum.maxAcquireMs ?? 0);
+            const quietNoProgressClaims = Number(
+              datum.quietNoProgressClaims ?? 0,
+            );
+            const quiet = isQuietHour(Number(datum.pacificHour ?? 0));
+            return (
+              <ChartTooltip>
+                <div className="font-semibold">
+                  {String(datum.label ?? "")} PT{quiet ? " (quiet hours)" : ""}
+                </div>
+                {daytime > 0 ? (
+                  <div>Daytime wakes: {formatCount(daytime)}</div>
+                ) : null}
+                {quietInteractive > 0 ? (
+                  <div>Quiet interactive: {formatCount(quietInteractive)}</div>
+                ) : null}
+                {quietRoutine > 0 ? (
+                  <div className="text-destructive">
+                    Quiet routine: {formatCount(quietRoutine)}
+                  </div>
+                ) : null}
+                {maxAcquireMs > 0 ? (
+                  <div className="text-muted-foreground">
+                    Max acquire {formatDuration(maxAcquireMs)}
+                  </div>
+                ) : null}
+                {quietNoProgressClaims > 0 ? (
+                  <div className="text-warning-ink">
+                    {formatCount(quietNoProgressClaims)} quiet no-progress
+                    claims
+                  </div>
+                ) : null}
+              </ChartTooltip>
+            );
+          }}
+          ariaLabel="Neon database wakes over the last 24 hours by Pacific hour"
+        />
       </div>
     </Section>
   );
 }
 
+type QuietWakeRow = ExecutionMetrics["quietWakes"][number];
+const quietWakeHelper = createCubbyColumnHelper<QuietWakeRow>();
+const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
+  add(
+    quietWakeHelper.accessor("route", {
+      id: "route",
+      header: "Route",
+      size: 200,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({
+        entityColumnRole: "identity",
+      }),
+      cell: ({ getValue }) => (
+        <MiddleTruncate
+          text={getValue()}
+          title={getValue()}
+          className="font-mono text-xs font-medium"
+        />
+      ),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor("workload", {
+      id: "workload",
+      header: "Workload",
+      size: 130,
+      cell: ({ getValue }) => (
+        <span className="font-mono text-xs text-muted-foreground">
+          {getValue()}
+        </span>
+      ),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor((row) => row.operations || "", {
+      id: "operations",
+      header: "Operations",
+      size: 210,
+      cell: ({ getValue }) =>
+        getValue() ? (
+          <MiddleTruncate
+            text={getValue()}
+            title={getValue()}
+            className="font-mono text-xs text-muted-foreground"
+          />
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor("routine", {
+      id: "kind",
+      header: "Kind",
+      size: 130,
+      cell: ({ getValue }) =>
+        getValue() ? (
+          <Badge variant="warning" size="sm">
+            Routine
+          </Badge>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            Interactive/client
+          </span>
+        ),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor("invocations", {
+      id: "invocations",
+      header: "Calls",
+      size: 75,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor("queries", {
+      id: "queries",
+      header: "Queries",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor("acquires", {
+      id: "acquires",
+      header: "Acquires",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    quietWakeHelper.accessor("maxAcquireMs", {
+      id: "maxAcquire",
+      header: "Max acquire",
+      size: 105,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({ numeric: true }),
+      cell: ({ getValue }) => formatDuration(getValue()),
+    }),
+  );
+});
+
+const quietWakeSearch = {
+  text: (row: QuietWakeRow) => `${row.route} ${row.workload} ${row.operations}`,
+  placeholder: "Filter quiet-hour wakes…",
+};
+
 /** Every route that woke the database during quiet hours, routine work first. */
 function QuietWakes({ wakes }: { wakes: ExecutionMetrics["quietWakes"] }) {
-  const rows = wakes.toSorted(
-    (a, b) => Number(b.routine) - Number(a.routine) || b.queries - a.queries,
+  const rows = useMemo(
+    () =>
+      wakes.toSorted(
+        (a, b) =>
+          Number(b.routine) - Number(a.routine) || b.queries - a.queries,
+      ),
+    [wakes],
   );
+  const table = useLocalTable({
+    rows,
+    columns: quietWakeColumns,
+    getRowId: (row) => `${row.route}:${row.workload}:${row.operations}`,
+    search: quietWakeSearch,
+  });
+
   return (
     <Section
       headingAs="h3"
@@ -281,77 +465,90 @@ function QuietWakes({ wakes }: { wakes: ExecutionMetrics["quietWakes"] }) {
       title="Quiet-hours DB wakes"
       count={rows.length}
     >
-      <StaticTable
-        rows={rows}
-        rowKey={(row) => `${row.route}:${row.workload}:${row.operations}`}
-        emptyMessage="No database wakes recorded during quiet hours in this window."
-        columns={[
-          {
-            id: "route",
-            header: "Route",
-            rowHeader: true,
-            cellClassName: "font-mono",
-            cell: (row) => row.route,
-          },
-          {
-            id: "workload",
-            header: "Workload",
-            cellClassName: "font-mono",
-            cell: (row) => row.workload,
-          },
-          {
-            id: "operations",
-            header: "Operations",
-            cellClassName: "font-mono text-muted-foreground",
-            cell: (row) => row.operations || "—",
-          },
-          {
-            id: "routine",
-            header: "Kind",
-            cell: (row) =>
-              row.routine ? (
-                <Badge variant="warning" size="sm">
-                  Routine
-                </Badge>
-              ) : (
-                <span className="text-muted-foreground">
-                  Interactive/client
-                </span>
-              ),
-          },
-          {
-            id: "invocations",
-            header: "Invocations",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.invocations),
-          },
-          {
-            id: "queries",
-            header: "Queries",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.queries),
-          },
-          {
-            id: "acquires",
-            header: "Acquires",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.acquires),
-          },
-          {
-            id: "maxAcquire",
-            header: "Max acquire",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatDuration(row.maxAcquireMs),
-          },
-        ]}
+      <RTable
+        table={table}
+        embedded
+        ariaLabel="Quiet-hours DB wakes"
+        emptyState="No database wakes recorded during quiet hours in this window."
+        withoutImages="Rows summarize database wakes during quiet hours."
       />
     </Section>
   );
 }
+
+type QueueWorkloadRow = ExecutionMetrics["queueWorkloads"][number];
+const queueWorkloadHelper = createCubbyColumnHelper<QueueWorkloadRow>();
+const queueWorkloadColumns = createCubbyColumnCollection<QueueWorkloadRow>(
+  (add) => {
+    add(
+      queueWorkloadHelper.accessor("workload", {
+        id: "workload",
+        header: "Workload",
+        size: 170,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({
+          entityColumnRole: "identity",
+        }),
+        cell: ({ getValue }) => (
+          <span className="font-mono text-xs font-medium">{getValue()}</span>
+        ),
+      }),
+    );
+    add(
+      queueWorkloadHelper.accessor("route", {
+        id: "route",
+        header: "Route",
+        size: 220,
+        cell: ({ getValue }) => (
+          <MiddleTruncate
+            text={getValue()}
+            title={getValue()}
+            className="font-mono text-xs text-muted-foreground"
+          />
+        ),
+      }),
+    );
+    add(
+      queueWorkloadHelper.accessor("invocations", {
+        id: "invocations",
+        header: "Invocations",
+        size: 100,
+        sortDescFirst: true,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({ numeric: true }),
+        cell: ({ getValue }) => formatCount(getValue()),
+      }),
+    );
+    add(
+      queueWorkloadHelper.accessor("queries", {
+        id: "queries",
+        header: "Queries",
+        size: 95,
+        sortDescFirst: true,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({ numeric: true }),
+        cell: ({ getValue }) => formatCount(getValue()),
+      }),
+    );
+    add(
+      queueWorkloadHelper.accessor("acquires", {
+        id: "acquires",
+        header: "Acquires",
+        size: 95,
+        sortDescFirst: true,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({ numeric: true }),
+        cell: ({ getValue }) => formatCount(getValue()),
+      }),
+    );
+    add(
+      queueWorkloadHelper.accessor("totalQueryMs", {
+        id: "totalQuery",
+        header: "Total query time",
+        size: 130,
+        sortDescFirst: true,
+        meta: attachCubbyColumnMeta<QueueWorkloadRow>({ numeric: true }),
+        cell: ({ getValue }) => formatDuration(getValue()),
+      }),
+    );
+  },
+);
 
 /** Queue and scheduled workloads by database cost, heaviest first. */
 function QueueWorkloads({
@@ -359,61 +556,26 @@ function QueueWorkloads({
 }: {
   workloads: ExecutionMetrics["queueWorkloads"];
 }) {
-  const rows = workloads.toSorted((a, b) => b.totalQueryMs - a.totalQueryMs);
+  const table = useLocalTable({
+    rows: workloads,
+    columns: queueWorkloadColumns,
+    getRowId: (row) => `${row.workload}:${row.route}`,
+    initialSorting: [{ id: "totalQuery", desc: true }],
+  });
+
   return (
     <Section
       headingAs="h3"
       compact
       title="Queue & scheduled DB workloads"
-      count={rows.length}
+      count={workloads.length}
     >
-      <StaticTable
-        rows={rows}
-        rowKey={(row) => `${row.workload}:${row.route}`}
-        emptyMessage="No queue or scheduled database work recorded in this window."
-        columns={[
-          {
-            id: "workload",
-            header: "Workload",
-            rowHeader: true,
-            cellClassName: "font-mono",
-            cell: (row) => row.workload,
-          },
-          {
-            id: "route",
-            header: "Route",
-            cellClassName: "font-mono text-muted-foreground",
-            cell: (row) => row.route,
-          },
-          {
-            id: "invocations",
-            header: "Invocations",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.invocations),
-          },
-          {
-            id: "queries",
-            header: "Queries",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.queries),
-          },
-          {
-            id: "acquires",
-            header: "Acquires",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.acquires),
-          },
-          {
-            id: "totalQuery",
-            header: "Total query time",
-            headClassName: NUM_HEAD,
-            cellClassName: NUM,
-            cell: (row) => formatDuration(row.totalQueryMs),
-          },
-        ]}
+      <RTable
+        table={table}
+        embedded
+        ariaLabel="Queue & scheduled DB workloads"
+        emptyState="No queue or scheduled database work recorded in this window."
+        withoutImages="Rows summarize background workload database time."
       />
     </Section>
   );
@@ -470,7 +632,7 @@ function FundingPaused({ count }: { count: number }) {
   });
   return (
     <Row gap="sm" align="center">
-      <span className="font-mono tabular-nums">{formatCount(count)}</span>
+      <span>{formatCount(count)}</span>
       {count ? (
         <Button
           size="xs"
@@ -478,17 +640,41 @@ function FundingPaused({ count }: { count: number }) {
           disabled={redispatch.isPending}
           onClick={() => redispatch.mutate({})}
         >
-          {redispatch.isPending ? "Resuming…" : "Resume now"}
+          {redispatch.isPending ? "Resuming…" : "Resume"}
         </Button>
       ) : null}
     </Row>
   );
 }
 
-/** Execution telemetry: Neon wakes and their quiet-hours sources, queue workloads, Pass timings, wakes, gate contention, Asks and funding pauses. */
+/** Execution telemetry: Neon wakes, quiet-hours sources, queue workloads, and collapsed scheduler internals. */
 export function ExecutionMetricsSection() {
   const read = useQuery(executionMetricsQueryOptions());
   const data = read.data;
+
+  const summary = useMemo(() => {
+    if (!data) return null;
+    const totalWakes = sum(data.neonTimeline.map((hour) => hour.wakeCount));
+    const quietRoutine = sum(
+      data.neonTimeline.map((hour) => hour.quietRoutineWakes),
+    );
+    const maxAcquireMs = Math.max(
+      0,
+      ...data.neonTimeline.map((hour) => hour.maxAcquireMs),
+    );
+    const rateLimitedAsks = sum(data.asks.map((ask) => ask.rateLimited));
+    const passPages = sum(data.passes.map((pass) => pass.pages));
+    const gateWaits = sum(data.laneContention.map((lane) => lane.count));
+    return {
+      totalWakes,
+      quietRoutine,
+      maxAcquireMs,
+      rateLimitedAsks,
+      passPages,
+      gateWaits,
+    };
+  }, [data]);
+
   return (
     <Section headingAs="h2" title="Execution">
       {read.isError ? (
@@ -497,7 +683,7 @@ export function ExecutionMetricsSection() {
           error={read.error}
           onRetry={() => void read.refetch()}
         />
-      ) : !data ? (
+      ) : !data || !summary ? (
         <Stack gap="xs" aria-busy="true" aria-label="Loading execution metrics">
           <Skeleton className="h-5.5 w-full" />
           <Skeleton className="h-20 w-full" />
@@ -505,51 +691,63 @@ export function ExecutionMetricsSection() {
         </Stack>
       ) : (
         <Stack gap="lg">
-          <Facts
-            layout="inline"
-            facts={[
+          <KeyNumbers
+            layout="strip"
+            label="Execution telemetry summary"
+            items={[
               {
-                label: "Pass pages",
-                value: formatCount(sum(data.passes.map((pass) => pass.pages))),
-                className: "font-mono tabular-nums",
+                id: "wakes-24h",
+                label: "DB wakes (24h)",
+                value: formatCount(summary.totalWakes),
+                context: `${formatCount(summary.passPages)} pass pages`,
               },
               {
-                label: "Wakes",
-                value: formatCount(sum(data.wakes.map((wake) => wake.count))),
-                className: "font-mono tabular-nums",
+                id: "quiet-routine",
+                label: "Quiet routine wakes",
+                value: formatCount(summary.quietRoutine),
+                tone: summary.quietRoutine > 0 ? "warning" : "positive",
+                context: `${formatCount(data.quietWakes.length)} quiet-hour routes`,
               },
               {
-                label: "Cron fallbacks",
-                value: formatCount(
-                  sum(data.wakes.map((wake) => wake.cronFallbackCount)),
-                ),
-                className: "font-mono tabular-nums",
+                id: "max-acquire",
+                label: "Max acquire",
+                value:
+                  summary.maxAcquireMs > 0
+                    ? formatDuration(summary.maxAcquireMs)
+                    : "0ms",
+                context: `${formatCount(summary.gateWaits)} lane gate waits`,
               },
               {
-                label: "Gate waits",
-                value: formatCount(
-                  sum(data.laneContention.map((lane) => lane.count)),
-                ),
-                className: "font-mono tabular-nums",
+                id: "rate-limited",
+                label: "Rate-limited Asks",
+                value: formatCount(summary.rateLimitedAsks),
+                tone: summary.rateLimitedAsks > 0 ? "warning" : undefined,
+                context: `${formatCount(sum(data.asks.map((ask) => ask.calls)))} total asks`,
               },
               {
+                id: "funding-paused",
                 label: "Funding-paused Runs",
                 value: <FundingPaused count={data.fundingPausedRuns} />,
+                tone: data.fundingPausedRuns > 0 ? "warning" : undefined,
+                context: "AI funding holds",
               },
             ]}
           />
-          <NeonTimeline
-            timeline={data.neonTimeline}
-            quietWakes={data.quietWakes}
-          />
+          <NeonTimeline timeline={data.neonTimeline} />
           <QuietWakes wakes={data.quietWakes} />
           <QueueWorkloads workloads={data.queueWorkloads} />
-          <PassTimings passes={data.passes} />
-          <div className="grid gap-6 lg:grid-cols-2">
-            <WakeSources wakes={data.wakes} />
-            <LaneContention lanes={data.laneContention} />
-          </div>
-          <AskTiers asks={data.asks} />
+          <Disclosure
+            summary={`Scheduler internals (${formatCount(data.passes.length)} passes · ${formatCount(data.wakes.length)} wake sources · ${formatCount(data.asks.length)} ask tiers)`}
+          >
+            <Stack gap="lg" className="pt-3">
+              <PassTimings passes={data.passes} />
+              <div className="grid gap-6 lg:grid-cols-2">
+                <WakeSources wakes={data.wakes} />
+                <LaneContention lanes={data.laneContention} />
+              </div>
+              <AskTiers asks={data.asks} />
+            </Stack>
+          </Disclosure>
         </Stack>
       )}
     </Section>

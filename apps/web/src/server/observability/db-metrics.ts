@@ -1,4 +1,8 @@
-import { dbMetricsRowSchema } from "@cubby/schemas/ai";
+import {
+  dbMetricsReleaseRowSchema,
+  dbMetricsRowSchema,
+} from "@cubby/schemas/ai";
+import { z } from "zod";
 
 import {
   analyticsCountSchema,
@@ -8,7 +12,7 @@ import {
 } from "./analytics-engine";
 
 // ClickHouse JSON can encode numeric aggregates as strings.
-const metricRow = dbMetricsRowSchema.extend({
+const quantileFields = {
   invocations: analyticsCountSchema,
   durationMsP50: analyticsCountSchema,
   durationMsP95: analyticsCountSchema,
@@ -20,12 +24,20 @@ const metricRow = dbMetricsRowSchema.extend({
   acquireActiveWallMsP95: analyticsCountSchema,
   clientQueueActiveWallMsP50: analyticsCountSchema,
   clientQueueActiveWallMsP95: analyticsCountSchema,
+};
+
+const workloadMetricRow = dbMetricsRowSchema
+  .omit({ release: true, releaseCount: true, releases: true })
+  .extend(quantileFields);
+
+const releaseMetricRow = dbMetricsReleaseRowSchema.extend({
+  route: z.string(),
+  workload: z.string(),
+  latestAt: z.string(),
+  ...quantileFields,
 });
 
-export async function readDbMetrics() {
-  const rows = await queryAnalyticsEngineSql(
-    `
-    SELECT blob1 AS route, blob2 AS workload, blob5 AS release,
+const QUANTILE_SELECT = `
       SUM(_sample_interval) AS invocations,
       quantileExactWeighted(0.50)(double1, _sample_interval) AS durationMsP50,
       quantileExactWeighted(0.95)(double1, _sample_interval) AS durationMsP95,
@@ -36,13 +48,63 @@ export async function readDbMetrics() {
       quantileExactWeighted(0.50)(double6, _sample_interval) AS acquireActiveWallMsP50,
       quantileExactWeighted(0.95)(double6, _sample_interval) AS acquireActiveWallMsP95,
       quantileExactWeighted(0.50)(double8, _sample_interval) AS clientQueueActiveWallMsP50,
-      quantileExactWeighted(0.95)(double8, _sample_interval) AS clientQueueActiveWallMsP95
-    FROM ${TELEMETRY_DATASET}
-    WHERE index1 = '${TELEMETRY_EVENT_INDEX.dbOp}' AND timestamp >= NOW() - INTERVAL '1' DAY
-    GROUP BY blob1, blob2, blob5
-    ORDER BY durationMsP95 DESC, invocations DESC
-    LIMIT 100`,
-    metricRow,
-  );
+      quantileExactWeighted(0.95)(double8, _sample_interval) AS clientQueueActiveWallMsP95`;
+
+export async function readDbMetrics() {
+  const where = `WHERE index1 = '${TELEMETRY_EVENT_INDEX.dbOp}' AND timestamp >= NOW() - INTERVAL '1' DAY`;
+  const [workloads, releaseRows] = await Promise.all([
+    queryAnalyticsEngineSql(
+      `
+      SELECT blob1 AS route, blob2 AS workload,
+        ${QUANTILE_SELECT}
+      FROM ${TELEMETRY_DATASET}
+      ${where}
+      GROUP BY blob1, blob2
+      ORDER BY durationMsP95 DESC, invocations DESC
+      LIMIT 100`,
+      workloadMetricRow,
+    ),
+    queryAnalyticsEngineSql(
+      `
+      SELECT blob1 AS route, blob2 AS workload, blob5 AS release,
+        MAX(timestamp) AS latestAt,
+        ${QUANTILE_SELECT}
+      FROM ${TELEMETRY_DATASET}
+      ${where}
+      GROUP BY blob1, blob2, blob5
+      ORDER BY latestAt DESC, invocations DESC
+      LIMIT 250`,
+      releaseMetricRow,
+    ),
+  ]);
+
+  if (!workloads || !releaseRows) return { rows: null };
+
+  const byKey = new Map<
+    string,
+    Array<z.infer<typeof dbMetricsReleaseRowSchema>>
+  >();
+  for (const row of releaseRows) {
+    const key = `${row.route}\0${row.workload}`;
+    const list = byKey.get(key) ?? [];
+    const {
+      route: _route,
+      workload: _workload,
+      latestAt: _latestAt,
+      ...rel
+    } = row;
+    list.push(rel);
+    byKey.set(key, list);
+  }
+
+  const rows = workloads.map((row) => {
+    const releases = byKey.get(`${row.route}\0${row.workload}`) ?? [];
+    return {
+      ...row,
+      release: releases[0]?.release ?? "",
+      releaseCount: releases.length,
+      releases,
+    };
+  });
   return { rows };
 }

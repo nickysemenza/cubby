@@ -80,6 +80,7 @@ const ACTIVE_STATUSES = new Set<string>(ACTIVE_RUN_STATUSES);
 
 const TERMINAL_RUN_STATUSES = new Set([
   "completed",
+  "cancelled",
   "failed",
   "needs_review",
   "dispatch_failed",

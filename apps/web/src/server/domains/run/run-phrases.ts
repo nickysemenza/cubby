@@ -87,6 +87,7 @@ export type RunPhraseContext = {
 
 const ENDED = new Set([
   "completed",
+  "cancelled",
   "failed",
   "dispatch_failed",
   "needs_review",

@@ -6,6 +6,7 @@ import { infraSearchSchema } from "~/features/system/infra-search";
 import { InfraPage } from "~/features/system/pages/infra-page";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
+import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFetch.gen";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/system/infra")({
@@ -18,7 +19,6 @@ export const Route = createFileRoute("/_authenticated/system/infra")({
     switch (deps.view ?? "execution") {
       case "execution":
         void queryClient.prefetchQuery(executionMetricsQueryOptions());
-        void queryClient.prefetchQuery(aiFunding.status.queryOptions({}));
         return;
       case "database":
         void queryClient.prefetchQuery(ai.dbMetrics.queryOptions(undefined));
@@ -27,13 +27,15 @@ export const Route = createFileRoute("/_authenticated/system/infra")({
         void queryClient.prefetchQuery(
           ai.usageSummary.queryOptions({ days: AI_USAGE_DEFAULT_DAYS }),
         );
+        void queryClient.prefetchQuery(aiFunding.status.queryOptions({}));
         return;
       case "decisions":
         void queryClient.prefetchQuery(
           ai.decisionCatalog.queryOptions(undefined),
         );
         return;
-      case "diagnostics":
+      case "fetches":
+        void queryClient.prefetchQuery(webFetch.summary.queryOptions({}));
         return;
     }
   },

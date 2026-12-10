@@ -5,6 +5,7 @@ import { ChartBarIcon } from "@phosphor-icons/react/dist/csr/ChartBar";
 import { cn } from "cn";
 import { useMemo } from "react";
 
+import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { nivoBarChrome, nivoChartTheme } from "~/lib/nivo-theme";
 import { formatAiCost } from "~/lib/number-format";
@@ -200,8 +201,8 @@ export function AiUsageChart({
     selectable ? seriesLabel(dimension, key) : key;
   const dimmed = (key: string) =>
     selectable && selection?.dimension === dimension && selection.value !== key;
-  // Daily ticks collide past two weeks; keep about ten.
-  const stride = Math.ceil(data.length / 10);
+  // Keep at most ~7 horizontal short-date ticks so labels never clip or collide.
+  const stride = Math.max(1, Math.ceil(data.length / 7));
   const tickValues = data
     .map((datum) => datum.day)
     .filter((_, index) => index % stride === 0);
@@ -270,7 +271,7 @@ export function AiUsageChart({
                   ? `color-mix(in oklch, ${color} 25%, var(--background))`
                   : color;
               }}
-              margin={{ top: 10, right: 16, bottom: 50, left: 64 }}
+              margin={{ top: 10, right: 16, bottom: 32, left: 64 }}
               padding={0.25}
               {...nivoBarChrome}
               theme={nivoChartTheme}
@@ -280,8 +281,10 @@ export function AiUsageChart({
               axisBottom={{
                 tickSize: 0,
                 tickPadding: 8,
-                tickRotation: -45,
+                tickRotation: 0,
                 tickValues,
+                format: (value) =>
+                  formatCalendarDay(String(value), "dateShort"),
               }}
               axisLeft={{
                 tickValues: 5,

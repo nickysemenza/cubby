@@ -114,6 +114,7 @@ export function formatRunWorkEstimate(
 export const ENDED_RUN_STATUSES = [
   "needs_review",
   "completed",
+  "cancelled",
   "failed",
   "dispatch_failed",
 ] as const;

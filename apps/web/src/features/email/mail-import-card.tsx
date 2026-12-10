@@ -178,6 +178,7 @@ export function MailImportSettings() {
               status={stripStatus}
               facts={facts}
               sourcesLinkLabel="Mail coverage & vendors"
+              sourcesView="mail"
               actions={
                 <>
                   <Button
@@ -245,10 +246,10 @@ export function MailImportSettings() {
           <NeedsYouLink />
           <Link
             to="/system/pipelines"
-            search={{ pane: "background" }}
+            search={{ view: "queue" }}
             className="text-xs underline underline-offset-2"
           >
-            Background work
+            Background queue
           </Link>
         </Row>
       ) : null}

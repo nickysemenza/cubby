@@ -19,9 +19,13 @@ export function summarizesRun(row: RunRow): row is RunRow & { endedAt: Date } {
     row.routine ||
     row.trigger === "ephemeral" ||
     row.endedAt < new Date("2026-11-12T00:00:00.000Z") ||
-    !["completed", "failed", "dispatch_failed", "needs_review"].includes(
-      row.status,
-    ) ||
+    ![
+      "completed",
+      "cancelled",
+      "failed",
+      "dispatch_failed",
+      "needs_review",
+    ].includes(row.status) ||
     !VISIBLE_RUN_PURPOSES.some((purpose) => purpose === row.purpose) ||
     [
       "ai_suggest",

@@ -858,7 +858,7 @@ describe("scheduled Gmail discovery", () => {
     await saveMailDiscoveryBatch(ctx.db, state.params, 0, seam);
     await getDb(ctx.db)
       .update(run)
-      .set({ status: "failed", failureCode: "run_cancelled" })
+      .set({ status: "cancelled", failureCode: "run_cancelled" })
       .where(eq(run.id, runEntityId.parse(state.params.runId)));
     const children = await getDb(ctx.db)
       .select()

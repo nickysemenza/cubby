@@ -13,33 +13,35 @@ import {
 } from "@cubby/schemas/web-fetch";
 import { SHORTCODE_TYPES } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { Page } from "~/entity/page/page";
+import RTable from "~/entity/table/table";
 import { shipment } from "~/integrations/tanstack-query/generated/domains/shipment.gen";
 import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFetch.gen";
 import { formatRelative } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
+import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
-import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
-import { NestedSheet } from "~/ui/surfaces/nested-sheet";
 import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
+import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
+import { Toolbar } from "~/ui/surfaces/toolbar";
 
 const OUTCOME_TONE: Record<WebFetchAttempt["outcome"], BadgeVariant> = {
   ok: "positive",
@@ -80,16 +82,15 @@ function AttemptEntity({
   if (!entity.success || !attempt.entityId)
     return <span className="text-muted-foreground">—</span>;
   const code = attemptShortcode(entity.data, attempt.entityId);
-  // Not a shortcode, so no pill: the legacy private id as plain muted text.
   const legacyUuid = attempt.entityId;
   if (!code)
     return (
-      <span
-        className="block max-w-36 truncate font-mono text-xs text-muted-foreground"
+      <MiddleTruncate
+        text={legacyUuid}
+        code
         title={legacyUuid}
-      >
-        {legacyUuid}
-      </span>
+        className="font-mono text-xs text-muted-foreground"
+      />
     );
   return <EntityRefLink entity={entity.data} id={code} />;
 }
@@ -100,8 +101,8 @@ const TIER_OPTIONS = webFetchTierChoice.options.map((value) => ({
   label: label(value),
 }));
 const ACTION_OPTIONS = [
-  { value: "markdown", label: "markdown" },
-  { value: "content", label: "rendered HTML" },
+  { value: "markdown", label: "Markdown" },
+  { value: "content", label: "Rendered HTML" },
 ];
 const CALLER_OPTIONS = [
   { value: ALL, label: "All callers" },
@@ -119,103 +120,71 @@ function keyed<T>(items: readonly T[], keyOf: (item: T) => string) {
     const base = keyOf(item);
     const repeat = seen.get(base) ?? 0;
     seen.set(base, repeat + 1);
-    return { item, key: repeat ? `${base}#${repeat}` : base };
+    return { item, key: `${base}:${repeat}` };
   });
 }
 
-/** Today's Browser Run budget, cooldowns and counts by outcome, caller, host. */
-function SummaryPanels({ summary }: { summary: WebFetchSummary }) {
+function SummaryStrip({ summary }: { summary: WebFetchSummary }) {
   const { budget } = summary;
-  const now = Date.now();
+  const okCount = summary.byOutcome.find((row) => row.key === "ok")?.count ?? 0;
+  const otherSummary = summary.byOutcome
+    .filter((row) => row.key !== "ok")
+    .map((row) => `${formatCount(row.count)} ${label(row.key)}`)
+    .join(" · ");
+
   return (
-    <div className="grid gap-3 md:grid-cols-3">
-      <Panel tone="default" title="Browser Run today" headingAs="h3">
-        <Stack gap="sm">
-          <ProgressMeter
-            value={countedProgress({
-              done: Math.min(budget.calls, budget.callLimit),
-              total: budget.callLimit,
-              unit: "calls",
-            })}
-          />
-          <ProgressMeter
-            value={countedProgress({
-              done: Math.min(
-                Math.round(budget.browserMs / 1000),
-                Math.round(budget.browserMsLimit / 1000),
-              ),
-              total: Math.round(budget.browserMsLimit / 1000),
-              unit: "browser seconds",
-            })}
-          />
-          <p className="text-xs text-muted-foreground">
-            Automated callers stop at either cap; a test or replay ignores it.
-            Resets at midnight UTC ({budget.day}).
-          </p>
-        </Stack>
-      </Panel>
-      <Panel tone="default" title="Host cooldowns" headingAs="h3">
-        {summary.cooldowns.length ? (
-          <ul className="space-y-1 text-sm">
-            {summary.cooldowns.map((cooldown) => (
-              <li key={cooldown.host} className="flex justify-between gap-2">
-                <span className="truncate font-mono">{cooldown.host}</span>
-                <span className="shrink-0 text-muted-foreground">
-                  {cooldown.reason}, ends{" "}
-                  {formatRelative(
-                    new Date(cooldown.untilMs).toISOString(),
-                    now,
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            No host is cooling down. A 429 or 503 pauses a host for 15 minutes.
-          </p>
-        )}
-      </Panel>
-      <Panel
-        tone="default"
-        title={`${formatCount(summary.total)} attempts kept`}
-        headingAs="h3"
-      >
-        <Stack gap="sm">
-          <div className="flex flex-wrap gap-1.5">
-            {summary.byOutcome.map((row) => (
-              <span key={row.key} className="flex items-center gap-1 text-sm">
-                <OutcomeBadge
-                  outcome={webFetchOutcome.catch("error").parse(row.key)}
-                />
-                {formatCount(row.count)}
-              </span>
-            ))}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {summary.byCaller
-              .map((row) => `${label(row.key)} ${formatCount(row.count)}`)
-              .join(" · ") || "No callers yet."}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Busiest hosts:{" "}
-            {summary.byHost
-              .slice(0, 5)
-              .map((row) => `${row.key} (${formatCount(row.count)})`)
-              .join(", ") || "none"}
-          </p>
-        </Stack>
-      </Panel>
-    </div>
+    <Stack gap="sm">
+      <KeyNumbers
+        layout="strip"
+        label="Web fetch gateway summary"
+        items={[
+          {
+            id: "browser-calls",
+            label: "Browser calls today",
+            value: `${formatCount(budget.calls)} / ${formatCount(budget.callLimit)}`,
+            tone: budget.calls >= budget.callLimit ? "warning" : undefined,
+            context: "Resets midnight UTC",
+          },
+          {
+            id: "browser-time",
+            label: "Browser time today",
+            value: `${formatDuration(budget.browserMs)} / ${formatDuration(budget.browserMsLimit)}`,
+            context: `${Math.round((budget.browserMs / Math.max(1, budget.browserMsLimit)) * 100)}% of daily cap`,
+          },
+          {
+            id: "cooldowns",
+            label: "Host cooldowns",
+            value: formatCount(summary.cooldowns.length),
+            tone: summary.cooldowns.length > 0 ? "warning" : "positive",
+            context: summary.cooldowns.length
+              ? summary.cooldowns.map((item) => item.host).join(", ")
+              : "15m pause on 429/503",
+          },
+          {
+            id: "attempts",
+            label: "Attempts kept",
+            value: formatCount(summary.total),
+            context: `${formatCount(okCount)} ok${otherSummary ? ` · ${otherSummary}` : ""}`,
+          },
+        ]}
+      />
+      {summary.cooldowns.length > 0 ? (
+        <Panel tone="warning" className="text-xs">
+          <strong>Cooling down:</strong>{" "}
+          {summary.cooldowns
+            .map(
+              (item) =>
+                `${item.host} (${item.reason}, until ${new Date(item.untilMs).toLocaleTimeString()})`,
+            )
+            .join(" · ")}
+        </Panel>
+      ) : null}
+    </Stack>
   );
 }
 
-/** Live probe: fetch a public URL through the gateway, outside the budget. */
-function TestUrlPanel({
-  onDone,
-}: {
-  onDone: (probe: WebFetchProbeOut) => void;
-}) {
+/** Live probe: compact single-row toolbar to fetch a public URL through the gateway. */
+function TestUrlBar({ onDone }: { onDone: (probe: WebFetchProbeOut) => void }) {
   const [url, setUrl] = useState("");
   const [tier, setTier] = useState<WebFetchTierChoice>("auto");
   const [action, setAction] = useState<"markdown" | "content">("markdown");
@@ -231,39 +200,56 @@ function TestUrlPanel({
   };
   const urlId = useId();
   return (
-    <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
-      <div className="flex min-w-64 flex-1 flex-col gap-1 text-xs text-muted-foreground">
-        <label htmlFor={urlId}>Public URL</label>
-        <Input
-          id={urlId}
-          type="url"
-          required
-          value={url}
-          placeholder="https://shop.example.test/orders/status"
-          onChange={(event) => setUrl(event.target.value)}
-        />
-      </div>
-      <Picker
-        mode="choose"
-        label="Tier"
-        value={tier}
-        options={TIER_OPTIONS}
-        onValueChange={(next) =>
-          setTier(webFetchTierChoice.catch("auto").parse(next))
+    <form onSubmit={submit}>
+      <Toolbar
+        label="Probe public URL"
+        start={
+          <div className="flex min-w-64 flex-1 items-center gap-2">
+            <label
+              htmlFor={urlId}
+              className="shrink-0 text-xs font-medium text-muted-foreground"
+            >
+              Probe URL
+            </label>
+            <Input
+              id={urlId}
+              type="url"
+              required
+              value={url}
+              placeholder="https://shop.example.test/orders/status"
+              className="h-8 min-w-60 flex-1"
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </div>
+        }
+        end={
+          <div className="flex flex-wrap items-center gap-2">
+            <Picker
+              mode="choose"
+              label="Tier"
+              className="w-36"
+              value={tier}
+              options={TIER_OPTIONS}
+              onValueChange={(next) =>
+                setTier(webFetchTierChoice.catch("auto").parse(next))
+              }
+            />
+            <Picker
+              mode="choose"
+              label="Output"
+              className="w-36"
+              value={action}
+              options={ACTION_OPTIONS}
+              onValueChange={(next) =>
+                setAction(next === "content" ? "content" : "markdown")
+              }
+            />
+            <Button type="submit" size="sm" disabled={test.isPending}>
+              {test.isPending ? "Fetching…" : "Test URL"}
+            </Button>
+          </div>
         }
       />
-      <Picker
-        mode="choose"
-        label="Browser action"
-        value={action}
-        options={ACTION_OPTIONS}
-        onValueChange={(next) =>
-          setAction(next === "content" ? "content" : "markdown")
-        }
-      />
-      <Button type="submit" disabled={test.isPending}>
-        {test.isPending ? "Fetching…" : "Test URL"}
-      </Button>
     </form>
   );
 }
@@ -272,9 +258,11 @@ function TestUrlPanel({
 function AttemptDetail({
   id,
   onReplayed,
+  onClose,
 }: {
   id: string;
   onReplayed: (probe: WebFetchProbeOut) => void;
+  onClose: () => void;
 }) {
   const { data, isPending } = useQuery(webFetch.attempt.queryOptions({ id }));
   const replayUrl = useMutation(
@@ -283,7 +271,6 @@ function AttemptDetail({
       onError: (error: Error) => showErrorToast(error, "Replay failed"),
     }),
   );
-  // A tracking link is re-read from its row and polled by the shipment domain.
   const replayLink = useMutation(
     shipment.replay_tracking_link.mutationOptions({
       onSuccess: onReplayed,
@@ -292,180 +279,283 @@ function AttemptDetail({
   );
   const replaying = replayUrl.isPending || replayLink.isPending;
   const attempt = data?.attempt;
-  if (isPending) return <p className="p-4 text-sm">Loading…</p>;
-  if (!attempt)
-    return (
-      <EmptyState size="inline" className="m-4">
-        This attempt has aged out of the log.
-      </EmptyState>
-    );
+  const now = useDisplayNow() ?? Date.now();
+
   return (
-    <Stack gap="md" className="p-4 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <OutcomeBadge outcome={attempt.outcome} />
-        <span className="font-medium">{label(attempt.caller)}</span>
-        <span className="text-muted-foreground">
-          {formatRelative(attempt.createdAt, Date.now())} ·{" "}
-          {formatCount(attempt.durationMs)} ms
-          {attempt.browserMsUsed !== null
-            ? ` · ${formatCount(attempt.browserMsUsed)} browser ms`
-            : ""}
-        </span>
-        <AttemptEntity attempt={attempt} />
-      </div>
-      <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1">
-        <dt className="text-muted-foreground">Requested</dt>
-        <dd className="font-mono break-all">{attempt.requestedUrl}</dd>
-        <dt className="text-muted-foreground">Final</dt>
-        <dd className="font-mono break-all">{attempt.finalUrl ?? "—"}</dd>
-        <dt className="text-muted-foreground">Status</dt>
-        <dd>
-          {attempt.httpStatus ?? "—"} {attempt.contentType ?? ""}
-        </dd>
-        {attempt.title ? (
-          <>
-            <dt className="text-muted-foreground">Title</dt>
-            <dd>{attempt.title}</dd>
-          </>
-        ) : null}
-        {attempt.errorDetail ? (
-          <>
-            <dt className="text-muted-foreground">Detail</dt>
-            <dd className="break-words">{attempt.errorDetail}</dd>
-          </>
-        ) : null}
-      </dl>
-      <Section id="fetch-tiers" headingAs="h3" title="Tiers">
-        <ol className="space-y-1">
-          {keyed(attempt.tiers, (tier) => tier.tier).map(
-            ({ item: tier, key }) => (
-              <li key={key}>
-                <span className="font-medium">{label(tier.tier)}</span>{" "}
-                <span className="text-muted-foreground">
-                  {tier.status ?? "no status"} · {formatCount(tier.bytes)} bytes
-                  · {formatCount(tier.durationMs)} ms
-                </span>
-                {tier.rejectReason ? (
-                  <span className="block text-muted-foreground">
-                    {tier.rejectReason}
-                  </span>
-                ) : null}
-              </li>
-            ),
-          )}
-        </ol>
-      </Section>
-      <Section id="fetch-hops" headingAs="h3" title="Redirect hops">
-        {attempt.redirects.length ? (
-          <ol className="space-y-0.5 font-mono text-xs">
-            {keyed(attempt.redirects, (hop) => `${hop.host}:${hop.status}`).map(
-              ({ item: hop, key }) => (
-                <li key={key}>
-                  {hop.status} {hop.host}
-                  {hop.setCookie ? " · set-cookie" : ""}
-                </li>
-              ),
+    <SidePanel
+      label="Fetch attempt"
+      title={attempt?.host ?? "Fetch attempt"}
+      code={attempt ? label(attempt.caller) : undefined}
+      onClose={onClose}
+    >
+      {isPending ? (
+        <p className="p-4 text-sm text-muted-foreground">Loading…</p>
+      ) : !attempt ? (
+        <EmptyState size="inline" className="m-4">
+          This attempt has aged out of the log.
+        </EmptyState>
+      ) : (
+        <Stack gap="md" className="p-4 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <OutcomeBadge outcome={attempt.outcome} />
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {formatRelative(attempt.createdAt, now)} ·{" "}
+              {formatDuration(attempt.durationMs)}
+              {attempt.browserMsUsed !== null
+                ? ` · ${formatDuration(attempt.browserMsUsed)} browser`
+                : ""}
+            </span>
+            <AttemptEntity attempt={attempt} />
+          </div>
+          <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-xs">
+            <dt className="text-muted-foreground">Requested</dt>
+            <dd className="font-mono break-all">{attempt.requestedUrl}</dd>
+            <dt className="text-muted-foreground">Final</dt>
+            <dd className="font-mono break-all">{attempt.finalUrl ?? "—"}</dd>
+            <dt className="text-muted-foreground">Status</dt>
+            <dd className="font-mono">
+              {attempt.httpStatus ?? "—"} {attempt.contentType ?? ""}
+            </dd>
+            {attempt.title ? (
+              <>
+                <dt className="text-muted-foreground">Title</dt>
+                <dd>{attempt.title}</dd>
+              </>
+            ) : null}
+            {attempt.errorDetail ? (
+              <>
+                <dt className="text-muted-foreground">Detail</dt>
+                <dd className="break-words">{attempt.errorDetail}</dd>
+              </>
+            ) : null}
+          </dl>
+          <Section id="fetch-tiers" headingAs="h3" compact title="Tiers">
+            <ol className="space-y-1 text-xs">
+              {keyed(attempt.tiers, (tier) => tier.tier).map(
+                ({ item: tier, key }) => (
+                  <li key={key}>
+                    <span className="font-medium">{label(tier.tier)}</span>{" "}
+                    <span className="font-mono text-muted-foreground">
+                      {tier.status ?? "—"} · {formatDuration(tier.durationMs)} ·{" "}
+                      {formatCount(tier.bytes)} B
+                    </span>
+                    {tier.rejectReason ? (
+                      <span className="block text-muted-foreground">
+                        {tier.rejectReason}
+                      </span>
+                    ) : null}
+                  </li>
+                ),
+              )}
+            </ol>
+          </Section>
+          <Section
+            id="fetch-redirects"
+            headingAs="h3"
+            compact
+            title="Redirects"
+          >
+            {attempt.redirects.length ? (
+              <ol className="space-y-0.5 font-mono text-xs">
+                {keyed(
+                  attempt.redirects,
+                  (hop) => `${hop.host}:${hop.status}`,
+                ).map(({ item: hop, key }) => (
+                  <li key={key}>
+                    {hop.status} {hop.host}
+                    {hop.setCookie ? " · set-cookie" : ""}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                No direct hops recorded.
+              </p>
             )}
-          </ol>
-        ) : (
-          <p className="text-muted-foreground">No direct hops recorded.</p>
-        )}
-      </Section>
-      {attempt.contentPreview ? (
-        <Section id="fetch-preview" headingAs="h3" title="Redacted preview">
-          <pre className="max-h-96 overflow-auto rounded-md bg-well p-2 text-xs whitespace-pre-wrap">
-            {attempt.contentPreview}
-          </pre>
-        </Section>
-      ) : null}
-      <div>
-        <Button
-          variant="outline"
-          disabled={!attempt.replayTarget || replaying}
-          onClick={() => {
-            const target = attempt.replayTarget;
-            if (target?.kind === "tracking_link")
-              replayLink.mutate({ trackingLinkId: target.trackingLinkId });
-            else replayUrl.mutate({ id: attempt.id });
-          }}
-        >
-          {replaying ? "Replaying…" : "Replay"}
-        </Button>
-        {!attempt.replayTarget ? (
-          <p className="mt-1 text-xs text-muted-foreground">
-            Its URL carried a token and no tracking link names it, so it cannot
-            be replayed.
-          </p>
-        ) : null}
-      </div>
-    </Stack>
+          </Section>
+          {attempt.contentPreview ? (
+            <Section
+              id="fetch-preview"
+              headingAs="h3"
+              compact
+              title="Redacted preview"
+            >
+              <pre className="max-h-72 overflow-auto rounded-md bg-well p-2 text-xs whitespace-pre-wrap">
+                {attempt.contentPreview}
+              </pre>
+            </Section>
+          ) : null}
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!attempt.replayTarget || replaying}
+              onClick={() => {
+                const target = attempt.replayTarget;
+                if (target?.kind === "tracking_link")
+                  replayLink.mutate({ trackingLinkId: target.trackingLinkId });
+                else replayUrl.mutate({ id: attempt.id });
+              }}
+            >
+              {replaying ? "Replaying…" : "Replay"}
+            </Button>
+            {!attempt.replayTarget ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Its URL carried a token and no tracking link names it, so it
+                cannot be replayed.
+              </p>
+            ) : null}
+          </div>
+        </Stack>
+      )}
+    </SidePanel>
   );
 }
 
-function AttemptLog({
+const attemptHelper = createCubbyColumnHelper<WebFetchAttemptSummary>();
+
+function AttemptLogTable({
   attempts,
+  openId,
   onOpen,
+  onReplayed,
+  toolbar,
 }: {
-  attempts: WebFetchAttemptSummary[];
-  onOpen: (id: string) => void;
+  attempts: readonly WebFetchAttemptSummary[];
+  openId: string | null;
+  onOpen: (id: string | null) => void;
+  onReplayed: (probe: WebFetchProbeOut) => void;
+  toolbar: React.ReactNode;
 }) {
-  const now = Date.now();
-  if (!attempts.length)
-    return (
-      <EmptyState size="inline">
-        No fetch attempts match these filters.
-      </EmptyState>
-    );
+  const now = useDisplayNow() ?? Date.now();
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<WebFetchAttemptSummary>((add) => {
+        add(
+          attemptHelper.accessor("createdAt", {
+            id: "when",
+            header: "When",
+            size: 110,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<WebFetchAttemptSummary>({
+              entityColumnRole: "identity",
+            }),
+            cell: ({ row }) => (
+              <span className="font-mono text-xs text-link">
+                {formatRelative(row.original.createdAt, now)}
+              </span>
+            ),
+          }),
+        );
+        add(
+          attemptHelper.accessor("outcome", {
+            id: "outcome",
+            header: "Outcome",
+            size: 115,
+            cell: ({ row }) => <OutcomeBadge outcome={row.original.outcome} />,
+          }),
+        );
+        add(
+          attemptHelper.accessor("caller", {
+            id: "caller",
+            header: "Caller",
+            size: 140,
+            cell: ({ row }) => label(row.original.caller),
+          }),
+        );
+        add(
+          attemptHelper.accessor("host", {
+            id: "host",
+            header: "Host",
+            size: 200,
+            cell: ({ row }) => (
+              <MiddleTruncate
+                text={row.original.host}
+                title={row.original.host}
+                className="font-mono text-xs"
+              />
+            ),
+          }),
+        );
+        add(
+          attemptHelper.accessor(
+            (row) => row.tiers.map((tier) => label(tier.tier)).join(" → "),
+            {
+              id: "tiers",
+              header: "Tiers",
+              size: 160,
+              cell: ({ getValue }) => (
+                <span className="text-xs text-muted-foreground">
+                  {getValue() || "—"}
+                </span>
+              ),
+            },
+          ),
+        );
+        add(
+          attemptHelper.display({
+            id: "record",
+            header: "Record",
+            size: 140,
+            cell: ({ row }) => <AttemptEntity attempt={row.original} />,
+          }),
+        );
+        add(
+          attemptHelper.accessor("durationMs", {
+            id: "duration",
+            header: "Time",
+            size: 95,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<WebFetchAttemptSummary>({
+              numeric: true,
+            }),
+            cell: ({ getValue }) => (
+              <span className="font-mono tabular-nums">
+                {formatDuration(getValue())}
+              </span>
+            ),
+          }),
+        );
+      }),
+    [now],
+  );
+
+  const table = useLocalTable({
+    rows: attempts,
+    columns,
+    getRowId: (attempt) => attempt.id,
+    initialSorting: [{ id: "when", desc: true }],
+  });
+
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>When</TableHead>
-          <TableHead>Outcome</TableHead>
-          <TableHead>Caller</TableHead>
-          <TableHead>Host</TableHead>
-          <TableHead>Tiers</TableHead>
-          <TableHead>Record</TableHead>
-          <TableHead className="text-right">Time</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {attempts.map((attempt) => (
-          <TableRow key={attempt.id}>
-            <TableCell>
-              <Button
-                variant="link"
-                size="sm"
-                onClick={() => onOpen(attempt.id)}
-              >
-                {formatRelative(attempt.createdAt, now)}
-              </Button>
-            </TableCell>
-            <TableCell>
-              <OutcomeBadge outcome={attempt.outcome} />
-            </TableCell>
-            <TableCell>{label(attempt.caller)}</TableCell>
-            <TableCell className="max-w-48 truncate font-mono text-xs">
-              {attempt.host}
-            </TableCell>
-            <TableCell className="text-xs text-muted-foreground">
-              {attempt.tiers.map((tier) => label(tier.tier)).join(" → ") || "—"}
-            </TableCell>
-            <TableCell className="max-w-44 overflow-hidden">
-              <AttemptEntity attempt={attempt} />
-            </TableCell>
-            <TableCell className="text-right tabular-nums">
-              {formatCount(attempt.durationMs)} ms
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <RTable
+      table={table}
+      embedded
+      ariaLabel="Web fetch attempts"
+      withoutImages="Rows are outbound web fetch attempts."
+      emptyState="No fetch attempts match these filters."
+      additionalToolbarContent={toolbar}
+      currentRowId={openId ?? undefined}
+      onRowClick={(row) =>
+        onOpen(openId === row.original.id ? null : row.original.id)
+      }
+      inspector={{
+        content: openId ? (
+          <AttemptDetail
+            id={openId}
+            onReplayed={onReplayed}
+            onClose={() => onOpen(null)}
+          />
+        ) : null,
+        title: "Fetch attempt",
+        onClose: () => onOpen(null),
+      }}
+    />
   );
 }
 
-/** System → Fetches: the observable face of Cubby's outbound page gateway. */
-export function FetchesPage() {
+/** Infra → Fetches: outbound page gateway summary, URL probe, and sortable attempt log. */
+export function FetchesContent() {
   const [filter, setFilter] = useState<WebFetchAttemptFilter>({ limit: 100 });
   const [hostDraft, setHostDraft] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -477,92 +567,100 @@ export function FetchesPage() {
     void attempts.refetch();
     if (probe.attempt) setOpenId(probe.attempt.id);
   };
+
+  const filterBar = (
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        setFilter((previous) => ({
+          ...previous,
+          host: hostDraft.trim() || undefined,
+        }));
+      }}
+    >
+      <Picker
+        mode="choose"
+        label="Caller"
+        className="w-40"
+        value={filter.caller ?? ALL}
+        options={CALLER_OPTIONS}
+        onValueChange={(next) =>
+          setFilter((previous) => ({
+            ...previous,
+            caller: webFetchCaller
+              .optional()
+              .catch(undefined)
+              .parse(next === ALL ? undefined : next),
+          }))
+        }
+      />
+      <Picker
+        mode="choose"
+        label="Outcome"
+        className="w-36"
+        value={filter.outcome ?? ALL}
+        options={OUTCOME_OPTIONS}
+        onValueChange={(next) =>
+          setFilter((previous) => ({
+            ...previous,
+            outcome: webFetchOutcome
+              .optional()
+              .catch(undefined)
+              .parse(next === ALL ? undefined : next),
+          }))
+        }
+      />
+      <Input
+        id={hostId}
+        aria-label="Filter host"
+        value={hostDraft}
+        placeholder="Filter host…"
+        className="h-8 w-44"
+        onChange={(event) => setHostDraft(event.target.value)}
+      />
+      <Button type="submit" variant="outline" size="sm">
+        Apply
+      </Button>
+      {filter.caller || filter.outcome || filter.host ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setHostDraft("");
+            setFilter({ limit: 100 });
+          }}
+        >
+          Clear
+        </Button>
+      ) : null}
+    </form>
+  );
+
   return (
-    <Page variant="list" listChrome="workbench" title="Fetches">
-      <Stack gap="lg">
-        {summary.data && !summary.data.available ? (
-          <Panel tone="warning">
-            The web-fetch egress object is not bound here, so nothing is
-            recorded.
-          </Panel>
-        ) : null}
-        {summary.data ? <SummaryPanels summary={summary.data} /> : null}
-        <Section id="fetch-test" headingAs="h2" title="Test URL">
-          <TestUrlPanel onDone={refresh} />
-        </Section>
-        <Section id="fetch-log" headingAs="h2" title="Attempts">
-          <Stack gap="sm">
-            <form
-              className="flex flex-wrap items-end gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                setFilter((previous) => ({
-                  ...previous,
-                  host: hostDraft.trim() || undefined,
-                }));
-              }}
-            >
-              <Picker
-                mode="choose"
-                label="Caller"
-                value={filter.caller ?? ALL}
-                options={CALLER_OPTIONS}
-                onValueChange={(next) =>
-                  setFilter((previous) => ({
-                    ...previous,
-                    caller: webFetchCaller
-                      .optional()
-                      .catch(undefined)
-                      .parse(next === ALL ? undefined : next),
-                  }))
-                }
-              />
-              <Picker
-                mode="choose"
-                label="Outcome"
-                value={filter.outcome ?? ALL}
-                options={OUTCOME_OPTIONS}
-                onValueChange={(next) =>
-                  setFilter((previous) => ({
-                    ...previous,
-                    outcome: webFetchOutcome
-                      .optional()
-                      .catch(undefined)
-                      .parse(next === ALL ? undefined : next),
-                  }))
-                }
-              />
-              <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <label htmlFor={hostId}>Host</label>
-                <Input
-                  id={hostId}
-                  value={hostDraft}
-                  placeholder="track.example.test"
-                  onChange={(event) => setHostDraft(event.target.value)}
-                />
-              </div>
-              <Button type="submit" variant="outline">
-                Filter
-              </Button>
-            </form>
-            {attempts.data ? (
-              <AttemptLog
-                attempts={attempts.data.attempts}
-                onOpen={setOpenId}
-              />
-            ) : (
-              <p className="text-sm text-muted-foreground">Loading attempts…</p>
-            )}
-          </Stack>
-        </Section>
-      </Stack>
-      <NestedSheet
-        open={openId !== null}
-        title="Fetch attempt"
-        onClose={() => setOpenId(null)}
+    <Stack gap="lg">
+      {summary.data && !summary.data.available ? (
+        <Panel tone="warning">
+          The web-fetch egress object is not bound here, so nothing is recorded.
+        </Panel>
+      ) : null}
+      {summary.data ? <SummaryStrip summary={summary.data} /> : null}
+      <TestUrlBar onDone={refresh} />
+      <Section
+        id="fetch-log"
+        headingAs="h2"
+        title="Attempts"
+        count={attempts.data?.attempts.length}
       >
-        {openId ? <AttemptDetail id={openId} onReplayed={refresh} /> : null}
-      </NestedSheet>
-    </Page>
+        <AttemptLogTable
+          attempts={attempts.data?.attempts ?? []}
+          openId={openId}
+          onOpen={setOpenId}
+          onReplayed={refresh}
+          toolbar={filterBar}
+        />
+      </Section>
+    </Stack>
   );
 }

@@ -1,0 +1,38 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4ea62f76-e26d-43f3-b584-12012d5ed931",
+  "prevIds": [
+    "63b49fee-56d3-48ce-a517-79b14bc0aa6e"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Run"
+      ],
+      "writes": [
+        "s|ck|public.Run.Run_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.Run.status",
+        "e|col|public.Run.status"
+      ],
+      "sqlHash": "1ef9ca1da9ba41a5"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Run\",\"Run_status_check\"]",
+      "set": {
+        "value": "\"status\" IN ('running', 'paused', 'paused_auth', 'paused_offline', 'needs_review', 'completed', 'cancelled', 'failed', 'dispatch_failed')"
+      }
+    }
+  ]
+}

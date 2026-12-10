@@ -759,7 +759,7 @@ describe("step-ledger Runs", () => {
     await drive(params, [broken.entry]);
     await getDb(ctx.db)
       .update(run)
-      .set({ status: "failed", failureCode: "user_cancelled" })
+      .set({ status: "cancelled", failureCode: "user_cancelled" })
       .where(eq(run.id, id));
     await retryRunStep(ctx.db, id, "exif");
     expect(await readRun(id)).toMatchObject({
@@ -899,7 +899,7 @@ describe("step-ledger Runs", () => {
     cancelDuringPage.entry.driver.page = async (stepCtx) => {
       await getDb(ctx.db)
         .update(run)
-        .set({ status: "failed", failureCode: "user_cancelled" })
+        .set({ status: "cancelled", failureCode: "user_cancelled" })
         .where(eq(run.id, id));
       return originalPage(stepCtx);
     };

@@ -629,10 +629,10 @@ struct TodayContent: View {
 
     private var problemsLink: some View {
         OpenOnWebButton(
-            target: .route(path: "/system/pipelines", query: ["pane": "queue", "view": "problems"])
+            target: .route(path: "/system/pipelines")
         ) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Label("Problems on web", systemImage: "safari")
+                Label("Open stuck work on web", systemImage: "safari")
                     .foregroundStyle(CubbyTokens.foreground)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 Image(systemName: "arrow.up.right").foregroundStyle(.secondary)

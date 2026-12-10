@@ -2142,7 +2142,9 @@ describe("caller-driven purchase import writes", () => {
       expect(commit).toMatchObject({
         status: "rejected",
         reason: expect.objectContaining({
-          message: expect.stringMatching(/fenced.*failed/),
+          message: expect.stringMatching(
+            transition === "cancel" ? /fenced.*cancelled/ : /fenced.*failed/,
+          ),
         }),
       });
       expect(await getDb(ctx.db).select().from(purchase)).toEqual(
@@ -2157,7 +2159,7 @@ describe("caller-driven purchase import writes", () => {
         .from(run)
         .where(eq(run.shortcode, prepared.runId));
       expect(stored).toMatchObject({
-        status: "failed",
+        status: transition === "cancel" ? "cancelled" : "failed",
         failureCode:
           transition === "cancel" ? "user_cancelled" : "agent_failed",
       });
@@ -2229,7 +2231,7 @@ describe("caller-driven purchase import writes", () => {
         action: "cancel",
       });
     });
-    await expect(pending).rejects.toThrow(/fenced.*failed/);
+    await expect(pending).rejects.toThrow(/fenced.*cancelled/);
     expect(
       await getDb(ctx.db)
         .select()

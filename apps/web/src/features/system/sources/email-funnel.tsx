@@ -1,12 +1,21 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
+import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import RTable from "~/entity/table/table";
 import { formatCompactRelative } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount, formatPercent } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Facts } from "~/ui/domain/facts";
+import { Button } from "~/ui/primitives/button";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
@@ -18,7 +27,6 @@ type DriftAlert = Data["templateDriftAlerts"][number];
 type MailImportQueue = Data["mailImportQueue"];
 
 const MONO = "font-mono tabular-nums whitespace-nowrap";
-const NUM = `${MONO} text-right`;
 
 /** Distinct Email stage counts in pipeline order. */
 const GLOBAL_STAGES = [
@@ -37,17 +45,6 @@ const GLOBAL_STAGES = [
   keyof Data["globalEmailFunnel"],
   string,
 ])[];
-
-const VENDOR_STAGES = [
-  ["known", "Known"],
-  ["related", "Related"],
-  ["disregarded", "Disregarded"],
-  ["previewReady", "Preview"],
-  ["accepted", "Accepted"],
-  ["linked", "Linked"],
-  ["failed", "Failed"],
-  ["unattributedCount", "Unattributed"],
-] as const satisfies readonly (readonly [keyof VendorFunnel, string])[];
 
 /** Vendors whose skip rate spiked while bank or Shop orders kept arriving. */
 export function TemplateDriftAlerts({
@@ -70,7 +67,11 @@ export function TemplateDriftAlerts({
       <ul className="mt-1 space-y-0.5">
         {alerts.map((alert) => (
           <li key={alert.vendorShortcode} className="flex flex-wrap gap-x-2">
-            <span className="font-medium">{alert.vendorName}</span>
+            <EntityRefLink
+              entity="vendor"
+              id={alert.vendorShortcode}
+              name={alert.vendorName}
+            />
             <span className={MONO}>
               skip {formatPercent(alert.baselineSkipRate)} →{" "}
               {formatPercent(alert.recentSkipRate)}
@@ -86,62 +87,233 @@ export function TemplateDriftAlerts({
   );
 }
 
-function VendorScorecard({
+const vendorHelper = createCubbyColumnHelper<VendorFunnel>();
+
+const unlinkedOf = (row: VendorFunnel) => Math.max(0, row.related - row.linked);
+
+const vendorFunnelColumns = createCubbyColumnCollection<VendorFunnel>((add) => {
+  add(
+    vendorHelper.accessor("vendorName", {
+      id: "vendor",
+      header: "Vendor",
+      size: 200,
+      meta: attachCubbyColumnMeta<VendorFunnel>({
+        entityColumnRole: "identity",
+      }),
+      cell: ({ row }) => (
+        <EntityRefLink
+          entity="vendor"
+          id={row.original.vendorShortcode}
+          name={row.original.vendorName}
+        />
+      ),
+    }),
+  );
+  add(
+    vendorHelper.accessor("failed", {
+      id: "failed",
+      header: "Failed",
+      size: 80,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => {
+        const value = getValue();
+        return value > 0 ? (
+          <span className="font-medium text-warning-ink">
+            {formatCount(value)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">0</span>
+        );
+      },
+    }),
+  );
+  add(
+    vendorHelper.accessor((row) => unlinkedOf(row), {
+      id: "unlinked",
+      header: "Unlinked",
+      size: 90,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => {
+        const value = getValue();
+        return value > 0 ? (
+          <span>{formatCount(value)}</span>
+        ) : (
+          <span className="text-muted-foreground">0</span>
+        );
+      },
+    }),
+  );
+  add(
+    vendorHelper.accessor("linked", {
+      id: "linked",
+      header: "Linked",
+      size: 80,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    vendorHelper.accessor("related", {
+      id: "related",
+      header: "Related",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    vendorHelper.accessor("known", {
+      id: "known",
+      header: "Known",
+      size: 80,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    vendorHelper.accessor("previewReady", {
+      id: "previewReady",
+      header: "Preview",
+      size: 80,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    vendorHelper.accessor("accepted", {
+      id: "accepted",
+      header: "Accepted",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    vendorHelper.accessor("unattributedCount", {
+      id: "unattributedCount",
+      header: "Unattributed",
+      size: 100,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    vendorHelper.accessor(
+      (row) => (row.related > 0 ? row.linked / row.related : -1),
+      {
+        id: "progress",
+        header: "Linked of related",
+        size: 190,
+        sortDescFirst: true,
+        cell: ({ row }) => (
+          <ProgressMeter
+            variant="row"
+            value={countedProgress({
+              done: row.original.linked,
+              failed: row.original.failed,
+              total: row.original.related,
+              unit: "emails",
+            })}
+          />
+        ),
+      },
+    ),
+  );
+});
+
+const vendorFunnelSearch = {
+  text: (row: VendorFunnel) => `${row.vendorName} ${row.vendorShortcode}`,
+  placeholder: "Search vendors…",
+};
+
+/** Sortable, filterable RTable of per-vendor email intake, hiding zero-email vendors by default. */
+export function VendorFunnelTable({
   vendors,
   overlapNote,
 }: {
   vendors: readonly VendorFunnel[];
   overlapNote: string;
 }) {
+  const [showZero, setShowZero] = useState(false);
+  const [issuesOnly, setIssuesOnly] = useState(false);
+
+  const zeroCount = useMemo(
+    () => vendors.filter((row) => row.related === 0 && row.failed === 0).length,
+    [vendors],
+  );
+  const issueCount = useMemo(
+    () => vendors.filter((row) => row.failed > 0 || unlinkedOf(row) > 0).length,
+    [vendors],
+  );
+
+  const rows = useMemo(() => {
+    return vendors.filter((row) => {
+      if (issuesOnly) return row.failed > 0 || unlinkedOf(row) > 0;
+      if (!showZero) return row.related > 0 || row.failed > 0;
+      return true;
+    });
+  }, [vendors, showZero, issuesOnly]);
+
+  const table = useLocalTable({
+    rows,
+    columns: vendorFunnelColumns,
+    getRowId: (row) => row.vendorShortcode,
+    initialSorting: [
+      { id: "failed", desc: true },
+      { id: "unlinked", desc: true },
+    ],
+    search: vendorFunnelSearch,
+  });
+
   return (
     <Section
       headingAs="h3"
       compact
       title="Per-Vendor funnel"
-      count={vendors.length}
-      caption={overlapNote}
+      count={rows.length}
+      caption={`${overlapNote} Single-vendor detail also lives in each Vendor's Operator inspector.`}
     >
-      <StaticTable
-        rows={vendors}
-        rowKey={(row) => row.vendorShortcode}
-        className="min-w-3xl"
-        emptyMessage="No Vendor has attributed Email yet."
-        columns={[
-          {
-            id: "vendor",
-            header: "Vendor",
-            rowHeader: true,
-            cell: (row) => (
-              <EntityRefLink
-                entity="vendor"
-                id={row.vendorShortcode}
-                name={row.vendorName}
-              />
-            ),
-          },
-          ...VENDOR_STAGES.map(([key, header]) => ({
-            id: key,
-            header,
-            headClassName: "text-right",
-            cellClassName: NUM,
-            cell: (row: VendorFunnel) => formatCount(row[key]),
-          })),
-          {
-            id: "progress",
-            header: "Linked of related",
-            cell: (row) => (
-              <ProgressMeter
-                variant="row"
-                value={countedProgress({
-                  done: row.linked,
-                  failed: row.failed,
-                  total: row.related,
-                  unit: "emails",
-                })}
-              />
-            ),
-          },
-        ]}
+      <RTable
+        table={table}
+        embedded
+        showColumnMenu
+        ariaLabel="Per-Vendor email funnel"
+        emptyState="No Vendor matches this filter."
+        withoutImages="Rows summarize per-vendor email intake counts."
+        additionalToolbarContent={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={issuesOnly ? "secondary" : "outline"}
+              aria-pressed={issuesOnly}
+              onClick={() => setIssuesOnly((prev) => !prev)}
+            >
+              Failed or unlinked ({formatCount(issueCount)})
+            </Button>
+            {zeroCount > 0 && !issuesOnly ? (
+              <Button
+                type="button"
+                size="sm"
+                variant={showZero ? "secondary" : "outline"}
+                aria-pressed={showZero}
+                onClick={() => setShowZero((prev) => !prev)}
+              >
+                {showZero
+                  ? `Showing ${formatCount(zeroCount)} zero-email`
+                  : `+ ${formatCount(zeroCount)} zero-email`}
+              </Button>
+            ) : null}
+          </div>
+        }
       />
     </Section>
   );
@@ -164,7 +336,7 @@ function lastHourThroughput(queue: MailImportQueue) {
 
 /** Mail import's live queue: what waits, what researches, and recent throughput. */
 function ImportQueue({ queue }: { queue: MailImportQueue }) {
-  const now = Date.now();
+  const now = useDisplayNow() ?? Date.now();
   const readyAge =
     queue.readyToImport > 0 && queue.newestReadyReceivedAt
       ? [
@@ -222,8 +394,8 @@ function ImportQueue({ queue }: { queue: MailImportQueue }) {
   );
 }
 
-/** Source-grain Email intake: one distinct count per stage, then each Vendor's share. */
-export function EmailFunnel({ data }: { data: Data }) {
+/** Global Email stage counts and import queue (without the 3,995-row vendor table). */
+export function EmailFunnelSummary({ data }: { data: Data }) {
   const funnel = data.globalEmailFunnel;
   return (
     <Section
@@ -251,10 +423,6 @@ export function EmailFunnel({ data }: { data: Data }) {
           }))}
         />
         <ImportQueue queue={data.mailImportQueue} />
-        <VendorScorecard
-          vendors={data.vendorFunnels}
-          overlapNote={data.vendorOverlapNote}
-        />
       </Stack>
     </Section>
   );

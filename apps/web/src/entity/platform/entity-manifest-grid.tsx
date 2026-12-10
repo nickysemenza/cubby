@@ -26,7 +26,6 @@ import {
   TableHeader,
   TableRow,
 } from "~/ui/primitives/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { domainWayfinding } from "~/ui/surfaces/domain-wayfinding";
 
 import { EntityOverrideTable } from "./entity-override-table";
@@ -40,7 +39,7 @@ import {
   relationStatusClass,
 } from "./entity-schema-model";
 import { schemaOverviewQueryOptions } from "./schema-presentation";
-import { type SchemaSheet, schemaSheetSchema } from "./schema-sheet";
+import { type SchemaSheet } from "./schema-sheet";
 
 const dash = <span className="text-muted-foreground/40">—</span>;
 
@@ -354,11 +353,14 @@ const schemaColumns = createCubbyColumnCollection<SchemaRow>((add) => {
       add(
         schemaHelper.accessor(column.value, {
           id: column.id,
-          header: column.title ?? `${group.label} · ${column.label}`,
-          size: column.numeric || column.mark ? 110 : 170,
+          header: column.title
+            ? () => <span title={column.title}>{column.label}</span>
+            : column.label,
+          size: column.numeric || column.mark ? 110 : 160,
           sortDescFirst: column.numeric ?? false,
           meta: attachCubbyColumnMeta<SchemaRow>({
             numeric: column.numeric,
+            menuLabel: `${group.label} · ${column.label}`,
           }),
           cell: ({ row }) => (
             <span title={column.cellTitle?.(row.original)}>
@@ -636,51 +638,19 @@ function ManifestGrid({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <SummaryBar totals={totals} />
-      <Tabs
-        value={sheet}
-        onValueChange={(value) => onSheetChange(schemaSheetSchema.parse(value))}
-      >
-        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-0.5 p-0.5 [&>[data-slot=tabs-trigger]]:flex-none">
-          <TabsTrigger value="entities" className="text-xs">
-            Entities{" "}
-            <span className="font-mono text-muted-foreground">
-              {totals.declared}
-            </span>
-          </TabsTrigger>
-          <TabsTrigger value="overrides" className="text-xs">
-            Overrides{" "}
-            <span className="font-mono text-muted-foreground">
-              {totals.overrides}
-            </span>
-          </TabsTrigger>
-          <TabsTrigger value="relations" className="text-xs">
-            Relations matrix
-          </TabsTrigger>
-          <TabsTrigger value="photos" className="text-xs">
-            Photo categories
-          </TabsTrigger>
-          <TabsTrigger value="graph" className="text-xs">
-            Reference graph
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="entities">
-          <SchemaTable rows={rows} selected={selected} onSelect={onSelect} />
-        </TabsContent>
-        <TabsContent value="overrides">
-          <EntityOverrideTable onSelectEntity={openEntity} />
-        </TabsContent>
-        <TabsContent value="relations">
-          <RelationsMatrix onSelect={openEntity} graph={overview.graph} />
-        </TabsContent>
-        <TabsContent value="photos">
-          <PhotoCategoriesTable photos={overview.photos} />
-        </TabsContent>
-        <TabsContent value="graph">
-          {sheet === "graph" && <EntityReferenceGraph />}
-        </TabsContent>
-      </Tabs>
+      {sheet === "entities" ? (
+        <SchemaTable rows={rows} selected={selected} onSelect={onSelect} />
+      ) : sheet === "overrides" ? (
+        <EntityOverrideTable onSelectEntity={openEntity} />
+      ) : sheet === "relations" ? (
+        <RelationsMatrix onSelect={openEntity} graph={overview.graph} />
+      ) : sheet === "photos" ? (
+        <PhotoCategoriesTable photos={overview.photos} />
+      ) : (
+        <EntityReferenceGraph />
+      )}
     </div>
   );
 }

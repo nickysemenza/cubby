@@ -303,6 +303,7 @@ export function ParcelConnection() {
         status={stripStatus}
         facts={facts}
         sourcesLinkLabel="Parcel sync log"
+        sourcesView="history"
         actions={
           <>
             <Button

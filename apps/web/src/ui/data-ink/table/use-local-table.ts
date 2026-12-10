@@ -5,6 +5,7 @@ import type {
   OnChangeFn,
   RowData,
   RowSelectionState,
+  SortingState,
 } from "@tanstack/react-table";
 import { useMemo } from "react";
 
@@ -32,6 +33,7 @@ export function useLocalTable<T extends RowData>({
   totalCount = rows.length,
   selection,
   initialVisibility,
+  initialSorting,
 }: {
   rows: readonly T[];
   columns: CubbyColumnCollection<T>;
@@ -47,6 +49,7 @@ export function useLocalTable<T extends RowData>({
   /** A larger source total suppresses local counts that could imply full coverage. */
   totalCount?: number;
   initialVisibility?: ColumnVisibilityState;
+  initialSorting?: SortingState;
   selection?: {
     rowSelection: RowSelectionState;
     onRowSelectionChange: OnChangeFn<RowSelectionState>;
@@ -109,6 +112,7 @@ export function useLocalTable<T extends RowData>({
       columnPinning: defaultLayout.columnPinning,
       columnVisibility: defaultLayout.columnVisibility,
       ...(initialExpanded !== undefined ? { expanded: initialExpanded } : {}),
+      ...(initialSorting !== undefined ? { sorting: initialSorting } : {}),
     },
     state: {
       ...(columnFilters ? { columnFilters } : {}),

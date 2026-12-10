@@ -3,30 +3,85 @@ import { getRouteApi } from "@tanstack/react-router";
 import { Page } from "~/entity/page/page";
 import { MailCoveragePage } from "~/features/email/mail-coverage";
 import { SourcesObservability } from "~/features/system/sources/sources-observability";
+import {
+  resolveSourcesView,
+  type SourcesView,
+} from "~/features/system/sources/sources-search";
+import { Picker } from "~/ui/forms/picker";
+import { Stack } from "~/ui/surfaces/stack";
 
 const route = getRouteApi("/_authenticated/system/sources");
 
+const SOURCES_VIEWS = [
+  { value: "overview", label: "Overview" },
+  { value: "mail", label: "Mail" },
+  { value: "reconciliation", label: "Reconciliation" },
+  { value: "history", label: "History" },
+] as const satisfies readonly { value: SourcesView; label: string }[];
+
 export function SourcesPage() {
   const navigate = route.useNavigate();
-  const { vendor, mailbox, account, view } = route.useSearch();
-  return (
-    <Page variant="list" title="Sources" layout="full">
-      <SourcesObservability
-        mailCoverage={
-          <MailCoveragePage
-            vendorId={vendor}
-            mailboxId={mailbox}
-            accountId={account}
-            view={view}
-            onViewChange={(next) =>
-              void navigate({
-                search: (previous) => ({ ...previous, view: next }),
-                replace: true,
-              })
+  const search = route.useSearch();
+  const activeView = resolveSourcesView(search);
+
+  const setView = (next: SourcesView) => {
+    void navigate({
+      search: (previous) => ({
+        ...previous,
+        view: next === "overview" ? undefined : next,
+        ...(next === "overview"
+          ? {
+              vendor: undefined,
+              mailbox: undefined,
+              account: undefined,
+              mailView: undefined,
             }
+          : {}),
+      }),
+    });
+  };
+
+  return (
+    <Page variant="list" listChrome="workbench" title="Sources" layout="full">
+      <Stack gap="lg">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Picker
+            mode="segmented"
+            label="Sources view"
+            compact
+            options={SOURCES_VIEWS}
+            value={activeView}
+            onValueChange={(value) => {
+              const next = SOURCES_VIEWS.find(
+                (option) => option.value === value,
+              )?.value;
+              if (next) setView(next);
+            }}
           />
-        }
-      />
+        </div>
+        <SourcesObservability
+          view={activeView}
+          onViewChange={setView}
+          mailCoverage={
+            <MailCoveragePage
+              vendorId={search.vendor}
+              mailboxId={search.mailbox}
+              accountId={search.account}
+              view={search.mailView}
+              onViewChange={(next) =>
+                void navigate({
+                  search: (previous) => ({
+                    ...previous,
+                    view: "mail",
+                    mailView: next,
+                  }),
+                  replace: true,
+                })
+              }
+            />
+          }
+        />
+      </Stack>
     </Page>
   );
 }

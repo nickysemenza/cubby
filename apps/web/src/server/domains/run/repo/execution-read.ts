@@ -51,6 +51,7 @@ export async function readImageWorkRequester(
   const owner = runId ? await readExecutionRun(db, runId) : undefined;
   return {
     cancelled:
+      owner?.status === "cancelled" ||
       owner?.failureCode === "user_cancelled" ||
       owner?.failureCode === "dispatch_aborted",
     activeRunId: owner?.status === "running" && !owner.retiredAt ? runId : null,

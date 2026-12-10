@@ -19,6 +19,7 @@ import { vendorContract } from "~/contracts/vendor.contract";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { readVendorEmailFunnel } from "~/server/domains/observability/repo/email";
 import {
   attachedImageHealth,
   attachedImageRow,
@@ -102,7 +103,7 @@ export async function vendorOperatorReport(
       },
     };
   const senders = vendor.senders.map((sender) => sender.trim().toLowerCase());
-  const [mail, logos] = await Promise.all([
+  const [mail, logos, emailFunnel] = await Promise.all([
     senders.length
       ? operatorRows(
           db,
@@ -120,6 +121,7 @@ export async function vendorOperatorReport(
         )
       : Promise.resolve([]),
     readAttachedImages(db, "vendor", vendor.id),
+    readVendorEmailFunnel(db, vendor.id),
   ]);
 
   let health: OperatorHealth = "ok";
@@ -145,6 +147,11 @@ export async function vendorOperatorReport(
     raise(
       "warning",
       `${Math.round((misses / (hits + misses)) * 100)}% of sender mail classified unrelated or uncertain`,
+    );
+  if (emailFunnel && emailFunnel.failed > 0)
+    raise(
+      "warning",
+      `${countLabel(emailFunnel.failed, "order email")} failed to import`,
     );
   const logoIntegrity = attachedImageHealth(logos);
   if (logoIntegrity.health !== "ok")
@@ -216,6 +223,21 @@ export async function vendorOperatorReport(
           format: "count",
           tone: misses > hits ? "warning" : undefined,
         },
+        ...(emailFunnel && emailFunnel.known > 0
+          ? [
+              {
+                label: "Email linked",
+                value: emailFunnel.linked,
+                format: "count" as const,
+              },
+              {
+                label: "Email failed",
+                value: emailFunnel.failed,
+                format: "count" as const,
+                tone: emailFunnel.failed > 0 ? ("warning" as const) : undefined,
+              },
+            ]
+          : []),
         { label: "Purchases", value: vendor.purchases, format: "count" },
         {
           label: "Last purchase",

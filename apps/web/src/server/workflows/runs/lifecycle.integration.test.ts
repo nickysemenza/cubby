@@ -313,7 +313,7 @@ describe("Run admission and lifecycle", () => {
       await getDb(ctx.db)
         .update(run)
         .set({
-          status: "failed",
+          status: "cancelled",
           failureCode: "user_cancelled",
           endedAt: new Date(),
         })

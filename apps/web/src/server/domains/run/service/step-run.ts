@@ -576,7 +576,10 @@ async function lostAfterPage(
   owner: RunRow,
 ): Promise<StepAdvance> {
   const now = await readStepRunOwner(db, owner.id);
-  if (now?.status === "failed" && now.failureCode === "user_cancelled") {
+  if (
+    now?.status === "cancelled" ||
+    (now?.status === "failed" && now.failureCode === "user_cancelled")
+  ) {
     await cancelRunAiWork(db, owner.id, MEMBER_CANCELLED_AI_WORK);
   }
   return { kind: "lost" };
@@ -673,7 +676,10 @@ export async function retryRunStep(db: Database, runId: RunId, key: string) {
     throw new Error(
       "This Run is still running; retry its failures once it stops.",
     );
-  if (owner.purpose === "sweep" && owner.failureCode === "user_cancelled") {
+  if (
+    owner.purpose === "sweep" &&
+    (owner.status === "cancelled" || owner.failureCode === "user_cancelled")
+  ) {
     const step = (await listRunSteps(db, runId)).find(
       (item) => item.key === key,
     );

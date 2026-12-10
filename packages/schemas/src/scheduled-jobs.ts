@@ -85,8 +85,8 @@ export const scheduledJobs = z.object({
     /** When the current quiet hours end; null outside them. */
     endsAt: z.iso.datetime().nullable(),
   }),
-  /** The last acknowledged mail-check slot, e.g. `2026-12-04/07`. */
-  lastMailCheck: z.string().nullable(),
+  /** When the last mail-check job ran (ISO timestamp), or null if never observed. */
+  lastMailCheck: z.iso.datetime().nullable(),
   /** The next 07:00 or 19:00 Pacific mail-check slot. */
   nextTickAt: z.iso.datetime(),
   /** The latest household maintenance Run. */

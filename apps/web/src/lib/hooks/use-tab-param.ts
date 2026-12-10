@@ -21,7 +21,8 @@ export function useTabParam<T extends string>(
   return {
     value: current ?? defaultValue,
     // Drop the default from the URL so the base link stays clean.
-    onValueChange: (next: string) => {
+    onValueChange: (next: string | null) => {
+      if (next === null) return;
       const parsed = schema.safeParse(next);
       if (!parsed.success) return;
       if (parsed.data === defaultValue) {

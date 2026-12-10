@@ -21,16 +21,7 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 /** On-request infrastructure probes: core latency and the Calendar Durable Object. */
-export function DeveloperDiagnostics() {
-  return (
-    <Stack gap="lg">
-      <DiagnosticsCard />
-      <CalendarFeedInspectorCard />
-    </Stack>
-  );
-}
-
-function CalendarFeedInspectorCard() {
+export function CalendarFeedInspectorCard() {
   // The Durable Object is read only on request.
   const { data, error, isFetching, isFetched, refetch } = useQuery({
     ...calendar.inspectFeed.queryOptions(),
@@ -132,7 +123,7 @@ function CalendarFeedInspectorCard() {
   );
 }
 
-function DiagnosticsCard() {
+export function LatencyProbeCard() {
   const { data, error, isFetching, refetch, dataUpdatedAt } =
     useQuery<TimingResponse>({
       // The one query in the app that is not an operation: a raw fetch of

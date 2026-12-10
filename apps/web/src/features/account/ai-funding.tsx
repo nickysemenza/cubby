@@ -123,7 +123,12 @@ export function AiFundingLine({ budget }: { budget: AiFundingStatus }) {
           {fundingVerdict(budget, id).label} ·{" "}
         </Fragment>
       ))}
-      <Link to="/system/infra" hash="ai-funding" className="underline">
+      <Link
+        to="/system/infra"
+        search={{ view: "usage" }}
+        hash="ai-funding"
+        className="underline"
+      >
         AI funding
       </Link>
     </p>

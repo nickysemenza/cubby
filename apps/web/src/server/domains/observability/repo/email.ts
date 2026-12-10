@@ -107,6 +107,22 @@ function emailEvidenceCtes(since?: string, vendorId?: string) {
     SELECT id,"vendorId" FROM f WHERE "vendorId" IS NOT NULL UNION SELECT id,"vendorId" FROM linked_vendors
   )`;
 }
+const vendorFunnelSummarySchema = shape.globalEmailFunnel.omit({
+  approximateInboxNote: true,
+});
+
+/** Single-vendor email intake funnel for `vendor.operator`. */
+export async function readVendorEmailFunnel(db: Database, vendorId: string) {
+  const [row] = await reportRows(
+    db,
+    vendorFunnelSummarySchema,
+    sql`WITH ${emailEvidenceCtes(undefined, vendorId)}
+      SELECT ${emailFunnelCounts}
+      FROM f`,
+  );
+  return row ?? null;
+}
+
 export async function readEmailFunnels(db: Database) {
   const globalSchema = shape.globalEmailFunnel.omit({
     approximateInboxNote: true,
