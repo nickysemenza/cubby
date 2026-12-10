@@ -16,6 +16,56 @@ const CONTINUING_TOOLS: readonly string[] = [
   EXTRACT_ORDER_TOOL,
   `${CUBBY_MCP_TOOL_PREFIX}purchase_import`,
 ];
+// Both writers serialize the continuation with `kind` first, so a prefix test
+// skips parsing every other (often large) result text on each request.
+const CONTINUATION_PREFIXES = continuation.shape.kind.options.map(
+  (kind) => `{"kind":"${kind}"`,
+);
+const isContinuation = (text: string) =>
+  CONTINUATION_PREFIXES.some((prefix) => text.startsWith(prefix)) &&
+  parseJsonAs(continuation, text) !== undefined;
+
+/**
+ * Attachment reads return up to ~4 MiB of base64 media each, and every
+ * request resends the work item's whole history. The newest images stay
+ * intact; older ones become a note the model can act on by reading again.
+ */
+const RETAINED_IMAGES = 2;
+const RETAINED_IMAGE_CHARS = 6 * 1024 * 1024;
+const IMAGE_OMITTED =
+  "[An earlier attachment image was omitted from this request after you reviewed it. Read that attachment again if you need to look at it.]";
+
+function retainRecentImages(messages: readonly Message[]): readonly Message[] {
+  let kept = 0;
+  let chars = 0;
+  let changed = false;
+  const retained = [...messages];
+  for (let index = retained.length - 1; index >= 0; index--) {
+    const message = retained[index]!;
+    if (message.role !== "toolResult") continue;
+    if (!message.content.some((part) => part.type === "image")) continue;
+    let omitted = false;
+    const content = message.content.map((part) => {
+      if (part.type !== "image") return part;
+      // The newest image always stays: the model has not answered it yet.
+      if (
+        kept === 0 ||
+        (kept < RETAINED_IMAGES &&
+          chars + part.data.length <= RETAINED_IMAGE_CHARS)
+      ) {
+        kept += 1;
+        chars += part.data.length;
+        return part;
+      }
+      omitted = true;
+      return { type: "text" as const, text: IMAGE_OMITTED };
+    });
+    if (!omitted) continue;
+    retained[index] = { ...message, content };
+    changed = true;
+  }
+  return changed ? retained : messages;
+}
 
 /**
  * A request's messages without earlier work items: everything from the first
@@ -23,7 +73,8 @@ const CONTINUING_TOOLS: readonly string[] = [
  * resume, member input) and the current system state. Prior tool declarations
  * are folded with the claim's unload delta, so dormant schemas do not survive
  * in Responses additional_tools history. Durable records are the only memory between work
- * items; the stored transcript keeps every item for the Run page.
+ * items; the stored transcript keeps every item for the Run page. Within the
+ * current item only the newest attachment images are resent.
  */
 export function currentWorkItemMessages(
   messages: readonly Message[],
@@ -37,9 +88,7 @@ export function currentWorkItemMessages(
         return [];
       // An unreadable continuation cannot discard earlier evidence.
       return message.content.some(
-        (part) =>
-          part.type === "text" &&
-          parseJsonAs(continuation, part.text) !== undefined,
+        (part) => part.type === "text" && isContinuation(part.text),
       )
         ? [message.toolCallId]
         : [];
@@ -53,10 +102,10 @@ export function currentWorkItemMessages(
         (block.name === CLAIM || continued.has(block.id)),
     );
   const first = messages.findIndex(claims);
-  if (first === -1) return messages;
+  if (first === -1) return retainRecentImages(messages);
   const latest =
     messages.length - 1 - [...messages].reverse().findIndex(claims);
-  if (first === latest) return messages;
+  if (first === latest) return retainRecentImages(messages);
   const prior = messages
     .slice(0, latest)
     .filter((message) => message.role === "user" || message.role === "system");
@@ -69,12 +118,12 @@ export function currentWorkItemMessages(
     ...prior,
     ...claim.filter((message) => message.role === "system"),
   ]);
-  return [
+  return retainRecentImages([
     ...(system ? [system] : []),
     ...prior.filter((message) => message.role === "user"),
     ...claim.filter((message) => message.role !== "system"),
     ...messages.slice(boundary),
-  ];
+  ]);
 }
 
 const PHOTO_READ = "mcp__cubby__run_read";

@@ -127,6 +127,14 @@ describe("cubbyToolResult Email reads", () => {
       "originalAttachment.dataBase64",
     );
     expect(result.structuredOutput).toBeUndefined();
+    // A script resolves with the value only, so its read keeps no media copy.
+    const scripted = cubbyToolResult(
+      { content: [], structuredContent: read },
+      true,
+      false,
+    );
+    expect(scripted.output).toEqual([text]);
+    expect(scripted.structuredOutput).toEqual(structured.structuredOutput);
     const oversized = cubbyToolResult(
       { structuredContent: { value: "x".repeat(300_000) } },
       true,

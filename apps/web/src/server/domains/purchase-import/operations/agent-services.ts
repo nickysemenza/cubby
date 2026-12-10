@@ -5,7 +5,10 @@ import { type EmailId, runEntityId } from "@cubby/schemas/identifiers";
  * delegated Cubby MCP actions; these services own lifecycle, progress and
  * accounting. Flow: `server/domains/purchase-import/service/README.md`.
  */
-import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
+import {
+  type AgentImportRunPurpose,
+  agentImportRunPurpose,
+} from "@cubby/schemas/import-run-agent";
 import {
   AdmissionDatabaseFault,
   mailAttemptInput,
@@ -689,8 +692,8 @@ export function runServicesFor(
   };
 }
 
-export async function purchaseAgentMcpTools() {
-  return purchaseAgentToolCatalog();
+export async function purchaseAgentMcpTools(purpose?: AgentImportRunPurpose) {
+  return purchaseAgentToolCatalog(purpose);
 }
 
 /**

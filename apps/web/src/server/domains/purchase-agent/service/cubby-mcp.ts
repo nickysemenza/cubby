@@ -194,9 +194,16 @@ export async function settleMailAttemptLimit(input: {
   return { kind: "settled" as const };
 }
 
+/**
+ * `structured`: also expose the result as a script's value. `media: false`
+ * leaves an attachment's bytes out of the output: a Code Mode script resolves
+ * with the structured value only, so the image would be a dead multi-MiB copy
+ * in the durable nested result.
+ */
 export function cubbyToolResult(
   raw: unknown,
   structured = false,
+  media = true,
 ): ToolExecutionResult {
   const parsed = callResult.parse(raw);
   // Only server metadata supplies retry codes. Email text is untrusted and
@@ -227,23 +234,18 @@ export function cubbyToolResult(
   const original = attachmentResult.safeParse(parsed.structuredContent);
   if (original.success) {
     const { dataBase64, mimeType } = original.data.originalAttachment;
+    const text = mailReadAgentText(original.data);
     const result: ToolExecutionResult = {
       output: [
-        {
-          type: "text",
-          text: mailReadAgentText(original.data),
-        },
-        { type: "image", data: dataBase64, mimeType },
+        { type: "text", text },
+        ...(media
+          ? [{ type: "image" as const, data: dataBase64, mimeType }]
+          : []),
       ],
       isError: parsed.isError === true,
       diagnostics,
     };
-    return structured
-      ? structuredReadResult(
-          result,
-          JSON.parse(mailReadAgentText(original.data)),
-        )
-      : result;
+    return structured ? structuredReadResult(result, JSON.parse(text)) : result;
   }
   if (content.length === 0 && parsed.structuredContent !== undefined)
     content.push({
@@ -378,11 +380,12 @@ export function cubbyMcpExtension(
             ),
             context.abortSignal,
           );
-          const result =
+          const result = cubbyToolResult(
+            response,
             structuredReads &&
-            codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`)
-              ? cubbyToolResult(response, true)
-              : cubbyToolResult(response);
+              codeCatalogTool(`${CUBBY_MCP_TOOL_PREFIX}${tool.name}`),
+            !script,
+          );
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (

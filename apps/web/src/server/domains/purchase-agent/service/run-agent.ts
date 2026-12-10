@@ -949,7 +949,7 @@ export class PurchaseImportRunAgent
         ],
       }),
     );
-    const mcpTools = await this.agentEnv.mcpTools();
+    const mcpTools = await this.agentEnv.mcpTools(purpose);
     const readCode =
       manifest.readCode && this.agentEnv.readCodeSandbox !== undefined;
     this.registry.install(

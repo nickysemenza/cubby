@@ -64,8 +64,8 @@ import {
 import {
   type ActionInputSchema,
   mergeActionInputSchemas,
-  requiredFields,
 } from "./action-schema";
+import { inputRequiredFields } from "./input-required-fields";
 import { oneOrManyLists, pagedRead } from "./list-page";
 import {
   describeInputSchema,
@@ -773,14 +773,18 @@ function actionJsonSchema(action: CompiledAction): JsonObject {
 
 const shortName = (action: CompiledAction) => action.name.split(".")[1]!;
 
-/** The tool description: its purpose, then one line per action. */
+/**
+ * The tool description: its purpose, then one line per action naming the
+ * fields it requires. The fields come from the Zod tree, so publishing a
+ * compact tool converts no action schema to JSON.
+ */
 function toolDescription(
   declaration: string,
-  actions: ReadonlyArray<{ action: CompiledAction; json: JsonObject }>,
-  compact = false,
+  actions: readonly CompiledAction[],
+  compact: boolean,
 ): string {
-  const lines = actions.map(({ action, json }) => {
-    const required = requiredFields(json);
+  const lines = actions.map((action) => {
+    const required = inputRequiredFields(action.publishedInput ?? action.input);
     const suffix =
       required.length > 0 ? ` Requires: ${required.join(", ")}.` : "";
     return `- ${shortName(action)}: ${action.spec.description}${suffix}`;
@@ -790,82 +794,69 @@ function toolDescription(
     : `${declaration}\n\nCall with {action, ...fields}. Actions:\n${lines.join("\n")}`;
 }
 
+/**
+ * A compact tool publishes a static `{ action, input }` envelope; `describe`
+ * converts the actions a caller names. Only a flat tool merges every action's
+ * converted input into its root.
+ */
 function toolSchema(
   declaration: string,
-  actions: ReadonlyArray<{ action: CompiledAction; json: JsonObject }>,
-  runExecution = true,
-  compact = false,
-  inputActions: readonly string[] = [],
-) {
-  if (compact) {
-    const actionNames = actions.map(({ action }) => shortName(action));
-    // Action inputs are emitted inline. Keep them under root properties:
-    // pi-ai 1.3's Anthropic adapter drops root combinators and definitions.
-    const detailed = actions.filter(({ action }) =>
-      inputActions.includes(action.name),
-    );
-    const discoveryInput = {
-      type: "object",
-      description:
-        "Action-specific input. For describe, pass { actions: [actionName, ...], entity?, includeOutputSchema? }.",
-      properties: {
-        actions: {
-          type: "array",
-          items: { type: "string", enum: actionNames },
-          minItems: 1,
-        },
-        entity: {
-          type: "string",
-          description:
-            "Optional entity kind (e.g. 'recipe', 'product') to narrow entity-polymorphic schemas.",
-        },
-        includeOutputSchema: {
-          type: "boolean",
-          description:
-            "Include full outputSchema per action (defaults to false).",
-        },
-      },
-      additionalProperties: true,
-    } satisfies JsonObject;
+  actions: readonly CompiledAction[],
+  compact: boolean,
+): { description: string; inputJsonSchema: JsonObject } {
+  const description = toolDescription(declaration, actions, compact);
+  if (!compact)
     return {
-      description: toolDescription(declaration, actions, true),
-      inputJsonSchema: {
-        type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: [...actionNames, "describe"],
-            description:
-              "Which action to run, or describe to inspect action schemas.",
-          },
-          input: detailed.length
-            ? {
-                anyOf: [
-                  ...detailed.map(({ action, json }) => ({
-                    ...json,
-                    description: `Complete input for action ${shortName(action)}.`,
-                  })),
-                  discoveryInput,
-                ],
-              }
-            : discoveryInput,
-          ...(runExecution ? { _runExecution: runExecutionJsonSchema } : {}),
-        },
-        required: ["action", "input"],
-        additionalProperties: false,
-      } satisfies JsonObject,
+      description,
+      inputJsonSchema: mergeActionInputSchemas(
+        actions.map((action): ActionInputSchema => ({
+          name: shortName(action),
+          description: action.spec.description,
+          schema: actionJsonSchema(action),
+        })),
+        { _runExecution: runExecutionJsonSchema },
+      ),
     };
-  }
+  const actionNames = actions.map(shortName);
   return {
-    description: toolDescription(declaration, actions),
-    inputJsonSchema: mergeActionInputSchemas(
-      actions.map(({ action, json }): ActionInputSchema => ({
-        name: shortName(action),
-        description: action.spec.description,
-        schema: json,
-      })),
-      runExecution ? { _runExecution: runExecutionJsonSchema } : {},
-    ),
+    description,
+    inputJsonSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: [...actionNames, "describe"],
+          description:
+            "Which action to run, or describe to inspect action schemas.",
+        },
+        input: {
+          type: "object",
+          description:
+            "Action-specific input. For describe, pass { actions: [actionName, ...], entity?, includeOutputSchema? }.",
+          properties: {
+            actions: {
+              type: "array",
+              items: { type: "string", enum: actionNames },
+              minItems: 1,
+            },
+            entity: {
+              type: "string",
+              description:
+                "Optional entity kind (e.g. 'recipe', 'product') to narrow entity-polymorphic schemas.",
+            },
+            includeOutputSchema: {
+              type: "boolean",
+              description:
+                "Include full outputSchema per action (defaults to false).",
+            },
+          },
+          additionalProperties: true,
+        },
+        _runExecution: runExecutionJsonSchema,
+      },
+      required: ["action", "input"],
+      additionalProperties: false,
+    },
   };
 }
 
@@ -934,25 +925,16 @@ class CompiledTool implements ToolListing {
   }
 
   /**
-   * The merged JSON Schema of `entity` alone is several hundred kilobytes of
-   * work. Per-action documents are dropped once the description has read
-   * their required fields; `describe` converts only the actions it names.
+   * A compact tool's description and envelope read only the Zod trees, so a
+   * cold `tools/list` converts nothing; `describe` converts the actions it
+   * names.
    */
   #publish() {
-    if (this.#published) return this.#published;
-    const schema = toolSchema(
+    this.#published ??= toolSchema(
       this.declaration,
-      [...this.actions.values()].map((action) => ({
-        action,
-        json: actionJsonSchema(action),
-      })),
-      true,
+      [...this.actions.values()],
       this.compact,
     );
-    this.#published = {
-      description: schema.description,
-      inputJsonSchema: schema.inputJsonSchema,
-    };
     return this.#published;
   }
 
