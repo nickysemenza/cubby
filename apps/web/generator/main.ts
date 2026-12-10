@@ -11,7 +11,6 @@ import type {
 import {
   ARTIFACT_MANIFEST,
   removeExtraArtifacts,
-  tsModule,
   writeArtifacts,
 } from "./artifacts.ts";
 import { EntityDeclarationError } from "./entities/source.ts";
@@ -187,18 +186,6 @@ const main = async () => {
     collectStructuralEdgePaths(entities, drizzleSchema),
   );
   validateEdgeStorageCoverage(edges, entities, drizzleSchema);
-  // Detector schemas depend on the entity artifacts above. Emit their lean
-  // browser classification only after those canonical schemas can initialize.
-  const { PROBLEM_CLASS } = await import("@cubby/schemas/problems");
-  await settle([
-    {
-      relativePath:
-        "packages/schemas/src/generated/problem-classification.gen.ts",
-      source: tsModule({
-        consts: [{ name: "PROBLEM_CLASS", value: PROBLEM_CLASS }],
-      }),
-    },
-  ]);
   const missingRoutes = missingBrowserRouteFiles(entities);
   if (missingRoutes.length > 0) {
     throw new EntityDeclarationError(

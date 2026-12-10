@@ -149,12 +149,12 @@ const KERNEL_STAGE_LABEL = {
   done: "Done",
 } as const satisfies Record<KernelStage, string>;
 
-/** @public Member-facing stage name for the machinery panel; no client derives or humanizes a stage. */
+/** Member-facing stage name for the machinery panel; no client derives or humanizes a stage. */
 export function kernelStageLabel(stage: KernelStage): string {
   return KERNEL_STAGE_LABEL[stage];
 }
 
-/** @public Member-facing actor name for the machinery panel; a source actor carries its own display name. */
+/** Member-facing actor name for the machinery panel; a source actor carries its own display name. */
 export function kernelActorLabel(actor: KernelActor): string {
   switch (actor) {
     case "you":
@@ -168,36 +168,6 @@ export function kernelActorLabel(actor: KernelActor): string {
     default:
       return actor.slice("source:".length);
   }
-}
-
-/**
- * @public The machinery panel's stage line.
- *
- * The stage line: `Waiting for {input} from {actor}` while waiting, `Your call ·
- * {input}` when held for the member, else `{Stage} · {waiting|working} for
- * {input} from {actor}`;
- * then queue position and ETA when the actor is a queue or time.
- */
-export function kernelStageLine(line: {
-  stage: KernelStage;
-  input: string | null;
-  actor: KernelActor | null;
-  queue?: { position: number; of: number; eta: string | null } | null;
-}): string {
-  const stage = kernelStageLabel(line.stage);
-  if (!line.input || !line.actor) return stage;
-  const from = kernelActorLabel(line.actor);
-  const base =
-    line.stage === "needs_you" && line.actor === "you"
-      ? `Your call · ${line.input}`
-      : line.stage === "waiting"
-        ? `Waiting for ${line.input} from ${from}`
-        : `${stage} · ${line.stage === "working" ? "working" : "waiting"} for ${line.input} from ${from}`;
-  if (line.actor === "you" || !line.queue) return base;
-  const position = `${line.queue.position} of ${line.queue.of} in line`;
-  return line.queue.eta
-    ? `${base} · ${position} · expected by ${line.queue.eta}`
-    : `${base} · ${position}`;
 }
 
 /** A machinery panel row's status: always a visible word, never a colour alone. */
@@ -216,72 +186,12 @@ const MACHINERY_ROW_STATUS_LABEL = {
   failed: "Failed",
 } as const satisfies Record<MachineryRowStatus, string>;
 
-/** @public Twin of Swift `MachineryRow.statusLabel`. */
+/** Twin of Swift `MachineryRow.statusLabel`. */
 export function machineryRowStatusLabel(status: MachineryRowStatus): string {
   return MACHINERY_ROW_STATUS_LABEL[status];
 }
 
-/**
- * @public An input's row status: a decided input was used; an answer with a
- * raw error and no model failed.
- */
-export function machineryInputRowStatus(input: {
-  status: "decided" | "skipped" | "gap" | "blocked";
-  answer: { rawError: string | null; model: string | null } | null;
-}): MachineryRowStatus {
-  if (input.status === "decided") return "used";
-  if (input.answer?.rawError && input.answer.model === null) return "failed";
-  return input.status;
-}
-
-const MACHINERY_INPUT_KIND_LABEL = {
-  evidence: "Evidence",
-  answer: "Answer",
-  decision: "Decision",
-  default: "Default",
-} as const;
-
-/** @public Twin of Swift `MachineryRow.kindLabel`. */
-export function machineryInputKindLabel(
-  kind: keyof typeof MACHINERY_INPUT_KIND_LABEL,
-): string {
-  return MACHINERY_INPUT_KIND_LABEL[kind];
-}
-
-const DECISION_KIND_LABEL = {
-  set: "Set",
-  none: "Set to none",
-  release: "Released",
-  veto: "Vetoed",
-  same: "Same record",
-  distinct: "Different records",
-  reject: "Rejected",
-} as const;
-const DECISION_CHANNEL_LABEL = {
-  assignment: "Assignment",
-  veto: "Veto",
-  identity: "Identity",
-  rejection: "Rejection",
-} as const;
-
-/** @public Twin of Swift `MachineryDecision.kindLabel`. */
-export function decisionKindLabel(
-  kind: keyof typeof DECISION_KIND_LABEL,
-): string {
-  return DECISION_KIND_LABEL[kind];
-}
-
-/** @public Twin of Swift `MachineryDecision.channelLabel`. */
-export function decisionChannelLabel(
-  channel: keyof typeof DECISION_CHANNEL_LABEL,
-): string {
-  return DECISION_CHANNEL_LABEL[channel];
-}
-
-const plural = (n: number, one: string, many: string) =>
-  `${n} ${n === 1 ? one : many}`;
-
-/** @public Micro-dollars as the panel's cost: "$0.004", "$1.20", "$0". */
+/** Micro-dollars as the panel's cost: "$0.004", "$1.20", "$0". */
 export function machineryCostLabel(micros: number): string {
   if (micros === 0) return "$0";
   const sign = micros < 0 ? "-" : "";
@@ -311,119 +221,22 @@ export function machineryCostLabel(micros: number): string {
   return `${sign}$0.${trimmed}`;
 }
 
-/**
- * @public The detail header's count line, which opens the panel:
- * "3 inputs · 2 asks · 1 decision · $0.004". Evidence and defaults are
- * inputs, answers are asks; a capped collection adds "+".
- */
-export function machineryCountLine(read: {
-  inputs: {
-    items: readonly { kind: "evidence" | "answer" | "decision" | "default" }[];
-    shown: number;
-    total: number;
-  };
-  totalCostMicros: number;
-}): string {
-  const count = (kinds: readonly string[]) =>
-    read.inputs.items.filter((input) => kinds.includes(input.kind)).length;
-  const more = read.inputs.total > read.inputs.shown ? "+" : "";
-  return [
-    plural(count(["evidence", "default"]), "input", "inputs") + more,
-    plural(count(["answer"]), "ask", "asks"),
-    plural(count(["decision"]), "decision", "decisions"),
-    machineryCostLabel(read.totalCostMicros),
-  ].join(" · ");
-}
-
-/** @public The first gap as one sentence: "Waiting for a receipt from Amazon." */
-export function machineryGapSentence(gap: {
-  input: string;
-  actor: KernelActor;
-}): string {
-  return `Waiting for ${gap.input} from ${kernelActorLabel(gap.actor)}.`;
-}
-
-/** @public A queue's estimate, or "ETA unknown" with too little history. */
+/** A queue's estimate, or "ETA unknown" with too little history. */
 export function machineryEtaLabel(formattedEta: string | null): string {
   return formattedEta === null ? "ETA unknown" : `expected by ${formattedEta}`;
 }
 
-/** @public "Attempt 2 of 5", with the next try when one is scheduled. */
-export function machineryAttemptsLabel(
-  attempts: { n: number; max: number },
-  formattedNextAt: string | null,
-): string {
-  const base = `Attempt ${attempts.n} of ${attempts.max}`;
-  return formattedNextAt ? `${base} · next try ${formattedNextAt}` : base;
-}
-
-/** @public "Showing 50 of 120" when a collection was capped; null when complete. */
-export function machineryCoverageLabel(collection: {
-  shown: number;
-  total: number;
-}): string | null {
-  return collection.total > collection.shown
-    ? `Showing ${collection.shown} of ${collection.total}`
-    : null;
-}
-
-/** @public An unknown outcome and where to answer a priced retry. */
+/** An unknown outcome and where to answer a priced retry. */
 export const MACHINERY_UNKNOWN_CALL_NOTE =
   "The request was sent and its outcome is unknown. Authorize a priced retry in Work Overview.";
-/** @public After a decision: the scope reruns before the value changes. */
-export const MACHINERY_DECIDED_NOTE =
-  "Recorded. Cubby reworks this next; the stage shows its progress.";
 
-/** @public Approval reports what applied and what still requires another attempt. */
-export function machineryApprovalNote(result: {
-  applied: number;
-  kept?: number;
-  stale: number;
-  busy: number;
-  missing: number;
-  refused?: number;
-}): string {
-  return [
-    result.applied
-      ? `${plural(result.applied, "change applied", "changes applied")}.`
-      : null,
-    result.kept ? `${result.kept} kept as recorded.` : null,
-    result.stale
-      ? `${plural(result.stale, "proposal changed", "proposals changed")}. Review the current difference and approve again.`
-      : null,
-    result.busy
-      ? `${plural(result.busy, "record is", "records are")} being worked on. Try approval again.`
-      : null,
-    result.missing
-      ? `${plural(result.missing, "record has", "records have")} no current proposal. Refresh the machinery.`
-      : null,
-    result.refused
-      ? `${plural(result.refused, "change was", "changes were")} not applied and still ${result.refused === 1 ? "needs" : "need"} your review.`
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-/** @public The reset preview's caveat when it still needs answers. */
-export function machineryResetPendingNote(
-  pendingAnswers: number,
-): string | null {
-  if (pendingAnswers === 0) return null;
-  return `after ${plural(pendingAnswers, "more answer", "more answers")}`;
-}
-
-/** @public A merged record's notice: "PUR-2345 was merged into this record." */
+/** A merged record's notice: "PUR-2345 was merged into this record." */
 export function absorbedRecordNotice(absorbed: string): string {
   return `${absorbed} was merged into this record.`;
 }
-/** @public The header's second line when nothing is owed. */
-export const MACHINERY_NO_GAP_LABEL = "Nothing is waiting on this.";
-/** @public The empty panel. */
-export const MACHINERY_EMPTY_LABEL = "Cubby has recorded no work on this yet.";
 
 /**
- * @public A field's deciding level in the field scope's shared words: "From
+ * A field's deciding level in the field scope's shared words: "From
  * {source}", "Set by {you / name}", "Set to none by {actor}", "Worked out by
  * Cubby", "Waiting for {input} from {actor}".
  */
@@ -458,7 +271,7 @@ const MACHINERY_LIST_COLUMN_LABEL = {
   eta: "ETA",
 } as const;
 
-/** @public The declared machinery list columns' headers. */
+/** The declared machinery list columns' headers. */
 export function machineryColumnLabel(
   column: keyof typeof MACHINERY_LIST_COLUMN_LABEL,
 ): string {

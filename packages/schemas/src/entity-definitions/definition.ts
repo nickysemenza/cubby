@@ -3822,10 +3822,3 @@ export function readFieldSchemas<const D extends ReadableDeclaration>(
   // SAFETY: only output fields enter the map; every field retains its declared read schema.
   return Object.fromEntries(entries) as ReadFieldSchemas<D>;
 }
-
-/** @public Re-exported by generated modules. */
-export type EntityDetailSection = NonNullable<
-  EntityPresentation["detail"]["sections"]
->[number];
-
-export type EntityFieldControlKind = (typeof entityFieldControlKinds)[number];

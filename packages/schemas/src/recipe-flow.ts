@@ -2,94 +2,102 @@ import { z } from "zod";
 import { dateTime } from "./codec";
 import { recipeShortcode } from "./identifiers";
 
-/** @public Names a generated native model. */
-export const recipeFlowNodeId = z
+const recipeFlowNodeId = z
   .string()
   .min(1)
   .max(64)
-  .regex(/^[a-z][a-z0-9-]*$/);
+  .regex(/^[a-z][a-z0-9-]*$/)
+  .meta({ id: "RecipeFlowNodeId" });
 
-/** @public Names a generated native model. */
-export const recipeFlowInstructionRefSchema = z.object({
-  sectionId: z.uuid(),
-  instructionIndex: z.number().int().nonnegative(),
-});
+const recipeFlowInstructionRefSchema = z
+  .object({
+    sectionId: z.uuid(),
+    instructionIndex: z.number().int().nonnegative(),
+  })
+  .meta({ id: "RecipeFlowInstructionRef" });
 export type RecipeFlowInstructionRef = z.infer<
   typeof recipeFlowInstructionRefSchema
 >;
 
 /**
  * The same annotation vocabulary in canonical and provider flow plans.
- * @public Names a generated native model.
  */
-export const recipeFlowAnnotationKind = z.enum(["time", "temperature", "cue"]);
+const recipeFlowAnnotationKind = z
+  .enum(["time", "temperature", "cue"])
+  .meta({ id: "RecipeFlowAnnotationKind" });
 
 export const recipeFlowAnnotationSchema = z.object({
   kind: recipeFlowAnnotationKind,
   text: z.string().min(1).max(160),
 });
 
-/** @public Names a generated native model. */
-export const recipeFlowSourceSchema = z.discriminatedUnion("kind", [
-  z.object({
+const recipeFlowSourceSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      id: recipeFlowNodeId,
+      kind: z.literal("usage"),
+      usageId: z.uuid(),
+      role: z.string().min(1).max(120).nullable(),
+    }),
+    z.object({
+      id: recipeFlowNodeId,
+      kind: z.literal("unlisted"),
+      label: z.string().min(1).max(160),
+      instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
+    }),
+  ])
+  .meta({ id: "RecipeFlowSource" });
+
+const recipeFlowSetupSchema = z
+  .object({
     id: recipeFlowNodeId,
-    kind: z.literal("usage"),
-    usageId: z.uuid(),
-    role: z.string().min(1).max(120).nullable(),
-  }),
-  z.object({
-    id: recipeFlowNodeId,
-    kind: z.literal("unlisted"),
     label: z.string().min(1).max(160),
     instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
-  }),
-]);
+    annotations: z.array(recipeFlowAnnotationSchema),
+  })
+  .meta({ id: "RecipeFlowSetup" });
 
-/** @public Names a generated native model. */
-export const recipeFlowSetupSchema = z.object({
-  id: recipeFlowNodeId,
-  label: z.string().min(1).max(160),
-  instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
-  annotations: z.array(recipeFlowAnnotationSchema),
-});
+const recipeFlowInputRefSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("source"),
+      id: recipeFlowNodeId,
+    }),
+    z.object({
+      kind: z.literal("operation"),
+      id: recipeFlowNodeId,
+    }),
+  ])
+  .meta({ id: "RecipeFlowInputRef" });
 
-/** @public Names a generated native model. */
-export const recipeFlowInputRefSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("source"),
+const recipeFlowOperationSchema = z
+  .object({
     id: recipeFlowNodeId,
-  }),
-  z.object({
-    kind: z.literal("operation"),
+    label: z.string().min(1).max(160),
+    outputLabel: z.string().min(1).max(160).nullable(),
+    inputs: z.array(recipeFlowInputRefSchema).min(1),
+    instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
+    annotations: z.array(recipeFlowAnnotationSchema),
+  })
+  .meta({ id: "RecipeFlowOperation" });
+
+const recipeFlowWalkthroughStopSchema = z
+  .object({
     id: recipeFlowNodeId,
-  }),
-]);
+    title: z.string().min(1).max(160),
+    // This is supplementary context for the cook. The cited operations remain
+    // the authoritative recipe instructions, quantities, and timing.
+    explanation: z.string().min(1).max(500),
+    operationIds: z.array(recipeFlowNodeId).min(1),
+  })
+  .meta({ id: "RecipeFlowWalkthroughStop" });
 
-/** @public Names a generated native model. */
-export const recipeFlowOperationSchema = z.object({
-  id: recipeFlowNodeId,
-  label: z.string().min(1).max(160),
-  outputLabel: z.string().min(1).max(160).nullable(),
-  inputs: z.array(recipeFlowInputRefSchema).min(1),
-  instructionRefs: z.array(recipeFlowInstructionRefSchema).min(1),
-  annotations: z.array(recipeFlowAnnotationSchema),
-});
-
-/** @public Names a generated native model. */
-export const recipeFlowWalkthroughStopSchema = z.object({
-  id: recipeFlowNodeId,
-  title: z.string().min(1).max(160),
-  // This is supplementary context for the cook. The cited operations remain
-  // the authoritative recipe instructions, quantities, and timing.
-  explanation: z.string().min(1).max(500),
-  operationIds: z.array(recipeFlowNodeId).min(1),
-});
-
-/** @public Names a generated native model. */
-export const recipeFlowWalkthroughSchema = z.object({
-  overview: z.string().min(1).max(500),
-  stops: z.array(recipeFlowWalkthroughStopSchema).min(1),
-});
+const recipeFlowWalkthroughSchema = z
+  .object({
+    overview: z.string().min(1).max(500),
+    stops: z.array(recipeFlowWalkthroughStopSchema).min(1),
+  })
+  .meta({ id: "RecipeFlowWalkthrough" });
 
 export const recipeFlowPlanSchema = z.object({
   schemaVersion: z.literal(1),
@@ -200,20 +208,22 @@ export function safeNormalizeRecipeFlowAiPlan(candidate: RecipeFlowAiPlan) {
   return recipeFlowPlanSchema.safeParse(canonicalRecipeFlowAiPlan(candidate));
 }
 
-/** @public Names a generated native model. */
-export const recipeFlowWarningCode = z.enum([
-  "unlisted-input",
-  "unreferenced-instruction",
-  "divided-usage",
-  "multiple-outputs",
-]);
+const recipeFlowWarningCode = z
+  .enum([
+    "unlisted-input",
+    "unreferenced-instruction",
+    "divided-usage",
+    "multiple-outputs",
+  ])
+  .meta({ id: "RecipeFlowWarningCode" });
 
-/** @public Names a generated native model. */
-export const recipeFlowWarningSchema = z.object({
-  code: recipeFlowWarningCode,
-  message: z.string().min(1),
-  nodeIds: z.array(recipeFlowNodeId),
-});
+const recipeFlowWarningSchema = z
+  .object({
+    code: recipeFlowWarningCode,
+    message: z.string().min(1),
+    nodeIds: z.array(recipeFlowNodeId),
+  })
+  .meta({ id: "RecipeFlowWarning" });
 export type RecipeFlowWarning = z.infer<typeof recipeFlowWarningSchema>;
 
 export const recipeFlowArtifactSchema = z.object({

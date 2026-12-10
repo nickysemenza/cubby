@@ -92,8 +92,6 @@ export type LocationValuationSummaryOut = z.infer<
   typeof locationValuationSummaryOut
 >;
 
-/** @public Names a generated native model. */
-export { locationListRefOut };
 export type LocationListRefOut = z.infer<typeof locationListRefOut>;
 
 const locationAncestorOut = locationListRefOut;
@@ -146,8 +144,11 @@ export const locationWithParentNameOut = locationOut.extend({
 
 export const locationsWithParentNameOut = z.array(locationWithParentNameOut);
 
-/** @public Names a generated native model. */
-export const locationTreeNodeOut = locationDetailNode;
+const locationTreeNodeOut = locationDetailNode;
+z.globalRegistry.add(locationTreeNodeOut, {
+  ...z.globalRegistry.get(locationTreeNodeOut),
+  id: "LocationTreeNodeOut",
+});
 export type LocationTreeNode = z.output<typeof locationTreeNodeOut>;
 export const inventoryItemForTree =
   infLocation.shape.inventoryItems.unwrap().element;

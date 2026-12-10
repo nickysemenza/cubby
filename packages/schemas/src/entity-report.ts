@@ -227,9 +227,12 @@ export type ReportCommandRequest = z.infer<typeof reportCommandRequest>;
  * request field of the same `key`; nothing is sent while a required input is empty. Each kind is
  * a primitive both clients already draw (a number field, the entity picker, an option list, a
  * text field).
- * @public Names a generated native model.
  */
-export const reportCommandInput = workflowCommandInput;
+const reportCommandInput = workflowCommandInput;
+z.globalRegistry.add(reportCommandInput, {
+  ...z.globalRegistry.get(reportCommandInput),
+  id: "ReportCommandInput",
+});
 export type ReportCommandInput = z.infer<typeof reportCommandInput>;
 
 export const reportCommand = z.object({
@@ -250,21 +253,22 @@ export type ReportCommand = z.infer<typeof reportCommand>;
  * and `tradeChoiceId` the block choice that carries the default trade (null when no line needs
  * one). A client sends nothing until every required choice is answered. Only a form's command
  * carries it, never a row's.
- * @public Names a generated native model.
  */
-export const commitPreparedRequest = z.object({
-  kind: z.literal("commit-prepared"),
-  runId: runShortcode,
-  prepareOperationId: z.string().min(1),
-  tradeChoiceId: z.string().min(1).nullable(),
-  lines: z.array(
-    z.object({
-      choiceId: z.string().min(1),
-      stableOrderId: z.string().min(1),
-      stableLineId: z.string().min(1),
-    }),
-  ),
-});
+const commitPreparedRequest = z
+  .object({
+    kind: z.literal("commit-prepared"),
+    runId: runShortcode,
+    prepareOperationId: z.string().min(1),
+    tradeChoiceId: z.string().min(1).nullable(),
+    lines: z.array(
+      z.object({
+        choiceId: z.string().min(1),
+        stableOrderId: z.string().min(1),
+        stableLineId: z.string().min(1),
+      }),
+    ),
+  })
+  .meta({ id: "CommitPreparedRequest" });
 export type CommitPreparedRequest = z.infer<typeof commitPreparedRequest>;
 
 /**
@@ -272,53 +276,58 @@ export type CommitPreparedRequest = z.infer<typeof commitPreparedRequest>;
  * words every label, ranks the suggestions and says what is required; nothing is preselected
  * (identity and merges are explicit), so a client starts with no answer. An answer is the chosen
  * option plus, when the option asks for them, a picked record (`pick`) and/or a reason (`text`).
- * @public Names a generated native model.
  */
-export const reportChoice = z.object({
-  /** Unique within the report; the key an answer is stored under. */
-  id: z.string().min(1),
-  label: z.string().min(1),
-  /** The command stays unavailable until a required choice has a complete answer. */
-  required: z.boolean(),
-  options: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        label: z.string().min(1),
-        /** Choosing this option also picks one record of `entity` (searched by the client). */
-        pick: z.object({ entity: z.string(), label: z.string() }).optional(),
-        /** Choosing this option also needs a written reason. */
-        text: z.object({ label: z.string() }).optional(),
-        /**
-         * Choosing this option also needs, for each record, a Source (`url` and `quote`) showing
-         * the new record differs from it: a Distinct-from decision.
-         */
-        distinctFrom: z
-          .array(
-            z.object({ entity: z.string(), id: z.string(), name: z.string() }),
-          )
-          .optional(),
-        /** Said once the option is chosen. */
-        hint: z.string().optional(),
-      }),
-    )
-    .min(1),
-  /** Ranked records the server proposes for an option's `pick`; choosing one answers it. */
-  suggestions: z
-    .array(
-      z.object({
-        optionId: z.string().min(1),
-        entity: z.string(),
-        id: z.string(),
-        name: z.string(),
-        /** The button that chooses the suggestion ("Use X"). */
-        label: z.string(),
-        subtitle: z.string().optional(),
-        badges: z.array(z.string()),
-      }),
-    )
-    .optional(),
-});
+const reportChoice = z
+  .object({
+    /** Unique within the report; the key an answer is stored under. */
+    id: z.string().min(1),
+    label: z.string().min(1),
+    /** The command stays unavailable until a required choice has a complete answer. */
+    required: z.boolean(),
+    options: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          label: z.string().min(1),
+          /** Choosing this option also picks one record of `entity` (searched by the client). */
+          pick: z.object({ entity: z.string(), label: z.string() }).optional(),
+          /** Choosing this option also needs a written reason. */
+          text: z.object({ label: z.string() }).optional(),
+          /**
+           * Choosing this option also needs, for each record, a Source (`url` and `quote`) showing
+           * the new record differs from it: a Distinct-from decision.
+           */
+          distinctFrom: z
+            .array(
+              z.object({
+                entity: z.string(),
+                id: z.string(),
+                name: z.string(),
+              }),
+            )
+            .optional(),
+          /** Said once the option is chosen. */
+          hint: z.string().optional(),
+        }),
+      )
+      .min(1),
+    /** Ranked records the server proposes for an option's `pick`; choosing one answers it. */
+    suggestions: z
+      .array(
+        z.object({
+          optionId: z.string().min(1),
+          entity: z.string(),
+          id: z.string(),
+          name: z.string(),
+          /** The button that chooses the suggestion ("Use X"). */
+          label: z.string(),
+          subtitle: z.string().optional(),
+          badges: z.array(z.string()),
+        }),
+      )
+      .optional(),
+  })
+  .meta({ id: "ReportChoice" });
 export type ReportChoice = z.infer<typeof reportChoice>;
 
 /**
@@ -343,25 +352,26 @@ export type ReportForm = z.infer<typeof reportForm>;
 
 /**
  * Time precision is evidence: local wall time and calendar days are never instants.
- * @public Names a generated native model.
  */
-export const reportTime = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("instant"),
-    value: z.iso.datetime({ offset: true }),
-  }),
-  z.object({ kind: z.literal("date"), value: z.iso.date() }),
-  z.object({
-    kind: z.literal("local"),
-    value: z.string(),
-    timezone: z.string().nullable(),
-  }),
-  z.object({
-    kind: z.literal("unknown"),
-    /** A separately labeled receipt fallback, never the event's timestamp. */
-    receiptAt: z.iso.datetime({ offset: true }).optional(),
-  }),
-]);
+const reportTime = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("instant"),
+      value: z.iso.datetime({ offset: true }),
+    }),
+    z.object({ kind: z.literal("date"), value: z.iso.date() }),
+    z.object({
+      kind: z.literal("local"),
+      value: z.string(),
+      timezone: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unknown"),
+      /** A separately labeled receipt fallback, never the event's timestamp. */
+      receiptAt: z.iso.datetime({ offset: true }).optional(),
+    }),
+  ])
+  .meta({ id: "ReportTime" });
 export type ReportTime = z.infer<typeof reportTime>;
 
 const reportRecordRow = z.object({
@@ -500,16 +510,17 @@ export const reportRecordsBlock = z.object({
   commands: z.array(reportCommand).optional(),
 });
 
-/** @public Names a generated native model. */
-export const reportBlock = z.discriminatedUnion("kind", [
-  reportProgress,
-  reportStats,
-  reportChart,
-  reportTable,
-  reportSchedule,
-  reportNote,
-  reportRecordsBlock,
-]);
+const reportBlock = z
+  .discriminatedUnion("kind", [
+    reportProgress,
+    reportStats,
+    reportChart,
+    reportTable,
+    reportSchedule,
+    reportNote,
+    reportRecordsBlock,
+  ])
+  .meta({ id: "ReportBlock" });
 export type ReportBlock = z.infer<typeof reportBlock>;
 
 /** How an automated record's machinery stands, worst first: anything but `ok` opens the Operator section. */
@@ -529,21 +540,22 @@ export const worseOperatorHealth = (
  * The header of an `<entity>.operator` report: one health verdict, the line that says why, and
  * the diagnostics behind it. Clients open the Operator section by default whenever `health` is
  * not `ok`.
- * @public Names a generated native model.
  */
-export const operatorSummary = z.object({
-  health: operatorHealth,
-  /** One line, worded by the server ("Stalled at quote proof · 2 attempts · 142ms"). */
-  summary: z.string(),
-  /** The Sentry event or search behind the latest failure. */
-  sentryUrl: z.httpUrl().nullable(),
-  /** Cloudflare Workers observability for the failing request. */
-  cloudflareUrl: z.httpUrl().nullable(),
-  /** Real wall time of the latest pipeline step, in milliseconds. */
-  durationMs: z.number().int().nonnegative().nullable(),
-  /** The Run the summary speaks for (RUN- code). */
-  runId: z.string().nullable(),
-});
+const operatorSummary = z
+  .object({
+    health: operatorHealth,
+    /** One line, worded by the server ("Stalled at quote proof · 2 attempts · 142ms"). */
+    summary: z.string(),
+    /** The Sentry event or search behind the latest failure. */
+    sentryUrl: z.httpUrl().nullable(),
+    /** Cloudflare Workers observability for the failing request. */
+    cloudflareUrl: z.httpUrl().nullable(),
+    /** Real wall time of the latest pipeline step, in milliseconds. */
+    durationMs: z.number().int().nonnegative().nullable(),
+    /** The Run the summary speaks for (RUN- code). */
+    runId: z.string().nullable(),
+  })
+  .meta({ id: "OperatorSummary" });
 export type OperatorSummary = z.infer<typeof operatorSummary>;
 
 export const entityReportOut = z.object({

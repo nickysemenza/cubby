@@ -58,8 +58,7 @@ const gardenGuide = z.object({
   notes: z.string().min(1).nullable(),
 });
 
-/** @public Names a generated native model. */
-export const gardenGuidesDocument = z
+const gardenGuidesDocument = z
   .object({
     schemaVersion: z.literal(1),
     sources: z.array(gardenGuideSource).min(1),
@@ -106,7 +105,8 @@ export const gardenGuidesDocument = z
         }
       }
     }
-  });
+  })
+  .meta({ id: "GardenGuidesDocument" });
 /** The unparsed input shape — checked with `satisfies` by `apps/web/src/lib/garden-guides.ts` at compile time. */
 export type GardenGuidesDocumentInput = z.input<typeof gardenGuidesDocument>;
 

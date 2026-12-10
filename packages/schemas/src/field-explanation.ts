@@ -10,12 +10,6 @@ export {
   fieldExplanationSource,
   type FieldDecisionStep,
 } from "./field-explanation-evidence";
-/** @public Names a generated native model. */
-export { fieldDecisionStep } from "./field-explanation-evidence";
-/** @public Names a generated native model. */
-export { fieldDecisionReason } from "./field-explanation-evidence";
-/** @public Names a generated native model. */
-export { fieldEvidenceCoverage } from "./field-explanation-evidence";
 import { fieldEnvelope } from "./field-envelope";
 import { dataExceptionReason, dataQualityStatus } from "./data-quality-shape";
 import { entityRefSchema } from "./entity-core";
@@ -217,31 +211,3 @@ export {
   type ProvenanceSourceNode,
   type ProvenanceTierRing,
 } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceCandidateStatus } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceFactCandidate } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceFactRow } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceFactState } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceLayerChip } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceLayerKey } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceLayerTier } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenancePartyShare } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceRoleAttribution } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceRoleKind } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceRoleState } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceSourceBadge } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceSourceNode } from "./entity-provenance";
-/** @public Names a generated native model. */
-export { provenanceTierRing } from "./entity-provenance";

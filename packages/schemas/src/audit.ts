@@ -118,64 +118,65 @@ const auditLogChangeSchema = z.object({
   to: auditJsonValueSchema.optional(),
 });
 
-/** @public Names a generated native model. */
-export const auditLogUserOut = z
+const auditLogUserOut = z
   .object({
     id: z.string(),
     name: z.string().nullable(),
     email: z.string(),
     image: z.string().nullable(),
   })
-  .nullable();
+  .nullable()
+  .meta({ id: "AuditLogUserOut" });
 
-/** @public Names a generated native model. */
-export const auditLogEntryOut = z.object({
-  entryKey: z.string(),
-  provenance: kernelAuditProvenance.nullable().optional(),
-  entityKind: auditEntitySchema,
-  entityId: auditableEntityIdSchema.nullable(),
-  /**
-   * The survivor's code when the audited entity was later merged away. The
-   * entry keeps the identity that received the event (`entityId`); this is
-   * a read-time projection (ADR 0006).
-   */
-  canonicalEntityId: auditableEntityIdSchema.nullable(),
-  /**
-   * The subject's human display name, resolved at read time (never stored on
-   * the row, which only ever held ids). Null when the entity has no name-shaped
-   * column at all — an inventory entry is identified by its product and
-   * location, a purchase by its vendor and date — or when the referenced row is
-   * gone. Distinct from `user.name`, which names the actor, not the subject.
-   */
-  entityName: z.string().nullable(),
-  displayImage: imageUrlSummary.nullable(),
-  action: auditLogActionSchema,
-  changes: z.record(z.string(), auditLogChangeSchema).nullable(),
-  /**
-   * Display identity for each relationship shortcode named in `changes`,
-   * keyed by that shortcode and resolved at read time like `entityName`.
-   * A code whose row is gone has no entry.
-   */
-  references: z.record(
-    z.string(),
-    z.object({
-      name: z.string().nullable(),
-      displayImage: imageUrlSummary.nullable(),
-    }),
-  ),
-  userId: z.string(),
-  channel: auditChannelSchema,
-  /** The MCP OAuth client; its name is resolved at read time. */
-  oauthClient: z
-    .object({ id: z.string(), name: z.string().nullable() })
-    .nullable(),
-  device: z
-    .object({ id: deviceShortcode, name: z.string().nullable() })
-    .nullable(),
-  runId: runShortcode.nullable(),
-  createdAt: dateTime,
-  user: auditLogUserOut,
-});
+const auditLogEntryOut = z
+  .object({
+    entryKey: z.string(),
+    provenance: kernelAuditProvenance.nullable().optional(),
+    entityKind: auditEntitySchema,
+    entityId: auditableEntityIdSchema.nullable(),
+    /**
+     * The survivor's code when the audited entity was later merged away. The
+     * entry keeps the identity that received the event (`entityId`); this is
+     * a read-time projection (ADR 0006).
+     */
+    canonicalEntityId: auditableEntityIdSchema.nullable(),
+    /**
+     * The subject's human display name, resolved at read time (never stored on
+     * the row, which only ever held ids). Null when the entity has no name-shaped
+     * column at all — an inventory entry is identified by its product and
+     * location, a purchase by its vendor and date — or when the referenced row is
+     * gone. Distinct from `user.name`, which names the actor, not the subject.
+     */
+    entityName: z.string().nullable(),
+    displayImage: imageUrlSummary.nullable(),
+    action: auditLogActionSchema,
+    changes: z.record(z.string(), auditLogChangeSchema).nullable(),
+    /**
+     * Display identity for each relationship shortcode named in `changes`,
+     * keyed by that shortcode and resolved at read time like `entityName`.
+     * A code whose row is gone has no entry.
+     */
+    references: z.record(
+      z.string(),
+      z.object({
+        name: z.string().nullable(),
+        displayImage: imageUrlSummary.nullable(),
+      }),
+    ),
+    userId: z.string(),
+    channel: auditChannelSchema,
+    /** The MCP OAuth client; its name is resolved at read time. */
+    oauthClient: z
+      .object({ id: z.string(), name: z.string().nullable() })
+      .nullable(),
+    device: z
+      .object({ id: deviceShortcode, name: z.string().nullable() })
+      .nullable(),
+    runId: runShortcode.nullable(),
+    createdAt: dateTime,
+    user: auditLogUserOut,
+  })
+  .meta({ id: "AuditLogEntryOut" });
 
 export const auditLogListOut = z.object({
   entries: z.array(auditLogEntryOut),

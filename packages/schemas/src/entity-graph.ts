@@ -53,36 +53,41 @@ export const entityGraphNodeSchema = entityRefSchema.extend({
 });
 export type EntityGraphNode = z.infer<typeof entityGraphNodeSchema>;
 
-/** @public Names a generated native model. */
-export const entityGraphEdgeSchema = relationshipWitnessSchema.extend({
-  /** Stable physical-path identity, shared by forward and inverse expansions. */
-  id: z.string(),
-  source: entityRefSchema,
-  target: entityRefSchema,
-});
+const entityGraphEdgeSchema = relationshipWitnessSchema
+  .extend({
+    /** Stable physical-path identity, shared by forward and inverse expansions. */
+    id: z.string(),
+    source: entityRefSchema,
+    target: entityRefSchema,
+  })
+  .meta({ id: "EntityGraphEdge" });
 export type EntityGraphEdge = z.infer<typeof entityGraphEdgeSchema>;
 
-/** @public Names a generated native model. */
-export const entityGraphBranchSchema = z.object({
-  root: entityRefSchema,
-  relationshipKey: z.string(),
-  label: z.string(),
-  target: entitySchema,
-  totalCount: z.number().int().nonnegative(),
-  nextOffset: z.number().int().nonnegative().nullable(),
-  /** The page's members, retained in branch order for list rendering. */
-  items: z.array(entityRefSchema),
-  /** Canonical graph edges represented by this page, in item order. */
-  edgeIds: z.array(z.string()),
-});
+const entityGraphBranchSchema = z
+  .object({
+    root: entityRefSchema,
+    relationshipKey: z.string(),
+    label: z.string(),
+    target: entitySchema,
+    totalCount: z.number().int().nonnegative(),
+    nextOffset: z.number().int().nonnegative().nullable(),
+    /** The page's members, retained in branch order for list rendering. */
+    items: z.array(entityRefSchema),
+    /** Canonical graph edges represented by this page, in item order. */
+    edgeIds: z.array(z.string()),
+  })
+  .meta({ id: "EntityGraphBranch" });
 export type EntityGraphBranch = z.infer<typeof entityGraphBranchSchema>;
 
-/** @public Names a generated native model. */
-export const entityGraphNodesSchema = z.array(entityGraphNodeSchema);
-/** @public Names a generated native model. */
-export const entityGraphEdgesSchema = z.array(entityGraphEdgeSchema);
-/** @public Names a generated native model. */
-export const entityGraphBranchesSchema = z.array(entityGraphBranchSchema);
+const entityGraphNodesSchema = z
+  .array(entityGraphNodeSchema)
+  .meta({ id: "EntityGraphNodes" });
+const entityGraphEdgesSchema = z
+  .array(entityGraphEdgeSchema)
+  .meta({ id: "EntityGraphEdges" });
+const entityGraphBranchesSchema = z
+  .array(entityGraphBranchSchema)
+  .meta({ id: "EntityGraphBranches" });
 
 export const entityGraphOutputSchema = z.object({
   nodes: entityGraphNodesSchema,
@@ -102,17 +107,18 @@ export type EntityGraphExploreInput = z.input<
   typeof entityGraphExploreInputSchema
 >;
 
-/** @public Names a generated native model. */
-export const entityGraphExploreCompletionSchema = z.object({
-  status: z.enum([
-    "exhausted",
-    "depth-limit",
-    "pagination-limit",
-    "budget-limit",
-  ]),
-  requestedDepth: z.number().int().min(1).max(4),
-  reachedDepth: z.number().int().min(0).max(4),
-});
+const entityGraphExploreCompletionSchema = z
+  .object({
+    status: z.enum([
+      "exhausted",
+      "depth-limit",
+      "pagination-limit",
+      "budget-limit",
+    ]),
+    requestedDepth: z.number().int().min(1).max(4),
+    reachedDepth: z.number().int().min(0).max(4),
+  })
+  .meta({ id: "EntityGraphExploreCompletion" });
 
 export const entityGraphPathsInputSchema = z.object({
   start: entityGraphRootSchema,
@@ -120,13 +126,14 @@ export const entityGraphPathsInputSchema = z.object({
 });
 export type EntityGraphPathsInput = z.infer<typeof entityGraphPathsInputSchema>;
 
-/** @public Names a generated native model. */
-export const entityGraphPathSchema = z.object({
-  /** Ordered from start through destination, inclusive. */
-  nodeRefs: z.array(entityRefSchema).min(1).max(9),
-  /** Ordered edges between adjacent node refs. */
-  edgeIds: z.array(z.string()).max(8),
-});
+const entityGraphPathSchema = z
+  .object({
+    /** Ordered from start through destination, inclusive. */
+    nodeRefs: z.array(entityRefSchema).min(1).max(9),
+    /** Ordered edges between adjacent node refs. */
+    edgeIds: z.array(z.string()).max(8),
+  })
+  .meta({ id: "EntityGraphPath" });
 export type EntityGraphPath = z.infer<typeof entityGraphPathSchema>;
 
 export const entityGraphExploreOutputSchema = entityGraphOutputSchema.extend({

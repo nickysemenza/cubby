@@ -8,9 +8,10 @@ import { anyShortcodeSchema, nonEmptyTuple } from "./identifier-fields";
  * One-hop physical and explicitly opted-in repository reference connections.
  * `incoming` rows point at the entity; `outgoing` rows are what the entity
  * points at. Repository connections do not participate in the physical graph.
- * @public Names a generated native model.
  */
-export const entityConnectionDirection = z.enum(["incoming", "outgoing"]);
+const entityConnectionDirection = z
+  .enum(["incoming", "outgoing"])
+  .meta({ id: "EntityConnectionDirection" });
 
 export const entityConnectionsInput = z.object({
   /** Any entity's public code; a merged-away code reads its survivor. */
@@ -31,18 +32,19 @@ export const entityConnectionItem = z.object({
 });
 export type EntityConnectionItem = z.infer<typeof entityConnectionItem>;
 
-/** @public Names a generated native model. */
-export const entityConnectionGroup = z.object({
-  direction: entityConnectionDirection,
-  edgeKey: z.string(),
-  label: z.string(),
-  role: edgeRoleSchema,
-  otherKind: entitySchema,
-  count: z.number().int().nonnegative(),
-  items: z.array(entityConnectionItem),
-  /** Present only for an incoming physical edge when an `operation` was requested. */
-  disposition: operationDispositionSchema.nullable(),
-});
+const entityConnectionGroup = z
+  .object({
+    direction: entityConnectionDirection,
+    edgeKey: z.string(),
+    label: z.string(),
+    role: edgeRoleSchema,
+    otherKind: entitySchema,
+    count: z.number().int().nonnegative(),
+    items: z.array(entityConnectionItem),
+    /** Present only for an incoming physical edge when an `operation` was requested. */
+    disposition: operationDispositionSchema.nullable(),
+  })
+  .meta({ id: "EntityConnectionGroup" });
 export type EntityConnectionGroup = z.infer<typeof entityConnectionGroup>;
 
 export const entityConnectionsOut = z.object({
@@ -70,38 +72,41 @@ export const entityMergePreviewInput = z.object({
 });
 export type EntityMergePreviewInput = z.input<typeof entityMergePreviewInput>;
 
-/** @public Names a generated native model. */
-export const entityMergeCandidate = z.object({
-  id: z.string(),
-  name: z.string().nullable(),
-  /** Live incoming physical connections: the edges a merge repoints. */
-  connectionCount: z.number().int().nonnegative(),
-  createdAt: z.iso.datetime(),
-  /**
-   * Incoming groups with the merge's declared disposition for this candidate
-   * as a merged-away record (`entity.connections` with `operation: "merge"`):
-   * moved to the survivor, kept on the merged record, discarded, or blocking.
-   */
-  connections: z.array(entityConnectionGroup),
-});
+const entityMergeCandidate = z
+  .object({
+    id: z.string(),
+    name: z.string().nullable(),
+    /** Live incoming physical connections: the edges a merge repoints. */
+    connectionCount: z.number().int().nonnegative(),
+    createdAt: z.iso.datetime(),
+    /**
+     * Incoming groups with the merge's declared disposition for this candidate
+     * as a merged-away record (`entity.connections` with `operation: "merge"`):
+     * moved to the survivor, kept on the merged record, discarded, or blocking.
+     */
+    connections: z.array(entityConnectionGroup),
+  })
+  .meta({ id: "EntityMergeCandidate" });
 
-/** @public Names a generated native model. */
-export const entityMergeConflictValue = z.object({
-  /** The candidate holding this value. */
-  id: z.string(),
-  /** The value as the update contract writes it. */
-  value: z.unknown(),
-  /** Member-facing text for the value. */
-  display: z.string(),
-});
+const entityMergeConflictValue = z
+  .object({
+    /** The candidate holding this value. */
+    id: z.string(),
+    /** The value as the update contract writes it. */
+    value: z.unknown(),
+    /** Member-facing text for the value. */
+    display: z.string(),
+  })
+  .meta({ id: "EntityMergeConflictValue" });
 
-/** @public Names a generated native model. */
-export const entityMergeConflict = z.object({
-  field: z.string(),
-  label: z.string(),
-  /** One entry per candidate with a value, in `candidates` order. */
-  values: z.array(entityMergeConflictValue).min(2),
-});
+const entityMergeConflict = z
+  .object({
+    field: z.string(),
+    label: z.string(),
+    /** One entry per candidate with a value, in `candidates` order. */
+    values: z.array(entityMergeConflictValue).min(2),
+  })
+  .meta({ id: "EntityMergeConflict" });
 
 export const entityMergePreviewOut = z.object({
   entity: entitySchema,

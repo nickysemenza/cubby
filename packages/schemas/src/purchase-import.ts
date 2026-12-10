@@ -152,7 +152,6 @@ export const paymentTender = z
   );
 export type PaymentTender = z.infer<typeof paymentTender>;
 
-/** @public Names a generated native model. */
 export const extractedPaymentEvidence = z.object({
   amount: money,
   chargedAt: z.iso.datetime().optional(),
@@ -165,7 +164,6 @@ export const extractedPaymentEvidence = z.object({
 });
 export type ExtractedPaymentEvidence = z.infer<typeof extractedPaymentEvidence>;
 
-/** @public Names a generated native model. */
 export const extractedOrderDate = z
   .union([
     // A refinement, not `.pipe(z.iso.date())`: a pipe advertises its output
@@ -514,11 +512,11 @@ export const replacementLineAttribution = z.object({
 /**
  * The public reviewed split: a LedgerParty by shortcode, unlike the stored
  * `replacementLineAttribution` whose uuid joins the aggregate approval.
- * @public Names a generated native model.
  */
-export const sourceOrderReconciliationAttribution = replacementLineAttribution
+const sourceOrderReconciliationAttribution = replacementLineAttribution
   .omit({ partyId: true, partyCode: true })
-  .extend({ partyId: ledgerPartyShortcode.nullable() });
+  .extend({ partyId: ledgerPartyShortcode.nullable() })
+  .meta({ id: "SourceOrderReconciliationAttribution" });
 
 export const aggregateReplacementSnapshot = z.object({
   fingerprint: z.string(),
@@ -548,10 +546,8 @@ const sourceReconciliationLineBinding = z.object({
     })
     .optional(),
 });
-/** @public Names a generated native model. */
-export const sourceOrderReconciliationResolution = z.discriminatedUnion(
-  "kind",
-  [
+const sourceOrderReconciliationResolution = z
+  .discriminatedUnion("kind", [
     z.object({
       kind: z.literal("attach_only"),
       lines: z.array(sourceReconciliationLineBinding).max(500),
@@ -573,8 +569,8 @@ export const sourceOrderReconciliationResolution = z.discriminatedUnion(
         .max(500)
         .optional(),
     }),
-  ],
-);
+  ])
+  .meta({ id: "SourceOrderReconciliationResolution" });
 export type SourceOrderReconciliationResolution = z.infer<
   typeof sourceOrderReconciliationResolution
 >;

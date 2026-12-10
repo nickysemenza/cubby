@@ -51,15 +51,16 @@ export type ImageSightingReportFields = z.infer<
 
 /**
  * One sighting of one Image: a report plus who saw it and on which device.
- * @public Names a generated native model.
  */
-export const imageSightingRecordItem = imageSightingReportFields.extend({
-  imageId: imageShortcode,
-  /** Omitted: the acting login's linked member party. */
-  ledgerPartyId: ledgerPartyShortcode.optional(),
-  deviceId: deviceShortcode,
-  matchKind: imageSightingMatchKind,
-});
+const imageSightingRecordItem = imageSightingReportFields
+  .extend({
+    imageId: imageShortcode,
+    /** Omitted: the acting login's linked member party. */
+    ledgerPartyId: ledgerPartyShortcode.optional(),
+    deviceId: deviceShortcode,
+    matchKind: imageSightingMatchKind,
+  })
+  .meta({ id: "ImageSightingRecordItem" });
 export type ImageSightingRecordItem = z.infer<typeof imageSightingRecordItem>;
 
 /**
@@ -76,7 +77,6 @@ export const imageRecordSightingsOut = z.object({
   created: z.number().int().nonnegative(),
   /**
    * One entry per input item, in order.
-   * @public Names a generated native model.
    */
   sightings: z.array(
     z.object({

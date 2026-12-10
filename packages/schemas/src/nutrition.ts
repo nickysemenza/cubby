@@ -71,15 +71,16 @@ export type StoredNutritionTotals = z.infer<typeof storedNutritionTotals>;
 
 /**
  * The four everyday macros, each an honest estimate; `partial` when any is only partly known.
- * @public Names a generated native model.
  */
-export const macroSummary = z.object({
-  calories: measureEstimate,
-  protein: measureEstimate,
-  carbs: measureEstimate,
-  fat: measureEstimate,
-  partial: z.boolean(),
-});
+const macroSummary = z
+  .object({
+    calories: measureEstimate,
+    protein: measureEstimate,
+    carbs: measureEstimate,
+    fat: measureEstimate,
+    partial: z.boolean(),
+  })
+  .meta({ id: "MacroSummary" });
 export type MacroSummary = z.infer<typeof macroSummary>;
 
 export const nutritionTotals = storedNutritionTotals.extend({
@@ -196,7 +197,6 @@ export const productLabelNutrition = z
     inferenceEvidence: z.string().trim().min(1).nullable().optional(),
     /**
      * Provenance note, e.g. "Hero package label".
-     * @public Names a generated native model.
      */
     source: z.string().nullable(),
   })

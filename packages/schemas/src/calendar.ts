@@ -75,22 +75,24 @@ function calendarRangeDays(value: {
   );
 }
 
-/** @public Names a generated native model. */
-export const calendarItemKind = z.enum([
-  "meal",
-  "task",
-  "expense",
-  "purchase",
-  "project",
-  "planting",
-  "shipment",
-]);
+const calendarItemKind = z
+  .enum([
+    "meal",
+    "task",
+    "expense",
+    "purchase",
+    "project",
+    "planting",
+    "shipment",
+  ])
+  .meta({ id: "CalendarItemKind" });
 export type CalendarItemKind = z.infer<typeof calendarItemKind>;
 
 export { calendarSourceEntity, type CalendarSourceKind };
 
-/** @public Names a generated native model. */
-export const calendarInteraction = z.enum(["move", "read-only"]);
+const calendarInteraction = z
+  .enum(["move", "read-only"])
+  .meta({ id: "CalendarInteraction" });
 
 const calendarItemBase = {
   startDate: plainDate,
@@ -313,13 +315,10 @@ export const calendarProjectItem = z.object({
  * A planting's lifecycle milestones, in the order they occur. Each populated
  * milestone date becomes its own read-only calendar item — see
  * `loadCalendarPlantings`/`mapPlantingItems` in repo/calendar-plantings.ts.
- * @public Names a generated native model.
  */
-export const calendarPlantingMilestone = z.enum([
-  "sowed",
-  "transplanted",
-  "finished",
-]);
+const calendarPlantingMilestone = z
+  .enum(["sowed", "transplanted", "finished"])
+  .meta({ id: "CalendarPlantingMilestone" });
 export type CalendarPlantingMilestone = z.infer<
   typeof calendarPlantingMilestone
 >;
@@ -439,8 +438,10 @@ export const calendarSources = {
   shipment: { projection: "delivery-and-eta" };
 };
 
-/** @public Names a generated native model. */
-export const calendarFiltersInput = z.object(calendarFilterFields).strict();
+const calendarFiltersInput = z
+  .object(calendarFilterFields)
+  .strict()
+  .meta({ id: "CalendarFiltersInput" });
 export type CalendarFiltersInput = z.infer<typeof calendarFiltersInput>;
 
 export const calendarSourceMatches = (
@@ -478,16 +479,17 @@ export const calendarRangeInput = calendarWindowInput.safeExtend({
 });
 export type CalendarRangeInput = z.infer<typeof calendarRangeInput>;
 
-/** @public Names a generated native model. */
-export const calendarDaySummary = z.object({
-  actualSpend: money,
-  plannedSpend: money,
-  /** The day's meals' combined calories. */
-  mealKcal: measureEstimate,
-  taskCount: z.number().int(),
-  /** Every item (any kind, plantings included) whose span covers this day. */
-  itemIds: z.array(z.string()),
-});
+const calendarDaySummary = z
+  .object({
+    actualSpend: money,
+    plannedSpend: money,
+    /** The day's meals' combined calories. */
+    mealKcal: measureEstimate,
+    taskCount: z.number().int(),
+    /** Every item (any kind, plantings included) whose span covers this day. */
+    itemIds: z.array(z.string()),
+  })
+  .meta({ id: "CalendarDaySummary" });
 export type CalendarDaySummary = z.infer<typeof calendarDaySummary>;
 
 export const calendarRangeOut = z.object({
@@ -612,5 +614,4 @@ export const clearCalendarUncertainWriteInput = z.object({
   filename: z.string().min(1),
 });
 
-/** @public Read through `import()` type queries. */
 export type CalendarScheduleOut = z.infer<typeof calendarScheduleOut>;

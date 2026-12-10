@@ -204,11 +204,11 @@ export const assertContractPurity = (path: string): void => {
 
 /**
  * The hand-written browser policy that cannot be contract data because it is a
- * function of the call's input (see `operation-overrides.ts`).
+ * function of the call's input: one module per domain.
  */
-const OPERATION_OVERRIDES_MODULE = join(
+const OPERATION_OVERRIDES_DIR = join(
   SOURCE_ROOT,
-  "integrations/tanstack-query/operation-overrides.ts",
+  "integrations/tanstack-query/operation-overrides/",
 );
 
 /**
@@ -222,13 +222,13 @@ const OPERATION_OVERRIDES_MODULE = join(
  */
 const assertClientSafeImports = (path: string): void => {
   if (
-    path !== OPERATION_OVERRIDES_MODULE &&
+    !path.startsWith(OPERATION_OVERRIDES_DIR) &&
     !readSource(path).includes("defineOperationDomain")
   )
     return;
   const program = parseFile(path);
   const declaresDomain =
-    path === OPERATION_OVERRIDES_MODULE ||
+    path.startsWith(OPERATION_OVERRIDES_DIR) ||
     topLevelVariableDeclarators(program).some(
       ({ init }) =>
         init.type === "CallExpression" &&

@@ -14,9 +14,8 @@ export const emailCandidateSource = z
 export type EmailCandidateSource = z.infer<typeof emailCandidateSource>;
 /**
  * Spans are UTF-16 offsets into the exact, checksum-fenced source content.
- * @public Names a generated native model.
  */
-export const emailEvidenceCandidate = z
+const emailEvidenceCandidate = z
   .object({
     id: checksum,
     sourceKey: z.string().min(1).max(512),
@@ -34,7 +33,8 @@ export const emailEvidenceCandidate = z
       "Only whole validated ready orders are selectable",
     ),
   })
-  .strict();
+  .strict()
+  .meta({ id: "EmailEvidenceCandidate" });
 export type EmailEvidenceCandidate = z.infer<typeof emailEvidenceCandidate>;
 export const preparedEmailCandidates = z
   .object({

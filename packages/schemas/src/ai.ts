@@ -101,8 +101,7 @@ export const locationDescriptionSchema = z.object({
 });
 export type LocationDescription = z.infer<typeof locationDescriptionSchema>;
 
-/** @public Names a generated native model. */
-export const aiCacheStatus = z.enum(["hit", "miss"]);
+const aiCacheStatus = z.enum(["hit", "miss"]).meta({ id: "AiCacheStatus" });
 export type AiCacheStatus = z.infer<typeof aiCacheStatus>;
 
 export const aiCacheMetadataSchema = z.object({
@@ -128,10 +127,9 @@ const detectedInventoryItemFields = {
   isMisc: z.boolean(),
 };
 
-/** @public Names a generated native model. */
-export const detectedInventoryItemSchema = z.object(
-  detectedInventoryItemFields,
-);
+const detectedInventoryItemSchema = z
+  .object(detectedInventoryItemFields)
+  .meta({ id: "DetectedInventoryItem" });
 export type DetectedInventoryItem = z.infer<typeof detectedInventoryItemSchema>;
 
 const MAX_DETECTED_INVENTORY_ITEMS = 20;
@@ -150,11 +148,12 @@ export const detectedProductMatchSchema = withFieldEnvelopes(
   productPublicReadFields,
 );
 
-/** @public Names a generated native model. */
-export const detectedItemSchema = z.object({
-  ...detectedInventoryItemFields,
-  matchedProduct: detectedProductMatchSchema.nullable(),
-});
+const detectedItemSchema = z
+  .object({
+    ...detectedInventoryItemFields,
+    matchedProduct: detectedProductMatchSchema.nullable(),
+  })
+  .meta({ id: "DetectedItem" });
 const rawDetectedItemSchema = detectedItemSchema.extend({
   matchedProduct: rawDetectedProductMatchSchema.nullable(),
 });
@@ -416,15 +415,16 @@ export type AiUsageSummaryRow = z.infer<typeof aiUsageSummaryRowSchema>;
  * `entity.field` composites — `entity` already scopes them); `basis` values
  * are shortcodes for reference fields and plain text otherwise, `null` when
  * unset/unknown. `provided` mode never uses another target's proposal as evidence.
- * @public Names a generated native model.
  */
-export const suggestionPurchaseEvidenceSchema = z.object({
-  principalLineCount: z.number().int(),
-  distinctPurchaseCount: z.number().int(),
-  unknownCategoryLineCount: z.number().int(),
-  truncated: z.boolean(),
-  categories: z.array(rawPurchasedCategorySummary),
-});
+const suggestionPurchaseEvidenceSchema = z
+  .object({
+    principalLineCount: z.number().int(),
+    distinctPurchaseCount: z.number().int(),
+    unknownCategoryLineCount: z.number().int(),
+    truncated: z.boolean(),
+    categories: z.array(rawPurchasedCategorySummary),
+  })
+  .meta({ id: "SuggestionPurchaseEvidence" });
 /** A literal wire tuple that must list every member of `U`, so declarations cannot drift from it. */
 const wireValues =
   <U extends string>() =>
@@ -554,54 +554,57 @@ export type DecisionCatalogRow = z.infer<typeof decisionCatalogRowSchema>;
  * A runner-up from the decision model's calibrated distribution over every choice, so a
  * picker can pin the top few candidates instead of only the winner. Empty on
  * the roster-overflow path (a chat-tier pick has no distribution).
- * @public Names a generated native model.
  */
-export const fieldSuggestionAlternativeSchema = z.object({
-  value: z.string(),
-  label: z.string(),
-  detail: z.string().nullable().default(null),
-  probability: z.number().min(0).max(1),
-});
+const fieldSuggestionAlternativeSchema = z
+  .object({
+    value: z.string(),
+    label: z.string(),
+    detail: z.string().nullable().default(null),
+    probability: z.number().min(0).max(1),
+  })
+  .meta({ id: "FieldSuggestionAlternative" });
 export type FieldSuggestionAlternative = z.infer<
   typeof fieldSuggestionAlternativeSchema
 >;
 
 /**
  * One entry a `remove` suggestion proposes dropping from a text-array target.
- * @public Names a generated native model.
  */
-export const fieldSuggestionRemovalSchema = z.object({
-  value: z.string(),
-  probability: z.number().min(0).max(1),
-  /** Why it is redundant, e.g. "restates manufacturer". */
-  reason: z.string(),
-});
+const fieldSuggestionRemovalSchema = z
+  .object({
+    value: z.string(),
+    probability: z.number().min(0).max(1),
+    /** Why it is redundant, e.g. "restates manufacturer". */
+    reason: z.string(),
+  })
+  .meta({ id: "FieldSuggestionRemoval" });
 export type FieldSuggestionRemoval = z.infer<
   typeof fieldSuggestionRemovalSchema
 >;
 
-/** @public Names a generated native model. */
-export const fieldSuggestionSchema = z.object({
-  suggestionId: suggestionChildHandle.optional(),
-  financeReview: financeCategoryReviewSchema.optional(),
-  value: z.string().nullable(),
-  label: z.string().nullable(),
-  detail: z.string().nullable(),
-  confidence,
-  /** Calibrated decision-model probability; null for chat-overflow or absent suggestions. */
-  probability: z.number().min(0).max(1).nullable().default(null),
-  reasoning: z.string(),
-  alternatives: z.array(fieldSuggestionAlternativeSchema).default([]),
-  /**
-   * `set` writes `value` to the target; `remove` subtracts `removals[].value`
-   * from a text-array target (a `mode: "prune"` suggest field). For `remove`,
-   * `value` is the sorted removed entries joined by ", " so review surfaces
-   * can dedupe and diff it like any other suggestion, `label` is the human
-   * proposal, and `probability` is the weakest included removal.
-   */
-  operation: z.enum(["set", "remove"]).default("set"),
-  removals: z.array(fieldSuggestionRemovalSchema).default([]),
-});
+const fieldSuggestionSchema = z
+  .object({
+    suggestionId: suggestionChildHandle.optional(),
+    financeReview: financeCategoryReviewSchema.optional(),
+    value: z.string().nullable(),
+    label: z.string().nullable(),
+    detail: z.string().nullable(),
+    confidence,
+    /** Calibrated decision-model probability; null for chat-overflow or absent suggestions. */
+    probability: z.number().min(0).max(1).nullable().default(null),
+    reasoning: z.string(),
+    alternatives: z.array(fieldSuggestionAlternativeSchema).default([]),
+    /**
+     * `set` writes `value` to the target; `remove` subtracts `removals[].value`
+     * from a text-array target (a `mode: "prune"` suggest field). For `remove`,
+     * `value` is the sorted removed entries joined by ", " so review surfaces
+     * can dedupe and diff it like any other suggestion, `label` is the human
+     * proposal, and `probability` is the weakest included removal.
+     */
+    operation: z.enum(["set", "remove"]).default("set"),
+    removals: z.array(fieldSuggestionRemovalSchema).default([]),
+  })
+  .meta({ id: "FieldSuggestion" });
 export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
 
 /**
@@ -616,37 +619,37 @@ export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
  * answer: `invalid_choice` (the model picked outside the offered roster twice)
  * or `unknown_outcome` (an earlier send of the same question ended without a
  * recorded answer, so it is not sent again). Neither carries a proposal.
- *
- * @public Names a generated native model.
  */
-export const fieldSuggestionOutcomeSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("skipped"),
-    semanticUnavailable: optionalAiUnavailableSchema.optional(),
-    reviewStatus: z.literal("rejected").optional(),
-    reason: z.enum(["no_signal", "no_candidates", "resolved"]),
-  }),
-  z.object({
-    kind: z.literal("failed"),
-    semanticUnavailable: optionalAiUnavailableSchema.optional(),
-    reviewStatus: z.literal("rejected").optional(),
-    reason: z.enum(["invalid_choice", "unknown_outcome"]),
-  }),
-  z.object({
-    kind: z.literal("evaluated"),
-    semanticUnavailable: optionalAiUnavailableSchema.optional(),
-    reviewStatus: z.literal("rejected").optional(),
-    suggestionId: suggestionChildHandle.optional(),
-    answer: z.enum(["pick", "none"]),
-    confidence,
-    /** Calibrated probability of `answer` — the winner's for a pick, `none`'s
-     * for a decline. Null on the roster-overflow chat tier or a policy decline
-     * without a calibrated probability. */
-    probability: z.number().min(0).max(1).nullable(),
-    /** Ranked runners-up; for a decline, the closest calls. */
-    alternatives: z.array(fieldSuggestionAlternativeSchema).default([]),
-  }),
-]);
+const fieldSuggestionOutcomeSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("skipped"),
+      semanticUnavailable: optionalAiUnavailableSchema.optional(),
+      reviewStatus: z.literal("rejected").optional(),
+      reason: z.enum(["no_signal", "no_candidates", "resolved"]),
+    }),
+    z.object({
+      kind: z.literal("failed"),
+      semanticUnavailable: optionalAiUnavailableSchema.optional(),
+      reviewStatus: z.literal("rejected").optional(),
+      reason: z.enum(["invalid_choice", "unknown_outcome"]),
+    }),
+    z.object({
+      kind: z.literal("evaluated"),
+      semanticUnavailable: optionalAiUnavailableSchema.optional(),
+      reviewStatus: z.literal("rejected").optional(),
+      suggestionId: suggestionChildHandle.optional(),
+      answer: z.enum(["pick", "none"]),
+      confidence,
+      /** Calibrated probability of `answer` — the winner's for a pick, `none`'s
+       * for a decline. Null on the roster-overflow chat tier or a policy decline
+       * without a calibrated probability. */
+      probability: z.number().min(0).max(1).nullable(),
+      /** Ranked runners-up; for a decline, the closest calls. */
+      alternatives: z.array(fieldSuggestionAlternativeSchema).default([]),
+    }),
+  ])
+  .meta({ id: "FieldSuggestionOutcome" });
 export type FieldSuggestionOutcome = z.infer<
   typeof fieldSuggestionOutcomeSchema
 >;

@@ -24,7 +24,6 @@ export const relationSectionPlanSchema = z.object({
   derived: z.boolean(),
 });
 
-/** @public Read through `import()` type queries. */
 export type CompiledRelationSectionPlan = z.infer<
   typeof relationSectionPlanSchema
 >;

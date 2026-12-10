@@ -90,22 +90,6 @@ function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
 }
 
 const createPopoverHandle = PopoverPrimitive.createHandle
-type PopoverHandle<Payload> = ReturnType<
-  typeof PopoverPrimitive.createHandle<Payload>
->
-
-function PopoverDescription({
-  className,
-  ...props
-}: PopoverPrimitive.Description.Props) {
-  return (
-    <PopoverPrimitive.Description
-      data-slot="popover-description"
-      className={cn("text-foreground-secondary", className)}
-      {...props}
-    />
-  )
-}
 
 /**
  * Renders only its trigger at rest; mounts the Base UI Popover and invokes
@@ -174,7 +158,4 @@ export {
   PopoverTitle,
   PopoverTrigger,
   createPopoverHandle,
-
-  PopoverDescription,
 }
-export type { PopoverHandle }

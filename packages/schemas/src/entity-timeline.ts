@@ -9,9 +9,12 @@ import { sortDirection } from "./pagination";
  * query string), `ids` narrows to specific records (a detail page mounts the
  * timeline with `ids: [record.id]`), `from`/`to` bound the window, and the
  * input's `pagination` (beside the window) selects one page of records.
- * @public Names a generated native model.
  */
-export const entityTimelineOrder = sortDirection;
+const entityTimelineOrder = sortDirection;
+z.globalRegistry.add(entityTimelineOrder, {
+  ...z.globalRegistry.get(entityTimelineOrder),
+  id: "EntityTimelineOrder",
+});
 export type EntityTimelineOrder = z.infer<typeof entityTimelineOrder>;
 
 export const entityTimelineWindowFor = <Id extends z.ZodType<string>>(id: Id) =>
@@ -47,78 +50,84 @@ export type EntityTimelinePagination = z.output<
 
 /**
  * Where an event or row links to: an entity record, or a bare path.
- * @public Names a generated native model.
  */
-export const entityTimelineLink = z.object({
-  entity: z.string().min(1),
-  id: z.string().min(1),
-});
+const entityTimelineLink = z
+  .object({
+    entity: z.string().min(1),
+    id: z.string().min(1),
+  })
+  .meta({ id: "EntityTimelineLink" });
 
-/** @public Names a generated native model. */
-export const entityTimelineEvent = z.object({
-  id: z.string().min(1),
-  /** `audit:<action>`, `field:<key>`, or a custom implementation's own kind. */
-  kind: z.string().min(1),
-  label: z.string().min(1),
-  /** Signed USD money: positive spent, negative recovered; never an inventory quantity. */
-  amount: z.number().nullable().optional(),
-  link: entityTimelineLink.nullable().optional(),
-  detail: z.string().nullable().optional(),
-});
+const entityTimelineEvent = z
+  .object({
+    id: z.string().min(1),
+    /** `audit:<action>`, `field:<key>`, or a custom implementation's own kind. */
+    kind: z.string().min(1),
+    label: z.string().min(1),
+    /** Signed USD money: positive spent, negative recovered; never an inventory quantity. */
+    amount: z.number().nullable().optional(),
+    link: entityTimelineLink.nullable().optional(),
+    detail: z.string().nullable().optional(),
+  })
+  .meta({ id: "EntityTimelineEvent" });
 export type EntityTimelineEvent = z.infer<typeof entityTimelineEvent>;
 
-/** @public Names a generated native model. */
-export const entityTimelineGroup = z.object({
-  key: z.string().min(1),
-  date: plainDate.nullable(),
-  label: z.string().nullable().optional(),
-  link: entityTimelineLink.nullable().optional(),
-  events: z.array(entityTimelineEvent),
-});
+const entityTimelineGroup = z
+  .object({
+    key: z.string().min(1),
+    date: plainDate.nullable(),
+    label: z.string().nullable().optional(),
+    link: entityTimelineLink.nullable().optional(),
+    events: z.array(entityTimelineEvent),
+  })
+  .meta({ id: "EntityTimelineGroup" });
 export type EntityTimelineGroup = z.infer<typeof entityTimelineGroup>;
 
 /**
  * One record's lifecycle: intervals it was "live" plus dated markers.
- * @public Names a generated native model.
  */
-export const entityTimelineRow = z.object({
-  id: z.string().min(1),
-  name: z.string(),
-  /** Navigation target when this row represents a record; synthetic rows may omit it. */
-  link: entityTimelineLink.nullable().optional(),
-  imageUrl: z.string().nullable().optional(),
-  intervals: z.array(
-    z.object({
-      start: plainDate,
-      end: plainDate.nullable().optional(),
-      /** False when the interval's bounds are inferred rather than recorded. */
-      confident: z.boolean(),
-    }),
-  ),
-  markers: z.array(
-    z.object({
-      date: plainDate,
-      kind: z.string().min(1),
-      link: entityTimelineLink.nullable().optional(),
-    }),
-  ),
-});
+const entityTimelineRow = z
+  .object({
+    id: z.string().min(1),
+    name: z.string(),
+    /** Navigation target when this row represents a record; synthetic rows may omit it. */
+    link: entityTimelineLink.nullable().optional(),
+    imageUrl: z.string().nullable().optional(),
+    intervals: z.array(
+      z.object({
+        start: plainDate,
+        end: plainDate.nullable().optional(),
+        /** False when the interval's bounds are inferred rather than recorded. */
+        confident: z.boolean(),
+      }),
+    ),
+    markers: z.array(
+      z.object({
+        date: plainDate,
+        kind: z.string().min(1),
+        link: entityTimelineLink.nullable().optional(),
+      }),
+    ),
+  })
+  .meta({ id: "EntityTimelineRow" });
 export type EntityTimelineRow = z.infer<typeof entityTimelineRow>;
 
-/** @public Names a generated native model. */
-export const entityTimelineStat = z.object({
-  key: z.string().min(1),
-  label: z.string().min(1),
-  value: z.string(),
-});
+const entityTimelineStat = z
+  .object({
+    key: z.string().min(1),
+    label: z.string().min(1),
+    value: z.string(),
+  })
+  .meta({ id: "EntityTimelineStat" });
 
-/** @public Names a generated native model. */
-export const entityTimelineMeta = z.object({
-  /** Records in scope across every page. */
-  totalCount: z.number().int().nonnegative(),
-  pageIndex: z.number().int().nonnegative(),
-  pageSize: z.number().int().positive().max(ENTITY_TIMELINE_MAX_PAGE_SIZE),
-});
+const entityTimelineMeta = z
+  .object({
+    /** Records in scope across every page. */
+    totalCount: z.number().int().nonnegative(),
+    pageIndex: z.number().int().nonnegative(),
+    pageSize: z.number().int().positive().max(ENTITY_TIMELINE_MAX_PAGE_SIZE),
+  })
+  .meta({ id: "EntityTimelineMeta" });
 export type EntityTimelineMeta = z.infer<typeof entityTimelineMeta>;
 
 export const entityTimelineOut = z.object({

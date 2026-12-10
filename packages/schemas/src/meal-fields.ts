@@ -19,7 +19,6 @@ import {
   recipeTotals,
 } from "./recipe-shared";
 
-/** @public Names a generated native model. */
 export const mealFoodNutrients = z
   .partialRecord(nutrientKey, z.number().nonnegative())
   .refine(

@@ -322,7 +322,6 @@ export const photoGroupProposalState = z.enum([
  * Claude/Codex session over MCP, or the member's own review edit. Honest
  * last-writer metadata only — no proposal field is a Jev/Clef suggestion.
  * Null on rows written before the origin was recorded.
- * @public Names a generated native model.
  */
 export const photoGroupProposalOrigin = z.enum([
   "coordinator",
@@ -399,41 +398,45 @@ export type PhotoGroupProposalProductSummary = z.infer<
   typeof proposalProductSummary
 >;
 
-/** @public Names a generated native model. */
-export const photoFieldAgreement = z.enum([
-  "agree",
-  "disagree-or-missing",
-  "unknown",
-]);
+const photoFieldAgreement = z
+  .enum(["agree", "disagree-or-missing", "unknown"])
+  .meta({ id: "PhotoFieldAgreement" });
 
-/** @public Names a generated native model. */
-export const photoFieldCrossCheck = z.object({
-  field: z.enum(["name", "brandName", "model", "identifiers", "color", "size"]),
-  mark: photoFieldAgreement,
-  source: z.enum(["deterministic", "model"]),
-  tokens: z.array(
-    z.object({
-      text: z.string(),
-      mark: photoFieldAgreement,
-    }),
-  ),
-  // Normalized values compared for this field (e.g. label "9M" vs product
-  // "Size 9"); null when that side has no evidence.
-  labelValue: z.string().nullable().optional(),
-  productValue: z.string().nullable().optional(),
-  // One deterministic fix for a disagree-or-missing field. Label noise
-  // (provenance, materials, connector words) never produces a suggestion.
-  suggestion: z
-    .object({
-      kind: z.enum(["add_to_name", "set_model", "add_identifier"]),
-      value: z.string().min(1),
-    })
-    .nullable()
-    .optional(),
-});
+const photoFieldCrossCheck = z
+  .object({
+    field: z.enum([
+      "name",
+      "brandName",
+      "model",
+      "identifiers",
+      "color",
+      "size",
+    ]),
+    mark: photoFieldAgreement,
+    source: z.enum(["deterministic", "model"]),
+    tokens: z.array(
+      z.object({
+        text: z.string(),
+        mark: photoFieldAgreement,
+      }),
+    ),
+    // Normalized values compared for this field (e.g. label "9M" vs product
+    // "Size 9"); null when that side has no evidence.
+    labelValue: z.string().nullable().optional(),
+    productValue: z.string().nullable().optional(),
+    // One deterministic fix for a disagree-or-missing field. Label noise
+    // (provenance, materials, connector words) never produces a suggestion.
+    suggestion: z
+      .object({
+        kind: z.enum(["add_to_name", "set_model", "add_identifier"]),
+        value: z.string().min(1),
+      })
+      .nullable()
+      .optional(),
+  })
+  .meta({ id: "PhotoFieldCrossCheck" });
 export type PhotoFieldCrossCheck = z.infer<typeof photoFieldCrossCheck>;
 
-/** @public Names a generated native model. */
 export const photoGroupProposal = z.object({
   groupKey: z.string(),
   steps: z.array(decisionStep),
@@ -570,45 +573,46 @@ export type ReviewPhotoGroupsOutput = z.infer<typeof reviewPhotoGroupsOutput>;
 
 /**
  * One run photo as the review table shows it: both renditions and where processing stands.
- * @public Names a generated native model.
  */
-export const photoRunImage = z.object({
-  id: imageShortcode,
-  position: z.number().int().nullable(),
-  /** When the photo was taken, the run's sort key; null sorts last. */
-  capturedAt: z.iso.datetime().nullable(),
-  /** The camera's UTC offset at capture, for reading `capturedAt` as local time. */
-  capturedAtOffsetMinutes: z.number().int().nullable(),
-  targetState: runTargetState,
-  /** Why a `skipped` photo was left out; the Image itself is kept. */
-  skipReason: z.string().nullable(),
-  originalUrl: z.string(),
-  cutoutUrl: z.string().nullable(),
-  /** Current-source subject-lift and description job states; null = never queued. */
-  cutout: imageProcessingJobState.nullable(),
-  /** Settled (`ready`) by either the cloud or the Apple description. */
-  describe: imageProcessingJobState.nullable(),
-  /** Only an Apple description exists so far; the cloud one is still pending. */
-  /** The current description job's dispatch-to-completion interval, if recorded. */
-  describeStartedAt: z.iso.datetime().nullable(),
-  describeCompletedAt: z.iso.datetime().nullable(),
-  /** Sum of completed execution attempts; includes executor network latency. */
-  describeAttemptMs: z.number().nonnegative().nullable(),
-  /** Dispatch-to-completion time outside completed attempts. */
-  describeWaitingMs: z.number().nonnegative().nullable(),
-  /** True after the device has submitted its local Vision analysis. */
-  localAnalysisReady: z.boolean(),
-  /** The cutout processor's skip or failure reason, e.g. `not_suitable`. */
-  cutoutReason: z.string().nullable(),
-  describeReason: z.string().nullable(),
-  description: z.string().nullable(),
-  descriptionEvidence: selectedImageDescriptionEvidence.optional(),
-  recognizedText: z.string().nullable(),
-  /** Device-reported processing state for this photo; null = no device has picked it up yet. */
-  deviceWorkState: runTargetDeviceWorkState.nullable(),
-  deviceWorkError: z.string().nullable(),
-  deviceWorkAttempts: z.number().int().nonnegative(),
-});
+const photoRunImage = z
+  .object({
+    id: imageShortcode,
+    position: z.number().int().nullable(),
+    /** When the photo was taken, the run's sort key; null sorts last. */
+    capturedAt: z.iso.datetime().nullable(),
+    /** The camera's UTC offset at capture, for reading `capturedAt` as local time. */
+    capturedAtOffsetMinutes: z.number().int().nullable(),
+    targetState: runTargetState,
+    /** Why a `skipped` photo was left out; the Image itself is kept. */
+    skipReason: z.string().nullable(),
+    originalUrl: z.string(),
+    cutoutUrl: z.string().nullable(),
+    /** Current-source subject-lift and description job states; null = never queued. */
+    cutout: imageProcessingJobState.nullable(),
+    /** Settled (`ready`) by either the cloud or the Apple description. */
+    describe: imageProcessingJobState.nullable(),
+    /** Only an Apple description exists so far; the cloud one is still pending. */
+    /** The current description job's dispatch-to-completion interval, if recorded. */
+    describeStartedAt: z.iso.datetime().nullable(),
+    describeCompletedAt: z.iso.datetime().nullable(),
+    /** Sum of completed execution attempts; includes executor network latency. */
+    describeAttemptMs: z.number().nonnegative().nullable(),
+    /** Dispatch-to-completion time outside completed attempts. */
+    describeWaitingMs: z.number().nonnegative().nullable(),
+    /** True after the device has submitted its local Vision analysis. */
+    localAnalysisReady: z.boolean(),
+    /** The cutout processor's skip or failure reason, e.g. `not_suitable`. */
+    cutoutReason: z.string().nullable(),
+    describeReason: z.string().nullable(),
+    description: z.string().nullable(),
+    descriptionEvidence: selectedImageDescriptionEvidence.optional(),
+    recognizedText: z.string().nullable(),
+    /** Device-reported processing state for this photo; null = no device has picked it up yet. */
+    deviceWorkState: runTargetDeviceWorkState.nullable(),
+    deviceWorkError: z.string().nullable(),
+    deviceWorkAttempts: z.number().int().nonnegative(),
+  })
+  .meta({ id: "PhotoRunImage" });
 export type PhotoRunImage = z.infer<typeof photoRunImage>;
 
 /**
@@ -810,17 +814,18 @@ export {
  * - `ready_for_handoff`: descriptions settled; copy the prompt to Claude/Codex (external).
  * - `ready_for_review`: proposals wait for member approval.
  * - `completed`: nothing pending remains.
- * @public Names a generated native model.
  */
-export const photoRunLifecyclePhase = z.enum([
-  "waiting_for_upload",
-  "describing",
-  "needs_attention",
-  "grouping",
-  "ready_for_handoff",
-  "ready_for_review",
-  "completed",
-]);
+const photoRunLifecyclePhase = z
+  .enum([
+    "waiting_for_upload",
+    "describing",
+    "needs_attention",
+    "grouping",
+    "ready_for_handoff",
+    "ready_for_review",
+    "completed",
+  ])
+  .meta({ id: "PhotoRunLifecyclePhase" });
 export type PhotoRunLifecyclePhase = z.infer<typeof photoRunLifecyclePhase>;
 
 export const photoRunLifecycle = z.object({
@@ -920,21 +925,22 @@ export const photoRunExcludeFailedInput = z.object({
   imageIds: z.array(imageShortcode).min(1).max(500),
 });
 
-/** @public Names a generated native model. */
-export const photoImportFinalizeImage = z.object({
-  imageId: imageShortcode,
-  position: z.int().nonnegative(),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  width: z.int().positive(),
-  height: z.int().positive(),
-  /**
-   * This device's library facts about the asset (capture date and offset,
-   * location, camera, asset key), recorded as an `import` ImageSighting so
-   * the Image's capture fields are durable without local Vision analysis.
-   * Same block as the manifest commit's `library`.
-   */
-  library: imageSightingReportFields.optional(),
-});
+const photoImportFinalizeImage = z
+  .object({
+    imageId: imageShortcode,
+    position: z.int().nonnegative(),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    width: z.int().positive(),
+    height: z.int().positive(),
+    /**
+     * This device's library facts about the asset (capture date and offset,
+     * location, camera, asset key), recorded as an `import` ImageSighting so
+     * the Image's capture fields are durable without local Vision analysis.
+     * Same block as the manifest commit's `library`.
+     */
+    library: imageSightingReportFields.optional(),
+  })
+  .meta({ id: "PhotoImportFinalizeImage" });
 export const photoImportFinalizeInput = z.object({
   runId: runShortcode,
   /**
@@ -965,7 +971,6 @@ export type RunPushKind = z.infer<typeof runPushKind>;
  * Which Cubby app build registered a push token, keyed like
  * `APPLE_APP_IDENTITIES`: it names the APNs topic (the build's bundle id), so
  * a token is never addressed to another build's topic.
- * @public Names a generated native model.
  */
 export const photoRunPushAppIdentity = z.keyof(
   z.object(

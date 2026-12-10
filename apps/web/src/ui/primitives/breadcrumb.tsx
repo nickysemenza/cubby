@@ -3,8 +3,6 @@ import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
 import { cn } from "cn"
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight"
-import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree"
-
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
   return (
     <nav
@@ -90,25 +88,6 @@ function BreadcrumbSeparator({
   )
 }
 
-function BreadcrumbEllipsis({
-  className,
-  ...props
-}: React.ComponentProps<"span">) {
-  return (
-    <span
-      data-slot="breadcrumb-ellipsis"
-      className={cn(
-        "flex size-4 items-center justify-center [&>svg]:size-3.5",
-        className
-      )}
-      {...props}
-    >
-      <DotsThreeIcon aria-hidden="true" />
-      <span className="sr-only">More</span>
-    </span>
-  )
-}
-
 export {
   Breadcrumb,
   BreadcrumbList,
@@ -116,5 +95,4 @@ export {
   BreadcrumbLink,
   BreadcrumbPage,
   BreadcrumbSeparator,
-  BreadcrumbEllipsis,
 }

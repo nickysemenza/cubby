@@ -105,19 +105,20 @@ export const mealFilterFields = {
 const mealFiltersSchema = z.object(mealFilterFields);
 export type MealFilters = z.infer<typeof mealFiltersSchema>;
 
-/** @public Names a generated native model. */
-export const mealPreparationYieldBasis = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.enum(["actual", "estimated", "recipe"]),
-    lowerGrams: z.number().positive(),
-    upperGrams: z.number().positive().nullable(),
-  }),
-  z.object({
-    kind: z.literal("missing"),
-    lowerGrams: z.null(),
-    upperGrams: z.null(),
-  }),
-]);
+const mealPreparationYieldBasis = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.enum(["actual", "estimated", "recipe"]),
+      lowerGrams: z.number().positive(),
+      upperGrams: z.number().positive().nullable(),
+    }),
+    z.object({
+      kind: z.literal("missing"),
+      lowerGrams: z.null(),
+      upperGrams: z.null(),
+    }),
+  ])
+  .meta({ id: "MealPreparationYieldBasis" });
 export type MealPreparationYieldBasis = z.infer<
   typeof mealPreparationYieldBasis
 >;
@@ -136,11 +137,12 @@ const mealRecipePreparationRemoveChange = z.object({
   ledgerPartyId: ledgerPartyShortcode,
 });
 
-/** @public Names a generated native model. */
-export const mealRecipePreparationChange = z.discriminatedUnion("action", [
-  mealRecipePreparationSetChange,
-  mealRecipePreparationRemoveChange,
-]);
+const mealRecipePreparationChange = z
+  .discriminatedUnion("action", [
+    mealRecipePreparationSetChange,
+    mealRecipePreparationRemoveChange,
+  ])
+  .meta({ id: "MealRecipePreparationChange" });
 export type MealRecipePreparationChange = z.infer<
   typeof mealRecipePreparationChange
 >;
@@ -305,8 +307,11 @@ export type SaveMealRecipePreparationOut = z.infer<
 /** Generic MCP entity result; MealRecipe rows have no public shortcode. */
 
 export const mealRecipeOut = mealListItemOut.shape.recipes.element;
-/** @public Names a generated native model. */
-export const mealRecipeSummary = mealRecipeOut.shape.recipe;
+const mealRecipeSummary = mealRecipeOut.shape.recipe;
+z.globalRegistry.add(mealRecipeSummary, {
+  ...z.globalRegistry.get(mealRecipeSummary),
+  id: "MealRecipeSummary",
+});
 export type MealRecipeOut = z.output<typeof mealRecipeOut>;
 export const mealFoodEntryOut = mealListItemOut.shape.foodEntries.element;
 

@@ -13,8 +13,7 @@ import {
 } from "../product-category-fields";
 import { listLabel } from "./label-field";
 
-/** @public Names a generated native model. */
-export const inventoryItemForTree = z.object({
+const inventoryItemForTree = z.object({
   id: inventoryShortcode,
   amount,
   productName: z.string(),

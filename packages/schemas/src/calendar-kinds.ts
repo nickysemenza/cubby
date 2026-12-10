@@ -2,7 +2,6 @@ import { z } from "zod";
 
 /**
  * A source may project more than one canonical entity kind.
- * @public Names a generated native model.
  */
 export const calendarSourceKind = z.enum([
   "meal",

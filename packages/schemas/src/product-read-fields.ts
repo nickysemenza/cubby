@@ -65,14 +65,15 @@ export function classifyProductOnHand({
   return units === null ? { state: "mixed" } : { state: "counted", units };
 }
 
-/** @public Names a generated native model. */
-export const productIngredientOut = z.object({
-  id: ingredientShortcode,
-  name: z.string().meta({ mock: "food.ingredient" }),
-  aliases: z.array(z.string()),
-  naKinds: z.array(ingredientApplicabilityKey),
-  ...timestampedFields,
-});
+const productIngredientOut = z
+  .object({
+    id: ingredientShortcode,
+    name: z.string().meta({ mock: "food.ingredient" }),
+    aliases: z.array(z.string()),
+    naKinds: z.array(ingredientApplicabilityKey),
+    ...timestampedFields,
+  })
+  .meta({ id: "ProductIngredientOut" });
 
 const productInventoryFields = {
   id: inventoryShortcode,
@@ -95,11 +96,12 @@ const productLocationAncestorOut = z.object({
   displayImage: imageUrlSummary.nullable(),
 });
 
-/** @public Names a generated native model. */
-export const productCookbookRefOut = z.object({
-  id: cookbookShortcode,
-  name: z.string(),
-});
+const productCookbookRefOut = z
+  .object({
+    id: cookbookShortcode,
+    name: z.string(),
+  })
+  .meta({ id: "ProductCookbookRefOut" });
 
 const productLocationRefOut = z.object({
   ...locationPathRefFields,
@@ -133,18 +135,19 @@ export type RawProductListInventoryEntryOut = z.output<
   typeof rawProductInventoryWithLocationOut
 >;
 
-/** @public Names a generated native model. */
-export const productUnitPriceMappings = z
+const productUnitPriceMappings = z
   .array(unitMappingWithMetadata)
-  .default([]);
+  .default([])
+  .meta({ id: "ProductUnitPriceMappings" });
 
-/** @public Names a generated native model. */
-export const productOwnershipEvidenceOut = z.object({
-  state: z.enum(["owned", "exited", "uncertain"]),
-  acquiredAt: plainDate.nullable(),
-  exitedAt: plainDate.nullable(),
-  confidenceLostAt: plainDate.nullable(),
-});
+const productOwnershipEvidenceOut = z
+  .object({
+    state: z.enum(["owned", "exited", "uncertain"]),
+    acquiredAt: plainDate.nullable(),
+    exitedAt: plainDate.nullable(),
+    confidenceLostAt: plainDate.nullable(),
+  })
+  .meta({ id: "ProductOwnershipEvidenceOut" });
 export type ProductOwnershipEvidenceOut = z.infer<
   typeof productOwnershipEvidenceOut
 >;
@@ -287,5 +290,4 @@ export function productReadSchemas<
   return { output, list, detail };
 }
 
-/** @public Read through `import()` type queries. */
 export type ProductPrimaryPlacement = z.infer<typeof productPrimaryPlacement>;

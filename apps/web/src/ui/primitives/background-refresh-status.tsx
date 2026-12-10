@@ -1,20 +1,11 @@
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore } from "react";
 
 import { isShellBadgeKey } from "~/lib/read-consistency";
 import { useDelayedActive } from "~/lib/hooks/use-delayed-active";
 import { Spinner } from "~/ui/primitives/spinner";
 
 import { QueryRefreshStatus } from "./query-refresh-status";
-
-/** Reserved sidebar space for refresh feedback. */
-export function ShellStatusSlot({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-6 shrink-0 items-center justify-center px-2 text-xs text-muted-foreground">
-      {children}
-    </div>
-  );
-}
 
 export function BackgroundRefreshStatus({
   compact = false,

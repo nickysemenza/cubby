@@ -6,13 +6,14 @@ export const MEMBER_CANCELLED_AI_WORK = "Cancelled by a member";
 /** Public confidence labels and eligible empty-field filling share one boundary. */
 export const HIGH_CONFIDENCE_PROBABILITY = 0.85;
 
-/** @public Names a generated native model. */
-export const aiDependencyStamp = z.object({
-  feature: z.string().min(1),
-  promptVersion: z.string().min(1),
-  generation: z.number().int().nonnegative(),
-  policyFingerprint: z.string(),
-});
+const aiDependencyStamp = z
+  .object({
+    feature: z.string().min(1),
+    promptVersion: z.string().min(1),
+    generation: z.number().int().nonnegative(),
+    policyFingerprint: z.string(),
+  })
+  .meta({ id: "AiDependencyStamp" });
 export const aiProvenance = z.object({
   dependencies: z.array(aiDependencyStamp),
   inputFingerprint: z.string(),
@@ -64,7 +65,6 @@ export const aiRefreshProgress = z.object({
 
 /**
  * Ordered provider input evidence retained with field correction identity recipes.
- * @public Names a generated native model.
  */
 export const capturedFieldInput = z.object({
   feature: z.string(),

@@ -110,7 +110,6 @@ export const requestEmbeddingRefreshOutSchema = z.object({
   accepted: z.literal(true),
 });
 
-/** @public Names a generated native model. */
 export const searchMatchKindSchema = z.enum([
   "exact",
   "prefix",
@@ -120,7 +119,6 @@ export const searchMatchKindSchema = z.enum([
 ]);
 export type SearchMatchKind = z.infer<typeof searchMatchKindSchema>;
 
-/** @public Names a generated native model. */
 export const searchMatchFieldSchema = z.enum([
   "shortcode",
   "title",
@@ -274,13 +272,13 @@ const searchProductGroupSchema = z.object({
 /**
  * UI-only relational search projection. Flat SearchHit remains the canonical
  * MCP, picker, and entity-kernel contract.
- *
- * @public Names a generated native model.
  */
-export const searchResultGroupSchema = z.discriminatedUnion("kind", [
-  searchEntityGroupSchema,
-  searchProductGroupSchema,
-]);
+const searchResultGroupSchema = z
+  .discriminatedUnion("kind", [
+    searchEntityGroupSchema,
+    searchProductGroupSchema,
+  ])
+  .meta({ id: "SearchResultGroup" });
 export type SearchResultGroup = z.infer<typeof searchResultGroupSchema>;
 
 const searchResultGroupsOut = z.array(searchResultGroupSchema);

@@ -148,12 +148,13 @@ export const projectTreeInput = z.object({
   ...sortPaginationFields,
 });
 
-/** @public Names a generated native model. */
-export const taskBoardMovePatch = z.object({
-  status: taskStatusSchema.optional(),
-  projectId: projectShortcode.nullable().optional(),
-  trade: tradeSchema.optional(),
-});
+const taskBoardMovePatch = z
+  .object({
+    status: taskStatusSchema.optional(),
+    projectId: projectShortcode.nullable().optional(),
+    trade: tradeSchema.optional(),
+  })
+  .meta({ id: "TaskBoardMovePatch" });
 
 /** Placement anchors refer to the complete group; clients never renumber a partial page. */
 export const taskBulkReorderInput = z
@@ -920,16 +921,16 @@ export const repointProjectUsesOut = z.object({
   alreadyPresent: z.number().int().nonnegative(),
 });
 
-/** @public Names a generated native model. */
 export const reusableResourceCategory = z.enum(["tools", "software"]);
 export type ReusableResourceCategory = z.infer<typeof reusableResourceCategory>;
 
-/** @public Names a generated native model. */
-export const projectSharedWindowOut = z.object({
-  startDate: plainDate,
-  endDate: plainDate,
-  netCost: money,
-});
+const projectSharedWindowOut = z
+  .object({
+    startDate: plainDate,
+    endDate: plainDate,
+    netCost: money,
+  })
+  .meta({ id: "ProjectSharedWindowOut" });
 export type ProjectSharedWindowOut = z.infer<typeof projectSharedWindowOut>;
 
 const projectResourceEconomicsFields = {
@@ -1381,16 +1382,12 @@ export type ProjectPortfolioAnalyticsOut = z.infer<
   typeof projectPortfolioAnalyticsOut
 >;
 
-/** @public Read through `import()` type queries. */
 export type BlockedTaskOut = z.infer<typeof blockedTaskOut>;
 
-/** @public Read through `import()` type queries. */
 export type ActionableTasksOut = z.infer<typeof actionableTasksOut>;
 
-/** @public Read through `import()` type queries. */
 export type ProjectDashboardSummaryOut = z.infer<
   typeof projectDashboardSummaryOut
 >;
 
-/** @public Read through `import()` type queries. */
 export type TaskTimelineOut = z.infer<typeof taskTimelineOut>;

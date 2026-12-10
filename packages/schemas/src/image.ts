@@ -71,13 +71,16 @@ const imageProcessingIssueFilter = oneOrMany(imageProcessingIssue)
 export { ALLOWED_IMAGE_TYPES, type AllowedImageType };
 const imageContentType = z.enum(ALLOWED_IMAGE_TYPES);
 
-/** @public Names a generated native model. */
-export const perceptualHashSchema = z.string().regex(/^[0-9a-f]{16}$/);
-/** @public Names a generated native model. */
-export const imageSourceFingerprintSchema = z.object({
-  hash: perceptualHashSchema,
-  aspectRatio: z.number().positive().finite(),
-});
+const perceptualHashSchema = z
+  .string()
+  .regex(/^[0-9a-f]{16}$/)
+  .meta({ id: "PerceptualHash" });
+const imageSourceFingerprintSchema = z
+  .object({
+    hash: perceptualHashSchema,
+    aspectRatio: z.number().positive().finite(),
+  })
+  .meta({ id: "ImageSourceFingerprint" });
 export type ImageSourceFingerprint = z.infer<
   typeof imageSourceFingerprintSchema
 >;
@@ -537,23 +540,24 @@ export {
 export { imageOut };
 export type ImageOut = z.infer<typeof imageOut>;
 
-/** @public Names a generated native model. */
-export const imageHashIndexItemSchema = z.object({
-  id: imageShortcode,
-  perceptualHash: perceptualHashSchema.nullable(),
-  sourceFingerprint: imageSourceFingerprintSchema.nullable(),
-  width: generatedImageFieldSchemas.read.width,
-  height: generatedImageFieldSchemas.read.height,
-  directOwnerShortcodes: z.array(
-    anyShortcodeSchema(
-      nonEmptyTuple<ShortcodeEntity>([
-        ...galleryEntities,
-        ...coverEntities,
-        ...logoEntities,
-      ]),
+const imageHashIndexItemSchema = z
+  .object({
+    id: imageShortcode,
+    perceptualHash: perceptualHashSchema.nullable(),
+    sourceFingerprint: imageSourceFingerprintSchema.nullable(),
+    width: generatedImageFieldSchemas.read.width,
+    height: generatedImageFieldSchemas.read.height,
+    directOwnerShortcodes: z.array(
+      anyShortcodeSchema(
+        nonEmptyTuple<ShortcodeEntity>([
+          ...galleryEntities,
+          ...coverEntities,
+          ...logoEntities,
+        ]),
+      ),
     ),
-  ),
-});
+  })
+  .meta({ id: "ImageHashIndexItem" });
 export const imageHashIndexSchema = z.object({
   algorithmRevision: z.literal(1),
   items: z.array(imageHashIndexItemSchema),
@@ -570,11 +574,12 @@ export const imageHashIndexSchema = z.object({
 });
 export type ImageHashIndex = z.infer<typeof imageHashIndexSchema>;
 
-/** @public Names a generated native model. */
-export const imagePerceptualHash = z.object({
-  id: imageShortcode,
-  perceptualHash: perceptualHashSchema,
-});
+const imagePerceptualHash = z
+  .object({
+    id: imageShortcode,
+    perceptualHash: perceptualHashSchema,
+  })
+  .meta({ id: "ImagePerceptualHash" });
 
 export const setPerceptualHashesInputSchema = z.object({
   algorithmRevision: z.literal(1),
@@ -612,8 +617,6 @@ export const initiateUploadWithoutEntityResponseSchema = z.object({
 
 /** An Image's current row in a photo-inventory (or other) import run's picker. */
 export { type ImportTargetSummary } from "./image-processing";
-/** @public Names a generated native model. */
-export { importTargetSummarySchema } from "./image-processing";
 
 export const imageBrowserUpdateInput = z.object({
   id: imageShortcode,

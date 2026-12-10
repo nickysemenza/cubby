@@ -36,8 +36,7 @@ import {
   vendorShortcode,
 } from "../identifier-fields.js";
 import { z } from "zod";
-/** @public The shortcode registry generator parses this module's `definition` and `readSchemas`. */
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "financialAccount",
   edges: [
     fkEdge({
@@ -921,3 +920,5 @@ export default defineEntity(
   }),
   readSchemas,
 );
+
+export { definition };

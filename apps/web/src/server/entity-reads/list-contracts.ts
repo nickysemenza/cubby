@@ -1,4 +1,3 @@
-import type { z } from "zod";
 import { z as schema } from "zod";
 
 import { readDefinitions } from "~/entity/generated/entity-read-data.gen";
@@ -24,9 +23,6 @@ const contracts = Object.fromEntries(
 export const ENTITY_LIST_READ_SCHEMAS = Object.fromEntries(
   listEntities.map((entity) => [entity, contracts[entity].listRead]),
 ) as { [E in ListEntity]: ContractsByEntity[E]["listRead"] };
-export type EntityListResultByEntity = {
-  [E in ListEntity]: z.output<ContractsByEntity[E]["listOutput"]>;
-};
 export const entityListInputSchema = schema.discriminatedUnion("entity", [
   contracts[listEntities[0]].listInput,
   ...listEntities.slice(1).map((entity) => contracts[entity].listInput),

@@ -5,7 +5,9 @@ import { displayCoverField, displayImagesField } from "./display-images";
 import { entityAttachmentRoleValues } from "./entity-attachment";
 import { detailBreadcrumbSchema } from "./entity-detail-summary";
 
-export const entityAttachmentRole = z.enum(entityAttachmentRoleValues);
+const entityAttachmentRole = z
+  .enum(entityAttachmentRoleValues)
+  .meta({ id: "EntityAttachmentRole" });
 
 /** The compiler supplies raw Image projections; public reads supply canonical bounded Images. */
 export function createEntityReadMedia<ImageFields extends z.ZodRawShape>(
@@ -40,7 +42,6 @@ export function createEntityReadMedia<ImageFields extends z.ZodRawShape>(
 
   /**
    * Public read decorators; repository schemas remain domain-shaped internally.
-   * @public Names a generated native model.
    */
   function withEntityListMedia<Fields extends z.ZodRawShape>(
     schema: z.ZodObject<Fields>,

@@ -4,8 +4,6 @@ import type { CacheProfile } from "~/contracts/cache-policy";
 
 const MINUTE = 60_000;
 
-export const IDEMPOTENT_MUTATION_RETRY = 2;
-
 /**
  * Query-cache and mutation replay defaults. Server operation execution owns
  * transient database read recovery before a failure reaches the cache.

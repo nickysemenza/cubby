@@ -59,14 +59,15 @@ export type FieldResolutions = z.infer<typeof fieldResolutionsSchema>;
  * One value of a rollup over several resolutions (a Product's owners across
  * its Inventory): what to show, the record it names, and whether it is only
  * inherited somewhere. The `resolvedList` display format renders it.
- * @public Names a generated native model.
  */
-export const resolvedListItemSchema = z.object({
-  label: z.string(),
-  /** The record the item names (entity key + shortcode), when it is one. */
-  ref: z.object({ entityKind: z.string(), entityId: z.string() }).nullable(),
-  inherited: z.boolean(),
-});
+const resolvedListItemSchema = z
+  .object({
+    label: z.string(),
+    /** The record the item names (entity key + shortcode), when it is one. */
+    ref: z.object({ entityKind: z.string(), entityId: z.string() }).nullable(),
+    inherited: z.boolean(),
+  })
+  .meta({ id: "ResolvedListItem" });
 export const resolvedListSchema = z.array(resolvedListItemSchema);
 export type ResolvedListItem = z.infer<typeof resolvedListItemSchema>;
 
@@ -84,7 +85,6 @@ export const optionalProjectAllocationsSchema =
 
 /**
  * Public review snapshots carry source shortcodes; internal resolution may still use UUIDs.
- * @public Names a generated native model.
  */
 const publicResolutionSource = fieldResolutionSourceSchema.extend({
   entityId: anyShortcodeSchema(

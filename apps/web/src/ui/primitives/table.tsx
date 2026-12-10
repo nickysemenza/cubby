@@ -110,7 +110,7 @@ export function tableDataCellClassName(className?: string) {
   );
 }
 
-export function tableCellClassName(className?: string) {
+function tableCellClassName(className?: string) {
   return cn(
     "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",
     className,
@@ -149,5 +149,4 @@ export {
   TableRow,
   TableCell,
   TableCaption,
-
 };

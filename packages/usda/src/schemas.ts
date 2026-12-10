@@ -20,21 +20,22 @@ export const fdcId = z
   .describe("USDA FoodData Central id (universal food primary key)");
 
 // select distinct unit_name from nutrient;
-/** @public Names a generated native model. */
-export const nutrient_unit_name = z.enum([
-  "MG_ATE",
-  "kJ",
-  "MCG_RE",
-  "KCAL",
-  "SP_GR",
-  "PH",
-  "UG",
-  "MG_GAE",
-  "UMOL_TE",
-  "G",
-  "MG",
-  "IU",
-]);
+const nutrient_unit_name = z
+  .enum([
+    "MG_ATE",
+    "kJ",
+    "MCG_RE",
+    "KCAL",
+    "SP_GR",
+    "PH",
+    "UG",
+    "MG_GAE",
+    "UMOL_TE",
+    "G",
+    "MG",
+    "IU",
+  ])
+  .meta({ id: "NutrientUnitName" });
 
 // select distinct data_type from usda_food;
 export const dataTypeEnum = z.enum([
@@ -156,7 +157,6 @@ export type FoodSummary = z.infer<typeof foodSummary>;
  * most of a 133KB `entity get ingredient`. The compact `nutrientsPer100`
  * beside it carries the same tier-1 nutrients keyed by code, and a single-food
  * read still returns the whole table for the one food a caller settles on.
- * @public Names a generated native model.
  */
 export const foodSummaryCompact = foodSummary.extend({
   nutritionInfo: nutritionInfo.omit({ nutrientSummary: true }),
