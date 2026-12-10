@@ -1067,6 +1067,7 @@ describe("Shipment retained evidence", () => {
       recordShipmentEvidence(ctx.db, input, ctx.actor),
     ).rejects.toThrow(/Los Angeles calendar date/);
     expect(await getDb(ctx.db).select().from(shipment)).toEqual([]);
+    scan.kind = "delivered";
     scan.timeBasis = "estimate";
     scan.time = { kind: "date", value: "2026-09-23" };
     const result = await recordShipmentEvidence(ctx.db, input, ctx.actor);
