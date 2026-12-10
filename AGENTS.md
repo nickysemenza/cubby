@@ -8,7 +8,6 @@
 - A pipeline that writes records reports its health through that entity's `<entity>.operator` slot, bound in the domain's `repo/report-bindings.ts` (`docs/guide/operator-inspector.md`).
 - Run `pnpm generate` after schema or contract edits, then verify with `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check <files>`, and targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>` (plus `pnpm apple check lint` for Apple edits).
 
-| Rule                                                                            | Enforcer                                                                      |
-| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Render entity shortcodes as `<EntityRefLink />` pills                           | `cubby/no-raw-entity-shortcode` (`tools/oxlint/cubby/rules/generic-paths.ts`) |
-| Build hand-written multi-value FilterSpecs with `multiFilterSpec` (is / is not) | `cubby/multi-filter-spec` (`tools/oxlint/cubby/rules/multi-filter-spec.ts`)   |
+| Rule                                                  | Enforcer                                                                      |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Render entity shortcodes as `<EntityRefLink />` pills | `cubby/no-raw-entity-shortcode` (`tools/oxlint/cubby/rules/generic-paths.ts`) |
