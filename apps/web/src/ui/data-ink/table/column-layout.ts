@@ -496,6 +496,7 @@ type TableWidthColumn = {
   getIsPinned?: () => false | "start" | "end";
   columnDef: {
     header?: unknown;
+    minSize?: number;
     maxSize?: number;
     meta?: {
       entityColumnRole?: EntityColumnRole;
@@ -546,7 +547,7 @@ function kindFitMax(meta: TableWidthColumn["columnDef"]["meta"]) {
 function columnFitMax(column: TableWidthColumn) {
   return Math.min(
     column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
-    kindFitMax(column.columnDef.meta),
+    Math.max(kindFitMax(column.columnDef.meta), column.columnDef.minSize ?? 0),
   );
 }
 
@@ -664,6 +665,11 @@ export function resolvedTableColumnWidths(
         fit === undefined
           ? (kindWidth?.size ?? width)
           : Math.min(fit, kindWidth?.fitMax ?? fitMax);
+      // Respect explicit minSize floors so narrow sampled rows (e.g. parent
+      // rows in a tree table) never crush a column below its declared minimum.
+      if (columnDef.minSize !== undefined) {
+        width = Math.max(width, columnDef.minSize);
+      }
       // A short sampled amount or a narrow pane never takes money below
       // its floor; an embedded table clipped "Cost" to "C" and "-$27" to "-$".
       if (kind === "money") width = Math.max(width, MONEY_MIN_WIDTH);

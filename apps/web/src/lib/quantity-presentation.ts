@@ -487,11 +487,19 @@ export function computeDualCost(
 
   const overageDelta = checkoutTotal - usedTotal;
   const totalCount = items.length;
+  // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
+  // stock meaningfully reduces checkout below used cost (more than the 5%
+  // package-count slack tolerance).
+  const hasOverages =
+    overageDelta >= 0.05 ||
+    (overageDelta <= -0.05 &&
+      usedTotal > 0 &&
+      checkoutTotal <= usedTotal * 0.94);
   return {
     usedTotal,
     checkoutTotal,
     overageDelta,
-    hasOverages: Math.abs(overageDelta) >= 0.05,
+    hasOverages,
     pricedCount,
     totalCount,
     unpricedCount: Math.max(0, totalCount - pricedCount),

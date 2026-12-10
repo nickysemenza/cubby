@@ -94,6 +94,7 @@ export function useLocalTable<T extends RowData>({
           getSubRows,
           filterFromLeafRows: true,
           paginateExpandedRows: false,
+          ...(expanded !== undefined ? { autoResetExpanded: false } : {}),
         }
       : {}),
     enableRowSelection: Boolean(selection),

@@ -16,10 +16,7 @@ import {
   computeDualCost,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
-import {
-  DualCostCell,
-  DualCostSummaryInline,
-} from "~/ui/data-ink/dual-cost-display";
+import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
 import {
   PackageBuyDisplay,
   QuantityDisplay,
@@ -219,7 +216,7 @@ export function ShoppingTable({
               id: "ingredient",
               header: "Ingredient",
               size: 460,
-              minSize: 240,
+              minSize: 280,
               meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
                 entityColumnRole: "identity",
               }),
@@ -423,7 +420,7 @@ export function ShoppingTable({
               id: "buy",
               header: "Buy",
               size: 168,
-              minSize: 120,
+              minSize: 148,
               meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
                 numeric: true,
               }),
@@ -477,7 +474,7 @@ export function ShoppingTable({
               id: "need",
               header: "Need",
               size: 176,
-              minSize: 120,
+              minSize: 160,
               meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
                 numeric: true,
               }),
@@ -585,8 +582,8 @@ export function ShoppingTable({
               {
                 id: "cost",
                 header: "Est. cost",
-                size: 136,
-                minSize: 96,
+                size: 184,
+                minSize: 176,
                 meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
                   numeric: true,
                   widthKind: "money",
@@ -603,10 +600,11 @@ export function ShoppingTable({
                     );
                     if (summary.pricedCount === 0) return <NoneValue />;
                     return (
-                      <DualCostSummaryInline
-                        summary={summary}
-                        showCoverage={false}
-                        className="text-xs"
+                      <DualCostCell
+                        usedCost={summary.usedTotal}
+                        checkoutCost={summary.checkoutTotal}
+                        emphasize="checkout"
+                        className="text-xs font-medium"
                       />
                     );
                   }
