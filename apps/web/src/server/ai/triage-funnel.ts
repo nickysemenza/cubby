@@ -627,8 +627,8 @@ export async function prewarmFinanceTriagePage(
           SELECT 1 FROM ${probes}
           WHERE ft."accountId" = p."accountId"
             AND ft."amountMinor" = p.amount
-            AND ((ft."transactionDate" BETWEEN p.date - ${POSTING_WINDOW_DAYS} AND p.date + ${POSTING_WINDOW_DAYS})
-              OR (ft."postedDate" BETWEEN p.date - ${POSTING_WINDOW_DAYS} AND p.date + ${POSTING_WINDOW_DAYS}))
+            AND ((ft."transactionDate" BETWEEN p.date - ${POSTING_WINDOW_DAYS}::int AND p.date + ${POSTING_WINDOW_DAYS}::int)
+              OR (ft."postedDate" BETWEEN p.date - ${POSTING_WINDOW_DAYS}::int AND p.date + ${POSTING_WINDOW_DAYS}::int))
         )`);
     const candidatesByKey = new Map<string, typeof candidateRows>();
     for (const candidate of candidateRows) {
