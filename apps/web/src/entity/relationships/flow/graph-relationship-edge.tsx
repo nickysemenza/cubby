@@ -8,15 +8,16 @@ import {
 import { cn } from "cn";
 import { type CSSProperties, memo } from "react";
 
-import {
-  computeFlowEdgeGeometry,
-  useFlowShowEdgeLabels,
-} from "./flow-studio-shell";
+import { parallelEdgeGeometry } from "~/ui/data-ink/graph-flow-primitives";
+
+import { useFlowShowEdgeLabels } from "./flow-studio-shell";
 import {
   useGraphCanvasActions,
   useGraphCanvasInteraction,
 } from "./graph-flow-context";
 import type { GraphEdgeViewModel } from "./graph-flow-types";
+
+const PARALLEL_OFFSET_PX = 28;
 
 type FlowEdgeData<T> = { [K in keyof T]: T[K] };
 
@@ -122,7 +123,8 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
   const isActive = Boolean(selected || isHovered || isHighlighted || isPath);
   const isDimmed = interaction.dimOthers && !isActive;
 
-  const { edgePath, labelX, labelY } = computeFlowEdgeGeometry({
+  const { edgePath, labelX, labelY } = parallelEdgeGeometry({
+    offsetPx: PARALLEL_OFFSET_PX,
     sourceX,
     sourceY,
     targetX,

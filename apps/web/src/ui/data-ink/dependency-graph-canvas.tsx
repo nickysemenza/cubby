@@ -23,8 +23,6 @@ import {
   type Edge,
   EdgeLabelRenderer,
   type EdgeProps,
-  getBezierPath,
-  Handle,
   MarkerType,
   MiniMap,
   type Node,
@@ -73,9 +71,16 @@ import {
   type GraphNode,
   type PreparedGraph,
 } from "./dependency-graph-model";
+import {
+  edgeHandlesBetween,
+  HiddenNodeHandles,
+  pairKey,
+  parallelEdgeGeometry,
+} from "./graph-flow-primitives";
 import { frameAroundMembers } from "./graph-layout-geometry";
 
 import "@xyflow/react/dist/style.css";
+import "./graph-canvas.css";
 import "./dependency-graph.css";
 
 const MIN_ZOOM = 0.15;
@@ -88,13 +93,6 @@ const MAX_ZOOM = 2.5;
 const INITIAL_FIT_MIN_ZOOM = 0.4;
 const COLLAPSED_GROUP_HEIGHT = 48;
 const PARALLEL_OFFSET_PX = 26;
-
-const HANDLE_POSITIONS: readonly Position[] = [
-  Position.Top,
-  Position.Right,
-  Position.Bottom,
-  Position.Left,
-];
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_OVERRIDES: Record<string, { x: number; y: number }> = {};
@@ -166,10 +164,6 @@ const selectShowEdgeLabels = (state: ReactFlowState): boolean =>
 const selectZoomPercent = (state: ReactFlowState): number =>
   Math.round(state.transform[2] * 100);
 
-function pairKey(a: string, b: string): string {
-  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-}
-
 function resolveEdgeHandles(
   sourceRect: LayoutRect | undefined,
   targetRect: LayoutRect | undefined,
@@ -190,31 +184,7 @@ function resolveEdgeHandles(
       targetHandle: `target-${Position.Left}`,
     };
   }
-  const dx =
-    targetRect.x + targetRect.width / 2 - (sourceRect.x + sourceRect.width / 2);
-  const dy =
-    targetRect.y +
-    targetRect.height / 2 -
-    (sourceRect.y + sourceRect.height / 2);
-  const horizontal = Math.abs(dx) / CARD_WIDTH > Math.abs(dy) / CARD_HEIGHT;
-  const source = horizontal
-    ? dx >= 0
-      ? Position.Right
-      : Position.Left
-    : dy >= 0
-      ? Position.Bottom
-      : Position.Top;
-  const target = horizontal
-    ? dx >= 0
-      ? Position.Left
-      : Position.Right
-    : dy >= 0
-      ? Position.Top
-      : Position.Bottom;
-  return {
-    sourceHandle: `source-${source}`,
-    targetHandle: `target-${target}`,
-  };
+  return edgeHandlesBetween(sourceRect, targetRect, CARD_WIDTH, CARD_HEIGHT);
 }
 
 function computeEdgeGeometry({
@@ -250,77 +220,17 @@ function computeEdgeGeometry({
     };
   }
 
-  if (parallelCount <= 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  const dx = targetX - sourceX;
-  const dy = targetY - sourceY;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  const forward =
-    sourceX < targetX || (sourceX === targetX && sourceY <= targetY);
-  const cdx = forward ? dx : -dx;
-  const cdy = forward ? dy : -dy;
-  const nx = -cdy / len;
-  const ny = cdx / len;
-  const offset = parallelIndex * PARALLEL_OFFSET_PX;
-  const midX = (sourceX + targetX) / 2;
-  const midY = (sourceY + targetY) / 2;
-  const cx = midX + nx * offset * 2;
-  const cy = midY + ny * offset * 2;
-
-  return {
-    edgePath: `M ${sourceX} ${sourceY} Q ${cx} ${cy} ${targetX} ${targetY}`,
-    labelX: midX + nx * offset,
-    labelY: midY + ny * offset,
-  };
-}
-
-function DependencyHandles() {
-  return (
-    <>
-      {HANDLE_POSITIONS.map((position) => (
-        <Handle
-          key={`target-${position}`}
-          id={`target-${position}`}
-          type="target"
-          position={position}
-          isConnectable={false}
-          className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
-        />
-      ))}
-      {HANDLE_POSITIONS.map((position) => (
-        <Handle
-          key={`source-${position}`}
-          id={`source-${position}`}
-          type="source"
-          position={position}
-          isConnectable={false}
-          className="pointer-events-none! size-2! border-0! bg-transparent! opacity-0!"
-        />
-      ))}
-    </>
-  );
+  return parallelEdgeGeometry({
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+    parallelIndex,
+    parallelCount,
+    offsetPx: PARALLEL_OFFSET_PX,
+  });
 }
 
 function RecordStatusBadges({
@@ -450,7 +360,7 @@ const DependencyRecordNode = memo(function DependencyRecordNode({
       onMouseEnter={() => ctx.onHoverNode(node.id)}
       onMouseLeave={() => ctx.onHoverNode(undefined)}
     >
-      <DependencyHandles />
+      <HiddenNodeHandles />
       <div
         className="h-1 w-full shrink-0"
         style={{ backgroundColor: isDanger ? "var(--destructive)" : accent }}
@@ -1404,7 +1314,7 @@ export function DependencyGraphCanvas({
     <section
       aria-label="Entity dependency graph"
       data-animating={animating}
-      className="dependency-graph @container h-[65dvh] min-h-96 w-full"
+      className="graph-canvas dependency-graph @container h-[65dvh] min-h-96 w-full"
     >
       <DependencyCanvasContext.Provider value={contextValue}>
         <ReactFlow<DependencyFlowNode, DependencyFlowEdge>

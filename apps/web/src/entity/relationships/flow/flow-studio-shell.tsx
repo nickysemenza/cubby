@@ -3,11 +3,9 @@ import {
   Background,
   BackgroundVariant,
   type Edge,
-  getBezierPath,
   MiniMap,
   type MiniMapProps,
   type Node,
-  type Position,
   ReactFlow,
   type ReactFlowProps,
   ReactFlowProvider,
@@ -30,6 +28,7 @@ import { Button } from "~/ui/primitives/button";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import "@xyflow/react/dist/style.css";
+import "~/ui/data-ink/graph-canvas.css";
 import "../graph-map.css";
 
 export type FlowToolMode = "select" | "pan";
@@ -57,72 +56,6 @@ const selectShowEdgeLabels = (state: ReactFlowState): boolean =>
 /** Subscribes only to the `0.72` zoom threshold for displaying edge pill labels. */
 export function useFlowShowEdgeLabels(): boolean {
   return useStore(selectShowEdgeLabels);
-}
-
-const PARALLEL_OFFSET_PX = 28;
-
-/**
- * Bezier path for a single edge, or a quadratic curve fanned perpendicular to
- * the endpoint axis when several edges share the same node pair.
- */
-export function computeFlowEdgeGeometry({
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
-  parallelIndex,
-  parallelCount,
-}: {
-  sourceX: number;
-  sourceY: number;
-  targetX: number;
-  targetY: number;
-  sourcePosition: Position;
-  targetPosition: Position;
-  /** Offset slot centered on 0 (…, -1, 0, 1, …). */
-  parallelIndex: number;
-  parallelCount: number;
-}): { edgePath: string; labelX: number; labelY: number } {
-  const dx = targetX - sourceX;
-  const dy = targetY - sourceY;
-  const len = Math.hypot(dx, dy);
-  if (parallelCount <= 1 || len < 1) {
-    const [edgePath, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
-    });
-    return { edgePath, labelX, labelY };
-  }
-
-  // Canonicalize the perpendicular normal direction by endpoint order so
-  // opposite-direction parallel edges (A->B and B->A) always fan apart.
-  const forward =
-    sourceX < targetX || (sourceX === targetX && sourceY <= targetY);
-  const cdx = forward ? dx : -dx;
-  const cdy = forward ? dy : -dy;
-  const nx = -cdy / len;
-  const ny = cdx / len;
-
-  const offset = parallelIndex * PARALLEL_OFFSET_PX;
-  const midX = (sourceX + targetX) / 2;
-  const midY = (sourceY + targetY) / 2;
-
-  // For quadratic Bezier Q(cx, cy), B(0.5) = mid + 0.5 * (control - mid),
-  // so placing control at mid + 2 * offset shifts the curve midpoint by `offset`.
-  const cx = midX + nx * offset * 2;
-  const cy = midY + ny * offset * 2;
-
-  return {
-    edgePath: `M ${sourceX} ${sourceY} Q ${cx} ${cy} ${targetX} ${targetY}`,
-    labelX: midX + nx * offset,
-    labelY: midY + ny * offset,
-  };
 }
 
 /**
@@ -257,7 +190,7 @@ export function FlowStudioShell<N extends Node, E extends Edge>({
           {topSlot}
           <section
             ref={canvasRef}
-            className="graph-map @container min-h-0 flex-1"
+            className="graph-canvas graph-map @container min-h-0 flex-1"
             data-full-bleed={fullBleed}
             {...canvasAttributes}
             aria-label={canvasLabel}

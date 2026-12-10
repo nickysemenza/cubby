@@ -35,6 +35,7 @@ import {
 import type { EntityColor } from "~/entity/types";
 import { formatCompactRelative } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
+import { HANDLE_POSITIONS } from "~/ui/data-ink/graph-flow-primitives";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { Image } from "~/ui/domain/image";
 import { Badge } from "~/ui/primitives/badge";
@@ -63,13 +64,6 @@ export type GraphCanvasFlowNode =
   | GraphRecordFlowNode
   | GraphBranchFlowNode
   | GraphGroupFlowNode;
-
-const HANDLE_POSITIONS: readonly Position[] = [
-  Position.Top,
-  Position.Right,
-  Position.Bottom,
-  Position.Left,
-];
 
 const DEFAULT_ENTITY_COLOR: EntityColor = {
   accent: "var(--slate)",

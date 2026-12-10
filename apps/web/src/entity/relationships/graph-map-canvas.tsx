@@ -9,7 +9,6 @@ import {
   type Connection,
   MarkerType,
   type NodeChange,
-  Position,
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
@@ -25,6 +24,10 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
+import {
+  edgeHandlesBetween,
+  pairKey,
+} from "~/ui/data-ink/graph-flow-primitives";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
 import { graphBranchKey, graphRefKey } from "./entity-graph-state";
@@ -90,32 +93,6 @@ export interface GraphMapCamera {
 interface PositionSnapshot {
   positions: Record<string, GraphMapRect>;
   pinned: string[];
-}
-
-function edgeHandles(a?: GraphMapRect, b?: GraphMapRect) {
-  const dx = (b ? b.x + b.width / 2 : 0) - (a ? a.x + a.width / 2 : 0);
-  const dy = (b ? b.y + b.height / 2 : 0) - (a ? a.y + a.height / 2 : 0);
-  const horizontal =
-    Math.abs(dx) / GRAPH_CARD_WIDTH > Math.abs(dy) / GRAPH_CARD_HEIGHT;
-  const source = horizontal
-    ? dx >= 0
-      ? Position.Right
-      : Position.Left
-    : dy >= 0
-      ? Position.Bottom
-      : Position.Top;
-  const target = horizontal
-    ? dx >= 0
-      ? Position.Left
-      : Position.Right
-    : dy >= 0
-      ? Position.Top
-      : Position.Bottom;
-  return { sourceHandle: `source-${source}`, targetHandle: `target-${target}` };
-}
-
-function pairKey(a: string, b: string) {
-  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
 }
 
 function containerGroupFor(
@@ -965,7 +942,12 @@ export function GraphMapCanvas({
         const slot = bucket.indexOf(index);
         const parallelCount = bucket.length;
         const parallelIndex = slot - (parallelCount - 1) / 2;
-        const handles = edgeHandles(positions[source], positions[target]);
+        const handles = edgeHandlesBetween(
+          positions[source],
+          positions[target],
+          GRAPH_CARD_WIDTH,
+          GRAPH_CARD_HEIGHT,
+        );
         const isDerived = edge.provenance.some(
           (entry) => entry.startsWith("derived:") || entry.startsWith("query:"),
         );
@@ -998,7 +980,12 @@ export function GraphMapCanvas({
 
     const stemEdges: GraphFlowEdge[] = groups.flatMap((group) => {
       if (!positions[group.owner] || !positions[group.id]) return [];
-      const handles = edgeHandles(positions[group.owner], positions[group.id]);
+      const handles = edgeHandlesBetween(
+        positions[group.owner],
+        positions[group.id],
+        GRAPH_CARD_WIDTH,
+        GRAPH_CARD_HEIGHT,
+      );
       const syntheticEdge: EntityGraphEdge = {
         id: `stem:${group.id}`,
         source: group.branch.root,
