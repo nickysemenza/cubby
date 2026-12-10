@@ -578,7 +578,9 @@ export async function retainSourceCapture(
         .limit(1);
       if (prior[0] && prior[0].checksum !== checksum)
         return constraintViolation(
-          "The retained SMS source changed; review its original instead of replacing it.",
+          source.kind === "sms_export"
+            ? "The exported SMS source changed; review its original instead of replacing it."
+            : "The SMS message source changed; review its original instead of replacing it.",
         );
     }
   }
