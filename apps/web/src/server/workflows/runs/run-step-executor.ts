@@ -51,6 +51,7 @@ import type {
   PurchaseCoordinatorClaim,
 } from "~/server/domains/purchase-agent/service/environment";
 import { attachShopOrderLineThumbnails } from "~/server/domains/purchase-import/operations/line-thumbnails";
+import { hasEmailReadyForMailImport } from "~/server/domains/purchase-import/repo/mail-import-run";
 import {
   readRun,
   writeRunningAttemptProgress,
@@ -95,6 +96,7 @@ import {
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
   type HostedRunStepPurpose,
+  wakePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
 import {
   WorkflowInterruptedError,
@@ -1584,6 +1586,14 @@ export async function executeRunStepJob(
     // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
     if (outcome.status === "terminal" && outcome.runStatus === "completed")
       await queueRunSummary(db, runId);
+    // A freed Mail import slot takes the next ready Email now; the singleton
+    // sweep ignores the wake while a chain already runs.
+    if (
+      purpose === "mail_import" &&
+      outcome.status === "terminal" &&
+      (await hasEmailReadyForMailImport(db))
+    )
+      await wakePurchaseDiscovery("mail_import_settled");
     return outcome;
   });
 }

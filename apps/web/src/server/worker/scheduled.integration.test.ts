@@ -130,7 +130,8 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
       kind: "scheduled_job",
       jobKey: "purchase-discovery",
       manual: true,
-      cursor: { shipmentAfter: expect.any(String) },
+      // Mail admission ran first (nothing pending), then Shipment convergence paged.
+      cursor: { phase: "shipments", after: expect.any(String) },
     });
 
     // Drain remaining pages until the sweep finishes and releases its slot.
@@ -165,36 +166,37 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
       });
     }
     queued.length = 0;
+    acquireSlot.mockClear();
     await executeBackgroundJobV4(ctx.db, {
       version: 4,
       kind: "scheduled_job",
       jobKey: "purchase-discovery",
-      cursor: {
-        emailAfter: null,
-        shipmentAfter: null,
-        shopOrderAfter: null,
-        shipmentEmailAfter: null,
-        productsConverged: true,
-      },
+      cursor: { phase: "pending_emails" },
     });
     expect(queued).toHaveLength(1);
-    expect(queued[0]?.delaySeconds).toBeGreaterThanOrEqual(25);
+    expect(queued[0]?.delaySeconds).toBeGreaterThanOrEqual(10);
+    expect(queued[0]?.delaySeconds).toBeLessThanOrEqual(15);
     expect(queued[0]?.body).toMatchObject({
       kind: "scheduled_job",
       jobKey: "purchase-discovery",
-      cursor: { productsConverged: true, capacityWaits: 1 },
+      cursor: { phase: "pending_emails", capacityWaits: 1 },
     });
+    // `/system/pipelines` reads the wait off the chain's lease progress.
+    expect(acquireSlot).toHaveBeenLastCalledWith(
+      "purchase_discovery",
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        progress: expect.objectContaining({
+          phase: "pending_emails (waiting on capacity)",
+        }),
+      }),
+    );
 
+    // Past the wait cap, mail admission yields to the convergence passes.
     const capped = await discoverPurchases(
       ctx.db,
-      {
-        emailAfter: null,
-        shipmentAfter: null,
-        shopOrderAfter: null,
-        shipmentEmailAfter: null,
-        productsConverged: true,
-        capacityWaits: 20,
-      },
+      { phase: "pending_emails", capacityWaits: 40 },
       {
         deadline: new Date(Date.now() + 25_000),
         signal: new AbortController().signal,
@@ -203,7 +205,10 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
         fenced: async (work) => work(ctx.db),
       },
     );
-    expect(capped).toEqual({ cursor: null, done: true });
+    expect(capped).toMatchObject({
+      done: false,
+      cursor: { phase: "shipments", after: expect.any(String) },
+    });
   });
 });
 
@@ -224,12 +229,12 @@ it("runs purchase-discovery convergence passes without Google OAuth", async () =
   const first = await discoverPurchases(ctx.db, null, claim);
   expect(first).toMatchObject({
     done: false,
-    cursor: { shipmentAfter: expect.any(String) },
+    cursor: { phase: "shipments", after: expect.any(String) },
   });
 
   const last = await discoverPurchases(
     ctx.db,
-    { productsConverged: true },
+    { phase: "finance_duplicates" },
     claim,
   );
   expect(last).toEqual({ cursor: null, done: true });

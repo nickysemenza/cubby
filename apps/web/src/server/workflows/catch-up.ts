@@ -18,6 +18,7 @@ import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
 import {
   importPendingEmails,
+  pendingAdmissionCursor,
   retainedAdmissionCursor,
 } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
@@ -38,8 +39,9 @@ import type {
 const log = createLogger("catch-up");
 const ORPHAN_HOSTED_RUN_AGE_MS = 2 * 60_000;
 const ORPHAN_HOSTED_RUN_LIMIT = 50;
-const MAIL_CAPACITY_BACKOFF_MS = 30_000;
-const MAX_MAIL_CAPACITY_WAITS = 20;
+/** Same ten-minute cap as before, with half the idle gap between waves. */
+const MAIL_CAPACITY_BACKOFF_MS = 15_000;
+const MAX_MAIL_CAPACITY_WAITS = 40;
 
 /**
  * Revive hosted `running` Runs whose post-commit `run_step` queue message was
@@ -113,179 +115,166 @@ export async function retireCoordinators(db: Database, before: Date) {
 }
 
 /**
- * Advance over Shipment and Email UUIDs even when a page is ineligible. The
- * domain convergence passes run without Gmail; only mail import needs it.
+ * `purchase_discovery` phases in order. Mail admission comes first so fresh
+ * Email never waits behind the slower historical convergence passes.
+ */
+const discoveryPhase = z.enum([
+  "pending_emails",
+  "unsettled_emails",
+  "shipments",
+  "shop_orders",
+  "shipment_emails",
+  "photo_duplicates",
+  "finance_duplicates",
+]);
+
+/**
+ * `phase` names the running pass, `after` is that pass's record cursor, and
+ * the mail fields resume Mail import admission. A legacy or empty cursor
+ * starts at mail admission.
+ */
+const discoveryCursor = z.object({
+  phase: discoveryPhase.default("pending_emails"),
+  after: z.uuid().nullable().default(null),
+  pending: pendingAdmissionCursor.nullable().default(null),
+  emailAfter: z.uuid().nullable().default(null),
+  retained: retainedAdmissionCursor.nullable().default(null),
+  capacityWaits: z.number().int().nonnegative().default(0),
+});
+
+type DiscoveryCursor = z.infer<typeof discoveryCursor>;
+
+const startPhase = (phase: DiscoveryCursor["phase"]): DiscoveryCursor => ({
+  phase,
+  after: null,
+  pending: null,
+  emailAfter: null,
+  retained: null,
+  capacityWaits: 0,
+});
+
+/**
+ * Mail import admission first (newest `pending` Emails, then the unsettled
+ * recheck sweep), then the domain convergence passes. Each pass advances over
+ * its records even when a page is ineligible. The domain convergence passes
+ * run without Gmail; only mail import needs it.
  */
 export async function discoverPurchases(
   db: Database,
   raw: PageJson | null,
   claim: DirectPageClaim,
 ): Promise<DirectPageResult> {
-  const cursor = z
-    .object({
-      emailAfter: z.uuid().nullable().default(null),
-      shipmentAfter: z.uuid().nullable().default(null),
-      shopOrderAfter: z.uuid().nullable().default(null),
-      shipmentEmailAfter: z.uuid().nullable().default(null),
-      productsConverged: z.boolean().default(false),
-      financeConverged: z.boolean().default(false),
-      capacityWaits: z.number().int().nonnegative().default(0),
-      retained: retainedAdmissionCursor.nullable().default(null),
-    })
-    .parse(raw ?? {});
-  if (
-    !cursor.emailAfter &&
-    !cursor.retained &&
-    !cursor.shopOrderAfter &&
-    !cursor.shipmentEmailAfter &&
-    !cursor.productsConverged
-  ) {
-    const shipmentAfter = await convergeShipmentsPage(
-      db,
-      cursor.shipmentAfter
-        ? parseEntityId("shipment", cursor.shipmentAfter)
-        : null,
-    );
-    if (shipmentAfter)
-      return {
-        cursor: {
-          emailAfter: null,
-          shipmentAfter,
-          shopOrderAfter: null,
-          shipmentEmailAfter: null,
-          productsConverged: false,
-        },
-        done: false,
-      };
-  }
-  if (
-    !cursor.emailAfter &&
-    !cursor.retained &&
-    !cursor.shipmentEmailAfter &&
-    !cursor.productsConverged
-  ) {
-    const shopOrderAfter = await relinkUnlinkedShopOrdersPage(
-      db,
-      cursor.shopOrderAfter
-        ? parseEntityId("shopOrder", cursor.shopOrderAfter)
-        : null,
-      claim,
-    );
-    if (shopOrderAfter)
-      return {
-        cursor: {
-          emailAfter: null,
-          shipmentAfter: null,
-          shopOrderAfter,
-          shipmentEmailAfter: null,
-          productsConverged: false,
-        },
-        done: false,
-      };
-  }
-  if (!cursor.emailAfter && !cursor.retained && !cursor.productsConverged) {
-    const shipmentEmailAfter = await dirtyUnsettledEmailsForLinkedShipmentsPage(
-      db,
-      cursor.shipmentEmailAfter
-        ? parseEntityId("email", cursor.shipmentEmailAfter)
-        : null,
-    );
-    if (shipmentEmailAfter)
-      return {
-        cursor: {
-          emailAfter: null,
-          shipmentAfter: null,
-          shopOrderAfter: null,
-          shipmentEmailAfter,
-          productsConverged: false,
-        },
-        done: false,
-      };
-    const converged = await convergePhotoPurchaseDuplicatesPage(db);
-    if (converged.merged > 0 && converged.remaining > 0)
-      return {
-        cursor: {
-          emailAfter: null,
-          shipmentAfter: null,
-          shopOrderAfter: null,
-          shipmentEmailAfter: null,
-          productsConverged: false,
-        },
-        done: false,
-      };
-  }
-  if (!cursor.emailAfter && !cursor.retained && !cursor.financeConverged) {
-    const finance = await convergeFinanceDuplicatesPage(db);
-    if (finance.merged > 0 && finance.remaining > 0)
-      return {
-        cursor: {
-          emailAfter: null,
-          shipmentAfter: null,
-          shopOrderAfter: null,
-          shipmentEmailAfter: null,
-          productsConverged: true,
-          financeConverged: false,
-        },
-        done: false,
-      };
-  }
-  if (!gmailOAuthConfigured()) {
-    log.info("Gmail discovery skipped: Google OAuth is not configured");
-    return { cursor: null, done: true };
-  }
-  const pending = await importPendingEmails(db, {
-    after: cursor.emailAfter,
-    learnSenders: true,
-    resume: cursor.retained,
-    claim,
-  });
-  if (pending.capacityReached) {
-    if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS)
-      return { cursor: null, done: true };
-    return {
-      cursor: {
-        emailAfter: pending.after,
-        shipmentAfter: null,
-        shopOrderAfter: null,
-        shipmentEmailAfter: null,
-        productsConverged: true,
-        financeConverged: true,
-        capacityWaits: cursor.capacityWaits + 1,
-        ...(pending.resume ? { retained: pending.resume } : {}),
-      },
-      done: false,
-      availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
-      ...(pending.errors.length
-        ? {
-            itemError: new AggregateError(
-              pending.errors,
-              "Retained Email admission failed.",
-            ),
-          }
-        : {}),
-    };
-  }
-  return {
-    cursor: {
-      emailAfter: pending.after,
-      shipmentAfter: null,
-      shopOrderAfter: null,
-      shipmentEmailAfter: null,
-      productsConverged: true,
-      financeConverged: true,
-      capacityWaits: 0,
-      ...(pending.resume ? { retained: pending.resume } : {}),
-    },
-    done: !pending.after && !pending.resume,
-    ...(pending.errors.length
+  let cursor = discoveryCursor.parse(raw ?? {});
+  const errors: unknown[] = [];
+  const page = (
+    next: DiscoveryCursor | null,
+    availableAt?: Date,
+  ): DirectPageResult => ({
+    cursor: next,
+    done: next === null,
+    ...(availableAt ? { availableAt } : {}),
+    ...(errors.length
       ? {
           itemError: new AggregateError(
-            pending.errors,
+            errors,
             "Retained Email admission failed.",
           ),
         }
       : {}),
-  };
+  });
+  for (;;) {
+    switch (cursor.phase) {
+      case "pending_emails":
+      case "unsettled_emails": {
+        if (!gmailOAuthConfigured()) {
+          log.info("Gmail discovery skipped: Google OAuth is not configured");
+          cursor = startPhase("shipments");
+          break;
+        }
+        const mail = await importPendingEmails(db, {
+          pending: cursor.pending,
+          after: cursor.emailAfter,
+          resume: cursor.retained,
+          learnSenders: true,
+          claim,
+        });
+        errors.push(...mail.errors);
+        const mailCursor: DiscoveryCursor = {
+          phase: mail.pending.done ? "unsettled_emails" : "pending_emails",
+          after: null,
+          pending: mail.pending,
+          emailAfter: mail.after,
+          retained: mail.resume,
+          capacityWaits: 0,
+        };
+        if (mail.capacityReached) {
+          if (cursor.capacityWaits < MAX_MAIL_CAPACITY_WAITS)
+            return page(
+              { ...mailCursor, capacityWaits: cursor.capacityWaits + 1 },
+              new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
+            );
+          // The next chain resumes admission; convergence still runs now.
+          log.info("Mail import capacity stayed full; continuing convergence", {
+            waits: cursor.capacityWaits,
+          });
+          cursor = startPhase("shipments");
+          break;
+        }
+        if (mail.after || mail.resume || !mail.pending.done)
+          return page(mailCursor);
+        cursor = startPhase("shipments");
+        break;
+      }
+      case "shipments": {
+        const after = await convergeShipmentsPage(
+          db,
+          cursor.after ? parseEntityId("shipment", cursor.after) : null,
+        );
+        if (after) return page({ ...startPhase("shipments"), after });
+        cursor = startPhase("shop_orders");
+        break;
+      }
+      case "shop_orders": {
+        const after = await relinkUnlinkedShopOrdersPage(
+          db,
+          cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
+          claim,
+        );
+        if (after) return page({ ...startPhase("shop_orders"), after });
+        cursor = startPhase("shipment_emails");
+        break;
+      }
+      case "shipment_emails": {
+        const after = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+          db,
+          cursor.after ? parseEntityId("email", cursor.after) : null,
+        );
+        if (after) return page({ ...startPhase("shipment_emails"), after });
+        cursor = startPhase("photo_duplicates");
+        break;
+      }
+      case "photo_duplicates": {
+        const converged = await convergePhotoPurchaseDuplicatesPage(db);
+        if (converged.merged > 0 && converged.remaining > 0)
+          return page(startPhase("photo_duplicates"));
+        cursor = startPhase("finance_duplicates");
+        break;
+      }
+      case "finance_duplicates": {
+        const finance = await convergeFinanceDuplicatesPage(db);
+        if (finance.merged > 0 && finance.remaining > 0)
+          return page(startPhase("finance_duplicates"));
+        return page(null);
+      }
+      default: {
+        const unreachable: never = cursor.phase;
+        throw new Error(`Unhandled discovery phase: ${String(unreachable)}`);
+      }
+    }
+    // A finished pass hands the rest of the chain to the next page once
+    // this page's budget is spent.
+    if (Date.now() >= claim.deadline.getTime()) return page(cursor);
+  }
 }
 
 /**

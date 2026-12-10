@@ -30,6 +30,33 @@ describe("observability overview", () => {
       receivedAt: new Date(),
     });
     expect(await listGmailSyncTargets(ctx.db)).toEqual([]);
+    // Two synthetic Mail imports finished within the hour: 3 and 1 Emails, 60s and 120s.
+    const ended = Date.now() - 5 * 60_000;
+    for (const [sources, seconds] of [
+      [3, 60],
+      [1, 120],
+    ] as const)
+      await insertFieldsFixture(ctx.db, "run", {
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic actor",
+        actorEmail: "synthetic@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        actorLedgerPartyName: party.name,
+        actorLedgerPartyKind: party.kind,
+        trigger: "discovery",
+        purpose: "mail_import",
+        status: "completed",
+        input: {
+          kind: "mail_research",
+          sources: Array.from({ length: sources }, (_, index) => ({
+            orderMailId: crypto.randomUUID(),
+            checksum: String(index).repeat(64),
+          })),
+        },
+        startedAt: new Date(ended - seconds * 1000),
+        endedAt: new Date(ended),
+      });
     const data = await readSourcesOverview(ctx.db, {
       shopGate: async () => ({
         provider: "shop",
@@ -55,6 +82,20 @@ describe("observability overview", () => {
       known: 1,
       related: 1,
       pending: 1,
+    });
+    // The pending Email has no retained original, so nothing is ready yet.
+    expect(data.mailImportQueue).toEqual({
+      readyToImport: 0,
+      waitingClassification: 0,
+      researching: 0,
+      activeRuns: 0,
+      maxActiveRuns: 4,
+      oldestReadyReceivedAt: null,
+      newestReadyReceivedAt: null,
+      lastHourCompletedRuns: 2,
+      lastHourCompletedEmails: 4,
+      lastHourAvgEmailsPerRun: 2,
+      lastHourMedianDurationSec: 90,
     });
     expect(data.coverageCalendar.at(-1)).toMatchObject({
       mailState: "observed_only",

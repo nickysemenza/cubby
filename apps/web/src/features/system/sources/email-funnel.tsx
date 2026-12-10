@@ -2,6 +2,8 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { formatCompactRelative } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
@@ -13,6 +15,7 @@ import { Stack } from "~/ui/surfaces/stack";
 type Data = NonNullable<SourcesOverview["data"]>;
 type VendorFunnel = Data["vendorFunnels"][number];
 type DriftAlert = Data["templateDriftAlerts"][number];
+type MailImportQueue = Data["mailImportQueue"];
 
 const MONO = "font-mono tabular-nums whitespace-nowrap";
 const NUM = `${MONO} text-right`;
@@ -144,6 +147,81 @@ function VendorScorecard({
   );
 }
 
+/** "12 emails · 3 runs · 4/run · 2m 5s median" for the last hour's completed Mail imports. */
+function lastHourThroughput(queue: MailImportQueue) {
+  if (queue.lastHourCompletedRuns === 0) return "No completed runs";
+  return [
+    `${formatCount(queue.lastHourCompletedEmails)} ${queue.lastHourCompletedEmails === 1 ? "email" : "emails"}`,
+    `${formatCount(queue.lastHourCompletedRuns)} ${queue.lastHourCompletedRuns === 1 ? "run" : "runs"}`,
+    ...(queue.lastHourAvgEmailsPerRun === null
+      ? []
+      : [`${queue.lastHourAvgEmailsPerRun}/run`]),
+    ...(queue.lastHourMedianDurationSec === null
+      ? []
+      : [`${formatDuration(queue.lastHourMedianDurationSec * 1000)} median`]),
+  ].join(" · ");
+}
+
+/** Mail import's live queue: what waits, what researches, and recent throughput. */
+function ImportQueue({ queue }: { queue: MailImportQueue }) {
+  const now = Date.now();
+  const readyAge =
+    queue.readyToImport > 0 && queue.newestReadyReceivedAt
+      ? [
+          `newest ${formatCompactRelative(queue.newestReadyReceivedAt, now)}`,
+          ...(queue.oldestReadyReceivedAt
+            ? [
+                `oldest ${formatCompactRelative(queue.oldestReadyReceivedAt, now)}`,
+              ]
+            : []),
+        ].join(" · ")
+      : null;
+  return (
+    <Section headingAs="h3" compact title="Import queue">
+      <Facts
+        layout="inline"
+        facts={[
+          {
+            id: "readyToImport",
+            label: "Ready to import",
+            value: readyAge
+              ? `${formatCount(queue.readyToImport)} (${readyAge})`
+              : formatCount(queue.readyToImport),
+            className: "font-mono tabular-nums",
+          },
+          {
+            id: "waitingClassification",
+            label: "Waiting classification",
+            value: formatCount(queue.waitingClassification),
+            className: "font-mono tabular-nums",
+          },
+          {
+            id: "researching",
+            label: "Researching",
+            value: formatCount(queue.researching),
+            className: "font-mono tabular-nums",
+          },
+          {
+            id: "activeRuns",
+            label: "Active runs",
+            value: `${formatCount(queue.activeRuns)} / ${formatCount(queue.maxActiveRuns)}`,
+            ...(queue.activeRuns >= queue.maxActiveRuns
+              ? { tone: "warning" as const }
+              : {}),
+            className: "font-mono tabular-nums",
+          },
+          {
+            id: "lastHour",
+            label: "Last hour",
+            value: lastHourThroughput(queue),
+            className: "font-mono tabular-nums",
+          },
+        ]}
+      />
+    </Section>
+  );
+}
+
 /** Source-grain Email intake: one distinct count per stage, then each Vendor's share. */
 export function EmailFunnel({ data }: { data: Data }) {
   const funnel = data.globalEmailFunnel;
@@ -172,6 +250,7 @@ export function EmailFunnel({ data }: { data: Data }) {
             className: "font-mono tabular-nums",
           }))}
         />
+        <ImportQueue queue={data.mailImportQueue} />
         <VendorScorecard
           vendors={data.vendorFunnels}
           overlapNote={data.vendorOverlapNote}

@@ -95,6 +95,7 @@ import {
   WorkDeferredError,
   WorkPausedError,
 } from "~/server/errors/work-errors";
+import { wakePurchaseDiscovery } from "~/server/worker/background-jobs";
 import type { WorkflowRunParams } from "~/server/workflows/runs/contract";
 import {
   assertWorkflowEffect,
@@ -1450,7 +1451,11 @@ async function admitDiscoveryOriginals(
   const capAutomatic = !claimed.input.controlled && !memberRequested;
   for (const messageIds of await mailAdmissionBatches(db, claimed, ids)) {
     if (!(await discoveryStillClaimed(db, params))) return;
-    if (capAutomatic && !(await hasMailImportRunCapacity(db))) return;
+    if (capAutomatic && !(await hasMailImportRunCapacity(db))) {
+      // The singleton sweep admits the rest newest first once slots free up.
+      await wakePurchaseDiscovery("discovery_capacity_full");
+      return;
+    }
     await (ports.research ?? startMailImportImported)(db, {
       ledgerPartyId: claimed.ledgerPartyId,
       userId: claimed.row.actorUserId,

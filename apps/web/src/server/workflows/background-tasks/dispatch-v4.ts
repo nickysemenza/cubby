@@ -94,6 +94,7 @@ type SingletonSweepPool =
 type ActiveSweepPool =
   | SingletonSweepPool
   | "purchase_discovery"
+  | "retention"
   | `derived_target:${string}`;
 
 /** `PassTimings` names, matching the retired kernel Pass names. */
@@ -111,24 +112,19 @@ function cursorProgress(cursor: PageJson | null): {
 } {
   if (!cursor || typeof cursor !== "object" || Array.isArray(cursor))
     return { phase: null, processed: null };
-  const phase =
+  const named =
     typeof cursor.phase === "string"
       ? cursor.phase
       : typeof cursor.target === "string"
         ? cursor.target
-        : cursor.financeConverged === false && cursor.productsConverged === true
-          ? "finance_duplicates"
-          : cursor.productsConverged === true ||
-              cursor.emailAfter != null ||
-              cursor.retained != null
-            ? "pending_emails"
-            : cursor.shipmentEmailAfter != null
-              ? "shipment_emails"
-              : cursor.shopOrderAfter != null
-                ? "shop_orders"
-                : cursor.shipmentAfter != null
-                  ? "shipments"
-                  : null;
+        : null;
+  // `purchase_discovery` counts the waves it waited for Mail import slots.
+  const phase =
+    named !== null &&
+    typeof cursor.capacityWaits === "number" &&
+    cursor.capacityWaits > 0
+      ? `${named} (waiting on capacity)`
+      : named;
   const processed =
     typeof cursor.processedRecords === "number"
       ? cursor.processedRecords
@@ -349,36 +345,62 @@ async function runScheduledJob(
         break;
       }
       case "retention": {
-        const parsedCursor =
-          cursor &&
-          typeof cursor === "object" &&
-          "id" in cursor &&
-          "occurredAt" in cursor &&
-          typeof cursor.id === "string" &&
-          typeof cursor.occurredAt === "string"
-            ? { id: cursor.id, occurredAt: cursor.occurredAt }
-            : null;
-        const page = await readImageEventPrunePage(
+        await runSingletonSweepPage(
           db,
-          parsedCursor,
-          IMAGE_EVENT_PRUNE_PAGE_SIZE,
+          "retention",
+          cursor,
+          async () => {
+            const parsedCursor =
+              cursor &&
+              typeof cursor === "object" &&
+              "id" in cursor &&
+              "occurredAt" in cursor &&
+              typeof cursor.id === "string" &&
+              typeof cursor.occurredAt === "string"
+                ? { id: cursor.id, occurredAt: cursor.occurredAt }
+                : null;
+            const processed =
+              cursor &&
+              typeof cursor === "object" &&
+              "processed" in cursor &&
+              typeof cursor.processed === "number"
+                ? cursor.processed
+                : 0;
+            const page = await readImageEventPrunePage(
+              db,
+              parsedCursor,
+              IMAGE_EVENT_PRUNE_PAGE_SIZE,
+            );
+            if (page.ids.length > 0) {
+              await pruneImageProcessingEvents(db, page.ids);
+            }
+            const advanced =
+              page.next &&
+              (page.next.id !== parsedCursor?.id ||
+                page.next.occurredAt !== parsedCursor?.occurredAt);
+            return advanced && page.next
+              ? {
+                  cursor: {
+                    phase: "image_events",
+                    id: page.next.id,
+                    occurredAt: page.next.occurredAt,
+                    processed: processed + page.ids.length,
+                  },
+                  done: false,
+                }
+              : { cursor: null, done: true };
+          },
+          {
+            passName: "retention",
+            next: (nextCursor) => ({
+              version: 4,
+              kind: "scheduled_job",
+              jobKey: "retention",
+              cursor: nextCursor,
+              ...(manual ? { manual: true } : {}),
+            }),
+          },
         );
-        if (page.ids.length > 0) {
-          await pruneImageProcessingEvents(db, page.ids);
-        }
-        if (
-          page.next &&
-          (page.next.id !== parsedCursor?.id ||
-            page.next.occurredAt !== parsedCursor?.occurredAt)
-        ) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "scheduled_job",
-            jobKey: "retention",
-            cursor: page.next,
-            ...(manual ? { manual: true } : {}),
-          });
-        }
         break;
       }
       case "purchase-discovery": {

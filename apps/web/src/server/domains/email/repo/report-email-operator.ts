@@ -25,6 +25,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outcome";
+import { readMailAttemptBudget } from "~/server/domains/purchase-import/repo/mail-attempts";
 import {
   trackingLinkColumns,
   trackingLinkRow,
@@ -46,6 +47,7 @@ const emailRow = z.object({
   id: z.uuid(),
   shortcode: z.string(),
   owned: z.boolean(),
+  ledgerPartyId: z.string(),
   mailboxId: z.string(),
   orderMailId: z.string().nullable(),
   messageId: z.string(),
@@ -69,6 +71,7 @@ const emailRow = z.object({
     .nullable(),
   contentCleared: z.boolean(),
   runId: z.string().nullable(),
+  runPurpose: z.string().nullable(),
   receivedAt: z.string().nullable(),
   updatedAt: z.string(),
   retrievalError: z.string().nullable(),
@@ -102,9 +105,9 @@ async function readEmailFacts(db: Database, code: string, actor: ActorContext) {
     db,
     emailRow,
     sql`SELECT e.id::text AS id, e.shortcode, EXISTS (SELECT 1 FROM "LedgerParty" p WHERE p.id = e."ledgerPartyId" AND p."userId" = ${actor.userId} AND ${notDeleted("p")}) AS owned,
-      e."mailboxId", e."orderMailId"::text AS "orderMailId", e."messageId", e.checksum, e."mailKeysChecksum", e.status, e.classification, e."classificationStage", e."classificationReason",
+      e."ledgerPartyId"::text AS "ledgerPartyId", e."mailboxId", e."orderMailId"::text AS "orderMailId", e."messageId", e.checksum, e."mailKeysChecksum", e.status, e.classification, e."classificationStage", e."classificationReason",
       e."structuredSignals", e."trackingKeys", e."orderKeys", e."importAttempts", e."contentClearedAt" IS NOT NULL AS "contentCleared",
-      r.shortcode AS "runId", ${isoText(sql`e."receivedAt"`)} AS "receivedAt", ${isoText(sql`e."updatedAt"`)} AS "updatedAt",
+      r.shortcode AS "runId", r.purpose AS "runPurpose", ${isoText(sql`e."receivedAt"`)} AS "receivedAt", ${isoText(sql`e."updatedAt"`)} AS "updatedAt",
       f.error AS "retrievalError", f."httpStatus" AS "retrievalStatus", ${isoText(sql`f."createdAt"`)} AS "retrievalAt"
     FROM "Email" e LEFT JOIN "Run" r ON r.id = e."runId"
     LEFT JOIN LATERAL (SELECT * FROM "EmailRetrievalFailure" x WHERE x."emailId" = e.id ORDER BY x."createdAt" DESC LIMIT 1) f ON true
@@ -152,6 +155,51 @@ async function readEmailFacts(db: Database, code: string, actor: ActorContext) {
   const settled =
     email.status === emailStatus.enum.completed ||
     email.status === emailStatus.enum.excluded;
+  const budget = email.checksum
+    ? await readMailAttemptBudget(db, {
+        ledgerPartyId: parseEntityId("ledgerParty", email.ledgerPartyId),
+        mailboxId: email.mailboxId,
+        messageId: email.messageId,
+        checksum: email.checksum,
+      })
+    : null;
+  const extractionExhausted = Boolean(
+    budget &&
+    !settled &&
+    budget.primaryCharged >= budget.primarySlots &&
+    budget.escalationCharged >= budget.escalationSlots,
+  );
+  const hasPendingCommit = budget?.hasPendingCommit ?? false;
+  const extraction =
+    budget &&
+    (budget.primaryCharged > 0 ||
+      budget.escalationCharged > 0 ||
+      budget.hasPendingCommit)
+      ? `extraction attempts: ${budget.primaryCharged}/${budget.primarySlots} primary · ${budget.escalationCharged}/${budget.escalationSlots} escalation${budget.hasPendingCommit ? " · uncertain commit pending" : ""}`
+      : null;
+  const holder = email.runPurpose === "mail_import" ? email.runId : null;
+  const holderRun = holder
+    ? runs.find((run) => run.shortcode === holder)
+    : undefined;
+  // Where the Email waits in Mail import, most urgent first.
+  const queue = extractionExhausted
+    ? "Extraction attempts exhausted"
+    : hasPendingCommit
+      ? "Pending uncertain commit replay"
+      : settled
+        ? null
+        : holder
+          ? holderRun?.status === "running"
+            ? "Researching in its active Mail import"
+            : `Held by a ${(holderRun?.status ?? "settled").replaceAll("_", " ")} Mail import`
+          : email.status === emailStatus.enum.pending &&
+              email.classification === mailboxClassification.enum.related
+            ? "Queued for import"
+            : email.status === emailStatus.enum.pending &&
+                (!email.classification ||
+                  email.classification === mailboxClassification.enum.uncertain)
+              ? "Waiting on classification"
+              : null;
   const stuck =
     (email.status === emailStatus.enum.unsettled ||
       email.status === emailStatus.enum.pending ||
@@ -178,6 +226,10 @@ async function readEmailFacts(db: Database, code: string, actor: ActorContext) {
     stuck,
     refusal,
     attempts,
+    extraction,
+    extractionExhausted,
+    hasPendingCommit,
+    queue,
     fetchFailed: email.retrievalError !== null && email.checksum === null,
     signalsCurrent:
       signals !== null && email.mailKeysChecksum === email.checksum,
@@ -195,6 +247,8 @@ function emailHealth(facts: EmailFacts): OperatorHealth {
   if (facts.fetchFailed || runHealth?.health === "error") return "error";
   if (facts.stuck || runHealth?.health === "stalled") return "stalled";
   if (
+    facts.extractionExhausted ||
+    facts.hasPendingCommit ||
     email.status === emailStatus.enum.unsettled ||
     email.classification === mailboxClassification.enum.uncertain ||
     outcome?.outcome === "failed" ||
@@ -216,8 +270,10 @@ function emailSummary(facts: EmailFacts): string {
         : `${email.status[0]!.toUpperCase()}${email.status.slice(1)}`;
   return [
     state,
+    facts.queue,
     facts.refusal && !settled ? facts.refusal : null,
     facts.attempts,
+    facts.extraction,
     formatDuration(facts.latestRun?.durationMs),
   ]
     .filter(Boolean)
@@ -232,6 +288,10 @@ function pipelineStages(facts: EmailFacts): ReportRecordRow[] {
     links,
     latestRun,
     attempts,
+    extraction,
+    extractionExhausted,
+    hasPendingCommit,
+    queue,
     fastPath,
     settled,
     stuck,
@@ -239,6 +299,7 @@ function pipelineStages(facts: EmailFacts): ReportRecordRow[] {
     fetchFailed,
     signalsCurrent,
   } = facts;
+  const blocked = extractionExhausted || hasPendingCommit;
   return [
     {
       entity: null,
@@ -324,11 +385,29 @@ function pipelineStages(facts: EmailFacts): ReportRecordRow[] {
       at: latestRun?.startedAt,
       state: fastPath
         ? { kind: "done", label: "Recorded without a Run" }
-        : latestRun
-          ? operatorRunRow(latestRun).state
-          : email.classification === "related"
-            ? { kind: "not_reached", label: "Not admitted" }
-            : { kind: "skipped", label: "Not needed" },
+        : blocked && queue
+          ? { kind: "warning", label: queue }
+          : latestRun
+            ? operatorRunRow(latestRun).state
+            : queue
+              ? { kind: "not_reached", label: queue }
+              : email.classification === "related"
+                ? { kind: "not_reached", label: "Not admitted" }
+                : { kind: "skipped", label: "Not needed" },
+      lines: [
+        // The row's state shows the latest Run; the queue says where the Email waits now.
+        ...(queue && !blocked && latestRun && !fastPath
+          ? [{ text: queue, tone: "muted" as const }]
+          : []),
+        ...(extraction
+          ? [
+              {
+                text: extraction,
+                tone: blocked ? ("warning" as const) : ("muted" as const),
+              },
+            ]
+          : []),
+      ],
       badges: [
         ...(attempts ? [{ label: attempts, tone: "muted" as const }] : []),
         ...(latestRun?.failureCode

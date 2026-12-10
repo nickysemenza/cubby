@@ -54,6 +54,7 @@ import {
   financialTransactionAllocation,
   shipment,
   shipmentObservation,
+  shipmentObservationCapture,
   expense,
   inventoryEntry,
   runOperation,
@@ -2516,6 +2517,106 @@ describe("public mail tool", () => {
       expect(await observed()).toHaveLength(2);
       const [box] = await getDb(ctx.db).select().from(shipment);
       expect(box?.purchaseId).toBe(target.id);
+    });
+
+    // The catch-up walk pages only Shipments with work: a linked box whose
+    // Purchase has a pending delivered Email and an unlinked unreviewed box,
+    // never the settled linked boxes that used to fill every page.
+    it("pages only Shipments with convergence work and records a pending delivered Email", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Narrow Walk Shop",
+      });
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: "SYN-WALK-401",
+      });
+      const delivered = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "walk-delivered",
+        checksum: "a".repeat(64),
+        subject: "Your order SYN-WALK-401 was delivered",
+        bodyText: "Order SYN-WALK-401 was delivered.",
+      });
+      await resolveMail(
+        ctx.db,
+        mailResolveInput.parse({
+          mailboxId,
+          messageId: delivered.messageId,
+          checksum: delivered.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "delivered",
+            purchaseIds: [target.shortcode],
+          },
+        }),
+        ctx.actor,
+      );
+      const shipped = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "walk-shipped",
+        checksum: "b".repeat(64),
+        bodyText: "Order SYN-WALK-401 shipped: SYN-WALK-BOX.",
+      });
+      await resolveMail(
+        ctx.db,
+        mailResolveInput.parse({
+          mailboxId,
+          messageId: shipped.messageId,
+          checksum: shipped.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "shipped",
+            purchaseIds: [target.shortcode],
+            shipments: [
+              {
+                purchaseId: target.shortcode,
+                shipments: [lifecyclePacket("SYN-WALK-BOX")],
+              },
+            ],
+          },
+        }),
+        ctx.actor,
+      );
+      const deliveredKey = `${await shortcodeOf(delivered)}:delivered`;
+      const recorded = async () =>
+        (
+          await getDb(ctx.db)
+            .select({ id: shipmentObservation.id })
+            .from(shipmentObservation)
+            .where(eq(shipmentObservation.sourceEventKey, deliveredKey))
+        ).length;
+      expect(await recorded()).toBe(1);
+      // Losing the recorded delivery leaves the Email pending again.
+      const lost = getDb(ctx.db)
+        .select({ id: shipmentObservation.id })
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.sourceEventKey, deliveredKey));
+      await getDb(ctx.db)
+        .delete(shipmentObservationCapture)
+        .where(inArray(shipmentObservationCapture.observationId, lost));
+      await getDb(ctx.db)
+        .delete(shipmentObservation)
+        .where(eq(shipmentObservation.sourceEventKey, deliveredKey));
+      expect(await recorded()).toBe(0);
+      // Fifty settled linked boxes of another Purchase and one loose box.
+      const settled = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: "SYN-WALK-402",
+      });
+      for (let index = 0; index < 50; index++)
+        await insertWithShortcode(ctx.db, "shipment", {
+          name: `Synthetic settled box ${index + 1}`,
+          purchaseId: settled.id,
+        });
+      await insertWithShortcode(ctx.db, "shipment", {
+        name: "Synthetic loose box",
+      });
+      // Two eligible Shipments make one short page: no continuation cursor.
+      expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+      expect(await recorded()).toBe(1);
     });
 
     // A carrier notice's box names the carrier's `W…` reference while the

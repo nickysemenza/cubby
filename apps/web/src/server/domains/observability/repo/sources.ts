@@ -23,6 +23,7 @@ import {
   readCoverageCalendar,
 } from "./coverage";
 import { readEmailFunnels } from "./email";
+import { readMailImportQueueStats } from "./mail-import-queue";
 import { readConvergence, readRecovery } from "./purchases";
 
 async function shopTimeline(
@@ -216,6 +217,7 @@ export async function readSourcesOverview(
     ? readProviderGates()
     : Promise.resolve([]);
   const email = await readEmailFunnels(db);
+  const mailImportQueue = await readMailImportQueueStats(db);
   const coverageCalendar = await readCoverageCalendar(db);
   const shop = await shopTimeline(db, gate);
   const parcel = await parcelTimeline(db, ports.parcelAccount);
@@ -226,6 +228,7 @@ export async function readSourcesOverview(
   const providerGates = await providerGatesPromise;
   return {
     ...email,
+    mailImportQueue,
     coverageCalendar,
     shopTimeline: shop,
     parcelTimeline: parcel,

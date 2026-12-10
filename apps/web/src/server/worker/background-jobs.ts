@@ -1,3 +1,5 @@
+import { getErrorMessage } from "@cubby/shared";
+import { createLogger } from "@cubby/worker-tracing";
 import { z } from "zod";
 
 import { getBackgroundQueue } from "~/server/cf-env";
@@ -267,4 +269,26 @@ export async function enqueueBackgroundJob(
     return true;
   }
   return false;
+}
+
+const log = createLogger("background-jobs");
+
+/**
+ * Best-effort wake of the singleton `purchase-discovery` sweep after a handoff
+ * leaves Email ready for Mail import, so it need not wait for the next cron
+ * tick. A chain already running absorbs the wake (`CronGateDO` slot check).
+ */
+export async function wakePurchaseDiscovery(reason: string): Promise<void> {
+  try {
+    await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+    });
+  } catch (error) {
+    log.warn("purchase_discovery_wake_failed", {
+      reason,
+      error: getErrorMessage(error),
+    });
+  }
 }

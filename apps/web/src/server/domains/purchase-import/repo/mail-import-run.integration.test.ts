@@ -2278,3 +2278,149 @@ describe("mail research admission", () => {
     ]);
   });
 });
+
+// Fresh mail must not wait behind the UUID-ordered recheck backlog, and a
+// wave of it must fill coordinator slots instead of trickling one by one.
+describe("newest-first pending admission", () => {
+  const ctx = withTestDb();
+  const mailbox = "synthetic-pending-mailbox";
+
+  async function member() {
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Pending admission member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailbox,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId: mailbox, enabled: true });
+    return party;
+  }
+
+  /** `count` pending related Emails, received one day apart (index 1 is newest). */
+  async function pendingMail(
+    party: { id: Parameters<typeof retainedMailFixture>[1]["ledgerPartyId"] },
+    count: number,
+    text: (index: number) => string = (index) =>
+      `Synthetic pending receipt ${index}`,
+  ) {
+    const mails = [];
+    for (let index = 1; index <= count; index++) {
+      const mail = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: mailbox,
+        messageId: `synthetic-pending-${index}`,
+        checksum: index.toString(16).padStart(64, "0"),
+        subject: text(index),
+        bodyText: text(index),
+        receivedAt: new Date(Date.UTC(2026, 8, 30 - index, 12)),
+      });
+      if (!mail) throw new Error("Synthetic pending mail did not persist");
+      mails.push(mail);
+    }
+    return mails;
+  }
+
+  const importRuns = async () =>
+    (
+      await getDb(ctx.db)
+        .select({ id: run.id, input: run.input, status: run.status })
+        .from(run)
+        .where(eq(run.purpose, "mail_import"))
+    ).map((row) => ({
+      id: row.id,
+      status: row.status,
+      sources: (
+        mailResearchRunInput.safeParse(row.input).data?.sources ?? []
+      ).map((source) => source.orderMailId),
+    }));
+
+  it("admits the newest pending Emails first and resumes the older rest once a slot frees", async () => {
+    const party = await member();
+    const mails = await pendingMail(party, 13);
+    // Three of the four coordinator slots are busy: one Run fits.
+    const busy = [];
+    for (let index = 0; index < 3; index++)
+      busy.push(
+        await insertWithShortcode(ctx.db, "run", {
+          ledgerPartyId: party.id,
+          actorUserId: ctx.actor.userId,
+          actorName: "Synthetic actor",
+          actorEmail: "synthetic@example.test",
+          actorLedgerPartyShortcode: party.shortcode,
+          actorLedgerPartyName: party.name,
+          actorLedgerPartyKind: party.kind,
+          trigger: "discovery",
+          purpose: "mail_import",
+          status: "running",
+          input: { kind: "mail_research", sources: [] },
+        }),
+      );
+    const first = await importPendingEmails(ctx.db);
+    expect(first).toMatchObject({
+      errors: [],
+      capacityReached: true,
+      pending: { done: false },
+      // The UUID recheck sweep has not started.
+      after: null,
+      resume: null,
+    });
+    const [admitted] = (await importRuns()).filter(
+      (row) => row.sources.length > 0,
+    );
+    expect(admitted?.sources).toHaveLength(12);
+    expect(new Set(admitted?.sources)).toEqual(
+      new Set(mails.slice(0, 12).map((mail) => mail.id)),
+    );
+    const [oldest] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId, status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mails[12]!.id));
+    expect(oldest).toEqual({ runId: null, status: "pending" });
+
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(
+        inArray(
+          run.id,
+          busy.map((row) => row.id),
+        ),
+      );
+    const resumed = await importPendingEmails(ctx.db, {
+      pending: first.pending,
+    });
+    expect(resumed).toMatchObject({
+      errors: [],
+      capacityReached: false,
+      pending: { done: true },
+    });
+    const [later] = await getDb(ctx.db)
+      .select({ status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mails[12]!.id));
+    expect(later?.status).toBe("researching");
+  });
+
+  it("packs a wave of pending Emails into dense Runs and keeps one order's Emails together", async () => {
+    const party = await member();
+    // The newest and the oldest Email print the same order.
+    const mails = await pendingMail(party, 15, (index) =>
+      index === 1 || index === 15
+        ? `Your order #SYN-PACK-7 update ${index}`
+        : `Synthetic pending receipt ${index}`,
+    );
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const runs = (await importRuns()).filter((row) => row.sources.length > 0);
+    expect(runs.map((row) => row.sources.length).sort((a, b) => a - b)).toEqual(
+      [3, 12],
+    );
+    const holder = runs.find((row) => row.sources.includes(mails[0]!.id));
+    expect(holder?.sources).toContain(mails[14]!.id);
+  });
+});
