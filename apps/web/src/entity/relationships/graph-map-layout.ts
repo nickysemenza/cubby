@@ -1032,5 +1032,3 @@ export function placeGraphMap(
     ? { revision: input.revision, positions, groupFrames }
     : { revision: input.revision, positions };
 }
-
-// bench-1796875927428-0

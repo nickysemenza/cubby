@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
-import { digestFiles, walkFiles } from "cubby/tooling/tree-digest";
+import { digestFiles, walkFiles } from "./file-walk.ts";
 import { ARTIFACT_MANIFEST } from "./artifacts.ts";
 import { scanUsedGeneratedImports } from "./used-imports.ts";
 
