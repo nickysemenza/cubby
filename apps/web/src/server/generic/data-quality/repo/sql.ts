@@ -145,8 +145,8 @@ export const currentQualityException = () => {
                   WHEN ${"product_external_id"} THEN ${textArrayParam(["brandId", "model", "externalIds"])}
                   WHEN ${"product_category"} THEN ${textArrayParam(["categoryId", "model", "externalIds"])}
                   WHEN ${"product_image"} THEN ${textArrayParam(["brandId", "model", "externalIds", "imageOrder"])}
-                  WHEN ${"vendor_website"} THEN ${textArrayParam(["website"])}
-                  WHEN ${"vendor_logo"} THEN ${textArrayParam(["website", "logoImageId"])}
+                  WHEN ${"vendor_website"} THEN ${textArrayParam(["kind", "website"])}
+                  WHEN ${"vendor_logo"} THEN ${textArrayParam(["kind", "website", "logoImageId"])}
                   ELSE ${textArrayParam(["model", "brandId", "vendorId", "orderId", "website", "externalIds"])}
                 END`)}))
           OR EXISTS (SELECT FROM "EntityAttachment" evidence

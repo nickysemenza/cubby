@@ -31,6 +31,7 @@ import {
   vendorDomainList,
   vendorEmailSenderList,
   vendorEmailSenderAssignments,
+  vendorKind,
   vendorOrderEvidence,
 } from "../vendor-import-fields.js";
 const { definition, readSchemas } = defineEntityModel({
@@ -406,6 +407,7 @@ const { definition, readSchemas } = defineEntityModel({
           title: "Details",
           fields: [
             "aliases",
+            "kind",
             "orderUrlTemplate",
             "orderEvidence",
             "orderEmailSenders",
@@ -487,6 +489,7 @@ const { definition, readSchemas } = defineEntityModel({
           id: "details",
           title: "Details",
           fields: [
+            "kind",
             "aliases",
             "statementLabels",
             "orderUrlTemplate",
@@ -887,6 +890,41 @@ const { definition, readSchemas } = defineEntityModel({
         control: { kind: "textarea" },
         display: { width: "xl" },
         validation: defaultVal(z.string().nullable(), null),
+      },
+      {
+        key: "kind",
+        kind: "enum",
+        description:
+          'Whether this Vendor is a business or a person. "business" is a company or merchant; "individual" is a person paid commercially, such as a landlord or contractor, for whom business logos and websites do not apply.',
+        control: {
+          kind: "select",
+          initial: { value: "business" },
+          options: [
+            {
+              value: "business",
+              quiet: true,
+              label: "Business",
+              description: "A company or merchant",
+              glyph: { phosphor: "Storefront", sfSymbol: "storefront" },
+            },
+            {
+              value: "individual",
+              label: "Individual",
+              description:
+                "A person paid commercially, such as a landlord or contractor",
+              color: "neutral-status",
+              glyph: { phosphor: "User", sfSymbol: "person" },
+            },
+          ],
+        },
+        display: {
+          columnGroup: "Purchasing",
+          columnLabel: "Kind",
+          width: "sm",
+          optionRole: "category",
+          optionColor: "neutral-status",
+        },
+        validation: defaultVal(vendorKind, "business"),
       },
       {
         key: "orderEvidence",
@@ -1371,6 +1409,7 @@ const { definition, readSchemas } = defineEntityModel({
         specialized: "text-array",
       },
       "website",
+      { key: "kind", specialized: "enum:kind", defaultValue: "business" },
       "orderUrlTemplate",
       "orderEvidence",
       {
@@ -1433,6 +1472,7 @@ const { definition, readSchemas } = defineEntityModel({
         "missingItemizationCount",
         "latestPurchaseDate",
         "mailSearch",
+        "kind",
         "orderEvidence",
         "createdAt",
         "updatedAt",
@@ -1444,13 +1484,14 @@ const { definition, readSchemas } = defineEntityModel({
     },
     intents: {
       fields: {
-        capture: ["name", "website", "notes"],
+        capture: ["name", "kind", "website", "notes"],
         // The spending-classification panel owns spendingProfile and
         // defaultSpendingCategoryId: a change on a Vendor with spending must
         // be previewed and applied there.
         full: [
           "itemizationExpectation",
           "name",
+          "kind",
           "aliases",
           "website",
           "orderUrlTemplate",
@@ -1546,6 +1587,7 @@ const { definition, readSchemas } = defineEntityModel({
     ],
     checks: [
       { column: "spendingProfile" },
+      { column: "kind" },
       { column: "orderEvidence", nullClause: true },
       {
         name: "Vendor_returnWindowDays_check",
@@ -1711,6 +1753,20 @@ const { definition, readSchemas } = defineEntityModel({
           { value: "not_started", label: "Not started" },
           { value: "in_progress", label: "In progress" },
           { value: "done", label: "Done" },
+        ],
+      },
+      {
+        columnId: "kind",
+        kind: "multiselect",
+        placeholder: "Filter by kind...",
+        deriveSchema: true,
+        schemaRef: {
+          module: "@cubby/schemas/vendor-import-fields",
+          export: "vendorKind",
+        },
+        options: [
+          { value: "business", label: "Business" },
+          { value: "individual", label: "Individual" },
         ],
       },
       {

@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "b5c314fe-5eb7-4dab-b0ee-0cc06632cc34",
+  "prevIds": [
+    "56200e1b-a16a-4122-acc8-697c79276acd"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Vendor",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.Vendor.kind",
+        "n|col|public.Vendor.kind",
+        "e|col|public.Vendor.kind"
+      ],
+      "reads": [
+        "n|tbl|public.Vendor",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Vendor"
+      ],
+      "writes": [
+        "s|ck|public.Vendor.Vendor_kind_check",
+        "n|ck|public.Vendor.Vendor_kind_check",
+        "e|ck|public.Vendor.Vendor_kind_check",
+        "n|con|public.Vendor.Vendor_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.Vendor.kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Vendor",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'business'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Vendor",
+        "name": "Vendor_kind_check",
+        "value": "\"kind\" IN ('business', 'individual')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

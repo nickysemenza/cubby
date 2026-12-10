@@ -6,6 +6,10 @@ export const vendorOrderEvidence = z.enum([
   "not_expected",
 ]);
 
+/** Business Vendors are companies and merchants; individual Vendors are people paid commercially. */
+export const vendorKind = z.enum(["business", "individual"]);
+export type VendorKind = z.infer<typeof vendorKind>;
+
 export const vendorAgentHints = z.object({
   ordersListUrl: z.url().nullable().default(null),
   pagination: z.string().max(1_000).nullable().default(null),
