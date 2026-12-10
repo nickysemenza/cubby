@@ -188,11 +188,15 @@ function partitionBackgroundMessages(
   return { r2Events, v4Jobs, retired };
 }
 
+// Routine scheduled/bulk sweeps held back during quiet hours. Write-triggered
+// immediate lanes (`derived_refresh`, `derived_catch_up`) intentionally stay
+// outside this set: the write already woke Neon, and `derived_catch_up` is the
+// only drain for stale `MealRecipe.decisionTotals` and newly written search
+// documents.
 const QUIET_HOURS_ROUTINE_V4_KINDS = new Set<BackgroundJobMessage["kind"]>([
   "scheduled_job",
   "derived_snapshot",
   "derived_target_sweep",
-  "derived_catch_up",
   "embedding_sync",
   "photo_embedding_sync",
   "product_cover_lookup",
