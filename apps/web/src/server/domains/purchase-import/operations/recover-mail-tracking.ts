@@ -25,9 +25,11 @@ import {
 } from "../service/mail-import-rule";
 
 /**
- * Re-reads carrier-feed Emails that hold no structured signals with the
- * current feed rules and records every parcel each lists. Reading stores the
- * signals, so a re-read Email leaves the backlog whatever it lists.
+ * Re-reads carrier-feed Emails the feed rules still owe evidence
+ * (`carrierFeedEmailPage`) with the current feed rules and records every
+ * parcel each lists. Reading stores the signals and recording releases the
+ * Email `related` with each forecast's estimate, so a re-read Email leaves
+ * the backlog.
  */
 async function reprocessCarrierFeeds(
   db: Database,

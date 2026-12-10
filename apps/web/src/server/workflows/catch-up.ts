@@ -21,7 +21,7 @@ import {
 } from "~/server/domains/purchase-import/repo/mail-import-run";
 import { retireSettledCoordinators } from "~/server/domains/purchase-import/repo/run-retirement";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/server/domains/purchase-money/repo/fulfillment-graph";
-import { linkShipmentsByOrderIdPage } from "~/server/domains/shipment/repo/evidence";
+import { convergeShipmentsPage } from "~/server/domains/shipment/repo/evidence";
 import { relinkUnlinkedShopOrdersPage } from "~/server/domains/shop/operations/order-intake";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -136,12 +136,11 @@ export async function discoverPurchases(
     !cursor.shipmentEmailAfter &&
     !cursor.productsConverged
   ) {
-    const shipmentAfter = await linkShipmentsByOrderIdPage(
+    const shipmentAfter = await convergeShipmentsPage(
       db,
       cursor.shipmentAfter
         ? parseEntityId("shipment", cursor.shipmentAfter)
         : null,
-      claim,
     );
     if (shipmentAfter)
       return {

@@ -10,6 +10,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 
 import {
+  chooseShipmentPurchase,
   extractShopPayloadOrderId,
   purchaseOwnerMatchesParty,
   purchaseOwnerMatchesPartySql,
@@ -258,5 +259,98 @@ describe("extractShopPayloadOrderId", () => {
     expect(extractShopPayloadOrderId({ order_number: 88219 })).toBe("88219");
     expect(extractShopPayloadOrderId({ merchant_order_id: "   " })).toBeNull();
     expect(extractShopPayloadOrderId(null)).toBeNull();
+  });
+});
+
+describe("chooseShipmentPurchase", () => {
+  const linked = (
+    purchaseId: PurchaseId,
+    overrides: Partial<{
+      vendorId: VendorId | null;
+      purchaserOverrideId: string | null;
+      accountPartyId: string | null;
+    }> = {},
+  ) => ({
+    purchaseId,
+    vendorId: VENDOR_1,
+    purchaserOverrideId: null,
+    accountPartyId: PARTY_A,
+    ...overrides,
+  });
+
+  // The carrier notice prints `W…` while the Purchase holds `B…`: the order
+  // number names nothing, and the tracking-linked order Email bridges.
+  it("links through a tracking-linked Email when the order number names no Purchase", () => {
+    expect(
+      chooseShipmentPurchase({
+        trackingLinked: [linked(PURCHASE_1), linked(PURCHASE_1)],
+        orderPurchaseId: null,
+        ownerIds: [PARTY_A],
+        vendorIds: [],
+      }),
+    ).toEqual({ purchaseId: PURCHASE_1, via: "tracking" });
+  });
+
+  it("links when both identities agree and falls back to the order number alone", () => {
+    expect(
+      chooseShipmentPurchase({
+        trackingLinked: [linked(PURCHASE_1)],
+        orderPurchaseId: PURCHASE_1,
+        ownerIds: [PARTY_A],
+        vendorIds: [VENDOR_1],
+      }),
+    ).toEqual({ purchaseId: PURCHASE_1, via: "tracking" });
+    expect(
+      chooseShipmentPurchase({
+        trackingLinked: [],
+        orderPurchaseId: PURCHASE_2,
+        ownerIds: [PARTY_A],
+        vendorIds: [],
+      }),
+    ).toEqual({ purchaseId: PURCHASE_2, via: "order" });
+  });
+
+  it.each([
+    [
+      "tracking-linked Emails name two Purchases",
+      {
+        trackingLinked: [linked(PURCHASE_1), linked(PURCHASE_2)],
+        orderPurchaseId: null,
+      },
+    ],
+    [
+      "the tracking bridge and the order number disagree",
+      { trackingLinked: [linked(PURCHASE_1)], orderPurchaseId: PURCHASE_2 },
+    ],
+    [
+      "another member owns the bridged Purchase",
+      {
+        trackingLinked: [linked(PURCHASE_1, { accountPartyId: PARTY_B })],
+        orderPurchaseId: null,
+      },
+    ],
+    [
+      "a source owner the purchaser override excludes",
+      {
+        trackingLinked: [linked(PURCHASE_1, { purchaserOverrideId: PARTY_B })],
+        orderPurchaseId: null,
+      },
+    ],
+    [
+      "an attributed Vendor contradicts the bridged Purchase",
+      {
+        trackingLinked: [linked(PURCHASE_1, { vendorId: VENDOR_2 })],
+        orderPurchaseId: null,
+        vendorIds: [VENDOR_1],
+      },
+    ],
+  ])("abstains when %s", (_case, input) => {
+    expect(
+      chooseShipmentPurchase({
+        ownerIds: [PARTY_A],
+        vendorIds: [],
+        ...input,
+      }),
+    ).toBeNull();
   });
 });

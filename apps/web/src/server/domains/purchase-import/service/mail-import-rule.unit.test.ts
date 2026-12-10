@@ -21,6 +21,7 @@ import {
   hasUnrecognisedTracking,
 } from "../repo/mail-rule-evidence";
 import {
+  carrierNoticePacket,
   carrierNotices,
   decideMailByRule,
   mailLifecycleEvent,
@@ -325,20 +326,62 @@ describe("carrierNotices", () => {
     });
   });
 
-  it("dates FedEx wording from the notification, never asserting delivery", () => {
-    expect(
-      notice(fedex, "Your shipment is on the way 100000000001"),
-    ).toMatchObject({
+  it("keeps a FedEx in-transit notice's printed delivery day as its ETA", () => {
+    const subject = "Your shipment is on the way 100000000001";
+    const [only, ...rest] = carrierNotices({
+      sender: fedex,
+      subject,
+      text: `Tracking number 100000000001\nScheduled delivery: Friday, March 27, 2026`,
+      notificationDay: "2026-03-20",
+    });
+    expect(rest).toEqual([]);
+    expect(only).toMatchObject({
+      carrierName: "FedEx",
+      trackingNumber: "100000000001",
       kind: "in_transit",
       day: "2026-03-20",
       timeBasis: "notification_received",
+      expectedDay: "2026-03-27",
+    });
+    expect(carrierNoticePacket(only!).observations).toEqual([
+      expect.objectContaining({
+        kind: "in_transit",
+        timeBasis: "notification_received",
+        time: { kind: "date", value: "2026-03-20" },
+      }),
+      expect.objectContaining({
+        sourceEventKey: "estimate:2026-03-27",
+        kind: "delivered",
+        timeBasis: "estimate",
+        time: { kind: "date", value: "2026-03-27" },
+      }),
+    ]);
+  });
+
+  it("reads a FedEx scheduled-for-tomorrow notice as a delivery estimate", () => {
+    expect(
+      notice(
+        fedex,
+        "Your shipment is scheduled for delivery tomorrow 100000000001",
+        "Your package 100000000001 is scheduled for delivery tomorrow.",
+      ),
+    ).toMatchObject({
+      kind: "delivered",
+      day: "2026-03-21",
+      timeBasis: "estimate",
+      expectedDay: null,
     });
     expect(
       notice(
         fedex,
         "Your shipment is scheduled for delivery tomorrow 100000000001",
+        "Tracking 100000000001\nScheduled delivery: Saturday, March 21, 2026",
       ),
-    ).toMatchObject({ kind: "unknown", timeBasis: "notification_received" });
+    ).toMatchObject({
+      kind: "delivered",
+      day: "2026-03-21",
+      timeBasis: "estimate",
+    });
   });
 
   it.each([

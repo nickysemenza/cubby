@@ -93,48 +93,16 @@ function statedDay(month: string, day: string, year: string) {
     : null;
 }
 
-type CarrierNoticeRule = {
-  carrierName: "USPS" | "FedEx";
-  sender: RegExp;
-  subject: RegExp;
-  kind: "in_transit" | "unknown";
-  timeBasis: "notification_received" | "estimate";
-  dateBasis: "notification_received" | "subject_estimate";
-  identityGuard: "exclude_rivals" | "none";
+/**
+ * The USPS expected-delivery subject from senders outside the carrier feeds
+ * (`auto-reply@usps.com`). Carrier-feed senders always read through
+ * {@link carrierFeedNotices}, which keeps each package's forecast day.
+ */
+const USPS_EXPECTED_DELIVERY = {
+  sender: /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)>?$/iu,
+  subject:
+    /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, (?<month>[A-Za-z]+) (?<day>\d{1,2}), (?<year>\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (?<trackingNumber>\d{20,38})$/u,
 };
-
-/** Ordered carrier mail rules. The classifier interprets these fields once. */
-const CARRIER_NOTICE_RULES: readonly CarrierNoticeRule[] = [
-  {
-    carrierName: "USPS",
-    sender: /@(?:[a-z0-9-]+\.)*usps\.(?:com|gov)>?$/iu,
-    subject:
-      /^USPS® Expected Delivery (?:on|by) [A-Za-z]+, (?<month>[A-Za-z]+) (?<day>\d{1,2}), (?<year>\d{4}) (?:arriving by \d{1,2}:\d{2}[ap]m|Between \d{1,2}:\d{2}[ap]m and \d{1,2}:\d{2}[ap]m) (?<trackingNumber>\d{20,38})$/u,
-    kind: "unknown",
-    timeBasis: "estimate",
-    dateBasis: "subject_estimate",
-    identityGuard: "exclude_rivals",
-  },
-  {
-    carrierName: "FedEx",
-    sender: /@(?:[a-z0-9-]+\.)*fedex\.com>?$/iu,
-    subject: /^Your shipment is on the way (?<trackingNumber>\d{12,15})$/u,
-    kind: "in_transit",
-    timeBasis: "notification_received",
-    dateBasis: "notification_received",
-    identityGuard: "none",
-  },
-  {
-    carrierName: "FedEx",
-    sender: /@(?:[a-z0-9-]+\.)*fedex\.com>?$/iu,
-    subject:
-      /^Your shipment is scheduled for delivery tomorrow (?<trackingNumber>\d{12,15})$/u,
-    kind: "unknown",
-    timeBasis: "notification_received",
-    dateBasis: "notification_received",
-    identityGuard: "none",
-  },
-];
 
 export type CarrierNotice = {
   carrierName: "USPS" | "UPS" | "FedEx" | "DHL";
@@ -243,10 +211,10 @@ function carrierFeedNotices(evidence: {
 }
 
 /**
- * The packages a carrier's own notice states: one exact known subject
- * wording whose number the body repeats, else every package of a
- * carrier-direct feed. Anything else is empty and goes to the coordinator;
- * a forecast never asserts delivery.
+ * The packages a carrier's own notice states: every package of a
+ * carrier-direct feed, else the one USPS expected-delivery subject whose
+ * number the body repeats. Anything else is empty and goes to the
+ * coordinator; a forecast never asserts delivery.
  */
 export function carrierNotices(evidence: {
   sender: string | null;
@@ -259,39 +227,34 @@ export function carrierNotices(evidence: {
   const subject = evidence.subject?.trim();
   if (!sender || !subject || !notificationDay) return [];
   const senderValue = sender.trim();
-  const rule = CARRIER_NOTICE_RULES.find(
-    (candidate) =>
-      candidate.sender.test(senderValue) && candidate.subject.test(subject),
-  );
-  const match = rule?.subject.exec(subject);
+  const feed = carrierFeedNotices({
+    sender: senderValue,
+    subject,
+    text: evidence.text,
+    links: evidence.links ?? [],
+    notificationDay,
+  });
+  if (feed.length) return feed;
+  if (!USPS_EXPECTED_DELIVERY.sender.test(senderValue)) return [];
+  const match = USPS_EXPECTED_DELIVERY.subject.exec(subject);
   const trackingNumber = match?.groups?.trackingNumber;
-  if (!rule || !match || !trackingNumber)
-    return carrierFeedNotices({
-      sender: senderValue,
-      subject,
-      text: evidence.text,
-      links: evidence.links ?? [],
-      notificationDay,
-    });
+  if (!match || !trackingNumber) return [];
   if (!evidence.text.replaceAll(/\s/gu, "").includes(trackingNumber)) return [];
-  const day =
-    rule.dateBasis === "subject_estimate"
-      ? statedDay(
-          match.groups?.month ?? "",
-          match.groups?.day ?? "",
-          match.groups?.year ?? "",
-        )
-      : notificationDay;
+  const day = statedDay(
+    match.groups?.month ?? "",
+    match.groups?.day ?? "",
+    match.groups?.year ?? "",
+  );
   if (!day) return [];
   return [
     {
-      carrierName: rule.carrierName,
+      carrierName: "USPS",
       trackingNumber,
       rawStatus: subject,
-      kind: rule.kind,
+      kind: "unknown",
       day,
-      timeBasis: rule.timeBasis,
-      identityGuard: rule.identityGuard,
+      timeBasis: "estimate",
+      identityGuard: "exclude_rivals",
     },
   ];
 }

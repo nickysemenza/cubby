@@ -244,8 +244,9 @@ export const recoverMailTrackingInputSchema = z.object({
   refreshStaleShipmentSnapshots: z.boolean().default(false),
   /**
    * Re-read carrier-feed Emails (USPS, UPS, FedEx, DHL) from the last
-   * `requeueDays` (14 when 0) that hold no structured signals, and record the
-   * parcels they list.
+   * `requeueDays` (14 when 0) that hold no structured signals, or whose
+   * recorded parcels still lack their `related` release or forecast estimate,
+   * and record the parcels they list.
    */
   reprocessCarrierFeeds: z.boolean().default(false),
 });

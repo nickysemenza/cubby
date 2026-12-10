@@ -3,6 +3,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
 import type { RecoverMailTrackingInput } from "@cubby/schemas/maintenance";
 import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -12,6 +13,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, shipment } from "~/server/db/schema";
+import { updateEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
 import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { resolveCarrierName } from "~/server/domains/shipment/repo/carrier-evidence";
@@ -357,19 +359,67 @@ const CARRIER_FEED_SENDER =
 
 const DEFAULT_FEED_DAYS = 14;
 
+const CARRIER_FEED_REASON = "A carrier feed lists the household's packages.";
+
 /**
- * Recent carrier-feed Emails that hold no structured signals: digests an
- * earlier rule closed `unrelated` or that sat `pending` before the feed
- * parser read them.
+ * Recent carrier-feed Emails the feed rules still owe evidence: ones holding
+ * no structured signals (digests an earlier rule closed `unrelated` or that
+ * sat `pending` before the feed parser read them), and ones whose packages
+ * were recorded before but fell short: never released `related` by this
+ * recovery at their checksum, or a forecast parcel whose Shipment holds no
+ * estimate. The recovery's own write clears each condition, so a page never
+ * returns an Email it settled.
  */
 export async function carrierFeedEmailPage(
   db: Database,
   input: RecoverMailTrackingInput,
 ) {
   const days = input.requeueDays > 0 ? input.requeueDays : DEFAULT_FEED_DAYS;
+  const parcels = sql`jsonb_array_elements(
+    CASE WHEN jsonb_typeof(${email.structuredSignals}->'parcels') = 'array'
+      THEN ${email.structuredSignals}->'parcels' ELSE '[]'::jsonb END
+  )`;
+  const owed = sql`(
+    ${email.structuredSignals} IS NULL
+    OR (
+      ${email.structuredSignals}->>'carrierFeed' IS NOT NULL
+      AND coalesce((${email.structuredSignals}->>'letterOnly')::boolean, false) = false
+      AND EXISTS (
+        SELECT 1 FROM "ShipmentSourceCapture" capture
+        WHERE capture."emailId" = ${email.id}
+      )
+      AND (
+        (${email.classification} IS DISTINCT FROM ${"related"}
+          AND NOT EXISTS (
+            SELECT 1 FROM "EmailClassificationObservation" released
+            WHERE released."emailId" = ${email.id}
+              AND released.checksum = ${email.checksum}
+              AND released.stage = ${"rule"}
+              AND released.reason = ${CARRIER_FEED_REASON}
+          ))
+        -- A forecast the feed rule keeps (not delivered, on or after the
+        -- notice's day) on a recorded parcel no Shipment holds an estimate for.
+        OR EXISTS (
+          SELECT 1 FROM ${parcels} parcel(entry)
+          WHERE parcel.entry->>'expectedArrivalUntil' >= ((${email.receivedAt} AT TIME ZONE 'UTC') AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date::text
+            AND parcel.entry->>'status' IS DISTINCT FROM ${"delivered"}
+            AND EXISTS (
+              SELECT 1 FROM "Shipment" s
+              WHERE s."trackingNumber" = parcel.entry->>'trackingNumber' AND ${notDeleted("s")}
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM "Shipment" s
+              JOIN "ShipmentObservation" o ON o."shipmentId" = s.id
+              WHERE s."trackingNumber" = parcel.entry->>'trackingNumber' AND ${notDeleted("s")}
+                AND o.event->>'timeBasis' = ${"estimate"}
+            )
+        )
+      )
+    )
+  )`;
   const candidate = and(
     notDeleted(email),
-    isNull(email.structuredSignals),
+    owed,
     sql`${email.orderMailId} IS NOT NULL`,
     sql`${email.contentClearedAt} IS NULL`,
     sql`${email.receivedAt} >= now() - make_interval(days => ${days})`,
@@ -426,7 +476,8 @@ export async function readCarrierFeedMail(db: Database, row: CarrierFeedEmail) {
 /**
  * Records the parcels a carrier-feed Email lists through evidence intake and
  * returns it to discovery as related mail, which settles it on the carrier
- * rule. A letter-only digest keeps its classification.
+ * rule; the `related` rule classification is an applied observation, so
+ * reconciliation keeps it. A letter-only digest keeps its classification.
  */
 export async function recordCarrierFeedParcels(
   db: Database,
@@ -448,29 +499,27 @@ export async function recordCarrierFeedParcels(
     },
     actor,
   );
-  const released = await getDb(db)
-    .update(email)
-    .set({
+  // Classification is observation-backed: the applied rule observation is
+  // what reconciliation reads, so the release survives it.
+  const released = await updateEmailStateWhere(
+    db,
+    {
       classification: "related",
       classificationStage: "rule",
-      classificationReason: "A carrier feed lists the household's packages.",
+      classificationReason: CARRIER_FEED_REASON,
       status: "pending",
       runId: null,
       importAttempts: null,
       updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(email.id, row.id),
-        sql`NOT EXISTS (SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
-          AND holder.status IN (${"running"}, ${"paused"}, ${"paused_auth"}, ${"paused_offline"})
-          AND ${notDeleted("holder")})`,
-      ),
-    )
-    .returning({ id: email.id });
-  if (released.length) {
+    },
+    and(
+      eq(email.id, row.id),
+      sql`NOT EXISTS (SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
+        AND holder.status IN (${"running"}, ${"paused"}, ${"paused_auth"}, ${"paused_offline"})
+        AND ${notDeleted("holder")})`,
+    ),
+  );
+  if (released.length)
     await recordChange(db, { kind: "source", categories: ["email"] });
-    await reconcileEmail(db, row.id);
-  }
   return recorded.shipmentIds.length;
 }

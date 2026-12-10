@@ -2030,60 +2030,68 @@ async function readEmailOrderKeysForCapture(
   return keys.length === 1 ? keys : [];
 }
 
+/**
+ * Joins an unlinked, unreviewed live Shipment to the Purchase the one
+ * authoritative linker (`resolveShipmentPurchaseFromSources`) resolves,
+ * recording the resolved order number when the Shipment has none, and carries
+ * that Purchase to the Shipment's ShopOrders. Returns the Purchase joined.
+ */
+export async function linkShipmentFromSources(
+  tdb: Database,
+  row: Pick<ShipmentRow, "id" | "orderId">,
+  extraOrderIds: readonly string[] = [],
+): Promise<PurchaseId | null> {
+  const resolved = await resolveShipmentPurchaseFromSources(tdb, row.id, {
+    extraOrderIds,
+  });
+  if (!resolved) return null;
+  const updated = await updateShipmentWhere(
+    tdb,
+    {
+      purchaseId: resolved.purchaseId,
+      ...(row.orderId === null && resolved.orderId
+        ? { orderId: resolved.orderId }
+        : {}),
+    },
+    and(
+      eq(shipment.id, row.id),
+      isNull(shipment.purchaseId),
+      eq(shipment.purchaseAssociationReviewed, false),
+      notDeleted(shipment),
+    ),
+  );
+  if (!updated.length) return null;
+  const { linkedShopOrderIds } = await propagateShipmentPurchaseToShopOrders(
+    tdb,
+    row.id,
+  );
+  if (!linkedShopOrderIds.length)
+    await dirtyEmailStatesForFulfillmentLink(tdb, { shipmentIds: [row.id] });
+  return resolved.purchaseId;
+}
+
 async function convergeShipmentAfterObservations(
   tdb: Database,
   row: ShipmentRow,
   context: PacketContext,
 ) {
-  let currentPurchaseId = row.purchaseId;
-  let purchaseLinkedNow = false;
-
-  if (!currentPurchaseId && !row.purchaseAssociationReviewed) {
+  if (!row.purchaseId) {
+    if (row.purchaseAssociationReviewed) return;
     const extraOrderIds = context.capture.emailId
       ? await readEmailOrderKeysForCapture(tdb, context.capture.emailId)
       : [];
-    const resolved = await resolveShipmentPurchaseFromSources(tdb, row.id, {
-      extraOrderIds,
-    });
-    if (resolved) {
-      const updated = await updateShipmentWhere(
-        tdb,
-        {
-          purchaseId: resolved.purchaseId,
-          ...(row.orderId === null && resolved.orderId
-            ? { orderId: resolved.orderId }
-            : {}),
-        },
-        and(
-          eq(shipment.id, row.id),
-          isNull(shipment.purchaseId),
-          eq(shipment.purchaseAssociationReviewed, false),
-          notDeleted(shipment),
-        ),
-      );
-      if (updated.length > 0) {
-        currentPurchaseId = resolved.purchaseId;
-        purchaseLinkedNow = true;
-      }
-    }
+    await linkShipmentFromSources(tdb, row, extraOrderIds);
+    return;
   }
-
-  if (currentPurchaseId) {
-    const { linkedShopOrderIds } = await propagateShipmentPurchaseToShopOrders(
-      tdb,
-      row.id,
-    );
-    if (
-      linkedShopOrderIds.length === 0 &&
-      (purchaseLinkedNow ||
-        context.purchaseId !== null ||
-        context.capture.emailId !== null)
-    ) {
-      await dirtyEmailStatesForFulfillmentLink(tdb, {
-        shipmentIds: [row.id],
-      });
-    }
-  }
+  const { linkedShopOrderIds } = await propagateShipmentPurchaseToShopOrders(
+    tdb,
+    row.id,
+  );
+  if (
+    linkedShopOrderIds.length === 0 &&
+    (context.purchaseId !== null || context.capture.emailId !== null)
+  )
+    await dirtyEmailStatesForFulfillmentLink(tdb, { shipmentIds: [row.id] });
 }
 
 export async function processShipmentPacket(

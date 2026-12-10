@@ -1,0 +1,196 @@
+/**
+ * Failures: a carrier feed's `related` release is overwritten back to
+ * `uncertain` by reconciliation; a feed Email read before its ETA was kept
+ * never gains the estimate; the backlog returns an Email it already settled.
+ */
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vitest";
+
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  email,
+  emailClassificationObservation,
+  shipmentObservation,
+} from "~/server/db/schema";
+import { writeEmailStateWhere } from "~/server/domains/email/repo/email-state-mutations";
+import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+
+import {
+  memberImportWorld,
+  retainedMailFixture,
+} from "../operations/order-import.fixtures";
+import { recoverMailTracking } from "../operations/recover-mail-tracking";
+import { readEmailStructuredSignals } from "./mail-rule-evidence";
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+const printed = (day: string) => {
+  const [year, month, date] = day.split("-").map(Number);
+  return `${MONTHS[month! - 1]} ${date}, ${year}`;
+};
+
+describe("carrier-feed recovery", () => {
+  const ctx = withTestDb();
+  const recover = () =>
+    recoverMailTracking(
+      ctx.db,
+      ctx.actor,
+      recoverMailTrackingInputSchema.parse({
+        dryRun: false,
+        drainUnrelated: false,
+        recognizeCarriers: false,
+        requeueDays: 0,
+        reprocessCarrierFeeds: true,
+      }),
+    );
+
+  const feedMail = async (
+    partyId: RetainedMail["ledgerPartyId"],
+    messageId: string,
+    tracking: string,
+  ) => {
+    const eta = shiftPlainDate(householdLocalDate(), 3);
+    const mail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: partyId,
+      messageId,
+      checksum: messageId.padEnd(64, "0").slice(0, 64),
+      sender: "FedEx Tracking <TrackingUpdates@fedex.com>",
+      subject: `Your shipment is on the way ${tracking}`,
+      bodyText: `Tracking number ${tracking}\nScheduled delivery: ${printed(eta)}`,
+      receivedAt: new Date(),
+    });
+    // The classifier abstained before the feed rule read it.
+    await writeEmailStateWhere(
+      ctx.db,
+      {
+        classification: "uncertain",
+        classificationStage: "model",
+        classificationReason: "Synthetic abstention.",
+      },
+      eq(email.orderMailId, mail.id),
+    );
+    return { mail, eta };
+  };
+
+  const state = async (mail: RetainedMail) =>
+    (
+      await getDb(ctx.db)
+        .select({
+          classification: email.classification,
+          classificationStage: email.classificationStage,
+        })
+        .from(email)
+        .where(eq(email.orderMailId, mail.id))
+    )[0];
+
+  const estimates = async () =>
+    (await getDb(ctx.db).select().from(shipmentObservation))
+      .filter((row) => row.event.timeBasis === "estimate")
+      .map((row) => row.event.time);
+
+  it("keeps the related release through reconciliation and records the ETA once", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const { mail, eta } = await feedMail(
+      party.id,
+      "synthetic-feed-unread",
+      "100000000401",
+    );
+    const first = await recover();
+    expect(first.carrierFeeds).toMatchObject({ matched: 1, applied: 1 });
+    expect(await state(mail)).toEqual({
+      classification: "related",
+      classificationStage: "rule",
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({ application: emailClassificationObservation.application })
+        .from(emailClassificationObservation)
+        .where(eq(emailClassificationObservation.stage, "rule")),
+    ).toEqual([{ application: "applied" }]);
+    expect(await estimates()).toEqual([{ kind: "date", value: eta }]);
+
+    const second = await recover();
+    expect(second.carrierFeeds).toMatchObject({ matched: 0, remaining: 0 });
+  });
+
+  // Read and recorded by the earlier shadowing rule: signals stored, an
+  // in-transit observation without its ETA, and still `uncertain`.
+  it("repairs a feed Email read before its ETA was kept, then leaves the backlog", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const tracking = "100000000402";
+    const { mail, eta } = await feedMail(
+      party.id,
+      "synthetic-feed-read-before",
+      tracking,
+    );
+    await readEmailStructuredSignals(ctx.db, mail);
+    const [row] = await getDb(ctx.db)
+      .select({ shortcode: email.shortcode })
+      .from(email)
+      .where(eq(email.orderMailId, mail.id));
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", row!.shortcode),
+          checksum: mail.rawChecksum,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: null,
+            distinctPackageEvidence: null,
+            carrierId: null,
+            carrierName: "FedEx",
+            trackingNumber: tracking,
+            extraTrackingNumbers: [],
+            purpose: "unknown",
+            observations: [
+              {
+                sourceEventKey: null,
+                kind: "in_transit",
+                time: { kind: "date", value: householdLocalDate() },
+                timeBasis: "notification_received",
+                rawStatus: `Your shipment is on the way ${tracking}`,
+                location: null,
+                carrierId: null,
+                carrierName: "FedEx",
+                trackingNumber: tracking,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(await estimates()).toEqual([]);
+
+    const first = await recover();
+    expect(first.carrierFeeds).toMatchObject({ matched: 1, applied: 1 });
+    expect(await state(mail)).toMatchObject({ classification: "related" });
+    expect(await estimates()).toEqual([{ kind: "date", value: eta }]);
+
+    const second = await recover();
+    expect(second.carrierFeeds).toMatchObject({ matched: 0, remaining: 0 });
+  });
+});
