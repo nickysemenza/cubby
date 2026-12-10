@@ -60,7 +60,7 @@ describe("formatSourceMoney", () => {
     expect(formatSourceMoney(5, "GBP")).toBe("£0.05");
     expect(formatSourceMoney(123456, "CHF")).toBe("CHF 1,234.56");
     expect(formatSourceMoney(999, "CAD")).toBe("CA$9.99");
-    expect(formatSourceMoney(150000, "SEK")).toBe("1,500.00 SEK");
+    expect(formatSourceMoney(150000, "SEK")).toBe("1,500 SEK");
   });
 
   it("leads negative amounts with a minus sign", () => {

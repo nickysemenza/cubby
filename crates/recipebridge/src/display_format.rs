@@ -392,7 +392,8 @@ fn currency_prefix(code: &str) -> Option<&'static str> {
 }
 
 /// Source-currency minor units as display text with the currency's exact
-/// decimals: `€563.50`, `¥1,000`, `-£4.20`, `12.345 KWD`.
+/// decimals: `€563.50`, `¥1,000`, `-£4.20`, `12.345 KWD`. A whole amount drops
+/// its zero fraction (`€563`, `15 SGD`), as USD money does.
 pub fn format_source_money(minor: i64, currency: &str) -> String {
     let code = currency.trim().to_ascii_uppercase();
     let digits = usize::from(currency_minor_digits(&code));
@@ -406,10 +407,11 @@ pub fn format_source_money(minor: i64, currency: &str) -> String {
     };
     let split = padded.len() - digits;
     let whole = group_thousands(&padded[..split]);
-    let amount = if digits == 0 {
+    let fraction = &padded[split..];
+    let amount = if digits == 0 || fraction.bytes().all(|b| b == b'0') {
         whole
     } else {
-        format!("{whole}.{}", &padded[split..])
+        format!("{whole}.{fraction}")
     };
     match currency_prefix(&code) {
         Some(prefix) => format!("{sign}{prefix}{amount}"),

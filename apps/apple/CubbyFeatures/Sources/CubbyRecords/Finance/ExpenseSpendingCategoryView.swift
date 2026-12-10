@@ -53,7 +53,7 @@ struct ExpenseSpendingCategoryView: View {
             ForEach(Array(allocations.enumerated()), id: \.offset) { _, allocation in
                 LabeledContent {
                     if let amount = allocation.amount {
-                        Text(amount.usd).monospacedDigit()
+                        Text(amount.usdColumn).monospacedDigit()
                     } else {
                         Text("Unpriced").foregroundStyle(.secondary)
                     }

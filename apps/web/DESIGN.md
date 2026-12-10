@@ -38,6 +38,7 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 - **Urgency = Terracotta.** `text-urgency` / `bg-urgency-surface` (`#B23E15` / `#F5824E`) marks low-stock countdowns, overdue tasks/cells (`inset 2px` shadow, never shifting cell text), and the telemetry "now" line.
 - **Primary action.** One filled CTA per view (`bg-primary text-primary-foreground hover:bg-primary-hover`): Botanica forest `#1B4332` in Light and Warm Bone `#EFECE4` with `#131210` ink in Warm Dark (distinct from both Positive and Citron). Inline row actions use `outline`/`secondary`. Links are `text-link` blue.
 - **Unconfirmed proposals.** Quiet `1px` tinted border and fill (`border-proposal-border bg-proposal-surface`) with a plain `"Suggested"` label — no rainbow conic borders, no decorative `✦` sparkles.
+- **Whole-dollar money.** Money drops a whole `.00` everywhere it reads as prose or a headline (`$2,270`, `€563`), and keeps fixed cents wherever amounts stack as a digit-aligned column: web table cells (`CurrencyValue` on the table surface, or `formatCurrency(v, 2, { fixedCents: true })`), list rails, and native trailing columns (`ValueFormat.columnCurrency` / `.usdColumn`).
 - **Negative money.** Context-aware: expense credits/refunds use `positive` green in both tables and spend charts; net cash-flow deficits use `destructive` crimson.
 
 ## Component architecture: six owned layers

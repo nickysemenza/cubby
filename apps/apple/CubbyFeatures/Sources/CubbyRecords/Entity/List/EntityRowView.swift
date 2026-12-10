@@ -139,7 +139,7 @@ package struct EntityRowView: View {
             }.min { left, right in
                 (descriptor.field(left.id)?.mobilePriority ?? 0)
                     < (descriptor.field(right.id)?.mobilePriority ?? 0)
-            }
+            }.map { EntityRowPresentation.aligned($0, descriptor: descriptor, row: row) }
         }
         let omitted = Set(
             ["dataQuality", statusKey, subtitle?.id, trailingValue?.id, date?.id].compactMap { $0 }

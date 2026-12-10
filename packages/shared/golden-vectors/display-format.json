@@ -873,31 +873,43 @@
       "minor": 12500,
       "currency": "CHF",
       "minorDigits": 2,
-      "out": "CHF 125.00"
+      "out": "CHF 125"
     },
     {
       "minor": 8800,
       "currency": "CNY",
       "minorDigits": 2,
-      "out": "CN¥88.00"
+      "out": "CN¥88"
     },
     {
       "minor": 250000,
       "currency": "INR",
       "minorDigits": 2,
-      "out": "₹2,500.00"
+      "out": "₹2,500"
     },
     {
       "minor": 1500,
       "currency": "SGD",
       "minorDigits": 2,
-      "out": "15.00 SGD"
+      "out": "15 SGD"
     },
     {
       "minor": 500,
       "currency": "UYI",
       "minorDigits": 0,
       "out": "500 UYI"
+    },
+    {
+      "minor": 56300,
+      "currency": "EUR",
+      "minorDigits": 2,
+      "out": "€563"
+    },
+    {
+      "minor": -12000,
+      "currency": "KWD",
+      "minorDigits": 3,
+      "out": "-12 KWD"
     }
   ],
   "fxRate": [

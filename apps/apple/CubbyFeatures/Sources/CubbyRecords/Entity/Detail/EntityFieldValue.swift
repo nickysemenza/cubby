@@ -46,7 +46,9 @@ package nonisolated enum EntityFieldValue {
         }
     }
 
-    package static func text(in raw: JSONValue, field: FieldDescriptor, surface: String) -> String? {
+    package static func text(
+        in raw: JSONValue, field: FieldDescriptor, surface: String, aligned: Bool = false
+    ) -> String? {
         if field.detailRenderer == .productExternalIds,
             let value = field.surfaceValue(in: raw, surface: surface)
         {
@@ -62,7 +64,7 @@ package nonisolated enum EntityFieldValue {
         // A declared server-composed sentence is the whole detail answer: the structure behind it
         // is never re-worded here, and with no sentence the row is empty.
         if surface == "detail", field.detailLabelPath != nil { return field.detailLabel(in: raw) }
-        let base = text(field.surfaceValue(in: raw, surface: surface), field: field)
+        let base = text(field.surfaceValue(in: raw, surface: surface), field: field, aligned: aligned)
         if surface == "detail",
             let subtext = sourceMoneySubtext(in: raw, field: field, includeRate: true)
         {
@@ -98,7 +100,7 @@ package nonisolated enum EntityFieldValue {
         return parts.joined(separator: " · ")
     }
 
-    package static func text(_ value: JSONValue?, field: FieldDescriptor) -> String? {
+    package static func text(_ value: JSONValue?, field: FieldDescriptor, aligned: Bool = false) -> String? {
         // Presence answers "is there one", as web's `presence` format: absent is a clear "no".
         if field.format == "presence" {
             let present: Bool
@@ -116,7 +118,7 @@ package nonisolated enum EntityFieldValue {
             return dateRange(value, semantics: field.dateRangeSemantics)
         }
         switch field.format {
-        case "currency", "signedCurrency": return money(value)
+        case "currency", "signedCurrency": return money(value, aligned: aligned)
         case "plainDate": return value.stringValue.map { ValueFormat.plainDate($0) }
         case "timestamp": return date(value)
         case "amount": return amount(value)
@@ -204,9 +206,10 @@ package nonisolated enum EntityFieldValue {
         return nil
     }
 
-    package static func money(_ value: JSONValue?) -> String? {
+    /// Money as prose (`$2,270`), or, `aligned` in a digit-aligned column, with fixed cents.
+    package static func money(_ value: JSONValue?, aligned: Bool = false) -> String? {
         guard let amount = number(value) else { return nil }
-        return ValueFormat.currency(amount)
+        return aligned ? ValueFormat.columnCurrency(amount) : ValueFormat.currency(amount)
     }
 
     /// `{ value, unit }` is Cubby's amount shape; a bare number means units. Rendered by the
