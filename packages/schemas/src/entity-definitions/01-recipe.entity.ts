@@ -231,6 +231,7 @@ export const { definition, readSchemas } = defineEntityModel(
         ],
 
         sections: [
+          { kind: "slot", id: "workflow", group: "standalone" },
           {
             kind: "fields",
             id: "identity",
@@ -240,36 +241,20 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "fields",
             id: "overview",
-            title: "Record",
+            title: "Recipe details",
             fields: [
               "meta",
               "yield",
-              "tags",
-              "notes",
+              "servings",
               "isStaple",
               "forkedFromRecipeId",
               "defaultSubstituteIngredientId",
+              "source",
+              "activeMinutes",
+              "createdAt",
+              "updatedAt",
             ],
           },
-          {
-            kind: "fields",
-            id: "servings",
-            title: "Servings",
-            fields: ["servings"],
-          },
-          {
-            kind: "fields",
-            id: "coverage",
-            title: "Coverage and summaries",
-            fields: ["createdAt", "updatedAt", "source", "activeMinutes"],
-          },
-          {
-            kind: "fields",
-            id: "contents",
-            title: "Recipe",
-            fields: ["sections", "totals"],
-          },
-          { kind: "slot", id: "workflow", group: "standalone" },
         ],
       },
       list: {
@@ -399,7 +384,7 @@ export const { definition, readSchemas } = defineEntityModel(
           collection: { key: "value" },
           nullable: true,
           control: { kind: "specialized", renderer: "tag-list" },
-          display: { columnGroup: "Recipe" },
+          display: { columnGroup: "Recipe", detail: false },
           validation: {
             read: rawRecipeTopLevelFields.tags,
             create: recipeTags.nullable().optional(),
@@ -416,7 +401,12 @@ export const { definition, readSchemas } = defineEntityModel(
           // Hidden by default (`listHidden`) but toggleable via the View menu —
           // never actually shown by default before this field went through
           // `createEntityDisplayColumns`.
-          display: { columnGroup: "Recipe", listHidden: true, width: "xl" },
+          display: {
+            columnGroup: "Recipe",
+            listHidden: true,
+            detail: false,
+            width: "xl",
+          },
           validation: {
             read: rawRecipeTopLevelFields.notes,
             create: recipeNotes.nullable().optional(),
@@ -509,8 +499,8 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "json",
           label: "Composition",
           control: { kind: "specialized", renderer: "structured-field" },
-          // The body renders in the workflow slot; this row is the composition summary.
-          display: { detailLabelPath: "compositionLabel" },
+          // The body renders in the workflow slot.
+          display: { detail: false },
           provenance: {
             kind: "relation",
             sources: [{ label: "Recipe sections" }],
@@ -569,7 +559,10 @@ export const { definition, readSchemas } = defineEntityModel(
           storedProjection: true,
           kind: "json",
           nullable: true,
-          display: { list: false, detailLabelPath: "totalsLabel" },
+          display: {
+            list: false,
+            detail: false,
+          },
           explanation: {
             ruleId: "recipe.totals",
             description:
@@ -830,8 +823,14 @@ export const { definition, readSchemas } = defineEntityModel(
           output: false,
         },
         // The same, for the structured detail fields (`display.detailLabelPath`).
-        labelField("compositionLabel", "Recipe sections"),
-        labelField("totalsLabel", "Computed recipe totals"),
+        {
+          ...labelField("compositionLabel", "Recipe sections"),
+          display: { detail: false },
+        },
+        {
+          ...labelField("totalsLabel", "Computed recipe totals"),
+          display: { detail: false },
+        },
       ],
       storage: [
         {
@@ -1602,7 +1601,7 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             id: "recipe_ingredients",
             satisfiedLabel: "Ingredients recorded",
-            placement: { section: "contents" },
+            placement: { section: "workflow" },
             facet: "content",
             label: "Ingredients",
             message: "No ingredient line names a live ingredient.",
@@ -1610,7 +1609,7 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             id: "recipe_instructions",
             satisfiedLabel: "Instructions recorded",
-            placement: { section: "contents" },
+            placement: { section: "workflow" },
             facet: "content",
             label: "Instructions",
             message: "No written instructions are recorded.",

@@ -169,7 +169,11 @@ function FoodDetail({
   return (
     <div className="pb-2">
       <Macros totals={food.totals} />
-      <Disclosure summary="Details and editing" className="mt-2 text-xs">
+      <Disclosure
+        summary="Details and editing"
+        keepFolded
+        className="mt-2 text-xs"
+      >
         <Stack gap="md">
           <Description size="xs">{sourceEstimateDescription(food)}</Description>
           <MealNutritionEstimates totals={food.totals} />
@@ -308,10 +312,26 @@ function NutritionPeople({
                             </span>
                           }
                           trailing={
-                            <FoodAmountReadout
-                              amount={food.amount}
-                              estimate={food}
-                            />
+                            <Row align="center" gap="xs">
+                              <FoodAmountReadout
+                                amount={food.amount}
+                                estimate={food}
+                              />
+                              {(food.sourceKind !== "recipe" ||
+                                recipeEditingAvailable) &&
+                              onEdit ? (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-6 text-muted-foreground hover:text-foreground"
+                                  aria-label={`Edit ${food.name} portion for ${person.eater.name}`}
+                                  onClick={() => onEdit(person, food)}
+                                >
+                                  <PencilIcon className="size-3.5" />
+                                </Button>
+                              ) : null}
+                            </Row>
                           }
                           detail={
                             <FoodDetail
@@ -329,6 +349,7 @@ function NutritionPeople({
                 ))}
                 <Disclosure
                   summary={`All nutrients for ${person.eater.name}`}
+                  keepFolded
                   className="border-t pt-2 text-xs"
                 >
                   <MealNutritionEstimates totals={person.totals} />

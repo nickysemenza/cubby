@@ -1,0 +1,140 @@
+import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
+import { CornersInIcon } from "@phosphor-icons/react/dist/csr/CornersIn";
+import { CornersOutIcon } from "@phosphor-icons/react/dist/csr/CornersOut";
+import { cn } from "cn";
+import type { ReactNode } from "react";
+
+import { Button } from "~/ui/primitives/button";
+
+export interface TreeNodeCellProps {
+  /** Zero-based nesting depth (`row.depth`). */
+  depth: number;
+  /** Whether this node has child rows that can be expanded. */
+  canExpand: boolean;
+  /** Current expanded state (`row.getIsExpanded()`). */
+  isExpanded: boolean;
+  /** Toggles expansion (`row.getToggleExpandedHandler()`). */
+  onToggle: () => void;
+  /** Optional count shown at the trailing edge (e.g. lazy server-tree children). */
+  childCount?: number;
+  /** Dim the node when excluded or already satisfied (e.g. "Already made"). */
+  dimmed?: boolean;
+  /** Reserve the disclosure lane on top-level leaves so sibling branches align. */
+  alignTopLevelLeaves?: boolean;
+  /** Compact prefix inside the node (e.g. kind tag or checkbox). */
+  leading?: ReactNode;
+  /** Inline controls or badges placed immediately after the node content. */
+  trailing?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}
+
+/**
+ * Shared tree-column cell for hierarchical `RTable` views (Meals, Recipes,
+ * Shopping, Product Kits, Locations, Categories). Draws continuous hairline
+ * depth guides, a rotating disclosure chevron, and aligned leaf markers.
+ */
+export function TreeNodeCell({
+  depth,
+  canExpand,
+  isExpanded,
+  onToggle,
+  childCount,
+  dimmed = false,
+  alignTopLevelLeaves = false,
+  leading,
+  trailing,
+  className,
+  children,
+}: TreeNodeCellProps) {
+  const safeDepth = Math.max(0, Math.min(depth, 8));
+  return (
+    <div
+      data-slot="tree-node-cell"
+      data-tree-depth={safeDepth}
+      className={cn(
+        "flex min-w-0 items-center gap-1.5",
+        dimmed && "opacity-55",
+        className,
+      )}
+    >
+      {safeDepth > 0 && (
+        <span
+          aria-hidden="true"
+          className="flex shrink-0 items-stretch self-stretch"
+        >
+          {Array.from({ length: safeDepth }, (_, index) => (
+            <span key={index} className="cubby-tree-guide" />
+          ))}
+        </span>
+      )}
+      {canExpand ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="size-6 shrink-0"
+          aria-expanded={isExpanded}
+          aria-label={isExpanded ? "Collapse" : "Expand"}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          <CaretRightIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 text-muted-foreground transition-transform duration-(--brand-motion-fast) ease-cozy",
+              isExpanded && "rotate-90 text-foreground",
+            )}
+          />
+        </Button>
+      ) : safeDepth > 0 ? (
+        <span aria-hidden="true" className="cubby-tree-leaf-dot" />
+      ) : alignTopLevelLeaves ? (
+        <span aria-hidden="true" className="size-6 shrink-0" />
+      ) : null}
+      {leading}
+      <div className="min-w-0 flex-1">{children}</div>
+      {trailing}
+      {childCount != null && childCount > 0 ? (
+        <span
+          className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+          aria-label={`${childCount} nested`}
+        >
+          {childCount}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Compact Expand all / Collapse all trigger for any recursive `RTable` toolbar.
+ */
+export function TreeExpandAllButton({
+  allExpanded,
+  hasExpandable,
+  onToggleAll,
+  className,
+}: {
+  allExpanded: boolean;
+  hasExpandable: boolean;
+  onToggleAll: () => void;
+  className?: string;
+}) {
+  if (!hasExpandable) return null;
+  const Icon = allExpanded ? CornersInIcon : CornersOutIcon;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      className={className}
+      onClick={onToggleAll}
+    >
+      <Icon aria-hidden="true" className="size-3.5" />
+      {allExpanded ? "Collapse" : "Expand all"}
+    </Button>
+  );
+}

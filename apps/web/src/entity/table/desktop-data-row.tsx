@@ -662,7 +662,26 @@ function DesktopDataRowInner<TItem extends RowData>({
       data-cell-row={rowIndex}
       data-virtual-key={virtualKey}
       data-row-nested={row.depth > 0 ? "" : undefined}
+      data-row-depth={row.depth > 0 ? Math.min(row.depth, 3) : undefined}
       data-state={isSelected && "selected"}
+      onKeyDown={(event) => {
+        if (isInteractiveEventTarget(event.target)) return;
+        if (
+          event.key === "ArrowRight" &&
+          row.getCanExpand() &&
+          !row.getIsExpanded()
+        ) {
+          event.preventDefault();
+          row.toggleExpanded(true);
+        } else if (
+          event.key === "ArrowLeft" &&
+          row.getCanExpand() &&
+          row.getIsExpanded()
+        ) {
+          event.preventDefault();
+          row.toggleExpanded(false);
+        }
+      }}
       // Inspection is independent of batch selection.
       data-current={isCurrent ? "true" : undefined}
       aria-current={isCurrent ? "true" : undefined}

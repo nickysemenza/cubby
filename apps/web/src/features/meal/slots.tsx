@@ -1,12 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type {
+  MealRecipeId,
   MealShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type {
-  MealRecipeOut,
-  ShoppingListDecisionNode,
-} from "@cubby/schemas/meal";
 import {
   contributesToShoppingList,
   MEAL_KIND_LABELS,
@@ -15,10 +12,9 @@ import {
   recipeDecisions,
   type RecipeDecisions,
 } from "@cubby/schemas/recipe-shared";
-import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
+import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
-import type { QueryKey } from "@tanstack/react-query";
+import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -29,69 +25,73 @@ import { DetailAction } from "~/entity/entity-detail/detail-action-bar";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
-import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
-import { Badge } from "~/ui/primitives/badge";
+import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { LoadingLine } from "~/ui/primitives/loading-line";
-import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AddFoodDialog } from "./add-food-dialog";
-import { formatCostEstimate } from "./meal-nutrition";
+import { MealDependencyTree } from "./meal-dependency-tree";
 import { MealNutritionSummary } from "./meal-nutrition-summary";
-import { MealPortionsSection } from "./meal-preparation/meal-portions-section";
 import { PortionSheet } from "./meal-preparation/portion-sheet";
 import { RecipeFoodDialog } from "./meal-preparation/recipe-food-dialog";
 import { useMealPreparationController } from "./meal-preparation/use-meal-preparation-controller";
-import { RecipeDecisionNodesList } from "./recipe-decision-nodes";
-import {
-  formatDecisionBadgeText,
-  summarizeRecipeDecisions,
-} from "./recipe-decision-summary";
+import { buildMealDetailTree } from "./meal-tree-model";
+import { ShoppingMatrix } from "./shopping-matrix";
+import { buildShoppingColumns, buildShoppingRows } from "./shopping-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 type MealDetail = EntityDetailByEntity["meal"];
+type CompositionMode = "tree" | "matrix";
 
-function recipeOrdinal(
-  recipes: MealRecipeOut[],
-  recipeId: string,
-  index: number,
-): number | null {
-  const matches = recipes.filter((recipe) => recipe.recipeId === recipeId);
-  if (matches.length < 2) return null;
-  return (
-    recipes.slice(0, index).filter((recipe) => recipe.recipeId === recipeId)
-      .length + 1
-  );
-}
+const COMPOSITION_MODE_OPTIONS: readonly (PickerOption & {
+  value: CompositionMode;
+})[] = [
+  {
+    value: "tree",
+    label: "Tree",
+    icon: <TreeStructureIcon className="size-3.5" />,
+  },
+  {
+    value: "matrix",
+    label: "Matrix",
+    icon: <GridNineIcon className="size-3.5" />,
+  },
+];
+
+const EMPTY_CHECKED: ReadonlySet<string> = new Set();
 
 /**
- * The meal's recipes with per-row scale/remove, the "Add food" capture and
- * the preparation (portions) workflow those rows open.
+ * The meal's recipes as a recursive `Recipe -> Sub-recipe -> Ingredient` ledger
+ * tree (or inline `Ingredient × Recipe` shopping matrix), with inline scale
+ * steppers, sub-recipe choices, and 1-click portion editing.
  */
 export const MealComposition: DetailSlotComponent<"meal"> = ({
   record: meal,
 }) => {
   const effectiveMealMealKind = fieldValueOf(meal.fields.mealKind);
-
   const mealId = meal.id;
+  const queryClient = useQueryClient();
   const invalidate = useInvalidateMeals();
   const mealKey = entityDetailFor("meal").queryKey(mealId);
+  const [mode, setMode] = useState<CompositionMode>("tree");
+
   const preparation = useMealPreparationController({
     mealId,
     mealDate: meal.date,
     invalidate,
   });
-  const preparationView = preparation.view;
+
   const canPlanChoices =
     meal.recipes.length > 0 &&
     contributesToShoppingList(effectiveMealMealKind ?? "cooked");
+
   const shoppingQuery = useQuery({
     ...mealOperations.getShoppingList.queryOptions({
       from: meal.date,
@@ -100,54 +100,255 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
     }),
     enabled: canPlanChoices,
   });
-  const decisionNodesByMealRecipeId = useMemo(() => {
-    const map = new Map<string, ShoppingListDecisionNode[]>();
-    for (const node of shoppingQuery.data?.decisionNodes ?? []) {
-      if (node.mealId !== mealId) continue;
-      const list = map.get(node.mealRecipeId) ?? [];
-      list.push(node);
-      map.set(node.mealRecipeId, list);
+
+  const patchMeal = (patch: (current: MealDetail) => MealDetail) => {
+    queryClient.setQueryData<MealDetail | null>(mealKey, (current) =>
+      current ? patch(current) : current,
+    );
+  };
+
+  const updateBase = mealOperations.updateRecipe.mutationOptions();
+  const updateRecipe = useMutation({
+    ...updateBase,
+    onMutate: async (variables) => {
+      await queryClient.cancelQueries({ queryKey: mealKey });
+      const previous = queryClient.getQueryData<MealDetail | null>(mealKey);
+      const parsedDecisions =
+        variables.decisions !== undefined
+          ? recipeDecisions.parse(variables.decisions)
+          : undefined;
+      patchMeal((current) => ({
+        ...current,
+        recipes: current.recipes.map((recipe) =>
+          recipe.id === variables.id
+            ? {
+                ...recipe,
+                scale: variables.scale ?? recipe.scale,
+                ...(parsedDecisions !== undefined
+                  ? { decisions: parsedDecisions }
+                  : {}),
+              }
+            : recipe,
+        ),
+      }));
+      return { previous };
+    },
+    onSuccess: (updated) => {
+      queryClient.setQueryData(mealKey, updated);
+    },
+    onError: (error, _variables, context) => {
+      if (context?.previous)
+        queryClient.setQueryData(mealKey, context.previous);
+      showErrorToast(error);
+    },
+    onSettled: invalidate,
+  });
+
+  const removeBase = mealOperations.removeRecipe.mutationOptions();
+  const removeRecipe = useMutation({
+    ...removeBase,
+    onMutate: async (variables) => {
+      await queryClient.cancelQueries({ queryKey: mealKey });
+      const previous = queryClient.getQueryData<MealDetail | null>(mealKey);
+      patchMeal((current) => ({
+        ...current,
+        recipes: current.recipes.filter((recipe) => recipe.id !== variables.id),
+      }));
+      return { previous };
+    },
+    onSuccess: (updated, variables) => {
+      queryClient.setQueryData(mealKey, updated);
+      const removedName =
+        meal.recipes.find((r) => r.id === variables.id)?.recipe.name ??
+        "recipe";
+      toast.success(`Removed ${removedName}`);
+    },
+    onError: (error, _variables, context) => {
+      if (context?.previous)
+        queryClient.setQueryData(mealKey, context.previous);
+      showErrorToast(error);
+    },
+    onSettled: invalidate,
+  });
+
+  const treeRows = useMemo(
+    () =>
+      buildMealDetailTree({
+        mealId,
+        recipes: meal.recipes,
+        shopping: shoppingQuery.data,
+      }),
+    [mealId, meal.recipes, shoppingQuery.data],
+  );
+
+  // Scope the inline ShoppingMatrix strictly to this meal by excluding any
+  // sibling meals planned on the same date.
+  const excludedSiblingMeals = useMemo(() => {
+    const excluded = new Set<string>();
+    for (const m of shoppingQuery.data?.meals ?? []) {
+      if (m.id !== mealId) excluded.add(m.id);
     }
-    return map;
-  }, [shoppingQuery.data?.decisionNodes, mealId]);
+    return excluded;
+  }, [shoppingQuery.data?.meals, mealId]);
+
+  const matrixModel = useMemo(() => {
+    if (!shoppingQuery.data) return null;
+    const mealItems = shoppingQuery.data.items.filter((item) =>
+      item.perMeal.some((c) => c.mealId === mealId),
+    );
+    if (mealItems.length === 0) return null;
+    const rows = buildShoppingRows(mealItems, EMPTY_CHECKED);
+    const { columns, groups } = buildShoppingColumns(
+      { meals: shoppingQuery.data.meals, items: mealItems },
+      excludedSiblingMeals,
+    );
+    const unexpanded = shoppingQuery.data.unexpanded.filter(
+      (u) => u.mealId === mealId,
+    );
+    return { rows, columns, groups, unexpanded };
+  }, [shoppingQuery.data, mealId, excludedSiblingMeals]);
+
+  const leftoverPreparations = useMemo(
+    () =>
+      (preparation.view?.preparations ?? []).filter(
+        (prep) => prep.sourceMeal.id !== mealId,
+      ),
+    [preparation.view?.preparations, mealId],
+  );
+
+  const canShowMatrix = matrixModel != null && matrixModel.columns.length > 0;
+  const effectiveMode: CompositionMode =
+    mode === "matrix" && canShowMatrix ? "matrix" : "tree";
+
+  const toolbarControls = (
+    <Row align="center" gap="xs" wrap>
+      {canShowMatrix ? (
+        <Picker
+          mode="segmented"
+          label="Meal composition view"
+          options={COMPOSITION_MODE_OPTIONS}
+          value={effectiveMode}
+          onValueChange={(next) => {
+            if (next === "tree" || next === "matrix") setMode(next);
+          }}
+        />
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        onClick={preparation.beginAddPreparedPortion}
+      >
+        <PlusIcon className="size-3.5" />
+        Add leftovers
+      </Button>
+    </Row>
+  );
+
   return (
-    <Stack gap="md">
+    <Stack gap="sm">
       <DetailAction>
         <MealActions record={meal} />
       </DetailAction>
-      <Stack gap="sm">
-        {meal.recipes.length === 0 ? (
+
+      {meal.recipes.length === 0 ? (
+        <Row align="center" justify="between" gap="sm" wrap>
           <Description>
             {effectiveMealMealKind === "cooked"
               ? "No recipes yet. Add food when you're ready to plan or log this meal."
               : effectiveMealMealKind === "leftovers"
-                ? "No new recipes. Add leftovers from another meal below."
+                ? "No new recipes. Add leftovers from another meal."
                 : `${MEAL_KIND_LABELS[effectiveMealMealKind ?? "cooked"]} — no recipe required.`}
           </Description>
-        ) : (
-          meal.recipes.map((mr, index) => (
-            <RecipeRow
-              key={mr.id}
-              mr={mr}
-              ordinal={recipeOrdinal(meal.recipes, mr.recipeId, index)}
-              decisionNodes={decisionNodesByMealRecipeId.get(mr.id) ?? []}
-              onOpenPreparation={
-                preparationView
-                  ? (mealRecipeId) =>
-                      preparation.openCurrentPreparation(mealRecipeId)
-                  : undefined
-              }
-              mealKey={mealKey}
-              onChanged={invalidate}
-            />
-          ))
-        )}
-      </Stack>
-      <MealPortionsSection
-        mealId={mealId}
-        onAddPreparedPortion={preparation.beginAddPreparedPortion}
-        onEditPreparation={preparation.openCurrentPreparation}
-      />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={preparation.beginAddPreparedPortion}
+          >
+            <PlusIcon className="size-4" />
+            Add leftovers
+          </Button>
+        </Row>
+      ) : effectiveMode === "matrix" && matrixModel ? (
+        <Stack gap="xs">
+          <Row align="center" justify="end" gap="xs">
+            {toolbarControls}
+          </Row>
+          <ShoppingMatrix
+            rows={matrixModel.rows}
+            columns={matrixModel.columns}
+            groups={matrixModel.groups}
+            unexpanded={matrixModel.unexpanded}
+            excluded={excludedSiblingMeals}
+            onToggleCheck={() => {}}
+          />
+        </Stack>
+      ) : (
+        <MealDependencyTree
+          mode="meal"
+          rows={treeRows}
+          defaultExpanded="roots"
+          isShoppingLoading={canPlanChoices && shoppingQuery.isPending}
+          isPending={updateRecipe.isPending || removeRecipe.isPending}
+          onUpdateScale={(mealRecipeId: MealRecipeId, scale: number) =>
+            updateRecipe.mutate({ id: mealRecipeId, scale })
+          }
+          onUpdateDecisions={(
+            mealRecipeId: MealRecipeId,
+            decisions: RecipeDecisions,
+          ) => updateRecipe.mutate({ id: mealRecipeId, decisions })}
+          onRemoveRecipe={(mealRecipeId: MealRecipeId) =>
+            removeRecipe.mutate({ id: mealRecipeId })
+          }
+          onOpenPreparation={
+            preparation.view
+              ? (mealRecipeId) =>
+                  preparation.openCurrentPreparation(mealRecipeId)
+              : undefined
+          }
+          toolbarEnd={toolbarControls}
+        />
+      )}
+
+      {leftoverPreparations.length > 0 ? (
+        <Panel tone="muted" className="px-3 py-2">
+          <Row align="center" justify="between" gap="sm" wrap>
+            <Row align="center" gap="xs" wrap className="min-w-0 text-xs">
+              <span className="font-medium text-muted-foreground">
+                Leftovers served here:
+              </span>
+              {leftoverPreparations.map((prep) => (
+                <Row
+                  key={prep.mealRecipeId}
+                  align="center"
+                  gap="xs"
+                  className="inline-flex"
+                >
+                  <EntityRefLink
+                    entity="recipe"
+                    id={prep.recipe.id}
+                    name={prep.recipe.name}
+                    bare
+                    className="font-medium"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      preparation.openCurrentPreparation(prep.mealRecipeId)
+                    }
+                  >
+                    Edit portions
+                  </Button>
+                </Row>
+              ))}
+            </Row>
+          </Row>
+        </Panel>
+      ) : null}
+
       <MealPreparationOverlays
         preparation={preparation}
         currentMealId={mealId}
@@ -156,7 +357,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
   );
 };
 
-/** Nutrition by person; editing a recipe's portions opens the preparation sheet. */
+/** Nutrition & portions by person; editing a recipe opens the preparation sheet. */
 export const MealNutrition: DetailSlotComponent<"meal"> = ({
   record: meal,
 }) => {
@@ -259,218 +460,6 @@ function MealPreparationOverlays({
         />
       ) : null}
     </>
-  );
-}
-
-function RecipeRow({
-  mr,
-  ordinal,
-  decisionNodes,
-  onOpenPreparation,
-  mealKey,
-  onChanged,
-}: {
-  mr: MealRecipeOut;
-  ordinal: number | null;
-  decisionNodes: readonly ShoppingListDecisionNode[];
-  onOpenPreparation?: (mealRecipeId: string) => void;
-  mealKey: QueryKey;
-  onChanged: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const [scale, setScale] = useState(String(mr.scale));
-
-  const decisionSummary = useMemo(
-    () => summarizeRecipeDecisions(mr.decisions),
-    [mr.decisions],
-  );
-  const decisionBadge = formatDecisionBadgeText(decisionSummary);
-
-  const patchMeal = (patch: (meal: MealDetail) => MealDetail) => {
-    queryClient.setQueryData<MealDetail | null>(mealKey, (current) =>
-      current ? patch(current) : current,
-    );
-  };
-  const updateBase = mealOperations.updateRecipe.mutationOptions();
-  const updateRecipe = useMutation({
-    ...updateBase,
-    onMutate: async (variables) => {
-      await queryClient.cancelQueries({ queryKey: mealKey });
-      const previous = queryClient.getQueryData<MealDetail | null>(mealKey);
-      const parsedDecisions =
-        variables.decisions !== undefined
-          ? recipeDecisions.parse(variables.decisions)
-          : undefined;
-      patchMeal((meal) => ({
-        ...meal,
-        recipes: meal.recipes.map((recipe) =>
-          recipe.id === variables.id
-            ? {
-                ...recipe,
-                scale: variables.scale ?? recipe.scale,
-                ...(parsedDecisions !== undefined
-                  ? { decisions: parsedDecisions }
-                  : {}),
-              }
-            : recipe,
-        ),
-      }));
-      return { previous };
-    },
-    onSuccess: (updated) => {
-      queryClient.setQueryData(mealKey, updated);
-      const reconciled = updated.recipes.find((recipe) => recipe.id === mr.id);
-      if (reconciled) setScale(String(reconciled.scale));
-    },
-    onError: (error, _variables, context) => {
-      if (context?.previous)
-        queryClient.setQueryData(mealKey, context.previous);
-      setScale(String(mr.scale));
-      showErrorToast(error);
-    },
-    onSettled: onChanged,
-  });
-  const removeBase = mealOperations.removeRecipe.mutationOptions();
-  const removeRecipe = useMutation({
-    ...removeBase,
-    onMutate: async (variables) => {
-      await queryClient.cancelQueries({ queryKey: mealKey });
-      const previous = queryClient.getQueryData<MealDetail | null>(mealKey);
-      patchMeal((meal) => ({
-        ...meal,
-        recipes: meal.recipes.filter((recipe) => recipe.id !== variables.id),
-      }));
-      return { previous };
-    },
-    onSuccess: (updated) => {
-      queryClient.setQueryData(mealKey, updated);
-      toast.success(`Removed ${mr.recipe.name}`);
-    },
-    onError: (error, _variables, context) => {
-      if (context?.previous)
-        queryClient.setQueryData(mealKey, context.previous);
-      showErrorToast(error);
-    },
-    onSettled: onChanged,
-  });
-
-  const commitScale = () => {
-    const next = Number(scale);
-    if (Number.isFinite(next) && next >= 0.01 && next !== mr.scale) {
-      updateRecipe.mutate({ id: mr.id, scale: next });
-    } else {
-      setScale(String(mr.scale)); // reset invalid input
-    }
-  };
-
-  return (
-    <Panel tone="default" className="py-2">
-      <Stack gap="sm">
-        <Row align="center" justify="between" gap="sm">
-          <Row align="center" gap="xs" wrap className="min-w-0 flex-1">
-            <EntityRefLink
-              entity="recipe"
-              id={mr.recipe.id}
-              name={mr.recipe.name}
-            />
-            {ordinal ? (
-              <span className="text-xs text-muted-foreground">· {ordinal}</span>
-            ) : null}
-            {decisionBadge ? (
-              <Badge
-                variant={
-                  decisionSummary.onHandCount === decisionSummary.total
-                    ? "positive"
-                    : "secondary"
-                }
-                size="sm"
-                className="font-sans tracking-normal normal-case"
-              >
-                {decisionBadge}
-              </Badge>
-            ) : null}
-          </Row>
-          {onOpenPreparation ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onOpenPreparation(mr.id)}
-            >
-              Edit portions
-            </Button>
-          ) : null}
-        </Row>
-        {decisionNodes.length > 0 ? (
-          <RecipeDecisionNodesList
-            nodes={decisionNodes}
-            allNodes={decisionNodes}
-            recipeName={mr.recipe.name}
-            isPending={updateRecipe.isPending}
-            onUpdateDecisions={(mealRecipeId, decisions) =>
-              updateRecipe.mutate({ id: mealRecipeId, decisions })
-            }
-          />
-        ) : null}
-        <Disclosure
-          summary="Planning details"
-          meta={decisionBadge || undefined}
-          className="text-xs"
-        >
-          <Row
-            align="center"
-            justify="between"
-            gap="sm"
-            wrap
-            className="border-t pt-2"
-          >
-            <Row align="center" gap="xs">
-              <span className="text-muted-foreground">Recipe scale</span>
-              <NumberInput
-                step={0.25}
-                min={0.01}
-                value={draftNumber(scale)}
-                className="h-9 w-20 text-right tabular-nums"
-                onValueChange={(value) => setScale(numberDraft(value))}
-                onBlur={commitScale}
-                aria-label="Recipe scale"
-              />
-              <span className="text-muted-foreground">×</span>
-            </Row>
-            <Row align="center" gap="sm">
-              <span className="text-muted-foreground tabular-nums">
-                {formatCostEstimate(mr.scaledTotals)}
-              </span>
-              {decisionSummary.total > 0 ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={updateRecipe.isPending}
-                  onClick={() =>
-                    updateRecipe.mutate({ id: mr.id, decisions: {} })
-                  }
-                >
-                  <ArrowCounterClockwiseIcon className="size-4" />
-                  Reset choices
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={`Remove ${mr.recipe.name}`}
-                disabled={removeRecipe.isPending}
-                onClick={() => removeRecipe.mutate({ id: mr.id })}
-              >
-                <TrashIcon className="size-4" />
-                Remove
-              </Button>
-            </Row>
-          </Row>
-        </Disclosure>
-      </Stack>
-    </Panel>
   );
 }
 

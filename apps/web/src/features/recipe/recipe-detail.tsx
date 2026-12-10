@@ -233,6 +233,7 @@ function RecipeViewContent({
   return (
     <RecipeStandardView
       scaledRecipe={scaledRecipe}
+      tree={tree}
       totals={totals}
       ingredientDataItems={ingredientDataItems}
       recipeImages={recipeImages}
@@ -265,6 +266,7 @@ function LoadingRecipeView() {
 
 function RecipeStandardView({
   scaledRecipe,
+  tree,
   totals,
   ingredientDataItems,
   recipeImages,
@@ -285,6 +287,7 @@ function RecipeStandardView({
   useServerCost,
 }: {
   scaledRecipe: RecipeOut;
+  tree: RecipeTreeNode | null;
   totals: CalculateTotalsResult | null;
   ingredientDataItems: RecipeCosting["rows"];
   recipeImages: NonNullable<ReturnType<typeof recipeImagesFor>>;
@@ -323,6 +326,7 @@ function RecipeStandardView({
         ingredients={ingredients}
         ingMap={ingMap ?? undefined}
         costing={costing}
+        tree={tree}
         gaps={totalsGaps}
         recipeShortcode={recipeShortcode}
         nutritionFactor={nutritionFactor}
@@ -851,10 +855,12 @@ const RecipeDetailInner: React.FC<{
   const recipesForCosting = useMemo(() => [scaledRecipe], [scaledRecipe]);
   const { ingMap, recipeMap } = useRecipeCostingData(recipesForData, decisions);
 
-  // The prep view needs every sub-recipe costed as its own root (the
-  // closure-as-roots call) to expand the tree — so gate it on prep mode
-  // to keep the common path on the cheaper single call.
-  const treeEnabled = viewMode === "prep";
+  // Expand the recursive sub-recipe tree in prep mode AND in standard mode
+  // whenever this recipe actually uses sub-recipes, so sub-recipes expand
+  // inline inside the main ingredient RTable.
+  const hasSubRecipes = Object.keys(recipeMap).length > 0;
+  const treeEnabled =
+    viewMode === "prep" || (viewMode === "standard" && hasSubRecipes);
   const { tree, costingById } = useRecipeTree(
     scaledRecipe,
     ingMap,

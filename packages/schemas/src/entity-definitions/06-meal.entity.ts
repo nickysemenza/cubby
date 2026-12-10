@@ -205,18 +205,6 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         sections: [
           {
-            kind: "fields",
-            id: "overview",
-            title: "Record",
-            fields: ["date", "name", "sortOrder", "mealType", "mealKind"],
-          },
-          {
-            kind: "fields",
-            id: "coverage",
-            title: "Coverage and summaries",
-            fields: ["recipeNames", "createdAt", "updatedAt"],
-          },
-          {
             kind: "slot",
             id: "composition",
             title: "Recipes",
@@ -225,8 +213,14 @@ export const { definition, readSchemas } = defineEntityModel(
           {
             kind: "slot",
             id: "nutrition",
-            title: "Nutrition",
+            title: "Portions & nutrition",
             explanationField: "totals",
+          },
+          {
+            kind: "fields",
+            id: "overview",
+            title: "Meal details",
+            fields: ["date", "mealType", "mealKind", "createdAt", "updatedAt"],
           },
         ],
       },
@@ -290,7 +284,7 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "text",
           nullable: true,
           control: { kind: "text", placeholder: "Meal name (optional)" },
-          display: {},
+          display: { list: false, detail: false },
           validation: optionalVal(z.string().nullable()),
         },
         {
@@ -299,7 +293,7 @@ export const { definition, readSchemas } = defineEntityModel(
           kind: "number",
           nullable: true,
           control: { kind: "number" },
-          display: { columnGroup: "Meal" },
+          display: { columnGroup: "Meal", listHidden: true, detail: false },
           validation: optionalVal(z.number().int().nullable()),
         },
         {
@@ -537,7 +531,7 @@ Rules:
           // show what the meal is without decoding the composition.
           key: "recipeNames",
           kind: "text-array",
-          display: { list: false },
+          display: { list: false, detail: false },
           provenance: {
             kind: "derived",
             sources: [{ entity: "recipe", relation: "recipes" }],

@@ -1,9 +1,10 @@
 import type {
   ColumnFiltersState,
   ColumnVisibilityState,
+  ExpandedState,
   OnChangeFn,
-  RowSelectionState,
   RowData,
+  RowSelectionState,
 } from "@tanstack/react-table";
 import { useMemo } from "react";
 
@@ -15,11 +16,15 @@ import {
   useCubbyTable,
 } from "./table-features";
 
-/** A bounded list: client filtering/sorting, shared layout, no URL ownership. */
+/** A bounded list or recursive tree: client filtering/sorting, shared layout, no URL ownership. */
 export function useLocalTable<T extends RowData>({
   rows,
   columns,
   getRowId,
+  getSubRows,
+  expanded,
+  onExpandedChange,
+  initialExpanded,
   search,
   columnFilters,
   onColumnFiltersChange,
@@ -31,6 +36,10 @@ export function useLocalTable<T extends RowData>({
   rows: readonly T[];
   columns: CubbyColumnCollection<T>;
   getRowId: (row: T) => string;
+  getSubRows?: (row: T) => T[] | undefined;
+  expanded?: ExpandedState;
+  onExpandedChange?: OnChangeFn<ExpandedState>;
+  initialExpanded?: ExpandedState;
   search?: { text: (row: T) => string; placeholder: string };
   columnFilters?: ColumnFiltersState;
   onColumnFiltersChange?: OnChangeFn<ColumnFiltersState>;
@@ -80,6 +89,13 @@ export function useLocalTable<T extends RowData>({
     data,
     columns: tableColumns,
     getRowId,
+    ...(getSubRows
+      ? {
+          getSubRows,
+          filterFromLeafRows: true,
+          paginateExpandedRows: false,
+        }
+      : {}),
     enableRowSelection: Boolean(selection),
     meta: {
       defaultLayout,
@@ -91,14 +107,17 @@ export function useLocalTable<T extends RowData>({
       columnOrder: defaultLayout.columnOrder,
       columnPinning: defaultLayout.columnPinning,
       columnVisibility: defaultLayout.columnVisibility,
+      ...(initialExpanded !== undefined ? { expanded: initialExpanded } : {}),
     },
     state: {
       ...(columnFilters ? { columnFilters } : {}),
       ...(selection ? { rowSelection: selection.rowSelection } : {}),
+      ...(expanded !== undefined ? { expanded } : {}),
     },
     ...(selection
       ? { onRowSelectionChange: selection.onRowSelectionChange }
       : {}),
     ...(onColumnFiltersChange ? { onColumnFiltersChange } : {}),
+    ...(onExpandedChange ? { onExpandedChange } : {}),
   });
 }

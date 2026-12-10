@@ -1,5 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { hasKnownEstimate } from "@cubby/schemas/nutrition";
+import {
+  hasKnownEstimate,
+  type MeasureEstimate,
+} from "@cubby/schemas/nutrition";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -10,7 +13,11 @@ import {
 } from "~/entity/presentation/recipe-utils";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { scaleEstimate } from "~/lib/nutrition-estimates";
-import { estimateStatusText, formatEstimate } from "~/lib/nutrition-format";
+import {
+  compactCostText,
+  compactEstimateText,
+  estimateStatusText,
+} from "~/lib/nutrition-format";
 import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -112,31 +119,42 @@ const estimateColumn =
                   />
                 );
               const perItem = getServingBasis(recipe);
-              // A flex gap plus a visible separator keep the total and the
-              // per-serving figure apart in every cell layout and in the
-              // cell's text ("$12.40 · $3.10 ea", never "$12.40$3.10 ea").
+              const fullLabel = fieldValueOf(recipe.fields[labelKey]);
+              const coverageNote = hasKnownEstimate(estimate)
+                ? `${estimate.coverage.covered}/${estimate.coverage.total} ingredient rows covered`
+                : undefined;
+              const tooltip = [fullLabel, coverageNote]
+                .filter(Boolean)
+                .join(" · ");
+              const formatCompact = (value: MeasureEstimate) =>
+                metric === "cost"
+                  ? compactCostText(value)
+                  : compactEstimateText(value, "kcal");
+              const primaryText = formatCompact(estimate);
+              const perText =
+                perItem && hasKnownEstimate(estimate)
+                  ? formatCompact(scaleEstimate(estimate, 1 / perItem.divisor))
+                  : null;
               return (
-                <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
-                  <span
-                    title={
-                      hasKnownEstimate(estimate)
-                        ? `${estimate.coverage.covered}/${estimate.coverage.total} ingredient rows covered`
-                        : undefined
-                    }
-                  >
-                    {fieldValueOf(recipe.fields[labelKey])}
+                <span
+                  className="inline-flex items-baseline gap-1 font-mono whitespace-nowrap tabular-nums"
+                  title={tooltip || undefined}
+                >
+                  <span>
+                    {primaryText}
+                    {metric === "kcal" ? (
+                      <span className="ml-0.5 text-2xs font-normal text-muted-foreground">
+                        kcal
+                      </span>
+                    ) : null}
                   </span>
-                  {perItem && hasKnownEstimate(estimate) && (
+                  {perText && perItem ? (
                     <span className="text-2xs text-muted-foreground">
                       <span aria-hidden>· </span>
-                      {formatEstimate(
-                        scaleEstimate(estimate, 1 / perItem.divisor),
-                        metric,
-                        metric === "kcal" ? "kcal" : undefined,
-                      )}{" "}
+                      {perText}
                       {perUnitSuffix(perItem.noun, { short: true })}
                     </span>
-                  )}
+                  ) : null}
                 </span>
               );
             },
