@@ -13,11 +13,15 @@ import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
 import {
+  EXPECTED_LABEL,
+  labelledDay,
+} from "../repo/gmail/carrier-email-parsers";
+import {
   extractMailKeys,
   hasUnrecognisedTracking,
 } from "../repo/mail-rule-evidence";
 import {
-  carrierNotice,
+  carrierNotices,
   decideMailByRule,
   mailLifecycleEvent,
   type MailRuleEvidence,
@@ -294,9 +298,14 @@ describe("mail import rule", () => {
   });
 });
 
-describe("carrierNotice", () => {
+describe("carrierNotices", () => {
   const notice = (sender: string, subject: string, text = subject) =>
-    carrierNotice({ sender, subject, text, notificationDay: "2026-03-20" });
+    carrierNotices({
+      sender,
+      subject,
+      text,
+      notificationDay: "2026-03-20",
+    })[0] ?? null;
   const usps = "USPS <auto-reply@usps.com>";
   const fedex = "FedEx Tracking <TrackingUpdates@fedex.com>";
   const number = "9400111111111111111111";
@@ -355,5 +364,97 @@ describe("carrierNotice", () => {
         "No number here",
       ),
     ).toBeNull();
+  });
+});
+
+describe("USPS Informed Delivery digests", () => {
+  const sender =
+    "USPS Informed Delivery <USPSInformeddelivery@email.informeddelivery.usps.com>";
+  const today = "9400111111111111111101";
+  const soon = "9400111111111111111102";
+  const awaiting = "9400111111111111111103";
+  const outbound = "9400111111111111111104";
+  const digest = (text: string) =>
+    carrierNotices({
+      sender,
+      subject: "Your Daily Digest",
+      text,
+      notificationDay: "2026-03-20",
+    });
+
+  it("settles every package of a multi-package digest by its section", () => {
+    const notices = digest(
+      [
+        "YOUR MAIL",
+        "Expected Today: 2 mailpieces",
+        "PACKAGES",
+        "Expected Today",
+        `From: Synthetic Shop ${today}`,
+        "Expected 1-2 Days",
+        `From: Synthetic Outfitter ${soon}`,
+        "Awaiting From Sender",
+        `From: Synthetic Market ${awaiting}`,
+        "Outbound",
+        `To: Synthetic Friend ${outbound}`,
+      ].join("\n"),
+    );
+    expect(notices).toEqual([
+      expect.objectContaining({
+        trackingNumber: today,
+        kind: "delivered",
+        timeBasis: "estimate",
+        day: "2026-03-20",
+        rawStatus: "USPS Informed Delivery: Expected Today",
+      }),
+      expect.objectContaining({
+        trackingNumber: soon,
+        kind: "in_transit",
+        timeBasis: "notification_received",
+        rawStatus: "USPS Informed Delivery: Expected 1-2 Days",
+      }),
+      expect.objectContaining({
+        trackingNumber: awaiting,
+        kind: "label_created",
+        rawStatus: "USPS Informed Delivery: Awaiting From Sender",
+      }),
+    ]);
+    expect(notices.some((one) => one.trackingNumber === outbound)).toBe(false);
+  });
+
+  it("never reads Expected Today as a delivery", () => {
+    const [only] = digest(`PACKAGES\nExpected Today\n${today}`);
+    expect(only).toMatchObject({ kind: "delivered", timeBasis: "estimate" });
+  });
+
+  it("states nothing for a letter-only digest", () => {
+    expect(
+      digest("YOUR MAIL\nExpected Today: 3 mailpieces\nScanned letters below."),
+    ).toEqual([]);
+  });
+
+  it("reads auto-reply@tracking.usps.com as the USPS feed", () => {
+    expect(
+      carrierNotices({
+        sender: "USPS <auto-reply@tracking.usps.com>",
+        subject: "USPS Tracking update",
+        text: `Your item ${today} is in transit to the next facility.`,
+        notificationDay: "2026-03-20",
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        carrierName: "USPS",
+        trackingNumber: today,
+        kind: "in_transit",
+      }),
+    ]);
+  });
+
+  it("reads an Arrives day as the expected delivery", () => {
+    expect(labelledDay("Arrives Dec 11", EXPECTED_LABEL, "2026-12-08")).toBe(
+      "2026-12-11",
+    );
+    expect(
+      labelledDay("Arriving on Friday, Dec 11", EXPECTED_LABEL, "2026-12-08"),
+    ).toBe("2026-12-11");
   });
 });

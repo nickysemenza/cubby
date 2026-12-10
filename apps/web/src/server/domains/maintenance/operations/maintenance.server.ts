@@ -14,7 +14,7 @@ import {
   launchMaintenanceRun,
   readMaintenanceStatus,
 } from "~/server/domains/maintenance/service/maintenance.service";
-import { recoverMailTracking } from "~/server/domains/purchase-import/repo/mail-tracking-recovery";
+import { recoverMailTracking } from "~/server/domains/purchase-import/operations/recover-mail-tracking";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import type { DurableSqlOperation } from "~/server/durable-sql-rpc";
 import { createAppError } from "~/server/errors/app-error";

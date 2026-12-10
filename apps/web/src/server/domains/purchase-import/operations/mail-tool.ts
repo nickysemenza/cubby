@@ -55,7 +55,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import {
@@ -174,7 +174,7 @@ import {
 } from "../repo/purchaser-evidence";
 import { ingestGmailMessages } from "../service/gmail/ingest";
 import { prepareMailFinancialEvent } from "../service/mail-financial-event";
-import { carrierNotice, decideMailByRule } from "../service/mail-import-rule";
+import { carrierNotices, decideMailByRule } from "../service/mail-import-rule";
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import {
   attachmentEvidenceFingerprint,
@@ -1626,7 +1626,7 @@ async function assertRetainedCarrierShipment(
     retainedAttachments: await countRetainedMailAttachments(db, mail.id),
     candidates: [],
     orderKeys: keys.orderKeys,
-    carrierNotice: carrierNotice({
+    carrierNotices: carrierNotices({
       sender: mail.sender,
       subject: mail.subject,
       text,
@@ -1636,16 +1636,21 @@ async function assertRetainedCarrierShipment(
         : null,
     }),
   });
-  const tracking =
+  // A multi-package digest completes on any one of its captured parcels.
+  const tracking = new Set(
     notice.kind === "package_notice"
-      ? trackingIdentityNumber(notice.notice.trackingNumber)
-      : null;
+      ? notice.notices.map((one) => trackingIdentityNumber(one.trackingNumber))
+      : [],
+  );
+  const guarded =
+    notice.kind === "package_notice" &&
+    notice.notices.some((one) => one.identityGuard === "exclude_rivals");
   if (
     notice.kind !== "package_notice" ||
     content.truncated ||
     content.nextByteOffset !== null ||
-    keys.orderKeys.some((key) => trackingIdentityNumber(key) !== tracking) ||
-    keys.trackingKeys.some((key) => key.number !== tracking)
+    keys.orderKeys.some((key) => !tracking.has(trackingIdentityNumber(key))) ||
+    keys.trackingKeys.some((key) => !tracking.has(key.number))
   )
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -1673,13 +1678,13 @@ async function assertRetainedCarrierShipment(
       and(
         eq(shipment.shortcode, shipmentCode),
         notDeleted(shipment),
-        sql`shipment_tracking_key(${shipment.trackingNumber}) = ${tracking}`,
-        notice.notice.identityGuard === "exclude_rivals"
+        sql`shipment_tracking_key(${shipment.trackingNumber}) = ANY(${textArrayParam([...tracking])})`,
+        guarded
           ? sql`NOT EXISTS (
               SELECT 1 FROM shipment_identity_window(${shipment.id}) w
               CROSS JOIN LATERAL shipment_identity_candidates(
                 (SELECT jsonb_agg(ref) FROM jsonb_array_elements(shipment_tracking_refs(${shipment.id})) ref
-                  WHERE ref->>'trackingNumber' = ${tracking}),
+                  WHERE ref->>'trackingNumber' = shipment_tracking_key(${shipment.trackingNumber})),
                 w.first_day, w.last_day
               ) rival
               WHERE rival.id <> ${shipment.id} AND NOT rival.carrier_conflict

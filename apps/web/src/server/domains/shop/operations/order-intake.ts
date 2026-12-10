@@ -44,10 +44,7 @@ import {
   entityExternalId,
   expense,
   financialTransactionAllocation,
-  product,
   purchase,
-  shipment,
-  shipmentItem,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -72,6 +69,7 @@ import {
 import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -84,6 +82,7 @@ import {
   shopShipmentLineItems,
 } from "../policy/shipments";
 import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
+import { attachShopParcelItems } from "../repo/shop-parcel-items";
 
 async function orderVendor(
   db: Database,
@@ -586,6 +585,76 @@ async function healUnlinkedShopLines(
   }
 }
 
+/**
+ * The ShopOrder's own provenance: a create entry for a new order, and an
+ * update entry when a sync moves its status, delivery status or linked
+ * Purchase (named by shortcode).
+ */
+async function auditShopOrderIntake(
+  tx: Database,
+  actor: ActorContext,
+  previous:
+    | Pick<
+        typeof shopOrder.$inferSelect,
+        "status" | "deliveryStatus" | "linkedPurchaseId"
+      >
+    | undefined,
+  shopOrderId: ShopOrderId,
+) {
+  const q = getDb(tx);
+  const [current] = await q
+    .select({
+      status: shopOrder.status,
+      deliveryStatus: shopOrder.deliveryStatus,
+      linkedPurchaseId: shopOrder.linkedPurchaseId,
+    })
+    .from(shopOrder)
+    .where(eq(shopOrder.id, shopOrderId))
+    .limit(1);
+  if (!current) return;
+  if (!previous) {
+    await logAuditEntry(tx, actor, {
+      entityKind: "shopOrder",
+      entityId: shopOrderId,
+      action: "create",
+    });
+    return;
+  }
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  if (previous.status !== current.status)
+    changes.status = { from: previous.status, to: current.status };
+  if (previous.deliveryStatus !== current.deliveryStatus)
+    changes.deliveryStatus = {
+      from: previous.deliveryStatus,
+      to: current.deliveryStatus,
+    };
+  if (previous.linkedPurchaseId !== current.linkedPurchaseId) {
+    const ids = [previous.linkedPurchaseId, current.linkedPurchaseId].flatMap(
+      (id) => (id ? [parseEntityId("purchase", id)] : []),
+    );
+    const codes = new Map<string, string>(
+      (
+        await q
+          .select({ id: purchase.id, shortcode: purchase.shortcode })
+          .from(purchase)
+          .where(inArray(purchase.id, ids))
+      ).map((row) => [row.id, row.shortcode]),
+    );
+    const code = (id: string | null) => (id ? (codes.get(id) ?? id) : null);
+    changes.linkedPurchaseId = {
+      from: code(previous.linkedPurchaseId),
+      to: code(current.linkedPurchaseId),
+    };
+  }
+  if (!Object.keys(changes).length) return;
+  await logAuditEntry(tx, actor, {
+    entityKind: "shopOrder",
+    entityId: shopOrderId,
+    action: "update",
+    changes,
+  });
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -845,106 +914,15 @@ export function intakeShopOrder(
         shopOrderIds: [saved.id],
       });
     }
+    await auditShopOrderIntake(
+      tx,
+      actorInRun(actor, runId),
+      previous,
+      saved.id,
+    );
     await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { purchaseId: shipmentPurchaseId };
   });
-}
-
-/**
- * Seed a Shop parcel's ShipmentItems from its fulfillment line items, matched
- * by Shopify variant identity, else by the linked Purchase's line names. A
- * Shipment whose items a member (or an earlier sync) already set is left alone.
- */
-async function attachShopParcelItems(
-  db: Database,
-  input: {
-    shipmentCode: string;
-    purchaseId: PurchaseId | null;
-    items: readonly {
-      variantId: string | null;
-      title: string | null;
-      quantity: number | null;
-    }[];
-  },
-) {
-  const q = getDb(db);
-  const [target] = await q
-    .select({ id: shipment.id })
-    .from(shipment)
-    .where(
-      and(eq(shipment.shortcode, input.shipmentCode), notDeleted(shipment)),
-    )
-    .limit(1);
-  if (!target) return;
-  const [existing] = await q
-    .select({ id: shipmentItem.id })
-    .from(shipmentItem)
-    .where(eq(shipmentItem.shipmentId, target.id))
-    .limit(1);
-  if (existing) return;
-  const lines = input.purchaseId
-    ? await q
-        .select({
-          id: expense.id,
-          productId: expense.productId,
-          name: expense.name,
-          productName: product.name,
-        })
-        .from(expense)
-        .leftJoin(
-          product,
-          and(eq(product.id, expense.productId), notDeleted(product)),
-        )
-        .where(
-          and(eq(expense.purchaseId, input.purchaseId), notDeleted(expense)),
-        )
-    : [];
-  const variantIds = input.items.flatMap((item) =>
-    item.variantId ? [item.variantId] : [],
-  );
-  const variants = variantIds.length
-    ? await q
-        .select({
-          variantId: entityExternalId.externalId,
-          productId: entityExternalId.entityId,
-        })
-        .from(entityExternalId)
-        .where(
-          and(
-            eq(entityExternalId.entityKind, "product"),
-            inArray(entityExternalId.externalId, variantIds),
-            notDeleted(entityExternalId),
-          ),
-        )
-    : [];
-  const same = (a: string | null | undefined, b: string | null) =>
-    !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
-  const rows = new Map<string, typeof shipmentItem.$inferInsert>();
-  for (const item of input.items) {
-    const variantProduct = variants.find(
-      (row) => row.variantId === item.variantId,
-    )?.productId;
-    const line =
-      lines.find((row) => variantProduct && row.productId === variantProduct) ??
-      lines.find(
-        (row) =>
-          row.productId &&
-          (same(row.name, item.title) || same(row.productName, item.title)),
-      );
-    const productId = variantProduct ?? line?.productId;
-    if (!productId || rows.has(productId)) continue;
-    rows.set(productId, {
-      shipmentId: target.id,
-      productId: parseEntityId("product", productId),
-      expenseId: line ? parseEntityId("expense", line.id) : null,
-      quantity: item.quantity,
-    });
-  }
-  if (rows.size)
-    await q
-      .insert(shipmentItem)
-      .values([...rows.values()])
-      .onConflictDoNothing();
 }
 
 async function resolveRelinkPurchaseForShopOrder(

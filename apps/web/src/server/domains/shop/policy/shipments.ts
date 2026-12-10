@@ -123,11 +123,39 @@ const lineItemFields = z.object({
     .nullish(),
 });
 
-/** Parcel contents per tracking number from `fulfillment.events[].line_items`. */
+type LineItemFields = z.infer<typeof lineItemFields>;
+
+const VARIANT_GID = "gid://shopify/ProductVariant/";
+
+const lineVariantId = (fields: LineItemFields): string | null => {
+  const id = fields.item?.id ?? fields.variant_id ?? fields.id ?? null;
+  return id?.startsWith(VARIANT_GID) ? id : null;
+};
+
+const lineTitle = (fields: LineItemFields): string | null =>
+  fields.item?.title ?? fields.title ?? fields.name ?? null;
+
+/** The order's own line items by their line id, which a parcel line names. */
+function orderLinesById(raw: ShopRecord): Map<string, LineItemFields> {
+  const lines = z.array(z.unknown()).safeParse(raw.line_items).data ?? [];
+  const byId = new Map<string, LineItemFields>();
+  for (const line of lines) {
+    const fields = lineItemFields.safeParse(line).data;
+    if (fields?.id) byId.set(fields.id, fields);
+  }
+  return byId;
+}
+
+/**
+ * Parcel contents per tracking number from `fulfillment.events[].line_items`.
+ * A parcel line often carries only `{ id, quantity }`; its title and variant
+ * then come from the order's top-level `line_items` entry with that id.
+ */
 export function shopShipmentLineItems(raw: ShopRecord) {
   const fulfillment = z
     .object({ events: z.array(z.unknown()).nullish() })
     .safeParse(raw.fulfillment).data;
+  const orderLines = orderLinesById(raw);
   const byTracking = new Map<
     string,
     {
@@ -146,10 +174,11 @@ export function shopShipmentLineItems(raw: ShopRecord) {
     for (const line of event.line_items) {
       const fields = lineItemFields.safeParse(line).data;
       if (!fields) continue;
-      const id = fields.item?.id ?? fields.variant_id ?? fields.id ?? null;
+      const order = fields.id ? orderLines.get(fields.id) : undefined;
       items.push({
-        variantId: id?.startsWith("gid://shopify/ProductVariant/") ? id : null,
-        title: fields.item?.title ?? fields.title ?? fields.name ?? null,
+        variantId:
+          lineVariantId(fields) ?? (order ? lineVariantId(order) : null),
+        title: lineTitle(fields) ?? (order ? lineTitle(order) : null),
         quantity:
           typeof fields.quantity === "number"
             ? fields.quantity

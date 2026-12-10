@@ -76,7 +76,7 @@ export const maintenanceContract = defineContract(
     }),
     recoverMailTracking: mutation({
       description:
-        "Recover mail-derived tracking: settle unrelated Emails stuck pending, fill missing Shipment carriers from recognized tracking numbers, and return recent unsettled Emails to discovery with a fresh admission budget. dryRun (default true) only counts; rerun while any step reports remaining.",
+        "Recover mail-derived tracking: settle unrelated Emails stuck pending, fill missing Shipment carriers from recognized tracking numbers or the one carrier family their observations name, and return recent unsettled Emails to discovery with a fresh admission budget. Opt-in steps: backfillShopItems seeds ShipmentItems from linked Shop orders' parcel lines, refreshStaleShipmentSnapshots re-derives Shipments whose event summary or quality predates their evidence, and reprocessCarrierFeeds re-reads carrier-feed Emails without structured signals and records their parcels. dryRun (default true) only counts; rerun while any step reports remaining.",
       input: recoverMailTrackingInputSchema,
       output: recoverMailTrackingOutSchema,
       invalidates: ["maintenance", "email", "shipment"],

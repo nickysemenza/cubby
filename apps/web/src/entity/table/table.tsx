@@ -105,14 +105,25 @@ const tableChromeVariant = (embedded: boolean): "page" | "embedded" =>
 
 function desktopPaneStyle({
   embedded,
+  fillViewport,
   paneMaxHeight,
   entity,
 }: {
   embedded: boolean;
+  fillViewport: boolean;
   paneMaxHeight: number | null;
   entity?: Entity;
 }): DesktopPaneStyle {
   const style: DesktopPaneStyle = {};
+  if (embedded && fillViewport) {
+    // A relation table alone on its tab grows down to the viewport's bottom
+    // edge; it sets no height, so a short table stays compact.
+    style.maxHeight =
+      paneMaxHeight === null ? "calc(100dvh - 14rem)" : `${paneMaxHeight}px`;
+    if (entity && isBrowserRoutedEntity(entity))
+      style["--row-accent"] = entities[entity].color.accent;
+    return style;
+  }
   // Match the virtualizer's initial estimate so the first layout cannot mount
   // the whole page and request more rows before the pane is measured.
   const height =
@@ -228,6 +239,11 @@ export interface RTableProps<TItem extends RowData> {
    * would hold no embedded controls or useful navigation.
    */
   embedded?: boolean;
+  /**
+   * An `embedded` table that is its tab's only content: its pane may grow to
+   * the viewport's bottom edge instead of the stacked 60vh cap.
+   */
+  fillViewport?: boolean;
   /**
    * Keep the column-visibility menu (and therefore the toolbar) on an
    * `embedded` table. Opt-in: it only earns its row of chrome when the table
@@ -851,6 +867,7 @@ function DesktopTableView<TItem extends RowData>({
   controller,
   entity,
   embedded = false,
+  fillViewport = false,
   desktopInspector,
   externalToolbar,
   desktopToolbar,
@@ -869,6 +886,7 @@ function DesktopTableView<TItem extends RowData>({
   | "error"
   | "entity"
   | "embedded"
+  | "fillViewport"
   | "desktopInspector"
   | "infiniteScroll"
   | "timing"
@@ -901,6 +919,7 @@ function DesktopTableView<TItem extends RowData>({
 
   const paneStyle = desktopPaneStyle({
     embedded,
+    fillViewport,
     paneMaxHeight,
     entity,
   });
@@ -1110,6 +1129,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     nestToggle,
     verticalAlign = "middle",
     embedded = false,
+    fillViewport = false,
     showColumnMenu = false,
     toolbarMode = "auto",
     emptyState,
@@ -1236,6 +1256,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             controller={controller}
             entity={entity}
             embedded={embedded}
+            fillViewport={fillViewport}
             desktopInspector={
               desktopInspector ? (
                 <TableRowStepContext.Provider value={stepRow}>

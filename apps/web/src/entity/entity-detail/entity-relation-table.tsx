@@ -515,6 +515,9 @@ function LiveEntityRelationTable({
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const { target } = plan;
+  // Alone on its own detail tab, the table fills the viewport; stacked on
+  // Overview or All it keeps the compact cap.
+  const fillViewport = useBand()?.solo === true;
   const queryClient = useQueryClient();
   useEntityMetadata(target);
   const readProjection = useMemo(() => relationReadProjection(plan), [plan]);
@@ -757,6 +760,7 @@ function LiveEntityRelationTable({
                 mode="embedded"
                 toolbarMode="none"
                 ariaLabel={title}
+                fillViewport={fillViewport}
               />
             </ListQueryProvider>
           </EvidenceContext.Provider>

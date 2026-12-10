@@ -1,32 +1,42 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
-import type {
-  RecoverMailTrackingInput,
-  RecoverMailTrackingOut,
-} from "@cubby/schemas/maintenance";
+import type { RecoverMailTrackingInput } from "@cubby/schemas/maintenance";
+import type { RecordShipmentEvidenceInput } from "@cubby/schemas/shipment-evidence";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
 
+import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, shipment } from "~/server/db/schema";
 import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
-import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
+import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { resolveCarrierName } from "~/server/domains/shipment/repo/carrier-evidence";
 import {
+  carrierFamilyName,
   carrierFromNumber,
   normalizeTrackingNumber,
+  trackingIdentityNumber,
 } from "~/server/domains/shipment/repo/carrier-recognition";
+import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
 import { CARRIER_FIELD } from "~/server/domains/shipment/repo/packet-gaps";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
+import { shopShipmentLineItems } from "~/server/domains/shop/policy/shipments";
+import { attachShopParcelItems } from "~/server/domains/shop/repo/shop-parcel-items";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
+
+import { mailReadContent } from "./gmail/read-content";
+import { readEmailStructuredSignals } from "./mail-rule-evidence";
 
 const QUOTE_PROOF_EXCEPTION =
   "Isolated classification exception: A quote could not be verified against this Email.";
 
 /** Settle-or-skip pages are re-read each call, so `remaining` is the backlog after it. */
-const step = (matched: number, applied: number, total: number) => ({
+export const step = (matched: number, applied: number, total: number) => ({
   matched,
   applied,
   remaining: Math.max(total - applied, 0),
@@ -37,7 +47,7 @@ const step = (matched: number, applied: number, total: number) => ({
  * that transition (`reconcile-email.ts`), so each one reconciles rather than
  * having its status written here.
  */
-async function drainUnrelatedPending(
+export async function drainUnrelatedPending(
   db: Database,
   input: RecoverMailTrackingInput,
 ) {
@@ -68,10 +78,42 @@ async function drainUnrelatedPending(
 }
 
 /**
- * A Shipment without a carrier whose tracking number alone names one takes
- * that carrier's Vendor. A member's carrier decision (set or cleared) wins.
+ * The one carrier family every carrier name a Shipment's current observations
+ * state canonicalizes to, by Shipment; a Shipment whose names disagree or
+ * name no known family is left out.
  */
-async function recognizeShipmentCarriers(
+async function observedCarrierFamilies(
+  db: Database,
+  shipmentIds: readonly string[],
+) {
+  const families = new Map<string, string>();
+  if (!shipmentIds.length) return families;
+  const rows = z
+    .array(z.object({ shipmentId: z.string(), names: z.array(z.string()) }))
+    .parse(
+      await getDb(db).execute(
+        sql`SELECT o."shipmentId"::text AS "shipmentId", array_agg(DISTINCT o.event->>'carrierName') AS names
+        FROM "ShipmentObservation" o
+        WHERE o."shipmentId" = ANY(${uuidArrayParam(shipmentIds)}) AND o."supersededById" IS NULL
+          AND nullif(trim(o.event->>'carrierName'), '') IS NOT NULL
+        GROUP BY o."shipmentId"`,
+        "objects",
+      ),
+    );
+  for (const row of rows) {
+    const named = new Set(row.names.map(carrierFamilyName));
+    const [family, ...others] = named;
+    if (family && !others.length) families.set(row.shipmentId, family);
+  }
+  return families;
+}
+
+/**
+ * A Shipment without a carrier takes the Vendor of the carrier its tracking
+ * number's format proves, else of the one carrier family all its current
+ * observations name. A member's carrier decision (set or cleared) wins.
+ */
+export async function recognizeShipmentCarriers(
   db: Database,
   input: RecoverMailTrackingInput,
 ) {
@@ -96,11 +138,20 @@ async function recognizeShipmentCarriers(
     id: typeof shipment.$inferSelect.id;
     carrierId: NonNullable<typeof shipment.$inferSelect.carrierId>;
   }[] = [];
+  const formats = new Map(
+    rows.map((row) => [
+      row.id,
+      row.trackingNumber
+        ? carrierFromNumber(normalizeTrackingNumber(row.trackingNumber))
+        : null,
+    ]),
+  );
+  const observed = await observedCarrierFamilies(
+    db,
+    rows.flatMap((row) => (formats.get(row.id) ? [] : [row.id])),
+  );
   for (const row of rows) {
-    if (!row.trackingNumber) continue;
-    const family = carrierFromNumber(
-      normalizeTrackingNumber(row.trackingNumber),
-    );
+    const family = formats.get(row.id) ?? observed.get(row.id);
     if (!family) continue;
     if (!vendors.has(family))
       vendors.set(family, await resolveCarrierName(db, family));
@@ -134,7 +185,7 @@ async function recognizeShipmentCarriers(
  * the faults that stranded them (transient coordinator ends, proof failures)
  * are fixed, so the same evidence deserves another import.
  */
-async function requeueRecentUnsettled(
+export async function requeueRecentUnsettled(
   db: Database,
   input: RecoverMailTrackingInput,
 ) {
@@ -180,7 +231,7 @@ async function requeueRecentUnsettled(
   return step(rows.length, released.length, total);
 }
 
-async function countProofRetryEligible(db: Database) {
+export async function countProofRetryEligible(db: Database) {
   const [{ total } = { total: 0 }] = await getDb(db)
     .select({ total: sql<number>`count(*)::int` })
     .from(email)
@@ -194,23 +245,232 @@ async function countProofRetryEligible(db: Database) {
   return total;
 }
 
-/** See `recoverMailTrackingInputSchema`. */
-export async function recoverMailTracking(
+const shopParcelRow = z.object({
+  shipmentId: z.string(),
+  shipmentCode: z.string(),
+  trackingNumber: z.string(),
+  purchaseId: z.string().nullable(),
+  rawPayload: z.unknown(),
+});
+
+/**
+ * Shipments a Shop order reported with no ShipmentItem yet take the parcel
+ * lines Shop lists for their tracking number (`attachShopParcelItems`), matched
+ * to the linked Purchase's lines or by Shopify variant.
+ */
+export async function backfillShopParcelItems(
+  db: Database,
+  input: RecoverMailTrackingInput,
+) {
+  const rows = z.array(shopParcelRow).parse(
+    await getDb(db).execute(
+      sql`SELECT DISTINCT ON (s.id) s.id::text AS "shipmentId", s.shortcode AS "shipmentCode", s."trackingNumber",
+        coalesce(s."purchaseId", so."linkedPurchaseId")::text AS "purchaseId", so."rawPayload"
+      FROM "Shipment" s
+      JOIN "ShipmentObservation" o ON o."shipmentId" = s.id
+      JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId" AND c."shopOrderId" IS NOT NULL
+      JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")}
+      WHERE ${notDeleted("s")} AND s."trackingNumber" IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM "ShipmentItem" i WHERE i."shipmentId" = s.id)
+      ORDER BY s.id, so."lastSyncedAt" DESC`,
+      "objects",
+    ),
+  );
+  const parcels = rows.flatMap((row) => {
+    const record = z
+      .record(z.string(), z.json())
+      .safeParse(row.rawPayload).data;
+    if (!record) return [];
+    const key = trackingIdentityNumber(row.trackingNumber);
+    const items = [...shopShipmentLineItems(record)].find(
+      ([tracking]) => trackingIdentityNumber(tracking) === key,
+    )?.[1];
+    return items?.length ? [{ ...row, items }] : [];
+  });
+  const page = parcels.slice(0, input.batchSize);
+  if (input.dryRun) return step(page.length, 0, parcels.length);
+  let applied = 0;
+  for (const parcel of page)
+    if (
+      (await attachShopParcelItems(db, {
+        shipmentCode: parcel.shipmentCode,
+        purchaseId: parcel.purchaseId
+          ? parseEntityId("purchase", parcel.purchaseId)
+          : null,
+        items: parcel.items,
+      })) > 0
+    )
+      applied += 1;
+  if (applied)
+    await recordChange(db, { kind: "source", categories: ["shipment"] });
+  return step(page.length, applied, parcels.length);
+}
+
+/**
+ * Shipments whose event summary or quality snapshot is missing or older than
+ * their latest observation or edit are queued for the same targeted refresh a
+ * write requests.
+ */
+export async function refreshStaleShipmentSnapshots(
+  db: Database,
+  input: RecoverMailTrackingInput,
+) {
+  const stale = sql`${notDeleted("s")} AND (
+    r."eventSummaryComputedAt" IS NULL OR q."computedAt" IS NULL
+    OR r."eventSummaryComputedAt" < greatest(s."updatedAt", seen.at)
+    OR q."computedAt" < greatest(s."updatedAt", seen.at))`;
+  const from = sql`FROM "Shipment" s
+    LEFT JOIN "ShipmentReadSnapshot" r ON r."entityId" = s.id
+    LEFT JOIN "QualitySnapshot" q ON q."entityId" = s.id
+    LEFT JOIN LATERAL (SELECT max(o."lastSeenAt") AS at FROM "ShipmentObservation" o WHERE o."shipmentId" = s.id) seen ON true`;
+  const [{ total } = { total: 0 }] = z
+    .array(z.object({ total: z.number() }))
+    .parse(
+      await getDb(db).execute(
+        sql`SELECT count(*)::int AS total ${from} WHERE ${stale}`,
+        "objects",
+      ),
+    );
+  const ids = z
+    .array(z.object({ id: z.string() }))
+    .parse(
+      await getDb(db).execute(
+        sql`SELECT s.id::text AS id ${from} WHERE ${stale} ORDER BY s.id LIMIT ${input.batchSize}`,
+        "objects",
+      ),
+    )
+    .map((row) => row.id);
+  if (input.dryRun || !ids.length) return step(ids.length, 0, total);
+  await requestDerivedForWrite(db, {
+    table: "Shipment",
+    entity: "shipment",
+    ids,
+    columns: ["deletedAt"],
+    created: true,
+  });
+  return step(ids.length, ids.length, total);
+}
+
+/** Carrier-direct feed senders: USPS Informed Delivery and tracking, UPS, FedEx, DHL. */
+const CARRIER_FEED_SENDER =
+  "@([a-z0-9-]+\\.)*(informeddelivery\\.usps\\.com|tracking\\.usps\\.com|ups\\.com|fedex\\.com|dhl\\.com)$";
+
+const DEFAULT_FEED_DAYS = 14;
+
+/**
+ * Recent carrier-feed Emails that hold no structured signals: digests an
+ * earlier rule closed `unrelated` or that sat `pending` before the feed
+ * parser read them.
+ */
+export async function carrierFeedEmailPage(
+  db: Database,
+  input: RecoverMailTrackingInput,
+) {
+  const days = input.requeueDays > 0 ? input.requeueDays : DEFAULT_FEED_DAYS;
+  const candidate = and(
+    notDeleted(email),
+    isNull(email.structuredSignals),
+    sql`${email.orderMailId} IS NOT NULL`,
+    sql`${email.contentClearedAt} IS NULL`,
+    sql`${email.receivedAt} >= now() - make_interval(days => ${days})`,
+    sql`lower(trim(coalesce(substring(${email.sender} from '<([^>]+)>'), ${email.sender}))) ~ ${CARRIER_FEED_SENDER}`,
+  );
+  const [{ total } = { total: 0 }] = await getDb(db)
+    .select({ total: sql<number>`count(*)::int` })
+    .from(email)
+    .where(candidate);
+  const rows = await getDb(db)
+    .select({
+      id: email.id,
+      shortcode: email.shortcode,
+      checksum: email.checksum,
+      ledgerPartyId: email.ledgerPartyId,
+      orderMailId: email.orderMailId,
+      classification: email.classification,
+    })
+    .from(email)
+    .where(candidate)
+    .orderBy(email.id)
+    .limit(input.batchSize);
+  return { total, rows };
+}
+
+export type CarrierFeedEmail = Awaited<
+  ReturnType<typeof carrierFeedEmailPage>
+>["rows"][number];
+
+/**
+ * The retained original of a carrier-feed Email as the notice rules read it,
+ * storing its structured signals on the way; null once its content is gone.
+ */
+export async function readCarrierFeedMail(db: Database, row: CarrierFeedEmail) {
+  if (!row.orderMailId) return null;
+  const [mail] = await readRetainedMail(db, {
+    ledgerPartyIds: [row.ledgerPartyId],
+    orderMailIds: [row.orderMailId],
+  });
+  if (!mail) return null;
+  await readEmailStructuredSignals(db, mail);
+  const content = mailReadContent(mail.content, {});
+  return {
+    sender: mail.sender,
+    subject: mail.subject,
+    text: [content.preheader, content.bodyText].filter(Boolean).join("\n"),
+    links: content.links.map((link) => link.href),
+    notificationDay: mail.receivedAt
+      ? householdLocalDate(mail.receivedAt)
+      : null,
+  };
+}
+
+/**
+ * Records the parcels a carrier-feed Email lists through evidence intake and
+ * returns it to discovery as related mail, which settles it on the carrier
+ * rule. A letter-only digest keeps its classification.
+ */
+export async function recordCarrierFeedParcels(
   db: Database,
   actor: ActorContext,
-  input: RecoverMailTrackingInput,
-): Promise<RecoverMailTrackingOut> {
-  requireMemberControl(actor);
-  const skipped = { ...step(0, 0, 0) };
-  return {
-    dryRun: input.dryRun,
-    drainedUnrelated: input.drainUnrelated
-      ? await drainUnrelatedPending(db, input)
-      : skipped,
-    carriers: input.recognizeCarriers
-      ? await recognizeShipmentCarriers(db, input)
-      : { ...skipped, missingVendors: [] },
-    requeuedUnsettled: await requeueRecentUnsettled(db, input),
-    proofRetryEligible: await countProofRetryEligible(db),
-  };
+  row: CarrierFeedEmail,
+  packets: RecordShipmentEvidenceInput["shipments"],
+) {
+  if (!packets.length) return 0;
+  const recorded = await recordShipmentEvidence(
+    db,
+    {
+      source: {
+        kind: "email",
+        emailId: parseShortcodeFor("email", row.shortcode),
+        checksum: row.checksum,
+      },
+      purchaseId: null,
+      shipments: packets,
+    },
+    actor,
+  );
+  const released = await getDb(db)
+    .update(email)
+    .set({
+      classification: "related",
+      classificationStage: "rule",
+      classificationReason: "A carrier feed lists the household's packages.",
+      status: "pending",
+      runId: null,
+      importAttempts: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(email.id, row.id),
+        sql`NOT EXISTS (SELECT 1 FROM "Run" holder WHERE holder.id = ${email.runId}
+          AND holder.status IN (${"running"}, ${"paused"}, ${"paused_auth"}, ${"paused_offline"})
+          AND ${notDeleted("holder")})`,
+      ),
+    )
+    .returning({ id: email.id });
+  if (released.length) {
+    await recordChange(db, { kind: "source", categories: ["email"] });
+    await reconcileEmail(db, row.id);
+  }
+  return recorded.shipmentIds.length;
 }

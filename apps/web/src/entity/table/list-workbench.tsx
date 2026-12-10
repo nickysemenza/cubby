@@ -82,6 +82,7 @@ type CallerOwnedProps<TItem extends RowData> = Pick<
   | "onRowHover"
   | "onRowHoverEnd"
   | "showColumnMenu"
+  | "fillViewport"
   | "verticalAlign"
   | "rowOverlay"
   | "onRowOpen"

@@ -33,6 +33,33 @@ import {
 /** A Shop order not re-read this long while still undelivered means sync stopped reaching it. */
 const SYNC_STALE_MS = 3 * 24 * 60 * 60_000;
 
+/** Shop's states that only lag a delivery Cubby already derived. */
+const SHOP_UNDELIVERED = new Set([
+  "in_transit",
+  "out_for_delivery",
+  "label_created",
+  "confirmed",
+]);
+
+const MONTH_OR_DATE =
+  /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\d{1,4}[-/]\d{1,2}/iu;
+
+/**
+ * Shop's promise as the inspector shows it: nothing once delivered, since a
+ * relative phrase ("Arrives tomorrow") goes stale; otherwise the promised day
+ * leads a description that names no date of its own.
+ */
+function promisedText(
+  estimate: ReturnType<typeof shopFulfillmentEstimate>,
+  delivered: boolean,
+): string {
+  if (delivered || !estimate) return "—";
+  const day = estimate.time.value.slice(0, 10);
+  return MONTH_OR_DATE.test(estimate.description)
+    ? estimate.description
+    : `${day} · ${estimate.description}`;
+}
+
 const orderRow = z.object({
   id: z.uuid(),
   shortcode: z.string(),
@@ -142,6 +169,10 @@ export async function shopOrderOperatorReport(
     derived !== null &&
     order.deliveryStatus !== null &&
     derived !== order.deliveryStatus.toLowerCase();
+  // Shop's snapshot lagging a delivery Cubby proved is expected, not a fault.
+  const shopLagsDelivery =
+    derived === "delivered" &&
+    SHOP_UNDELIVERED.has(order.deliveryStatus?.toLowerCase() ?? "");
 
   let health: OperatorHealth = fromRuns?.health ?? "ok";
   const notes: string[] = [];
@@ -199,7 +230,7 @@ export async function shopOrderOperatorReport(
           value: null,
           format: "text",
           text: derived?.replaceAll("_", " ") ?? "—",
-          tone: disagree ? "warning" : undefined,
+          tone: disagree && !shopLagsDelivery ? "warning" : undefined,
         },
         {
           label: "Order status",
@@ -211,7 +242,7 @@ export async function shopOrderOperatorReport(
           label: "Promised",
           value: null,
           format: "text",
-          text: estimate?.description ?? "—",
+          text: promisedText(estimate, !undelivered),
         },
       ],
     },

@@ -69,6 +69,8 @@ export const SectionIndexRegistryContext = createContext<
 export interface BandState {
   empty: boolean;
   count: number | undefined;
+  /** The band is the only one its dedicated tab draws, so it may fill the page. */
+  solo?: boolean;
 }
 export const BandContext = createContext<BandState | null>(null);
 export const useBand = () => useContext(BandContext);

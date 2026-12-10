@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity-core";
+import { shortcodeSchema } from "@cubby/schemas/identifiers";
 import {
   type WebFetchAttempt,
   type WebFetchAttemptFilter,
@@ -10,6 +11,7 @@ import {
   webFetchTierChoice,
   type WebFetchTierChoice,
 } from "@cubby/schemas/web-fetch";
+import { SHORTCODE_TYPES } from "@cubby/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 
@@ -56,7 +58,19 @@ function OutcomeBadge({ outcome }: { outcome: WebFetchAttempt["outcome"] }) {
   return <Badge variant={OUTCOME_TONE[outcome]}>{label(outcome)}</Badge>;
 }
 
-/** The record a fetch served, as a pill; nothing for an unattributed fetch. */
+/** The attempt's record as a canonical shortcode, or null for a legacy id. */
+function attemptShortcode(entity: string, entityId: string): string | null {
+  const type = SHORTCODE_TYPES.find((candidate) => candidate === entity);
+  if (!type) return null;
+  const parsed = shortcodeSchema(type).safeParse(entityId);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The record a fetch served, as a pill; nothing for an unattributed fetch.
+ * An attempt logged before attribution standardized on shortcodes may still
+ * carry a raw UUID, which renders as muted text rather than a lookup.
+ */
 function AttemptEntity({
   attempt,
 }: {
@@ -65,7 +79,19 @@ function AttemptEntity({
   const entity = entitySchema.safeParse(attempt.entityType);
   if (!entity.success || !attempt.entityId)
     return <span className="text-muted-foreground">—</span>;
-  return <EntityRefLink entity={entity.data} id={attempt.entityId} />;
+  const code = attemptShortcode(entity.data, attempt.entityId);
+  // Not a shortcode, so no pill: the legacy private id as plain muted text.
+  const legacyUuid = attempt.entityId;
+  if (!code)
+    return (
+      <span
+        className="block max-w-36 truncate font-mono text-xs text-muted-foreground"
+        title={legacyUuid}
+      >
+        {legacyUuid}
+      </span>
+    );
+  return <EntityRefLink entity={entity.data} id={code} />;
 }
 
 const ALL = "all";
@@ -425,7 +451,7 @@ function AttemptLog({
             <TableCell className="text-xs text-muted-foreground">
               {attempt.tiers.map((tier) => label(tier.tier)).join(" → ") || "—"}
             </TableCell>
-            <TableCell>
+            <TableCell className="max-w-44 overflow-hidden">
               <AttemptEntity attempt={attempt} />
             </TableCell>
             <TableCell className="text-right tabular-nums">

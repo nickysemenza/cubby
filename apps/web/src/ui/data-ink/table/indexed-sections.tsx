@@ -189,6 +189,7 @@ function SectionBand({
   order,
   headingAs: Heading = "h2",
   hidden = false,
+  solo = false,
 }: {
   section: IndexedSection;
   span?: BandSpan;
@@ -197,13 +198,15 @@ function SectionBand({
   headingAs?: "h2" | "h3";
   /** Out of the current tab: stays mounted (and counting), not drawn. */
   hidden?: boolean;
+  /** The current tab draws this band alone. */
+  solo?: boolean;
 }) {
   const report = useSectionReport(section);
   const waiting = section.pending === true && report.count === undefined;
   const ghost = !section.bare && (report.empty || waiting);
   const titleId = `${section.id}-title`;
   return report.provide(
-    <BandContext value={{ empty: report.empty, count: report.count }}>
+    <BandContext value={{ empty: report.empty, count: report.count, solo }}>
       <section
         id={section.id}
         tabIndex={-1}
@@ -278,6 +281,7 @@ export function SectionBands({
   order,
   headingAs,
   shown,
+  soloId,
 }: {
   sections: readonly IndexedSection[];
   states: ReadonlyMap<string, SectionIndexState>;
@@ -286,6 +290,8 @@ export function SectionBands({
   headingAs?: "h2" | "h3";
   /** The bands the current tab draws; every band when absent. */
   shown?: (id: string) => boolean;
+  /** The band whose own tab is open, drawn alone. */
+  soloId?: string;
 }) {
   const visible = shown
     ? sections.filter((section) => shown(section.id))
@@ -299,6 +305,7 @@ export function SectionBands({
       order={order?.(index)}
       headingAs={headingAs}
       hidden={shown ? !shown(section.id) : false}
+      solo={section.id === soloId}
     />
   ));
 }

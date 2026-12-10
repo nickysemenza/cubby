@@ -16,8 +16,14 @@ import { shipmentContract } from "~/contracts/shipment.contract";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { carrierFromNumber } from "~/server/domains/shipment/repo/carrier-recognition";
+import {
+  carrierFamilyName,
+  carrierFromNumber,
+  carrierFromNumberInContext,
+  trackingIdentityNumber,
+} from "~/server/domains/shipment/repo/carrier-recognition";
 import { loadShipmentDeliveryStates } from "~/server/domains/shipment/repo/delivery-state";
+import { shopShipmentLineItems } from "~/server/domains/shop/policy/shipments";
 import {
   formatDuration,
   isoText,
@@ -146,6 +152,38 @@ const shopRow = z.object({
   deliveryStatus: z.string().nullable(),
 });
 
+const shopPayloadRow = z.object({ rawPayload: z.unknown() });
+
+type ShopParcelLine = { title: string | null; quantity: number | null };
+
+/**
+ * The lines Shop lists for this parcel's tracking numbers, from the linked
+ * Shop orders' payloads: what the box holds when no ShipmentItem says so.
+ */
+async function shopParcelLines(
+  db: Database,
+  shipmentId: string,
+  numbers: readonly string[],
+): Promise<ShopParcelLine[]> {
+  const payloads = await operatorRows(
+    db,
+    shopPayloadRow,
+    sql`SELECT so."rawPayload" FROM "ShopOrder" so
+    WHERE ${notDeleted("so")} AND so.id IN (
+      SELECT c."shopOrderId" FROM "ShipmentObservation" o JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
+      WHERE o."shipmentId" = ${shipmentId}::uuid AND c."shopOrderId" IS NOT NULL)
+    ORDER BY so."createdAt" LIMIT 10`,
+  );
+  const wanted = new Set(numbers.map(trackingIdentityNumber));
+  return payloads.flatMap(({ rawPayload }) => {
+    const record = z.record(z.string(), z.json()).safeParse(rawPayload).data;
+    if (!record) return [];
+    return [...shopShipmentLineItems(record)].flatMap(([tracking, lines]) =>
+      wanted.has(trackingIdentityNumber(tracking)) ? lines : [],
+    );
+  });
+}
+
 const extraNumbers = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.flatMap((entry) =>
@@ -165,25 +203,65 @@ const sourceLabel: Record<string, string> = {
   sms_export: "SMS export",
 };
 
-/** Whether the recorded carrier agrees with the carrier each tracking number's format names. */
+/**
+ * Whether the recorded carrier agrees with the carrier each tracking number's
+ * format names. A format proven on its own (`format`) can disagree with the
+ * recorded carrier; one only the recorded carrier gates (`context`, such as an
+ * all-digit FedEx number) confirms it. Families compare canonically, so
+ * "GOFO (formerly Cirro)" agrees with a GOFO number.
+ */
 function carrierRecognition(
   carrier: string | null,
   numbers: readonly string[],
 ) {
-  const recognized = numbers.map((number) => ({
-    number,
-    family: carrierFromNumber(number),
-  }));
+  const recordedFamily = carrier ? carrierFamilyName(carrier) : null;
+  const recognized = numbers.map((number) => {
+    const proven = carrierFromNumber(number);
+    if (proven) return { number, family: proven, basis: "format" as const };
+    const gated = carrier ? carrierFromNumberInContext(number, carrier) : null;
+    return {
+      number,
+      family: gated,
+      basis: gated ? ("context" as const) : null,
+    };
+  });
   return {
     recognized,
     mismatch:
       carrier !== null &&
       recognized.some(
-        ({ family }) =>
-          family !== null &&
-          !carrier.toLowerCase().includes(family.toLowerCase().split(" ")[0]!),
+        ({ family, basis }) => basis === "format" && family !== recordedFamily,
       ),
     missingCarrier: carrier === null && numbers.length > 0,
+  };
+}
+
+function recognitionRow(
+  row: ReturnType<typeof carrierRecognition>["recognized"][number],
+): ReportRecordRow {
+  return {
+    entity: null,
+    id: null,
+    key: `number:${row.number}`,
+    title: row.number,
+    trailing: row.family ?? "Unproven",
+    state:
+      row.basis === "format"
+        ? { kind: "done", label: "Format recognized" }
+        : row.basis === "context"
+          ? { kind: "done", label: "Format matches carrier" }
+          : { kind: "warning", label: "No format match" },
+    lines: [
+      {
+        text:
+          row.basis === "format"
+            ? `The number's format proves ${row.family}.`
+            : row.basis === "context"
+              ? `Matches ${row.family}'s number format (context-gated; confirmed by recorded carrier).`
+              : "No known carrier format matches; the carrier needs naming evidence.",
+        tone: "muted",
+      },
+    ],
   };
 }
 
@@ -266,6 +344,10 @@ export async function shipmentOperatorReport(
     shipment.carrier,
     numbers,
   );
+  const shopLines =
+    !items.length && shopOrders.length && numbers.length
+      ? await shopParcelLines(db, shipment.id, numbers)
+      : [];
   const problems: string[] = [];
   let health: OperatorHealth = "ok";
   const raise = (to: OperatorHealth, problem: string) => {
@@ -389,24 +471,7 @@ export async function shipmentOperatorReport(
       title: "Carrier recognition",
       empty: "No tracking number recorded.",
       rows: [
-        ...recognized.map((row): ReportRecordRow => ({
-          entity: null,
-          id: null,
-          key: `number:${row.number}`,
-          title: row.number,
-          trailing: row.family ?? "Unproven",
-          state: row.family
-            ? { kind: "done", label: "Format recognized" }
-            : { kind: "warning", label: "No format match" },
-          lines: [
-            {
-              text: row.family
-                ? `The number's format proves ${row.family}.`
-                : "No known carrier format matches; the carrier needs naming evidence.",
-              tone: "muted",
-            },
-          ],
-        })),
+        ...recognized.map(recognitionRow),
         {
           entity: shipment.carrierCode ? "vendor" : null,
           id: shipment.carrierCode,
@@ -435,23 +500,34 @@ export async function shipmentOperatorReport(
       kind: "records",
       key: "operator:items",
       title: "Items in this box",
-      empty:
-        "No parcel-level items recorded; the whole Purchase stands for it.",
-      rows: items.map((item): ReportRecordRow => ({
-        entity: "product",
-        id: item.product,
-        title: item.name ?? item.product,
-        trailing: item.quantity === null ? null : `× ${item.quantity}`,
-        lines: item.expense
-          ? [
-              {
-                text: item.expense,
-                ref: { entity: "expense", id: item.expense },
-                tone: "muted",
-              },
-            ]
-          : undefined,
-      })),
+      empty: shipment.purchase
+        ? "No parcel-level items recorded; the whole Purchase stands for it."
+        : "No parcel-level items recorded.",
+      rows: [
+        ...items.map((item): ReportRecordRow => ({
+          entity: "product",
+          id: item.product,
+          title: item.name ?? item.product,
+          trailing: item.quantity === null ? null : `× ${item.quantity}`,
+          lines: item.expense
+            ? [
+                {
+                  text: item.expense,
+                  ref: { entity: "expense", id: item.expense },
+                  tone: "muted",
+                },
+              ]
+            : undefined,
+        })),
+        ...shopLines.map((line, index): ReportRecordRow => ({
+          entity: null,
+          id: null,
+          key: `shop-line:${index}`,
+          title: line.title ?? "Untitled line",
+          trailing: line.quantity === null ? null : `× ${line.quantity}`,
+          badges: [{ label: "From Shop order", tone: "muted" }],
+        })),
+      ],
     },
     {
       kind: "records",

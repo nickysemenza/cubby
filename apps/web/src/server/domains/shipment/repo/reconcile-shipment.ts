@@ -27,6 +27,7 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 
 const shipmentHeaderSchema = z.object({
   name: z.string(),
@@ -259,6 +260,12 @@ export async function reconcileShipment(
         action: "update",
         changes,
       });
+      await requestDerivedForWrite(tx, {
+        table: "Shipment",
+        entity: "shipment",
+        ids: [existing.id],
+        columns: Object.keys(changes),
+      });
       return {
         kind: "updated",
         id: existing.id,
@@ -281,6 +288,13 @@ export async function reconcileShipment(
       changes: computeChanges<Record<string, unknown>>({}, finalValues, [
         ...SHIPMENT_EDITABLE_FIELDS,
       ]),
+    });
+    await requestDerivedForWrite(tx, {
+      table: "Shipment",
+      entity: "shipment",
+      ids: [created.id],
+      columns: Object.keys(finalValues),
+      created: true,
     });
 
     return {

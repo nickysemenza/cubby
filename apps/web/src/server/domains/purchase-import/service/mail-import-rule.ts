@@ -163,29 +163,12 @@ const FEED_KINDS: readonly CarrierNotice["kind"][] = [
   "delivered",
 ];
 
-/**
- * The one package a carrier-direct feed (Informed Delivery, UPS My Choice,
- * FedEx Delivery Manager, DHL On Demand) states, when the body prints its
- * number and its status or forecast is unambiguous.
- */
-function carrierFeedNotice(evidence: {
-  sender: string;
-  subject: string;
-  text: string;
-  links: readonly string[];
-  notificationDay: string;
-}): CarrierNotice | null {
-  const feed = parseCarrierEmail({
-    sender: evidence.sender,
-    subject: evidence.subject,
-    text: evidence.text,
-    links: evidence.links,
-    receivedDay: evidence.notificationDay,
-  });
-  const [parcel, ...others] = feed?.packages ?? [];
-  if (!feed || !parcel || others.length) return null;
-  if (!evidence.text.replaceAll(/\s/gu, "").includes(parcel.trackingNumber))
-    return null;
+/** One feed package as a notice, when its status or forecast is unambiguous. */
+function feedPackageNotice(
+  feed: NonNullable<ReturnType<typeof parseCarrierEmail>>,
+  parcel: NonNullable<ReturnType<typeof parseCarrierEmail>>["packages"][number],
+  evidence: { subject: string; notificationDay: string },
+): CarrierNotice | null {
   const base = {
     carrierName: feed.carrierName,
     trackingNumber: parcel.trackingNumber,
@@ -227,20 +210,54 @@ function carrierFeedNotice(evidence: {
 }
 
 /**
- * The package a carrier's own notice states, when its subject is one exact known
- * wording and the body repeats the tracking number. Anything else returns null
- * and goes to the coordinator; a forecast never asserts delivery.
+ * Every package a carrier-direct feed (Informed Delivery, UPS My Choice,
+ * FedEx Delivery Manager, DHL On Demand) states, when the body prints each
+ * number and each status or forecast is unambiguous. One unreadable package
+ * leaves the whole notice to the coordinator.
  */
-export function carrierNotice(evidence: {
+function carrierFeedNotices(evidence: {
+  sender: string;
+  subject: string;
+  text: string;
+  links: readonly string[];
+  notificationDay: string;
+}): CarrierNotice[] {
+  const feed = parseCarrierEmail({
+    sender: evidence.sender,
+    subject: evidence.subject,
+    text: evidence.text,
+    links: evidence.links,
+    receivedDay: evidence.notificationDay,
+  });
+  if (!feed?.packages.length) return [];
+  const printed = evidence.text.replaceAll(/\s/gu, "");
+  const notices: CarrierNotice[] = [];
+  for (const parcel of feed.packages) {
+    const notice = printed.includes(parcel.trackingNumber)
+      ? feedPackageNotice(feed, parcel, evidence)
+      : null;
+    if (!notice) return [];
+    notices.push(notice);
+  }
+  return notices;
+}
+
+/**
+ * The packages a carrier's own notice states: one exact known subject
+ * wording whose number the body repeats, else every package of a
+ * carrier-direct feed. Anything else is empty and goes to the coordinator;
+ * a forecast never asserts delivery.
+ */
+export function carrierNotices(evidence: {
   sender: string | null;
   subject: string | null;
   text: string;
   links?: readonly string[];
   notificationDay: string | null;
-}): CarrierNotice | null {
+}): CarrierNotice[] {
   const { sender, notificationDay } = evidence;
   const subject = evidence.subject?.trim();
-  if (!sender || !subject || !notificationDay) return null;
+  if (!sender || !subject || !notificationDay) return [];
   const senderValue = sender.trim();
   const rule = CARRIER_NOTICE_RULES.find(
     (candidate) =>
@@ -249,15 +266,14 @@ export function carrierNotice(evidence: {
   const match = rule?.subject.exec(subject);
   const trackingNumber = match?.groups?.trackingNumber;
   if (!rule || !match || !trackingNumber)
-    return carrierFeedNotice({
+    return carrierFeedNotices({
       sender: senderValue,
       subject,
       text: evidence.text,
       links: evidence.links ?? [],
       notificationDay,
     });
-  if (!evidence.text.replaceAll(/\s/gu, "").includes(trackingNumber))
-    return null;
+  if (!evidence.text.replaceAll(/\s/gu, "").includes(trackingNumber)) return [];
   const day =
     rule.dateBasis === "subject_estimate"
       ? statedDay(
@@ -266,15 +282,60 @@ export function carrierNotice(evidence: {
           match.groups?.year ?? "",
         )
       : notificationDay;
-  if (!day) return null;
+  if (!day) return [];
+  return [
+    {
+      carrierName: rule.carrierName,
+      trackingNumber,
+      rawStatus: subject,
+      kind: rule.kind,
+      day,
+      timeBasis: rule.timeBasis,
+      identityGuard: rule.identityGuard,
+    },
+  ];
+}
+
+/** One carrier notice as its Shipment evidence packet. */
+export function carrierNoticePacket(notice: CarrierNotice) {
   return {
-    carrierName: rule.carrierName,
-    trackingNumber,
-    rawStatus: subject,
-    kind: rule.kind,
-    day,
-    timeBasis: rule.timeBasis,
-    identityGuard: rule.identityGuard,
+    shipmentId: null,
+    sourceShipmentKey: null,
+    distinctPackageEvidence: null,
+    carrierId: null,
+    carrierName: notice.carrierName,
+    trackingNumber: notice.trackingNumber,
+    extraTrackingNumbers: [],
+    purpose: "unknown" as const,
+    observations: [
+      {
+        sourceEventKey: null,
+        kind: notice.kind,
+        time: { kind: "date" as const, value: notice.day },
+        timeBasis: notice.timeBasis,
+        rawStatus: notice.rawStatus,
+        location: null,
+        carrierId: null,
+        carrierName: notice.carrierName,
+        trackingNumber: notice.trackingNumber,
+      },
+      // A delay or transit notice's printed (revised) delivery day.
+      ...(notice.expectedDay
+        ? [
+            {
+              sourceEventKey: `estimate:${notice.expectedDay}`,
+              kind: "delivered" as const,
+              time: { kind: "date" as const, value: notice.expectedDay },
+              timeBasis: "estimate" as const,
+              rawStatus: notice.rawStatus,
+              location: null,
+              carrierId: null,
+              carrierName: notice.carrierName,
+              trackingNumber: notice.trackingNumber,
+            },
+          ]
+        : []),
+    ],
   };
 }
 
@@ -294,12 +355,13 @@ export type MailRuleEvidence = {
   candidates: readonly MailRuleCandidate[];
   /** Normalized order keys the Email prints, whichever Vendor holds them. */
   orderKeys?: readonly string[];
-  carrierNotice?: CarrierNotice | null;
+  /** Every package a carrier's own notice states; empty when none is exact. */
+  carrierNotices?: readonly CarrierNotice[];
 };
 
 type MailRuleDecision =
   | { kind: "unrelated"; reason: string }
-  | { kind: "package_notice"; notice: CarrierNotice }
+  | { kind: "package_notice"; notices: readonly CarrierNotice[] }
   | { kind: "coordinator"; reason: string };
 
 // The classifier answers `unrelated` only when confident; abstention is `uncertain`.
@@ -316,7 +378,8 @@ export function decideMailByRule(evidence: MailRuleEvidence): MailRuleDecision {
       reason: "Attachment purposes need a decision.",
     };
   // A carrier's own delay notice is the delay: its subject says so.
-  const delay = evidence.carrierNotice?.kind === "delayed";
+  const notices = evidence.carrierNotices ?? [];
+  const delay = notices.some((notice) => notice.kind === "delayed");
   const subject = normalized(evidence.subject ?? "").replace(
     delay ? /\bdelay\w*\b/gu : /$^/u,
     "",
@@ -359,8 +422,8 @@ export function decideMailByRule(evidence: MailRuleEvidence): MailRuleDecision {
       reason: `The ${evidence.classificationStage} classifier confidently classified this Email unrelated.`,
     };
   }
-  if (evidence.carrierNotice && evidence.classification === "related")
-    return { kind: "package_notice", notice: evidence.carrierNotice };
+  if (notices.length && evidence.classification === "related")
+    return { kind: "package_notice", notices };
   // Association alone cannot establish that package evidence was extracted.
   return {
     kind: "coordinator",

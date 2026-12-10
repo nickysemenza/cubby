@@ -45,6 +45,8 @@ import {
  */
 
 const STALLED_AFTER_MS = 30 * 60_000;
+/** A rate-limit backoff routinely sleeps past the ordinary stall window. */
+const RATE_LIMITED_STALLED_AFTER_MS = 6 * 60 * 60_000;
 const RECENT_FAILURE_MS = 14 * 24 * 60 * 60_000;
 const RUN_LIMIT = 8;
 const AUDIT_LIMIT = 12;
@@ -156,6 +158,13 @@ function runState(
     return { health: "error", state: { kind: "failed", label: "Failed" } };
   if (run.status === runStatus.enum.running) {
     const quiet = run.touchedAt ? now - Date.parse(run.touchedAt) : 0;
+    if (run.failureCode === "rate_limited")
+      return quiet > RATE_LIMITED_STALLED_AFTER_MS
+        ? { health: "stalled", state: { kind: "warning", label: "Stalled" } }
+        : {
+            health: "warning",
+            state: { kind: "warning", label: "Rate limited" },
+          };
     return quiet > STALLED_AFTER_MS
       ? { health: "stalled", state: { kind: "warning", label: "Stalled" } }
       : { health: "ok", state: { kind: "running", label: "Running" } };
@@ -512,7 +521,8 @@ export async function buildOperatorBaseline(
       ),
       qualityBlock(db, entity, id),
     ]);
-  const fetches = await readRecordFetches(entity, id);
+  // Web fetches are attributed by public shortcode, never the private UUID.
+  const fetches = await readRecordFetches(entity, code);
 
   const fromRuns = runsHealth(runs, now);
   let health: OperatorHealth = fromRuns?.health ?? "ok";
@@ -675,19 +685,50 @@ export async function buildOperatorBaseline(
   };
 }
 
+const RUN_BEARING_BLOCKS = new Set([
+  "operator:sync",
+  "operator:runs",
+  "operator:pipeline",
+]);
+
+const hasRows = (block: ReportBlock): boolean =>
+  block.kind === "records" && block.rows.length > 0;
+
+/**
+ * The baseline's blocks beside a deep inspector's: an empty baseline Runs
+ * block is dropped when the deep inspector already lists the Runs behind
+ * this record, so the page never says both "these Runs" and "no Run".
+ */
+function baselineBlocksBeside(
+  baseline: OperatorBaseline,
+  deep: EntityReportOut,
+): ReportBlock[] {
+  const deepRuns = deep.blocks.some(
+    (block) =>
+      block.kind === "records" &&
+      RUN_BEARING_BLOCKS.has(block.key ?? "") &&
+      hasRows(block),
+  );
+  if (!deepRuns) return baseline.blocks;
+  return baseline.blocks.filter(
+    (block) =>
+      !(
+        block.kind === "records" &&
+        block.key === "operator:runs" &&
+        !hasRows(block)
+      ),
+  );
+}
+
 /** A deep inspector's verdict leads; the baseline's can only make it worse. */
 export function composeOperatorReport(
   baseline: OperatorBaseline,
   deep: EntityReportOut | null,
 ): EntityReportOut {
   if (!deep) return { blocks: baseline.blocks, operator: baseline.operator };
+  const blocks = [...deep.blocks, ...baselineBlocksBeside(baseline, deep)];
   const lead = deep.operator;
-  if (!lead)
-    return {
-      ...deep,
-      blocks: [...deep.blocks, ...baseline.blocks],
-      operator: baseline.operator,
-    };
+  if (!lead) return { ...deep, blocks, operator: baseline.operator };
   const health = worseOperatorHealth(lead.health, baseline.operator.health);
   const summary =
     baseline.operator.health !== "ok" &&
@@ -696,7 +737,7 @@ export function composeOperatorReport(
       : lead.summary;
   return {
     ...deep,
-    blocks: [...deep.blocks, ...baseline.blocks],
+    blocks,
     operator: {
       health,
       summary,
