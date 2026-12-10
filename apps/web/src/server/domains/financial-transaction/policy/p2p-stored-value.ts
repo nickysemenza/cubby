@@ -1,0 +1,265 @@
+/**
+ * Payment-app (stored-value) rows under the household ledger model
+ * (`.agents/skills/purchase-import/references/household-ledger.md`): a row
+ * that mirrors a card or bank charge is the same money and is ignored; a
+ * cash-out or top-up is a transfer; a member repayment is a Ledger Transfer;
+ * a non-member's repayment is a reimbursement Credit; the household's share
+ * paid to a person is spending on the payment app's own Vendor, never on a
+ * Vendor named for the person.
+ */
+import type { FinancialTransactionKind } from "@cubby/schemas/financial-transaction";
+
+import {
+  HIGH_CONFIDENCE_THRESHOLD,
+  isAutoApplyEligible,
+} from "~/server/ai/policy/triage-features";
+import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
+
+const PAYMENT_APPS = [
+  { vendorName: "Venmo", pattern: /\bvenmo\b/iu },
+  { vendorName: "Apple Cash", pattern: /\bapple ?cash\b/iu },
+  { vendorName: "PayPal", pattern: /\bpaypal\b|^[ \t]*pp[ \t]*\*/iu },
+  { vendorName: "Splitwise", pattern: /\bsplitwise\b/iu },
+] as const;
+
+export type PaymentAppVendorName = (typeof PAYMENT_APPS)[number]["vendorName"];
+
+/** The payment app the first label naming one names, or null. */
+export function paymentAppVendorName(
+  labels: readonly (string | null | undefined)[],
+): PaymentAppVendorName | null {
+  for (const label of labels) {
+    const app = PAYMENT_APPS.find(({ pattern }) => pattern.test(label ?? ""));
+    if (app) return app.vendorName;
+  }
+  return null;
+}
+
+/** A stored-value Financial Account held at a payment app. */
+export function isStoredValueP2pAccount(account: {
+  kind: string;
+  names: readonly (string | null | undefined)[];
+}): boolean {
+  return (
+    account.kind === "stored_value" &&
+    paymentAppVendorName(account.names) !== null
+  );
+}
+
+/** A card or bank transaction that may be the same money as a payment-app row. */
+export type P2pMirror = {
+  accountId: string;
+  accountKind: string;
+  date: string;
+  /** Cubby convention: positive is money out of the account. */
+  amountMinor: bigint;
+  rawDescription: string | null;
+  merchant: string | null;
+};
+
+const PASS_THROUGH_WINDOW_DAYS = 3;
+
+/**
+ * Whether a payment-app row only passes a card or bank charge through: a
+ * non-stored-value account records the same signed amount within 3 days
+ * under a descriptor naming the same app (a payment funded by card). A
+ * cash-out or top-up moves the opposite sign and is a transfer instead.
+ * `rivals` counts the app's other rows of that amount in the window; each
+ * needs its own mirror, so a mirror never hides two rows.
+ */
+export function matchesP2pPassThrough(
+  row: {
+    accountId: string;
+    statementDate: string;
+    amountMinor: bigint;
+    vendorName: PaymentAppVendorName;
+  },
+  mirrors: readonly P2pMirror[],
+  rivals = 0,
+): boolean {
+  const matching = mirrors.filter(
+    (mirror) =>
+      mirror.accountId !== row.accountId &&
+      mirror.accountKind !== "stored_value" &&
+      mirror.amountMinor === row.amountMinor &&
+      withinPostingDateWindow(
+        row.statementDate,
+        mirror.date,
+        PASS_THROUGH_WINDOW_DAYS,
+      ) &&
+      paymentAppVendorName([mirror.rawDescription, mirror.merchant]) ===
+        row.vendorName,
+  );
+  return matching.length > 0 && matching.length > rivals;
+}
+
+/** The P2P counterparty classifier's answer for one row. */
+export type P2pClassification = {
+  counterparty: "own_account" | "member" | "person" | "business" | "uncertain";
+  personName: string | null;
+  memo: string | null;
+  confidence: number;
+};
+
+/** The days around a repayment a household charge it repaid may fall. */
+const CREDIT_MATCH_WINDOW = { daysBefore: 14, daysAfter: 2 } as const;
+
+type P2pApplied =
+  | {
+      kind: "pass_through_ignore";
+      disposition: "ignored";
+      dispositionReason: "duplicate_of_other_source";
+      dispositionNote: string;
+    }
+  | { kind: "own_account_transfer"; transactionKind: "account_transfer" }
+  | {
+      kind: "member_transfer";
+      transactionKind: "account_transfer";
+      ledgerTransfer: true;
+    }
+  | {
+      kind: "person_reimbursement_credit";
+      transactionKind: "income";
+      economicRole: "reimbursement";
+      /** The settle-up Purchase's Vendor when no one household charge matches. */
+      settleUpVendorName: PaymentAppVendorName;
+      orderEvidence: "not_expected";
+      matchWindow: typeof CREDIT_MATCH_WINDOW;
+      name: string;
+    }
+  | {
+      kind: "person_settle_up_expense";
+      transactionKind: "purchase";
+      vendorName: PaymentAppVendorName;
+      orderEvidence: "not_expected";
+      expenseName: string;
+    }
+  | {
+      kind: "business_purchase";
+      transactionKind: Extract<FinancialTransactionKind, "purchase" | "refund">;
+    };
+
+type P2pBookingPlan =
+  | P2pApplied
+  | {
+      kind: "hold_for_review";
+      reason: "low_confidence" | "over_cap" | "unnamed_person";
+      /** What the row would book as, for a member's one-click approval. */
+      recommendation: Exclude<
+        P2pApplied,
+        { kind: "pass_through_ignore" }
+      > | null;
+    };
+
+/** `Person — memo`, the Expense or Credit name for a person's payment. */
+function personLine(personName: string, memo: string | null): string {
+  const note = memo?.trim();
+  return note ? `${personName.trim()} — ${note}` : personName.trim();
+}
+
+/**
+ * How one payment-app row books. A pass-through is ignored before any
+ * classification. Otherwise the classifier's counterparty decides, and the
+ * row books only when that answer is confident and under its cap: a person
+ * outflow below $1,000 (spending), an inflow or transfer below $5,000.
+ * Anything else holds with the plan as its recommendation.
+ */
+export function planP2pBooking(input: {
+  /** Cubby convention: positive is money out of the account. */
+  amountMinor: bigint;
+  vendorName: PaymentAppVendorName;
+  passThrough: boolean;
+  classification: P2pClassification | null;
+  threshold?: number;
+}): P2pBookingPlan {
+  if (input.passThrough) {
+    return {
+      kind: "pass_through_ignore",
+      disposition: "ignored",
+      dispositionReason: "duplicate_of_other_source",
+      dispositionNote: `${input.vendorName} row mirrors a card or bank charge.`,
+    };
+  }
+  const { classification } = input;
+  if (!classification || classification.counterparty === "uncertain") {
+    return {
+      kind: "hold_for_review",
+      reason: "low_confidence",
+      recommendation: null,
+    };
+  }
+  const outflow = input.amountMinor > 0n;
+  const absAmountMinor = outflow ? input.amountMinor : -input.amountMinor;
+
+  let plan: Exclude<P2pApplied, { kind: "pass_through_ignore" }>;
+  let gate: Parameters<typeof isAutoApplyEligible>[0]["kind"];
+  switch (classification.counterparty) {
+    case "own_account":
+      plan = {
+        kind: "own_account_transfer",
+        transactionKind: "account_transfer",
+      };
+      gate = "account_transfer";
+      break;
+    case "member":
+      plan = {
+        kind: "member_transfer",
+        transactionKind: "account_transfer",
+        ledgerTransfer: true,
+      };
+      gate = "account_transfer";
+      break;
+    case "business":
+      plan = {
+        kind: "business_purchase",
+        transactionKind: outflow ? "purchase" : "refund",
+      };
+      gate = outflow ? "purchase" : "refund";
+      break;
+    case "person": {
+      if (!classification.personName?.trim()) {
+        return {
+          kind: "hold_for_review",
+          reason: "unnamed_person",
+          recommendation: null,
+        };
+      }
+      const name = personLine(classification.personName, classification.memo);
+      plan = outflow
+        ? {
+            kind: "person_settle_up_expense",
+            transactionKind: "purchase",
+            vendorName: input.vendorName,
+            orderEvidence: "not_expected",
+            expenseName: name,
+          }
+        : {
+            kind: "person_reimbursement_credit",
+            transactionKind: "income",
+            economicRole: "reimbursement",
+            settleUpVendorName: input.vendorName,
+            orderEvidence: "not_expected",
+            matchWindow: CREDIT_MATCH_WINDOW,
+            name,
+          };
+      gate = outflow ? "p2p_outflow" : "income";
+      break;
+    }
+  }
+  const threshold = input.threshold ?? HIGH_CONFIDENCE_THRESHOLD;
+  if (classification.confidence < threshold) {
+    return {
+      kind: "hold_for_review",
+      reason: "low_confidence",
+      recommendation: plan,
+    };
+  }
+  return isAutoApplyEligible({
+    confidence: classification.confidence,
+    absAmountMinor,
+    kind: gate,
+    threshold,
+  })
+    ? plan
+    : { kind: "hold_for_review", reason: "over_cap", recommendation: plan };
+}

@@ -7,6 +7,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
+import { loadLiveEnrichedAccounts } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { planSourceIntake } from "~/server/domains/transaction-import/policy/source-intake-plan";
 
 import {
@@ -30,7 +31,10 @@ export async function recordSourceTransactionRecords(
       const transaction = databaseForTransaction(tx);
       const session = await verifySessionStatement(transaction, actor, input);
       const loaded = await lockAndLoadSourceIntake(tx, input, prepared);
-      const plan = planSourceIntake(input, prepared, loaded);
+      // Event heads persist the deterministic account match, so history
+      // reads can filter by `accountId` in SQL instead of re-matching rows.
+      const accounts = await loadLiveEnrichedAccounts(transaction);
+      const plan = planSourceIntake(input, prepared, { ...loaded, accounts });
       if (input.dryRun) return plan.receipt;
       const receipt = await applySourceIntake(tx, actor, plan);
       if (session) await retainSessionStatementReceipt(transaction, session);

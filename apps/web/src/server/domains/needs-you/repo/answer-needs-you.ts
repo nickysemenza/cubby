@@ -1,9 +1,19 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, inArray } from "drizzle-orm";
+import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
+import {
+  financeRuleOutcomeSchema,
+  standingRuleDraftSchema,
+  standingRuleShortcodeSchema,
+  type FinanceRuleOutcome,
+  type StandingRuleDraft,
+} from "@cubby/schemas/standing-rule";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
+import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -13,12 +23,15 @@ import {
   financialTransaction,
   purchase,
   sourceOrderObservation,
+  sourceTransactionRecord,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
+  needsYouCandidates,
   needsYouQuestion,
   needsYouQuestionStatus,
   type NeedsYouQuestionAction,
+  type NeedsYouQuestionKind,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
 import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
@@ -32,6 +45,7 @@ import {
 } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import {
   dismissNeedsYouByDedupeKey,
+  dismissNeedsYouForRecord,
   markNeedsYouAnswered,
 } from "~/server/domains/needs-you/repo/needs-you";
 import {
@@ -39,6 +53,13 @@ import {
   reconcilePurchaseOrder,
 } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { mergePurchases } from "~/server/domains/purchase/repo/purchase";
+import { normalizeRuleText } from "~/server/domains/standing-rules/policy/match-standing-rule";
+import {
+  approveStandingRule,
+  recordStandingRuleHit,
+  saveMemberStandingRule,
+} from "~/server/domains/standing-rules/repo/standing-rules";
+import { updateSourceObservationJudgments } from "~/server/domains/transaction-import/repo/source-occurrence";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
@@ -65,7 +86,53 @@ const pairPayloadSchema = z.object({
   emailId: z.string().min(1).optional(),
   purchaseId: z.string().min(1).optional(),
   observationId: z.string().min(1).optional(),
+  /** Multi-candidate `merge_same`: the candidate this action merges with. */
+  secondaryEntity: z.string().min(1).optional(),
+  secondaryShortcode: z.string().min(1).optional(),
+  /** Bank candidate id on per-record bank cards. */
+  transactionId: z.string().min(1).optional(),
+  /** Multi-candidate `keep_distinct`: every candidate id kept apart. */
+  candidateIds: z.array(z.string().min(1)).optional(),
 });
+
+/**
+ * `classify_kind` payload: either a transaction kind for the record, or an
+ * ignore disposition. Shares the finance StandingRule outcome vocabulary.
+ */
+export const classifyKindPayloadSchema = z
+  .object({
+    kind: financialTransactionKind.nullable().optional(),
+    disposition: z.literal("ignored").nullable().optional(),
+    dispositionReason: sourceTransactionRecordDispositionReason
+      .nullable()
+      .optional(),
+    dispositionNote: z.string().min(1).max(500).nullable().optional(),
+  })
+  .refine(
+    (payload) => Boolean(payload.kind) !== Boolean(payload.disposition),
+    "A classification sets exactly one of kind or disposition.",
+  );
+export type ClassifyKindPayload = z.infer<typeof classifyKindPayloadSchema>;
+
+const approveRulePayloadSchema = z.object({
+  ruleId: standingRuleShortcodeSchema,
+});
+
+/** Question kinds whose open rows may be answered in bulk. */
+const BULK_KINDS: ReadonlySet<NeedsYouQuestionKind> = new Set([
+  "triage_decision",
+  "unmapped_account",
+  "ambiguous_purchaser",
+  "duplicate_or_conflict",
+]);
+
+/** On duplicate cards only these uniform answers may be bulk-applied. */
+const BULK_DUPLICATE_ACTIONS: ReadonlySet<NeedsYouQuestionAction["kind"]> =
+  new Set(["keep_distinct", "dismiss"]);
+
+const CLUSTER_PAGE = 100;
+
+const DEFAULT_IGNORE_NOTE = "Ignored from Needs you.";
 
 export type AnswerNeedsYouResult = {
   questionId: string;
@@ -303,72 +370,157 @@ async function applySetPurchaserAction(
   return undefined;
 }
 
+type ComparedRecord = { entity: string; id: string; shortcode: string };
+
+/**
+ * Every record a `keep_distinct` answer separates from the primary: the
+ * payload's `candidateIds` (multi-candidate cards), else the row's secondary.
+ */
+export function keepDistinctTargets(
+  row: Pick<
+    NeedsYouQuestionRow,
+    "secondaryEntity" | "secondaryEntityId" | "secondaryShortcode" | "metadata"
+  >,
+  parsed: Pick<
+    z.infer<typeof pairPayloadSchema>,
+    "candidateIds" | "secondaryEntity"
+  >,
+): ComparedRecord[] {
+  const candidates = needsYouCandidates(row.metadata);
+  if (parsed.candidateIds?.length) {
+    const fallbackEntity =
+      parsed.secondaryEntity ?? row.secondaryEntity ?? "financialTransaction";
+    return [...new Set(parsed.candidateIds)].map((id) => {
+      const known = candidates.find((candidate) => candidate.id === id);
+      return known
+        ? { entity: known.entity, id, shortcode: known.shortcode }
+        : { entity: fallbackEntity, id, shortcode: id };
+    });
+  }
+  if (row.secondaryEntity && row.secondaryEntityId && row.secondaryShortcode)
+    return [
+      {
+        entity: row.secondaryEntity,
+        id: row.secondaryEntityId,
+        shortcode: row.secondaryShortcode,
+      },
+    ];
+  return candidates.map(({ entity, id, shortcode }) => ({
+    entity,
+    id,
+    shortcode,
+  }));
+}
+
+/**
+ * The record a `merge_same` answer merges with: the payload's candidate on a
+ * multi-candidate card, else the row's own secondary columns.
+ */
+export function mergeSameTarget(
+  row: Pick<
+    NeedsYouQuestionRow,
+    "secondaryEntity" | "secondaryEntityId" | "secondaryShortcode" | "metadata"
+  >,
+  parsed: z.infer<typeof pairPayloadSchema>,
+): ComparedRecord | null {
+  const id = parsed.secondaryId ?? parsed.transactionId;
+  if (id) {
+    const known = needsYouCandidates(row.metadata).find(
+      (candidate) => candidate.id === id,
+    );
+    const entity =
+      parsed.secondaryEntity ?? known?.entity ?? row.secondaryEntity;
+    const shortcode =
+      parsed.secondaryShortcode ??
+      known?.shortcode ??
+      (row.secondaryEntityId === id ? row.secondaryShortcode : null);
+    if (entity && shortcode) return { entity, id, shortcode };
+  }
+  if (row.secondaryEntity && row.secondaryEntityId && row.secondaryShortcode)
+    return {
+      entity: row.secondaryEntity,
+      id: row.secondaryEntityId,
+      shortcode: row.secondaryShortcode,
+    };
+  return null;
+}
+
 async function applyKeepDistinctAction(
   tx: Database,
   actor: ActorContext,
   row: NeedsYouQuestionRow,
   parsed: z.infer<typeof pairPayloadSchema>,
-  subject: string,
-  other: string,
-  secondarySubject: string,
+  targets: readonly ComparedRecord[],
 ): Promise<string> {
   const q = repositoryQueries(tx);
-  await recordMemberDecision(tx, actor, {
-    channel: "identity",
-    subject,
-    slot: other,
-    field: other,
-    kind: "distinct",
-    other,
-  });
-  if (
-    row.primaryEntity === "email" ||
-    row.primaryEntity === "purchase" ||
-    row.primaryEntity === "financialTransaction"
-  ) {
-    await logAuditEntry(tx, actor, {
-      entityKind: row.primaryEntity,
-      entityId: row.primaryEntityId,
-      action: "update",
-      changes: {
-        distinctFrom: { from: null, to: secondarySubject },
-      },
+  const primarySubject = `${row.primaryEntity}:${row.primaryEntityId}`;
+  for (const target of targets) {
+    const secondarySubject = `${target.entity}:${target.id}`;
+    const [subject, other] = [primarySubject, secondarySubject].sort();
+    await recordMemberDecision(tx, actor, {
+      channel: "identity",
+      subject: subject!,
+      slot: other!,
+      field: other!,
+      kind: "distinct",
+      other: other!,
     });
+    if (
+      row.primaryEntity === "email" ||
+      row.primaryEntity === "purchase" ||
+      row.primaryEntity === "financialTransaction"
+    ) {
+      await logAuditEntry(tx, actor, {
+        entityKind: row.primaryEntity,
+        entityId: row.primaryEntityId,
+        action: "update",
+        changes: {
+          distinctFrom: { from: null, to: secondarySubject },
+        },
+      });
+    }
   }
-  if (row.primaryEntity === "email" && row.secondaryEntity === "purchase") {
-    const pid = parsed.purchaseId ?? row.secondaryEntityId!;
+
+  // Follow-up reconciliation runs once, keyed by the compared entity kind.
+  const secondaryEntity = targets[0]?.entity ?? row.secondaryEntity;
+  if (row.primaryEntity === "email" && secondaryEntity === "purchase") {
     const [mail] = await q
       .select({ checksum: email.checksum })
       .from(email)
       .where(eq(email.id, parseEntityId("email", row.primaryEntityId)))
       .limit(1);
-    const linkSlot = `link:${pid}:${crypto.randomUUID()}`;
-    await recordMemberDecision(tx, actor, {
-      channel: "assignment",
-      subject: `email:${row.primaryEntityId}`,
-      slot: linkSlot,
-      field: linkSlot,
-      kind: "set",
-      value: {
-        decision: "distinct",
-        evidenceChecksum: mail?.checksum ?? null,
-        proposedBy: "member",
-      },
-    });
+    const purchaseIds = parsed.purchaseId
+      ? [parsed.purchaseId]
+      : targets.map((target) => target.id);
+    for (const pid of purchaseIds) {
+      const linkSlot = `link:${pid}:${crypto.randomUUID()}`;
+      await recordMemberDecision(tx, actor, {
+        channel: "assignment",
+        subject: `email:${row.primaryEntityId}`,
+        slot: linkSlot,
+        field: linkSlot,
+        kind: "set",
+        value: {
+          decision: "distinct",
+          evidenceChecksum: mail?.checksum ?? null,
+          proposedBy: "member",
+        },
+      });
+    }
     await reconcileEmail(tx, row.primaryEntityId);
   } else if (
     row.primaryEntity === "sourceTransactionRecord" &&
-    row.secondaryEntity === "financialTransaction"
+    secondaryEntity === "financialTransaction"
   ) {
     await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
   } else if (
     row.primaryEntity === "financialTransaction" &&
-    row.secondaryEntity === "financialTransaction"
+    secondaryEntity === "financialTransaction"
   ) {
     await matchTransferPair(tx, row.primaryEntityId, { actor });
   } else if (
     row.primaryEntity === "financialTransaction" &&
-    row.secondaryEntity === "purchase"
+    secondaryEntity === "purchase"
   ) {
     await reconcilePurchaseOrder(
       tx,
@@ -377,7 +529,7 @@ async function applyKeepDistinctAction(
     );
   } else if (
     row.primaryEntity === "sourceOrderObservation" &&
-    row.secondaryEntity === "purchase"
+    secondaryEntity === "purchase"
   ) {
     await reconcilePurchaseOrder(
       tx,
@@ -386,7 +538,7 @@ async function applyKeepDistinctAction(
     );
   } else if (
     row.primaryEntity === "purchase" &&
-    row.secondaryEntity === "purchase" &&
+    secondaryEntity === "purchase" &&
     parsed.observationId
   ) {
     await reconcilePurchaseOrder(
@@ -395,42 +547,45 @@ async function applyKeepDistinctAction(
       { actor },
     );
   }
-  return `Kept ${row.primaryShortcode} and ${row.secondaryShortcode} separate.`;
+  const kept = targets.map((target) => target.shortcode).join(", ");
+  return `Kept ${row.primaryShortcode} and ${kept} separate.`;
 }
 
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
-  row: NeedsYouQuestionRow,
+  question: NeedsYouQuestionRow,
   action: NeedsYouQuestionAction,
 ): Promise<string | undefined> {
   const parsed = pairPayloadSchema.parse(action.payload);
   const q = repositoryQueries(tx);
-  const primarySubject = `${row.primaryEntity}:${row.primaryEntityId}`;
-  const secondarySubject =
-    row.secondaryEntity && row.secondaryEntityId
-      ? `${row.secondaryEntity}:${row.secondaryEntityId}`
-      : null;
 
-  if (!secondarySubject) {
+  if (action.kind === "keep_distinct") {
+    const targets = keepDistinctTargets(question, parsed);
+    if (targets.length === 0)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Duplicate/conflict question is missing its comparison record.",
+      );
+    return applyKeepDistinctAction(tx, actor, question, parsed, targets);
+  }
+
+  // `merge_same` targets exactly one candidate; view the card as that pair.
+  const target = mergeSameTarget(question, parsed);
+  if (!target)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Duplicate/conflict question is missing its comparison record.",
     );
-  }
-
+  const row: NeedsYouQuestionRow = {
+    ...question,
+    secondaryEntity: target.entity,
+    secondaryEntityId: target.id,
+    secondaryShortcode: target.shortcode,
+  };
+  const primarySubject = `${row.primaryEntity}:${row.primaryEntityId}`;
+  const secondarySubject = `${target.entity}:${target.id}`;
   const [subject, other] = [primarySubject, secondarySubject].sort();
-  if (action.kind === "keep_distinct") {
-    return applyKeepDistinctAction(
-      tx,
-      actor,
-      row,
-      parsed,
-      subject!,
-      other!,
-      secondarySubject,
-    );
-  }
 
   // `merge_same`
   await recordMemberDecision(tx, actor, {
@@ -626,6 +781,128 @@ async function applyPairAction(
   return `Confirmed ${row.primaryShortcode} and ${row.secondaryShortcode} are the same.`;
 }
 
+function requireStatementRecord(row: NeedsYouQuestionRow): string {
+  if (row.primaryEntity !== "sourceTransactionRecord")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Only a statement record can be classified from Needs you.",
+    );
+  return row.primaryEntityId;
+}
+
+/**
+ * Applies a finance outcome to one statement record: an ignore disposition
+ * through the source-judgment path, or a member `kind` Decision on the
+ * record's event followed by bank reconciliation.
+ */
+async function applyFinanceOutcomeToRecord(
+  tx: Database,
+  actor: ActorContext,
+  recordId: string,
+  outcome: ClassifyKindPayload,
+): Promise<string> {
+  const observationId = parseEntityId("sourceTransactionRecord", recordId);
+  if (outcome.disposition === "ignored") {
+    const dispositionReason = outcome.dispositionReason ?? "not_a_purchase";
+    await withTransaction(tx, (inner) =>
+      updateSourceObservationJudgments(
+        inner,
+        [observationId],
+        {
+          disposition: "ignored",
+          dispositionReason,
+          dispositionNote: outcome.dispositionNote ?? DEFAULT_IGNORE_NOTE,
+        },
+        actor,
+      ),
+    );
+    await dismissNeedsYouForRecord(tx, "sourceTransactionRecord", recordId);
+    return "Ignored.";
+  }
+  if (!outcome.kind)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A classification sets exactly one of kind or disposition.",
+    );
+  const [record] = await repositoryQueries(tx)
+    .select({ eventId: sourceTransactionRecord.eventId })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(sourceTransactionRecord.id, observationId),
+        notDeleted(sourceTransactionRecord),
+      ),
+    )
+    .limit(1);
+  if (!record)
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      "The statement record is no longer live.",
+    );
+  await recordMemberDecision(tx, actor, {
+    channel: "assignment",
+    subject: `bank:${record.eventId}`,
+    slot: "kind",
+    field: "kind",
+    kind: "set",
+    value: outcome.kind,
+  });
+  await reconcileBankTransaction(tx, recordId, { actor });
+  return `Classified as ${outcome.kind.replaceAll("_", " ")}.`;
+}
+
+async function applyClassifyKindAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<string> {
+  const payload = classifyKindPayloadSchema.parse(action.payload);
+  return applyFinanceOutcomeToRecord(
+    tx,
+    actor,
+    requireStatementRecord(row),
+    payload,
+  );
+}
+
+function outcomeAsClassification(
+  outcome: FinanceRuleOutcome,
+): ClassifyKindPayload | null {
+  if (outcome.disposition === "ignored")
+    return {
+      disposition: "ignored",
+      dispositionReason: outcome.dispositionReason ?? "not_a_purchase",
+    };
+  return outcome.kind ? { kind: outcome.kind } : null;
+}
+
+async function applyApproveRuleAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<string> {
+  const { ruleId } = approveRulePayloadSchema.parse(action.payload);
+  const rule = await approveStandingRule(tx, { id: ruleId }, actor);
+  const classification =
+    rule.outcome.domain === "finance"
+      ? outcomeAsClassification(rule.outcome)
+      : null;
+  if (classification && row.primaryEntity === "sourceTransactionRecord") {
+    await applyFinanceOutcomeToRecord(
+      tx,
+      actor,
+      row.primaryEntityId,
+      classification,
+    );
+    await recordStandingRuleHit(tx, rule.id);
+  } else if (row.primaryEntity === "sourceTransactionRecord") {
+    await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
+  }
+  return `Approved ${rule.shortcode}.`;
+}
+
 /**
  * Answers one open `NeedsYouQuestion` directly inside a serialized transaction,
  * recording `Decision` + `AuditLog` entries, invoking follow-up reconciliation,
@@ -699,6 +976,12 @@ export async function answerNeedsYouQuestion(
       case "keep_distinct":
         notice = await applyPairAction(tx, actor, row, action);
         break;
+      case "classify_kind":
+        notice = await applyClassifyKindAction(tx, actor, row, action);
+        break;
+      case "approve_rule":
+        notice = await applyApproveRuleAction(tx, actor, row, action);
+        break;
       default: {
         const unreachable: never = action.kind;
         throw new Error(`Unhandled action kind: ${String(unreachable)}`);
@@ -715,8 +998,183 @@ export async function answerNeedsYouQuestion(
 }
 
 /**
- * Answers multiple open `NeedsYouQuestion` rows in one cluster inside a single
- * serialized transaction. Refuses bulk merges on `duplicate_or_conflict` rows.
+ * The action a bulk answer applies to one row: the exact `actionId` when the
+ * row offers it, else the row's single action of the same uniform kind
+ * (`keep_distinct`, `dismiss`), or a `classify_kind` with the same payload.
+ */
+export function resolveClusterAction(
+  template: NeedsYouQuestionAction,
+  row: Pick<NeedsYouQuestionRow, "kind" | "actions">,
+): NeedsYouQuestionAction | null {
+  if (!BULK_KINDS.has(row.kind)) return null;
+  if (
+    row.kind === "duplicate_or_conflict" &&
+    !BULK_DUPLICATE_ACTIONS.has(template.kind)
+  )
+    return null;
+  const exact = row.actions.find((action) => action.id === template.id);
+  if (exact) return exact.kind === template.kind ? exact : null;
+  const sameKind = row.actions.filter(
+    (action) => action.kind === template.kind,
+  );
+  if (BULK_DUPLICATE_ACTIONS.has(template.kind))
+    return sameKind.length === 1 ? sameKind[0]! : null;
+  if (template.kind === "classify_kind") {
+    const wanted = classifyKindPayloadSchema.safeParse(template.payload);
+    if (!wanted.success) return null;
+    return (
+      sameKind.find((action) => {
+        const offered = classifyKindPayloadSchema.safeParse(action.payload);
+        return (
+          offered.success &&
+          (offered.data.kind ?? null) === (wanted.data.kind ?? null) &&
+          (offered.data.disposition ?? null) ===
+            (wanted.data.disposition ?? null) &&
+          (offered.data.dispositionReason ?? null) ===
+            (wanted.data.dispositionReason ?? null)
+        );
+      }) ?? null
+    );
+  }
+  return null;
+}
+
+/**
+ * The finance rule a cluster's "Save as rule" creates: the AI's proposed
+ * match when the card carries one, else an exact merchant (or descriptor)
+ * match scoped to the record's account and direction.
+ */
+export function financeRuleDraftForRecord(input: {
+  label?: string | null;
+  classification: ClassifyKindPayload;
+  proposedRule?: StandingRuleDraft | null;
+  record: {
+    accountId: string | null;
+    source: string | null;
+    amountMinor: bigint;
+    merchant: string | null;
+    rawDescription: string;
+  };
+}): StandingRuleDraft {
+  const outcome = financeRuleOutcomeSchema.parse({
+    domain: "finance",
+    ...(input.classification.disposition === "ignored"
+      ? {
+          disposition: "ignored",
+          dispositionReason:
+            input.classification.dispositionReason ?? "not_a_purchase",
+        }
+      : { kind: input.classification.kind }),
+  });
+  const proposedMatch =
+    input.proposedRule?.match.domain === "finance"
+      ? input.proposedRule.match
+      : null;
+  const merchant = input.record.merchant?.trim() || null;
+  const pattern = (merchant ?? input.record.rawDescription.trim()).slice(
+    0,
+    200,
+  );
+  const match = proposedMatch ?? {
+    domain: "finance",
+    accountId: input.record.accountId,
+    direction: input.record.amountMinor > 0n ? "outflow" : "inflow",
+    field: merchant ? "merchant" : "descriptor",
+    patternKind: normalizeRuleText(pattern) ? "exact" : "contains",
+    pattern: pattern || "unknown",
+  };
+  const what =
+    outcome.disposition === "ignored"
+      ? "ignore"
+      : (outcome.kind ?? "classify").replaceAll("_", " ");
+  return standingRuleDraftSchema.parse({
+    label:
+      input.label?.trim() ||
+      input.proposedRule?.label ||
+      `${pattern || "Statement rows"} → ${what}`.slice(0, 200),
+    match,
+    outcome,
+  });
+}
+
+async function draftClusterRule(
+  tx: Database,
+  template: NeedsYouQuestionAction,
+  sample: NeedsYouQuestionRow,
+  label: string | undefined,
+): Promise<StandingRuleDraft> {
+  if (template.kind !== "classify_kind")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Only a classification answer can be saved as a standing rule.",
+    );
+  const classification = classifyKindPayloadSchema.parse(template.payload);
+  const recordId = requireStatementRecord(sample);
+  const q = repositoryQueries(tx);
+  const [record] = await q
+    .select({
+      eventId: sourceTransactionRecord.eventId,
+      source: sourceTransactionRecord.source,
+      amountMinor: sourceTransactionRecord.amount,
+      merchant: sourceTransactionRecord.merchant,
+      rawDescription: sourceTransactionRecord.rawDescription,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      eq(
+        sourceTransactionRecord.id,
+        parseEntityId("sourceTransactionRecord", recordId),
+      ),
+    )
+    .limit(1);
+  if (!record)
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      "The statement record is no longer live.",
+    );
+  const [event] = await q
+    .select({ accountId: sourceTransactionRecord.accountId })
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.id, record.eventId))
+    .limit(1);
+  let accountShortcode: string | null = null;
+  if (event?.accountId) {
+    const [account] = await q
+      .select({ shortcode: financialAccount.shortcode })
+      .from(financialAccount)
+      .where(
+        and(
+          eq(financialAccount.id, event.accountId),
+          notDeleted(financialAccount),
+        ),
+      )
+      .limit(1);
+    accountShortcode = account?.shortcode ?? null;
+  }
+  const suggestion = z
+    .object({ proposedRule: standingRuleDraftSchema.nullable().optional() })
+    .safeParse(sample.metadata?.aiSuggestion);
+  return financeRuleDraftForRecord({
+    label,
+    classification,
+    proposedRule: suggestion.success ? suggestion.data.proposedRule : null,
+    record: {
+      accountId: accountShortcode,
+      source: record.source,
+      amountMinor: record.amountMinor,
+      merchant: record.merchant,
+      rawDescription: record.rawDescription,
+    },
+  });
+}
+
+/**
+ * Answers open `NeedsYouQuestion` rows in one cluster with one action inside
+ * a single serialized transaction: the explicitly selected `questionIds`, or
+ * the oldest 100 open rows. Duplicate cards accept only a uniform
+ * `keep_distinct` or `dismiss`; merges stay per card. With
+ * `saveAsStandingRule`, a `classify_kind` answer also saves the matching
+ * active StandingRule in the same transaction.
  */
 export async function answerNeedsYouCluster(
   db: Database,
@@ -724,58 +1182,116 @@ export async function answerNeedsYouCluster(
   input: {
     clusterKey: string;
     actionId: string;
-    questionIds: readonly string[];
+    questionIds?: readonly string[];
+    saveAsStandingRule?: boolean;
+    ruleLabel?: string;
   },
 ): Promise<{
   applied: number;
   skipped: number;
   remaining: number;
+  ruleShortcode: string | null;
 }> {
-  let applied = 0;
-  let skipped = 0;
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const openInCluster = and(
+      eq(needsYouQuestion.clusterKey, input.clusterKey),
+      eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+    );
+    const requested = input.questionIds?.length
+      ? [...new Set(input.questionIds)]
+      : null;
+    const rows = requested
+      ? await q
+          .select()
+          .from(needsYouQuestion)
+          .where(inArray(needsYouQuestion.id, requested))
+      : await q
+          .select()
+          .from(needsYouQuestion)
+          .where(openInCluster)
+          .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id))
+          .limit(CLUSTER_PAGE);
 
-  for (const questionId of input.questionIds) {
-    const [row] = await repositoryQueries(db)
-      .select({
-        id: needsYouQuestion.id,
-        kind: needsYouQuestion.kind,
-        clusterKey: needsYouQuestion.clusterKey,
-        status: needsYouQuestion.status,
-      })
-      .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.id, questionId))
-      .limit(1);
+    const sample =
+      rows.find(
+        (row) =>
+          row.clusterKey === input.clusterKey &&
+          row.status === needsYouQuestionStatus.enum.open &&
+          row.actions.some((action) => action.id === input.actionId),
+      ) ??
+      (
+        await q
+          .select()
+          .from(needsYouQuestion)
+          .where(openInCluster)
+          .orderBy(asc(needsYouQuestion.createdAt))
+          .limit(CLUSTER_PAGE)
+      ).find((row) =>
+        row.actions.some((action) => action.id === input.actionId),
+      );
+    const template = sample?.actions.find(
+      (action) => action.id === input.actionId,
+    );
+    if (!sample || !template)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Selected action is not offered in this cluster.",
+      );
 
-    if (
-      !row ||
-      row.status !== needsYouQuestionStatus.enum.open ||
-      row.clusterKey !== input.clusterKey ||
-      row.kind === "duplicate_or_conflict"
-    ) {
-      skipped += 1;
-      continue;
+    let ruleId: string | null = null;
+    let ruleShortcode: string | null = null;
+    if (input.saveAsStandingRule) {
+      if (template.kind === "approve_rule") {
+        ruleShortcode = approveRulePayloadSchema.parse(template.payload).ruleId;
+      } else {
+        const rule = await saveMemberStandingRule(
+          tx,
+          await draftClusterRule(tx, template, sample, input.ruleLabel),
+          actor,
+        );
+        ruleId = rule.id;
+        ruleShortcode = rule.shortcode;
+      }
     }
 
-    await answerNeedsYouQuestion(db, actor, {
-      questionId,
-      actionId: input.actionId,
-    });
-    applied += 1;
-  }
+    let applied = 0;
+    let skipped = (requested?.length ?? rows.length) - rows.length;
+    for (const candidate of rows) {
+      // Re-read: an earlier answer (a standing account map) may close siblings.
+      const [row] = await q
+        .select()
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.id, candidate.id))
+        .limit(1);
+      const action =
+        row &&
+        row.status === needsYouQuestionStatus.enum.open &&
+        row.clusterKey === input.clusterKey
+          ? resolveClusterAction(template, row)
+          : null;
+      if (!row || !action) {
+        skipped += 1;
+        continue;
+      }
+      await answerNeedsYouQuestion(tx, actor, {
+        questionId: row.id,
+        actionId: action.id,
+      });
+      applied += 1;
+    }
+    if (ruleId) await recordStandingRuleHit(tx, ruleId, applied);
 
-  const remainingRows = await repositoryQueries(db)
-    .select({ id: needsYouQuestion.id })
-    .from(needsYouQuestion)
-    .where(
-      and(
-        eq(needsYouQuestion.clusterKey, input.clusterKey),
-        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-      ),
-    );
+    const remainingRows = await q
+      .select({ id: needsYouQuestion.id })
+      .from(needsYouQuestion)
+      .where(openInCluster);
 
-  return {
-    applied,
-    skipped,
-    remaining: remainingRows.length,
-  };
+    return {
+      applied,
+      skipped,
+      remaining: remainingRows.length,
+      ruleShortcode,
+    };
+  });
 }

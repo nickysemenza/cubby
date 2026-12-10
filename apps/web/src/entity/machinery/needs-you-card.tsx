@@ -6,6 +6,12 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  AiSuggestionNote,
+  ComparedRefs,
+  comparedRefs,
+  orderBySuggestion,
+} from "~/entity/machinery/needs-you-parts";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
@@ -13,8 +19,11 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 /**
  * Renders one strict-contract `NeedsYouQuestion` (ADR 0036):
  * - Always renders `primaryRef` as an `<EntityRefLink />` pill.
- * - For `duplicate_or_conflict`, always renders `secondaryRef` side by side so
- *   both compared records are inspectable before deciding.
+ * - For `duplicate_or_conflict`, renders the compared record (`secondaryRef`)
+ *   or, on a multi-candidate card, up to three `candidateRefs` so every
+ *   compared record is inspectable before deciding.
+ * - Shows an `aiSuggestion` as a confidence badge and rationale, and offers
+ *   its recommended action first as the filled button.
  * - Keys every candidate action by its unique `action.id`.
  */
 export function NeedsYouCard({
@@ -30,10 +39,14 @@ export function NeedsYouCard({
   showClusterReview?: boolean;
   onAnswer: (action: NeedsYouActionWire) => void;
 }) {
+  const suggestedId = item.aiSuggestion?.actionId;
+  const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
   const inlineActions =
     item.clusterCount > 1 && showClusterReview
-      ? item.actions.filter((a) => a.standing).slice(0, 2)
-      : item.actions.slice(0, 3);
+      ? ordered.filter((a) => a.standing || a.id === suggestedId).slice(0, 2)
+      : ordered.slice(0, 3);
+  const emphasized = (action: NeedsYouActionWire, index: number) =>
+    suggestedId ? action.id === suggestedId : primary && index === 0;
 
   return (
     <SunroomSheet className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5">
@@ -49,18 +62,7 @@ export function NeedsYouCard({
             id={item.primaryRef.id}
             name={item.primaryRef.label ?? undefined}
           />
-          {item.kind === "duplicate_or_conflict" ? (
-            <>
-              <span aria-hidden="true" className="text-muted-foreground/80">
-                vs
-              </span>
-              <EntityRefLink
-                entity={item.secondaryRef.entity}
-                id={item.secondaryRef.id}
-                name={item.secondaryRef.label ?? undefined}
-              />
-            </>
-          ) : null}
+          <ComparedRefs refs={comparedRefs(item)} />
           {item.clusterCount > 1 && showClusterReview ? (
             <span>
               and{" "}
@@ -70,6 +72,13 @@ export function NeedsYouCard({
             </span>
           ) : null}
         </div>
+        {item.aiSuggestion ? (
+          <AiSuggestionNote
+            className="mt-1.5"
+            suggestion={item.aiSuggestion}
+            actions={item.actions}
+          />
+        ) : null}
       </div>
 
       <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
@@ -77,8 +86,9 @@ export function NeedsYouCard({
           <Button
             key={action.id}
             size="sm"
-            variant={primary && index === 0 ? "default" : "outline"}
+            variant={emphasized(action, index) ? "default" : "outline"}
             disabled={pending}
+            data-suggested={action.id === suggestedId ? "true" : undefined}
             onClick={() => onAnswer(action)}
           >
             {action.label}

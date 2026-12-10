@@ -17,6 +17,7 @@ const needsYouQuestionKind = z.enum([
   "unmapped_account",
   "duplicate_or_conflict",
   "ambiguous_purchaser",
+  "triage_decision",
 ]);
 export type NeedsYouQuestionKind = z.infer<typeof needsYouQuestionKind>;
 
@@ -31,6 +32,8 @@ const needsYouQuestionActionSchema = z.object({
     "merge_same",
     "keep_distinct",
     "set_purchaser",
+    "classify_kind",
+    "approve_rule",
     "dismiss",
   ]),
   payload: z.record(z.string(), z.unknown()).default({}),
@@ -40,12 +43,40 @@ export type NeedsYouQuestionAction = z.infer<
 >;
 
 /**
+ * One compared record on a multi-candidate `duplicate_or_conflict` card,
+ * stored in `metadata.candidates`. `id` is the record UUID.
+ */
+const needsYouCandidateSchema = z.object({
+  entity: z.string().min(1),
+  id: z.string().min(1),
+  shortcode: z.string().min(1),
+  label: z.string().nullable().optional(),
+});
+export type NeedsYouCandidate = z.infer<typeof needsYouCandidateSchema>;
+
+/** Reads `metadata.candidates`, dropping malformed entries. */
+export function needsYouCandidates(
+  metadata: Record<string, unknown> | null | undefined,
+): NeedsYouCandidate[] {
+  const raw = metadata?.candidates;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    const parsed = needsYouCandidateSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/**
  * Direct member-question table replacing `ScopeState.gaps` + `WorkItem` for
- * the strict 3-item `Needs you` contract (ADR 0036):
+ * the `Needs you` contract (ADR 0036):
  * 1. `unmapped_account` — brand-new bank account never mapped before
- * 2. `duplicate_or_conflict` — non-1:1 duplicate/conflict (always stores both
- *    primary and secondary record references)
+ * 2. `duplicate_or_conflict` — non-1:1 duplicate/conflict. One card per
+ *    primary record: a single compared record fills the secondary columns;
+ *    several leave them null and list `metadata.candidates`, with one
+ *    `merge_same` action per candidate carrying its secondary reference.
  * 3. `ambiguous_purchaser` — truly ambiguous purchaser on an order/email
+ * 4. `triage_decision` — how to classify one record (kind, ignore, or approve
+ *    a proposed StandingRule), usually with `metadata.aiSuggestion`
  */
 export const needsYouQuestion = pgTable(
   "NeedsYouQuestion",
@@ -116,7 +147,7 @@ export const needsYouQuestion = pgTable(
     ),
     check(
       "NeedsYouQuestion_secondary_pair_check",
-      sql`(${table.kind} <> ${sqlEnumConstant(needsYouQuestionKind, "duplicate_or_conflict")}) OR (${table.secondaryEntity} IS NOT NULL AND ${table.secondaryEntityId} IS NOT NULL AND ${table.secondaryShortcode} IS NOT NULL)`,
+      sql`(${table.kind} <> ${sqlEnumConstant(needsYouQuestionKind, "duplicate_or_conflict")}) OR (${table.secondaryEntity} IS NOT NULL AND ${table.secondaryEntityId} IS NOT NULL AND ${table.secondaryShortcode} IS NOT NULL) OR (${table.secondaryEntity} IS NULL AND ${table.secondaryEntityId} IS NULL AND ${table.secondaryShortcode} IS NULL)`,
     ),
   ],
 );

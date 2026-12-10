@@ -33,23 +33,33 @@ import {
   effectiveFieldSql,
   inheritedFieldSql,
 } from "~/server/db/computed/effective-field";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
   financialTransaction,
   ledgerParty,
+  sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
 import { financialAccountSearch } from "~/server/domains/financial-account/repo/search-read-financial-account";
+import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
+import { loadLiveEnrichedAccounts } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import {
   resolveMemberAssignee,
   lockLedgerPartiesForReference,
 } from "~/server/domains/ledger-party/repo/ledger-party-reference";
+import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 import {
   cardNumbersLabel,
   sourceAliasesLabel,
@@ -419,6 +429,81 @@ function withCardIdentityFields(
   };
 }
 
+/**
+ * Persist the deterministic account match on open, unbooked statement event
+ * heads that intake could not resolve (the alias did not exist yet). With
+ * `accountId`, only heads that now resolve to that account are written.
+ * Writes event heads only (`id = eventId`), never a member-assigned account,
+ * and never overwrites a stored one. Idempotent.
+ */
+export async function backfillOpenSourceRecordAccountIds(
+  db: Database,
+  accountId?: string,
+): Promise<{ updated: number }> {
+  const q = repositoryQueries(db);
+  const { rows } = await q.execute<{
+    id: string;
+    source: string;
+    descriptor: string;
+    provider: string | null;
+    providerData: unknown;
+    date: string;
+  }>(sql`
+    SELECT o.id, r.source, r."accountDescriptor" AS descriptor,
+      r."providerAccountId" AS provider, r."providerData" AS "providerData",
+      r."statementDate"::text AS date
+    -- includes-deleted: anchor event lifecycle uses retiredAt.
+    FROM "SourceTransactionRecord" o
+    JOIN "SourceTransactionRecord" r ON r.id = o."currentObservationId"
+      AND r."eventId" = o.id AND ${notDeleted("r")}
+    WHERE o.id = o."eventId" AND o."retiredAt" IS NULL
+      AND o."accountId" IS NULL AND o."acceptedTransactionId" IS NULL
+      AND o.disposition = ${"open"}
+      AND NOT EXISTS (SELECT 1 FROM "Decision" d
+        WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
+          AND d.channel = ${"assignment"} AND d.slot = 'accountId')`);
+  if (!rows.length) return { updated: 0 };
+  const accounts = await loadLiveEnrichedAccounts(db);
+  const resolved = rows.flatMap((row) => {
+    const match = matchStatementAccount(
+      {
+        source: row.source,
+        descriptor: row.descriptor,
+        providerAccountId: statementProviderAccountId(
+          row.source,
+          row.provider,
+          row.providerData,
+        ),
+        date: row.date,
+      },
+      accounts,
+    );
+    return match.kind === "matched" &&
+      (accountId === undefined || match.account.id === accountId)
+      ? [{ id: row.id, account_id: match.account.id }]
+      : [];
+  });
+  if (!resolved.length) return { updated: 0 };
+  const change = requestedRows(
+    resolved,
+    { id: "uuid", account_id: "uuid" },
+    "change",
+  );
+  const updated = await q
+    .update(sourceTransactionRecord)
+    .set({ accountId: sql`change.account_id` })
+    .from(change.from)
+    .where(
+      and(
+        eq(sourceTransactionRecord.id, sql`change.id`),
+        sql`${sourceTransactionRecord.id} = ${sourceTransactionRecord.eventId}`,
+        sql`${sourceTransactionRecord.accountId} IS NULL`,
+      ),
+    )
+    .returning({ id: sourceTransactionRecord.id });
+  return { updated: updated.length };
+}
+
 export const createFinancialAccount = defineMutationWriter({
   entity: "financialAccount",
   read: async (
@@ -507,6 +592,11 @@ export const createFinancialAccount = defineMutationWriter({
         entityId: created.id,
         action: "create",
       });
+      if (data.sourceAliases?.length)
+        await backfillOpenSourceRecordAccountIds(
+          databaseForTransaction(tx),
+          created.id,
+        );
       return created.id;
     });
     return readOutput({ entityId: id });
@@ -674,7 +764,7 @@ export const updateFinancialAccount = defineMutationWriter({
       if (ledgerPartyId !== undefined) updateData.ledgerPartyId = ledgerPartyId;
       if (providerVendorId !== undefined)
         updateData.providerVendorId = providerVendorId;
-      return financialAccountCrud.update(
+      const updated = await financialAccountCrud.update(
         tx,
         accountId,
         updateData,
@@ -685,6 +775,12 @@ export const updateFinancialAccount = defineMutationWriter({
             entityId: accountId,
           })),
       );
+      if (data.sourceAliases !== undefined)
+        await backfillOpenSourceRecordAccountIds(
+          databaseForTransaction(tx),
+          accountId,
+        );
+      return updated;
     });
     return output;
   },

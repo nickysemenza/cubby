@@ -611,6 +611,11 @@ describe("MCP catalog schemas", () => {
       "machinery.decide_cluster.questionIds",
       // run_now takes the same Background Work md5 handle.
       "machinery.run_now.itemId",
+      // A StandingRule is a retained machinery table, not a kernel entity;
+      // its public `RUL-…` code is validated by `standingRuleShortcodeSchema`.
+      "machinery.approve.id",
+      "machinery.delete.id",
+      "machinery.update.id",
       // An Ask row has no public shortcode; activity_read.diagnostics returns
       // this opaque handle for activity.retry.
       "activity.retry.id",

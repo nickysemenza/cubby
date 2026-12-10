@@ -1,0 +1,230 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  isStoredValueP2pAccount,
+  matchesP2pPassThrough,
+  paymentAppVendorName,
+  planP2pBooking,
+  type P2pClassification,
+  type P2pMirror,
+} from "./p2p-stored-value";
+
+const person = (
+  overrides: Partial<P2pClassification> = {},
+): P2pClassification => ({
+  counterparty: "person",
+  personName: "Robin Example",
+  memo: "dinner split",
+  confidence: 0.95,
+  ...overrides,
+});
+
+const mirror = (overrides: Partial<P2pMirror> = {}): P2pMirror => ({
+  accountId: "card-1",
+  accountKind: "credit_card",
+  date: "2026-05-11",
+  amountMinor: 4_200n,
+  rawDescription: "VENMO *ROBIN EXAMPLE",
+  merchant: null,
+  ...overrides,
+});
+
+describe("payment-app accounts", () => {
+  it("names the payment app and recognizes a stored-value account at one", () => {
+    expect(paymentAppVendorName(["APPLE CASH SENT MONEY"])).toBe("Apple Cash");
+    expect(paymentAppVendorName([null, "PP*SYNTHETIC SHOP"])).toBe("PayPal");
+    expect(paymentAppVendorName(["Pine Bank Checking"])).toBeNull();
+    expect(
+      isStoredValueP2pAccount({ kind: "stored_value", names: ["Venmo"] }),
+    ).toBe(true);
+    expect(
+      isStoredValueP2pAccount({ kind: "checking", names: ["Venmo"] }),
+    ).toBe(false);
+  });
+});
+
+describe("matchesP2pPassThrough", () => {
+  const row = {
+    accountId: "venmo-1",
+    statementDate: "2026-05-10",
+    amountMinor: 4_200n,
+    vendorName: "Venmo" as const,
+  };
+
+  it("matches a same-sign card charge naming the app within 3 days", () => {
+    expect(matchesP2pPassThrough(row, [mirror()])).toBe(true);
+  });
+
+  it("rejects a cash-out, another app, a stored-value mirror or a late charge", () => {
+    expect(matchesP2pPassThrough(row, [mirror({ amountMinor: -4_200n })])).toBe(
+      false,
+    );
+    expect(
+      matchesP2pPassThrough(row, [mirror({ rawDescription: "PAYPAL *SHOP" })]),
+    ).toBe(false);
+    expect(
+      matchesP2pPassThrough(row, [mirror({ accountKind: "stored_value" })]),
+    ).toBe(false);
+    expect(matchesP2pPassThrough(row, [mirror({ date: "2026-05-14" })])).toBe(
+      false,
+    );
+  });
+
+  it("never lets one mirror hide two app rows", () => {
+    expect(matchesP2pPassThrough(row, [mirror()], 1)).toBe(false);
+    expect(
+      matchesP2pPassThrough(
+        row,
+        [mirror(), mirror({ accountId: "card-2" })],
+        1,
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("planP2pBooking", () => {
+  const base = { vendorName: "Venmo" as const, passThrough: false };
+
+  it("ignores a pass-through before classification", () => {
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 4_200n,
+        passThrough: true,
+        classification: null,
+      }),
+    ).toMatchObject({
+      kind: "pass_through_ignore",
+      disposition: "ignored",
+      dispositionReason: "duplicate_of_other_source",
+    });
+  });
+
+  it("books own-account and member movements as transfers", () => {
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 30_000n,
+        classification: person({
+          counterparty: "own_account",
+          personName: null,
+        }),
+      }),
+    ).toEqual({
+      kind: "own_account_transfer",
+      transactionKind: "account_transfer",
+    });
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: -12_000n,
+        classification: person({ counterparty: "member" }),
+      }),
+    ).toEqual({
+      kind: "member_transfer",
+      transactionKind: "account_transfer",
+      ledgerTransfer: true,
+    });
+  });
+
+  it("books a person's share below $1,000 on the app's Vendor, never a person Vendor", () => {
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 99_999n,
+        classification: person(),
+      }),
+    ).toEqual({
+      kind: "person_settle_up_expense",
+      transactionKind: "purchase",
+      vendorName: "Venmo",
+      orderEvidence: "not_expected",
+      expenseName: "Robin Example — dinner split",
+    });
+  });
+
+  it("books a person's repayment below $5,000 as a reimbursement Credit", () => {
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: -499_999n,
+        classification: person({ memo: null }),
+      }),
+    ).toEqual({
+      kind: "person_reimbursement_credit",
+      transactionKind: "income",
+      economicRole: "reimbursement",
+      settleUpVendorName: "Venmo",
+      orderEvidence: "not_expected",
+      matchWindow: { daysBefore: 14, daysAfter: 2 },
+      name: "Robin Example",
+    });
+  });
+
+  it("books a business on the app as an ordinary purchase or refund", () => {
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 2_500n,
+        classification: person({ counterparty: "business", personName: null }),
+      }),
+    ).toEqual({ kind: "business_purchase", transactionKind: "purchase" });
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: -2_500n,
+        classification: person({ counterparty: "business", personName: null }),
+      }),
+    ).toEqual({ kind: "business_purchase", transactionKind: "refund" });
+  });
+
+  it("holds at the caps, on low confidence, and for an unnamed person", () => {
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 100_000n,
+        classification: person(),
+      }),
+    ).toMatchObject({
+      kind: "hold_for_review",
+      reason: "over_cap",
+      recommendation: { kind: "person_settle_up_expense" },
+    });
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: -500_000n,
+        classification: person(),
+      }),
+    ).toMatchObject({ kind: "hold_for_review", reason: "over_cap" });
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 4_200n,
+        classification: person({ confidence: 0.6 }),
+      }),
+    ).toMatchObject({
+      kind: "hold_for_review",
+      reason: "low_confidence",
+      recommendation: { kind: "person_settle_up_expense" },
+    });
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 4_200n,
+        classification: person({ personName: " " }),
+      }),
+    ).toMatchObject({ kind: "hold_for_review", reason: "unnamed_person" });
+    expect(
+      planP2pBooking({
+        ...base,
+        amountMinor: 4_200n,
+        classification: person({ counterparty: "uncertain" }),
+      }),
+    ).toEqual({
+      kind: "hold_for_review",
+      reason: "low_confidence",
+      recommendation: null,
+    });
+  });
+});

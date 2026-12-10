@@ -7,6 +7,10 @@ import {
   sourceTransactionRecordSummaryOut,
 } from "@cubby/schemas/source-transaction-record";
 import {
+  drainStatementHistoryInput,
+  drainStatementHistoryOut,
+  previewDrainInput,
+  previewDrainOut,
   statementDecisionInput,
   statementDecisionOut,
   statementHistoryInput,
@@ -43,6 +47,19 @@ export const sourceTransactionRecordContract = defineContract(
         "Count and total source transaction records by match state for a filter — total, matched, unmatched, ignored, superseded, the dollar amount in total and per match state, and unmatchedCharges (distinct charges behind the unmatched observations). Size the remaining drift before working it, or confirm a bulk disposition landed.",
       input: sourceTransactionRecordSummaryInput,
       output: sourceTransactionRecordSummaryOut,
+    }),
+    previewDrain: query({
+      description:
+        "Dry-run price of draining open statement history through AI triage, before any paid call. Counts open, ready, unbooked statement heads (optionally one accountId Financial Account shortcode and inclusive from/to statement dates), the distinct classifier questions they collapse to, how many already have a stored answer, and the estimated spend in USD micros for the rest against maxCostMicros (default $2). Every open head counts, including rows standing rules would settle first, so the estimate is an upper bound. Places no model call and writes nothing.",
+      input: previewDrainInput,
+      output: previewDrainOut,
+    }),
+    drainHistory: mutation({
+      description:
+        "Start a background drain of open statement history in a Member session: pages of 100 heads are accepted in order under the money lock with active finance standing rules, and with the AI triage funnel only when ai is true (spend capped at maxCostMicros, default $2). Returns the Run shortcode; the Run's progress holds accepted, attached, ignored and held counts, AI spend, the live Expense ledger delta and the next cursor. A drain already running is returned instead of starting another. The drain stops for review when the budget is spent or a page would change any pre-existing live Expense, which it rolls back. Preview the AI cost with previewDrain first.",
+      input: drainStatementHistoryInput,
+      output: drainStatementHistoryOut,
+      invalidates: ["runOnly", "sourceTransactionRecord"],
     }),
     /** Advisory overlap candidates; equal fields do not establish charge identity. */
     drift: query({

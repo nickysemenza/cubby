@@ -12,6 +12,7 @@ struct ActivityView: View {
 
     @State private var inProgress: GenericEntityListModel?
     @State private var attention: GenericEntityListModel?
+    @State private var showingStandingRules = false
 
     private var hasLocalWork: Bool {
         appModel.companionImageActivity.phase == .processing
@@ -36,6 +37,15 @@ struct ActivityView: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("activity.changes")
+                    Button {
+                        showingStandingRules = true
+                    } label: {
+                        Label("Standing rules", systemImage: "checklist")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("activity.standingRules")
                     OpenOnWebButton(target: .route(path: "/work"), label: "Open Work on web")
                 }
             }
@@ -46,6 +56,9 @@ struct ActivityView: View {
         .captureButtonClearance()
         .sunroomListCanvas()
         .navigationTitle("Work")
+        .sheet(isPresented: $showingStandingRules) {
+            StandingRulesView(client: appModel.client)
+        }
         .refreshControl { await load() }
         .task(id: hasLocalWork) { await load() }
         .task(id: refreshInterval) {

@@ -1,9 +1,13 @@
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
 
 import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
-import { useNeedsYouDecision } from "~/entity/machinery/needs-you-triage";
+import {
+  clusterBulkable,
+  useNeedsYouClusterDecision,
+  useNeedsYouDecision,
+} from "~/entity/machinery/needs-you-triage";
 import { Picker } from "~/entity/picker/picker";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
@@ -11,27 +15,49 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Input } from "~/ui/primitives/input";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 const PAGE_SIZE = 50;
+/** `decideCluster` answers at most this many questions per call. */
+const CLUSTER_BATCH = 100;
 
-/** Bulk answers apply to one-record questions only; pairs stay per-pair. */
+/**
+ * Every question here can join a bulk answer; a duplicate or conflict card
+ * only through a uniform keep-distinct or dismiss, never a merge.
+ */
 const bulkable = (item: NeedsYouQuestionWire) =>
-  item.kind !== "duplicate_or_conflict";
+  item.actions.some(clusterBulkable);
+
+/** The bulk answers every listed question offers, by action id. */
+function sharedActions(items: readonly NeedsYouQuestionWire[]) {
+  return (items[0]?.actions ?? []).filter(
+    (action) =>
+      clusterBulkable(action) &&
+      items.every((item) =>
+        item.actions.some((candidate) => candidate.id === action.id),
+      ),
+  );
+}
 
 /**
  * One Needs you cluster's open questions, oldest first. Each question answers
- * on its own card; one-record questions can also be selected and answered
- * together with an action every selected question offers.
+ * on its own card; questions can also be selected (or the whole group taken)
+ * and answered together with an action they all offer. A classification
+ * answer can save the matching standing rule in the same step.
  */
 export function ClusterRecords({ cluster }: { cluster: string }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [wholeCluster, setWholeCluster] = useState(false);
   const [choice, setChoice] = useState("");
+  const [saveRule, setSaveRule] = useState(false);
+  const [ruleLabel, setRuleLabel] = useState("");
+  const ids = useId();
   const decision = useNeedsYouDecision();
-  const bulk = useMutation(machinery.decideCluster.mutationOptions());
+  const bulk = useNeedsYouClusterDecision();
   const read = useQuery(
     machinery.needsYou.queryOptions({
       clusterKey: cluster,
@@ -41,7 +67,10 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
   );
   const reset = () => {
     setSelected(new Set());
+    setWholeCluster(false);
     setChoice("");
+    setSaveRule(false);
+    setRuleLabel("");
   };
   if (read.isPending)
     return <Skeleton aria-label="Loading records" className="h-7 w-full" />;
@@ -77,27 +106,39 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
         ) : null}
       </Stack>
     );
+  const selectable = items.filter(bulkable);
   const chosen = items.filter((item) => selected.has(item.id));
-  // Offer only the answers every selected question shares, by action id.
-  const options = (chosen[0]?.actions ?? []).filter((action) =>
-    chosen.every((item) =>
-      item.actions.some((candidate) => candidate.id === action.id),
-    ),
-  );
+  const allOnPage =
+    selectable.length > 0 && selectable.every((item) => selected.has(item.id));
+  // The whole group answers with what this page's questions share; a
+  // selection answers with what the selected questions share.
+  const basis = wholeCluster ? selectable : chosen;
+  const options = sharedActions(basis);
   const action = options.find((option) => option.id === choice);
+  const canSaveRule = action?.kind === "classify_kind";
+  const suggestedLabel = items.find((item) => item.aiSuggestion?.proposedRule)
+    ?.aiSuggestion?.proposedRule?.label;
+  const targetCount = wholeCluster
+    ? Math.min(count, CLUSTER_BATCH)
+    : chosen.length;
   return (
     <Stack gap="xs">
-      {chosen.length ? (
+      {selectable.length ? (
         <form
-          className="flex flex-wrap items-center gap-2"
+          aria-label="Answer several records"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!action) return;
-            bulk.mutate(
+            if (!action || targetCount === 0) return;
+            bulk.apply(
               {
                 clusterKey: cluster,
                 actionId: action.id,
-                questionIds: chosen.map((item) => item.id),
+                questionIds: wholeCluster
+                  ? undefined
+                  : chosen.map((item) => item.id),
+                saveAsStandingRule: canSaveRule && saveRule,
+                ruleLabel,
               },
               {
                 onSettled: () => {
@@ -108,35 +149,108 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
             );
           }}
         >
-          <span className="text-xs">
-            {formatCount(chosen.length)} selected on this page
+          <span className="flex items-center gap-1.5 text-xs">
+            <Checkbox
+              id={`${ids}-all`}
+              checked={allOnPage}
+              indeterminate={!allOnPage && chosen.length > 0}
+              disabled={wholeCluster}
+              onCheckedChange={(checked) => {
+                setSelected(
+                  checked
+                    ? new Set(selectable.map((item) => item.id))
+                    : new Set(),
+                );
+                setChoice("");
+              }}
+            />
+            <label htmlFor={`${ids}-all`}>Select all on page</label>
           </span>
-          <Picker
-            mode="choose"
-            compact
-            label="Answer selected records"
-            placeholder="Choose an answer"
-            value={choice}
-            onValueChange={(value) => setChoice(value ?? "")}
-            options={options.map((option) => ({
-              value: option.id,
-              label: option.label,
-            }))}
-          />
-          <Button
-            type="submit"
-            size="xs"
-            variant="outline"
-            disabled={!action || bulk.isPending}
-          >
-            Apply to selected
-          </Button>
+          <span className="flex items-center gap-1.5 text-xs">
+            <Checkbox
+              id={`${ids}-group`}
+              checked={wholeCluster}
+              onCheckedChange={(checked) => {
+                setWholeCluster(checked);
+                setChoice("");
+              }}
+            />
+            <label htmlFor={`${ids}-group`}>
+              Apply to entire group
+              {count > CLUSTER_BATCH
+                ? ` (oldest ${formatCount(CLUSTER_BATCH)})`
+                : ""}
+            </label>
+          </span>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {wholeCluster
+              ? `${formatCount(targetCount)} in this group`
+              : `${formatCount(chosen.length)} selected on this page`}
+          </span>
+          {basis.length ? (
+            <>
+              <Picker
+                mode="choose"
+                compact
+                label="Answer for these records"
+                placeholder="Choose an answer"
+                value={choice}
+                onValueChange={(value) => {
+                  setChoice(value ?? "");
+                  setSaveRule(false);
+                }}
+                options={options.map((option) => ({
+                  value: option.id,
+                  label: option.label,
+                }))}
+              />
+              {canSaveRule ? (
+                <>
+                  <span className="flex items-center gap-1.5 text-xs">
+                    <Checkbox
+                      id={`${ids}-save-rule`}
+                      checked={saveRule}
+                      onCheckedChange={(checked) => setSaveRule(checked)}
+                    />
+                    <label htmlFor={`${ids}-save-rule`}>
+                      Save as standing rule
+                    </label>
+                  </span>
+                  {saveRule ? (
+                    <span className="flex items-center gap-1.5 text-xs">
+                      <label htmlFor={`${ids}-rule-label`}>Rule name</label>
+                      <Input
+                        id={`${ids}-rule-label`}
+                        className="h-7 w-56 max-sm:w-full"
+                        maxLength={200}
+                        placeholder={suggestedLabel ?? "Optional"}
+                        value={ruleLabel}
+                        onChange={(event) => setRuleLabel(event.target.value)}
+                      />
+                    </span>
+                  ) : null}
+                </>
+              ) : null}
+              <Button
+                type="submit"
+                size="xs"
+                variant="outline"
+                disabled={!action || targetCount === 0 || bulk.pending}
+              >
+                {bulk.pending
+                  ? "Applying…"
+                  : wholeCluster
+                    ? "Apply to group"
+                    : "Apply to selected"}
+              </Button>
+            </>
+          ) : null}
         </form>
       ) : null}
       {bulk.error ? (
         <ErrorDisplay
           error={bulk.error}
-          title="selected decisions"
+          title="these decisions"
           onRetry={() => {
             bulk.reset();
             void read.refetch();
@@ -150,7 +264,8 @@ export function ClusterRecords({ cluster }: { cluster: string }) {
               <Checkbox
                 aria-label={`Select ${item.primaryRef.id}`}
                 className="mt-3"
-                checked={selected.has(item.id)}
+                disabled={wholeCluster}
+                checked={wholeCluster || selected.has(item.id)}
                 onCheckedChange={(checked) => {
                   setSelected((previous) => {
                     const next = new Set(previous);

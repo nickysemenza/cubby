@@ -1,0 +1,494 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0d50ee2a-d6e3-4d9d-a025-9fdfb43ea5ac",
+  "prevIds": [
+    "92a648e8-8043-4308-a0b4-d198c75e68d7"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "StandingRule"
+      ],
+      "writes": [
+        "s|tbl|public.StandingRule",
+        "n|tbl|public.StandingRule",
+        "e|tbl|public.StandingRule",
+        "n|rel|public.StandingRule",
+        "n|type|public.StandingRule",
+        "n|rel|public.StandingRule_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "StandingRule",
+        "StandingRule_shortcode_uidx"
+      ],
+      "writes": [
+        "s|idx|public.StandingRule_shortcode_uidx",
+        "n|idx|public.StandingRule_shortcode_uidx",
+        "e|idx|public.StandingRule_shortcode_uidx",
+        "n|rel|public.StandingRule_shortcode_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.StandingRule",
+        "n|sch|public",
+        "n|col|public.StandingRule.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "StandingRule",
+        "StandingRule_live_domain_status_priority_idx"
+      ],
+      "writes": [
+        "s|idx|public.StandingRule_live_domain_status_priority_idx",
+        "n|idx|public.StandingRule_live_domain_status_priority_idx",
+        "e|idx|public.StandingRule_live_domain_status_priority_idx",
+        "n|rel|public.StandingRule_live_domain_status_priority_idx"
+      ],
+      "reads": [
+        "n|tbl|public.StandingRule",
+        "n|sch|public",
+        "n|col|public.StandingRule.domain",
+        "n|col|public.StandingRule.status",
+        "n|col|public.StandingRule.priority"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|ck|public.NeedsYouQuestion.NeedsYouQuestion_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.kind",
+        "e|col|public.NeedsYouQuestion.kind"
+      ],
+      "sqlHash": "c0f013abcce29893"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "NeedsYouQuestion"
+      ],
+      "writes": [
+        "s|ck|public.NeedsYouQuestion.NeedsYouQuestion_secondary_pair_check"
+      ],
+      "reads": [
+        "n|tbl|public.NeedsYouQuestion",
+        "n|sch|public",
+        "n|col|public.NeedsYouQuestion.kind",
+        "n|col|public.NeedsYouQuestion.secondaryEntity",
+        "n|col|public.NeedsYouQuestion.secondaryEntityId",
+        "n|col|public.NeedsYouQuestion.secondaryShortcode",
+        "e|col|public.NeedsYouQuestion.kind",
+        "e|col|public.NeedsYouQuestion.secondaryEntity",
+        "e|col|public.NeedsYouQuestion.secondaryEntityId",
+        "e|col|public.NeedsYouQuestion.secondaryShortcode"
+      ],
+      "sqlHash": "bb465a7c6440e509"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "StandingRule",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "domain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'active'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'member'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "priority",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "100",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "match",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "outcome",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "confidence",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "hitCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "lastMatchedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_shortcode_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_live_domain_status_priority_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "domain",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "priority",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_domain_check",
+        "value": "\"domain\" IN ('finance', 'email', 'purchase')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_status_check",
+        "value": "\"status\" IN ('proposed', 'active', 'disabled')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_source_check",
+        "value": "\"source\" IN ('member', 'ai')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "StandingRule",
+        "name": "StandingRule_confidence_check",
+        "value": "\"confidence\" IS NULL OR (\"confidence\" >= 0 AND \"confidence\" <= 1)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"NeedsYouQuestion\",\"NeedsYouQuestion_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('unmapped_account', 'duplicate_or_conflict', 'ambiguous_purchaser', 'triage_decision')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"NeedsYouQuestion\",\"NeedsYouQuestion_secondary_pair_check\"]",
+      "set": {
+        "value": "(\"kind\" <> 'duplicate_or_conflict') OR (\"secondaryEntity\" IS NOT NULL AND \"secondaryEntityId\" IS NOT NULL AND \"secondaryShortcode\" IS NOT NULL) OR (\"secondaryEntity\" IS NULL AND \"secondaryEntityId\" IS NULL AND \"secondaryShortcode\" IS NULL)"
+      }
+    }
+  ]
+}

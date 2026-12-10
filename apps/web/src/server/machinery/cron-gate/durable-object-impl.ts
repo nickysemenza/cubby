@@ -27,6 +27,17 @@ import type {
 const DEFAULT_MAX_SLOTS = 4;
 const DEFAULT_LEASE_MS = 10 * 60_000;
 
+// Slot keys are `slot:<pool>:<holder>`. Prefix scans use an indexed half-open
+// key range instead of `LIKE`, which SQLite rejects as "pattern too complex"
+// for long keys and which would treat `%`/`_` in a pool name as wildcards.
+// `;` is the code point after `:`, so `[prefix:, prefix;)` covers the prefix.
+const SLOT_KEY_PREFIX = "slot:";
+const SLOT_KEY_PREFIX_END = "slot;";
+
+function poolSlotKeyRange(pool: string): readonly [string, string] {
+  return [`slot:${pool}:`, `slot:${pool};`];
+}
+
 const HOURLY_JOBS: readonly CronGateJobKey[] = ["mailbox-discovery"];
 const TWICE_DAILY_JOBS: readonly CronGateJobKey[] = [
   "shop-sync",
@@ -326,19 +337,23 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
   }
 
   private pruneExpiredSlots(pool: string, nowMs: number): void {
+    const [from, to] = poolSlotKeyRange(pool);
     this.sql.exec(
-      `DELETE FROM cron_state WHERE key LIKE ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?`,
-      `slot:${pool}:%`,
+      `DELETE FROM cron_state WHERE key >= ? AND key < ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?`,
+      from,
+      to,
       nowMs,
     );
   }
 
   private listPoolSlots(pool: string): CronRow[] {
+    const [from, to] = poolSlotKeyRange(pool);
     return [
       ...this.sql.exec<CronRow>(
         `SELECT key, last_slot, last_started_at_ms, last_finished_at_ms, last_status, last_error, expires_at_ms, updated_at_ms
-         FROM cron_state WHERE key LIKE ?`,
-        `slot:${pool}:%`,
+         FROM cron_state WHERE key >= ? AND key < ?`,
+        from,
+        to,
       ),
     ];
   }
@@ -465,7 +480,9 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     this.ensureSchema();
     const now = nowMs ?? Date.now();
     this.sql.exec(
-      `DELETE FROM cron_state WHERE key LIKE 'slot:%' AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?`,
+      `DELETE FROM cron_state WHERE key >= ? AND key < ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?`,
+      SLOT_KEY_PREFIX,
+      SLOT_KEY_PREFIX_END,
       now,
     );
     const gates = [

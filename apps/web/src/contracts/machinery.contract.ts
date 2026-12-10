@@ -82,7 +82,7 @@ export const machineryContract = defineContract(
     needsYou: query({
       exposure: "capability",
       description:
-        "Open Needs you questions: account mappings, duplicate or conflicting record pairs, and purchaser choices. Without clusterKey, read one representative question per cluster, oldest first, with exact per-cluster counts. With clusterKey, page that cluster's questions. Duplicate or conflict questions carry both compared records. Answer with decide using a question id and one of its action ids.",
+        "Open Needs you questions: account mappings, duplicate or conflicting records, purchaser choices, and triage decisions (how to classify a held statement row). Without clusterKey, read one representative question per cluster, oldest first, with exact per-cluster counts. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
@@ -108,16 +108,19 @@ export const machineryContract = defineContract(
     }),
     decideCluster: mutation({
       description:
-        "Answer explicitly selected open questions in one Needs you cluster with the same action id. Duplicate or conflict questions are skipped and stay per-pair.",
+        "Answer open questions in one Needs you cluster with the same action id: the selected questionIds, or the oldest 100 open questions when omitted. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges stay per card. With saveAsStandingRule, a classification answer also saves the matching active standing rule (RUL-…) in the same transaction, optionally named by ruleLabel.",
       input: z.strictObject({
         clusterKey: z.string().min(1),
         actionId: z.string().min(1),
-        questionIds: z.array(z.uuid()).min(1).max(50),
+        questionIds: z.array(z.uuid()).min(1).max(100).optional(),
+        saveAsStandingRule: z.boolean().optional(),
+        ruleLabel: z.string().min(1).max(200).optional(),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
         skipped: z.number().int().nonnegative(),
         remaining: z.number().int().nonnegative(),
+        ruleShortcode: z.string().nullable(),
       }),
       invalidates: DECISION_INVALIDATES,
     }),

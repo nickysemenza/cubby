@@ -52,6 +52,8 @@ export const statementHistoryInput = z.strictObject({
 });
 export const statementHistoryOut = z.object({
   accepted: z.number().int(),
+  /** Of `accepted`, heads attached to an existing transaction. */
+  attached: z.number().int().optional(),
   alreadyBooked: z.number().int(),
   skipped: z.record(z.string(), z.number().int()),
   nextAfter: shortcodeSchema("sourceTransactionRecord").nullable(),
@@ -73,4 +75,42 @@ export const statementHistoryOut = z.object({
       nextAfter: shortcodeSchema("sourceTransactionRecord").nullable(),
     })
     .optional(),
+});
+
+const drainScope = {
+  accountId: financialAccountShortcode.optional(),
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  /** USD micros the drain may spend on AI triage; at most $20. */
+  maxCostMicros: z.number().int().nonnegative().max(20_000_000).optional(),
+};
+const orderedDates = ({ from, to }: { from?: string; to?: string }) =>
+  !from || !to || from <= to;
+export const previewDrainInput = z
+  .strictObject(drainScope)
+  .refine(orderedDates, "The start date must precede the end date.");
+export const previewDrainOut = z.object({
+  totalOpenHeads: z.number().int(),
+  uniqueKeys: z.number().int(),
+  cachedCount: z.number().int(),
+  uncachedCount: z.number().int(),
+  estimatedCostMicros: z.number().int(),
+  maxCostMicros: z.number().int(),
+  exceedsBudget: z.boolean(),
+});
+export const drainStatementHistoryInput = z
+  .strictObject({
+    ...drainScope,
+    /** Ask the AI triage funnel about rows rules cannot settle; off by default. */
+    ai: z.boolean().default(false),
+  })
+  .refine(orderedDates, "The start date must precede the end date.");
+export type DrainStatementHistoryInput = z.infer<
+  typeof drainStatementHistoryInput
+>;
+export const drainStatementHistoryOut = z.object({
+  runId: shortcodeSchema("run"),
+  /** False when an already running drain was returned instead of a new one. */
+  started: z.boolean(),
+  queued: z.boolean(),
 });

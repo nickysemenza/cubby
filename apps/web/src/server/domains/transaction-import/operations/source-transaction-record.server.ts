@@ -1,4 +1,5 @@
 import { sourceTransactionRecordContract } from "~/contracts/source-transaction-record.contract";
+import { previewFinanceDrainAiCost } from "~/server/ai/triage-funnel";
 import {
   findSourceTransactionRecordDrift,
   getSourceTransactionRecordSummary,
@@ -6,8 +7,12 @@ import {
 } from "~/server/domains/transaction-import/repo/source-transaction-record";
 import { decideStatement } from "~/server/domains/transaction-import/repo/statement-decisions";
 import { acceptStatementHistory } from "~/server/domains/transaction-import/repo/statement-history";
+import { startStatementHistoryDrain } from "~/server/domains/transaction-import/service/drain-statement-history";
 import { createAppError } from "~/server/errors/app-error";
-import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  lookupEntityReferences,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 export const sourceTransactionRecordHandlers = implementOperationDomain(
   sourceTransactionRecordContract,
@@ -45,6 +50,29 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
           `Retained transaction import ${result.batchId} could not be resolved`,
         );
       return { ...result, batchId: retainedImport.id };
+    },
+    previewDrain: async (context, input) =>
+      previewFinanceDrainAiCost(context.db, {
+        ...input,
+        accountId: input.accountId
+          ? await resolveOrThrow(
+              context.db,
+              "financialAccount",
+              input.accountId,
+            )
+          : null,
+      }),
+    drainHistory: async (context, input) => {
+      if (context.actorContext.runId || !(await context.currentParty()))
+        throw createAppError(
+          "HOUSEHOLD_MEMBER_REQUIRED",
+          "Draining bank history requires a Member session.",
+        );
+      return startStatementHistoryDrain(
+        context.db,
+        context.actorContext,
+        input,
+      );
     },
     summary: (context, input) =>
       getSourceTransactionRecordSummary(context.db, input.filters ?? {}),

@@ -198,6 +198,12 @@ export const HUBS: readonly Hub[] = [
         name: "Insights",
         icon: LightbulbIcon,
       },
+      {
+        to: "/finance/triage",
+        label: "Triage",
+        name: "Finance triage",
+        icon: ScalesIcon,
+      },
     ],
   },
   {

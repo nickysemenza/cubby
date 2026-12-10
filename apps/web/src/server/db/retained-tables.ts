@@ -5,6 +5,7 @@ export {
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export { answer, decision } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";
+export { standingRule } from "./tables/standing-rules";
 import { type AiAnalysisRuntime } from "@cubby/schemas/ai";
 import {
   aiAnalysisEntityKind,

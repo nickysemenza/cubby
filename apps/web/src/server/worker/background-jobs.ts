@@ -155,6 +155,15 @@ const pushDeliverJobSchema = z.strictObject({
   kind: z.literal("push_deliver"),
 });
 
+/** One 100-head page of a statement history drain; its state lives on the Run. */
+const drainStatementHistoryJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("drain_statement_history"),
+  runId: z.string().min(1),
+  /** Pages the Run had completed when this message was sent; a stale copy is dropped. */
+  page: z.number().int().nonnegative(),
+});
+
 const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
@@ -172,6 +181,7 @@ const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   recordAnalysisJobSchema,
   deviceRingJobSchema,
   pushDeliverJobSchema,
+  drainStatementHistoryJobSchema,
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;
