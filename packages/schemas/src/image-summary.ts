@@ -64,6 +64,12 @@ const CONTAIN_FIT_ENTITY_KINDS = new Set([
   "cookbook",
   "inventory",
   "vendor",
+  "purchase",
+  "expense",
+  "shopOrder",
+  "shipment",
+  "financialTransaction",
+  "sourceTransactionRecord",
 ]);
 
 /**

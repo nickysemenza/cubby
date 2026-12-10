@@ -90,7 +90,7 @@ function isSidebarShortcut(event: KeyboardEvent) {
  * The authenticated workspace frame, on the Sunroom ladder: the canvas page
  * beside a tray-toned sidebar that keeps the whole sidebar tree in view at
  * once. The md rail is intentionally forced: a person's wide/compact
- * preference applies only when there is space for the full 232px sidebar, and
+ * preference applies only when there is space for the full 168px sidebar, and
  * a tablet visit must never overwrite that preference. ⌘\ (Ctrl+\) toggles
  * the 48px icon rail instantly.
  */
@@ -245,18 +245,18 @@ function WorkspaceSidebar({
     >
       <div
         className={cn(
-          "flex h-(--app-sidebar-header-height) shrink-0 items-center justify-center px-2.5",
+          "flex h-(--app-sidebar-header-height) shrink-0 items-center justify-center px-2",
           expanded && "lg:justify-between",
         )}
       >
         <Link
           to="/"
           aria-label="Cubby home"
-          className="flex min-w-0 items-center gap-2"
+          className="flex min-w-0 items-center gap-1.5"
         >
-          <img src={LOGO_SRC} alt="" className="size-5 shrink-0" />
+          <img src={LOGO_SRC} alt="" className="size-4.5 shrink-0" />
           {expanded && (
-            <span className="hidden truncate font-heading text-base font-semibold tracking-[-0.025em] text-foreground-strong lg:block">
+            <span className="hidden truncate font-heading text-sm font-semibold tracking-[-0.025em] text-foreground-strong lg:block">
               Cubby
             </span>
           )}
@@ -271,7 +271,7 @@ function WorkspaceSidebar({
       </div>
       <div
         className={cn(
-          "flex shrink-0 flex-col items-center gap-1 px-1.5 pb-2",
+          "flex shrink-0 flex-col items-center gap-1 px-1.5 pb-1.5",
           expanded && "lg:flex-row lg:items-stretch",
         )}
       >
@@ -284,7 +284,8 @@ function WorkspaceSidebar({
           onTouchStart={preloadCommandMenu}
           className={cn(
             "size-7 rounded-well bg-card p-0 text-muted-foreground",
-            expanded && "lg:h-7.5 lg:w-auto lg:flex-1 lg:justify-start lg:px-2",
+            expanded &&
+              "lg:h-7 lg:w-auto lg:flex-1 lg:justify-start lg:px-1.5 lg:text-xs",
           )}
           aria-label="Search"
           aria-keyshortcuts="Meta+K Control+K"
@@ -306,7 +307,7 @@ function WorkspaceSidebar({
         // `relative`: the nav's sr-only counts are absolutely positioned; without
         // a positioned scroller they escape its clip and stretch the document
         // past the shell, so scrolling a button into view drags the shell up.
-        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5"
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 py-1"
         aria-label="Cubby"
       >
         {topNavItems.map((item) => (
@@ -501,13 +502,13 @@ function SidebarExpandedDomainGroup({
   const routesId = useId();
 
   return (
-    <section className="mt-3" aria-label={group.label}>
+    <section className="mt-2.5" aria-label={group.label}>
       <button
         type="button"
         onClick={onToggleFolded}
         aria-expanded={!folded}
         aria-controls={routesId}
-        className="group/fold flex h-6 w-full items-center gap-2 rounded-well px-2 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase hover:text-foreground"
+        className="group/fold flex h-5 w-full items-center gap-1.5 rounded-well px-1.5 text-[10px] font-semibold tracking-[0.06em] text-muted-foreground uppercase hover:text-foreground"
       >
         {group.domain ? (
           <DomainDot domain={group.domain} className="size-1.5" />
@@ -573,7 +574,7 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
         <Link
           {...navItemLinkProps(item, active)}
           className={cn(
-            "flex h-(--nav-row-height) min-w-0 items-center gap-2 rounded-well px-2 text-sm text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
+            "flex h-(--nav-row-height) min-w-0 items-center gap-1.5 rounded-well px-1.5 text-[12.5px] text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
             active && [
               "bg-card font-medium text-foreground-strong",
               navActiveClass(item),

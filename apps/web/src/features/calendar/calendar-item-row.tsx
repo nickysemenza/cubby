@@ -175,13 +175,13 @@ function CalendarItemPresentation({
     <EntityCover
       images={[image]}
       entity={presentation.entity}
-      size={14}
+      size={variant === "card" ? 12 : 14}
       placeholder="none"
       alt=""
     />
   ) : (
     <Mark
-      className="size-3.5 shrink-0"
+      className={cn(variant === "card" ? "size-3" : "size-3.5", "shrink-0")}
       aria-hidden={card.markLabel ? undefined : true}
       aria-label={card.markLabel}
       role={card.markLabel ? "img" : undefined}
@@ -191,7 +191,8 @@ function CalendarItemPresentation({
     <span
       className={cn(
         // A figure never truncates ("$2…" misreads); the title yields instead.
-        "shrink-0 font-mono text-xs whitespace-nowrap tabular-nums",
+        "shrink-0 font-mono whitespace-nowrap tabular-nums",
+        variant === "card" ? "text-[10.5px] tracking-[-0.02em]" : "text-xs",
         MONEY_TONE[card.money.tone],
       )}
     >
@@ -244,12 +245,12 @@ function CalendarItemPresentation({
     <span
       data-slot="calendar-item-card"
       className={cn(
-        "flex min-w-0 flex-1 flex-col gap-0.5 py-0.5 pe-1",
+        "flex min-w-0 flex-1 flex-col gap-px py-[3px] pe-0.5",
         edge ? edgeProps.className : "ps-1",
       )}
       style={edgeProps.style}
     >
-      <span className="flex min-w-0 items-center gap-1 text-sm leading-4">
+      <span className="flex min-w-0 items-center gap-1 text-[11.5px] leading-[14px]">
         {mark}
         <span
           className="min-w-0 flex-1 truncate font-medium"
@@ -261,13 +262,13 @@ function CalendarItemPresentation({
         {money}
       </span>
       {hasSecondLine && (
-        <span className="flex min-w-0 items-center gap-1 text-xs leading-4 text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[13px] text-muted-foreground">
           {card.gap ? (
             <span
               className="flex min-w-0 flex-1 items-center gap-0.5 text-warning-ink"
               title={card.gap}
             >
-              <CircleDashedIcon className="size-3 shrink-0" aria-hidden />
+              <CircleDashedIcon className="size-2.5 shrink-0" aria-hidden />
               <span className="truncate">{card.gap}</span>
             </span>
           ) : (

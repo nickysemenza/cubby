@@ -9,8 +9,10 @@ import { LinkSimpleIcon } from "@phosphor-icons/react/dist/csr/LinkSimple";
 import { MapPinIcon } from "@phosphor-icons/react/dist/csr/MapPin";
 import { SparkleIcon } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { cn } from "cn";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
+import type { EntityActionRow } from "~/entity/actions/entity-actions";
+import { EntityPreviewContent } from "~/entity/components/entity-preview-content";
 import { EntityIcon, entities } from "~/entity/entities";
 import { SearchPreviewFacts } from "~/entity/presentation/search-facts";
 import {
@@ -20,6 +22,7 @@ import {
   SearchResultMedia,
   searchHitContext,
 } from "~/entity/presentation/search-utils";
+import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import {
   PlacementDetail,
   productFamilyHasPlacements,
@@ -54,22 +57,30 @@ export function SearchInspectorPane({
     group?.kind === "product" ? group : null;
   const activeKey = group?.key ?? null;
 
-  // Dwell before fetching full placements so arrowing through results fires no
-  // speculative database queries.
+  // Dwell before fetching full detail & placements so arrowing through results
+  // fires no speculative database queries.
   const [dwellKey, setDwellKey] = useState<string | null>(null);
+  const [richResolvedKey, setRichResolvedKey] = useState<string | null>(null);
   useEffect(() => {
     setDwellKey(null);
-    if (!activeProduct || !productFamilyHasPlacements(activeProduct)) return;
-    const timer = setTimeout(
-      () => setDwellKey(activeProduct.key),
-      PREVIEW_DWELL_MS,
-    );
+    setRichResolvedKey(null);
+    if (!activeKey) return;
+    const timer = setTimeout(() => setDwellKey(activeKey), PREVIEW_DWELL_MS);
     return () => clearTimeout(timer);
-  }, [activeProduct]);
+  }, [activeKey]);
+
+  const onRichResolved = useCallback(
+    (record: EntityActionRow | undefined) => {
+      if (record && activeKey) setRichResolvedKey(activeKey);
+    },
+    [activeKey],
+  );
 
   const family = useProductFamilyDetails(
     activeProduct,
-    activeProduct !== null && dwellKey === activeProduct.key,
+    activeProduct !== null &&
+      productFamilyHasPlacements(activeProduct) &&
+      dwellKey === activeProduct.key,
   );
 
   useEffect(() => {
@@ -205,7 +216,24 @@ export function SearchInspectorPane({
           </div>
         ) : null}
 
-        <SearchPreviewFacts item={primary} />
+        {richResolvedKey !== activeKey ? (
+          <SearchPreviewFacts item={primary} />
+        ) : null}
+
+        {dwellKey === activeKey && isHoverPreviewEntity(primary.entityKind) ? (
+          <EntityPreviewContent
+            key={`${primary.entityKind}:${primary.id}`}
+            entity={primary.entityKind}
+            id={primary.id}
+            density="rich"
+            showOpenAction={false}
+            showIdentityHeader={false}
+            excludeRelationTargets={
+              activeProduct && hasPlacements ? ["inventory"] : undefined
+            }
+            onRecordResolved={onRichResolved}
+          />
+        ) : null}
 
         {group.kind === "entity" && group.linkedProduct ? (
           <div className="space-y-1.5">

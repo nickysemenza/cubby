@@ -22,6 +22,8 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import { EntityPreviewContent } from "~/entity/components/entity-preview-content";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   entities,
@@ -29,6 +31,8 @@ import {
   entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
+import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { EntityGraphPicker } from "~/entity/relationships/entity-graph-picker";
 import { graphRefKey } from "~/entity/relationships/entity-graph-state";
 import { GraphPathExplanation } from "~/entity/relationships/graph-paths-list";
@@ -127,6 +131,36 @@ const QUICK_ASK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
   { label: "Entity breakdown", prompt: "Entity breakdown" },
 ];
 
+function InspectorHeaderMark({ node }: { node: EntityGraphNode }) {
+  const color = isBrowserRoutedEntity(node.entityKind)
+    ? entities[node.entityKind].color
+    : undefined;
+  const displayImage = useEntityDisplayImage(
+    { entityKind: node.entityKind, entityId: node.entityId },
+    node.image ?? undefined,
+  );
+  return (
+    <EntityIdentityMark
+      entity={node.entityKind}
+      id={node.entityId}
+      name={node.label}
+      displayImage={displayImage}
+      pixels={36}
+      className="mt-0.5 rounded-lg"
+      fallback={
+        <div
+          className={cn(
+            "flex size-9 shrink-0 items-center justify-center rounded-lg ring-1 ring-border/70",
+            color?.bg ?? "bg-muted",
+          )}
+        >
+          <EntityIcon entity={node.entityKind} className="size-4" />
+        </div>
+      }
+    />
+  );
+}
+
 function InspectorHeader({
   selected,
   selectedKey,
@@ -152,14 +186,7 @@ function InspectorHeader({
     <header className="flex shrink-0 items-start gap-2.5 border-b border-border px-3 py-3">
       {selected ? (
         <>
-          <div
-            className={cn(
-              "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg ring-1 ring-border/70",
-              color?.bg ?? "bg-muted",
-            )}
-          >
-            <EntityIcon entity={selected.entityKind} className="size-4" />
-          </div>
+          <InspectorHeaderMark node={selected} />
           <div className="min-w-0 flex-1 space-y-1">
             <Title
               className="truncate text-sm font-semibold text-foreground"
@@ -461,7 +488,19 @@ function OverviewTab({
 
       {selected ? (
         <>
-          <GraphRecordContent node={selected} />
+          {isHoverPreviewEntity(selected.entityKind) ? (
+            <EntityPreviewContent
+              key={`${selected.entityKind}:${selected.entityId}`}
+              entity={selected.entityKind}
+              id={selected.entityId}
+              density="rich"
+              includeRelations={false}
+              showOpenAction={false}
+              showIdentityHeader={false}
+            />
+          ) : (
+            <GraphRecordContent node={selected} />
+          )}
 
           <Row gap="xs" wrap>
             <Button

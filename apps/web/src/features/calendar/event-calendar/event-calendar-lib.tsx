@@ -427,7 +427,7 @@ function buildEventIndex<TData>(
 }
 
 /** Week-row geometry in px: the day-number row, one bar lane, one event card. */
-const WEEK_ROW = { header: 24, lane: 20, card: 48, empty: 26 } as const;
+const WEEK_ROW = { header: 22, lane: 18, card: 38, empty: 24 } as const;
 
 /**
  * Each week row's height floor. Rows grow past it to fit every event, so the

@@ -1,13 +1,15 @@
 import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
-import { PackageIcon } from "@phosphor-icons/react/dist/csr/Package";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { addDays } from "date-fns";
 import { useId, useMemo, useState } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import { EntityPreviewContent } from "~/entity/components/entity-preview-content";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityQualityFact } from "~/entity/display/data-quality-value";
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
@@ -18,16 +20,19 @@ import {
   useEntityEditSession,
 } from "~/entity/editing/use-entity-edit-session";
 import { entityDetailLink } from "~/entity/entities";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
 import { PickerField } from "~/entity/forms/picker-field";
 import { CategoryLabelById } from "~/entity/presentation/category-label";
 import { SpendingCategoryLabel } from "~/entity/presentation/spending-category-label";
+import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
 import { formatDateSpan } from "~/lib/date-span";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
+import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { DateRangeField } from "~/ui/forms/date-span-field";
@@ -94,6 +99,11 @@ function CalendarInspectorOverlay({
   open,
 }: CalendarItemInspectorProps & { item: CalendarItem; open: boolean }) {
   const isMobile = useIsMobile();
+  const seededImage = fieldValueOf(item.source.fields.displayImages)?.[0];
+  const displayImage = useEntityDisplayImage(
+    { entityKind: item.kind, entityId: item.id },
+    seededImage ?? undefined,
+  );
   const content = (
     <CalendarInspectorBody
       item={item}
@@ -126,19 +136,38 @@ function CalendarInspectorOverlay({
       aria-label={`${item.interaction === "read-only" ? "View" : "Edit"} ${item.title}`}
     >
       <PopoverHeader className="shrink-0 border-b px-4 pt-3 pb-2.5">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <PopoverTitle className="min-w-0 flex-1">{item.title}</PopoverTitle>
-          <CalendarItemAmount item={item} className="text-base font-semibold" />
-        </div>
-        {item.kind === "meal" ? (
-          <EntityQualityFact
-            entity="meal"
+        <div className="flex min-w-0 items-start gap-2.5">
+          <EntityIdentityMark
+            entity={item.kind}
             id={item.id}
-            envelope={item.source.fields.dataQuality}
+            name={item.title}
+            displayImage={displayImage}
+            pixels={28}
+            className="mt-0.5"
           />
-        ) : null}
-        <div className="text-xs text-muted-foreground">
-          {inspectorSubtitle(item)}
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-baseline gap-2">
+              <PopoverTitle className="min-w-0 flex-1">
+                {item.title}
+              </PopoverTitle>
+              <CalendarItemAmount
+                item={item}
+                className="text-base font-semibold"
+              />
+            </div>
+            {item.kind === "meal" ? (
+              <EntityQualityFact
+                entity="meal"
+                id={item.id}
+                envelope={item.source.fields.dataQuality}
+              />
+            ) : null}
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <CopyableShortcode code={item.id} />
+              <span aria-hidden>·</span>
+              <span>{inspectorSubtitle(item)}</span>
+            </div>
+          </div>
         </div>
       </PopoverHeader>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">{content}</div>
@@ -463,6 +492,19 @@ function ReadOnlyCalendarItem({
       {item.kind === "purchase" && item.evidenceNote && (
         <p className="text-xs text-warning-ink">{item.evidenceNote}</p>
       )}
+      {isHoverPreviewEntity(item.kind) ? (
+        <EntityPreviewContent
+          key={`${item.kind}:${item.id}`}
+          entity={item.kind}
+          id={item.id}
+          density="rich"
+          showOpenAction={false}
+          showIdentityHeader={false}
+          excludeRelationTargets={
+            item.kind === "purchase" ? ["expense"] : undefined
+          }
+        />
+      ) : null}
       <p className="text-xs text-muted-foreground">{reason}</p>
       <div className="sticky -bottom-3 -mx-4 -mb-3 border-t bg-sheet/95 px-4 py-2.5 backdrop-blur-xs">
         <OpenFullRecord item={item} />
@@ -629,12 +671,58 @@ function ProductCategoryBreakdown({ item }: { item: SpendingItem }) {
   );
 }
 
+function PurchaseLineMark({
+  line,
+  purchaseImage,
+}: {
+  line: Extract<CalendarItem, { kind: "purchase" }>["lines"][number];
+  purchaseImage: ImageUrlSummary | null;
+}) {
+  const expenseImage = useEntityDisplayImage({
+    entityKind: "expense",
+    entityId: line.id,
+  });
+  if (line.productId) {
+    return (
+      <Link
+        {...entityDetailLink("product", line.productId)}
+        className="shrink-0 rounded focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+        title={line.productName ?? line.name}
+      >
+        <EntityIdentityMark
+          entity="product"
+          id={line.productId}
+          name={line.productName ?? line.name}
+          displayImage={line.productImage ?? expenseImage ?? purchaseImage}
+          size="row"
+        />
+      </Link>
+    );
+  }
+  return (
+    <EntityIdentityMark
+      entity="expense"
+      id={line.id}
+      name={line.name}
+      displayImage={expenseImage ?? purchaseImage}
+      size="row"
+    />
+  );
+}
+
 function PurchaseBreakdown({
   item,
 }: {
   item: Extract<CalendarItem, { kind: "purchase" }>;
 }) {
   const { principal, adjustments } = partitionReceiptLines(item.lines);
+  const seededPurchaseImage = fieldValueOf(
+    item.source.fields.displayImages,
+  )?.[0];
+  const purchaseImage = useEntityDisplayImage(
+    { entityKind: "purchase", entityId: item.id },
+    seededPurchaseImage ?? undefined,
+  );
   return (
     <Stack gap="xs">
       {item.cost !== item.ledgerAmount && (
@@ -664,29 +752,7 @@ function PurchaseBreakdown({
                 key={line.id}
                 clip={false}
                 leading={
-                  line.productId ? (
-                    <Link
-                      {...entityDetailLink("product", line.productId)}
-                      className="shrink-0 rounded focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-                      title={line.productName ?? line.name}
-                    >
-                      <EntityIdentityMark
-                        entity="product"
-                        id={line.productId}
-                        name={line.productName ?? line.name}
-                        displayImage={line.productImage}
-                        size="row"
-                      />
-                    </Link>
-                  ) : (
-                    <span
-                      className="flex size-6 shrink-0 items-center justify-center rounded border border-dashed border-border/70 text-muted-foreground/60"
-                      title="No linked product"
-                      aria-hidden
-                    >
-                      <PackageIcon className="size-3.5" />
-                    </span>
-                  )
+                  <PurchaseLineMark line={line} purchaseImage={purchaseImage} />
                 }
                 primary={
                   <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1.5">

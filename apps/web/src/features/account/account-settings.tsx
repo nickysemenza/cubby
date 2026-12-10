@@ -8,6 +8,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { MemberAvatar } from "~/entity/components/member-avatar";
 import {
   ApiKeySettings,
   ConnectedAppsSettings,
@@ -25,7 +26,6 @@ import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
-import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
@@ -101,16 +101,6 @@ export function useAccountSettingsGroups() {
   ];
 }
 
-function initials(name: string | null | undefined) {
-  if (!name) return "?";
-  return name
-    .split(" ")
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase()
-    .slice(0, 2);
-}
-
 function ProfileSettings() {
   const session = authClient.useSession();
   const user = session.data?.user;
@@ -131,10 +121,13 @@ function ProfileSettings() {
   if (!user) return null;
   return (
     <Row align="start" gap="lg" className="max-md:flex-col">
-      <Avatar size="lg">
-        {user.image && <AvatarImage src={user.image} alt="" />}
-        <AvatarFallback>{initials(user.name)}</AvatarFallback>
-      </Avatar>
+      <MemberAvatar
+        userId={user.id}
+        email={user.email}
+        name={user.name ?? user.email}
+        image={user.image}
+        size="lg"
+      />
       <form
         className="grid w-full max-w-md gap-3"
         onSubmit={(event) => {

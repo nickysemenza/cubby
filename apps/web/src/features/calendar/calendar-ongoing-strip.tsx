@@ -23,7 +23,7 @@ import { calendarItemPresentation } from "./calendar-kind-registry";
 const STRIP_PILLS = 5;
 
 const pillClassName =
-  "flex min-h-11 min-w-0 shrink-0 items-center gap-1.5 rounded-chip bg-well px-2 text-left outline-none hover:bg-muted-foreground/10 focus-visible:ring-2 focus-visible:ring-primary md:h-[18px] md:min-h-0 md:shrink";
+  "flex min-h-11 min-w-0 shrink-0 items-center gap-1 rounded-chip bg-well px-1.5 text-left outline-none hover:bg-muted-foreground/10 focus-visible:ring-2 focus-visible:ring-primary md:h-[17px] md:min-h-0 md:shrink";
 
 /** Where an ongoing record meets the view: its start when inside, else its end. */
 function ongoingHint(item: CalendarItem, viewStart: string) {
@@ -69,7 +69,7 @@ export function CalendarOngoingStrip({
   return (
     <div
       data-slot="calendar-ongoing"
-      className="flex min-w-0 items-center gap-1 overflow-x-auto border-b px-1.5 py-1 text-xs md:h-[22px] md:overflow-hidden md:py-0"
+      className="flex min-w-0 items-center gap-1 overflow-x-auto border-b px-1.5 py-0.5 text-[11px] md:h-[20px] md:overflow-hidden md:py-0"
     >
       <span className="shrink-0 font-medium text-muted-foreground">
         Ongoing {items.length}

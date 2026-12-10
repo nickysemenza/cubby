@@ -19,7 +19,16 @@ const loadMenu = import.meta.env.SSR
   ? null
   : () => import("./user-avatar-dropdown-content");
 
-export function UserAvatarDropdown() {
+export type AvatarToneResolver = (user: {
+  id?: string | null;
+  email?: string | null;
+}) => string | undefined;
+
+export function UserAvatarDropdown({
+  resolveAvatarId,
+}: {
+  resolveAvatarId?: AvatarToneResolver;
+} = {}) {
   const [state, setState] = useState<AccountMenuState>(() =>
     resolvedMenu
       ? { kind: "ready", Component: resolvedMenu }
@@ -45,5 +54,5 @@ export function UserAvatarDropdown() {
   if (state.kind === "failed") throw state.error;
   if (state.kind === "loading") return <AccountPlaceholder />;
   const Content = state.Component;
-  return <Content />;
+  return <Content resolveAvatarId={resolveAvatarId} />;
 }

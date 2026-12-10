@@ -185,7 +185,7 @@ function EventCalendarEvent<TData = unknown>({
       // Single-day cards are flat ledger rows; a bar crossing days keeps a
       // tint so its extent stays visible, and an ongoing edge is an outline.
       !spansDays
-        ? "items-stretch hover:bg-well"
+        ? "items-stretch rounded-none border-b border-border/65 last:border-b-0 hover:rounded-sm hover:bg-well"
         : ongoing
           ? "items-center gap-1 border border-dashed border-(--ec-event-color)/50 px-1.5 text-muted-foreground hover:bg-well"
           : "items-center gap-1 bg-(--ec-event-color)/14 px-1.5 inset-ring inset-ring-(--ec-event-color)/18 hover:bg-(--ec-event-color)/22",
