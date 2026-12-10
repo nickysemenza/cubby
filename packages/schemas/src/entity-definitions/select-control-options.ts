@@ -16,7 +16,12 @@ import {
   mealKindValues,
   mealTypeValues,
 } from "../meal-classification.js";
-import { PRODUCT_KIND_LABELS, productKindValues } from "../product-fields.js";
+import {
+  PRODUCT_KIND_LABELS,
+  PRODUCT_PACKAGE_FORM_LABELS,
+  productKindValues,
+  productPackageFormValues,
+} from "../product-fields.js";
 import {
   PROJECT_STATUS_LABELS,
   projectKindValues,
@@ -334,6 +339,15 @@ export const selectControlOptions = {
     color: "domain-pantry",
     glyph: g("Package", "shippingbox"),
   }),
+  productPackageForm: labeled(
+    productPackageFormValues,
+    PRODUCT_PACKAGE_FORM_LABELS,
+    {
+      role: "category",
+      color: "domain-pantry",
+      glyph: g("Package", "shippingbox"),
+    },
+  ),
   expenseLineKind: labeled(
     expenseLineKindValues,
     EXPENSE_LINE_KIND_LABELS,

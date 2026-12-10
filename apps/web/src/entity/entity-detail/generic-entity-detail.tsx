@@ -821,9 +821,28 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
     title: "Operator",
     content: <OperatorSection entity={entity} id={bag.id} />,
   };
+  const firstFieldsIndex = detail.sections.findIndex(
+    (section) => section.kind === "fields" && onDetailSurface(section, "web"),
+  );
+  const leadingIds = new Set(
+    firstFieldsIndex > 0
+      ? detail.sections
+          .slice(0, firstFieldsIndex)
+          .filter(
+            (section) =>
+              section.kind === "slot" &&
+              section.group === "standalone" &&
+              onDetailSurface(section, "web"),
+          )
+          .map((section) => section.id)
+      : [],
+  );
+  const leadingSections = sections.filter((section) =>
+    leadingIds.has(section.id),
+  );
   const bodySections = [
     ...(map ? [map] : []),
-    ...sections,
+    ...sections.filter((section) => !leadingIds.has(section.id)),
     ...(provenanceSection ? [provenanceSection] : []),
     operatorSection,
   ];
@@ -838,6 +857,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
         visibleFields={renderedFields}
       >
         <DetailSections
+          leadingSections={leadingSections}
           facts={factBands(queryClient, entity, record)}
           sections={bodySections}
           rawData={record}

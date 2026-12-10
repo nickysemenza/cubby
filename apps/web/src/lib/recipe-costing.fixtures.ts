@@ -91,6 +91,7 @@ export const makeProduct = (
   acquisitionOrigin: "unknown",
   stockTracked: null,
   kind: null,
+  packageForm: null,
   commodity: false,
   labelNutrition: opts.labelNutrition ?? null,
   images: [],

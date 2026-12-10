@@ -1,0 +1,170 @@
+import { cn } from "cn";
+
+import { formatCurrency } from "~/lib/number-format";
+import type { DualCostSummary } from "~/lib/quantity-presentation";
+import { LazyTooltip } from "~/ui/primitives/tooltip";
+
+/**
+ * Shared dual-cost readout used across Shopping List, Meal detail, and Recipe
+ * detail: shows both fractional consumption cost ("used") AND whole-package
+ * checkout cost ("to buy", including leftover package overages), plus honest
+ * priced-item coverage when some items lack pricing.
+ */
+export function DualCostSummaryInline({
+  summary,
+  className,
+  showCoverage = true,
+}: {
+  summary: DualCostSummary;
+  className?: string;
+  showCoverage?: boolean;
+}) {
+  if (summary.pricedCount === 0) return null;
+
+  const usedText = `~${formatCurrency(summary.usedTotal)}`;
+  const checkoutText = `~${formatCurrency(summary.checkoutTotal)}`;
+  const overageText = `${summary.overageDelta >= 0 ? "+" : "-"}${formatCurrency(Math.abs(summary.overageDelta))}`;
+
+  const label = (
+    <span
+      className={cn(
+        "inline-flex flex-wrap items-baseline gap-x-1.5 font-mono tabular-nums",
+        summary.hasOverages && "cursor-help",
+        className,
+      )}
+    >
+      {summary.hasOverages ? (
+        <>
+          <span className="font-medium text-foreground">
+            {checkoutText}{" "}
+            <span className="font-sans text-2xs font-normal text-muted-foreground">
+              to buy
+            </span>
+          </span>
+          <span className="text-muted-foreground">·</span>
+          <span className="text-muted-foreground">
+            {usedText} <span className="font-sans text-2xs">used</span>
+          </span>
+        </>
+      ) : (
+        <span>{usedText} est.</span>
+      )}
+      {showCoverage && summary.unpricedCount > 0 ? (
+        <span className="font-sans text-2xs text-muted-foreground">
+          ({summary.unpricedCount} unpriced)
+        </span>
+      ) : null}
+    </span>
+  );
+
+  if (!summary.hasOverages && summary.unpricedCount === 0) return label;
+
+  return (
+    <LazyTooltip
+      content={
+        <div className="space-y-1 py-0.5 text-left">
+          <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+            <span className="text-muted-foreground">Used in recipes</span>
+            <span className="text-right font-mono tabular-nums">
+              {usedText}
+            </span>
+            {summary.hasOverages ? (
+              <>
+                <span className="text-muted-foreground">
+                  Whole packages at checkout
+                </span>
+                <span className="text-right font-mono font-medium tabular-nums">
+                  {checkoutText}
+                </span>
+                <span className="text-muted-foreground">Package overage</span>
+                <span className="text-right font-mono text-muted-foreground tabular-nums">
+                  {overageText}
+                </span>
+              </>
+            ) : null}
+          </div>
+          {summary.unpricedCount > 0 ? (
+            <div className="border-t border-border/60 pt-1 text-2xs text-muted-foreground">
+              {summary.pricedCount} of {summary.totalCount} items priced
+            </div>
+          ) : null}
+        </div>
+      }
+    >
+      {label}
+    </LazyTooltip>
+  );
+}
+
+/**
+ * Compact per-row dual-cost cell for tables: renders fractional used cost and,
+ * when whole-package checkout cost differs meaningfully (by >= $0.05), shows
+ * the checkout cost beside it cleanly.
+ */
+export function DualCostCell({
+  usedCost,
+  checkoutCost,
+  emphasize = "checkout",
+  className,
+}: {
+  usedCost: number | null | undefined;
+  checkoutCost?: number | null | undefined;
+  /** `"checkout"` leads with store cost (Shopping List); `"used"` leads with recipe consumption cost (Meal detail). */
+  emphasize?: "checkout" | "used";
+  className?: string;
+}) {
+  if (usedCost == null && checkoutCost == null) return null;
+
+  const effectiveUsed = usedCost ?? checkoutCost ?? 0;
+  const effectiveCheckout = checkoutCost ?? effectiveUsed;
+  const delta = effectiveCheckout - effectiveUsed;
+  const hasOverage = Math.abs(delta) >= 0.05;
+
+  const primary = emphasize === "checkout" ? effectiveCheckout : effectiveUsed;
+  const secondary =
+    emphasize === "checkout" ? effectiveUsed : effectiveCheckout;
+
+  const content = (
+    <span
+      className={cn(
+        "inline-flex items-baseline gap-1 font-mono tabular-nums",
+        hasOverage && "cursor-help",
+        className,
+      )}
+    >
+      <span>~{formatCurrency(primary)}</span>
+      {hasOverage ? (
+        <span className="text-2xs text-muted-foreground">
+          ({emphasize === "checkout" ? "used" : "buy"} ~
+          {formatCurrency(secondary)})
+        </span>
+      ) : null}
+    </span>
+  );
+
+  if (!hasOverage) return content;
+
+  return (
+    <LazyTooltip
+      content={
+        <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 py-0.5 text-xs">
+          <span className="text-muted-foreground">Used</span>
+          <span className="text-right font-mono tabular-nums">
+            ~{formatCurrency(effectiveUsed)}
+          </span>
+          <span className="text-muted-foreground">Buy whole pkg</span>
+          <span className="text-right font-mono font-medium tabular-nums">
+            ~{formatCurrency(effectiveCheckout)}
+          </span>
+          <span className="text-muted-foreground">Overage</span>
+          <span className="text-right font-mono text-muted-foreground tabular-nums">
+            {delta >= 0 ? "+" : "-"}
+            {formatCurrency(Math.abs(delta))}
+          </span>
+        </div>
+      }
+    >
+      {content}
+    </LazyTooltip>
+  );
+}

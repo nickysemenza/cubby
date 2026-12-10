@@ -21,6 +21,11 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatNumberRange } from "~/lib/format-range";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { formatEstimate } from "~/lib/nutrition-format";
+import {
+  buildWeightPresentation,
+  resolveQuantityDisplay,
+  useUnitSystemPreference,
+} from "~/lib/quantity-presentation";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
 import type {
   CostingRow,
@@ -36,6 +41,10 @@ import {
 } from "~/lib/recipe-decisions";
 import type { RecipeTotalsGap } from "~/lib/recipe-totals-gaps";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import {
+  QuantityDisplay,
+  UnitSystemSwitch,
+} from "~/ui/data-ink/quantity-display";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   createCubbyColumnCollection,
@@ -314,6 +323,7 @@ export const RecipeIngredientList: React.FC<{
   // system the Spec view uses. Defaults to flour/heaviest; clicking a row's %
   // re-anchors it, recomputed client-side from resolved grams (no WASM call).
   const [pickedBaseId, setPickedBaseId] = useState<string | null>(null);
+  const [unitPreference, setUnitPreference] = useUnitSystemPreference();
   const defaultBaseId = useMemo(
     () => (costing ? pickDefaultBaseRowId(costing) : null),
     [costing],
@@ -434,9 +444,14 @@ export const RecipeIngredientList: React.FC<{
           const row = info.row.original;
           const rawLine = row.rawLine;
           const name = row.resolved.name;
+          const hoverTitle =
+            rawLine && rawLine !== name ? `${name} — ${rawLine}` : name;
           const content = (
-            <div className="min-w-0">
-              <div className="whitespace-normal" title={name}>
+            <div
+              className="flex min-w-0 items-center gap-1.5"
+              title={hoverTitle}
+            >
+              <div className="min-w-0 flex-1 truncate">
                 <RecipeLineChoiceControls
                   row={row}
                   linePath={row.linePath}
@@ -470,19 +485,9 @@ export const RecipeIngredientList: React.FC<{
                   }
                 />
               </div>
-              {rawLine && rawLine !== name && (
-                <div
-                  className={cn(
-                    "truncate text-xs text-muted-foreground italic",
-                    row.resolved.excluded && "line-through",
-                  )}
-                  title={rawLine}
-                >
-                  {rawLine}
-                </div>
-              )}
               {rawLine && (
                 <CopyCorpusButton
+                  label=""
                   rawLine={rawLine}
                   name={name}
                   amounts={row.resolved.amounts}
@@ -536,22 +541,22 @@ export const RecipeIngredientList: React.FC<{
           }
 
           return (
-            <Stack
-              gap="xs"
+            <span
               className={cn(
-                "text-sm",
+                "inline-flex items-baseline justify-end gap-1 font-mono text-xs whitespace-nowrap tabular-nums",
                 row.resolved.excluded && "text-muted-foreground line-through",
               )}
             >
               {amounts.map((amount, index) => (
-                <div
+                <span
                   // oxlint-disable-next-line react/no-array-index-key -- Ingredient amounts are a positional display list without stable ids, and equal amounts are valid.
                   key={index}
                 >
+                  {index > 0 ? " · " : null}
                   {tryFormatAmount(amount)}
-                </div>
+                </span>
               ))}
-            </Stack>
+            </span>
           );
         },
       }),
@@ -613,15 +618,30 @@ export const RecipeIngredientList: React.FC<{
         {
           id: "grams",
           header: "Weight",
-          meta: { numeric: true, className: "w-20" },
+          meta: { numeric: true, className: "w-36" },
           sortUndefined: "last",
           footer: () =>
             totals ? (
               <div className="text-right font-mono tabular-nums">
-                {formatNumberRange(
-                  totals.weight,
-                  totals.weightUpper,
-                  (g) => `${Math.round(g)} g`,
+                {totals.weightUpper != null &&
+                Math.abs(totals.weightUpper - totals.weight) > 0.5 ? (
+                  formatNumberRange(totals.weight, totals.weightUpper, (g) => {
+                    const resolved = resolveQuantityDisplay(
+                      g,
+                      "g",
+                      buildWeightPresentation(g),
+                      unitPreference,
+                    );
+                    return resolved.primary;
+                  })
+                ) : (
+                  <QuantityDisplay
+                    value={totals.weight}
+                    basisUnit="g"
+                    presentation={buildWeightPresentation(totals.weight)}
+                    preference={unitPreference}
+                    className="text-xs"
+                  />
                 )}
               </div>
             ) : null,
@@ -631,9 +651,15 @@ export const RecipeIngredientList: React.FC<{
             const measure = row.priceInfo?.gram;
             if (!measure) return null;
             return (
-              <span>
+              <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
                 {measure.isOk() ? (
-                  tryFormatAmount(measure.value)
+                  <QuantityDisplay
+                    value={measure.value.value}
+                    basisUnit="g"
+                    presentation={buildWeightPresentation(measure.value.value)}
+                    preference={unitPreference}
+                    className="text-xs"
+                  />
                 ) : (
                   <MissingMeasureCell
                     gap={gapForRow(row)}
@@ -769,7 +795,7 @@ export const RecipeIngredientList: React.FC<{
   const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
     columns,
     initialColumnVisibility: {
-      grams: false,
+      grams: true,
       scalingPct: false,
       mappings: false,
       ...Object.fromEntries(
@@ -790,7 +816,7 @@ export const RecipeIngredientList: React.FC<{
       columnOrder: defaultLayout.columnOrder,
       columnPinning: defaultLayout.columnPinning,
     },
-    meta: { defaultLayout, rowContentVersion: expanded },
+    meta: { defaultLayout, rowContentVersion: { expanded, unitPreference } },
     enableFilters: false,
     getRowId: getScalingRowId,
     getSubRows: getScalingSubRows,
@@ -824,17 +850,22 @@ export const RecipeIngredientList: React.FC<{
         isLoading={costing === null}
         error={undefined}
         ariaLabel="Recipe Ingredients Table"
-        verticalAlign="top"
         embedded
         showColumnMenu
         additionalToolbarContent={
-          hasExpandable ? (
-            <TreeExpandAllButton
-              allExpanded={allExpanded}
-              hasExpandable={hasExpandable}
-              onToggleAll={() => table.toggleAllRowsExpanded(!allExpanded)}
+          <div className="flex items-center gap-2">
+            {hasExpandable ? (
+              <TreeExpandAllButton
+                allExpanded={allExpanded}
+                hasExpandable={hasExpandable}
+                onToggleAll={() => table.toggleAllRowsExpanded(!allExpanded)}
+              />
+            ) : null}
+            <UnitSystemSwitch
+              value={unitPreference}
+              onValueChange={setUnitPreference}
             />
-          ) : undefined
+          </div>
         }
         getRowClassName={(row) =>
           row.original.resolved.excluded

@@ -2,6 +2,7 @@ import type { WAmount } from "@cubby/recipebridge";
 import type { SectionIngredientOut } from "@cubby/schemas/recipe";
 import { cn } from "cn";
 
+import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import type { RecipeCosting } from "~/lib/recipe-costing";
 import { wasm } from "~/lib/wasm";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
@@ -47,7 +48,7 @@ export function gramMapFromCosting(
     const gram = row.priceInfo?.gram;
     if (gram?.isOk()) {
       map.set(row.id, {
-        text: tryFormatAmount(gram.value),
+        text: formatDisplayQuantity(gram.value.value, gram.value.unit),
         estimated: costing.estimatedRows.has(row.id),
       });
     }
@@ -84,6 +85,15 @@ export function buildDisplayQuantities(
   return written;
 }
 
+/** Clean leading/trailing commas & whitespace from parsed prep modifiers. */
+function cleanIngredientModifier(
+  modifier: string | null | undefined,
+): string | null {
+  if (!modifier) return null;
+  const cleaned = modifier.replace(/^[\s,;]+|[\s,;]+$/g, "").trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 /** Dim italic prep note shown inline after an ingredient name (e.g.
  * "butter, softened"). Renders nothing when there's no modifier. */
 export function IngredientModifier({
@@ -93,10 +103,11 @@ export function IngredientModifier({
   modifier: string | null | undefined;
   className?: string;
 }) {
-  if (!modifier) return null;
+  const cleaned = cleanIngredientModifier(modifier);
+  if (!cleaned) return null;
   return (
     <span className={cn("text-muted-foreground italic", className)}>
-      , {modifier}
+      , {cleaned}
     </span>
   );
 }

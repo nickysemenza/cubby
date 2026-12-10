@@ -15,7 +15,11 @@
 //! instead of silently summing into a meaningless total, and non-finite values
 //! are dropped before they can poison a sum.
 
-use ingredient::unit::{Measure, MeasureKind};
+use std::sync::LazyLock;
+
+use ingredient::unit::{
+    Measure, MeasureGraph, MeasureKind, Unit, convert_measure_with_graph, make_graph, singular,
+};
 use ingredient::{DensityQualifier, IngredientUsage};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
@@ -174,6 +178,21 @@ pub struct WAvailabilityGroupResult {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub estimated_cost: Option<f64>,
+    /// What covering `shortfall` costs at the till: whole packages of
+    /// `presentation.package` at its `package_price`, overage included. Equal to
+    /// `estimated_cost` when nothing is sold by the package (meat by the pound)
+    /// or the package has no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "number | null"))]
+    pub checkout_cost: Option<f64>,
+    /// How to show this group's quantities. Absent when the needs have no one
+    /// comparable unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "wasm",
+        tsify(optional, type = "WQuantityPresentation | null")
+    )]
+    pub presentation: Option<WQuantityPresentation>,
     pub sources: Vec<WAvailabilitySource>,
     /// Present when a substitutable alternate ingredient satisfied or improved
     /// availability for this group.
@@ -184,6 +203,84 @@ pub struct WAvailabilityGroupResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub satisfied_by_option_index: Option<u32>,
+}
+
+/// What a shopper reads a quantity as: a weight, a volume, or a count of things.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(rename_all = "lowercase")]
+pub enum WQuantityFamily {
+    Weight,
+    Volume,
+    Count,
+}
+
+/// Which side of the label a display unit sits on. A count belongs to neither.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(rename_all = "lowercase")]
+pub enum WUnitSystem {
+    Metric,
+    Us,
+    Count,
+}
+
+/// One unit a group's quantities can be shown in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WDisplayUnit {
+    /// The label [`crate::format_display_quantity`] takes: `oz`, `lb`, `g`,
+    /// `kg`, `fl oz`, `cup`, `qt`, `gal`, `ml`, `L`, or an authored count unit.
+    pub unit: String,
+    /// Display units in one `basis_unit`. Any basis figure on the result (need,
+    /// have, shortfall, a source's share) times this is that figure in `unit`.
+    pub per_basis: f64,
+    pub system: WUnitSystem,
+    pub family: WQuantityFamily,
+}
+
+/// The retail package a shopper buys this ingredient in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WPackage {
+    /// The label size of one package, in the label's own unit.
+    pub size: WAmount,
+    /// One package in `basis_unit`. Whole packages for a shortfall is
+    /// [`package_count_for`] of the two.
+    pub basis_per_package: f64,
+    /// `can`, `bottle`, `jar`. Null when nothing names the container, and the
+    /// caller shows the count against the size (`5 × 28 oz`).
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
+    pub noun: Option<String>,
+    /// The product whose label `size` is.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
+    pub product_id: Option<String>,
+    /// Cheapest price of one package among the products sold in this size.
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
+    pub package_price: Option<f64>,
+    /// Label sizes of the linked products sold in a different size, smallest first.
+    pub other_sizes: Vec<WAmount>,
+}
+
+/// How to show one group's quantities: a headline unit, its counterpart in
+/// the other system, every unit the ingredient's graph reaches, and the
+/// package it is bought in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WQuantityPresentation {
+    pub family: WQuantityFamily,
+    pub primary: WDisplayUnit,
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "WDisplayUnit | null"))]
+    pub secondary: Option<WDisplayUnit>,
+    /// Every reachable unit, `primary` and `secondary` first, one entry per unit.
+    pub equivalents: Vec<WDisplayUnit>,
+    #[serde(default)]
+    #[cfg_attr(feature = "wasm", tsify(type = "WPackage | null"))]
+    pub package: Option<WPackage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -298,6 +395,660 @@ fn is_better_candidate(
         };
     }
     false
+}
+
+/// Rounding slack on a package count: 5.03 cans is five cans, not six. Four
+/// 800 g cans and a 28 oz can are five of the same can, and the labels differ
+/// by less than this.
+const PACKAGE_COUNT_SLACK: f64 = 0.05;
+
+/// Two labels are the same package when their sizes sit this close (800 g and
+/// 28 oz, 500 ml and 16.9 fl oz), and separate sizes beyond it (15 oz, 15.5 oz).
+const PACKAGE_CLUSTER_TOLERANCE: f64 = 0.03;
+
+/// Conversions come back rounded to six significant figures, so a need of
+/// exactly one liter can arrive as 999.998 ml. Ladder thresholds give that back.
+const LADDER_SLACK: f64 = 1e-5;
+
+/// The unit engine's fixed facts, repeated because it keeps them private.
+/// `display_units_agree_with_the_unit_engine` pins every factor built on them.
+const ML_PER_TSP: f64 = 4.92892;
+const G_PER_OZ: f64 = 28.3495;
+
+/// Container words read off a product title that the parser does not treat as
+/// retail containers: a `pack` is a multipack's inner unit to it, a `pint` a volume.
+const TITLE_ONLY_CONTAINERS: &[&str] = &["pack", "pint"];
+
+/// Whole packages to buy to cover `shortfall`, both in the same basis unit.
+/// The one home of the rounding slack: a caller re-totalling a shortfall with
+/// some meals excluded counts packages here rather than carrying its own rule.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn package_count_for(shortfall: f64, basis_per_package: f64) -> f64 {
+    let countable = shortfall.is_finite()
+        && shortfall > 0.0
+        && basis_per_package.is_finite()
+        && basis_per_package > 0.0;
+    if !countable {
+        return 0.0;
+    }
+    (shortfall / basis_per_package - PACKAGE_COUNT_SLACK)
+        .ceil()
+        .max(1.0)
+}
+
+fn positive(value: f64) -> Option<f64> {
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+/// The two kinds of quantity a label states a size in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Physical {
+    Weight,
+    Volume,
+}
+
+impl Physical {
+    fn of(unit: &Unit) -> Option<Self> {
+        match unit.kind() {
+            MeasureKind::Weight => Some(Self::Weight),
+            MeasureKind::Volume => Some(Self::Volume),
+            _ => None,
+        }
+    }
+
+    fn family(self) -> WQuantityFamily {
+        match self {
+            Self::Weight => WQuantityFamily::Weight,
+            Self::Volume => WQuantityFamily::Volume,
+        }
+    }
+}
+
+/// A unit quantities are shown in, and how many grams or milliliters one is.
+struct DisplaySpec {
+    unit: &'static str,
+    physical: Physical,
+    system: WUnitSystem,
+    base: f64,
+}
+
+const fn weight(unit: &'static str, system: WUnitSystem, grams: f64) -> DisplaySpec {
+    DisplaySpec {
+        unit,
+        physical: Physical::Weight,
+        system,
+        base: grams,
+    }
+}
+
+const fn volume(unit: &'static str, system: WUnitSystem, ml: f64) -> DisplaySpec {
+    DisplaySpec {
+        unit,
+        physical: Physical::Volume,
+        system,
+        base: ml,
+    }
+}
+
+static OZ: DisplaySpec = weight("oz", WUnitSystem::Us, G_PER_OZ);
+static LB: DisplaySpec = weight("lb", WUnitSystem::Us, 16.0 * G_PER_OZ);
+static G: DisplaySpec = weight("g", WUnitSystem::Metric, 1.0);
+static KG: DisplaySpec = weight("kg", WUnitSystem::Metric, 1000.0);
+static FL_OZ: DisplaySpec = volume("fl oz", WUnitSystem::Us, 6.0 * ML_PER_TSP);
+static CUP: DisplaySpec = volume("cup", WUnitSystem::Us, 48.0 * ML_PER_TSP);
+static QT: DisplaySpec = volume("qt", WUnitSystem::Us, 192.0 * ML_PER_TSP);
+static GAL: DisplaySpec = volume("gal", WUnitSystem::Us, 768.0 * ML_PER_TSP);
+static ML: DisplaySpec = volume("ml", WUnitSystem::Metric, 1.0);
+static L: DisplaySpec = volume("L", WUnitSystem::Metric, 1000.0);
+
+/// The unit a need of `base_need` grams or milliliters reads best in. Chosen
+/// once per group from the need, so its have and shortfall share the unit.
+fn laddered(physical: Physical, system: WUnitSystem, base_need: f64) -> &'static DisplaySpec {
+    let reaches =
+        |spec: &DisplaySpec, count: f64| base_need >= spec.base * count * (1.0 - LADDER_SLACK);
+    match (physical, system) {
+        (Physical::Weight, WUnitSystem::Us) if reaches(&OZ, 16.0) => &LB,
+        (Physical::Weight, WUnitSystem::Us) => &OZ,
+        (Physical::Weight, _) if reaches(&G, 1000.0) => &KG,
+        (Physical::Weight, _) => &G,
+        (Physical::Volume, WUnitSystem::Us) if reaches(&FL_OZ, 128.0) => &GAL,
+        (Physical::Volume, WUnitSystem::Us) if reaches(&FL_OZ, 64.0) => &QT,
+        (Physical::Volume, WUnitSystem::Us) => &FL_OZ,
+        (Physical::Volume, _) if reaches(&ML, 1000.0) => &L,
+        (Physical::Volume, _) => &ML,
+    }
+}
+
+/// Which system a label unit belongs to. Spoons are in every kitchen, so they
+/// vote for neither.
+fn label_system(unit: &Unit) -> Option<WUnitSystem> {
+    match unit {
+        Unit::Ounce
+        | Unit::Pound
+        | Unit::FluidOunce
+        | Unit::Cup
+        | Unit::Pint
+        | Unit::Quart
+        | Unit::Gallon
+        | Unit::Stick => Some(WUnitSystem::Us),
+        Unit::Milligram
+        | Unit::Gram
+        | Unit::Kilogram
+        | Unit::Milliliter
+        | Unit::Centiliter
+        | Unit::Deciliter
+        | Unit::Liter => Some(WUnitSystem::Metric),
+        _ => None,
+    }
+}
+
+/// The value more of `votes` chose, or `None` on a tie or no votes.
+fn majority<T: Copy + PartialEq>(votes: impl Iterator<Item = T>, a: T, b: T) -> Option<T> {
+    let (for_a, for_b) = votes.fold((0_u32, 0_u32), |(for_a, for_b), vote| {
+        (for_a + u32::from(vote == a), for_b + u32::from(vote == b))
+    });
+    match for_a.cmp(&for_b) {
+        std::cmp::Ordering::Greater => Some(a),
+        std::cmp::Ordering::Less => Some(b),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// US and metric volumes joined by the fixed teaspoon-milliliter ratio, for a
+/// group whose own graph has no volume edge to carry it.
+static VOLUME_BRIDGE: LazyLock<MeasureGraph> =
+    LazyLock::new(|| make_graph(&[(Measure::new("tsp", 1.0), Measure::new("ml", ML_PER_TSP))]));
+
+fn fixed_ml(measure: &Measure) -> Option<f64> {
+    convert_measure_with_graph(measure, MeasureKind::Volume, &VOLUME_BRIDGE)
+        .map(|converted| converted.value())
+}
+
+/// Grams and milliliters in one basis unit. `None` where this ingredient's
+/// graph does not reach that kind: grams from a cup need a density.
+struct BasisScale {
+    grams: Option<f64>,
+    ml: Option<f64>,
+}
+
+impl BasisScale {
+    fn new(graphs: &ProductGraphs, basis_unit: &str) -> Self {
+        let one = Measure::new(basis_unit, 1.0);
+        let grams = graphs
+            .weight(&one, None)
+            .ok()
+            .flatten()
+            .map(|weight| weight.value());
+        let ml = graphs
+            .resolve(std::slice::from_ref(&one), None, MeasureKind::Volume)
+            .map(|resolved| resolved.measure.value())
+            .or_else(|| fixed_ml(&one));
+        Self {
+            grams: grams.and_then(positive),
+            ml: ml.and_then(positive),
+        }
+    }
+
+    fn per(&self, physical: Physical) -> Option<f64> {
+        match physical {
+            Physical::Weight => self.grams,
+            Physical::Volume => self.ml,
+        }
+    }
+
+    fn display(&self, spec: &DisplaySpec) -> Option<WDisplayUnit> {
+        Some(WDisplayUnit {
+            unit: spec.unit.to_string(),
+            per_basis: positive(self.per(spec.physical)? / spec.base)?,
+            system: spec.system,
+            family: spec.physical.family(),
+        })
+    }
+}
+
+/// A container word (`Cans`, `pkg`) as the noun shown for it, if it is one.
+fn container_noun(unit: &Unit) -> Option<String> {
+    let word = unit.to_str();
+    if word == "pkg" {
+        return Some("package".to_string());
+    }
+    unit.is_retail_container().then(|| word.into_owned())
+}
+
+/// The first container word in a product title: `Lime Cordial Bottle - 12 Fl.
+/// Oz.` is a bottle. Only the singular counts; in `Tea Bags` the bags are the
+/// contents.
+fn title_container(name: &str) -> Option<String> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|word| !word.is_empty() && singular(word) == word.as_str())
+        .find_map(|word| {
+            if TITLE_ONLY_CONTAINERS.contains(&word.as_str()) {
+                return Some(word);
+            }
+            container_noun(&Unit::Other(word))
+        })
+}
+
+fn explicit_form(product: &WProductInput) -> Option<String> {
+    let form = product.package_form.as_deref()?.trim().to_lowercase();
+    match form.as_str() {
+        "" => None,
+        "pkg" => Some("package".to_string()),
+        form => Some(singular(form).into_owned()),
+    }
+}
+
+/// `1 each = 1 lb`, `1 kg` or `100 g` is how a store states a price per
+/// weight, not a package anyone carries out.
+fn is_unit_price(size: &Measure) -> bool {
+    let reference = match size.unit() {
+        Unit::Pound | Unit::Kilogram => 1.0,
+        Unit::Gram => 100.0,
+        _ => return false,
+    };
+    (size.value() - reference).abs() < 1e-9
+}
+
+/// What one linked product's own rows say about the thing on the shelf.
+struct ProductLabel {
+    index: usize,
+    /// The label size of one package.
+    size: WAmount,
+    physical: Physical,
+    system: Option<WUnitSystem>,
+    /// Container nouns, by where they came from.
+    form: Option<String>,
+    mapped: Option<String>,
+    titled: Option<String>,
+    /// A per-weight price listing with nothing naming a container.
+    unit_priced: bool,
+}
+
+impl ProductLabel {
+    /// Read the package off a product's stored rows: `1 each = 28 oz`, or
+    /// `1 can = 15.5 oz` when the row names the container itself. A multipack
+    /// (`1 each = 6 can`) states no single size and yields none.
+    fn read(index: usize, product: &WProductInput) -> Option<Self> {
+        let mut each: Option<Measure> = None;
+        let mut container: Option<(String, Measure)> = None;
+        let mut multipack = false;
+        for mapping in &product.unit_mappings {
+            let (a, b) = mapping.to_pair();
+            for (count, size) in [(&a, &b), (&b, &a)] {
+                let count_unit = count.unit().normalize();
+                let is_each = count_unit == Unit::Each;
+                if is_each && size.unit().normalize().is_multipack_inner_unit() {
+                    multipack = true;
+                }
+                let noun = container_noun(&count_unit);
+                if !(is_each || noun.is_some()) || Physical::of(size.unit()).is_none() {
+                    continue;
+                }
+                let Some(per_one) = positive(size.value() / count.value()) else {
+                    continue;
+                };
+                let per_one = Measure::new(&size.unit().to_str(), per_one);
+                match noun {
+                    None if each.is_none() => each = Some(per_one),
+                    Some(noun) if container.is_none() => container = Some((noun, per_one)),
+                    _ => {}
+                }
+            }
+        }
+        let (size, mapped) = match (each, container) {
+            (Some(size), container) => {
+                (size, container.filter(|_| !multipack).map(|(noun, _)| noun))
+            }
+            (None, Some((noun, size))) if !multipack => (size, Some(noun)),
+            _ => return None,
+        };
+        let form = explicit_form(product);
+        let titled = product.name.as_deref().and_then(title_container);
+        Some(Self {
+            index,
+            physical: Physical::of(size.unit())?,
+            system: label_system(size.unit()),
+            unit_priced: is_unit_price(&size)
+                && form.is_none()
+                && mapped.is_none()
+                && titled.is_none(),
+            size: WAmount::from(size),
+            form,
+            mapped,
+            titled,
+        })
+    }
+}
+
+/// A product whose package converts to the basis, so it can be counted.
+struct Shelf<'a> {
+    label: &'a ProductLabel,
+    basis_per_package: f64,
+    price: Option<f64>,
+}
+
+/// Products sold in the same size.
+struct Cluster<'a> {
+    shelves: Vec<Shelf<'a>>,
+}
+
+impl<'a> Cluster<'a> {
+    /// The product whose label speaks for the size: the cheapest, else the
+    /// first linked.
+    fn lead(&self) -> Option<&Shelf<'a>> {
+        self.shelves
+            .iter()
+            .filter(|shelf| shelf.price.is_some())
+            .min_by(|left, right| {
+                left.price
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&right.price.unwrap_or(f64::INFINITY))
+            })
+            .or_else(|| self.shelves.first())
+    }
+
+    fn price(&self) -> Option<f64> {
+        self.lead()?.price
+    }
+
+    fn checkout(&self, quantity: f64) -> f64 {
+        match (self.lead(), self.price()) {
+            (Some(lead), Some(price)) => {
+                package_count_for(quantity, lead.basis_per_package) * price
+            }
+            _ => f64::INFINITY,
+        }
+    }
+}
+
+/// One package of a product in the basis unit, or `None` when its label can't
+/// be compared with the need (a volume label and no density).
+fn basis_per_package(
+    graphs: &ProductGraphs,
+    scale: &BasisScale,
+    label: &ProductLabel,
+) -> Option<f64> {
+    let size = label.size.to_measure();
+    let by_weight = || Some(graphs.product_weight(label.index, &size)?.value() / scale.grams?);
+    let by_volume = || match label.physical {
+        Physical::Volume => Some(fixed_ml(&size)? / scale.ml?),
+        Physical::Weight => None,
+    };
+    by_weight().or_else(by_volume).and_then(positive)
+}
+
+/// What one package of a product costs: its scalar price, or a stored money
+/// edge on its size, whichever is less.
+fn package_price(
+    graphs: &ProductGraphs,
+    product: &WProductInput,
+    label: &ProductLabel,
+) -> Option<f64> {
+    let scalar = product.price.filter(|price| price.is_finite());
+    let edge = graphs.product_money(label.index, &label.size.to_measure());
+    match (scalar, edge) {
+        (Some(scalar), Some(edge)) => Some(scalar.min(edge)),
+        (scalar, edge) => scalar.or(edge),
+    }
+}
+
+/// The package this group is bought in, and its label's unit system.
+///
+/// Products are grouped by size; the size most products are sold in wins, then
+/// a priced size over an unpriced one, then the cheaper way to cover
+/// `quantity`, then the larger package.
+fn choose_package(
+    graphs: &ProductGraphs,
+    scale: &BasisScale,
+    products: &[WAvailabilityProduct],
+    labels: &[ProductLabel],
+    authored_noun: Option<String>,
+    quantity: f64,
+) -> Option<(WPackage, Option<WUnitSystem>)> {
+    let mut shelves: Vec<Shelf<'_>> = labels
+        .iter()
+        .filter(|label| !label.unit_priced)
+        .filter_map(|label| {
+            Some(Shelf {
+                label,
+                basis_per_package: basis_per_package(graphs, scale, label)?,
+                price: package_price(graphs, &products.get(label.index)?.product, label),
+            })
+        })
+        .collect();
+    // Stable, so products of one size stay in the order they were linked.
+    shelves.sort_by(|left, right| left.basis_per_package.total_cmp(&right.basis_per_package));
+    let mut clusters: Vec<Cluster<'_>> = Vec::new();
+    for shelf in shelves {
+        match clusters.last_mut() {
+            Some(cluster)
+                if cluster.shelves.first().is_some_and(|smallest| {
+                    shelf.basis_per_package
+                        <= smallest.basis_per_package * (1.0 + PACKAGE_CLUSTER_TOLERANCE)
+                }) =>
+            {
+                cluster.shelves.push(shelf);
+            }
+            _ => clusters.push(Cluster {
+                shelves: vec![shelf],
+            }),
+        }
+    }
+    let size_of = |cluster: &Cluster<'_>| cluster.lead().map_or(0.0, |lead| lead.basis_per_package);
+    let chosen = clusters.iter().max_by(|left, right| {
+        left.shelves
+            .len()
+            .cmp(&right.shelves.len())
+            .then_with(|| left.price().is_some().cmp(&right.price().is_some()))
+            .then_with(|| right.checkout(quantity).total_cmp(&left.checkout(quantity)))
+            .then_with(|| size_of(left).total_cmp(&size_of(right)))
+    })?;
+    let lead = chosen.lead()?;
+    // The lead's own evidence first, then the rest of its size.
+    let labelled = || {
+        std::iter::once(lead.label).chain(
+            chosen
+                .shelves
+                .iter()
+                .map(|shelf| shelf.label)
+                .filter(|label| label.index != lead.label.index),
+        )
+    };
+    let noun = labelled()
+        .find_map(|label| label.form.clone())
+        .or_else(|| labelled().find_map(|label| label.mapped.clone()))
+        .or(authored_noun)
+        .or_else(|| labelled().find_map(|label| label.titled.clone()));
+    let mut other_sizes: Vec<WAmount> = Vec::new();
+    for cluster in &clusters {
+        if std::ptr::eq(cluster, chosen) {
+            continue;
+        }
+        if let Some(size) = cluster.lead().map(|other| other.label.size.clone())
+            && !other_sizes.contains(&size)
+        {
+            other_sizes.push(size);
+        }
+    }
+    let product_id = products
+        .get(lead.label.index)
+        .map(|product| product.product.id.clone())
+        .filter(|id| !id.is_empty());
+    Some((
+        WPackage {
+            size: lead.label.size.clone(),
+            basis_per_package: lead.basis_per_package,
+            noun,
+            product_id,
+            package_price: chosen.price().and_then(finite),
+            other_sizes,
+        },
+        lead.label.system,
+    ))
+}
+
+/// How one count unit converts to the basis: itself when it is the basis, else
+/// through its weight.
+fn count_per_basis(
+    graphs: &ProductGraphs,
+    scale: &BasisScale,
+    basis: &Unit,
+    count: &Unit,
+) -> Option<f64> {
+    if count == basis {
+        return Some(1.0);
+    }
+    let grams_per_count = graphs
+        .weight(&Measure::new(&count.to_str(), 1.0), None)
+        .ok()
+        .flatten()?
+        .value();
+    positive(scale.grams? / grams_per_count)
+}
+
+/// How a group's quantities read: the family and system to lead with, every
+/// unit the ingredient's graph reaches, and the package it is bought in.
+///
+/// `need_total` is in `basis_unit`. `shortfall` only breaks a tie between
+/// package sizes; the package is reported whether or not anything is short.
+fn compute_quantity_presentation(
+    graphs: &ProductGraphs,
+    needs: &[&WAvailabilityNeed],
+    products: &[WAvailabilityProduct],
+    basis_unit: &str,
+    need_total: f64,
+    shortfall: Option<f64>,
+) -> Option<WQuantityPresentation> {
+    if basis_unit.is_empty() || !need_total.is_finite() {
+        return None;
+    }
+    let basis = Measure::new(basis_unit, 1.0).unit().normalize();
+    let scale = BasisScale::new(graphs, basis_unit);
+    let authored: Vec<Unit> = needs
+        .iter()
+        .map(|need| need.amount.to_measure().unit().normalize())
+        .collect();
+
+    // The one count unit the lines are written in, if it converts.
+    let mut count_units = authored
+        .iter()
+        .filter(|unit| matches!(unit.kind(), MeasureKind::Other(_)) && !unit.to_str().is_empty());
+    let count_unit = count_units
+        .next()
+        .filter(|first| count_units.all(|unit| unit == *first));
+    let count = count_unit.and_then(|unit| {
+        Some(WDisplayUnit {
+            unit: unit.to_str().into_owned(),
+            per_basis: count_per_basis(graphs, &scale, &basis, unit)?,
+            system: WUnitSystem::Count,
+            family: WQuantityFamily::Count,
+        })
+    });
+    let all_count = count.is_some() && authored.iter().all(|unit| Some(unit) == count_unit);
+
+    let labels: Vec<ProductLabel> = products
+        .iter()
+        .enumerate()
+        .filter_map(|(index, product)| ProductLabel::read(index, &product.product))
+        .collect();
+    let authored_noun = authored.iter().find_map(container_noun);
+    let quantity = shortfall
+        .filter(|shortfall| *shortfall > 0.0)
+        .unwrap_or(need_total);
+    let (package, package_system) =
+        match choose_package(graphs, &scale, products, &labels, authored_noun, quantity) {
+            Some((package, system)) => (Some(package), system),
+            None => (None, None),
+        };
+
+    // Weight or volume: what every label states its size in, else what most
+    // lines are written in, else whatever the basis reaches.
+    let reachable = |physical: &Physical| scale.per(*physical).is_some();
+    let labelled_kind = labels
+        .first()
+        .map(|first| first.physical)
+        .filter(|kind| labels.iter().all(|label| label.physical == *kind));
+    let authored_kind = majority(
+        authored.iter().filter_map(Physical::of),
+        Physical::Weight,
+        Physical::Volume,
+    );
+    let physical = labelled_kind
+        .filter(reachable)
+        .or(authored_kind.filter(reachable))
+        .or(Some(Physical::Weight).filter(reachable))
+        .or(Some(Physical::Volume).filter(reachable));
+
+    // The system of the package on the shelf, else of the labels, else of the lines.
+    let system = package_system
+        .or_else(|| {
+            majority(
+                labels.iter().filter_map(|label| label.system),
+                WUnitSystem::Us,
+                WUnitSystem::Metric,
+            )
+        })
+        .or_else(|| {
+            majority(
+                authored.iter().filter_map(label_system),
+                WUnitSystem::Us,
+                WUnitSystem::Metric,
+            )
+        })
+        .unwrap_or(WUnitSystem::Metric);
+    let other_system = match system {
+        WUnitSystem::Us => WUnitSystem::Metric,
+        _ => WUnitSystem::Us,
+    };
+
+    let in_base = |physical: Physical| Some(need_total * scale.per(physical)?);
+    let ladder = |physical: Physical, system: WUnitSystem| {
+        scale.display(laddered(physical, system, in_base(physical)?))
+    };
+    let (family, primary, secondary) = match (all_count, count.clone(), physical) {
+        (true, Some(count), physical) => (
+            WQuantityFamily::Count,
+            count,
+            physical.and_then(|physical| ladder(physical, system)),
+        ),
+        (_, _, Some(physical)) => (
+            physical.family(),
+            ladder(physical, system)?,
+            ladder(physical, other_system),
+        ),
+        _ => return None,
+    };
+
+    let cup = in_base(Physical::Volume)
+        .filter(|ml| *ml >= CUP.base * 0.25 * (1.0 - LADDER_SLACK))
+        .and_then(|_| scale.display(&CUP));
+    let mut equivalents: Vec<WDisplayUnit> = Vec::new();
+    for unit in [
+        Some(primary.clone()),
+        secondary.clone(),
+        count,
+        ladder(Physical::Weight, WUnitSystem::Us),
+        ladder(Physical::Weight, WUnitSystem::Metric),
+        ladder(Physical::Volume, WUnitSystem::Us),
+        cup,
+        ladder(Physical::Volume, WUnitSystem::Metric),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !equivalents.iter().any(|seen| seen.unit == unit.unit) {
+            equivalents.push(unit);
+        }
+    }
+
+    Some(WQuantityPresentation {
+        family,
+        primary,
+        secondary,
+        equivalents,
+        package,
+    })
 }
 
 fn evaluate_against(
@@ -419,6 +1170,18 @@ fn evaluate_against(
                 .map(|resolved| resolved.measure.value())
                 .and_then(finite)
         });
+    let presentation = need_value.and_then(|need| {
+        compute_quantity_presentation(&graphs, needs, products, &basis_unit, need, shortfall)
+    });
+    // Whole packages at the package's price. Sold by weight, or unpriced: there
+    // is no overage to charge, and checkout is the consumption cost.
+    let checkout_cost = shortfall
+        .filter(|sf| *sf > 0.0)
+        .and_then(|sf| {
+            let package = presentation.as_ref()?.package.as_ref()?;
+            finite(package_count_for(sf, package.basis_per_package) * package.package_price?)
+        })
+        .or(estimated_cost);
     WAvailabilityGroupResult {
         key: key.to_string(),
         basis_unit,
@@ -435,6 +1198,8 @@ fn evaluate_against(
         },
         shortfall,
         estimated_cost,
+        checkout_cost,
+        presentation,
         sources,
         satisfied_by_alternate_id,
         satisfied_by_option_index,
@@ -475,6 +1240,8 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
             availability_source: None,
             shortfall: None,
             estimated_cost: None,
+            checkout_cost: None,
+            presentation: None,
             sources: Vec::new(),
             satisfied_by_alternate_id: None,
             satisfied_by_option_index: None,
@@ -659,6 +1426,8 @@ mod tests {
     ) -> WAvailabilityProduct {
         WAvailabilityProduct {
             product: WProductInput {
+                name: None,
+                package_form: None,
                 id: id.to_string(),
                 price: None,
                 unit_mappings: mappings,
@@ -704,6 +1473,551 @@ mod tests {
 
     fn eval(group: WAvailabilityGroup) -> WAvailabilityGroupResult {
         evaluate_group(&group)
+    }
+
+    /// A product as a store lists it: a title, a price, and its stored rows.
+    fn listed(
+        id: &str,
+        name: &str,
+        price: Option<f64>,
+        mappings: Vec<WUnitMapping>,
+    ) -> WAvailabilityProduct {
+        WAvailabilityProduct {
+            product: WProductInput {
+                name: Some(name.to_string()),
+                package_form: None,
+                id: id.to_string(),
+                price,
+                unit_mappings: mappings,
+                food: None,
+            },
+            on_hand: vec![],
+        }
+    }
+
+    fn presentation(result: &WAvailabilityGroupResult) -> &WQuantityPresentation {
+        result.presentation.as_ref().expect("presentation")
+    }
+
+    fn package(result: &WAvailabilityGroupResult) -> &WPackage {
+        presentation(result).package.as_ref().expect("package")
+    }
+
+    fn units(result: &WAvailabilityGroupResult) -> Vec<&str> {
+        presentation(result)
+            .equivalents
+            .iter()
+            .map(|unit| unit.unit.as_str())
+            .collect()
+    }
+
+    /// A basis figure as the UI shows it in one display unit.
+    fn shown(basis_value: f64, unit: &WDisplayUnit) -> String {
+        crate::format_display_quantity(basis_value * unit.per_basis, unit.unit.clone())
+    }
+
+    fn packages_to_buy(result: &WAvailabilityGroupResult) -> f64 {
+        package_count_for(
+            result.shortfall.expect("shortfall"),
+            package(result).basis_per_package,
+        )
+    }
+
+    fn close(actual: Option<f64>, expected: f64) -> bool {
+        actual.is_some_and(|actual| (actual - expected).abs() < 0.005)
+    }
+
+    #[rstest]
+    #[case(5.03, 5.0)] // four 800 g cans and a 28 oz can are five cans
+    #[case(5.06, 6.0)]
+    #[case(3.6, 4.0)]
+    #[case(0.2, 1.0)] // any shortfall buys at least one
+    #[case(0.0, 0.0)]
+    #[case(-1.0, 0.0)]
+    #[case(f64::NAN, 0.0)]
+    fn package_count_rounds_up_past_the_slack(#[case] packages: f64, #[case] expected: f64) {
+        assert_eq!(package_count_for(packages * 400.0, 400.0), expected);
+        assert_eq!(package_count_for(packages, 0.0), 0.0);
+    }
+
+    /// The display table repeats the unit engine's private factors. Each label
+    /// must parse as the unit it claims and weigh what the engine says.
+    #[test]
+    fn display_units_agree_with_the_unit_engine() {
+        for spec in [&OZ, &LB, &G, &KG, &FL_OZ, &CUP, &QT, &GAL, &ML, &L] {
+            let one = Measure::new(spec.unit, 1.0);
+            assert_eq!(
+                Physical::of(one.unit()),
+                Some(spec.physical),
+                "{}",
+                spec.unit
+            );
+            assert_eq!(label_system(one.unit()), Some(spec.system), "{}", spec.unit);
+            let kind = match spec.physical {
+                Physical::Weight => MeasureKind::Weight,
+                Physical::Volume => MeasureKind::Volume,
+            };
+            let base = convert_measure_with_graph(&one, kind, &VOLUME_BRIDGE)
+                .expect("fixed conversion")
+                .value();
+            assert!(
+                (base - spec.base).abs() <= spec.base * 1e-6,
+                "{}: table {} vs engine {base}",
+                spec.unit,
+                spec.base
+            );
+        }
+    }
+
+    #[rstest]
+    #[case("Lime Cordial Bottle - 12 Fl. Oz.", Some("bottle"))]
+    #[case("Chickpeas, 15.5 oz Can", Some("can"))]
+    #[case("Basmati Rice BAG 2 lb", Some("bag"))]
+    #[case("Oat Milk Carton", Some("carton"))]
+    #[case("Salsa Jar", Some("jar"))]
+    #[case("Cereal Box", Some("box"))]
+    #[case("Yogurt Tub", Some("tub"))]
+    #[case("Tuna Pouch", Some("pouch"))]
+    #[case("Tortillas Pkg", Some("package"))]
+    #[case("Bacon Family Pack", Some("pack"))]
+    #[case("Ice Cream Pint", Some("pint"))]
+    // Plural words are the contents, and a word inside another is not a word.
+    #[case("Black Tea Bags", None)]
+    #[case("Canola Oil", None)]
+    #[case("Boneless Skinless Chicken Thighs", None)]
+    fn title_names_the_container(#[case] title: &str, #[case] expected: Option<&str>) {
+        assert_eq!(title_container(title).as_deref(), expected);
+    }
+
+    /// Four 800 g cans and one 28 oz can in the recipes; 28 oz and 800 g cans
+    /// on the shelf. They are one size, and 5.03 of it is five cans.
+    #[test]
+    fn tomatoes_cluster_near_sizes_and_buy_whole_cans() {
+        let needs = || {
+            let mut needs: Vec<_> = (0..4).map(|line| need(800.0, "g", line)).collect();
+            needs.push(need(28.0, "oz", 4));
+            needs
+        };
+        let products = || {
+            vec![
+                listed(
+                    "p-14",
+                    "Diced Tomatoes",
+                    None,
+                    vec![mapping(1.0, "each", 14.5, "oz")],
+                ),
+                listed(
+                    "p-800",
+                    "Pomodori Pelati",
+                    Some(3.1),
+                    vec![mapping(1.0, "each", 800.0, "g")],
+                ),
+                listed(
+                    "p-28",
+                    "Crushed Tomatoes Can",
+                    Some(2.5),
+                    vec![mapping(1.0, "each", 28.0, "oz")],
+                ),
+            ]
+        };
+        let g = eval(group("tomatoes", false, needs(), products()));
+        assert_eq!(g.basis_unit, "g");
+        assert!(close(g.need_value, 3993.786));
+
+        // The cheapest product of the size most products are sold in leads.
+        let can = package(&g);
+        assert_eq!(can.size, amt(28.0, "oz"));
+        assert_eq!(can.product_id.as_deref(), Some("p-28"));
+        assert_eq!(can.noun.as_deref(), Some("can"));
+        assert_eq!(can.package_price, Some(2.5));
+        assert_eq!(can.other_sizes, vec![amt(14.5, "oz")]);
+        assert!((can.basis_per_package - 793.786).abs() < 1e-3);
+        assert_eq!(packages_to_buy(&g), 5.0);
+
+        // Consumption is 5.03 cans' worth; the till charges five cans.
+        assert!(close(g.estimated_cost, 5.0313 * 2.5));
+        assert_eq!(g.checkout_cost, Some(12.5));
+
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Weight);
+        assert_eq!(shown_in.primary.system, WUnitSystem::Us);
+        assert_eq!(shown(3993.786, &shown_in.primary), "8.8 lb");
+        assert_eq!(
+            shown(3993.786, shown_in.secondary.as_ref().expect("secondary")),
+            "4 kg"
+        );
+
+        // Two cans in the pantry: the shortfall is three cans, not 3.03.
+        let mut stocked = products();
+        stocked[2].on_hand = vec![amt(2.0, "each")];
+        let g = eval(group("tomatoes", false, needs(), stocked));
+        assert_eq!(g.status, WAvailabilityStatus::Short);
+        assert_eq!(packages_to_buy(&g), 3.0);
+        assert_eq!(g.checkout_cost, Some(7.5));
+    }
+
+    /// 3.6 cans of chickpeas is four cans at the till. The title says nothing
+    /// about a can; the recipe line does.
+    #[test]
+    fn chickpeas_checkout_costs_more_than_consumption() {
+        let g = eval(group(
+            "chickpeas",
+            false,
+            vec![need(2.0, "can", 0), need(703.0, "g", 1)],
+            vec![listed(
+                "p-chickpeas",
+                "Chickpeas",
+                Some(1.29),
+                vec![mapping(1.0, "each", 15.5, "oz")],
+            )],
+        ));
+        let can = package(&g);
+        assert_eq!(can.size, amt(15.5, "oz"));
+        assert_eq!(can.noun.as_deref(), Some("can"));
+        assert_eq!(packages_to_buy(&g), 4.0);
+        assert!(close(g.estimated_cost, 3.59985 * 1.29));
+        assert_eq!(g.checkout_cost, Some(4.0 * 1.29));
+        assert!(g.checkout_cost > g.estimated_cost);
+
+        // Mixed lines read as a weight, with the can as one more equivalent.
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Weight);
+        assert_eq!(shown(1581.83, &shown_in.primary), "3.5 lb");
+        let cans = shown_in
+            .equivalents
+            .iter()
+            .find(|unit| unit.unit == "can")
+            .expect("can equivalent");
+        assert_eq!(cans.system, WUnitSystem::Count);
+        assert_eq!(shown(1581.83, cans), "3.6 cans");
+    }
+
+    /// Every line written in cans: the count leads, the weight follows.
+    #[test]
+    fn lines_all_in_one_count_unit_lead_with_the_count() {
+        let g = eval(group(
+            "chickpeas",
+            false,
+            vec![need(1.0, "can", 0), need(1.0, "can", 1)],
+            vec![listed(
+                "p-chickpeas",
+                "Chickpeas",
+                Some(1.29),
+                vec![mapping(1.0, "each", 15.5, "oz")],
+            )],
+        ));
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Count);
+        assert_eq!(shown_in.primary.system, WUnitSystem::Count);
+        let total = g.need_value.expect("need");
+        assert_eq!(shown(total, &shown_in.primary), "2 cans");
+        assert_eq!(
+            shown(total, shown_in.secondary.as_ref().expect("secondary")),
+            "1.94 lb"
+        );
+        assert_eq!(packages_to_buy(&g), 2.0);
+        assert_eq!(g.checkout_cost, Some(2.58));
+
+        // No product, no weight: the count is all there is to show.
+        let g = eval(group("garlic", false, vec![need(2.0, "clove", 0)], vec![]));
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Count);
+        assert_eq!(shown(2.0, &shown_in.primary), "2 cloves");
+        assert_eq!(shown_in.secondary, None);
+        assert_eq!(units(&g), vec!["clove"]);
+        assert_eq!(shown_in.package, None);
+    }
+
+    /// A fluid-ounce label with a density reads as a volume, in the label's
+    /// system, and still reaches weight.
+    #[test]
+    fn lime_cordial_is_a_volume_bought_by_the_bottle() {
+        let g = eval(group(
+            "lime cordial",
+            false,
+            vec![need(25.0, "fl oz", 0)],
+            vec![listed(
+                "p-cordial",
+                "Lime Cordial Bottle - 12 Fl. Oz.",
+                Some(4.99),
+                vec![
+                    mapping(1.0, "each", 12.0, "fl oz"),
+                    mapping(1.0, "cup", 300.0, "g"),
+                ],
+            )],
+        ));
+        assert_eq!(g.basis_unit, "g");
+        let need = g.need_value.expect("need");
+        assert!((need - 937.5).abs() < 1e-3);
+
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Volume);
+        assert_eq!(shown(need, &shown_in.primary), "25 fl oz");
+        assert_eq!(
+            shown(need, shown_in.secondary.as_ref().expect("secondary")),
+            "739 ml"
+        );
+        assert_eq!(units(&g), vec!["fl oz", "ml", "lb", "g", "cup"]);
+
+        let bottle = package(&g);
+        assert_eq!(bottle.noun.as_deref(), Some("bottle"));
+        assert_eq!(bottle.size, amt(12.0, "fl oz"));
+        assert_eq!(packages_to_buy(&g), 3.0);
+        assert_eq!(g.checkout_cost, Some(3.0 * 4.99));
+        assert!(close(g.estimated_cost, 25.0 / 12.0 * 4.99));
+    }
+
+    /// A metric label leads in metric: a liter of gin is `1 L`, then fluid
+    /// ounces, and two 750 ml bottles.
+    #[test]
+    fn gin_follows_its_metric_label() {
+        let g = eval(group(
+            "gin",
+            false,
+            vec![need(1.0, "l", 0)],
+            vec![listed(
+                "p-gin",
+                "London Dry Gin Bottle, 750 ml",
+                Some(24.99),
+                vec![
+                    mapping(1.0, "each", 750.0, "ml"),
+                    mapping(1.0, "cup", 222.0, "g"),
+                ],
+            )],
+        ));
+        let need = g.need_value.expect("need");
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Volume);
+        assert_eq!(shown_in.primary.system, WUnitSystem::Metric);
+        assert_eq!(shown(need, &shown_in.primary), "1 L");
+        assert_eq!(
+            shown(need, shown_in.secondary.as_ref().expect("secondary")),
+            "33.8 fl oz"
+        );
+        assert_eq!(package(&g).size, amt(750.0, "ml"));
+        assert_eq!(package(&g).noun.as_deref(), Some("bottle"));
+        assert_eq!(packages_to_buy(&g), 2.0);
+        assert_eq!(g.checkout_cost, Some(2.0 * 24.99));
+    }
+
+    /// A cup of oil from a 32 fl oz bottle: one bottle, and every way to read
+    /// a cup.
+    #[test]
+    fn neutral_oil_reaches_every_system() {
+        let g = eval(group(
+            "neutral oil",
+            false,
+            vec![need(1.0, "cup", 0)],
+            vec![listed(
+                "p-oil",
+                "Neutral Oil Bottle - 32 Fl Oz",
+                Some(6.49),
+                vec![
+                    mapping(1.0, "each", 32.0, "fl oz"),
+                    mapping(1.0, "cup", 218.0, "g"),
+                ],
+            )],
+        ));
+        let need = g.need_value.expect("need");
+        assert_eq!(units(&g), vec!["fl oz", "ml", "oz", "g", "cup"]);
+        let labels: Vec<String> = presentation(&g)
+            .equivalents
+            .iter()
+            .map(|unit| shown(need, unit))
+            .collect();
+        assert_eq!(labels, ["8 fl oz", "237 ml", "7.7 oz", "218 g", "1 cup"]);
+        assert_eq!(packages_to_buy(&g), 1.0);
+        assert_eq!(g.checkout_cost, Some(6.49));
+        assert!(close(g.estimated_cost, 6.49 / 4.0));
+    }
+
+    /// `1 each = 1 lb` is a price per pound, not a package: nothing to round up
+    /// to, so checkout is the consumption cost. Naming a container makes it one.
+    #[test]
+    fn chicken_thighs_by_the_pound_have_no_package() {
+        let thighs = |package_form: Option<&str>| {
+            let mut product = listed(
+                "p-thighs",
+                "Boneless Skinless Chicken Thighs",
+                Some(3.99),
+                vec![mapping(1.0, "each", 1.0, "lb")],
+            );
+            product.product.package_form = package_form.map(str::to_string);
+            eval(group(
+                "chicken thighs",
+                false,
+                vec![need(2000.0, "g", 0), need(1254.0, "g", 1)],
+                vec![product],
+            ))
+        };
+
+        let g = thighs(None);
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.package, None);
+        assert_eq!(shown_in.family, WQuantityFamily::Weight);
+        assert_eq!(shown(3254.0, &shown_in.primary), "7.2 lb");
+        assert_eq!(
+            shown(3254.0, shown_in.secondary.as_ref().expect("secondary")),
+            "3.25 kg"
+        );
+        assert_eq!(
+            crate::format_display_quantity(3254.0, g.basis_unit.clone()),
+            "3254 g"
+        );
+        assert!(close(g.estimated_cost, 3254.0 / 453.592 * 3.99));
+        assert_eq!(g.checkout_cost, g.estimated_cost);
+
+        let g = thighs(Some("tray"));
+        assert_eq!(package(&g).noun.as_deref(), Some("tray"));
+        assert_eq!(package(&g).size, amt(1.0, "lb"));
+        assert_eq!(packages_to_buy(&g), 8.0);
+        assert_eq!(g.checkout_cost, Some(8.0 * 3.99));
+    }
+
+    /// Where the container noun comes from, strongest first: the product's
+    /// explicit form, a stored row naming the container, the recipe line, the
+    /// title, and nothing.
+    #[test]
+    fn package_noun_precedence() {
+        let noun = |name: &str,
+                    package_form: Option<&str>,
+                    mappings: Vec<WUnitMapping>,
+                    authored: &str| {
+            let mut product = listed("p-sauce", name, None, mappings);
+            product.product.package_form = package_form.map(str::to_string);
+            let g = eval(group(
+                "sauce",
+                false,
+                vec![need(1.0, authored, 0)],
+                vec![product],
+            ));
+            package(&g).noun.clone()
+        };
+        let each = || vec![mapping(1.0, "each", 24.0, "oz")];
+
+        assert_eq!(
+            noun("Marinara Bottle", Some("Jar"), each(), "can").as_deref(),
+            Some("jar")
+        );
+        assert_eq!(
+            noun(
+                "Marinara Bottle",
+                None,
+                vec![mapping(1.0, "can", 24.0, "oz")],
+                "g"
+            )
+            .as_deref(),
+            Some("can")
+        );
+        assert_eq!(
+            noun("Marinara Bottle", None, each(), "can").as_deref(),
+            Some("can")
+        );
+        assert_eq!(
+            noun("Marinara Bottle", None, each(), "g").as_deref(),
+            Some("bottle")
+        );
+        assert_eq!(noun("Marinara", None, each(), "g"), None);
+    }
+
+    /// No density: the need stays in milliliters, and a volume label still
+    /// counts cartons through the fixed volume ratios.
+    #[test]
+    fn volume_basis_counts_packages_without_a_density() {
+        let g = eval(group(
+            "stock",
+            false,
+            vec![need(500.0, "ml", 0)],
+            vec![listed(
+                "p-stock",
+                "Chicken Stock Carton",
+                Some(3.0),
+                vec![mapping(1.0, "each", 946.0, "ml")],
+            )],
+        ));
+        assert_eq!(g.basis_unit, "ml");
+        let shown_in = presentation(&g);
+        assert_eq!(shown_in.family, WQuantityFamily::Volume);
+        assert_eq!(shown(500.0, &shown_in.primary), "500 ml");
+        assert_eq!(
+            shown(500.0, shown_in.secondary.as_ref().expect("secondary")),
+            "16.9 fl oz"
+        );
+        assert_eq!(units(&g), vec!["ml", "fl oz", "cup"]);
+        assert_eq!(package(&g).basis_per_package, 946.0);
+        assert_eq!(package(&g).noun.as_deref(), Some("carton"));
+        assert_eq!(g.checkout_cost, Some(3.0));
+    }
+
+    #[test]
+    fn presentation_is_absent_without_a_comparable_unit() {
+        let incoherent = eval(group(
+            "ing",
+            false,
+            vec![need(2.0, "cup", 0), need(300.0, "g", 1)],
+            vec![product("p", vec![], vec![])],
+        ));
+        assert_eq!(incoherent.presentation, None);
+        assert_eq!(incoherent.checkout_cost, None);
+
+        // Covered from stock: the package is still reported, and nothing is owed.
+        let covered = eval(group(
+            "rice",
+            false,
+            vec![need(200.0, "g", 0)],
+            vec![WAvailabilityProduct {
+                on_hand: vec![amt(1.0, "each")],
+                ..listed(
+                    "p-rice",
+                    "Basmati Rice Bag",
+                    Some(4.0),
+                    vec![mapping(1.0, "each", 2.0, "lb")],
+                )
+            }],
+        ));
+        assert_eq!(covered.status, WAvailabilityStatus::Ok);
+        assert_eq!(package(&covered).noun.as_deref(), Some("bag"));
+        assert_eq!(covered.estimated_cost, None);
+        assert_eq!(covered.checkout_cost, None);
+    }
+
+    #[test]
+    fn presentation_serde_matches_the_zod_contract() {
+        let g = eval(group(
+            "chickpeas",
+            false,
+            vec![need(2.0, "can", 0)],
+            vec![listed(
+                "p-chickpeas",
+                "Chickpeas",
+                Some(1.29),
+                vec![mapping(1.0, "each", 15.5, "oz")],
+            )],
+        ));
+        let json = serde_json::to_value(&g).unwrap();
+        assert_eq!(json["checkout_cost"], serde_json::json!(2.58));
+        let shown_in = &json["presentation"];
+        assert_eq!(shown_in["family"], "count");
+        assert_eq!(shown_in["primary"]["unit"], "can");
+        assert_eq!(shown_in["primary"]["system"], "count");
+        assert_eq!(shown_in["secondary"]["system"], "us");
+        assert_eq!(shown_in["secondary"]["family"], "weight");
+        assert_eq!(
+            shown_in["package"],
+            serde_json::json!({
+                "size": {"unit": "oz", "value": 15.5},
+                "basis_per_package": 439.417,
+                "noun": "can",
+                "product_id": "p-chickpeas",
+                "package_price": 1.29,
+                "other_sizes": [],
+            })
+        );
+
+        // Nothing to show: both keys are omitted rather than null.
+        let empty = serde_json::to_value(eval(group("empty", false, vec![], vec![]))).unwrap();
+        assert!(empty.get("presentation").is_none());
+        assert!(empty.get("checkout_cost").is_none());
     }
 
     #[test]
@@ -1161,6 +2475,8 @@ mod tests {
     #[test]
     fn convert_derived_needs_uses_only_derived_product_graph() {
         let cooked_cup_product = WProductInput {
+            name: None,
+            package_form: None,
             id: "p-cooked-rice".to_string(),
             price: None,
             unit_mappings: vec![mapping(1.0, "cup", 158.0, "g")],
@@ -1207,6 +2523,8 @@ mod tests {
     fn shortfall_cost_bridges_density_across_sibling_products() {
         let priced_bag = WAvailabilityProduct {
             product: WProductInput {
+                name: None,
+                package_form: None,
                 id: "p-bag".into(),
                 price: Some(10.0),
                 unit_mappings: vec![mapping(1.0, "each", 500.0, "g")],
@@ -1216,6 +2534,8 @@ mod tests {
         };
         let density_sibling = WAvailabilityProduct {
             product: WProductInput {
+                name: None,
+                package_form: None,
                 id: "p-density".into(),
                 price: None,
                 unit_mappings: vec![mapping(1.0, "cup", 200.0, "g")],

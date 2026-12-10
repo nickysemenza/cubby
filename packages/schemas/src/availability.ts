@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { amount } from "./codec";
-import { ingredientShortcode, recipeShortcode } from "./identifiers";
+import {
+  ingredientShortcode,
+  productShortcode,
+  recipeShortcode,
+} from "./identifiers";
 import { moneyNullable } from "./money";
 import { subRecipeDecisionMode } from "./recipe-shared";
 
@@ -104,9 +108,42 @@ const ingredientAvailabilityOut = z.object({
 });
 export type IngredientAvailability = z.infer<typeof ingredientAvailabilityOut>;
 
+const quantityFamily = z.enum(["weight", "volume", "count"]);
+
+const unitSystem = z.enum(["metric", "us", "count"]);
+
+const displayUnitOut = z.object({
+  unit: z.string(),
+  perBasis: z.number().positive(),
+  system: unitSystem,
+  family: quantityFamily,
+});
+export type DisplayUnit = z.infer<typeof displayUnitOut>;
+
+const packagePresentationOut = z.object({
+  size: amount,
+  basisPerPackage: z.number().positive(),
+  noun: z.string().nullable(),
+  productId: productShortcode.nullable(),
+  packagePrice: moneyNullable,
+  otherSizes: z.array(amount),
+});
+export type PackagePresentation = z.infer<typeof packagePresentationOut>;
+
+const quantityPresentationOut = z.object({
+  family: quantityFamily,
+  primary: displayUnitOut,
+  secondary: displayUnitOut.nullable(),
+  equivalents: z.array(displayUnitOut),
+  package: packagePresentationOut.nullable(),
+});
+export type QuantityPresentation = z.infer<typeof quantityPresentationOut>;
+
 export const aggregatedNeedOut = z.object({
   ingredientId: ingredientShortcode.nullable(),
   name: z.string(),
+  /** Category name of the ingredient's primary linked product (for aisle grouping). */
+  categoryName: z.string().nullable(),
   basisUnit: z.string().nullable(),
   needValue: z.number().nullable(),
   haveValue: z.number().nullable(),
@@ -117,7 +154,7 @@ export const aggregatedNeedOut = z.object({
   quantityIssues: z.array(quantityIssue),
   shortfall: z.number().nullable(),
   /**
-   * What the shortfall would cost, in dollars.
+   * What the fractional shortfall would cost to consume, in dollars.
    *
    * Null whenever the answer isn't known — no product, no price, or no unit
    * path from the ingredient's basis unit to money. Deliberately NOT zero: a
@@ -125,6 +162,14 @@ export const aggregatedNeedOut = z.object({
    * same lie `shortfall: null` exists to avoid.
    */
   estimatedCost: moneyNullable,
+  /**
+   * What buying whole packages (with overages) to cover the shortfall would cost
+   * at checkout, in dollars. Falls back to `estimatedCost` when the item is sold
+   * by weight/bulk or lacks discrete package pricing.
+   */
+  checkoutCost: moneyNullable,
+  /** Multi-unit & retail-package presentation computed from the ingredient's product graph. */
+  presentation: quantityPresentationOut.nullable(),
   /** Option index of the alternate ingredient that satisfied/improved coverage. */
   satisfiedByOptionIndex: z.number().int().nonnegative().nullable().optional(),
   sources: z.array(

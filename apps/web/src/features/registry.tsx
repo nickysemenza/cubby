@@ -249,8 +249,10 @@ const detailSlots = {
     ),
   },
   meal: {
-    composition: slot(() =>
-      named(import("~/features/meal/slots"), "MealComposition"),
+    composition: slot(
+      () => named(import("~/features/meal/slots"), "MealComposition"),
+      undefined,
+      "Recipes",
     ),
     nutrition: slot(() =>
       named(import("~/features/meal/slots"), "MealNutrition"),

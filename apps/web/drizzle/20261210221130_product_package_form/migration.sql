@@ -1,0 +1,2 @@
+ALTER TABLE "Product" ADD COLUMN "packageForm" text;--> statement-breakpoint
+ALTER TABLE "Product" ADD CONSTRAINT "Product_packageForm_check" CHECK ("packageForm" IS NULL OR "packageForm" IN ('can', 'bottle', 'jar', 'bag', 'box', 'carton', 'pouch', 'tub', 'pack', 'jug', 'tin', 'tube', 'tray', 'roll', 'bar', 'sleeve', 'bunch', 'head', 'loaf', 'stick', 'packet', 'container'));

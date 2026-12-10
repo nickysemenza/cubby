@@ -5,8 +5,6 @@ import { countLabel } from "@cubby/shared/pluralize";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
-import { MinusIcon } from "@phosphor-icons/react/dist/csr/Minus";
-import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
 import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import type { ExpandedState } from "@tanstack/react-table";
@@ -19,9 +17,13 @@ import {
 } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCurrency } from "~/lib/number-format";
 import { compactEstimateText } from "~/lib/nutrition-format";
-import { roundTo } from "~/lib/round-to";
+import type { UnitSystemPreference } from "~/lib/quantity-presentation";
+import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
+import {
+  PackageBuyDisplay,
+  QuantityDisplay,
+} from "~/ui/data-ink/quantity-display";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -88,64 +90,46 @@ function InlineScaleControl({
     setDraft(String(scale));
   }, [scale]);
 
-  const commit = (raw: string) => {
-    const next = Number(raw);
-    if (Number.isFinite(next) && next >= 0.01 && next !== scale) {
+  const commitValue = (next: number | null) => {
+    if (
+      next != null &&
+      Number.isFinite(next) &&
+      next >= 0.01 &&
+      next !== scale
+    ) {
       onCommit(next);
     } else {
       setDraft(String(scale));
     }
   };
 
-  const stepBy = (delta: number) => {
-    const base = Number(draft);
-    const current = Number.isFinite(base) ? base : scale;
-    const next = Math.max(0.25, roundTo(current + delta, 2));
-    setDraft(String(next));
-    if (next !== scale) onCommit(next);
-  };
-
   return (
-    <div className="inline-flex items-center justify-end gap-0.5">
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="size-6 text-muted-foreground hover:text-foreground"
-        disabled={disabled || scale <= 0.25}
-        aria-label={`Decrease scale for ${recipeName}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          stepBy(-0.25);
-        }}
-      >
-        <MinusIcon className="size-3" />
-      </Button>
+    <div className="inline-flex items-center justify-end">
       <NumberInput
+        size="xs"
+        stepButtons
+        align="right"
+        endAdornment="×"
         step={0.25}
-        min={0.01}
+        min={0.25}
         value={draftNumber(draft)}
         disabled={disabled}
-        className="h-7 w-14 px-1.5 text-right font-mono text-xs tabular-nums"
+        className="w-26"
+        onClick={(e) => e.stopPropagation()}
         onValueChange={(value) => setDraft(numberDraft(value))}
-        onBlur={() => commit(draft)}
+        onValueCommitted={commitValue}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commitValue(draftNumber(draft));
+            e.currentTarget.blur();
+          } else if (e.key === "Escape") {
+            setDraft(String(scale));
+            e.currentTarget.blur();
+          }
+        }}
         aria-label={`Scale for ${recipeName}`}
       />
-      <span className="text-2xs text-muted-foreground">×</span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="size-6 text-muted-foreground hover:text-foreground"
-        disabled={disabled}
-        aria-label={`Increase scale for ${recipeName}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          stepBy(0.25);
-        }}
-      >
-        <PlusIcon className="size-3" />
-      </Button>
     </div>
   );
 }
@@ -290,6 +274,8 @@ function DecisionOptionsInline({
 export interface MealDependencyTreeProps {
   mode: "meal" | "shopping";
   rows: readonly MealTreeRow[];
+  /** Unit-system preference shared across Shopping & Meal views. */
+  preference?: UnitSystemPreference;
   /** Default expansion: `"roots"` expands depth-0 rows on mount; `true` expands all; `{}` starts collapsed. */
   defaultExpanded?: "roots" | "all" | "none";
   isShoppingLoading?: boolean;
@@ -306,9 +292,23 @@ export interface MealDependencyTreeProps {
   toolbarEnd?: React.ReactNode;
 }
 
+function treeHasAny(
+  rows: readonly MealTreeRow[],
+  predicate: (row: MealTreeRow) => boolean,
+): boolean {
+  for (const row of rows) {
+    if (predicate(row)) return true;
+    if (row.subRows.length > 0 && treeHasAny(row.subRows, predicate)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function MealDependencyTree({
   mode,
   rows,
+  preference = "auto",
   defaultExpanded = "roots",
   isShoppingLoading = false,
   isPending = false,
@@ -349,6 +349,32 @@ export function MealDependencyTree({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Sync only when root shape changes.
   }, [rootIdsKey, defaultExpanded]);
 
+  const hasAnyKcal = useMemo(
+    () =>
+      mode === "meal" &&
+      treeHasAny(
+        rows,
+        (row) =>
+          row.kind === "recipe" &&
+          row.scaledTotals != null &&
+          compactEstimateText(row.scaledTotals.nutrition.kcal, "kcal") !== "—",
+      ),
+    [mode, rows],
+  );
+
+  const hasAnyRecordedStock = useMemo(
+    () =>
+      mode === "shopping" &&
+      treeHasAny(
+        rows,
+        (row) =>
+          row.kind === "ingredient" &&
+          row.haveValue != null &&
+          row.haveValue > 0,
+      ),
+    [mode, rows],
+  );
+
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<MealTreeRow>((add) => {
@@ -359,8 +385,8 @@ export function MealDependencyTree({
               id: "item",
               header: mode === "meal" ? "Recipe & ingredients" : "Meal & items",
               enableSorting: false,
-              size: 420,
-              minSize: 240,
+              size: 460,
+              minSize: 260,
               meta: attachCubbyColumnMeta({
                 entityColumnRole: "identity",
               }),
@@ -599,10 +625,10 @@ export function MealDependencyTree({
         add(
           helper.display({
             id: "amount",
-            header: mode === "meal" ? "Scale / Qty" : "Need",
-            size: mode === "meal" ? 136 : 96,
-            minSize: mode === "meal" ? 128 : 80,
-            meta: attachCubbyColumnMeta({ numeric: true, widthKind: "money" }),
+            header: mode === "meal" ? "Amount" : "Need",
+            size: mode === "meal" ? 168 : 156,
+            minSize: 120,
+            meta: attachCubbyColumnMeta({ numeric: true }),
             cell: (info) => {
               const row = info.row.original;
               if (row.kind === "meal") return <NoneValue />;
@@ -632,6 +658,17 @@ export function MealDependencyTree({
                   <NoneValue />
                 );
               }
+              if (row.contributionNeedValue != null) {
+                return (
+                  <QuantityDisplay
+                    value={row.contributionNeedValue}
+                    basisUnit={row.basisUnit}
+                    presentation={row.presentation}
+                    preference={preference}
+                    className="text-xs"
+                  />
+                );
+              }
               return (
                 <span className="font-mono text-xs tabular-nums">
                   {row.contributionAmount}
@@ -645,20 +682,46 @@ export function MealDependencyTree({
           add(
             helper.display({
               id: "cost",
-              header: "Cost",
-              size: 100,
-              minSize: 80,
+              header: "Est. cost",
+              size: 132,
+              minSize: 96,
               meta: attachCubbyColumnMeta({
                 numeric: true,
                 widthKind: "money",
               }),
               cell: (info) => {
                 const row = info.row.original;
-                if (row.kind === "recipe" && row.scaledTotals) {
+                if (row.kind === "recipe") {
+                  if (row.usedCost != null || row.checkoutCost != null) {
+                    return (
+                      <DualCostCell
+                        usedCost={row.usedCost}
+                        checkoutCost={row.checkoutCost}
+                        emphasize="used"
+                        className="text-xs"
+                      />
+                    );
+                  }
+                  if (row.scaledTotals) {
+                    return (
+                      <span className="font-mono text-xs tabular-nums">
+                        {formatCostEstimate(row.scaledTotals)}
+                      </span>
+                    );
+                  }
+                  return <NoneValue />;
+                }
+                if (
+                  row.kind === "subrecipe" &&
+                  (row.usedCost != null || row.checkoutCost != null)
+                ) {
                   return (
-                    <span className="font-mono text-xs tabular-nums">
-                      {formatCostEstimate(row.scaledTotals)}
-                    </span>
+                    <DualCostCell
+                      usedCost={row.usedCost}
+                      checkoutCost={row.checkoutCost}
+                      emphasize="used"
+                      className="text-xs text-muted-foreground"
+                    />
                   );
                 }
                 if (
@@ -667,9 +730,12 @@ export function MealDependencyTree({
                   row.estimatedCost > 0
                 ) {
                   return (
-                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                      ~{formatCurrency(row.estimatedCost)}
-                    </span>
+                    <DualCostCell
+                      usedCost={row.estimatedCost}
+                      checkoutCost={row.checkoutCost}
+                      emphasize="used"
+                      className="text-xs text-muted-foreground"
+                    />
                   );
                 }
                 return <NoneValue />;
@@ -677,51 +743,58 @@ export function MealDependencyTree({
             }),
           );
 
-          add(
-            helper.display({
-              id: "calories",
-              header: "Kcal",
-              size: 88,
-              minSize: 72,
-              meta: attachCubbyColumnMeta({
-                numeric: true,
-                widthKind: "money",
+          if (hasAnyKcal) {
+            add(
+              helper.display({
+                id: "calories",
+                header: "Kcal",
+                size: 88,
+                minSize: 72,
+                meta: attachCubbyColumnMeta({
+                  numeric: true,
+                  widthKind: "money",
+                }),
+                cell: (info) => {
+                  const row = info.row.original;
+                  if (row.kind === "recipe" && row.scaledTotals) {
+                    const text = compactEstimateText(
+                      row.scaledTotals.nutrition.kcal,
+                      "kcal",
+                    );
+                    return (
+                      <span className="font-mono text-xs tabular-nums">
+                        {text}
+                      </span>
+                    );
+                  }
+                  return <NoneValue />;
+                },
               }),
-              cell: (info) => {
-                const row = info.row.original;
-                if (row.kind === "recipe" && row.scaledTotals) {
-                  const text = compactEstimateText(
-                    row.scaledTotals.nutrition.kcal,
-                    "kcal",
-                  );
-                  return (
-                    <span className="font-mono text-xs tabular-nums">
-                      {text}
-                    </span>
-                  );
-                }
-                return <NoneValue />;
-              },
-            }),
-          );
-        } else {
+            );
+          }
+        } else if (hasAnyRecordedStock) {
           add(
             helper.display({
               id: "have",
               header: "Have",
-              size: 96,
+              size: 108,
               minSize: 80,
               meta: attachCubbyColumnMeta({
                 numeric: true,
-                widthKind: "money",
               }),
               cell: (info) => {
                 const row = info.row.original;
                 if (row.kind !== "ingredient") return <NoneValue />;
+                if (row.haveValue == null) return <NoneValue />;
                 return (
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {row.haveLabel}
-                  </span>
+                  <QuantityDisplay
+                    value={row.haveValue}
+                    basisUnit={row.basisUnit}
+                    presentation={row.presentation}
+                    preference={preference}
+                    showSecondary={false}
+                    className="text-xs text-muted-foreground"
+                  />
                 );
               },
             }),
@@ -731,10 +804,10 @@ export function MealDependencyTree({
         add(
           helper.display({
             id: "status",
-            header: mode === "meal" ? "Pantry" : "Short",
-            size: 112,
-            minSize: 88,
-            meta: attachCubbyColumnMeta({ numeric: true, widthKind: "money" }),
+            header: mode === "meal" ? "Buy / Pantry" : "Buy",
+            size: 152,
+            minSize: 104,
+            meta: attachCubbyColumnMeta({ numeric: true }),
             cell: (info) => {
               const row = info.row.original;
               if (row.kind === "meal" || row.kind === "recipe") {
@@ -747,7 +820,7 @@ export function MealDependencyTree({
                 }
                 if (row.ingredientCount === 0) return <NoneValue />;
                 return row.buyCount > 0 ? (
-                  <span className="font-mono text-xs text-warning-ink tabular-nums">
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
                     {row.buyCount} to buy
                   </span>
                 ) : (
@@ -769,7 +842,7 @@ export function MealDependencyTree({
                 }
                 if (row.ingredientCount === 0) return <NoneValue />;
                 return row.buyCount > 0 ? (
-                  <span className="font-mono text-xs text-warning-ink tabular-nums">
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
                     {row.buyCount} to buy
                   </span>
                 ) : (
@@ -784,17 +857,34 @@ export function MealDependencyTree({
                 );
               }
               // Ingredient leaf
+              if (
+                row.membership === "buy" &&
+                !row.isTapWater &&
+                row.shortfall != null &&
+                row.shortfall > 0
+              ) {
+                return (
+                  <PackageBuyDisplay
+                    shortfall={row.shortfall}
+                    basisUnit={row.basisUnit}
+                    presentation={row.presentation}
+                    preference={preference}
+                    className={cn(
+                      "text-xs",
+                      row.isChecked && "text-muted-foreground line-through",
+                    )}
+                  />
+                );
+              }
               return (
                 <span
                   className={cn(
                     "font-mono text-xs tabular-nums",
                     row.membership === "covered"
                       ? "text-positive"
-                      : row.membership === "usuallyOnHand"
+                      : row.membership === "usuallyOnHand" || row.isTapWater
                         ? "text-muted-foreground"
-                        : row.shortfall == null || row.shortfall > 0
-                          ? statusClass(row.status)
-                          : "text-muted-foreground",
+                        : statusClass(row.status),
                   )}
                 >
                   {row.shortLabel}
@@ -888,6 +978,9 @@ export function MealDependencyTree({
       }),
     [
       mode,
+      preference,
+      hasAnyKcal,
+      hasAnyRecordedStock,
       isPending,
       isShoppingLoading,
       onUpdateScale,
@@ -907,6 +1000,7 @@ export function MealDependencyTree({
     onExpandedChange: setExpanded,
     rowContentVersion: {
       mode,
+      preference,
       isPending,
       isShoppingLoading,
     },

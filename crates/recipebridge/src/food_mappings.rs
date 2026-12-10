@@ -104,9 +104,10 @@ pub struct WFoodInput {
 }
 
 /// A product as mapping synthesis sees it: stored mapping rows plus the data
-/// synthesized edges derive from. All fields required on purpose (mirrors the
-/// TS `getAllUnitMappingsFromProduct` contract): omitting one would silently
-/// drop a synthesized edge.
+/// synthesized edges derive from. Those fields are required on purpose (mirrors
+/// the TS `getAllUnitMappingsFromProduct` contract): omitting one would silently
+/// drop a synthesized edge. `name` and `package_form` only name the package for
+/// display, so they are optional.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(Tsify), tsify(from_wasm_abi))]
 pub struct WProductInput {
@@ -119,6 +120,16 @@ pub struct WProductInput {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "WFoodInput | null"))]
     pub food: Option<WFoodInput>,
+    /// Catalog title. Only read for a container word (`"… Bottle - 12 Fl. Oz."`)
+    /// when naming the package a shopper buys; never enters the unit graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub name: Option<String>,
+    /// Explicit retail container (`"jar"`, `"can"`). Wins over every derived
+    /// container noun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub package_form: Option<String>,
 }
 
 /// Provenance of a mapping (mirrors the TS `sourceMetadata` discriminated union
@@ -579,6 +590,8 @@ mod tests {
 
     fn promix_product(household_text: &str) -> WProductInput {
         WProductInput {
+            name: None,
+            package_form: None,
             id: "prod-promix".to_string(),
             price: Some(39.99),
             unit_mappings: vec![],
@@ -791,6 +804,8 @@ mod tests {
     #[test]
     fn portion_and_nutrition_and_price_edges() {
         let product = WProductInput {
+            name: None,
+            package_form: None,
             id: "prod-1".to_string(),
             price: Some(3.5),
             unit_mappings: vec![],
@@ -954,6 +969,8 @@ mod tests {
             source_metadata: Some(WSourceMetadata::Manual),
         };
         let product = WProductInput {
+            name: None,
+            package_form: None,
             id: "prod-1".to_string(),
             price: None,
             unit_mappings: vec![stored],

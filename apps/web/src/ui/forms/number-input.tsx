@@ -18,10 +18,22 @@ type Props = Omit<
   min?: number;
   max?: number;
   step?: number | "any";
-  size?: "default" | "sm";
+  size?: "default" | "sm" | "xs";
+  /** Text alignment inside the input; `"right"` keeps compact numeric tables aligned. */
+  align?: "left" | "right";
   stepButtons?: boolean;
   /** A currency symbol or unit drawn inside the frame, before the digits. */
   startAdornment?: React.ReactNode;
+  /** A unit or suffix drawn inside the frame, after the digits (e.g. "×" or "g"). */
+  endAdornment?: React.ReactNode;
+  /** Optional class override for the inner `<input>` element. */
+  inputClassName?: string;
+};
+
+const ROOT_HEIGHT_CLASS: Record<NonNullable<Props["size"]>, string> = {
+  default: "h-(--input-height)",
+  sm: "h-(--control-height-sm)",
+  xs: "h-7",
 };
 
 export function NumberInput({
@@ -32,8 +44,10 @@ export function NumberInput({
   max,
   step,
   size = "default",
+  align = "left",
   stepButtons = false,
   className,
+  inputClassName,
   disabled,
   required,
   name,
@@ -41,14 +55,20 @@ export function NumberInput({
   inputMode = "decimal",
   format,
   startAdornment,
+  endAdornment,
   ...props
 }: Props) {
-  // Steppers draw at the control height but reach the 44px floor on phones.
-  const buttonClass =
-    "flex shrink-0 items-center justify-center px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 max-sm:min-w-11";
+  const isXs = size === "xs";
+  // Steppers draw at the control height but reach the 44px floor on phones
+  // for non-compact inputs.
+  const buttonClass = cn(
+    "flex h-full shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-50",
+    isXs ? "px-1.5" : "px-2 max-sm:min-w-11",
+  );
+  const iconClass = isXs ? "size-3" : "size-4";
   return (
     <NumberField.Root
-      className={className}
+      className={cn(ROOT_HEIGHT_CLASS[size], className)}
       value={value}
       onValueChange={onValueChange}
       onValueCommitted={onValueCommitted}
@@ -65,17 +85,21 @@ export function NumberInput({
         data-composite-input=""
         className={cn(
           inputFrameClassName,
-          "flex h-(--input-height) w-full min-w-0 has-disabled:opacity-60",
-          size === "sm" && "h-(--control-height-sm)",
+          "flex h-full w-full min-w-0 items-center has-disabled:opacity-60",
         )}
       >
         {stepButtons && (
           <NumberField.Decrement aria-label="Decrease" className={buttonClass}>
-            <MinusIcon aria-hidden className="size-4" />
+            <MinusIcon aria-hidden className={iconClass} />
           </NumberField.Decrement>
         )}
         {startAdornment != null && (
-          <span className="flex shrink-0 items-center ps-2.5 font-mono text-xs text-muted-foreground select-none">
+          <span
+            className={cn(
+              "flex shrink-0 items-center font-mono text-muted-foreground select-none",
+              isXs ? "ps-1.5 text-2xs" : "ps-2.5 text-xs",
+            )}
+          >
             {startAdornment}
           </span>
         )}
@@ -85,13 +109,27 @@ export function NumberInput({
           disabled={disabled}
           inputMode={inputMode}
           className={cn(
-            "w-full min-w-0 bg-transparent px-2.5 py-1 font-mono text-sm tabular-nums outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed max-sm:text-lg",
-            startAdornment != null && "ps-1.5",
+            "h-full w-full min-w-0 bg-transparent font-mono tabular-nums outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed",
+            isXs ? "px-1.5 py-0 text-xs" : "px-2.5 py-1 text-sm max-sm:text-lg",
+            align === "right" && "text-right",
+            startAdornment != null && (isXs ? "ps-1" : "ps-1.5"),
+            endAdornment != null && (isXs ? "pe-1" : "pe-1.5"),
+            inputClassName,
           )}
         />
+        {endAdornment != null && (
+          <span
+            className={cn(
+              "flex shrink-0 items-center font-mono text-muted-foreground select-none",
+              isXs ? "pe-1.5 text-2xs" : "pe-2.5 text-xs",
+            )}
+          >
+            {endAdornment}
+          </span>
+        )}
         {stepButtons && (
           <NumberField.Increment aria-label="Increase" className={buttonClass}>
-            <PlusIcon aria-hidden className="size-4" />
+            <PlusIcon aria-hidden className={iconClass} />
           </NumberField.Increment>
         )}
       </NumberField.Group>

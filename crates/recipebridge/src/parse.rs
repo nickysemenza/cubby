@@ -21,7 +21,7 @@ use ingredient::{
     ingredient::Ingredient,
     parse_drift as compute_parse_drift, parse_yield as parse_yield_raw,
     rich_text::{Chunk, RichParser},
-    unit::Measure,
+    unit::{Measure, Unit},
     usage::IngredientUsage,
 };
 use recipe_types::{RecipeYield, ServingsRange, YieldAmount, YieldUnitKind};
@@ -516,6 +516,71 @@ pub fn format_amount_shopper(amount: WAmount) -> String {
     format_amount_for_display(amount, |measure| measure.format_shopper())
 }
 
+/// A kitchen measure snapped to the nearest eighth or third, the marks a
+/// measuring cup carries, with the value its unit label pluralizes on. Too
+/// small to snap falls back to a short decimal.
+fn kitchen_fraction(value: f64) -> (String, f64) {
+    let abs = value.abs();
+    let snapped = [8.0, 3.0]
+        .map(|parts: f64| (abs * parts).round() / parts)
+        .into_iter()
+        .min_by(|left, right| (left - abs).abs().total_cmp(&(right - abs).abs()))
+        .filter(|snapped| value.is_finite() && *snapped > 0.0);
+    match snapped {
+        Some(snapped) => (
+            ingredient::util::format_quantity(snapped.copysign(value)),
+            snapped,
+        ),
+        None => (crate::display_format::format_short_decimal(value), abs),
+    }
+}
+
+/// A computed quantity in a chosen display unit, as a shopper reads it:
+/// `3254 g`, `3.25 kg`, `7.2 lb`, `33.8 fl oz`, `1 L`, `2⅓ cups`.
+///
+/// Grams and milliliters are whole from 10 up. Every other weight or volume is
+/// a short decimal (see `format_short_decimal`), never `1½ l` or `2⅓ lb`.
+/// Only the kitchen measures (`cup`, `tbsp`, `tsp`) read as fractions. Any other
+/// unit, a count or a container, renders as [`format_amount_labeled`] does.
+/// Unlike that formatter, the unit asked for is the unit shown: nothing is
+/// re-laddered, because the caller already chose it.
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn format_display_quantity(value: f64, unit: String) -> String {
+    let short = crate::display_format::format_short_decimal;
+    let (number, label) = match Measure::new(unit.trim(), value).unit() {
+        metric @ (Unit::Gram | Unit::Milliliter) => {
+            let number = if value.is_finite() && value.abs() >= 10.0 {
+                crate::format_number(value.round())
+            } else {
+                short(value)
+            };
+            (number, metric.to_str().into_owned())
+        }
+        Unit::Kilogram => (short(value), "kg".to_string()),
+        Unit::Liter => (short(value), "L".to_string()),
+        Unit::Pound => (short(value), "lb".to_string()),
+        Unit::Ounce => (short(value), "oz".to_string()),
+        Unit::FluidOunce => (short(value), "fl oz".to_string()),
+        Unit::Quart => (short(value), "qt".to_string()),
+        Unit::Gallon => (short(value), "gal".to_string()),
+        kitchen @ (Unit::Cup | Unit::Tablespoon | Unit::Teaspoon) => {
+            let (number, shown) = kitchen_fraction(value);
+            (
+                number,
+                Measure::new(&kitchen.to_str(), shown).unit_as_string(),
+            )
+        }
+        _ => {
+            return format_amount_labeled(WAmount {
+                unit,
+                value,
+                upper_value: None,
+            });
+        }
+    };
+    format!("{number} {label}")
+}
+
 /// Render a quantity float as an *editable* ASCII fraction for the recipe editor's
 /// quantity cell: `0.333… → "1/3"`, `1.5 → "1 1/2"`, `34 → "34"`, decimal fallback for
 /// non-fractions (`0.37 → "0.37"`). The inverse of `parse_quantity`.
@@ -890,6 +955,45 @@ mod tests {
     #[case("each", 3.0, "3 each")]
     fn shopper_amounts(#[case] unit: &str, #[case] value: f64, #[case] expected: &str) {
         assert_eq!(format_amount_shopper(amount(unit, value)), expected);
+    }
+
+    #[rstest]
+    // Grams and milliliters: whole from 10 up, plain digits like every amount.
+    #[case("g", 3254.0, "3254 g")]
+    #[case("g", 12.4, "12 g")]
+    #[case("g", 9.6, "9.6 g")]
+    #[case("g", 0.15625, "0.16 g")]
+    #[case("ml", 739.338, "739 ml")]
+    #[case("ml", 1000.0, "1000 ml")]
+    // Larger weights and volumes: the fewest decimals within half a percent.
+    #[case("kg", 3.254, "3.25 kg")]
+    #[case("lb", 7.17385, "7.2 lb")]
+    #[case("lb", 1.25, "1.25 lb")]
+    #[case("oz", 15.5, "15.5 oz")]
+    #[case("oz", 28.0, "28 oz")]
+    #[case("fl oz", 33.814, "33.8 fl oz")]
+    #[case("L", 0.999998, "1 L")]
+    #[case("l", 1.75, "1.75 L")]
+    #[case("qt", 1.5, "1.5 qt")]
+    #[case("quart", 2.0, "2 qt")]
+    #[case("gal", 0.5, "0.5 gal")]
+    #[case("gallon", 1.0, "1 gal")]
+    #[case("kg", 0.004, "<0.01 kg")]
+    // Kitchen measures are the only fractions, snapped to eighths and thirds.
+    #[case("cup", 2.3333, "2\u{2153} cups")]
+    #[case("cup", 3.125, "3\u{215b} cups")]
+    #[case("cup", 0.26, "\u{00bc} cup")]
+    #[case("cup", 1.0, "1 cup")]
+    #[case("tbsp", 1.5, "1\u{00bd} tbsp")]
+    // The unit asked for is the unit shown: 3 tsp is not re-laddered to 1 tbsp.
+    #[case("tsp", 3.0, "3 tsp")]
+    // Counts and containers read as any other amount cell.
+    #[case("can", 2.0, "2 cans")]
+    #[case("each", 3.0, "3 each")]
+    #[case("whole", 3.0, "3")]
+    #[case("", 1.5, "1.5")]
+    fn display_quantities(#[case] unit: &str, #[case] value: f64, #[case] expected: &str) {
+        assert_eq!(format_display_quantity(value, unit.to_string()), expected);
     }
 
     #[test]

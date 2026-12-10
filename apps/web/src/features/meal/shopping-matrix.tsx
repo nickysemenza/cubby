@@ -6,15 +6,19 @@ import { useMemo } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
+import type { UnitSystemPreference } from "~/lib/quantity-presentation";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
 import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
 import { totalCell } from "~/ui/data-ink/matrix-chrome";
+import {
+  PackageBuyDisplay,
+  QuantityDisplay,
+} from "~/ui/data-ink/quantity-display";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Row } from "~/ui/surfaces/row";
 
 import {
-  formatAmount,
   haveText,
   needText,
   shortClass,
@@ -30,30 +34,45 @@ import {
 
 // Rows are ingredients, columns are planned (meal, recipe) lines, cells are
 // that line's scaled contribution — the cross-meal sum the list view keeps
-// behind a disclosure triangle. Need/Have/Short stay pinned right.
-
+// behind a disclosure triangle. Need/(Have)/Buy stay pinned right.
+//
 // Fixed layout: the pinned columns' `right-*` offsets are absolute, so they
-// only line up if every pinned column is exactly `pinned` wide, which an auto
-// layout can't promise. 96px = right-24, so the offsets below are 0 / 24 / 48.
-// (80px was narrower than a four-significant-figure gram value, which wrapped.)
-const LAYOUT = { rowHeader: 224, column: 96, pinned: 96 };
+// only line up if every pinned column is exactly `pinned` wide. 128px = right-32,
+// so offsets are 0 / 32 / 64 (or 0 / 32 when Have is hidden because nothing has
+// recorded stock).
+const LAYOUT = { rowHeader: 224, column: 108, pinned: 128 };
 
-const PINNED = [
+const PINNED_WITHOUT_HAVE = [
   {
     key: "need",
     label: "Need",
-    stickyRight: "right-48",
+    stickyRight: "right-32",
+    className: cn("whitespace-nowrap", totalCell),
+  },
+  {
+    key: "short",
+    label: "Buy",
+    stickyRight: "right-0",
+    className: "whitespace-nowrap",
+  },
+];
+
+const PINNED_WITH_HAVE = [
+  {
+    key: "need",
+    label: "Need",
+    stickyRight: "right-64",
     className: cn("whitespace-nowrap", totalCell),
   },
   {
     key: "have",
     label: "Have",
-    stickyRight: "right-24",
+    stickyRight: "right-32",
     className: "whitespace-nowrap text-muted-foreground",
   },
   {
     key: "short",
-    label: "Short",
+    label: "Buy",
     stickyRight: "right-0",
     className: "whitespace-nowrap",
   },
@@ -65,6 +84,7 @@ export function ShoppingMatrix({
   groups,
   unexpanded,
   excluded,
+  preference = "auto",
   onToggleCheck,
 }: {
   rows: ShoppingRow[];
@@ -78,8 +98,16 @@ export function ShoppingMatrix({
    * disagrees with what's on screen.
    */
   excluded: ReadonlySet<string>;
+  preference?: UnitSystemPreference;
   onToggleCheck: (key: string) => void;
 }) {
+  const hasAnyRecordedStock = useMemo(
+    () => rows.some((r) => r.item.haveValue != null && r.item.haveValue > 0),
+    [rows],
+  );
+  const pinnedColumns = hasAnyRecordedStock
+    ? PINNED_WITH_HAVE
+    : PINNED_WITHOUT_HAVE;
   const crossTabColumns = useMemo(
     (): CrossTabColumn<ShoppingLineColumn>[] =>
       columns.map((column) => ({
@@ -159,7 +187,7 @@ export function ShoppingMatrix({
         caption="Ingredients by planned recipe"
         columns={crossTabColumns}
         rows={rows.map((row) => ({ key: row.key, data: row }))}
-        pinned={PINNED}
+        pinned={pinnedColumns}
         rowClassName={({ data: row }) => cn(row.isChecked && "opacity-60")}
         renderGroupHeader={(mealId, runColumns) => {
           const group = groupByMealId.get(mealId);
@@ -278,11 +306,16 @@ export function ShoppingMatrix({
           const value = cell?.values.get(column.key);
           if (value == null)
             return cell?.values.has(column.key) ? "Quantity unresolved" : null;
-          // Same WASM formatter the Need column uses, so a cell and its row
-          // total can never render by different rules. Deliberately NOT the
-          // shopper ladder: that is scoped to the shortfall, so these stay in
-          // the basis unit the Need total is in.
-          const text = formatAmount(value, row.item.basisUnit);
+          const display = (
+            <QuantityDisplay
+              value={value}
+              basisUnit={row.item.basisUnit}
+              presentation={row.item.presentation}
+              preference={preference}
+              showSecondary={false}
+              className="text-xs"
+            />
+          );
           // Marked when the value arrived entirely through a sub-recipe — the
           // chain itself is in the cell's title.
           return cell?.via.has(column.key) ? (
@@ -290,16 +323,50 @@ export function ShoppingMatrix({
               <span className="text-muted-foreground" aria-hidden>
                 ↳{" "}
               </span>
-              {text}
+              {display}
             </>
           ) : (
-            text
+            display
           );
         }}
         renderPinnedCell={({ data: row }, pinned) => {
-          if (pinned.key === "need") return needText(row);
-          if (pinned.key === "have") return haveText(row);
-          return <span className={shortClass(row)}>{shortText(row)}</span>;
+          if (pinned.key === "need") {
+            if (row.need != null && row.item.quantityIssues.length === 0) {
+              return (
+                <QuantityDisplay
+                  value={row.need}
+                  basisUnit={row.item.basisUnit}
+                  presentation={row.item.presentation}
+                  preference={preference}
+                  showSecondary={false}
+                  className="text-xs"
+                />
+              );
+            }
+            return needText(row, preference);
+          }
+          if (pinned.key === "have") return haveText(row, preference);
+          if (
+            row.item.membership === "buy" &&
+            row.item.quantityIssues.length === 0 &&
+            row.shortfall != null &&
+            row.shortfall > 0
+          ) {
+            return (
+              <PackageBuyDisplay
+                shortfall={row.shortfall}
+                basisUnit={row.item.basisUnit}
+                presentation={row.item.presentation}
+                preference={preference}
+                className="text-xs"
+              />
+            );
+          }
+          return (
+            <span className={shortClass(row)}>
+              {shortText(row, preference)}
+            </span>
+          );
         }}
         // Counts, not sums: adding grams down a column across flour, water and
         // salt is dimensionally meaningless.

@@ -408,10 +408,16 @@ export const shoppingListOut = z.object({
   ),
   items: z.array(shoppingListItem),
   /**
-   * Sum of priced buy rows only. `pricedItems` vs the buy-row count makes
-   * it honest — a partial estimate must not read as the whole trip's cost.
+   * Sum of fractional consumption cost across priced buy rows only.
+   * `pricedItems` vs the buy-row count makes it honest — a partial estimate
+   * must not read as the whole trip's cost.
    */
   estimatedTotal: money,
+  /**
+   * Sum of whole-package checkout cost (with overages) across priced buy rows.
+   * Items sold by weight/bulk contribute their fractional `estimatedCost`.
+   */
+  checkoutTotal: money,
   pricedItems: z.number().int(),
   /** Sub-recipes whose ingredients this list could NOT account for. */
   unexpanded: z.array(unexpandedSubRecipeOut),

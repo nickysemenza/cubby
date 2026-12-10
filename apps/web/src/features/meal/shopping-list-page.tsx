@@ -1,12 +1,13 @@
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
+import { countLabel } from "@cubby/shared/pluralize";
 import { ArrowCounterClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useId, useMemo } from "react";
+import { useId, useMemo, useState } from "react";
 import { match } from "ts-pattern";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -14,8 +15,14 @@ import type { meal } from "~/integrations/tanstack-query/generated/domains/meal.
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCalendarDay } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { formatCurrency } from "~/lib/number-format";
+import {
+  type UnitSystemPreference,
+  useUnitSystemPreference,
+} from "~/lib/quantity-presentation";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import { DualCostSummaryInline } from "~/ui/data-ink/dual-cost-display";
+import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
+import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -24,7 +31,6 @@ import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -50,23 +56,16 @@ import {
   useUpdateMealRecipeDecisions,
 } from "./use-shopping-list";
 
-const ASSUMED_TAP_WATER_NAMES = new Set([
-  "water",
-  "tap water",
-  "cold water",
-  "warm water",
-  "hot water",
-  "boiling water",
-  "ice water",
-  "ice",
-]);
-
-const isAssumedTapWater = (row: ShoppingRow): boolean =>
-  row.item.membership === "buy" &&
-  row.item.haveValue == null &&
-  ASSUMED_TAP_WATER_NAMES.has(row.item.name.trim().toLowerCase());
-
 type ShoppingListOptions = ReturnType<typeof meal.getShoppingList.queryOptions>;
+type ShoppingGroupMode = "alpha" | "category";
+
+const GROUP_MODE_OPTIONS: readonly {
+  value: ShoppingGroupMode;
+  label: string;
+}[] = [
+  { value: "alpha", label: "A–Z" },
+  { value: "category", label: "Category" },
+];
 
 const MEAL_CHIP_WIDTHS = ["w-40", "w-36", "w-44", "w-32"];
 
@@ -96,6 +95,8 @@ export function ShoppingListPage({
     toggleChecked,
     clearChecked,
   } = useShoppingList(from, to, excludedParam, onExcludedChange);
+  const [unitPreference, setUnitPreference] = useUnitSystemPreference();
+  const [groupMode, setGroupMode] = useState<ShoppingGroupMode>("alpha");
   const fromId = useId();
   const toId = useId();
 
@@ -130,11 +131,33 @@ export function ShoppingListPage({
             }
           />
         </Stack>
+        <Stack gap="xs">
+          <span className="text-xs text-muted-foreground">Units</span>
+          <UnitSystemSwitch
+            value={unitPreference}
+            onValueChange={setUnitPreference}
+          />
+        </Stack>
+        {view === "list" ? (
+          <Stack gap="xs">
+            <span className="text-xs text-muted-foreground">Order</span>
+            <Picker
+              mode="segmented"
+              label="Shopping list grouping"
+              options={GROUP_MODE_OPTIONS}
+              value={groupMode}
+              onValueChange={(next) => {
+                if (next === "alpha" || next === "category") setGroupMode(next);
+              }}
+            />
+          </Stack>
+        ) : null}
         <ShoppingListActions
           options={options}
           range={range}
           checked={checked}
           excluded={excluded}
+          preference={unitPreference}
           onClearChecked={clearChecked}
         />
       </Row>
@@ -149,6 +172,8 @@ export function ShoppingListPage({
         <ShoppingListContent
           options={options}
           view={view}
+          preference={unitPreference}
+          groupByCategory={groupMode === "category"}
           checked={checked}
           excluded={excluded}
           onToggleExcluded={toggleExcluded}
@@ -170,12 +195,14 @@ function ShoppingListActions({
   range,
   checked,
   excluded,
+  preference,
   onClearChecked,
 }: {
   options: ShoppingListOptions;
   range: { from: string; to: string };
   checked: ReadonlySet<string>;
   excluded: ReadonlySet<string>;
+  preference: UnitSystemPreference;
   onClearChecked: () => void;
 }) {
   const hydrated = useHydrated();
@@ -195,7 +222,7 @@ function ShoppingListActions({
         type="button"
         variant="outline"
         size="sm"
-        className="min-h-11"
+        className="min-h-11 sm:min-h-0"
         disabled={
           hydrated &&
           (isFetching || (rows.length === 0 && unexpanded.length === 0))
@@ -206,6 +233,7 @@ function ShoppingListActions({
               rows,
               range,
               unexpanded.map((gap) => `${gap.name}: ${gap.reason}`),
+              preference,
             ),
             "Shopping list copied",
           );
@@ -218,7 +246,7 @@ function ShoppingListActions({
         type="button"
         variant="outline"
         size="sm"
-        className="min-h-11"
+        className="min-h-11 sm:min-h-0"
         disabled={hydrated && remaining === buyCount}
         onClick={onClearChecked}
       >
@@ -246,6 +274,8 @@ function ShoppingListPlaceholder() {
 function ShoppingListContent({
   options,
   view,
+  preference,
+  groupByCategory,
   checked,
   excluded,
   onToggleExcluded,
@@ -253,17 +283,23 @@ function ShoppingListContent({
 }: {
   options: ShoppingListOptions;
   view: ShoppingListView;
+  preference: UnitSystemPreference;
+  groupByCategory: boolean;
   checked: ReadonlySet<string>;
   excluded: ReadonlySet<string>;
   onToggleExcluded: (mealId: string) => void;
   onToggleCheck: (key: string) => void;
 }) {
   const { data, isFetching } = useSuspenseQuery(options);
-  const { rows, unexpanded, decisionNodes, buyCount } = useShoppingRows(
-    data,
-    checked,
-    excluded,
-  );
+  const {
+    buyRows,
+    onHandRows,
+    coveredRows,
+    unexpanded,
+    decisionNodes,
+    costSummary,
+    remaining,
+  } = useShoppingRows(data, checked, excluded);
   const { columns, groups } = useMemo(
     () => buildShoppingColumns(data, excluded),
     [data, excluded],
@@ -285,27 +321,6 @@ function ShoppingListContent({
     pendingMealRecipeId,
   } = useUpdateMealRecipeDecisions();
 
-  const buyRows = useMemo(
-    () =>
-      rows.filter(
-        (row) => row.item.membership === "buy" && !isAssumedTapWater(row),
-      ),
-    [rows],
-  );
-  const onHandRows = useMemo(
-    () =>
-      rows.filter(
-        (row) =>
-          row.item.membership === "usuallyOnHand" || isAssumedTapWater(row),
-      ),
-    [rows],
-  );
-  const coveredRows = useMemo(
-    () => rows.filter((row) => row.item.membership === "covered"),
-    [rows],
-  );
-  const remainingBuy = buyRows.filter((r) => !r.isChecked).length;
-
   if (data.meals.length === 0)
     return (
       <Description>
@@ -317,7 +332,10 @@ function ShoppingListContent({
       </Description>
     );
 
-  const renderSectionContent = (sectionRows: ShoppingRow[]) => (
+  const renderSectionContent = (
+    sectionRows: ShoppingRow[],
+    allowCategoryGrouping = false,
+  ) => (
     <>
       {view === "matrix" && (
         <Stack gap="sm" className="sm:hidden print:hidden">
@@ -328,6 +346,7 @@ function ShoppingListContent({
             <ShoppingCard
               key={r.key}
               row={r}
+              preference={preference}
               onToggleCheck={() => onToggleCheck(r.key)}
             />
           ))}
@@ -341,6 +360,7 @@ function ShoppingListContent({
             groups={groups}
             unexpanded={unexpanded}
             excluded={excluded}
+            preference={preference}
             onToggleCheck={onToggleCheck}
           />
         ))
@@ -348,6 +368,8 @@ function ShoppingListContent({
           <ShoppingTable
             rows={sectionRows}
             excluded={excluded}
+            preference={preference}
+            groupByCategory={allowCategoryGrouping && groupByCategory}
             onToggleCheck={onToggleCheck}
             decisionNodes={decisionNodes}
             onUpdateDecisions={updateDecisions}
@@ -394,15 +416,14 @@ function ShoppingListContent({
 
       {/* Above the renderer switch: an omission in the DATA, so it holds
           whichever way the rows are drawn — and whether or not there are
-          any rows at all. Not exclusion-aware: the server never offered
-          omitted meals as columns in the first place. */}
+          any rows at all. */}
       <ShoppingOmissionNote
         unexpanded={unexpanded}
         omittedMeals={data.omittedMeals}
       />
 
       {view !== "meal" && decisionGroups.length > 0 && (
-        <ShoppingDecisionsPanel
+        <ShoppingDecisionsDisclosure
           groups={decisionGroups}
           activeNodes={decisionNodes}
           isUpdating={isUpdatingDecisions || isFetching}
@@ -417,15 +438,17 @@ function ShoppingListContent({
           headingAs="h2"
           count={byMealRows.length}
           caption={
-            <>
-              {remainingBuy} of {buyRows.length} to buy
-              {data.pricedItems > 0 && (
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+              <span>
+                {remaining} of {buyRows.length} to buy
+              </span>
+              {costSummary.pricedCount > 0 ? (
                 <>
-                  {" · "}~{formatCurrency(data.estimatedTotal)} for{" "}
-                  {data.pricedItems} of {buyCount} priced
+                  <span>·</span>
+                  <DualCostSummaryInline summary={costSummary} />
                 </>
-              )}
-            </>
+              ) : null}
+            </span>
           }
         >
           {byMealRows.length === 0 ? (
@@ -436,6 +459,7 @@ function ShoppingListContent({
             <MealDependencyTree
               mode="shopping"
               rows={byMealRows}
+              preference={preference}
               defaultExpanded="all"
               isPending={isUpdatingDecisions || isFetching}
               onUpdateDecisions={updateDecisions}
@@ -455,18 +479,20 @@ function ShoppingListContent({
               headingAs="h2"
               count={buyRows.length}
               caption={
-                <>
-                  {remainingBuy} of {buyRows.length} left
-                  {data.pricedItems > 0 && (
+                <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                  <span>
+                    {remaining} of {buyRows.length} left
+                  </span>
+                  {costSummary.pricedCount > 0 ? (
                     <>
-                      {" · "}~{formatCurrency(data.estimatedTotal)} for{" "}
-                      {data.pricedItems} of {buyCount} priced
+                      <span>·</span>
+                      <DualCostSummaryInline summary={costSummary} />
                     </>
-                  )}
-                </>
+                  ) : null}
+                </span>
               }
             >
-              {renderSectionContent(buyRows)}
+              {renderSectionContent(buyRows, true)}
             </Section>
           )}
 
@@ -501,7 +527,7 @@ function ShoppingListContent({
   );
 }
 
-function ShoppingDecisionsPanel({
+function ShoppingDecisionsDisclosure({
   groups,
   activeNodes,
   isUpdating,
@@ -517,20 +543,45 @@ function ShoppingDecisionsPanel({
     decisions: RecipeDecisions,
   ) => void;
 }) {
-  return (
-    <Panel
-      tone="default"
-      title="Recipe choices & prep"
-      headingAs="h2"
-      caption="Pick ingredient options or mark sub-recipes already made — shopping quantities update live."
-      actions={
-        isUpdating ? (
-          <span className="text-2xs text-muted-foreground">Updating…</span>
-        ) : undefined
+  const uniqueNames = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const group of groups) {
+      for (const node of group.nodes) {
+        if (!seen.has(node.name)) {
+          seen.add(node.name);
+          names.push(node.name);
+        }
       }
-      className="print:hidden"
+    }
+    return names;
+  }, [groups]);
+
+  const totalNodes = groups.reduce((acc, g) => acc + g.nodes.length, 0);
+  const previewNames =
+    uniqueNames.length <= 3
+      ? uniqueNames.join(", ")
+      : `${uniqueNames.slice(0, 3).join(", ")} +${uniqueNames.length - 3}`;
+
+  return (
+    <Disclosure
+      summary={
+        <span className="inline-flex flex-wrap items-baseline gap-x-1.5 text-xs">
+          <span className="font-medium text-foreground">
+            Recipe choices &amp; prep
+          </span>
+          <span className="text-muted-foreground">
+            · {countLabel(totalNodes, "choice")} ({previewNames})
+          </span>
+          {isUpdating ? (
+            <span className="text-2xs text-muted-foreground">· Updating…</span>
+          ) : null}
+        </span>
+      }
+      keepFolded
+      className="rounded-md border border-border bg-muted/35 px-3 py-2 print:hidden"
     >
-      <Stack gap="sm" className="divide-y">
+      <Stack gap="sm" className="divide-y pt-2.5">
         {groups.map((group) => {
           const isGroupPending = pendingMealRecipeId === group.mealRecipeId;
           return (
@@ -576,6 +627,6 @@ function ShoppingDecisionsPanel({
           );
         })}
       </Stack>
-    </Panel>
+    </Disclosure>
   );
 }

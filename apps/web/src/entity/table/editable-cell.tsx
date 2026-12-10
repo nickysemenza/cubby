@@ -795,13 +795,14 @@ function EditableAmountEditor({
   return (
     <div className="inline-flex items-center gap-2">
       <NumberInput
+        size="xs"
         value={editingValue}
         onValueChange={(next) => {
           clearFailure();
           setEditingValue(next ?? 0);
         }}
         onKeyDown={handleKeyDown}
-        className="h-7 w-20"
+        className="w-20"
         step="any"
         ref={focusOnMount}
         disabled={isPending}

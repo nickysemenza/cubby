@@ -1,22 +1,35 @@
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import type { UnitSystemPreference } from "~/lib/quantity-presentation";
+import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
+import {
+  PackageBuyDisplay,
+  QuantityDisplay,
+} from "~/ui/data-ink/quantity-display";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { formatAmount, needText, shortClass, shortText } from "./meal-format";
+import { haveText, needText, shortClass, shortText } from "./meal-format";
 import type { ShoppingRow } from "./shopping-model";
 
-/** Mobile check-off card — big tap target, no expand chrome. */
+/** Mobile check-off card — big tap target, package-aware Buy + multi-unit Need. */
 export function ShoppingCard({
   row,
+  preference = "auto",
   onToggleCheck,
 }: {
   row: ShoppingRow;
+  preference?: UnitSystemPreference;
   onToggleCheck: () => void;
 }) {
   const { item, isChecked } = row;
+  const hasBuyShortfall =
+    item.membership === "buy" &&
+    item.quantityIssues.length === 0 &&
+    row.shortfall != null &&
+    row.shortfall > 0;
   return (
     <Row
       as="div"
@@ -54,21 +67,55 @@ export function ShoppingCard({
             item.name
           )}
         </span>
-        <span className="text-xs text-muted-foreground tabular-nums">
-          Need {needText(row)}
-          {item.haveValue != null
-            ? ` · have ${formatAmount(item.haveValue, item.basisUnit)}`
-            : ""}
+        <span className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground tabular-nums">
+          <span>
+            Need{" "}
+            {row.need != null && item.quantityIssues.length === 0 ? (
+              <QuantityDisplay
+                value={row.need}
+                basisUnit={item.basisUnit}
+                presentation={item.presentation}
+                preference={preference}
+                className="text-xs"
+              />
+            ) : (
+              needText(row, preference)
+            )}
+          </span>
+          {item.haveValue != null && item.haveValue > 0 ? (
+            <span>· have {haveText(row, preference)}</span>
+          ) : null}
+          {item.estimatedCost != null || item.checkoutCost != null ? (
+            <span>
+              ·{" "}
+              <DualCostCell
+                usedCost={item.estimatedCost}
+                checkoutCost={item.checkoutCost}
+                emphasize="checkout"
+                className="text-xs"
+              />
+            </span>
+          ) : null}
         </span>
       </Stack>
       <span
         className={cn(
-          "max-w-[30%] shrink-0 text-right text-sm leading-snug font-medium whitespace-normal tabular-nums",
+          "max-w-[38%] shrink-0 text-right text-sm leading-snug font-medium whitespace-normal tabular-nums",
           shortClass(row),
           isChecked && "text-muted-foreground",
         )}
       >
-        {shortText(row)}
+        {hasBuyShortfall && row.shortfall != null ? (
+          <PackageBuyDisplay
+            shortfall={row.shortfall}
+            basisUnit={item.basisUnit}
+            presentation={item.presentation}
+            preference={preference}
+            className="text-sm"
+          />
+        ) : (
+          shortText(row, preference)
+        )}
       </span>
     </Row>
   );

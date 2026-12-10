@@ -40,6 +40,8 @@ fn ingredient(id: &str, mappings: Vec<WUnitMapping>) -> WCostingIngredient {
         derived_from: None,
         id: id.to_string(),
         products: vec![WProductInput {
+            name: None,
+            package_form: None,
             id: format!("prod-{id}"),
             price: None,
             unit_mappings: mappings,
@@ -59,6 +61,8 @@ fn priced_ingredient(id: &str, price: f64, mappings: Vec<WUnitMapping>) -> WCost
         derived_from: None,
         id: id.to_string(),
         products: vec![WProductInput {
+            name: None,
+            package_form: None,
             id: format!("prod-{id}"),
             price: Some(price),
             unit_mappings: mappings,
@@ -883,6 +887,8 @@ fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
         products: vec![
             // 750 ml bottle @ $15.29 → $0.0204/ml
             WProductInput {
+                name: None,
+                package_form: None,
                 id: "prod-bottle".to_string(),
                 price: Some(15.29),
                 unit_mappings: vec![
@@ -893,6 +899,8 @@ fn stored_money_edge_wins_when_cheaper_than_the_scalar_price() {
             },
             // 499.79 ml @ $7.79 → $0.0156/ml, the cheaper per-ml price
             WProductInput {
+                name: None,
+                package_form: None,
                 id: "prod-per-ml".to_string(),
                 price: None,
                 unit_mappings: vec![mapping((499.79, "ml"), (7.79, "dollar"))],
@@ -924,6 +932,8 @@ fn scalar_price_wins_when_cheaper_than_the_stored_money_edge() {
         derived_from: None,
         id: "both".to_string(),
         products: vec![WProductInput {
+            name: None,
+            package_form: None,
             id: "prod-both".to_string(),
             price: Some(1.0),
             unit_mappings: vec![
@@ -989,6 +999,8 @@ fn explain_uses_the_reachable_fallback_amount() {
 /// the shape every priced grocery product has.
 fn packaged(id: &str, price: Option<f64>, mappings: Vec<WUnitMapping>) -> WProductInput {
     WProductInput {
+        name: None,
+        package_form: None,
         id: id.to_string(),
         price,
         unit_mappings: mappings,

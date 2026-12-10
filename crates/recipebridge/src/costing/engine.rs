@@ -1991,6 +1991,8 @@ mod tests {
 
     fn product(id: &str, price: Option<f64>) -> WProductInput {
         WProductInput {
+            name: None,
+            package_form: None,
             id: id.to_string(),
             price,
             unit_mappings: vec![],

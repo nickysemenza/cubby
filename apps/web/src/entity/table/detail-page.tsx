@@ -7,6 +7,8 @@ import { RecordWorkspace } from "~/ui/data-ink/table/record-workspace";
 import JsonRenderer from "~/ui/primitives/json-renderer";
 
 interface DetailSectionsProps {
+  /** Leading standalone workspace bands declared ahead of fact bands. */
+  leadingSections?: IndexedSection[];
   /** The record's fact bands, in declared order. */
   facts?: IndexedSection[];
   /** Every other band, in reading order. */
@@ -39,6 +41,7 @@ interface DetailSectionsProps {
  * panel's width.
  */
 export const DetailSections: FC<DetailSectionsProps> = ({
+  leadingSections = [],
   facts = [],
   sections,
   rawData,
@@ -54,7 +57,9 @@ export const DetailSections: FC<DetailSectionsProps> = ({
   const { isDebugEnabled } = useDebug();
   const enclosing = usePageDetailContext();
   const pageDetail = page ? enclosing : undefined;
-  const ids = [...facts, ...sections].map((section) => section.id);
+  const ids = [...leadingSections, ...facts, ...sections].map(
+    (section) => section.id,
+  );
   if (new Set(ids).size !== ids.length)
     throw new Error("Detail section ids must be unique within a record page");
   return (
@@ -63,6 +68,7 @@ export const DetailSections: FC<DetailSectionsProps> = ({
       compact={compact}
       figures={figures}
       needs={needs}
+      leadingSections={leadingSections}
       facts={facts}
       sections={sections}
       machinery={machinery}

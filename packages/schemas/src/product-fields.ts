@@ -98,3 +98,60 @@ export const PRODUCT_KIND_LABELS = {
   consumable: "Consumable",
   durable: "Durable",
 } as const satisfies Record<ProductKind, string>;
+
+/**
+ * Optional retail package form (container noun) for shopping & inventory display
+ * — e.g. `"can"`, `"bottle"`, `"bag"`, `"carton"`. Unset falls back to read-time
+ * derivation from unit mappings and product title; never penalized by data-quality.
+ */
+export const productPackageFormValues = [
+  "can",
+  "bottle",
+  "jar",
+  "bag",
+  "box",
+  "carton",
+  "pouch",
+  "tub",
+  "pack",
+  "jug",
+  "tin",
+  "tube",
+  "tray",
+  "roll",
+  "bar",
+  "sleeve",
+  "bunch",
+  "head",
+  "loaf",
+  "stick",
+  "packet",
+  "container",
+] as const;
+export const productPackageFormSchema = z.enum(productPackageFormValues);
+export type ProductPackageForm = z.infer<typeof productPackageFormSchema>;
+
+export const PRODUCT_PACKAGE_FORM_LABELS = {
+  can: "Can",
+  bottle: "Bottle",
+  jar: "Jar",
+  bag: "Bag",
+  box: "Box",
+  carton: "Carton",
+  pouch: "Pouch",
+  tub: "Tub",
+  pack: "Pack",
+  jug: "Jug",
+  tin: "Tin",
+  tube: "Tube",
+  tray: "Tray",
+  roll: "Roll",
+  bar: "Bar",
+  sleeve: "Sleeve",
+  bunch: "Bunch",
+  head: "Head",
+  loaf: "Loaf",
+  stick: "Stick",
+  packet: "Packet",
+  container: "Container",
+} as const satisfies Record<ProductPackageForm, string>;

@@ -9,48 +9,21 @@ import {
 
 import { formatCalendarDay } from "~/lib/date-format";
 import {
-  tryFormatAmount,
-  tryFormatAmountShopper,
-} from "~/ui/primitives/format-amount";
+  formatDisplayQuantity,
+  resolvePackageBuy,
+  resolveQuantityDisplay,
+  type UnitSystemPreference,
+} from "~/lib/quantity-presentation";
 
 import type { ShoppingRow } from "./shopping-model";
 
-const METRIC_WHOLE_UNITS = new Set([
-  "g",
-  "gram",
-  "grams",
-  "ml",
-  "milliliter",
-  "milliliters",
-]);
-
 /**
- * Format a shopping-list need/have/shortfall amount, via the same WASM
- * formatter every other amount surface uses (`tryFormatAmount`) — with large
- * metric weights/volumes rounded to whole grams/ml so scaled sub-recipes never
- * print awkward fractions like "5184 4/5 g".
+ * Format a shopping-list need/have/shortfall amount using the shared
+ * multi-unit display formatter (whole g/ml >= 10, trimmed decimals for
+ * kg/L/lb/oz/fl oz, fractions only for cups/tbsp/tsp).
  */
-export const formatAmount = (value: number, unit: string | null): string => {
-  const normalized = unit?.trim().toLowerCase() ?? "";
-  const rounded =
-    METRIC_WHOLE_UNITS.has(normalized) && Math.abs(value) >= 10
-      ? Math.round(value)
-      : value;
-  return tryFormatAmount({ value: rounded, unit: unit || "whole" });
-};
-
-/**
- * The shopping-list spelling of an amount: the same WASM formatter, laddered
- * into shop units.
- *
- * Reserved for the SHORTFALL — the quantity you actually carry to a shop.
- * Need, have, and the per-meal cells stay in the engine's basis unit on
- * purpose: the ladder is a per-value threshold, so laddering them too would
- * let one row read "need 300 g / have 1.1 lb", trading a unit that's merely
- * unfriendly for two that disagree.
- */
-const formatShopperAmount = (value: number, unit: string | null): string =>
-  tryFormatAmountShopper({ value, unit: unit || "whole" });
+export const formatAmount = (value: number, unit: string | null): string =>
+  formatDisplayQuantity(value, unit);
 
 /**
  * How an unnamed meal identifies itself — by its day. Shared so the table's
@@ -98,32 +71,65 @@ export const statusClass = (status: IngredientAvailabilityStatus): string => {
 // the table, the mobile card and the matrix can't render the same row by three
 // slightly different rules.
 
-export const needText = (row: ShoppingRow): string =>
-  row.need == null || row.item.quantityIssues.length > 0
-    ? `Quantity unresolved${row.item.perMeal.some((c) => c.amount != null) ? ": " + row.item.perMeal.map((c) => (c.amount == null ? "unspecified" : formatAmount(c.amount.value, c.amount.unit))).join(" + ") : ""}`
-    : formatAmount(row.need, row.item.basisUnit);
+export const needText = (
+  row: ShoppingRow,
+  preference: UnitSystemPreference = "auto",
+): string => {
+  if (row.need == null || row.item.quantityIssues.length > 0) {
+    return `Quantity unresolved${row.item.perMeal.some((c) => c.amount != null) ? ": " + row.item.perMeal.map((c) => (c.amount == null ? "unspecified" : formatAmount(c.amount.value, c.amount.unit))).join(" + ") : ""}`;
+  }
+  const resolved = resolveQuantityDisplay(
+    row.need,
+    row.item.basisUnit,
+    row.item.presentation,
+    preference,
+  );
+  return resolved.secondary
+    ? `${resolved.primary} · ${resolved.secondary}`
+    : resolved.primary;
+};
 
-export const haveText = (row: ShoppingRow): string =>
-  row.item.haveValue == null
-    ? "—"
-    : formatAmount(row.item.haveValue, row.item.basisUnit);
+export const haveText = (
+  row: ShoppingRow,
+  preference: UnitSystemPreference = "auto",
+): string => {
+  if (row.item.haveValue == null) return "—";
+  return resolveQuantityDisplay(
+    row.item.haveValue,
+    row.item.basisUnit,
+    row.item.presentation,
+    preference,
+  ).primary;
+};
 
 /** "?" when on-hand is unknown — distinct from a real, covered zero ("✓"). */
-export const shortText = (row: ShoppingRow): string => {
+export const shortText = (
+  row: ShoppingRow,
+  preference: UnitSystemPreference = "auto",
+): string => {
   if (row.item.membership === "usuallyOnHand") return "Assumed";
   if (row.item.quantityIssues.length > 0) return "Quantity unresolved";
   if (row.shortfall == null) return "?";
-  return row.shortfall > 0
-    ? formatShopperAmount(row.shortfall, row.item.basisUnit)
-    : "✓";
+  if (row.shortfall <= 0) return "✓";
+  return resolvePackageBuy(
+    row.shortfall,
+    row.item.basisUnit,
+    row.item.presentation,
+    preference,
+  ).plainText;
 };
 
-export const shortClass = (row: ShoppingRow): string =>
-  row.item.membership === "usuallyOnHand"
-    ? "text-muted-foreground"
-    : row.shortfall == null || row.shortfall > 0
-      ? statusClass(row.status)
-      : "text-muted-foreground";
+/**
+ * Neutral foreground ink for normal grocery buys; reserve semantic warning /
+ * destructive color for genuine partial shortages or unit errors.
+ */
+export const shortClass = (row: ShoppingRow): string => {
+  if (row.item.membership === "usuallyOnHand") return "text-muted-foreground";
+  if (row.status === "unconvertible") return "text-destructive";
+  if (row.status === "short") return "text-warning-ink";
+  if (row.shortfall == null) return "text-warning-ink";
+  return row.shortfall > 0 ? "text-foreground" : "text-muted-foreground";
+};
 
 export const statusLabel = (status: IngredientAvailabilityStatus): string =>
   AVAILABILITY_STATUS_LABELS[status];
