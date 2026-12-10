@@ -135,6 +135,7 @@ struct CubbyApp: App {
                 if phase == .active {
                     model.continuePhotoImports()
                     Task { await PhotoImportNotificationCoordinator.shared.refreshRegistration() }
+                    Task { await model.syncMessageIntake() }
                 }
                 #if os(iOS)
                     DeviceWorkLiveActivityCoordinator.shared.setForeground(phase == .active)
@@ -145,6 +146,10 @@ struct CubbyApp: App {
                         ImageQueueBackgroundProcessing.scheduleIfNeeded(model: model)
                     }
                 #endif
+            }
+            .task {
+                // Texts the automation queued offline go out as soon as the network returns.
+                await TodayNeedsYouModel.onReconnect { await model.syncMessageIntake() }
             }
             .onOpenURL { url in
                 if let link = CubbyLink(url: url) { model.navigator.open(link) }

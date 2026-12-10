@@ -222,7 +222,7 @@ function publicTimelineSource(source: ShipmentEvidenceSource) {
       externalKey: source.externalKey,
       capturedAt: source.capturedAt,
     };
-  if (source.kind === "carrier_api") {
+  if (source.kind === "carrier_api" || source.kind === "sms_message") {
     const { content: _content, ...summary } = source;
     return summary;
   }

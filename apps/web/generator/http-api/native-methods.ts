@@ -7,6 +7,11 @@ export const CLIENT_PASSTHROUGH_METHODS = {
   "observability.markActivitySeen": { method: "markActivitySeen", doc: null },
   "observability.financeAnomalies": { method: "financeAnomalies", doc: null },
   "observability.recordTrace": { method: "recordTrace", doc: null },
+  "imports.ingestMessage": {
+    method: "ingestMessage",
+    doc: "Forward one received text to Cubby; the server records what it recognizes and ignores the rest.",
+  },
+  "imports.messageIntakeRules": { method: "messageIntakeRules", doc: null },
   "search.photos": { method: "searchPhotos", doc: null },
   "search.documents": { method: "searchDocuments", doc: null },
   "machinery.decide": { method: "decideMachinery", doc: null },

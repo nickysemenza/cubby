@@ -4,6 +4,7 @@ import {
   runShortcode,
   vendorShortcode,
 } from "./identifier-fields";
+import { messageIntakeTimeline } from "./message-intake";
 import { parcelTimeline } from "./parcel";
 import { providerGateState } from "./provider-gate";
 const count = z.int().nonnegative();
@@ -109,6 +110,7 @@ export const sourcesOverviewData = z.object({
     recentWindows: z.array(window),
   }),
   parcelTimeline,
+  messageIntakeTimeline,
   providerGates: z.array(providerGateState).default([]),
   purchaseConvergence: z.object({
     total: count,

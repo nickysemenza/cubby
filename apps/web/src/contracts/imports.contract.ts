@@ -1,9 +1,17 @@
 import {
+  ingestMessageInput,
+  ingestMessageOut,
+  messageIntakeRulesInput,
+  messageIntakeRulesOut,
+  retryMessageIntakeInput,
+  retryMessageIntakeOut,
+} from "@cubby/schemas/message-intake";
+import {
   ingestRetailerCaptureInput,
   ingestRetailerCaptureOut,
 } from "@cubby/schemas/retailer-capture";
 
-import { defineContract, mutation } from "~/contracts/define";
+import { defineContract, mutation, query } from "~/contracts/define";
 
 export const importsContract = defineContract(
   "imports",
@@ -15,6 +23,31 @@ export const importsContract = defineContract(
       input: ingestRetailerCaptureInput,
       output: ingestRetailerCaptureOut,
       invalidates: ["purchase", "runOnly"],
+    }),
+    ingestMessage: mutation({
+      exposure: "capability",
+      description:
+        "Route one forwarded text message (carrier delivery SMS, Toast receipt link) to its domain handler. Verification codes are dropped before anything is stored. A deterministic carrier text records Shipment evidence inline; a Toast receipt or a text needing a model reading is queued and returns `queued`. The same sender, household day and text are idempotent (`duplicate`). `dryRun` classifies and previews without writing anything.",
+      input: ingestMessageInput,
+      output: ingestMessageOut,
+      openWorld: true,
+      invalidates: ["shipment", "purchase", "meal", "vendor"],
+    }),
+    messageIntakeRules: query({
+      exposure: "view",
+      description:
+        "Versioned positive cue patterns the phone caches to decide which texts to forward to message intake.",
+      input: messageIntakeRulesInput,
+      output: messageIntakeRulesOut,
+    }),
+    retryMessageIntake: mutation({
+      exposure: "view",
+      note: "System console retry of a failed message intake receipt; agents send messages through ingestMessage",
+      description:
+        "Re-queue one failed or unmatched message intake receipt from its retained text.",
+      input: retryMessageIntakeInput,
+      output: retryMessageIntakeOut,
+      invalidates: ["shipment", "purchase", "meal", "vendor"],
     }),
   },
   { exposure: "capability", mcpToolGroup: "imports" },

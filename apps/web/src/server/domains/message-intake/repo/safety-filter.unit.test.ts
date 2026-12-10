@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  classifyMessage,
+  hasDeliveryCue,
+  isAutomatedSender,
+  isVerificationCodeText,
+  messageIntakeRules,
+} from "./safety-filter";
+
+describe("message intake safety filter", () => {
+  it.each([
+    "Your verification code is 123456. Do not share it.",
+    "G-482913 is your sign-in code",
+    "123456 is your one-time passcode for Synthetic Bank",
+    "UPS: your security code is 918273",
+  ])("drops verification texts: %s", (text) => {
+    expect(isVerificationCodeText(text)).toBe(true);
+    expect(classifyMessage(text)).toEqual({ kind: "verification_code" });
+  });
+
+  it("keeps locker, pickup and access codes", () => {
+    const text = "Your Amazon package is in locker 14. Pickup code 4821.";
+    expect(isVerificationCodeText(text)).toBe(false);
+    expect(classifyMessage(text)).toEqual({ kind: "shipment" });
+    expect(isVerificationCodeText("Use access code 7712 at the gate.")).toBe(
+      false,
+    );
+  });
+
+  it("treats shortcodes and business agents as automated", () => {
+    expect(isAutomatedSender("12345")).toBe(true);
+    expect(isAutomatedSender("synthetic-agent@rbm.goog")).toBe(true);
+    expect(isAutomatedSender("urn:biz:synthetic")).toBe(true);
+    expect(isAutomatedSender("+15555550100")).toBe(false);
+    expect(isAutomatedSender("Synthetic Friend")).toBe(false);
+    expect(isAutomatedSender("Mom")).toBe(false);
+  });
+
+  it("routes Toast links to receipts unless the hint says shipment", () => {
+    const text = "Thanks! https://www.toasttab.com/receipts/synthetic-token-1";
+    expect(classifyMessage(text)).toEqual({ kind: "receipt" });
+    expect(classifyMessage(text, "receipt")).toEqual({ kind: "receipt" });
+    expect(classifyMessage("Lunch at noon?", "receipt")).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("ignores texts with no cue and gates the model on delivery wording", () => {
+    expect(classifyMessage("Lunch at noon?")).toEqual({ kind: "none" });
+    expect(hasDeliveryCue("Walmart weekly deals inside")).toBe(false);
+    expect(hasDeliveryCue("Your Walmart order was delivered")).toBe(true);
+  });
+
+  it("publishes compilable rules for the phone", () => {
+    const rules = messageIntakeRules();
+    expect(rules.automatedSenderMaxLength).toBe(8);
+    for (const pattern of [
+      ...rules.cues.map((cue) => cue.pattern),
+      ...rules.otpDenyPatterns,
+      ...rules.otpAllowPatterns,
+    ])
+      expect(() => new RegExp(pattern, "iu")).not.toThrow();
+  });
+});

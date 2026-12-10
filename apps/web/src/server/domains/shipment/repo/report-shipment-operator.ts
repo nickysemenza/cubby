@@ -414,6 +414,7 @@ const sourceLabel: Record<string, string> = {
   shop_order: "Shop order",
   tracking_page: "Tracking page",
   sms_export: "SMS export",
+  sms_message: "SMS message",
   carrier_api: "Tracking API",
 };
 

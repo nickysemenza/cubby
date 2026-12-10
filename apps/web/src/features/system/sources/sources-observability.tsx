@@ -13,6 +13,7 @@ import { FreshnessStrip, wakeTime } from "../freshness-strip";
 import { CoverageCalendar } from "./coverage-calendar";
 import { EmailFunnel, TemplateDriftAlerts } from "./email-funnel";
 import { IntakeLedgers } from "./intake-ledgers";
+import { MessageIntakePanel } from "./message-intake";
 import { ParcelSyncPanel } from "./parcel-sync";
 import { ProviderGatesPanel } from "./provider-gates";
 import { OrderRecoveryInbox, PurchaseConvergence } from "./reconciliation";
@@ -91,6 +92,7 @@ export function SourcesObservability({
           <ProviderGatesPanel gates={data.providerGates} />
           <ShopSyncTimeline timeline={data.shopTimeline} />
           <ParcelSyncPanel timeline={data.parcelTimeline} />
+          <MessageIntakePanel timeline={data.messageIntakeTimeline} />
           <PurchaseConvergence convergence={data.purchaseConvergence} />
           <OrderRecoveryInbox items={data.orderRecoveryInbox} />
           <IntakeLedgers

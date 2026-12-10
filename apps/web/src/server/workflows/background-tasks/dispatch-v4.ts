@@ -28,6 +28,8 @@ import { dispatchDueCloudImageJobs } from "~/server/domains/image-processing/ser
 import { extractAndStoreImageMetadata } from "~/server/domains/image/service/image-metadata-extraction.service";
 import { launchMaintenanceRun } from "~/server/domains/maintenance/service/maintenance.service";
 import { markMealRecipeDecisionTotalsStaleForWrite } from "~/server/domains/meal/repo/decision-totals";
+import { processMessageIntakeJob } from "~/server/domains/message-intake/operations/process-message-job";
+import { pruneReceiptsBefore } from "~/server/domains/message-intake/repo/receipt-queries";
 import { runDirectProductCoverLookup } from "~/server/domains/product/service/cover-lookup";
 import {
   reconcileHistoricalMailDiscovery,
@@ -77,6 +79,9 @@ import { derivedComputes } from "~/server/workflows/derived-computes";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 const log = createLogger("background-v4");
+
+/** Message intake receipts are an operational ledger, kept 30 days. */
+const MESSAGE_INTAKE_RETENTION_DAYS = 30;
 
 const ORPHANED_OAUTH_CLIENT_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const IMAGE_EVENT_PRUNE_PAGE_SIZE = 500;
@@ -359,6 +364,14 @@ async function runScheduledJob(
               typeof cursor.occurredAt === "string"
                 ? { id: cursor.id, occurredAt: cursor.occurredAt }
                 : null;
+            if (parsedCursor === null) {
+              await pruneReceiptsBefore(
+                db,
+                new Date(
+                  Date.now() - MESSAGE_INTAKE_RETENTION_DAYS * 86_400_000,
+                ),
+              );
+            }
             const processed =
               cursor &&
               typeof cursor === "object" &&
@@ -700,6 +713,9 @@ async function runBackgroundJobV4(
       return;
     case "parcel_register_shipment":
       await registerShipmentWithParcel(db, message.shipmentId);
+      return;
+    case "message_intake_process":
+      await processMessageIntakeJob(db, message.receiptId);
       return;
     default: {
       const unreachable: never = message;

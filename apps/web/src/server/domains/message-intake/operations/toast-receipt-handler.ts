@@ -1,0 +1,292 @@
+import { buildActorContext } from "@cubby/schemas/context";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type UserId,
+} from "@cubby/schemas/identifiers";
+import type {
+  MessageIntakeEntityRef,
+  ToastReceiptExtraction,
+} from "@cubby/schemas/message-intake";
+import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
+import { getErrorMessage } from "@cubby/shared";
+
+import { householdLocalDate } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
+import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
+import type { Database } from "~/server/db";
+import { createMealWithEntityId } from "~/server/domains/meal/repo/crud";
+import { readReceiptOrderObservation } from "~/server/domains/message-intake/repo/receipt-booking";
+import {
+  extractToastReceiptUrl,
+  mealKindFor,
+  mealTypeFor,
+  parseToastReceiptMarkdown,
+  verifyCentConservation,
+} from "~/server/domains/message-intake/repo/toast-receipt-parser";
+import {
+  extractToastReceiptWithLlm,
+  type MessageIntakeExtractors,
+} from "~/server/domains/message-intake/service/llm-extractors";
+import type {
+  HandlerOutcome,
+  MessageSource,
+} from "~/server/domains/message-intake/service/shipment-handler";
+import { ingestRetailerCapture } from "~/server/domains/purchase-import/operations/ingest-retailer-capture";
+import { settleOrderEvidence } from "~/server/domains/purchase-money/repo/settle-order-evidence";
+import {
+  findOrCreateVendor,
+  readVendorById,
+  resolveVendorNames,
+  updateVendor,
+} from "~/server/domains/vendor/repo/vendor";
+import { AppError } from "~/server/errors/app-error";
+import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+export type ToastReceiptDeps = {
+  fetchPage?: typeof fetchPageMarkdownWithBrowserFallback;
+  extractors?: MessageIntakeExtractors;
+};
+
+export type ToastReceiptOutcome = HandlerOutcome & {
+  parserStage: "receipt_fetch" | "llm";
+};
+
+/** Every printed money line as a Purchase line: dishes are services, discounts negative. */
+function receiptPurchaseLines(receipt: ToastReceiptExtraction) {
+  return [
+    ...receipt.lines.map((line) => ({
+      title: line.title,
+      amount: line.amount,
+      lineKind: "principal" as const,
+      costType: "services" as const,
+      ...(line.quantity ? { quantity: line.quantity } : {}),
+    })),
+    ...(receipt.tax
+      ? [{ title: "Tax", amount: receipt.tax, lineKind: "tax" as const }]
+      : []),
+    ...(receipt.tip
+      ? [{ title: "Tip", amount: receipt.tip, lineKind: "tip" as const }]
+      : []),
+    ...receipt.fees.map((fee) => ({
+      title: fee.title,
+      amount: fee.amount,
+      lineKind: "fee" as const,
+    })),
+    ...receipt.discounts.map((discount) => ({
+      title: discount.title,
+      amount: -Math.abs(discount.amount),
+      lineKind: "discount" as const,
+    })),
+  ];
+}
+
+/**
+ * Fetch a Toast receipt a text linked, book it as a Purchase and log the Meal.
+ *
+ * The capture is keyed by the receipt token (`orderLocator`), never by Toast's
+ * repeating check number, and settled at once so the Purchase exists before
+ * the Meal names it. The Meal carries only date, restaurant and meal type: a
+ * shared check never writes one member's food entries.
+ */
+export async function importToastReceipt(
+  db: Database,
+  source: MessageSource & {
+    ledgerPartyId: string;
+    existingRefs: readonly MessageIntakeEntityRef[];
+  },
+  deps: ToastReceiptDeps = {},
+): Promise<ToastReceiptOutcome> {
+  const link = extractToastReceiptUrl(source.content);
+  if (!link)
+    return {
+      status: "failed",
+      parserStage: "receipt_fetch",
+      error: "No toasttab.com receipt link in the message.",
+      summary: "Toast receipt link missing.",
+    };
+  // SAFETY: the receipt row stores the authenticated member's user id, written by imports.ingestMessage.
+  const actor = buildActorContext(source.userId as UserId, "system");
+  const page = await (deps.fetchPage ?? fetchPageMarkdownWithBrowserFallback)(
+    link.url,
+    { caller: "receipt_page", useBrowserFallback: true },
+  );
+  if (page.outcome !== "ok")
+    return {
+      status: "failed",
+      parserStage: "receipt_fetch",
+      error: `Receipt page unavailable (${page.reason}): ${page.detail}`.slice(
+        0,
+        1000,
+      ),
+      summary: "Toast receipt page could not be read.",
+    };
+
+  let parserStage: ToastReceiptOutcome["parserStage"] = "receipt_fetch";
+  let receipt = parseToastReceiptMarkdown(page.markdown);
+  if (!receipt) {
+    parserStage = "llm";
+    try {
+      receipt = await extractToastReceiptWithLlm(
+        db,
+        actor,
+        page.markdown,
+        deps.extractors,
+      );
+    } catch (error) {
+      return {
+        status: "failed",
+        parserStage,
+        error: `Model reading failed: ${getErrorMessage(error)}`.slice(0, 1000),
+        summary: "Toast receipt could not be read.",
+      };
+    }
+  }
+  if (!receipt)
+    return {
+      status: "failed",
+      parserStage,
+      error: "The receipt page names no restaurant Cubby could verify.",
+      summary: "Toast receipt could not be read.",
+    };
+  const conserved = verifyCentConservation(receipt);
+  if (!conserved.ok)
+    return {
+      status: "failed",
+      parserStage,
+      error: conserved.detail,
+      summary: `${receipt.restaurantName} receipt does not add up.`,
+    };
+
+  let vendorId;
+  try {
+    vendorId = await findOrCreateVendor(db, receipt.restaurantName, {
+      website: null,
+      actor,
+    });
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error;
+    const [resolved] = await resolveVendorNames(db, [receipt.restaurantName]);
+    return {
+      status: "unmatched",
+      parserStage,
+      candidates: (resolved?.candidates ?? []).map((candidate) => ({
+        entity: "vendor" as const,
+        id: candidate.id,
+      })),
+      summary: `"${receipt.restaurantName}" matches several Vendors; not guessing.`,
+    };
+  }
+  const vendorRow = await readVendorById(db, vendorId);
+  const vendorCode = parseShortcodeFor("vendor", vendorRow.id);
+  const statementLabel = `TST* ${receipt.restaurantName}`;
+  const patch = {
+    ...(vendorRow.spendingProfile === "unspecified"
+      ? { spendingProfile: "restaurant" as const }
+      : {}),
+    ...(!vendorRow.notes && receipt.streetAddress
+      ? { notes: receipt.streetAddress }
+      : {}),
+    ...(!vendorRow.aliases.some(
+      (alias) => alias.toLowerCase() === statementLabel.toLowerCase(),
+    )
+      ? { aliases: [...vendorRow.aliases, statementLabel] }
+      : {}),
+  };
+  if (Object.keys(patch).length)
+    await updateVendor(db, vendorCode, patch, actor);
+
+  // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
+  const ledgerPartyId = parseEntityId(
+    "ledgerParty",
+    source.ledgerPartyId,
+  ) as LedgerPartyId;
+  const orderLocator = link.token.slice(0, 128);
+  const orderedAt =
+    receipt.orderDate ?? householdLocalDate(new Date(source.receivedAt));
+  await ingestRetailerCapture(
+    db,
+    actor,
+    ledgerPartyId,
+    ingestRetailerCaptureInput.parse({
+      orders: [
+        {
+          vendorId: vendorCode,
+          source: { externalKey: `toast:${link.token}`.slice(0, 512) },
+          orderId: null,
+          orderLocator,
+          orderedAt,
+          merchant: receipt.restaurantName,
+          currency: "USD",
+          printedGrandTotal: receipt.grandTotal,
+          lines: receiptPurchaseLines(receipt),
+          payments: receipt.payments.map((payment) => ({
+            amount: payment.amount,
+            tender: payment.cardLastFour ? "card" : "unknown",
+            ...(payment.cardLastFour
+              ? { cardLastFour: payment.cardLastFour }
+              : {}),
+          })),
+        },
+      ],
+    }),
+  );
+  const observation = await readReceiptOrderObservation(db, {
+    ledgerPartyId,
+    vendorId,
+    orderLocator,
+  });
+  if (!observation)
+    return {
+      status: "failed",
+      parserStage,
+      error: "The receipt capture left no order observation.",
+      summary: `${receipt.restaurantName} receipt was not retained.`,
+    };
+  const [settled] = await settleOrderEvidence(db, [observation], { actor });
+  if (!settled?.purchaseId)
+    return {
+      status: "failed",
+      parserStage,
+      error:
+        settled?.error ??
+        `Purchase settlement is ${settled?.status ?? "missing"}.`,
+      summary: `${receipt.restaurantName} receipt did not book a Purchase.`,
+    };
+  const purchaseCode = (
+    await lookupEntityReferences(db, "purchase", [settled.purchaseId])
+  ).get(settled.purchaseId)?.id;
+  if (!purchaseCode)
+    return {
+      status: "failed",
+      parserStage,
+      error: "The booked Purchase has no shortcode.",
+      summary: `${receipt.restaurantName} receipt did not book a Purchase.`,
+    };
+
+  let mealRef = source.existingRefs.find((ref) => ref.entity === "meal");
+  if (!mealRef) {
+    const meal = await createMealWithEntityId(
+      db,
+      {
+        date: orderedAt.slice(0, 10),
+        name: receipt.restaurantName,
+        mealType: mealTypeFor(receipt.orderDate, receipt.orderTime),
+        mealKind: mealKindFor(receipt.diningOption),
+      },
+      actor,
+    );
+    mealRef = { entity: "meal", id: meal.output.id };
+  }
+  return {
+    status: "recorded",
+    parserStage,
+    entityRefs: [
+      { entity: "vendor", id: vendorCode },
+      { entity: "purchase", id: purchaseCode },
+      mealRef,
+    ],
+    summary: `${receipt.restaurantName} · ${formatCurrency(conserved.totalCents / 100, 2, { fixedCents: true })} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`,
+  };
+}

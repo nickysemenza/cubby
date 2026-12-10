@@ -1,0 +1,174 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type {
+  MessageIntakeCounts,
+  MessageIntakeEntityRef,
+  MessageIntakeReceiptView,
+  MessageIntakeTimeline,
+} from "@cubby/schemas/message-intake";
+import { desc, eq, gte, lt, sql } from "drizzle-orm";
+
+import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
+import { ledgerParty, messageIntakeReceipt } from "~/server/db/retained-tables";
+
+export type MessageIntakeReceiptRow = typeof messageIntakeReceipt.$inferSelect;
+type ReceiptInsert = typeof messageIntakeReceipt.$inferInsert;
+
+/** Insert a receipt unless its idempotency key already exists; returns the stored row. */
+export async function claimReceipt(
+  db: Database,
+  values: ReceiptInsert,
+): Promise<{ row: MessageIntakeReceiptRow; created: boolean }> {
+  const [inserted] = await getDb(db)
+    .insert(messageIntakeReceipt)
+    .values(values)
+    .onConflictDoNothing({ target: messageIntakeReceipt.externalKey })
+    .returning();
+  if (inserted) return { row: inserted, created: true };
+  const [existing] = await getDb(db)
+    .select()
+    .from(messageIntakeReceipt)
+    .where(eq(messageIntakeReceipt.externalKey, values.externalKey))
+    .limit(1);
+  if (!existing) throw new Error("Message intake receipt was not retained.");
+  return { row: existing, created: false };
+}
+
+export async function readReceipt(db: Database, id: string) {
+  const [row] = await getDb(db)
+    .select()
+    .from(messageIntakeReceipt)
+    .where(eq(messageIntakeReceipt.id, id))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function updateReceipt(
+  db: Database,
+  id: string,
+  values: Partial<
+    Pick<
+      ReceiptInsert,
+      | "status"
+      | "domain"
+      | "parserStage"
+      | "entityRefsJson"
+      | "summary"
+      | "pendingContent"
+      | "retainedSnippet"
+      | "error"
+      | "completedAt"
+    >
+  >,
+) {
+  const [row] = await getDb(db)
+    .update(messageIntakeReceipt)
+    .set(values)
+    .where(eq(messageIntakeReceipt.id, id))
+    .returning();
+  return row ?? null;
+}
+
+/** Receipts whose writes name `ref` (a shipment, purchase or meal shortcode), newest first. */
+export async function receiptsReferencing(
+  db: Database,
+  ref: MessageIntakeEntityRef,
+  limit = 10,
+): Promise<MessageIntakeReceiptRow[]> {
+  return getDb(db)
+    .select()
+    .from(messageIntakeReceipt)
+    .where(
+      sql`${messageIntakeReceipt.entityRefsJson} @> ${JSON.stringify([ref])}::jsonb`,
+    )
+    .orderBy(desc(messageIntakeReceipt.createdAt))
+    .limit(limit);
+}
+
+/** Deletes receipts created before `cutoff`; returns how many went. */
+export async function pruneReceiptsBefore(
+  db: Database,
+  cutoff: Date,
+): Promise<number> {
+  const deleted = await getDb(db)
+    .delete(messageIntakeReceipt)
+    .where(lt(messageIntakeReceipt.createdAt, cutoff))
+    .returning({ id: messageIntakeReceipt.id });
+  return deleted.length;
+}
+
+const emptyCounts = (): MessageIntakeCounts => ({
+  total: 0,
+  queued: 0,
+  recorded: 0,
+  duplicate: 0,
+  unmatched: 0,
+  ignored: 0,
+  failed: 0,
+});
+
+function receiptView(
+  row: MessageIntakeReceiptRow,
+  ledgerPartyCode: string | null,
+): MessageIntakeReceiptView {
+  return {
+    receiptId: row.id,
+    ledgerPartyId: ledgerPartyCode
+      ? parseShortcodeFor("ledgerParty", ledgerPartyCode)
+      : null,
+    channel: row.channel,
+    sender: row.sender,
+    receivedAt: row.receivedAt.toISOString(),
+    status: row.status,
+    domain: row.domain ?? null,
+    parserStage: row.parserStage ?? null,
+    summary: row.summary ?? null,
+    error: row.error ?? null,
+    entityRefs: row.entityRefsJson,
+    retainedSnippet: row.retainedSnippet ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
+  };
+}
+
+/** `/system/sources`: 7- and 30-day counts by status and the 30 latest receipts. */
+export async function readMessageIntakeTimeline(
+  db: Database,
+  now = new Date(),
+): Promise<MessageIntakeTimeline> {
+  const since30 = new Date(now.getTime() - 30 * 86_400_000);
+  const since7 = new Date(now.getTime() - 7 * 86_400_000);
+  const grouped = await getDb(db)
+    .select({
+      status: messageIntakeReceipt.status,
+      last7: sql<number>`count(*) FILTER (WHERE ${messageIntakeReceipt.createdAt} >= ${since7})::int`,
+      last30: sql<number>`count(*)::int`,
+    })
+    .from(messageIntakeReceipt)
+    .where(gte(messageIntakeReceipt.createdAt, since30))
+    .groupBy(messageIntakeReceipt.status);
+  const last7Days = emptyCounts();
+  const last30Days = emptyCounts();
+  for (const row of grouped) {
+    last7Days[row.status] += row.last7;
+    last7Days.total += row.last7;
+    last30Days[row.status] += row.last30;
+    last30Days.total += row.last30;
+  }
+  const recent = await getDb(db)
+    .select({ receipt: messageIntakeReceipt, party: ledgerParty.shortcode })
+    .from(messageIntakeReceipt)
+    .leftJoin(
+      ledgerParty,
+      eq(ledgerParty.id, messageIntakeReceipt.ledgerPartyId),
+    )
+    .orderBy(
+      desc(messageIntakeReceipt.createdAt),
+      desc(messageIntakeReceipt.id),
+    )
+    .limit(30);
+  return {
+    last7Days,
+    last30Days,
+    recent: recent.map(({ receipt, party }) => receiptView(receipt, party)),
+  };
+}

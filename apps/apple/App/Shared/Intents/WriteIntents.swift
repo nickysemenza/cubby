@@ -5,7 +5,8 @@ import Foundation
 
 // Write intents run through the same generic `entity.mutate` create the app's editors call, so the
 // server's create schema is the validation. Each asks for confirmation before it writes; Count
-// never writes and only opens the guarded recount.
+// never writes and only opens the guarded recount. Send Message to Cubby is the exception: it runs
+// unattended from a Messages automation, so it never asks and never speaks.
 
 /// Planting parameters stay constrained even when a saved Shortcut is edited.
 nonisolated struct PlantingIntentQuery: EntityStringQuery {
@@ -207,4 +208,56 @@ struct CountIntent: AppIntent {
     /// Camera's guarded recount: it resumes that location's saved walk and writes nothing until a
     /// bin is finished.
     var link: CubbyLink { .camera(mode: .count, locationId: location.map { LocationCode($0.id) }) }
+}
+
+/// Forwards one received text from a Shortcuts "When I get a message" automation. The filter runs
+/// on this iPhone first: verification codes, texts that match no cue, and texts from people without
+/// a tracking number or receipt link never leave it. Deliberately absent from `CubbyShortcuts`.
+struct IngestMessageIntent: AppIntent {
+    static let title: LocalizedStringResource = "Send Message to Cubby"
+    static let description = IntentDescription(
+        "Sends a delivery text or Toast receipt link to Cubby. Verification codes and texts from people stay on this iPhone."
+    )
+    static let supportedModes: IntentModes = .background
+
+    @Parameter(title: "Sender")
+    var sender: String?
+
+    @Parameter(title: "Message")
+    var message: String
+
+    nonisolated static var parameterSummary: some ParameterSummary {
+        Summary("Send \(\.$message) to Cubby") {
+            \.$sender
+        }
+    }
+
+    /// The outcome as one word (`recorded`, `ignored`, `queued`, `skipped:<reason>`…) so an
+    /// automation can branch on it without a dialog.
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        // Stamped once: a queued retry sends the same instant, so the server dedupes it.
+        let receivedAt = Date.now
+        let senderValue = sender ?? ""
+        if case .drop(let reason) = MessageIntakeRulesStore.filter().evaluate(
+            sender: senderValue, content: message)
+        {
+            return .result(value: "skipped:\(reason.rawValue)")
+        }
+        do {
+            let client = try await IntentContext.client()
+            let outcome = try await client.forwardMessage(
+                sender: senderValue, content: message, receivedAt: receivedAt)
+            return .result(value: outcome.status.rawValue)
+        } catch {
+            // Offline, server trouble or signed out: keep it for the app to send later.
+            // A 400 or 401 is final; sending it again cannot succeed.
+            guard PendingMessageIntakeStore.disposition(for: error) == .retryLater else {
+                return .result(value: "rejected")
+            }
+            try await PendingMessageIntakeStore.shared?.enqueue(
+                PendingMessageIntake(
+                    sender: senderValue, content: message, receivedAt: receivedAt, enqueuedAt: receivedAt))
+            return .result(value: "queued")
+        }
+    }
 }

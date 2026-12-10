@@ -185,6 +185,13 @@ const parcelRegisterShipmentJobSchema = z.strictObject({
   shipmentId: z.uuid(),
 });
 
+/** One forwarded text's domain handler; the body waits on the receipt, never on the queue. */
+const messageIntakeProcessJobSchema = z.strictObject({
+  version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
+  kind: z.literal("message_intake_process"),
+  receiptId: z.uuid(),
+});
+
 const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   runStepJobSchema,
   calendarInvalidateJobSchema,
@@ -205,6 +212,7 @@ const backgroundJobMessageSchema = z.discriminatedUnion("kind", [
   drainStatementHistoryJobSchema,
   parcelBurstSyncJobSchema,
   parcelRegisterShipmentJobSchema,
+  messageIntakeProcessJobSchema,
 ]);
 
 export type BackgroundJobMessage = z.infer<typeof backgroundJobMessageSchema>;

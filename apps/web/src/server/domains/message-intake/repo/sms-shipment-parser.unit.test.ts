@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  parseSmsShipment,
+  statedClock,
+  statedDay,
+  trackingNumbersInText,
+} from "./sms-shipment-parser";
+
+// 2026-07-15 is a Wednesday in America/Los_Angeles.
+const receivedAt = "2026-07-15T17:00:00-07:00";
+const TRACKING = "1Z999AA10123456784";
+
+describe("SMS shipment parser", () => {
+  it("reads a delivered text with its tracking number", () => {
+    const parsed = parseSmsShipment({
+      content: `UPS: Your package ${TRACKING} was delivered today at 2:14 PM.`,
+      receivedAt,
+    });
+    expect(parsed).toMatchObject({
+      carrierName: "UPS",
+      trackingNumber: TRACKING,
+    });
+    expect(parsed?.observations).toEqual([
+      {
+        sourceEventKey: "sms:delivered:2026-07-15T14:14",
+        kind: "delivered",
+        time: {
+          kind: "local",
+          value: "2026-07-15T14:14",
+          timezone: "America/Los_Angeles",
+        },
+        timeBasis: "stated_event",
+        rawStatus: `UPS: Your package ${TRACKING} was delivered today at 2:14 PM.`,
+      },
+    ]);
+  });
+
+  it("records a delivery window as an estimate at its start", () => {
+    const parsed = parseSmsShipment({
+      content: `UPS: Your package ${TRACKING} is scheduled for delivery tomorrow 10:45 AM - 2:45 PM.`,
+      receivedAt,
+    });
+    expect(parsed?.observations).toEqual([
+      expect.objectContaining({
+        kind: "delivered",
+        timeBasis: "estimate",
+        time: {
+          kind: "local",
+          value: "2026-07-16T10:45",
+          timezone: "America/Los_Angeles",
+        },
+      }),
+    ]);
+  });
+
+  it("stamps out-for-delivery as of the notification day", () => {
+    const parsed = parseSmsShipment({
+      content: `Your package ${TRACKING} is out for delivery.`,
+      receivedAt,
+    });
+    expect(parsed?.observations).toEqual([
+      expect.objectContaining({
+        kind: "out_for_delivery",
+        timeBasis: "notification_received",
+        time: { kind: "date", value: "2026-07-15" },
+      }),
+    ]);
+  });
+
+  it("keeps a trackingless notice's seller and order number", () => {
+    const parsed = parseSmsShipment({
+      content:
+        "A package from Synthetic Outfitters was delivered. Order #SYN-12345",
+      receivedAt,
+    });
+    expect(parsed).toMatchObject({
+      trackingNumber: null,
+      vendorName: "Synthetic Outfitters",
+      orderId: "SYN-12345",
+    });
+  });
+
+  it("returns null without a status or without any package handle", () => {
+    expect(
+      parseSmsShipment({ content: "Hello from Synthetic Co", receivedAt }),
+    ).toBeNull();
+    expect(
+      parseSmsShipment({ content: "Your package was delivered.", receivedAt }),
+    ).toBeNull();
+  });
+
+  it("finds tracking numbers in carrier links", () => {
+    expect(
+      trackingNumbersInText(
+        `Track: https://www.ups.com/track?tracknum=${TRACKING}`,
+      ),
+    ).toEqual([{ number: TRACKING, carrier: "UPS" }]);
+  });
+
+  it("resolves stated days and clocks relative to the received day", () => {
+    expect(statedDay("arriving tomorrow", "2026-07-15")).toBe("2026-07-16");
+    expect(statedDay("arriving Friday", "2026-07-15")).toBe("2026-07-17");
+    expect(statedDay("arriving 7/20", "2026-07-15")).toBe("2026-07-20");
+    expect(statedDay("arriving Dec 30", "2027-01-02")).toBe("2026-12-30");
+    expect(statedClock("by 12:30 AM")).toBe("00:30");
+    expect(statedClock("around noon")).toBe("12:00");
+    expect(statedClock("soon")).toBeNull();
+  });
+});

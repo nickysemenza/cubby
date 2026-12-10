@@ -195,6 +195,27 @@ const smsExportSource = z.strictObject({
     ),
 });
 
+/**
+ * One carrier text forwarded live from a member's phone through message
+ * intake. `externalKey` is the intake receipt's idempotency key; historical
+ * `sms_export` captures keep their own kind and checksums.
+ */
+const smsMessageSource = z.strictObject({
+  kind: z.literal("sms_message"),
+  externalKey: text.max(500),
+  sender: text.max(300),
+  sentAt: shipmentEventTime,
+  capturedAt: z.iso.datetime({ offset: true }),
+  content: z
+    .string()
+    .min(1)
+    .max(200000)
+    .refine(
+      (value) => value.trim().length > 0,
+      "Message content must not be blank.",
+    ),
+});
+
 const shopShipmentSource = z.strictObject({
   kind: z.literal("shop_order"),
   shopOrderId: shortcodeSchema("shopOrder"),
@@ -242,6 +263,7 @@ const shipmentEvidenceSource = z.union([
       ),
   }),
   smsExportSource,
+  smsMessageSource,
   shopShipmentSource,
   carrierApiSource,
 ]);
@@ -252,7 +274,10 @@ export const recordShipmentEvidenceInput = z
     shipments: z.array(shipmentEvidence).min(1).max(50),
   })
   .superRefine((input, ctx) => {
-    if (input.source.kind === "sms_export") {
+    if (
+      input.source.kind === "sms_export" ||
+      input.source.kind === "sms_message"
+    ) {
       const sentAt = input.source.sentAt;
       if (
         !datedShipmentEventTime.safeParse(sentAt).success ||
@@ -285,7 +310,8 @@ export const recordShipmentEvidenceInput = z
               "Notification fallback uses its calendar date at date-only precision.",
           });
         if (
-          input.source.kind === "sms_export" &&
+          (input.source.kind === "sms_export" ||
+            input.source.kind === "sms_message") &&
           observation.time.kind === "local" &&
           observation.time.timezone !== "America/Los_Angeles"
         )
@@ -350,6 +376,7 @@ const shipmentTimelineSource = z.union([
   shipmentEvidenceSource.options[1].omit({ content: true }),
   shopShipmentSource.omit({ content: true }),
   smsExportSource.omit({ content: true }),
+  smsMessageSource.omit({ content: true }),
   carrierApiSource.omit({ content: true }),
 ]);
 const shipmentTimelineObservation = shipmentObservationInput.extend({

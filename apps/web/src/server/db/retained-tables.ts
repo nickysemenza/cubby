@@ -1,4 +1,5 @@
 export {
+  messageIntakeReceipt,
   parcelSyncReceipt,
   shopSyncWindowReceipt,
   qualitySnapshotCohort,

@@ -223,6 +223,44 @@ const populated: SourcesOverview = {
         },
       ],
     },
+    messageIntakeTimeline: {
+      last7Days: {
+        total: 2,
+        queued: 0,
+        recorded: 1,
+        duplicate: 0,
+        unmatched: 0,
+        ignored: 0,
+        failed: 1,
+      },
+      last30Days: {
+        total: 2,
+        queued: 0,
+        recorded: 1,
+        duplicate: 0,
+        unmatched: 0,
+        ignored: 0,
+        failed: 1,
+      },
+      recent: [
+        {
+          receiptId: "00000000-0000-4000-8000-000000000002",
+          ledgerPartyId: ledgerPartyShortcode.parse("LPY-2345"),
+          channel: "sms",
+          sender: "12345",
+          receivedAt: at(-20),
+          status: "failed",
+          domain: "receipt",
+          parserStage: "receipt_fetch",
+          summary: "Toast receipt page could not be read.",
+          error: "Receipt page unavailable.",
+          entityRefs: [],
+          retainedSnippet:
+            "Receipt: https://www.toasttab.com/receipts/synthetic-token",
+          completedAt: at(-19),
+        },
+      ],
+    },
   },
 };
 

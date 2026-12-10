@@ -54,6 +54,10 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "machinery.questionId",
   // An Ask row has no public shortcode; activity.retry takes this exact handle.
   "activity_read.failures[].target.id",
+  // A forwarded-text intake receipt has no shortcode; imports.retryMessageIntake
+  // takes this exact handle. The records it produced are shortcode entityRefs.
+  "imports.receiptId",
+  "observability_read.data.messageIntakeTimeline.recent[].receiptId",
   // Import findings and accepted source orders use opaque review handles.
   "purchase_import.id",
   "purchase_import.findingId",

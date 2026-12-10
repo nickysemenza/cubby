@@ -66,6 +66,10 @@ const sourceLines = (
       lines.set(`${source.provider}:${source.trackingNumber}`, {
         text: `Parcel · ${source.carrierCode} ${source.trackingNumber}`,
       });
+    else if (source.kind === "sms_message")
+      lines.set(sourceCaptureId, {
+        text: `SMS message from ${source.sender}`,
+      });
     else
       lines.set(sourceCaptureId, {
         text: `SMS from ${source.sender} · ${source.fileName}`,

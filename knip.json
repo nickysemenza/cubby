@@ -9,7 +9,7 @@
       "entry": ["neon.ts!"],
       "project": [
         "**/*.{ts,mts,js,mjs}",
-        "!**/{.*,dist,coverage,artifacts}/**"
+        "!**/{.*,dist,coverage,artifacts,DerivedData,SourcePackages}/**"
       ],
       "ignoreDependencies": [
         // The `neon-env` CLI, run by hand; nothing in the repo invokes it.
