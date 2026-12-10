@@ -35,25 +35,28 @@ export const foreignExpenseOriginSql = (
   AND ((accepted.extraction#>>'{candidate,currency}' IS NOT NULL AND accepted.extraction#>>'{candidate,currency}' <> 'USD')
     OR ${unpricedItemizationSourceSql(sql`accepted."originalOrder"`)}))`;
 
-/** Coverage follows accepted item identity and its current line role. */
-export const foreignReceiptExpenseSql = (row: {
-  id: SQL;
-  purchaseId: SQL;
-  lineKind: SQL;
-}): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM ${acceptedOrderLinesBoundToSql((id) => sql`${id}=${row.purchaseId}`)} accepted WHERE accepted."expenseId"=${row.id}
-  AND ${foreignReceiptSourceSql(sql`accepted."originalOrder"`)}
-  AND (accepted.extraction#>'{candidate,lines}')->accepted."lineIndex"->>${"lineKind"}=${row.lineKind})`;
+type ExpenseLineRow = { id: SQL; purchaseId: SQL; lineKind: SQL };
 
-const unpricedItemizationExpenseSql = (row: {
-  id: SQL;
-  purchaseId: SQL;
-  lineKind: SQL;
-}): SQL<boolean> => sql<boolean>`EXISTS (
+/** One accepted line still bound to `row`'s Purchase, under its current line
+ * role, whose provenance satisfies `source`: coverage follows accepted item
+ * identity, not the Expense's mutable fields. */
+const acceptedExpenseLineSql = (
+  row: ExpenseLineRow,
+  source: SQL<boolean>,
+): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM ${acceptedOrderLinesBoundToSql((id) => sql`${id}=${row.purchaseId}`)} accepted WHERE accepted."expenseId"=${row.id}
-  AND ${unpricedItemizationSourceSql(sql`accepted."originalOrder"`)}
   AND (accepted.extraction#>'{candidate,lines}')->accepted."lineIndex"->>${"lineKind"}=${row.lineKind}
-  AND EXISTS(SELECT 1 FROM "Expense" carried WHERE carried."purchaseId"=${row.purchaseId} AND ${notDeleted("carried")}
+  AND ${source})`;
+
+const foreignReceiptLineSql = foreignReceiptSourceSql(
+  sql`accepted."originalOrder"`,
+);
+
+/** An unpriced itemization line whose money its Purchase's allocation
+ * aggregate already carries at the printed grand total. */
+const unpricedItemizationLineSql = (purchaseId: SQL): SQL<boolean> =>
+  sql<boolean>`(${unpricedItemizationSourceSql(sql`accepted."originalOrder"`)}
+  AND EXISTS(SELECT 1 FROM "Expense" carried WHERE carried."purchaseId"=${purchaseId} AND ${notDeleted("carried")}
     AND carried."lineBasis"=${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)} AND carried."costMinor"::numeric=(accepted.extraction#>>'{candidate,printedGrandTotal}')::numeric*100))`;
 
 /** A line stated in a foreign currency whose USD the FX layer has yet to supply. */
@@ -67,11 +70,10 @@ const awaitingFxExpenseSql = (id: SQL): SQL<boolean> =>
  * itemization line beside its printed-total aggregate. Sums and settlement
  * skip it rather than treat the Purchase as partly priced. Once the FX layer
  * values a foreign line its cost is set, and it is an ordinary priced line.
+ * One accepted-line probe tests both provenances: two probes each expanded the
+ * accepted-order projection, doubling every booking read that inlines this.
  */
-export const unpricedForeignExpenseSql = (row: {
-  id: SQL;
-  purchaseId: SQL;
-  lineKind: SQL;
-  cost: SQL;
-}): SQL<boolean> =>
-  sql<boolean>`(${row.cost} IS NULL AND (${awaitingFxExpenseSql(row.id)} OR ${foreignReceiptExpenseSql(row)} OR ${unpricedItemizationExpenseSql(row)}))`;
+export const unpricedForeignExpenseSql = (
+  row: ExpenseLineRow & { cost: SQL },
+): SQL<boolean> =>
+  sql<boolean>`(${row.cost} IS NULL AND (${awaitingFxExpenseSql(row.id)} OR ${acceptedExpenseLineSql(row, sql<boolean>`(${foreignReceiptLineSql} OR ${unpricedItemizationLineSql(row.purchaseId)})`)}))`;
