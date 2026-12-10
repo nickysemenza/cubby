@@ -44,6 +44,15 @@ describe("normalizeRawVsCleanDescriptor", () => {
     );
   });
 
+  it("drops a ticket number glued to the city before stripping `CITY ST`", () => {
+    expect(
+      normalizeRawVsCleanDescriptor("ACME AIR 0123456789012SEATTLE WA"),
+    ).toBe(normalizeRawVsCleanDescriptor("Acme Air"));
+    expect(normalizeRawVsCleanDescriptor("7-ELEVEN 12345 SPRINGFIELD IL")).toBe(
+      "7 eleven",
+    );
+  });
+
   it("is empty when fewer than three letters remain", () => {
     expect(normalizeRawVsCleanDescriptor("APLPAY 12345")).toBe("");
     expect(normalizeRawVsCleanDescriptor("")).toBe("");

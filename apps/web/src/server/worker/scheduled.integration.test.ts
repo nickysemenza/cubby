@@ -6,6 +6,7 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 import { discoverPurchases } from "~/server/workflows/catch-up";
 
@@ -204,4 +205,32 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
     );
     expect(capped).toEqual({ cursor: null, done: true });
   });
+});
+
+it("runs purchase-discovery convergence passes without Google OAuth", async () => {
+  for (let index = 0; index < 51; index++) {
+    await insertWithShortcode(ctx.db, "shipment", {
+      name: `Synthetic shipment ${index + 1}`,
+    });
+  }
+  const claim: DirectPageClaim = {
+    deadline: new Date(Date.now() + 25_000),
+    signal: new AbortController().signal,
+    fence: async () => {},
+    renew: async () => true,
+    fenced: async (work) => work(ctx.db),
+  };
+
+  const first = await discoverPurchases(ctx.db, null, claim);
+  expect(first).toMatchObject({
+    done: false,
+    cursor: { shipmentAfter: expect.any(String) },
+  });
+
+  const last = await discoverPurchases(
+    ctx.db,
+    { productsConverged: true },
+    claim,
+  );
+  expect(last).toEqual({ cursor: null, done: true });
 });

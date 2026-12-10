@@ -1,0 +1,346 @@
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
+import {
+  financialTransactionKind,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  like,
+  ne,
+  or,
+  sql,
+  sum,
+} from "drizzle-orm";
+import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
+
+import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  expense,
+  financialTransaction,
+  purchase,
+  sourceTransactionRecord,
+  vendor,
+} from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { financialTransactionAllocation } from "~/server/db/tables/finance";
+import {
+  DUPLICATE_PURCHASE_FLOOR_MINOR,
+  identitySubjectPairKey,
+  type PurchaseDuplicateCandidate,
+  type TwinTransactionCandidate,
+} from "~/server/domains/financial-transaction/policy/finance-duplicate-convergence";
+import type { ProofTier } from "~/server/domains/financial-transaction/policy/fungible-dedup";
+
+/** Candidate rows one sweep reads per pass, ordered so a cut splits one group. */
+const CANDIDATE_ROW_LIMIT = 2_000;
+
+/**
+ * Pairs a member's latest identity decision keeps apart, as
+ * `identityPairKey` strings, for Transactions and Purchases. A later `same`
+ * or `release` answer on a pair supersedes its `distinct`.
+ */
+export async function loadDistinctFinancePairs(
+  db: Database,
+): Promise<Set<string>> {
+  const rows = await repositoryQueries(db)
+    .select({
+      subject: decision.subject,
+      slot: decision.slot,
+      kind: decision.kind,
+    })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.channel, decisionChannel.enum.identity),
+        or(
+          like(decision.subject, "financialTransaction:%"),
+          like(decision.subject, "purchase:%"),
+        ),
+      ),
+    )
+    .orderBy(asc(decision.at), asc(decision.id));
+  const latest = new Map<string, string>();
+  for (const row of rows) {
+    latest.set(identitySubjectPairKey(row.subject, row.slot), row.kind);
+  }
+  return new Set(
+    [...latest].flatMap(([key, kind]) =>
+      kind === decisionKind.enum.distinct ? [key] : [],
+    ),
+  );
+}
+
+/** The FinancialTransaction columns a twin read filters on, table or alias. */
+type TransactionColumns = Record<
+  | "postedDate"
+  | "transactionDate"
+  | "kind"
+  | "amount"
+  | "status"
+  | "ledgerTransferId"
+  | "deletedAt",
+  AnyPgColumn
+>;
+
+const effectiveDate = (table: TransactionColumns) =>
+  sql<string>`coalesce(${table.postedDate}, ${table.transactionDate})`;
+
+/** A live, unpaired, non-void purchase charge with a date. */
+const twinEligible = (table: TransactionColumns) =>
+  and(
+    notDeleted(table),
+    eq(table.kind, financialTransactionKind.enum.purchase),
+    gt(table.amount, 0n),
+    ne(table.status, financialTransactionStatus.enum.void),
+    isNull(table.ledgerTransferId),
+    sql`${effectiveDate(table)} IS NOT NULL`,
+  );
+
+/**
+ * Purchase charges sharing an account and amount with another charge at
+ * most a day away, with their statement rows and allocations. The self-join
+ * leaves every `(accountId, amount)` group of one charge in SQL; merchant
+ * keys fold in the policy.
+ */
+export async function loadTwinTransactionCandidates(
+  db: Database,
+): Promise<TwinTransactionCandidate[]> {
+  const q = repositoryQueries(db);
+  const twin = alias(financialTransaction, "twin");
+  const paired = q
+    .selectDistinct({ id: financialTransaction.id })
+    .from(financialTransaction)
+    .innerJoin(
+      twin,
+      and(
+        eq(twin.accountId, financialTransaction.accountId),
+        eq(twin.amount, financialTransaction.amount),
+        ne(twin.id, financialTransaction.id),
+        sql`abs(${effectiveDate(twin)} - ${effectiveDate(financialTransaction)}) <= 1`,
+      ),
+    )
+    .where(and(twinEligible(financialTransaction), twinEligible(twin)));
+  const rows = await q
+    .select({
+      id: financialTransaction.id,
+      shortcode: financialTransaction.shortcode,
+      accountId: financialTransaction.accountId,
+      amountMinor: financialTransaction.amount,
+      date: effectiveDate(financialTransaction),
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+      status: financialTransaction.status,
+      proofTier: financialTransaction.proofTier,
+      createdAt: financialTransaction.createdAt,
+    })
+    .from(financialTransaction)
+    .where(inArray(financialTransaction.id, paired))
+    .orderBy(
+      asc(financialTransaction.accountId),
+      asc(financialTransaction.amount),
+      asc(effectiveDate(financialTransaction)),
+      asc(financialTransaction.id),
+    )
+    .limit(CANDIDATE_ROW_LIMIT);
+  if (rows.length === 0) return [];
+  const ids = rows.map((row) => row.id);
+
+  const [records, allocations] = await Promise.all([
+    q
+      .select({
+        transactionId: sourceTransactionRecord.acceptedTransactionId,
+        source: sourceTransactionRecord.source,
+        physicalImportId: sourceTransactionRecord.physicalImportId,
+        providerTransactionId: sourceTransactionRecord.providerTransactionId,
+        importBatchId: sourceTransactionRecord.batchId,
+      })
+      .from(sourceTransactionRecord)
+      .where(
+        and(
+          inArray(sourceTransactionRecord.acceptedTransactionId, ids),
+          notDeleted(sourceTransactionRecord),
+          isNull(sourceTransactionRecord.withdrawnAt),
+        ),
+      ),
+    q
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        purchaseId: financialTransactionAllocation.purchaseId,
+        purchaseStatedTotalMinor: purchase.statedTotal,
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        purchase,
+        and(
+          eq(purchase.id, financialTransactionAllocation.purchaseId),
+          notDeleted(purchase),
+        ),
+      )
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, ids),
+          notDeleted(financialTransactionAllocation),
+        ),
+      ),
+  ]);
+  const purchaseIds = [...new Set(allocations.map((row) => row.purchaseId))];
+  const sums =
+    purchaseIds.length === 0
+      ? []
+      : await q
+          .select({
+            purchaseId: financialTransactionAllocation.purchaseId,
+            total: sum(financialTransactionAllocation.amountMinor),
+          })
+          .from(financialTransactionAllocation)
+          .innerJoin(
+            financialTransaction,
+            and(
+              eq(
+                financialTransaction.id,
+                financialTransactionAllocation.transactionId,
+              ),
+              notDeleted(financialTransaction),
+            ),
+          )
+          .where(
+            and(
+              inArray(financialTransactionAllocation.purchaseId, purchaseIds),
+              notDeleted(financialTransactionAllocation),
+            ),
+          )
+          .groupBy(financialTransactionAllocation.purchaseId);
+  const sumByPurchase = new Map(
+    sums.map((row) => [row.purchaseId, BigInt(row.total ?? "0")]),
+  );
+
+  return rows.map((row) => ({
+    ...row,
+    proofTier: row.proofTier satisfies ProofTier,
+    sourceRecords: records.filter((record) => record.transactionId === row.id),
+    allocations: allocations
+      .filter((allocation) => allocation.transactionId === row.id)
+      .map((allocation) => ({
+        purchaseId: allocation.purchaseId,
+        purchaseStatedTotalMinor: allocation.purchaseStatedTotalMinor,
+        purchaseAllocationSum: sumByPurchase.get(allocation.purchaseId) ?? 0n,
+      })),
+  }));
+}
+
+/** The Purchase columns a duplicate read filters on, table or alias. */
+type PurchaseColumns = Record<
+  "lifecycleDisposition" | "statedTotal" | "date" | "deletedAt",
+  AnyPgColumn
+>;
+
+/** A live, active Purchase of at least the comparison floor, with a date. */
+const purchaseEligible = (table: PurchaseColumns) =>
+  and(
+    notDeleted(table),
+    eq(table.lifecycleDisposition, purchaseLifecycleDisposition.enum.active),
+    gte(table.statedTotal, DUPLICATE_PURCHASE_FLOOR_MINOR),
+    sql`${table.date} IS NOT NULL`,
+  );
+
+/**
+ * Active Purchases of `$50` or more sharing a stated total with another at
+ * most two days away, with vendor names and live allocation and Expense
+ * counts. The self-join leaves every unique total in SQL.
+ */
+export async function loadDuplicatePurchaseCandidates(
+  db: Database,
+): Promise<PurchaseDuplicateCandidate[]> {
+  const q = repositoryQueries(db);
+  const twin = alias(purchase, "twin");
+  const paired = q
+    .selectDistinct({ id: purchase.id })
+    .from(purchase)
+    .innerJoin(
+      twin,
+      and(
+        eq(twin.statedTotal, purchase.statedTotal),
+        ne(twin.id, purchase.id),
+        sql`abs(${twin.date} - ${purchase.date}) <= 2`,
+      ),
+    )
+    .where(and(purchaseEligible(purchase), purchaseEligible(twin)));
+  const rows = await q
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      statedTotalMinor: purchase.statedTotal,
+      date: purchase.date,
+      orderId: purchase.orderId,
+      vendorId: purchase.vendorId,
+      vendorName: vendor.name,
+    })
+    .from(purchase)
+    .leftJoin(vendor, and(eq(vendor.id, purchase.vendorId), notDeleted(vendor)))
+    .where(inArray(purchase.id, paired))
+    .orderBy(asc(purchase.statedTotal), asc(purchase.date), asc(purchase.id))
+    .limit(CANDIDATE_ROW_LIMIT);
+  if (rows.length === 0) return [];
+  const ids = rows.map((row) => row.id);
+
+  const [allocationCounts, expenseCounts] = await Promise.all([
+    q
+      .select({
+        purchaseId: financialTransactionAllocation.purchaseId,
+        count: count(),
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        financialTransaction,
+        and(
+          eq(
+            financialTransaction.id,
+            financialTransactionAllocation.transactionId,
+          ),
+          notDeleted(financialTransaction),
+        ),
+      )
+      .where(
+        and(
+          inArray(financialTransactionAllocation.purchaseId, ids),
+          notDeleted(financialTransactionAllocation),
+        ),
+      )
+      .groupBy(financialTransactionAllocation.purchaseId),
+    q
+      .select({ purchaseId: expense.purchaseId, count: count() })
+      .from(expense)
+      .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)))
+      .groupBy(expense.purchaseId),
+  ]);
+  const allocationsBy = new Map(
+    allocationCounts.map((row) => [row.purchaseId, row.count]),
+  );
+  const expensesBy = new Map(
+    expenseCounts.map((row) => [row.purchaseId, row.count]),
+  );
+
+  return rows.flatMap((row) =>
+    row.statedTotalMinor === null || row.date === null
+      ? []
+      : [
+          {
+            ...row,
+            statedTotalMinor: row.statedTotalMinor,
+            date: row.date,
+            allocationCount: allocationsBy.get(row.id) ?? 0,
+            expenseCount: expensesBy.get(row.id) ?? 0,
+          },
+        ],
+  );
+}

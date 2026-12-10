@@ -12,6 +12,7 @@ import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
+import { convergeFinanceDuplicatesPage } from "~/server/domains/financial-transaction/operations/converge-finance-duplicates";
 import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
@@ -111,16 +112,15 @@ export async function retireCoordinators(db: Database, before: Date) {
   );
 }
 
-/** Advance over Shipment and Email UUIDs even when a page is ineligible. */
+/**
+ * Advance over Shipment and Email UUIDs even when a page is ineligible. The
+ * domain convergence passes run without Gmail; only mail import needs it.
+ */
 export async function discoverPurchases(
   db: Database,
   raw: PageJson | null,
   claim: DirectPageClaim,
 ): Promise<DirectPageResult> {
-  if (!gmailOAuthConfigured()) {
-    log.info("Gmail discovery skipped: Google OAuth is not configured");
-    return { cursor: raw, done: true };
-  }
   const cursor = z
     .object({
       emailAfter: z.uuid().nullable().default(null),
@@ -128,6 +128,7 @@ export async function discoverPurchases(
       shopOrderAfter: z.uuid().nullable().default(null),
       shipmentEmailAfter: z.uuid().nullable().default(null),
       productsConverged: z.boolean().default(false),
+      financeConverged: z.boolean().default(false),
       capacityWaits: z.number().int().nonnegative().default(0),
       retained: retainedAdmissionCursor.nullable().default(null),
     })
@@ -213,6 +214,25 @@ export async function discoverPurchases(
         done: false,
       };
   }
+  if (!cursor.emailAfter && !cursor.retained && !cursor.financeConverged) {
+    const finance = await convergeFinanceDuplicatesPage(db);
+    if (finance.merged > 0 && finance.remaining > 0)
+      return {
+        cursor: {
+          emailAfter: null,
+          shipmentAfter: null,
+          shopOrderAfter: null,
+          shipmentEmailAfter: null,
+          productsConverged: true,
+          financeConverged: false,
+        },
+        done: false,
+      };
+  }
+  if (!gmailOAuthConfigured()) {
+    log.info("Gmail discovery skipped: Google OAuth is not configured");
+    return { cursor: null, done: true };
+  }
   const pending = await importPendingEmails(db, {
     after: cursor.emailAfter,
     learnSenders: true,
@@ -229,6 +249,7 @@ export async function discoverPurchases(
         shopOrderAfter: null,
         shipmentEmailAfter: null,
         productsConverged: true,
+        financeConverged: true,
         capacityWaits: cursor.capacityWaits + 1,
         ...(pending.resume ? { retained: pending.resume } : {}),
       },
@@ -251,6 +272,7 @@ export async function discoverPurchases(
       shopOrderAfter: null,
       shipmentEmailAfter: null,
       productsConverged: true,
+      financeConverged: true,
       capacityWaits: 0,
       ...(pending.resume ? { retained: pending.resume } : {}),
     },

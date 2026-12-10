@@ -1,0 +1,355 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  findDuplicatePurchaseCandidates,
+  findTwinTransactionConvergenceActions,
+  identityPairKey,
+  identitySubjectPairKey,
+  twinSnapshotKey,
+  vendorNamesMatch,
+  type PurchaseDuplicateCandidate,
+  type TwinSourceRecord,
+  type TwinTransactionCandidate,
+} from "./finance-duplicate-convergence";
+
+const csv = (importId: string, source = "monarch"): TwinSourceRecord => ({
+  source,
+  physicalImportId: importId,
+  providerTransactionId: null,
+  importBatchId: `batch-${importId}`,
+});
+
+const live = (providerId: string, source = "monarch"): TwinSourceRecord => ({
+  source,
+  physicalImportId: null,
+  providerTransactionId: providerId,
+  importBatchId: "batch-live",
+});
+
+const charge = (
+  id: string,
+  overrides: Partial<TwinTransactionCandidate> = {},
+): TwinTransactionCandidate => ({
+  id,
+  shortcode: `FT-${id}`,
+  accountId: "account-1",
+  amountMinor: 12_345n,
+  date: "2026-05-01",
+  merchant: "Blue Sky Cafe",
+  rawDescription: null,
+  status: "posted",
+  proofTier: "proven",
+  createdAt: new Date("2026-05-02T00:00:00Z"),
+  allocations: [],
+  sourceRecords: [],
+  ...overrides,
+});
+
+const none = new Set<string>();
+
+describe("identityPairKey", () => {
+  it("is order-independent and matches a stored identity decision", () => {
+    const key = identityPairKey("purchase", "b", "a");
+    expect(key).toBe(identityPairKey("purchase", "a", "b"));
+    expect(identitySubjectPairKey("purchase:a", "purchase:b")).toBe(key);
+  });
+});
+
+describe("twinSnapshotKey", () => {
+  it("keys an import, a live source, a batch, then a bare source", () => {
+    expect(twinSnapshotKey(csv("i1"))).toBe("import:i1");
+    expect(twinSnapshotKey(live("p1"))).toBe("live:monarch");
+    expect(
+      twinSnapshotKey({
+        source: "bank-csv",
+        physicalImportId: null,
+        providerTransactionId: null,
+        importBatchId: "b1",
+      }),
+    ).toBe("batch:b1");
+    expect(
+      twinSnapshotKey({
+        source: "bank-csv",
+        physicalImportId: null,
+        providerTransactionId: null,
+        importBatchId: null,
+      }),
+    ).toBe("source:bank-csv");
+  });
+});
+
+describe("findTwinTransactionConvergenceActions", () => {
+  it("merges a cross-snapshot copy with no allocation into the allocated keeper", () => {
+    const keeper = charge("a", {
+      sourceRecords: [live("p1")],
+      allocations: [
+        {
+          purchaseId: "purchase-1",
+          purchaseStatedTotalMinor: 12_345n,
+          purchaseAllocationSum: 12_345n,
+        },
+      ],
+    });
+    const copy = charge("b", {
+      date: "2026-05-02",
+      sourceRecords: [csv("i1", "apple-card")],
+    });
+    expect(
+      findTwinTransactionConvergenceActions({
+        candidates: [copy, keeper],
+        distinctPairs: none,
+      }),
+    ).toEqual([{ kind: "auto_merge", keeperId: "a", loserId: "b" }]);
+  });
+
+  it("leaves two live taps of one source alone: one snapshot explains both", () => {
+    expect(
+      findTwinTransactionConvergenceActions({
+        candidates: [
+          charge("a", { merchant: "Acme Air", sourceRecords: [live("p1")] }),
+          charge("b", { merchant: "Acme Air", sourceRecords: [live("p2")] }),
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
+  });
+
+  it("merges only the excess beyond the largest snapshot", () => {
+    const actions = findTwinTransactionConvergenceActions({
+      candidates: [
+        charge("a", { sourceRecords: [csv("i1")] }),
+        charge("b", { sourceRecords: [csv("i1")] }),
+        charge("c", { sourceRecords: [csv("i2", "apple-card")] }),
+      ],
+      distinctPairs: none,
+    });
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ kind: "auto_merge" });
+  });
+
+  it("matches a ticket descriptor glued to its city with the clean merchant", () => {
+    const actions = findTwinTransactionConvergenceActions({
+      candidates: [
+        charge("a", {
+          merchant: null,
+          rawDescription: "ACME AIR 0123456789012SEATTLE WA",
+          sourceRecords: [csv("i1", "apple-card")],
+        }),
+        charge("b", { merchant: "Acme Air", sourceRecords: [live("p1")] }),
+      ],
+      distinctPairs: none,
+    });
+    expect(actions).toEqual([
+      { kind: "auto_merge", keeperId: "a", loserId: "b" },
+    ]);
+  });
+
+  it("skips a member's distinct pair and covered installments of one Purchase", () => {
+    const installment = {
+      purchaseId: "purchase-1",
+      purchaseStatedTotalMinor: 24_690n,
+      purchaseAllocationSum: 24_690n,
+    };
+    expect(
+      findTwinTransactionConvergenceActions({
+        candidates: [
+          charge("a", {
+            sourceRecords: [csv("i1")],
+            allocations: [installment],
+          }),
+          charge("b", {
+            sourceRecords: [csv("i2")],
+            allocations: [installment],
+          }),
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
+    expect(
+      findTwinTransactionConvergenceActions({
+        candidates: [
+          charge("a", { sourceRecords: [csv("i1")] }),
+          charge("b", { sourceRecords: [csv("i2")] }),
+        ],
+        distinctPairs: new Set([
+          identityPairKey("financialTransaction", "a", "b"),
+        ]),
+      }),
+    ).toEqual([]);
+  });
+
+  it("asks when the copy holds an allocation, a pin, or shares the snapshot", () => {
+    const allocation = {
+      purchaseId: "purchase-2",
+      purchaseStatedTotalMinor: null,
+      purchaseAllocationSum: 60_000n,
+    };
+    const [question] = findTwinTransactionConvergenceActions({
+      candidates: [
+        charge("a", {
+          amountMinor: 60_000n,
+          sourceRecords: [csv("i1")],
+          allocations: [{ ...allocation, purchaseId: "purchase-1" }],
+        }),
+        charge("b", {
+          amountMinor: 60_000n,
+          sourceRecords: [csv("i2")],
+          allocations: [allocation],
+        }),
+      ],
+      distinctPairs: none,
+    });
+    expect(question).toMatchObject({
+      kind: "open_question",
+      keeper: { id: "a" },
+      loser: { id: "b" },
+      urgency: "alert",
+    });
+
+    expect(
+      findTwinTransactionConvergenceActions({
+        candidates: [
+          charge("a", { sourceRecords: [csv("i1")] }),
+          charge("b", { proofTier: "member_pinned", sourceRecords: [] }),
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        kind: "open_question",
+        keeper: expect.objectContaining({ id: "b" }),
+        urgency: "missing_fact",
+      }),
+    ]);
+  });
+
+  it("ignores other days, accounts, merchants, and unnamed charges", () => {
+    expect(
+      findTwinTransactionConvergenceActions({
+        candidates: [
+          charge("a", { sourceRecords: [csv("i1")] }),
+          charge("b", { date: "2026-05-03", sourceRecords: [csv("i2")] }),
+          charge("c", { accountId: "account-2", sourceRecords: [csv("i2")] }),
+          charge("d", { merchant: "Harbor Goods", sourceRecords: [csv("i2")] }),
+          charge("e", {
+            merchant: null,
+            rawDescription: "12345",
+            sourceRecords: [csv("i3")],
+          }),
+          charge("f", {
+            merchant: null,
+            rawDescription: "12345",
+            sourceRecords: [csv("i4")],
+          }),
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
+  });
+});
+
+const order = (
+  id: string,
+  overrides: Partial<PurchaseDuplicateCandidate> = {},
+): PurchaseDuplicateCandidate => ({
+  id,
+  shortcode: `PUR-${id}`,
+  statedTotalMinor: 8_900n,
+  date: "2026-06-10",
+  orderId: null,
+  vendorId: null,
+  vendorName: "Northstar Supply",
+  allocationCount: 0,
+  expenseCount: 1,
+  ...overrides,
+});
+
+describe("vendorNamesMatch", () => {
+  it("folds case, punctuation and generic suffixes", () => {
+    expect(vendorNamesMatch("Northstar Supply, Inc.", "northstar supply")).toBe(
+      true,
+    );
+    expect(vendorNamesMatch("Harbor Goods Market", "Harbor Goods")).toBe(true);
+    expect(vendorNamesMatch("Northstar", "Northstar Supply LLC")).toBe(true);
+    expect(vendorNamesMatch("Acme", "Acmeco")).toBe(false);
+    expect(vendorNamesMatch("Sky", "Blue Sky Cafe")).toBe(false);
+    expect(vendorNamesMatch("Blue Sky Cafe", "Harbor Goods")).toBe(false);
+  });
+});
+
+describe("findDuplicatePurchaseCandidates", () => {
+  it("pairs an unallocated Purchase with its settled twin from one vendor", () => {
+    const settled = order("settled", {
+      allocationCount: 1,
+      vendorName: "Northstar Supply Inc",
+    });
+    const repeat = order("repeat", { date: "2026-06-12" });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, repeat],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "open_question",
+        unallocated: repeat,
+        settled,
+        urgency: "missing_fact",
+      },
+    ]);
+  });
+
+  it("matches one order id across vendors and refuses two different ids", () => {
+    const settled = order("settled", {
+      allocationCount: 1,
+      orderId: "ORD-77",
+      vendorName: "Harbor Goods",
+      statedTotalMinor: 75_000n,
+    });
+    const [question] = findDuplicatePurchaseCandidates({
+      purchases: [
+        settled,
+        order("repeat", { orderId: " ord-77 ", statedTotalMinor: 75_000n }),
+      ],
+      distinctPairs: none,
+    });
+    expect(question).toMatchObject({
+      settled: { id: "settled" },
+      urgency: "alert",
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [
+          { ...settled, vendorName: "Northstar Supply" },
+          order("repeat", { orderId: "ORD-78", statedTotalMinor: 75_000n }),
+        ],
+        distinctPairs: none,
+      }),
+    ).toEqual([]);
+  });
+
+  it("skips small totals, other amounts, far dates, and distinct pairs", () => {
+    const settled = order("settled", { allocationCount: 1 });
+    const cases: PurchaseDuplicateCandidate[][] = [
+      [
+        { ...settled, statedTotalMinor: 4_999n },
+        order("x", { statedTotalMinor: 4_999n }),
+      ],
+      [settled, order("x", { statedTotalMinor: 8_901n })],
+      [settled, order("x", { date: "2026-06-13" })],
+      [settled, order("x", { vendorName: "Blue Sky Cafe" })],
+      [settled, order("x", { allocationCount: 2 })],
+    ];
+    for (const purchases of cases) {
+      expect(
+        findDuplicatePurchaseCandidates({ purchases, distinctPairs: none }),
+      ).toEqual([]);
+    }
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [settled, order("x")],
+        distinctPairs: new Set([identityPairKey("purchase", "x", "settled")]),
+      }),
+    ).toEqual([]);
+  });
+});
