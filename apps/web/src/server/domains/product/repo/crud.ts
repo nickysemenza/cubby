@@ -349,18 +349,15 @@ const liveProductExternalIds = (
   client: DrizzleClient | DrizzleTransaction,
   ids: readonly ProductId[],
 ) =>
-  getRelationalDb(client).query.entityExternalId.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            inArray(entityExternalId.entityId, [...ids]),
-            notDeleted(entityExternalId),
-          ),
-        ),
-    },
-  });
+  client
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        inArray(entityExternalId.entityId, [...ids]),
+        notDeleted(entityExternalId),
+      ),
+    );
 
 /**
  * The Product read, stated once: list pages, selected projections, totals and
@@ -569,18 +566,15 @@ export const productScaffold = listScaffold<
       const unitMappings = bind.ids(async ({ db, ids }) =>
         grouped(
           ids,
-          await getRelationalDb(db).query.productUnitMappings.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(productUnitMappings.productId, productIds(ids)),
-                    notDeleted(productUnitMappings),
-                  ),
-                ),
-            },
-          }),
+          await unwrapDb(db)
+            .select()
+            .from(productUnitMappings)
+            .where(
+              and(
+                inArray(productUnitMappings.productId, productIds(ids)),
+                notDeleted(productUnitMappings),
+              ),
+            ),
           (row) => row.productId,
         ),
       );
@@ -689,15 +683,12 @@ export const productScaffold = listScaffold<
         const loaded =
           ids.length === 0
             ? []
-            : await getRelationalDb(db).query.ingredient.findMany({
-                where: {
-                  RAW: (table: PgTable) =>
-                    relationalSql(
-                      table,
-                      and(inArray(ingredient.id, ids), notDeleted(ingredient)),
-                    ),
-                },
-              });
+            : await unwrapDb(db)
+                .select()
+                .from(ingredient)
+                .where(
+                  and(inArray(ingredient.id, ids), notDeleted(ingredient)),
+                );
         return new Map(loaded.map((row) => [row.id, row]));
       });
       // Read the published USDA facts; request readers never call the release DO.
@@ -789,18 +780,15 @@ export const productScaffold = listScaffold<
           : getProductCoverImageUrlsByProductIds(db, productIds(ids)),
       );
       const servingAsLocations = bind.ids(async ({ db, ids }) => {
-        const rows = await getRelationalDb(db).query.location.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  inArray(location.productId, productIds(ids)),
-                  notDeleted(location),
-                ),
-              ),
-          },
-        });
+        const rows = await unwrapDb(db)
+          .select()
+          .from(location)
+          .where(
+            and(
+              inArray(location.productId, productIds(ids)),
+              notDeleted(location),
+            ),
+          );
         const database = readerDatabase(db);
         const ancestorsById = await loadLocationAncestorsWithIds(
           database,
@@ -838,22 +826,16 @@ export const productScaffold = listScaffold<
       const cookbooks = bind.ids(async ({ db, ids }) =>
         grouped(
           ids,
-          await getRelationalDb(db).query.cookbook.findMany({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(
-                    inArray(cookbook.productId, productIds(ids)),
-                    notDeleted(cookbook),
-                  ),
-                ),
-            },
-            orderBy: (table: PgTable) =>
-              [asc(cookbook.name)]
-                .flat()
-                .map((value) => relationalSql(table, value)),
-          }),
+          await unwrapDb(db)
+            .select()
+            .from(cookbook)
+            .where(
+              and(
+                inArray(cookbook.productId, productIds(ids)),
+                notDeleted(cookbook),
+              ),
+            )
+            .orderBy(asc(cookbook.name)),
           (row) => row.productId ?? "",
         ),
       );
@@ -1160,16 +1142,10 @@ export const getProductsForFoodLookup = async (
   ids: ProductId[],
 ) => {
   if (ids.length === 0) return [];
-  const rows = await getRelationalDb(db).query.product.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(inArray(product.id, ids), notDeleted(product)),
-        ),
-    },
-    columns: { id: true, fdc_id: true },
-  });
+  const rows = await getDb(db)
+    .select({ id: product.id, fdc_id: product.fdc_id })
+    .from(product)
+    .where(and(inArray(product.id, ids), notDeleted(product)));
   const gtins = await loadPrimaryGtins(
     db,
     rows.map((row) => row.id),
@@ -1429,13 +1405,11 @@ async function throwIfDuplicateProduct<TError>(
   // encodings of one barcode both got through.
   const upc = data.upc;
   if (constraint.includes("source_kind_externalId") && upc) {
-    const existing = await getRelationalDb(db).query.product.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, and(productHasGtin(upc), notDeleted(product))),
-      },
-      columns: { name: true, shortcode: true },
-    });
+    const [existing] = await getDb(db)
+      .select({ name: product.name, shortcode: product.shortcode })
+      .from(product)
+      .where(and(productHasGtin(upc), notDeleted(product)))
+      .limit(1);
     throw createAppError(
       "PRODUCT_ALREADY_EXISTS",
       `Barcode ${displayGtin(upc)} is already used by ${
@@ -1452,22 +1426,19 @@ async function throwIfDuplicateProduct<TError>(
     // message says only that *something* named this exists, and the next step
     // is always a list/search call to find out what — so name it here. The
     // conflicting row is what the caller needs to merge into, rename, or skip.
-    const existing = await getRelationalDb(db).query.product.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(product.name, data.name),
-              data.brandId === null
-                ? sql`${product.brandId} IS NULL`
-                : sql`(${product.brandId}::text = ${data.brandId} OR ${productBrandCodeSql(product.brandId)} = ${data.brandId})`,
-              notDeleted(product),
-            ),
-          ),
-      },
-      columns: { name: true, shortcode: true },
-    });
+    const [existing] = await getDb(db)
+      .select({ name: product.name, shortcode: product.shortcode })
+      .from(product)
+      .where(
+        and(
+          eq(product.name, data.name),
+          data.brandId === null
+            ? sql`${product.brandId} IS NULL`
+            : sql`(${product.brandId}::text = ${data.brandId} OR ${productBrandCodeSql(product.brandId)} = ${data.brandId})`,
+          notDeleted(product),
+        ),
+      )
+      .limit(1);
     throw createAppError(
       "PRODUCT_ALREADY_EXISTS",
       existing
@@ -2043,12 +2014,11 @@ export async function updateProduct<TOutput>(
       await lockProductIdentifierParents(tx, [
         { entityId: id, entityKind: "product" },
       ]);
-      const beforeProduct = await getRelationalDb(tx).query.product.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, and(eq(product.id, id), notDeleted(product))),
-        },
-      });
+      const [beforeProduct] = await tx
+        .select()
+        .from(product)
+        .where(and(eq(product.id, id), notDeleted(product)))
+        .limit(1);
 
       if (!beforeProduct) {
         throw createAppError("PRODUCT_NOT_FOUND", `Product ${id} not found`);
@@ -2091,15 +2061,13 @@ export async function updateProduct<TOutput>(
       // The kernel applied the held `fields` columns in this transaction.
       if (fields.held.length)
         updated =
-          (await getRelationalDb(tx).query.product.findFirst({
-            where: {
-              RAW: (table: PgTable) =>
-                relationalSql(
-                  table,
-                  and(eq(product.id, id), notDeleted(product)),
-                ),
-            },
-          })) ?? updated;
+          (
+            await tx
+              .select()
+              .from(product)
+              .where(and(eq(product.id, id), notDeleted(product)))
+              .limit(1)
+          )[0] ?? updated;
 
       if (updated.categoryId !== beforeProduct.categoryId)
         await validateLiveInheritedPolicies(tx, { kind: "product", ids: [id] });
@@ -2323,20 +2291,17 @@ const addExternalIdToSlot = async (
   item: Extract<ExternalIdPatchItem, { op: "add" }>,
 ) => {
   const { source, kind, externalId } = item.key;
-  const slotRows = await getRelationalDb(tx).query.entityExternalId.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(entityExternalId.entityId, id),
-            eq(entityExternalId.source, source),
-            eq(entityExternalId.kind, kind),
-            notDeleted(entityExternalId),
-          ),
-        ),
-    },
-  });
+  const slotRows = await tx
+    .select()
+    .from(entityExternalId)
+    .where(
+      and(
+        eq(entityExternalId.entityId, id),
+        eq(entityExternalId.source, source),
+        eq(entityExternalId.kind, kind),
+        notDeleted(entityExternalId),
+      ),
+    );
   const sameValue = slotRows.find((row) => row.externalId === externalId);
   const isPrimary =
     item.value?.isPrimary ??
@@ -2437,22 +2402,21 @@ const applyPrimaryBarcode = async (
 ) => {
   const primary =
     value === null
-      ? await getRelationalDb(tx).query.entityExternalId.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  eq(entityExternalId.entityId, id),
-                  eq(entityExternalId.source, GTIN_SOURCE),
-                  eq(entityExternalId.kind, GTIN_KIND),
-                  eq(entityExternalId.isPrimary, true),
-                  notDeleted(entityExternalId),
-                ),
+      ? (
+          await tx
+            .select({ externalId: entityExternalId.externalId })
+            .from(entityExternalId)
+            .where(
+              and(
+                eq(entityExternalId.entityId, id),
+                eq(entityExternalId.source, GTIN_SOURCE),
+                eq(entityExternalId.kind, GTIN_KIND),
+                eq(entityExternalId.isPrimary, true),
+                notDeleted(entityExternalId),
               ),
-          },
-          columns: { externalId: true },
-        })
+            )
+            .limit(1)
+        )[0]
       : undefined;
   const patch: ExternalIdPatch =
     value !== null
@@ -2636,13 +2600,10 @@ export const refuseProductDeletion = async (
   await assertNoDependents({
     offendingParentIds: (await fetch(tx, ids)).map((row) => row.productId),
     fetchNames: (failedIds) =>
-      getRelationalDb(tx).query.product.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, inArray(product.id, failedIds)),
-        },
-        columns: { name: true },
-      }),
+      tx
+        .select({ name: product.name })
+        .from(product)
+        .where(inArray(product.id, failedIds)),
     reason: disposition.reason,
     message: (count, names) =>
       `Cannot delete ${count} product(s): ${names} have ${disposition.label}. Remove them first.`,
@@ -2662,13 +2623,10 @@ export const deleteProducts = (
   withTransaction(db, async (tx) => {
     const ingredientIds = uniq(
       (
-        await getRelationalDb(tx).query.product.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, inArray(product.id, ids)),
-          },
-          columns: { ingredientId: true },
-        })
+        await tx
+          .select({ ingredientId: product.ingredientId })
+          .from(product)
+          .where(inArray(product.id, ids))
       ).flatMap((row) => row.ingredientId ?? []),
     );
     const removal = await deleteByPolicy(tx, {

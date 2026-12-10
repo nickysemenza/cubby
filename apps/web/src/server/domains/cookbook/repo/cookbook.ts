@@ -42,7 +42,6 @@ import {
 } from "@cubby/schemas/import-recipe";
 import { type CookbookUpdateInput } from "@cubby/schemas/recipe";
 import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { cookbookRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.cookbook.gen";
@@ -57,9 +56,7 @@ import {
 import { updateAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { cookbook, product, recipe } from "~/server/db/schema";
 import { cookbookSourceRecipeCountSql } from "~/server/domains/cookbook/repo/cookbook-source-count";
 import { cookbookSearch } from "~/server/domains/cookbook/repo/search-read-cookbook";
@@ -153,19 +150,16 @@ export const upsertCookbook = async (
         await resolveOrThrow(database, "cookbook", input.cookbookId),
       );
     if (sourceHash) {
-      const matches = await getRelationalDb(database).query.cookbook.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                sql`${cookbook.rawJson}->'source'->>'sha256' = ${sourceHash}`,
-                notDeleted(cookbook),
-              ),
-            ),
-        },
-        limit: 2,
-      });
+      const matches = await getDb(database)
+        .select()
+        .from(cookbook)
+        .where(
+          and(
+            sql`${cookbook.rawJson}->'source'->>'sha256' = ${sourceHash}`,
+            notDeleted(cookbook),
+          ),
+        )
+        .limit(2);
       if (matches.length > 1)
         throw createAppError(
           "CONSTRAINT_VIOLATION",
@@ -289,26 +283,21 @@ export const upsertCookbook = async (
 
 /** A non-deleted cookbook by name, or null. */
 export const getCookbookByName = async (db: Database, name: string) => {
-  const row = await getRelationalDb(db).query.cookbook.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(cookbook.name, name), notDeleted(cookbook)),
-        ),
-    },
-  });
+  const [row] = await getDb(db)
+    .select()
+    .from(cookbook)
+    .where(and(eq(cookbook.name, name), notDeleted(cookbook)))
+    .limit(1);
   return row ?? null;
 };
 
 /** A non-deleted cookbook by id, or null. */
 const getCookbookById = async (db: Database, id: CookbookId) => {
-  const row = await getRelationalDb(db).query.cookbook.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, and(eq(cookbook.id, id), notDeleted(cookbook))),
-    },
-  });
+  const [row] = await getDb(db)
+    .select()
+    .from(cookbook)
+    .where(and(eq(cookbook.id, id), notDeleted(cookbook)))
+    .limit(1);
   return row ?? null;
 };
 
@@ -690,30 +679,27 @@ export const getCookbookRecipePhotoSource = async (
   }
   const isHero = photo === heroPhoto;
 
-  const target = await getRelationalDb(db).query.recipe.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
+  const [target] = await getDb(db)
+    .select({ id: recipe.id })
+    .from(recipe)
+    .where(
+      and(
+        eq(recipe.id, recipeId),
+        eq(recipe.cookbookId, cookbookId),
+        or(
+          eq(recipe.cookbookSourceRecipeId, sourceRecipeId),
           and(
-            eq(recipe.id, recipeId),
-            eq(recipe.cookbookId, cookbookId),
-            or(
-              eq(recipe.cookbookSourceRecipeId, sourceRecipeId),
-              and(
-                isNull(recipe.cookbookSourceRecipeId),
-                eq(
-                  normalizedTitleSql(recipe.name),
-                  normalizeTitle(parsedItem.data.name),
-                ),
-              ),
+            isNull(recipe.cookbookSourceRecipeId),
+            eq(
+              normalizedTitleSql(recipe.name),
+              normalizeTitle(parsedItem.data.name),
             ),
-            notDeleted(recipe),
           ),
         ),
-    },
-    columns: { id: true },
-  });
+        notDeleted(recipe),
+      ),
+    )
+    .limit(1);
   if (!target) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",

@@ -1,15 +1,12 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { cookbook as searchTablecookbook } from "~/server/db/schema";
 import { cookbook } from "~/server/db/schema";
-import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildCookbookEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
   EmbeddingLoadOptions,
@@ -21,34 +18,30 @@ async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const queryConfig = withOptionalLimit(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              notDeleted(cookbook),
-              options.ids?.length
-                ? inArray(
-                    cookbook.id,
-                    options.ids.map((id) => parseEntityId("cookbook", id)),
-                  )
-                : undefined,
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        name: true,
-        author: true,
-        subjects: true,
-        sourceLabel: true,
-      },
-    },
-    options.limit,
-  );
-  const rows = await getRelationalDb(db).query.cookbook.findMany(queryConfig);
+  const query = unwrapDb(db)
+    .select({
+      id: cookbook.id,
+      name: cookbook.name,
+      author: cookbook.author,
+      subjects: cookbook.subjects,
+      sourceLabel: cookbook.sourceLabel,
+    })
+    .from(cookbook)
+    .where(
+      and(
+        notDeleted(cookbook),
+        options.ids?.length
+          ? inArray(
+              cookbook.id,
+              options.ids.map((id) => parseEntityId("cookbook", id)),
+            )
+          : undefined,
+      ),
+    )
+    .$dynamic();
+  const rows = await (options.limit === undefined
+    ? query
+    : query.limit(options.limit));
   return rows.map((row) => ({
     entityKind: "cookbook",
     entityId: row.id,

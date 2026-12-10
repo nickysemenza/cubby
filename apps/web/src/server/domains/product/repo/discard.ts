@@ -40,16 +40,13 @@ import type {
 } from "@cubby/schemas/product";
 import { tradeSchema, type Trade } from "@cubby/schemas/task-fields";
 import { and, eq, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { withTransaction } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -117,16 +114,15 @@ const writeDiscardLine = async (
 ): Promise<DiscardLineResult> => {
   // Re-checked inside the transaction even though the router resolved the
   // shortcode: a preview or a resolve is advisory, the mutation is not.
-  const prod = await getRelationalDb(tx).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(product.id, input.productId), notDeleted(product)),
-        ),
-    },
-    columns: { id: true, name: true, shortcode: true },
-  });
+  const [prod] = await tx
+    .select({
+      id: product.id,
+      name: product.name,
+      shortcode: product.shortcode,
+    })
+    .from(product)
+    .where(and(eq(product.id, input.productId), notDeleted(product)))
+    .limit(1);
   if (!prod) {
     throw createAppError("PRODUCT_NOT_FOUND", "Product not found.");
   }
@@ -164,25 +160,22 @@ const writeDiscardLine = async (
   if (inventoryEntryId !== null) {
     // includes-installed: caller names an exact entry by id — an
     // installed fixture must be dischargeable the same as shelf stock.
-    const entry = await getRelationalDb(tx).query.inventoryEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(inventoryEntry.id, inventoryEntryId),
-              eq(inventoryEntry.productId, input.productId),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        shortcode: true,
-        amountValue: true,
-        amountUnit: true,
-      },
-    });
+    const [entry] = await tx
+      .select({
+        id: inventoryEntry.id,
+        shortcode: inventoryEntry.shortcode,
+        amountValue: inventoryEntry.amountValue,
+        amountUnit: inventoryEntry.amountUnit,
+      })
+      .from(inventoryEntry)
+      .where(
+        and(
+          eq(inventoryEntry.id, inventoryEntryId),
+          eq(inventoryEntry.productId, input.productId),
+          notDeleted(inventoryEntry),
+        ),
+      )
+      .limit(1);
     if (!entry) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
@@ -272,19 +265,15 @@ const resolveDiscardShelf = async (
   if (input.inventoryEntryId !== null || !input.adjustInventory) {
     return input.inventoryEntryId;
   }
-  const live = await getRelationalDb(tx).query.inventoryEntry.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(inventoryEntry.productId, input.productId),
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    columns: { id: true },
-  });
+  const live = await tx
+    .select({ id: inventoryEntry.id })
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.productId, input.productId),
+        notDeleted(inventoryEntry),
+      ),
+    );
   if (live.length > 1) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -376,25 +365,18 @@ export const discardFromInventoryEntries = async (
       seen.add(item.inventoryEntryId);
     }
 
-    const entries = await getRelationalDb(tx).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(inventoryEntry.id, [...seen]),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        shortcode: true,
-        amountValue: true,
-        amountUnit: true,
-        productId: true,
-      },
-    });
+    const entries = await tx
+      .select({
+        id: inventoryEntry.id,
+        shortcode: inventoryEntry.shortcode,
+        amountValue: inventoryEntry.amountValue,
+        amountUnit: inventoryEntry.amountUnit,
+        productId: inventoryEntry.productId,
+      })
+      .from(inventoryEntry)
+      .where(
+        and(inArray(inventoryEntry.id, [...seen]), notDeleted(inventoryEntry)),
+      );
     const entryById = new Map(
       entries.map((entry) => [
         entry.id,
@@ -476,16 +458,11 @@ export const previewProductDiscard = async (
     "quantity" | "adjustInventory" | "inventoryEntryId" | "requestedQuantity"
   >,
 ): Promise<ProductDiscardPreviewOut> => {
-  const prod = await getRelationalDb(db).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(eq(product.id, productId), notDeleted(product)),
-        ),
-    },
-    columns: { name: true },
-  });
+  const [prod] = await getDb(db)
+    .select({ name: product.name })
+    .from(product)
+    .where(and(eq(product.id, productId), notDeleted(product)))
+    .limit(1);
   if (!prod) {
     throw createAppError("PRODUCT_NOT_FOUND", "Product not found.");
   }

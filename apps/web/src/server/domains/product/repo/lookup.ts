@@ -190,12 +190,10 @@ export const findProductsByFoodIdentifier = async (
 export const getFoodLookupsForLinkedProducts = async (
   db: Database,
 ): Promise<FoodLookupParam[]> => {
-  const rows = await getRelationalDb(db).query.product.findMany({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, notDeleted(product)),
-    },
-    columns: { id: true, fdc_id: true },
-  });
+  const rows = await getDb(db)
+    .select({ id: product.id, fdc_id: product.fdc_id })
+    .from(product)
+    .where(notDeleted(product));
   const gtins = await loadPrimaryGtins(
     db,
     rows.filter((row) => row.fdc_id == null).map((row) => row.id),

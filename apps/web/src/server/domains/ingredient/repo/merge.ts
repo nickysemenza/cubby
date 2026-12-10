@@ -12,14 +12,11 @@ import {
 } from "@cubby/schemas/identifiers";
 import { type MergeSummaryOut } from "@cubby/schemas/ingredient";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   product,
@@ -171,17 +168,13 @@ export const mergeIngredients = async (
     affectedRecipeIds: RecipeId[];
     productsMoved: number;
   }> => {
-    const targetRec = await getRelationalDb(conn).query.ingredient.findFirst({
+    const [targetRec] = await conn
+      .select()
+      .from(ingredient)
       // notDeleted: a soft-deleted target would otherwise pass validation and
       // recipe lines would re-point onto a row hidden from every normal query.
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(ingredient.id, target), notDeleted(ingredient)),
-          ),
-      },
-    });
+      .where(and(eq(ingredient.id, target), notDeleted(ingredient)))
+      .limit(1);
     if (!targetRec) {
       throw createAppError(
         "INGREDIENT_NOT_FOUND",
@@ -189,15 +182,12 @@ export const mergeIngredients = async (
       );
     }
 
-    const aliasRecs = await getRelationalDb(conn).query.ingredient.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(ingredient.id, uniqueAliases), notDeleted(ingredient)),
-          ),
-      },
-    });
+    const aliasRecs = await conn
+      .select()
+      .from(ingredient)
+      .where(
+        and(inArray(ingredient.id, uniqueAliases), notDeleted(ingredient)),
+      );
     // Fail loud on a no-op: any id that didn't resolve to a live ingredient is a
     // typo or already-deleted row, NOT a silent success.
     if (aliasRecs.length !== uniqueAliases.length) {

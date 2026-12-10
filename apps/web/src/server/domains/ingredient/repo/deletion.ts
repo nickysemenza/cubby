@@ -6,14 +6,11 @@ import type { ActorContext } from "@cubby/schemas/context";
  */
 import type { IngredientId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { assertNoDependents } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
   recipe,
@@ -67,13 +64,10 @@ export const refuseLiveRecipeUsage = async (
   await assertNoDependents({
     offendingParentIds: used.map((row) => row.ingredientId),
     fetchNames: (failedIds: IngredientId[]) =>
-      getRelationalDb(tx).query.ingredient.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, inArray(ingredient.id, failedIds)),
-        },
-        columns: { name: true },
-      }),
+      tx
+        .select({ name: ingredient.name })
+        .from(ingredient)
+        .where(inArray(ingredient.id, failedIds)),
     reason: "INGREDIENT_HAS_RECIPES",
     message: (count, names) =>
       `Cannot delete ${count} ingredient(s): ${names} are used in recipes.`,

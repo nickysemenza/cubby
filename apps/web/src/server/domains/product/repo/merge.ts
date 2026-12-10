@@ -694,33 +694,27 @@ async function buildProductMergePlan(
   // client, and pg deprecates submitting another query while that client is
   // already executing one.
   const productRows = (
-    await getRelationalDb(db).query.product.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(inArray(product.id, requestedIds), notDeleted(product)),
-          ),
-      },
-      columns: {
-        id: true,
-        shortcode: true,
-        name: true,
-        aliases: true,
-        brandId: true,
-        tags: true,
+    await db
+      .select({
+        id: product.id,
+        shortcode: product.shortcode,
+        name: product.name,
+        aliases: product.aliases,
+        brandId: product.brandId,
+        tags: product.tags,
 
-        fdc_id: true,
-        model: true,
-        price: true,
-        notes: true,
-        categoryId: true,
-        ingredientId: true,
-        expectedQuantity: true,
-        stockTracked: true,
-        kind: true,
-      },
-    })
+        fdc_id: product.fdc_id,
+        model: product.model,
+        price: product.price,
+        notes: product.notes,
+        categoryId: product.categoryId,
+        ingredientId: product.ingredientId,
+        expectedQuantity: product.expectedQuantity,
+        stockTracked: product.stockTracked,
+        kind: product.kind,
+      })
+      .from(product)
+      .where(and(inArray(product.id, requestedIds), notDeleted(product)))
   ).map((row): ProductMergeRow => ({
     ...row,
     id: parseEntityId("product", row.id),
@@ -742,28 +736,21 @@ async function buildProductMergePlan(
   const liveLoserIds = losers.map((row) => row.id);
   const ids = [input.keepId, ...liveLoserIds];
   const inventoryRows = (
-    await getRelationalDb(db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(inventoryEntry.productId, ids),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        productId: true,
-        locationId: true,
-        placement: true,
-        ownershipMode: true,
-        ownerLedgerPartyId: true,
-        amountValue: true,
-        amountUnit: true,
-      },
-    })
+    await db
+      .select({
+        id: inventoryEntry.id,
+        productId: inventoryEntry.productId,
+        locationId: inventoryEntry.locationId,
+        placement: inventoryEntry.placement,
+        ownershipMode: inventoryEntry.ownershipMode,
+        ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+        amountValue: inventoryEntry.amountValue,
+        amountUnit: inventoryEntry.amountUnit,
+      })
+      .from(inventoryEntry)
+      .where(
+        and(inArray(inventoryEntry.productId, ids), notDeleted(inventoryEntry)),
+      )
   ).map(({ amountValue, amountUnit, ...row }): InventoryRow => ({
     ...row,
     id: parseEntityId("inventory", row.id),
@@ -772,31 +759,24 @@ async function buildProductMergePlan(
   }));
   const componentRows = await loadComponentRows(db);
   const unitMappingRows = (
-    await getRelationalDb(db).query.productUnitMappings.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(productUnitMappings.productId, ids),
-              notDeleted(productUnitMappings),
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        productId: true,
-        aValue: true,
-        aUnit: true,
-        bValue: true,
-        bUnit: true,
-        source: true,
-      },
-      orderBy: (table: PgTable) =>
-        [[asc(productUnitMappings.createdAt), asc(productUnitMappings.id)]]
-          .flat()
-          .map((value) => relationalSql(table, value)),
-    })
+    await db
+      .select({
+        id: productUnitMappings.id,
+        productId: productUnitMappings.productId,
+        aValue: productUnitMappings.aValue,
+        aUnit: productUnitMappings.aUnit,
+        bValue: productUnitMappings.bValue,
+        bUnit: productUnitMappings.bUnit,
+        source: productUnitMappings.source,
+      })
+      .from(productUnitMappings)
+      .where(
+        and(
+          inArray(productUnitMappings.productId, ids),
+          notDeleted(productUnitMappings),
+        ),
+      )
+      .orderBy(asc(productUnitMappings.createdAt), asc(productUnitMappings.id))
   ).map((row): UnitMappingRow => ({
     id: row.id,
     productId: parseEntityId("product", row.productId),
@@ -804,37 +784,28 @@ async function buildProductMergePlan(
     source: row.source,
   }));
   const externalIdRows = (
-    await getRelationalDb(db).query.entityExternalId.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              inArray(entityExternalId.entityId, ids),
-              notDeleted(entityExternalId),
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        entityId: true,
-        source: true,
-        kind: true,
-        externalId: true,
-        url: true,
-        isPrimary: true,
-      },
-      orderBy: (table: PgTable) =>
-        [
-          [
-            desc(entityExternalId.isPrimary),
-            asc(entityExternalId.createdAt),
-            asc(entityExternalId.id),
-          ],
-        ]
-          .flat()
-          .map((value) => relationalSql(table, value)),
-    })
+    await db
+      .select({
+        id: entityExternalId.id,
+        entityId: entityExternalId.entityId,
+        source: entityExternalId.source,
+        kind: entityExternalId.kind,
+        externalId: entityExternalId.externalId,
+        url: entityExternalId.url,
+        isPrimary: entityExternalId.isPrimary,
+      })
+      .from(entityExternalId)
+      .where(
+        and(
+          inArray(entityExternalId.entityId, ids),
+          notDeleted(entityExternalId),
+        ),
+      )
+      .orderBy(
+        desc(entityExternalId.isPrimary),
+        asc(entityExternalId.createdAt),
+        asc(entityExternalId.id),
+      )
   ).map(({ entityId, ...row }): ExternalIdRow => ({
     ...row,
     productId: parseEntityId("product", entityId),
@@ -1072,21 +1043,13 @@ const admitMergedProductCategory = async (
     }),
   );
   const feature = await getCategoryFeature(tx, categoryId);
-  const keeperGardenSource = await getRelationalDb(tx).query.planting.findFirst(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(planting.sourceProductId, plan.keeper.id),
-              notDeleted(planting),
-            ),
-          ),
-      },
-      columns: { id: true },
-    },
-  );
+  const [keeperGardenSource] = await tx
+    .select({ id: planting.id })
+    .from(planting)
+    .where(
+      and(eq(planting.sourceProductId, plan.keeper.id), notDeleted(planting)),
+    )
+    .limit(1);
   return {
     categoryId,
     feature,
@@ -2179,25 +2142,19 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         const survivorFirst = new Set(
           survivorImagesBefore.map((row) => row.id),
         );
-        const afterFold = await getRelationalDb(
-          tx,
-        ).query.entityAttachment.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  eq(entityAttachment.entityId, keepId),
-                  notDeleted(entityAttachment),
-                ),
-              ),
-          },
-          columns: { id: true },
-          orderBy: (table: PgTable) =>
-            [[asc(entityAttachment.sortOrder), asc(entityAttachment.createdAt)]]
-              .flat()
-              .map((value) => relationalSql(table, value)),
-        });
+        const afterFold = await tx
+          .select({ id: entityAttachment.id })
+          .from(entityAttachment)
+          .where(
+            and(
+              eq(entityAttachment.entityId, keepId),
+              notDeleted(entityAttachment),
+            ),
+          )
+          .orderBy(
+            asc(entityAttachment.sortOrder),
+            asc(entityAttachment.createdAt),
+          );
         const ordered = [
           ...survivorImagesBefore.map((row) => row.id),
           ...afterFold

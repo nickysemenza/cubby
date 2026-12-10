@@ -4,17 +4,14 @@ import type {
   ProductId,
 } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import {
   amountFromColumns,
   amountJsonSql,
 } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, location, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -66,16 +63,11 @@ export const assertLiveTargets = async (
   const client = unwrapDb(db);
   const { productId, locationId } = targets;
   if (productId !== undefined) {
-    const live = await getRelationalDb(client).query.product.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(product.id, productId), notDeleted(product)),
-          ),
-      },
-      columns: { id: true },
-    });
+    const [live] = await client
+      .select({ id: product.id })
+      .from(product)
+      .where(and(eq(product.id, productId), notDeleted(product)))
+      .limit(1);
     if (!live) {
       throw createAppError(
         "PRODUCT_NOT_FOUND",
@@ -84,16 +76,11 @@ export const assertLiveTargets = async (
     }
   }
   if (locationId !== undefined) {
-    const live = await getRelationalDb(client).query.location.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(location.id, locationId), notDeleted(location)),
-          ),
-      },
-      columns: { id: true, parentId: true },
-    });
+    const [live] = await client
+      .select({ id: location.id, parentId: location.parentId })
+      .from(location)
+      .where(and(eq(location.id, locationId), notDeleted(location)))
+      .limit(1);
     if (!live) {
       throw createAppError(
         "LOCATION_NOT_FOUND",

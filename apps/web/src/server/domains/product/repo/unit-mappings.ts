@@ -11,13 +11,11 @@ import type { ProductId } from "@cubby/schemas/identifiers";
  */
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { productUnitMappings } from "~/server/db/schema";
 
 interface UnitMappingColumns {
@@ -72,18 +70,15 @@ export const getProductUnitMappingsByProductIds = async (
   > = Object.fromEntries(uniqueIds.map((id) => [id, []]));
   if (uniqueIds.length === 0) return result;
 
-  const rows = await getRelationalDb(db).query.productUnitMappings.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            inArray(productUnitMappings.productId, uniqueIds),
-            notDeleted(productUnitMappings),
-          ),
-        ),
-    },
-  });
+  const rows = await unwrapDb(db)
+    .select()
+    .from(productUnitMappings)
+    .where(
+      and(
+        inArray(productUnitMappings.productId, uniqueIds),
+        notDeleted(productUnitMappings),
+      ),
+    );
 
   for (const row of rows) {
     result[row.productId]?.push({

@@ -202,12 +202,14 @@ export const getIngredientCooccurrence = async (
 const getCookbookNameMap = async (
   db: Database,
 ): Promise<Map<CookbookId, { name: string; shortcode: string }>> => {
-  const rows = await getRelationalDb(db).query.cookbook.findMany({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, notDeleted(cookbook)),
-    },
-    columns: { id: true, shortcode: true, name: true },
-  });
+  const rows = await getDb(db)
+    .select({
+      id: cookbook.id,
+      shortcode: cookbook.shortcode,
+      name: cookbook.name,
+    })
+    .from(cookbook)
+    .where(notDeleted(cookbook));
   return new Map(
     rows.map((c) => [c.id, { name: c.name, shortcode: c.shortcode }]),
   );
@@ -293,22 +295,23 @@ export const getRecipeDependencyGraph = async (
 
   // Resolve names for sub-recipes outside the current scope (cookbook filter).
   if (externalSubIds.size > 0) {
-    const externals = await getRelationalDb(dbClient).query.recipe.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              notDeleted(recipe),
-              inArray(
-                recipe.id,
-                [...externalSubIds].map((id) => parseEntityId("recipe", id)),
-              ),
-            ),
+    const externals = await dbClient
+      .select({
+        id: recipe.id,
+        shortcode: recipe.shortcode,
+        name: recipe.name,
+        cookbookId: recipe.cookbookId,
+      })
+      .from(recipe)
+      .where(
+        and(
+          notDeleted(recipe),
+          inArray(
+            recipe.id,
+            [...externalSubIds].map((id) => parseEntityId("recipe", id)),
           ),
-      },
-      columns: { id: true, shortcode: true, name: true, cookbookId: true },
-    });
+        ),
+      );
     for (const e of externals) {
       nodes.set(e.id, {
         id: parseShortcodeFor("recipe", e.shortcode),
@@ -419,14 +422,10 @@ export const getIngredientUsage = async (
 export const getAllTags = async (db: Database): Promise<string[]> => {
   const dbClient = getDb(db);
 
-  const recipesWithTags = await getRelationalDb(dbClient).query.recipe.findMany(
-    {
-      where: {
-        RAW: (table: PgTable) => relationalSql(table, notDeleted(recipe)),
-      },
-      columns: { tags: true },
-    },
-  );
+  const recipesWithTags = await dbClient
+    .select({ tags: recipe.tags })
+    .from(recipe)
+    .where(notDeleted(recipe));
 
   const tagSet = new Set<string>();
   for (const r of recipesWithTags) {

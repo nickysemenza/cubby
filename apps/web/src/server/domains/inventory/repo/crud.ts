@@ -103,12 +103,11 @@ export const checkUniqueProductDuplicate = async (
   productId: ProductId,
   locationId: LocationId,
 ): Promise<{ productName: string; locationName: string } | null> => {
-  const productData = await getRelationalDb(db).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) => relationalSql(table, eq(product.id, productId)),
-    },
-    columns: { expectedQuantity: true, name: true },
-  });
+  const [productData] = await getDb(db)
+    .select({ expectedQuantity: product.expectedQuantity, name: product.name })
+    .from(product)
+    .where(eq(product.id, productId))
+    .limit(1);
 
   if (productData?.expectedQuantity === 1) {
     const existingEntry = await getRelationalDb(
@@ -477,25 +476,20 @@ const assertInventorySlotAvailable = async (
   },
   hint: string,
 ) => {
-  const occupant = await getRelationalDb(db).query.inventoryEntry.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(inventoryEntry.productId, slot.productId),
-            eq(inventoryEntry.locationId, slot.locationId),
-            eq(inventoryEntry.placement, slot.placement),
-            inventoryOwnershipSlotCondition(slot.ownership),
-            slot.excludeId
-              ? not(eq(inventoryEntry.id, slot.excludeId))
-              : undefined,
-            notDeleted(inventoryEntry),
-          ),
-        ),
-    },
-    columns: { shortcode: true },
-  });
+  const [occupant] = await getDb(db)
+    .select({ shortcode: inventoryEntry.shortcode })
+    .from(inventoryEntry)
+    .where(
+      and(
+        eq(inventoryEntry.productId, slot.productId),
+        eq(inventoryEntry.locationId, slot.locationId),
+        eq(inventoryEntry.placement, slot.placement),
+        inventoryOwnershipSlotCondition(slot.ownership),
+        slot.excludeId ? not(eq(inventoryEntry.id, slot.excludeId)) : undefined,
+        notDeleted(inventoryEntry),
+      ),
+    )
+    .limit(1);
   if (occupant) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -535,15 +529,11 @@ export const updateInventoryEntry = defineMutationWriter({
       locationId: data.locationId,
     });
 
-    const before = await getRelationalDb(db).query.inventoryEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)),
-          ),
-      },
-    });
+    const [before] = await getDb(db)
+      .select()
+      .from(inventoryEntry)
+      .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
+      .limit(1);
 
     if (!before) {
       throw createAppError(

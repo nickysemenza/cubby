@@ -2,22 +2,19 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, inArray } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId as searchTableentityExternalId,
   product as searchTableproduct,
 } from "~/server/db/schema";
 import { product } from "~/server/db/schema";
 import { loadProductPlacementFacts } from "~/server/domains/product/repo/quantity-ledger";
-import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildProductEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
   EmbeddingLoadOptions,
@@ -31,50 +28,36 @@ async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
 ): Promise<SearchableEntityText[]> {
-  const queryConfig = withOptionalLimit(
-    {
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              notDeleted(product),
-              options.ids?.length
-                ? inArray(
-                    product.id,
-                    options.ids.map((id) => parseEntityId("product", id)),
-                  )
-                : undefined,
-            ),
-          ),
-      },
-      extras: {
-        brandName: (table: PgTable) =>
-          relationalSql(
-            table,
-            productBrandNameSql(product.brandId).as("brandName"),
-          ),
-        category: (table: PgTable) =>
-          relationalSql(
-            table,
-            sql<
-              string | null
-            >`${categorySummarySql(sql`${product.categoryId}`)}->>${"name"}`.as(
-              "category",
-            ),
-          ),
-      },
-      columns: {
-        id: true,
-        name: true,
-        model: true,
-        notes: true,
-        aliases: true,
-      },
-    },
-    options.limit,
-  );
-  const rows = await getRelationalDb(db).query.product.findMany(queryConfig);
+  const query = unwrapDb(db)
+    .select({
+      id: product.id,
+      name: product.name,
+      model: product.model,
+      notes: product.notes,
+      aliases: product.aliases,
+      brandName: productBrandNameSql(product.brandId).as("brandName"),
+      category: sql<
+        string | null
+      >`${categorySummarySql(sql`${product.categoryId}`)}->>${"name"}`.as(
+        "category",
+      ),
+    })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        options.ids?.length
+          ? inArray(
+              product.id,
+              options.ids.map((id) => parseEntityId("product", id)),
+            )
+          : undefined,
+      ),
+    )
+    .$dynamic();
+  const rows = await (options.limit === undefined
+    ? query
+    : query.limit(options.limit));
   return rows.map((row) => ({
     entityKind: "product",
     entityId: row.id,
