@@ -1,4 +1,7 @@
+import { z } from "zod";
 import { locationRefOut } from "./location-fields";
 
-/** @public Names a generated native model. */
-export const recommendationLocationTarget = locationRefOut;
+z.globalRegistry.add(locationRefOut, {
+  ...z.globalRegistry.get(locationRefOut),
+  id: "RecommendationLocationTarget",
+});

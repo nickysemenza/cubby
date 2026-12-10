@@ -30,13 +30,14 @@ export const connectedPathNodeSchema = z.object({
 });
 export type ConnectedPathNode = z.infer<typeof connectedPathNodeSchema>;
 
-/** @public Names a generated native model. */
-export const connectedRecordSchema = z.object({
-  target: connectedPathNodeSchema,
-  /** Every distinct witnessed route, shortest first. Includes source and target. */
-  paths: z.array(z.array(connectedPathNodeSchema).min(2)).min(1),
-  shortestHops: z.number().int().positive(),
-});
+const connectedRecordSchema = z
+  .object({
+    target: connectedPathNodeSchema,
+    /** Every distinct witnessed route, shortest first. Includes source and target. */
+    paths: z.array(z.array(connectedPathNodeSchema).min(2)).min(1),
+    shortestHops: z.number().int().positive(),
+  })
+  .meta({ id: "ConnectedRecord" });
 export const connectedRecordsOutputSchema = z.object({
   targetEntity: entitySchema,
   totalCount: z.number().int().nonnegative(),
@@ -59,7 +60,6 @@ export type ConnectedRecordsPreviewInput = z.input<
 
 /**
  * Every curated connected view of one record in manifest order, first rows only.
- * @public Names a generated native model.
  */
 export const connectedRecordsPreviewOutputSchema = z.object({
   views: z.array(

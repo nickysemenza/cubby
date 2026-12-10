@@ -2,7 +2,7 @@ import { z } from "zod";
 import { deviceInstallBundle, devicePlatform } from "./device-fields";
 import { deviceInstallShortcode, deviceShortcode } from "./identifiers";
 
-/** @public Register or refresh this app installation and attach it to its Device. */
+/** Register or refresh this app installation and attach it to its Device. */
 export const deviceRegisterInput = z.object({
   installationId: z.string().trim().min(1),
   name: z.string().trim().min(1),
@@ -15,7 +15,7 @@ export const deviceRegisterInput = z.object({
   appleIntelligenceAvailable: z.boolean().nullable().optional(),
 });
 
-/** @public The Device and DeviceInstall identities produced by `device.register`. */
+/** The Device and DeviceInstall identities produced by `device.register`. */
 export const deviceRegisterOutput = z.object({
   deviceId: deviceShortcode,
   deviceInstallId: deviceInstallShortcode,
@@ -24,14 +24,14 @@ export const deviceRegisterOutput = z.object({
   remotePaused: z.boolean(),
 });
 
-/** @public Pause or resume background work on every live install of a Device. */
+/** Pause or resume background work on every live install of a Device. */
 export const deviceSetAllPausedInput = z.object({
   deviceId: deviceShortcode,
   remotePaused: z.boolean(),
 });
 export type DeviceSetAllPausedInput = z.infer<typeof deviceSetAllPausedInput>;
 
-/** @public Summary of how many live installs had their paused state updated. */
+/** Summary of how many live installs had their paused state updated. */
 export const deviceSetAllPausedOutput = z.object({
   deviceId: deviceShortcode,
   remotePaused: z.boolean(),

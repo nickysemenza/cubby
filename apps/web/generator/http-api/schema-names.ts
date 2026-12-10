@@ -155,7 +155,54 @@ export async function registerSchemaNames(
     named.set(id, schema);
     owners.set(schema, source);
   };
+  const claimRegistryIds = () => {
+    for (const [id, schema] of z.globalRegistry._idmap) {
+      if (schema instanceof z.ZodType && !owners.has(schema)) {
+        claim(id, schema, "explicit .meta({ id })");
+      }
+    }
+  };
+  let claimedPackageIds = false;
+  const webPrefix = new URL(".", srcUrl).href;
   for (const { specifier, qualifier } of schemaModules(srcUrl)) {
+    if (!claimedPackageIds && specifier.startsWith(webPrefix)) {
+      claimRegistryIds();
+      claimedPackageIds = true;
+    }
+    const entityMatch =
+      /\/packages\/schemas\/src\/generated\/entities\/([^/]+)\.gen\.ts$/u.exec(
+        specifier,
+      );
+    if (entityMatch?.[1]) {
+      const entityKey = entityMatch[1];
+      const envUrl = new URL(
+        `../../../packages/schemas/src/generated/entity-field-envelopes.${entityKey}.gen.ts`,
+        srcUrl,
+      ).href;
+      const envMod: Record<string, unknown> = await import(envUrl);
+      const schemas = envMod[`${entityKey}FieldEnvelopeSchemas`];
+      if (schemas && typeof schemas === "object") {
+        const entries = Object.values(schemas)
+          .filter(
+            (value): value is z.ZodType =>
+              value instanceof z.ZodType && !owners.has(value),
+          )
+          .map((value) => ({
+            value,
+            explicit: z.globalRegistry.get(value)?.id,
+          }))
+          .filter(
+            (entry): entry is { value: z.ZodType; explicit: string } =>
+              entry.explicit !== undefined,
+          )
+          .sort((a, b) =>
+            a.explicit < b.explicit ? -1 : a.explicit > b.explicit ? 1 : 0,
+          );
+        for (const { value, explicit } of entries) {
+          claim(explicit, value, `${envUrl}#${explicit}`);
+        }
+      }
+    }
     const module: object = await import(specifier);
     // ESM namespaces list their exports in sorted order, so first-wins is
     // deterministic across runs.
@@ -168,11 +215,15 @@ export async function registerSchemaNames(
         continue;
       }
       const bare = pascal(exportName);
-      const id = named.has(bare) ? `${qualifier}${bare}` : bare;
+      const id =
+        named.has(bare) || z.globalRegistry._idmap.has(bare)
+          ? `${qualifier}${bare}`
+          : bare;
       claim(id, value, source);
       z.globalRegistry.add(value, { ...z.globalRegistry.get(value), id });
     }
   }
+  claimRegistryIds();
   const { listEntities, getEntityListItemSchema } = await import(
     new URL("server/entity-reads/list-contracts.ts", srcUrl).href
   );

@@ -40,13 +40,13 @@ import { productFindOrCreateByCodeInput } from "./product";
  * Without this variant, enabling QR would read Cubby's own product labels and
  * then reject them. A raw `scan` (inherited from the product input) is
  * classified server-side into one of the other three.
- *
- * @public Names a generated native model.
  */
-export const scanAtLocationCode = z.union([
-  productFindOrCreateByCodeInput,
-  z.object({ kind: z.literal("product"), value: productShortcode }),
-]);
+const scanAtLocationCode = z
+  .union([
+    productFindOrCreateByCodeInput,
+    z.object({ kind: z.literal("product"), value: productShortcode }),
+  ])
+  .meta({ id: "ScanAtLocationCode" });
 export type ScanAtLocationCode = z.infer<typeof scanAtLocationCode>;
 
 export const scanAtLocationInput = z.object({
@@ -95,13 +95,14 @@ export type ResolveScanStraysInput = z.infer<typeof resolveScanStraysInput>;
  * Why a queued stray did not move. Structured, not prose, so a caller can
  * branch on it — `message` carries the sentence. Same split as
  * `describeToolError`'s `{code, reason, message}`.
- * @public Names a generated native model.
  */
-export const scanStraySkipReason = z.enum([
-  /** The source row is gone: a prior move in this batch consumed it. */
-  "already-moved",
-  "already-here",
-]);
+const scanStraySkipReason = z
+  .enum([
+    /** The source row is gone: a prior move in this batch consumed it. */
+    "already-moved",
+    "already-here",
+  ])
+  .meta({ id: "ScanStraySkipReason" });
 
 export const resolveScanStraysOut = z.object({
   moved: z.number().int().nonnegative(),
@@ -110,7 +111,6 @@ export const resolveScanStraysOut = z.object({
    * existing destination row HARD-deletes its source, so by commit time a
    * queued id can legitimately no longer exist — and one stale row is no
    * reason to strand the other fifty.
-   * @public Names a generated native model.
    */
   skipped: z.array(
     z.object({

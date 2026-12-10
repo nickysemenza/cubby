@@ -1,3 +1,4 @@
+import { pascalCase } from "@cubby/shared/text-case";
 import { z } from "zod";
 import {
   generatedHeader,
@@ -11,6 +12,7 @@ import {
   type CompiledEntity,
   type EntityArtifacts,
 } from "../declarations.ts";
+import { entityContractName } from "../contracts.ts";
 import { renderEmbeddedField } from "./embedded-field.ts";
 
 /** The declaration owns whether a field needs assignment or derivation facts. */
@@ -364,6 +366,7 @@ export const renderFieldEnvelopeArtifacts = (
                 name: "envelopeSpec",
                 exported: false,
                 value: {
+                  name: pascalCase(entityContractName(entity.key)),
                   output: tsReference("outputRead"),
                   list: tsReference("listRead"),
                   detail: tsReference("detailRead"),
@@ -504,7 +507,7 @@ export const renderFieldEnvelopeArtifacts = (
               .join("\n") +
             "\n" +
             'import { withFieldEnvelopes } from "../field-envelope";\n' +
-            'import { withEntityListMedia, withEntityDetailMedia } from "../entity-read-media";\n' +
+            'import { withEntityListMedia, withEntityDetailMedia, nameFieldEnvelopeSchemas } from "../entity-read-media";\n' +
             (usesZod ? 'import { z } from "zod";\n' : "") +
             nestedTargets
               .filter((target) => target !== entity.key)
@@ -515,14 +518,14 @@ export const renderFieldEnvelopeArtifacts = (
               .join("") +
             nestedSource +
             `const fields = ${name}FieldEnvelopeFields;\n\n` +
-            `export const ${name}FieldEnvelopeSchemas = {\n` +
+            `export const ${name}FieldEnvelopeSchemas = nameFieldEnvelopeSchemas(${JSON.stringify(pascalCase(entityContractName(entity.key)))}, {\n` +
             `  output: withFieldEnvelopes(${embedded("output")}, fields, ${name}PublicReadFields),\n` +
             `  list: withFieldEnvelopes(withEntityListMedia(${embedded("list")}), fields, ${name}PublicReadFields),\n` +
             `  detail: ${recursiveProjections.has("detail") ? "withEntityDetailMedia(detailEnvelopeRead).omit({displayImages:true})" : `withFieldEnvelopes(withEntityDetailMedia(${embedded("detail")}), fields, ${name}PublicReadFields)`},\n` +
             `  mcpOutput: withFieldEnvelopes(${embedded("mcpOutput")}, fields, ${name}PublicReadFields),\n` +
             `  mcpList: withFieldEnvelopes(withEntityListMedia(${embedded("mcpList")}), fields, ${name}PublicReadFields),\n` +
             `  mcpDetail: ${recursiveProjections.has("mcpDetail") ? "withEntityDetailMedia(mcpDetailEnvelopeRead).omit({displayImages:true})" : `withFieldEnvelopes(withEntityDetailMedia(${embedded("mcpDetail")}), fields, ${name}PublicReadFields)`},\n` +
-            "};\n",
+            "});\n",
         ),
       },
     ];

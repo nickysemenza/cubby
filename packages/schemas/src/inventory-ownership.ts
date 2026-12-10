@@ -22,8 +22,11 @@ export const inventoryOwnershipModeValues = ["inherit", "explicit"] as const;
 export const inventoryOwnershipMode = z.enum(inventoryOwnershipModeValues);
 export type InventoryOwnershipMode = z.infer<typeof inventoryOwnershipMode>;
 
-/** @public Names a generated native model. */
-export const inventoryOwner = ledgerPartyPersonSummary;
+const inventoryOwner = ledgerPartyPersonSummary;
+z.globalRegistry.add(inventoryOwner, {
+  ...z.globalRegistry.get(inventoryOwner),
+  id: "InventoryOwner",
+});
 
 const inventoryOwnershipSourceValues = [
   "explicit",
@@ -33,15 +36,17 @@ const inventoryOwnershipSourceValues = [
   "inherited_payment_account",
   "unresolved",
 ] as const;
-/** @public Names a generated native model. */
-export const inventoryOwnershipSource = z.enum(inventoryOwnershipSourceValues);
+const inventoryOwnershipSource = z
+  .enum(inventoryOwnershipSourceValues)
+  .meta({ id: "InventoryOwnershipSource" });
 
-/** @public Names a generated native model. */
-export const inventoryOwnershipEvidence = z.object({
-  purchaseId: purchaseShortcode.nullable(),
-  expenseIds: z.array(expenseShortcode),
-  acquisitionKey: z.string().nullable(),
-});
+const inventoryOwnershipEvidence = z
+  .object({
+    purchaseId: purchaseShortcode.nullable(),
+    expenseIds: z.array(expenseShortcode),
+    acquisitionKey: z.string().nullable(),
+  })
+  .meta({ id: "InventoryOwnershipEvidence" });
 
 /**
  * The resolved value and its trace are one value so a consumer cannot render

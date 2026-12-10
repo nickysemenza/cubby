@@ -25,15 +25,16 @@ const needsYouActionKindSchema = z.enum([
 
 /**
  * One entity pill shown on a Needs you question card.
- * @public Names a generated native model (`NeedsYouEntityRef`).
  */
-export const needsYouEntityRefSchema = z.strictObject({
-  entity: shortcodeEntitySchema,
-  id: anyShortcodeSchema(shortcodeEntities),
-  label: z.string().nullable().optional(),
-  qualifier: z.string().nullable().optional(),
-  fact: z.string().nullable().optional(),
-});
+const needsYouEntityRefSchema = z
+  .strictObject({
+    entity: shortcodeEntitySchema,
+    id: anyShortcodeSchema(shortcodeEntities),
+    label: z.string().nullable().optional(),
+    qualifier: z.string().nullable().optional(),
+    fact: z.string().nullable().optional(),
+  })
+  .meta({ id: "NeedsYouEntityRef" });
 export type NeedsYouEntityRef = z.infer<typeof needsYouEntityRefSchema>;
 
 /** One clickable answer button on a Needs you question card. */

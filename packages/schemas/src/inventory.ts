@@ -73,9 +73,12 @@ export const inventoryDisplayName = ({
   locationName?: string | null;
 }): string => (locationName ? `${productName} · ${locationName}` : productName);
 
-/** @public Names a generated native model. */
-export const inventoryDetailProductOut =
+const inventoryDetailProductOut =
   inventoryWithLocationAndProductOut.shape.product;
+z.globalRegistry.add(inventoryDetailProductOut, {
+  ...z.globalRegistry.get(inventoryDetailProductOut),
+  id: "InventoryDetailProductOut",
+});
 
 const inventoryWithLocationAndProductListOut = z.array(
   inventoryWithLocationAndProductOut,
@@ -200,21 +203,22 @@ export const inventoryReceivingContextInput = z.object({
  * relocates (`fromLocationId` is the shelf it cannot move to). `add`: the
  * chosen shelf already holds the Product, so top up that entry in its unit.
  * `create`: a new entry at the chosen shelf.
- * @public Names a generated native model.
  */
-export const inventoryReceivingPlan = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("move"),
-    entryId: inventoryShortcode,
-    fromLocationId: locationShortcode,
-  }),
-  z.object({
-    kind: z.literal("add"),
-    entryId: inventoryShortcode,
-    unit: z.string(),
-  }),
-  z.object({ kind: z.literal("create") }),
-]);
+const inventoryReceivingPlan = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("move"),
+      entryId: inventoryShortcode,
+      fromLocationId: locationShortcode,
+    }),
+    z.object({
+      kind: z.literal("add"),
+      entryId: inventoryShortcode,
+      unit: z.string(),
+    }),
+    z.object({ kind: z.literal("create") }),
+  ])
+  .meta({ id: "InventoryReceivingPlan" });
 export const inventoryReceivingStockOut = withFieldEnvelopes(
   rawReceivingInventoryStock,
   inventoryFieldEnvelopeFields,
@@ -332,23 +336,30 @@ export const moveInventoryEntriesPayload = z.object({
 // `verify` = confirmed present as-is; `adjust` = present at a corrected count;
 // `remove` = not here, soft-delete it; `relocate` = move the full row to the
 // selected location (merging with an existing same-product row when needed).
-/** @public Names a generated native model. */
-export const inventorySessionResolution = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("verify"), inventoryEntryId: inventoryShortcode }),
-  z.object({
-    kind: z.literal("adjust"),
-    inventoryEntryId: inventoryShortcode,
-    // positiveAmount (not amount): a recount to zero is a Remove, not an
-    // adjust — this keeps the value > 0 invariant every other write enforces.
-    amount: positiveAmount,
-  }),
-  z.object({ kind: z.literal("remove"), inventoryEntryId: inventoryShortcode }),
-  z.object({
-    kind: z.literal("relocate"),
-    inventoryEntryId: inventoryShortcode,
-    targetLocationId: locationShortcode,
-  }),
-]);
+const inventorySessionResolution = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("verify"),
+      inventoryEntryId: inventoryShortcode,
+    }),
+    z.object({
+      kind: z.literal("adjust"),
+      inventoryEntryId: inventoryShortcode,
+      // positiveAmount (not amount): a recount to zero is a Remove, not an
+      // adjust — this keeps the value > 0 invariant every other write enforces.
+      amount: positiveAmount,
+    }),
+    z.object({
+      kind: z.literal("remove"),
+      inventoryEntryId: inventoryShortcode,
+    }),
+    z.object({
+      kind: z.literal("relocate"),
+      inventoryEntryId: inventoryShortcode,
+      targetLocationId: locationShortcode,
+    }),
+  ])
+  .meta({ id: "InventorySessionResolution" });
 
 // Commit a location's recount as one atomic diff and stamp `lastBulkInventory`.
 // The expected-id set and row snapshot timestamp are a compare-and-swap guard: a bin

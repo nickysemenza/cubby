@@ -54,8 +54,6 @@ export const recipeTopLevel = withFieldEnvelopes(
 // line, parser-derived modifier) and amounts so ingredient/product detail pages
 // can show usage and surface parser drift.
 export { type RecipeUsage } from "./recipe-fields";
-/** @public Names a generated native model. */
-export { recipeUsageOut } from "./recipe-fields";
 const recipeSectionOut =
   recipeFieldEnvelopeSchemas.output.shape.sections.element;
 export const sectionIngredientOut = recipeSectionOut.shape.ingredients.element;

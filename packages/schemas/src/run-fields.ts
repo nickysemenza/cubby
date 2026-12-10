@@ -155,7 +155,6 @@ export const runWorkClass = (run: {
 /**
  * The AI-written summary of a Run that ended: what it did and what is left
  * for a member, the model that wrote it, and when.
- * @public Names a generated native model.
  */
 export const runAiSummary = z
   .object({
@@ -363,35 +362,30 @@ type ResearchObjectivesRunInput = z.infer<typeof researchObjectivesRunInput>;
  * import's order ids, a backfill's range, or how many charges a charge run
  * carries, or a retained mail source count. Source, mail-event and hunt ids
  * are private and never cross it.
- * @public Names a generated native model.
  */
-export const runRestartOrderMailInput = z
+const runRestartOrderMailInput = z
   .object({
     kind: z.literal("order_mail_import"),
     orderIds: z.array(z.string()),
   })
   .meta({ id: "RunRestartOrderMailInput" });
-/** @public Names a generated native model. */
-export const runRestartOrderBackfillInput = z
+const runRestartOrderBackfillInput = z
   .object({
     kind: z.literal("order_backfill"),
     from: z.iso.date(),
     to: z.iso.date(),
   })
   .meta({ id: "RunRestartOrderBackfillInput" });
-/** @public Names a generated native model. */
-export const runRestartChargeHuntsInput = z
+const runRestartChargeHuntsInput = z
   .object({
     kind: z.literal("charge_hunts"),
     chargeCount: z.number().int().positive(),
   })
   .meta({ id: "RunRestartChargeHuntsInput" });
-/** @public Names a generated native model. */
-export const runRestartVendorPurchasesInput = researchObjective.options[0]
+const runRestartVendorPurchasesInput = researchObjective.options[0]
   .extend({ vendorId: z.string().min(1) })
   .meta({ id: "RunRestartVendorPurchasesInput" });
-/** @public Names a generated native model. */
-export const runRestartMailResearchInput = mailResearchRunInput
+const runRestartMailResearchInput = mailResearchRunInput
   .pick({ kind: true })
   .extend({
     sourceCount: z.number().int().min(1).max(MAIL_RUN_ROSTER_LIMIT),

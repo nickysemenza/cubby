@@ -100,12 +100,6 @@
       "project": ["src/**/*.ts!"]
     }
   },
-  "ignoreIssues": {
-    // Generated package modules publish whole declaration sets; their
-    // generator owns pruning, not the entry-export check.
-    "packages/schemas/src/generated/**": ["exports", "types"],
-    "packages/shared/src/generated/**": ["exports", "types"]
-  },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.
   "ignoreBinaries": ["container", "screencapture", "wasm-pack"],

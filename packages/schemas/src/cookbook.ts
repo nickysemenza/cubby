@@ -49,12 +49,11 @@ const cookbookRecipeRefSchema = passthrough({
 });
 
 // The v2 `ingredient::Ingredient` structured reading emitted by `cookbook`.
-/** @public Names a generated native model. */
-export const parsedAmountSchema = passthrough({
+const parsedAmountSchema = passthrough({
   unit: z.string(),
   value: z.number(),
   upper_value: z.number().nullable().optional(),
-});
+}).meta({ id: "ParsedAmount" });
 
 const parsedQuantityTermSchema = passthrough({
   measure: parsedAmountSchema,
@@ -116,8 +115,7 @@ const parsedNotesSchema = passthrough({
   alternate_items: z.boolean().optional(),
 });
 
-/** @public Names a generated native model. */
-export const parsedIngredientSchema = passthrough({
+const parsedIngredientSchema = passthrough({
   parser_version: z.string().optional(),
   raw: z.string().optional(),
   items: z.array(parsedIngredientItemSchema),
@@ -129,7 +127,7 @@ export const parsedIngredientSchema = passthrough({
   density_qualifier: densityQualifier.nullable().optional(),
   sub_recipe_hint: parsedSubRecipeHintSchema.nullable().optional(),
   parse_notes: parsedNotesSchema.optional(),
-});
+}).meta({ id: "ParsedIngredient" });
 
 const cookbookIngredientLineSchema = passthrough({
   raw: z.string(),

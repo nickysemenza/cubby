@@ -18,7 +18,6 @@ export type EntityImageCoverMode = z.infer<typeof entityImageCoverMode>;
  * One displayable image of a list or detail row. `id` is the image's public
  * shortcode; `url` is the public R2 original URL. Optional provenance and
  * capture fields allow clients to layer soft metadata without extra round trips.
- * @public Names a generated native model.
  */
 export const displayImageSummary = z.object({
   id: imageShortcode,
@@ -47,7 +46,6 @@ export const displayImagesField = z.array(displayImageSummary);
 /**
  * Explicit list projection: canonical first image, gallery count (own +
  * subject-evidence only), and active cover mode.
- * @public Names a generated native model.
  */
 export const displayCoverField = z.object({
   image: displayImageSummary.nullable(),

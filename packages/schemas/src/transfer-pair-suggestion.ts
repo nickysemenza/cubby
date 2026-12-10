@@ -13,13 +13,10 @@ import {
  * Where a leg's money is recorded: an existing FinancialTransaction, an
  * unmatched statement charge the apply creates, or a hand-entered cash leg
  * the apply creates on the owner's one cash account.
- * @public Names a generated native model.
  */
-export const transferPairLegOrigin = z.enum([
-  "transaction",
-  "statement",
-  "cash",
-]);
+const transferPairLegOrigin = z
+  .enum(["transaction", "statement", "cash"])
+  .meta({ id: "TransferPairLegOrigin" });
 
 /**
  * The declared Decision reading of one leg's descriptor in its pair: whether
@@ -31,53 +28,58 @@ const transferPairMovementChoices = [
   "payment",
   "insufficient_evidence",
 ] as const;
-/** @public Names a generated native model. */
-export const transferPairMovementLabel = z.object({
-  choice: z.enum(transferPairMovementChoices),
-  confidence: z.enum(["low", "medium", "high"]),
-  model: z.string(),
-});
+const transferPairMovementLabel = z
+  .object({
+    choice: z.enum(transferPairMovementChoices),
+    confidence: z.enum(["low", "medium", "high"]),
+    model: z.string(),
+  })
+  .meta({ id: "TransferPairMovementLabel" });
 
 /**
  * `explicit` only from a high-confidence `account_move` label. A recorded
  * transfer kind or a provider transfer category alone stays `weak`: a cashed
  * check the provider filed under Transfer must never pair clean.
- * @public Names a generated native model.
  */
-export const transferPairMovement = z.enum(["explicit", "weak"]);
+const transferPairMovement = z
+  .enum(["explicit", "weak"])
+  .meta({ id: "TransferPairMovement" });
 
 /**
  * Recorded and provider values that retrieved the leg; they never make it explicit.
- * @public Names a generated native model.
  */
-export const transferPairLegSignals = z.object({
-  /** The recorded kind, or the provider-category rule's kind for a charge. */
-  kind: financialTransactionKind.nullable(),
-  providerCategory: z.string().nullable(),
-});
+const transferPairLegSignals = z
+  .object({
+    /** The recorded kind, or the provider-category rule's kind for a charge. */
+    kind: financialTransactionKind.nullable(),
+    providerCategory: z.string().nullable(),
+  })
+  .meta({ id: "TransferPairLegSignals" });
 
 /**
  * One provider charge: all observations of it share this identity.
- * @public Names a generated native model.
  */
-export const transferPairCharge = z.object({
-  source: z.string().min(1),
-  chargeKey: z.string().min(1),
-});
+const transferPairCharge = z
+  .object({
+    source: z.string().min(1),
+    chargeKey: z.string().min(1),
+  })
+  .meta({ id: "TransferPairCharge" });
 
 /**
  * Another unresolved record on the leg's account with the same amount near
  * its date: possibly this money again from an overlapping export. It blocks a
  * clean pair, and on a statement leg blocks creating it, until the statement
  * suggestions resolve it.
- * @public Names a generated native model.
  */
-export const transferPairOverlap = z.object({
-  transactionId: financialTransactionShortcode.nullable(),
-  charge: transferPairCharge.nullable(),
-  date: plainDate,
-  description: z.string().nullable(),
-});
+const transferPairOverlap = z
+  .object({
+    transactionId: financialTransactionShortcode.nullable(),
+    charge: transferPairCharge.nullable(),
+    date: plainDate,
+    description: z.string().nullable(),
+  })
+  .meta({ id: "TransferPairOverlap" });
 
 const transferPairOwner = ledgerPartyRefOut;
 
@@ -111,38 +113,40 @@ export type TransferPairLeg = z.infer<typeof transferPairLeg>;
 
 /**
  * Another candidate for one side, counted for uniqueness even when weak.
- * @public Names a generated native model.
  */
-export const transferPairCompetitor = z.object({
-  /** The pair's leg this candidate competes for the opposite of. */
-  against: z.enum(["outflow", "inflow"]),
-  leg: transferPairLeg.pick({
-    key: true,
-    origin: true,
-    accountId: true,
-    accountName: true,
-    transactionId: true,
-    amount: true,
-    date: true,
-    description: true,
-    movement: true,
-  }),
-  dateGapDays: z.number().int().nonnegative(),
-});
+const transferPairCompetitor = z
+  .object({
+    /** The pair's leg this candidate competes for the opposite of. */
+    against: z.enum(["outflow", "inflow"]),
+    leg: transferPairLeg.pick({
+      key: true,
+      origin: true,
+      accountId: true,
+      accountName: true,
+      transactionId: true,
+      amount: true,
+      date: true,
+      description: true,
+      movement: true,
+    }),
+    dateGapDays: z.number().int().nonnegative(),
+  })
+  .meta({ id: "TransferPairCompetitor" });
 
 /**
  * Why a pair is not clean; every entry is something a member reviews.
- * @public Names a generated native model.
  */
-export const transferPairBlocker = z.enum([
-  "competing_candidates",
-  "date_gap",
-  "owner_missing",
-  "owners_differ",
-  "weak_movement",
-  "unresolved_overlap",
-  "cash_leg_missing",
-]);
+const transferPairBlocker = z
+  .enum([
+    "competing_candidates",
+    "date_gap",
+    "owner_missing",
+    "owners_differ",
+    "weak_movement",
+    "unresolved_overlap",
+    "cash_leg_missing",
+  ])
+  .meta({ id: "TransferPairBlocker" });
 export type TransferPairBlocker = z.infer<typeof transferPairBlocker>;
 
 export const transferPairJudgment = z.object({

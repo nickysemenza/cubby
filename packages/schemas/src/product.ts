@@ -867,5 +867,4 @@ export const productMergeSummaryOut = z.object({
   carriedFields: z.array(z.string()),
 });
 
-/** @public Read through `import()` type queries. */
 export type { ProductPrimaryPlacement } from "./product-read-fields";

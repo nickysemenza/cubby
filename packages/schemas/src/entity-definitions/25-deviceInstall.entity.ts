@@ -46,8 +46,7 @@ const bundleOptions = [
   },
 ] as const;
 
-/** @public The shortcode registry generator parses this module's `definition` and `readSchemas`. */
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "deviceInstall",
   edges: [
     fkEdge({
@@ -559,3 +558,5 @@ export default defineEntity(
   }),
   readSchemas,
 );
+
+export { definition };

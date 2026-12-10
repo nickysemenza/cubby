@@ -623,16 +623,9 @@ export const renderEntityMetadataArtifacts = (
           ),
         },
         ...(
-          [
-            "auditable",
-            "hasImages",
-            "displayImages",
-            "searchable",
-            "embeddable",
-            "countable",
-          ] as const
+          ["auditable", "searchable", "embeddable", "countable"] as const
         ).map((trait) => ({
-          name: `${trait === "hasImages" ? "image" : trait === "displayImages" ? "displayImage" : trait}Entities`,
+          name: `${trait}Entities`,
           value: entities
             .filter(({ descriptor }) => descriptor[trait] === true)
             .map(({ key }) => key),
@@ -683,32 +676,17 @@ export const renderEntityMetadataArtifacts = (
     }),
     artifact("packages/schemas/src/generated/entity-summary.gen.ts", {
       imports: projection("summary").imports,
-      consts: [
-        ...projection("summary").consts,
-        {
-          name: "entityReadDependents",
-          value: entityReadDependents(entities),
-        },
-      ],
+      consts: [...projection("summary").consts],
       exports: [
         {
           from: "../entity-summary-types",
           typeOnly: true,
-          names: ["EntityNames", "EntitySummary", "DetailSlotId", "ListSlotId"],
-        },
-        {
-          from: "../entity-definitions/definition",
-          names: ["WAYFINDING_DOMAINS", "WAYFINDING_DOMAIN_PRESENTATION"],
+          names: ["EntitySummary", "DetailSlotId", "ListSlotId"],
         },
         {
           from: "../entity-definitions/definition",
           typeOnly: true,
-          names: [
-            "CompiledEntityPresentation as EntityPresentation",
-            "EntityDetailSection",
-            "EntityListView",
-            "WayfindingDomain",
-          ],
+          names: ["EntityListView", "WayfindingDomain"],
         },
         {
           from: "@cubby/shared/entity-keys",
@@ -737,8 +715,6 @@ export const renderEntityMetadataArtifacts = (
           from: "../entity-projection-types",
           typeOnly: true,
           names: [
-            "GeneratedEntityFieldKind",
-            "GeneratedEntityFieldControlKind",
             "GeneratedEntityFieldModel",
             "GeneratedEntityFieldProvenance",
           ],
@@ -1044,6 +1020,7 @@ export const renderEntityMetadataArtifacts = (
         },
         {
           name: "listTermKeys",
+          exported: false,
           value: [
             ...new Set(
               entities.flatMap(({ listFields }) =>
@@ -1077,11 +1054,9 @@ export const renderEntityMetadataArtifacts = (
           names: [
             "GeneratedListField",
             "GeneratedRowSet",
-            "GeneratedChain",
             "GeneratedChainRung",
             "GeneratedInherit",
             "GeneratedGroupChoice",
-            "GeneratedListScope",
           ],
         },
       ],

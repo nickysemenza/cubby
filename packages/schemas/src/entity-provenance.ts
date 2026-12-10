@@ -6,164 +6,150 @@ import { entityRefSchema, entitySchema } from "./entity-core";
  * Influence ring tier for Option A (Concentric Influence Rings).
  * Ordered from highest human authority to lowest derived fallback.
  */
-/** @public Names a generated native model. */
-export const provenanceLayerTier = z.enum([
-  "member_override",
-  "primary_evidence",
-  "bank_settlement",
-  "derived_rule",
-]);
+const provenanceLayerTier = z
+  .enum([
+    "member_override",
+    "primary_evidence",
+    "bank_settlement",
+    "derived_rule",
+  ])
+  .meta({ id: "ProvenanceLayerTier" });
 export type ProvenanceLayerTier = z.infer<typeof provenanceLayerTier>;
 
 /**
  * Interactive layer chip key for Option C (Layer-Peel X-Ray).
  */
-/** @public Names a generated native model. */
-export const provenanceLayerKey = z.enum([
-  "manual",
-  "photo",
-  "order",
-  "bank",
-  "policy",
-]);
+const provenanceLayerKey = z
+  .enum(["manual", "photo", "order", "bank", "policy"])
+  .meta({ id: "ProvenanceLayerKey" });
 export type ProvenanceLayerKey = z.infer<typeof provenanceLayerKey>;
 
 /**
  * Distinct human/household attribution roles layered across purchases, spend, and stock.
  */
-/** @public Names a generated native model. */
-export const provenanceRoleKind = z.enum([
-  "purchaser",
-  "funder",
-  "beneficiary",
-  "physical_owner",
-]);
+const provenanceRoleKind = z
+  .enum(["purchaser", "funder", "beneficiary", "physical_owner"])
+  .meta({ id: "ProvenanceRoleKind" });
 
-/** @public Names a generated native model. */
-export const provenanceFactState = z.enum([
-  "resolved",
-  "mixed",
-  "unset",
-  "blocked",
-]);
+const provenanceFactState = z
+  .enum(["resolved", "mixed", "unset", "blocked"])
+  .meta({ id: "ProvenanceFactState" });
 
-/** @public Names a generated native model. */
-export const provenanceRoleState = z.enum([
-  "resolved",
-  "mixed",
-  "household",
-  "unset",
-  "blocked",
-]);
+const provenanceRoleState = z
+  .enum(["resolved", "mixed", "household", "unset", "blocked"])
+  .meta({ id: "ProvenanceRoleState" });
 
-/** @public Names a generated native model. */
-export const provenanceCandidateStatus = z.enum([
-  "won",
-  "overridden",
-  "fallback",
-  "blocked",
-  "unset",
-]);
+const provenanceCandidateStatus = z
+  .enum(["won", "overridden", "fallback", "blocked", "unset"])
+  .meta({ id: "ProvenanceCandidateStatus" });
 
-/** @public Names a generated native model. */
-export const provenanceSourceBadge = z.object({
-  label: z.string(),
-  tier: provenanceLayerTier,
-  layerKey: provenanceLayerKey,
-  entityRef: entityRefSchema.nullable(),
-  evidenceRef: z.string().nullable(),
-});
+const provenanceSourceBadge = z
+  .object({
+    label: z.string(),
+    tier: provenanceLayerTier,
+    layerKey: provenanceLayerKey,
+    entityRef: entityRefSchema.nullable(),
+    evidenceRef: z.string().nullable(),
+  })
+  .meta({ id: "ProvenanceSourceBadge" });
 export type ProvenanceSourceBadge = z.infer<typeof provenanceSourceBadge>;
 
-/** @public Names a generated native model. */
-export const provenanceTierRing = z.object({
-  tier: provenanceLayerTier,
-  label: z.string(),
-  winningCount: z.number().int().nonnegative(),
-  fallbackCount: z.number().int().nonnegative(),
-  weight: z.number().min(0).max(1),
-  sourceCount: z.number().int().nonnegative(),
-  sampleSources: z.array(provenanceSourceBadge),
-});
+const provenanceTierRing = z
+  .object({
+    tier: provenanceLayerTier,
+    label: z.string(),
+    winningCount: z.number().int().nonnegative(),
+    fallbackCount: z.number().int().nonnegative(),
+    weight: z.number().min(0).max(1),
+    sourceCount: z.number().int().nonnegative(),
+    sampleSources: z.array(provenanceSourceBadge),
+  })
+  .meta({ id: "ProvenanceTierRing" });
 export type ProvenanceTierRing = z.infer<typeof provenanceTierRing>;
 
-/** @public Names a generated native model. */
-export const provenanceLayerChip = z.object({
-  key: provenanceLayerKey,
-  tier: provenanceLayerTier,
-  label: z.string(),
-  activeCount: z.number().int().nonnegative(),
-  fallbackCount: z.number().int().nonnegative(),
-});
+const provenanceLayerChip = z
+  .object({
+    key: provenanceLayerKey,
+    tier: provenanceLayerTier,
+    label: z.string(),
+    activeCount: z.number().int().nonnegative(),
+    fallbackCount: z.number().int().nonnegative(),
+  })
+  .meta({ id: "ProvenanceLayerChip" });
 export type ProvenanceLayerChip = z.infer<typeof provenanceLayerChip>;
 
-/** @public Names a generated native model. */
-export const provenancePartyShare = z.object({
-  partyRef: entityRefSchema.nullable(),
-  partyName: z.string(),
-  sharePercent: z.number().min(0).max(100),
-  amountMinor: z.number().int().nullable(),
-});
+const provenancePartyShare = z
+  .object({
+    partyRef: entityRefSchema.nullable(),
+    partyName: z.string(),
+    sharePercent: z.number().min(0).max(100),
+    amountMinor: z.number().int().nullable(),
+  })
+  .meta({ id: "ProvenancePartyShare" });
 export type ProvenancePartyShare = z.infer<typeof provenancePartyShare>;
 
-/** @public Names a generated native model. */
-export const provenanceRoleAttribution = z.object({
-  role: provenanceRoleKind,
-  label: z.string(),
-  summary: z.string(),
-  state: provenanceRoleState,
-  tier: provenanceLayerTier,
-  layerKey: provenanceLayerKey,
-  sourceLabel: z.string().nullable(),
-  sourceRef: entityRefSchema.nullable(),
-  whyField: z.string().nullable(),
-  shares: z.array(provenancePartyShare),
-});
+const provenanceRoleAttribution = z
+  .object({
+    role: provenanceRoleKind,
+    label: z.string(),
+    summary: z.string(),
+    state: provenanceRoleState,
+    tier: provenanceLayerTier,
+    layerKey: provenanceLayerKey,
+    sourceLabel: z.string().nullable(),
+    sourceRef: entityRefSchema.nullable(),
+    whyField: z.string().nullable(),
+    shares: z.array(provenancePartyShare),
+  })
+  .meta({ id: "ProvenanceRoleAttribution" });
 export type ProvenanceRoleAttribution = z.infer<
   typeof provenanceRoleAttribution
 >;
 
-/** @public Names a generated native model. */
-export const provenanceFactCandidate = z.object({
-  id: z.string(),
-  layerKey: provenanceLayerKey,
-  tier: provenanceLayerTier,
-  sourceLabel: z.string(),
-  value: z.string(),
-  status: provenanceCandidateStatus,
-  reason: z.string().nullable(),
-  entityRef: entityRefSchema.nullable(),
-  evidenceRef: z.string().nullable(),
-  observedAt: z.string().nullable(),
-});
+const provenanceFactCandidate = z
+  .object({
+    id: z.string(),
+    layerKey: provenanceLayerKey,
+    tier: provenanceLayerTier,
+    sourceLabel: z.string(),
+    value: z.string(),
+    status: provenanceCandidateStatus,
+    reason: z.string().nullable(),
+    entityRef: entityRefSchema.nullable(),
+    evidenceRef: z.string().nullable(),
+    observedAt: z.string().nullable(),
+  })
+  .meta({ id: "ProvenanceFactCandidate" });
 export type ProvenanceFactCandidate = z.infer<typeof provenanceFactCandidate>;
 
-/** @public Names a generated native model. */
-export const provenanceFactRow = z.object({
-  id: z.string(),
-  label: z.string(),
-  effectiveValue: z.string().nullable(),
-  state: provenanceFactState,
-  winningLayer: provenanceLayerKey.nullable(),
-  winningTier: provenanceLayerTier.nullable(),
-  whyField: z.string().nullable(),
-  candidates: z.array(provenanceFactCandidate),
-});
+const provenanceFactRow = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    effectiveValue: z.string().nullable(),
+    state: provenanceFactState,
+    winningLayer: provenanceLayerKey.nullable(),
+    winningTier: provenanceLayerTier.nullable(),
+    whyField: z.string().nullable(),
+    candidates: z.array(provenanceFactCandidate),
+  })
+  .meta({ id: "ProvenanceFactRow" });
 export type ProvenanceFactRow = z.infer<typeof provenanceFactRow>;
 
-/** @public Names a generated native model. */
-export const provenanceSourceNode = z.object({
-  id: z.string(),
-  tier: provenanceLayerTier,
-  layerKey: provenanceLayerKey,
-  kind: z.string(),
-  label: z.string(),
-  detail: z.string().nullable(),
-  entityRef: entityRefSchema.nullable(),
-  evidenceRef: z.string().nullable(),
-  wonCount: z.number().int().nonnegative(),
-  fallbackCount: z.number().int().nonnegative(),
-});
+const provenanceSourceNode = z
+  .object({
+    id: z.string(),
+    tier: provenanceLayerTier,
+    layerKey: provenanceLayerKey,
+    kind: z.string(),
+    label: z.string(),
+    detail: z.string().nullable(),
+    entityRef: entityRefSchema.nullable(),
+    evidenceRef: z.string().nullable(),
+    wonCount: z.number().int().nonnegative(),
+    fallbackCount: z.number().int().nonnegative(),
+  })
+  .meta({ id: "ProvenanceSourceNode" });
 export type ProvenanceSourceNode = z.infer<typeof provenanceSourceNode>;
 
 export const entityProvenanceGraphInput = z.object({
@@ -176,7 +162,6 @@ export type EntityProvenanceGraphInput = z.infer<
   typeof entityProvenanceGraphInput
 >;
 
-/** @public Names a generated native model. */
 export const entityProvenanceGraphOutput = z.object({
   subject: entityRefSchema,
   title: z.string(),

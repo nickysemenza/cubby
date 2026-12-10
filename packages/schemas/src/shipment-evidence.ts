@@ -4,7 +4,6 @@ import { plainDate } from "./base-entity";
 import { shipmentPurpose } from "./shipment-fields";
 
 const text = z.string().trim().min(1);
-/** @public Names a generated native model. */
 export const shipmentEventKind = z.enum([
   "label_created",
   "vendor_shipped",
@@ -62,7 +61,6 @@ export const datedShipmentEventTime = shipmentEventTime.refine(
       z.iso.datetime({ local: true }).safeParse(time.value).success),
   "Every shipment event needs a calendar date. Use the source notification date when no separate event date is stated.",
 );
-/** @public Names a generated native model. */
 export const shipmentTimeBasis = z.enum([
   "stated_event",
   "notification_received",
@@ -90,21 +88,22 @@ const newShipmentObservationInput = shipmentObservationInput.extend({
 });
 
 // Optional on historical extractions: never default or rewrite fingerprinted JSON.
-/** @public Names a generated native model. */
-export const shipmentCarrierClaim = z.strictObject({
-  trackingNumber: text.max(300),
-  carrierName: text.max(300),
-  role: z.enum(["carrier", "intermediary"]),
-  service: text.max(300).nullable(),
-  // Extraction embeds this schema: plain unions emit supported anyOf, while
-  // literal kinds retain the same validation and TypeScript narrowing.
-  evidence: z.union([
-    z.strictObject({ kind: z.literal("statement"), quote: text.max(1500) }),
-    z.strictObject({ kind: z.literal("label"), quote: text.max(1500) }),
-    z.strictObject({ kind: z.literal("link"), href: z.url().max(2000) }),
-    z.strictObject({ kind: z.literal("inference") }),
-  ]),
-});
+const shipmentCarrierClaim = z
+  .strictObject({
+    trackingNumber: text.max(300),
+    carrierName: text.max(300),
+    role: z.enum(["carrier", "intermediary"]),
+    service: text.max(300).nullable(),
+    // Extraction embeds this schema: plain unions emit supported anyOf, while
+    // literal kinds retain the same validation and TypeScript narrowing.
+    evidence: z.union([
+      z.strictObject({ kind: z.literal("statement"), quote: text.max(1500) }),
+      z.strictObject({ kind: z.literal("label"), quote: text.max(1500) }),
+      z.strictObject({ kind: z.literal("link"), href: z.url().max(2000) }),
+      z.strictObject({ kind: z.literal("inference") }),
+    ]),
+  })
+  .meta({ id: "ShipmentCarrierClaim" });
 export type ShipmentCarrierClaim = z.infer<typeof shipmentCarrierClaim>;
 
 const shipmentEvidenceFields = z.strictObject({

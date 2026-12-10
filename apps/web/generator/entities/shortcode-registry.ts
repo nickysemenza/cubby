@@ -5,6 +5,7 @@ import { parseSync, type Expression, type ObjectExpression } from "oxc-parser";
 import { format } from "oxfmt";
 import { z } from "zod";
 import { type EntityArtifacts, tsModule, tsReference } from "../artifacts.ts";
+import { scanUsedGeneratedImports } from "../used-imports.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
 
 const property = (object: ObjectExpression, name: string) =>
@@ -81,12 +82,12 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
       argument?.type === "ObjectExpression" ? argument : undefined;
     if (argument?.type === "Identifier" && argument.name === "definition") {
       for (const statement of program.body) {
-        if (
-          statement.type !== "ExportNamedDeclaration" ||
-          statement.declaration?.type !== "VariableDeclaration"
-        )
-          continue;
-        for (const binding of statement.declaration.declarations) {
+        const variableDeclaration =
+          statement.type === "ExportNamedDeclaration"
+            ? statement.declaration
+            : statement;
+        if (variableDeclaration?.type !== "VariableDeclaration") continue;
+        for (const binding of variableDeclaration.declarations) {
           const pattern = binding.id;
           if (
             pattern.type !== "ObjectPattern" ||
@@ -133,6 +134,19 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
       imageStorageOrder.indexOf(left) - imageStorageOrder.indexOf(right),
   );
   const prefixKeys = Object.keys(prefixes);
+  const { shortcodes: usedShortcodes } = scanUsedGeneratedImports();
+  const shortcodeConsts = prefixKeys
+    .map((type) => ({
+      name: `${type}Shortcode`,
+      value: tsReference("SHORTCODE_SCHEMA", type),
+    }))
+    .filter(({ name }) => usedShortcodes === null || usedShortcodes.has(name));
+  const shortcodeTypes = prefixKeys
+    .map((type) => ({
+      name: `${capitalize(type)}Shortcode`,
+      target: `ShortcodeFor<${JSON.stringify(type)}>`,
+    }))
+    .filter(({ name }) => usedShortcodes === null || usedShortcodes.has(name));
   return [
     {
       relativePath:
@@ -208,21 +222,21 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
       relativePath: "packages/shared/src/generated/shortcode-named.gen.ts",
       source: tsModule({
         imports: [
-          { from: "../shortcode-schema", names: ["SHORTCODE_SCHEMA"] },
-          {
-            from: "../shortcode-schema",
-            typeOnly: true,
-            names: ["ShortcodeFor"],
-          },
+          ...(shortcodeConsts.length > 0
+            ? [{ from: "../shortcode-schema", names: ["SHORTCODE_SCHEMA"] }]
+            : []),
+          ...(shortcodeTypes.length > 0
+            ? [
+                {
+                  from: "../shortcode-schema",
+                  typeOnly: true,
+                  names: ["ShortcodeFor"],
+                },
+              ]
+            : []),
         ],
-        consts: prefixKeys.map((type) => ({
-          name: `${type}Shortcode`,
-          value: tsReference("SHORTCODE_SCHEMA", type),
-        })),
-        types: prefixKeys.map((type) => ({
-          name: `${capitalize(type)}Shortcode`,
-          target: `ShortcodeFor<${JSON.stringify(type)}>`,
-        })),
+        consts: shortcodeConsts,
+        types: shortcodeTypes,
       }),
     },
   ];

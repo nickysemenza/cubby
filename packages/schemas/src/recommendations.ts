@@ -2,8 +2,10 @@ import { z } from "zod";
 import { productShortcode } from "./identifiers";
 import { relatednessOutSchema } from "./relatedness";
 
-/** @public Names a generated native model. */
-export const recommendationWorkbenchOut = relatednessOutSchema;
+z.globalRegistry.add(relatednessOutSchema, {
+  ...z.globalRegistry.get(relatednessOutSchema),
+  id: "RecommendationWorkbenchOut",
+});
 
 /** The keeper and incoming Product of a two-product merge preview. */
 export const productMergePairInput = z.object({

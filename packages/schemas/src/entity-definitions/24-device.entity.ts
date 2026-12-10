@@ -17,8 +17,7 @@ import {
 } from "../identifier-fields.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 
-/** @public The shortcode registry generator parses this module's `definition` and `readSchemas`. */
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "device",
   edges: [
     fkEdge({
@@ -633,3 +632,5 @@ export default defineEntity(
   }),
   readSchemas,
 );
+
+export { definition };

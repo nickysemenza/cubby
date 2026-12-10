@@ -26,18 +26,18 @@ export type ImageDerivativePurpose = z.infer<typeof imageDerivativePurpose>;
 
 /**
  * Uncropped Vision foreground-instance mask quality metrics recorded on lift.
- * @public Names a generated native model.
  */
-export const subjectLiftMaskMetrics = z.object({
-  foregroundShare: z.number().min(0).max(1),
-  dominantInstanceShare: z.number().min(0).max(1),
-  edgeContactShare: z.number().min(0).max(1),
-  instanceCount: z.number().int().nonnegative(),
-  rejectionReason: z.string().trim().min(1).max(200).nullable().optional(),
-});
+const subjectLiftMaskMetrics = z
+  .object({
+    foregroundShare: z.number().min(0).max(1),
+    dominantInstanceShare: z.number().min(0).max(1),
+    edgeContactShare: z.number().min(0).max(1),
+    instanceCount: z.number().int().nonnegative(),
+    rejectionReason: z.string().trim().min(1).max(200).nullable().optional(),
+  })
+  .meta({ id: "SubjectLiftMaskMetrics" });
 export type SubjectLiftMaskMetrics = z.infer<typeof subjectLiftMaskMetrics>;
 
-/** @public Names a generated native model. */
 export const imageDerivativeStatus = z.enum([
   "pending",
   "ready",
@@ -74,7 +74,6 @@ export const imageCutoutEligibility = z.enum([
   "review",
 ]);
 
-/** @public Names a generated native model. */
 export const imageDescriptionClaim = z.object({
   text: z.string().trim().min(1).max(1_000),
   evidenceKind: z.enum(["label", "ocr", "visual"]),
@@ -114,39 +113,42 @@ const sha256 = z.string().regex(/^[a-f0-9]{64}$/i);
 
 /**
  * Availability and optional installed revision of a native image processor.
- * @public Names a generated native model.
  */
-export const imageProcessorAvailability = z.object({
-  available: z.boolean(),
-  revision: z.int().positive().optional(),
-});
+const imageProcessorAvailability = z
+  .object({
+    available: z.boolean(),
+    revision: z.int().positive().optional(),
+  })
+  .meta({ id: "ImageProcessorAvailability" });
 
-/** @public Names a generated native model. */
-export const imageProcessingCapabilities = z.object({
-  /** True only when the native Vision subject-lift runtime can execute now. */
-  visionSubjectLift: imageProcessorAvailability,
-  /** Actual-image Foundation Models evaluation, never a text-only surrogate. */
-  actualImageDescription: imageProcessorAvailability,
-  /** Checksum-verified JPEG preparation, independent of a native language model. */
-  jpegNormalization: z
-    .object({
-      available: z.boolean(),
-      revision: z.literal(1),
-    })
-    .optional(),
-  /** iOS must accurately report foreground-only availability. */
-  foreground: z.boolean(),
-});
+const imageProcessingCapabilities = z
+  .object({
+    /** True only when the native Vision subject-lift runtime can execute now. */
+    visionSubjectLift: imageProcessorAvailability,
+    /** Actual-image Foundation Models evaluation, never a text-only surrogate. */
+    actualImageDescription: imageProcessorAvailability,
+    /** Checksum-verified JPEG preparation, independent of a native language model. */
+    jpegNormalization: z
+      .object({
+        available: z.boolean(),
+        revision: z.literal(1),
+      })
+      .optional(),
+    /** iOS must accurately report foreground-only availability. */
+    foreground: z.boolean(),
+  })
+  .meta({ id: "ImageProcessingCapabilities" });
 
 /**
  * The device-set half of the master participation switch (PR2 adds the
  * native surface that writes it); `remotePaused` is web-set and lives only on
  * the `Device` row, never on the wire.
- * @public Names a generated native model.
  */
-export const imageProcessingParticipation = z.object({
-  automaticWork: z.boolean(),
-});
+const imageProcessingParticipation = z
+  .object({
+    automaticWork: z.boolean(),
+  })
+  .meta({ id: "ImageProcessingParticipation" });
 
 export const imageProcessingHello = z.object({
   protocolVersion: z.literal(IMAGE_PROCESSING_PROTOCOL_VERSION),
@@ -207,44 +209,47 @@ export const imageProcessingCommand = z.discriminatedUnion("kind", [
 ]);
 export type ImageProcessingCommand = z.infer<typeof imageProcessingCommand>;
 
-/** @public Names a generated native model. */
-export const imageProcessingCompletedOutcome = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("subject_lift"),
-    status: z.literal("completed"),
-    sha256,
-    contentType: z.literal("image/png"),
-    width: positiveInt,
-    height: positiveInt,
-    maskMetrics: subjectLiftMaskMetrics.optional(),
-  }),
-  z.object({
-    kind: z.literal("describe_image"),
-    status: z.literal("completed"),
-    description: imageDescriptionResult,
-    runtime: z.object({
-      platform: z.enum(["cloud", "macos", "ios"]),
-      osVersion: z.string().max(100).optional(),
-      model: z.string().max(200).optional(),
+const imageProcessingCompletedOutcome = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("subject_lift"),
+      status: z.literal("completed"),
+      sha256,
+      contentType: z.literal("image/png"),
+      width: positiveInt,
+      height: positiveInt,
+      maskMetrics: subjectLiftMaskMetrics.optional(),
     }),
-  }),
-]);
+    z.object({
+      kind: z.literal("describe_image"),
+      status: z.literal("completed"),
+      description: imageDescriptionResult,
+      runtime: z.object({
+        platform: z.enum(["cloud", "macos", "ios"]),
+        osVersion: z.string().max(100).optional(),
+        model: z.string().max(200).optional(),
+      }),
+    }),
+  ])
+  .meta({ id: "ImageProcessingCompletedOutcome" });
 
-/** @public Names a generated native model. */
-export const imageProcessingSkippedOutcome = z.object({
-  kind: imageProcessingJobKind,
-  status: z.literal("skipped"),
-  reason: z.enum(["no_subject", "not_suitable", "unsupported_format"]),
-  maskMetrics: subjectLiftMaskMetrics.optional(),
-});
+const imageProcessingSkippedOutcome = z
+  .object({
+    kind: imageProcessingJobKind,
+    status: z.literal("skipped"),
+    reason: z.enum(["no_subject", "not_suitable", "unsupported_format"]),
+    maskMetrics: subjectLiftMaskMetrics.optional(),
+  })
+  .meta({ id: "ImageProcessingSkippedOutcome" });
 
-/** @public Names a generated native model. */
-export const imageProcessingFailedOutcome = z.object({
-  kind: imageProcessingJobKind,
-  status: z.literal("failed"),
-  retryable: z.boolean(),
-  reason: z.string().trim().min(1).max(1_000),
-});
+const imageProcessingFailedOutcome = z
+  .object({
+    kind: imageProcessingJobKind,
+    status: z.literal("failed"),
+    retryable: z.boolean(),
+    reason: z.string().trim().min(1).max(1_000),
+  })
+  .meta({ id: "ImageProcessingFailedOutcome" });
 
 /** Transport-only intermediate result; never a persisted job state. */
 const imageProcessingNormalizedOutcome = z.object({
@@ -257,31 +262,33 @@ const imageProcessingNormalizedOutcome = z.object({
   height: positiveInt.max(2048),
 });
 
-/** @public Names a generated native model. */
-export const imageProcessingDiagnostics = z.object({
-  osVersion: z.string().max(100).optional(),
-  appVersion: z.string().max(100).optional(),
-  processor: z.string().max(200).optional(),
-  decodeMs: z.number().nonnegative().optional(),
-  processingMs: z.number().nonnegative().optional(),
-  uploadMs: z.number().nonnegative().optional(),
-  width: z.int().positive().optional(),
-  height: z.int().positive().optional(),
-  orientation: z.int().optional(),
-});
-/** @public Names a generated native model. */
-export const imageProcessingResult = z.object({
-  diagnostics: imageProcessingDiagnostics.optional(),
-  jobId: entityIdSchema("imageJob"),
-  attemptId: z.uuid(),
-  completedAt: isoDateTime,
-  outcome: z.union([
-    imageProcessingCompletedOutcome,
-    imageProcessingSkippedOutcome,
-    imageProcessingFailedOutcome,
-    imageProcessingNormalizedOutcome,
-  ]),
-});
+const imageProcessingDiagnostics = z
+  .object({
+    osVersion: z.string().max(100).optional(),
+    appVersion: z.string().max(100).optional(),
+    processor: z.string().max(200).optional(),
+    decodeMs: z.number().nonnegative().optional(),
+    processingMs: z.number().nonnegative().optional(),
+    uploadMs: z.number().nonnegative().optional(),
+    width: z.int().positive().optional(),
+    height: z.int().positive().optional(),
+    orientation: z.int().optional(),
+  })
+  .meta({ id: "ImageProcessingDiagnostics" });
+const imageProcessingResult = z
+  .object({
+    diagnostics: imageProcessingDiagnostics.optional(),
+    jobId: entityIdSchema("imageJob"),
+    attemptId: z.uuid(),
+    completedAt: isoDateTime,
+    outcome: z.union([
+      imageProcessingCompletedOutcome,
+      imageProcessingSkippedOutcome,
+      imageProcessingFailedOutcome,
+      imageProcessingNormalizedOutcome,
+    ]),
+  })
+  .meta({ id: "ImageProcessingResult" });
 export type ImageProcessingResult = z.infer<typeof imageProcessingResult>;
 
 export const imageProcessingTerminalResult = imageProcessingResult.extend({
@@ -297,15 +304,16 @@ export type ImageProcessingTerminalResult = z.infer<
 
 /**
  * Read projection shared by galleries, covers, logos, summaries, and MCP.
- * @public Names a generated native model.
  */
 
-export const imageProcessingStatus = z.object({
-  cutout: imageDerivativeStatus.nullable(),
-  description: imageProcessingJobState.nullable(),
-  /** The current identification job's state; the Image page polls while it is active. */
-  identification: imageProcessingJobState.nullable(),
-});
+const imageProcessingStatus = z
+  .object({
+    cutout: imageDerivativeStatus.nullable(),
+    description: imageProcessingJobState.nullable(),
+    /** The current identification job's state; the Image page polls while it is active. */
+    identification: imageProcessingJobState.nullable(),
+  })
+  .meta({ id: "ImageProcessingStatus" });
 
 /** Immutable model outputs, newest first. Cloud is preferred until policy changes. */
 export const imageDescriptionAnalysis = z.object({
@@ -319,17 +327,18 @@ export const imageDescriptionAnalysis = z.object({
   createdAt: isoDateTime,
   preferred: z.boolean(),
 });
-/** @public Names a generated native model. */
-export const imageDescriptionCorrectionOwner = z.object({
-  kind: z.literal("correction"),
-  effectId: z.uuid(),
-  sourceFeedbackId: suggestionChildHandle,
-  sourceApplicationFeedbackId: suggestionChildHandle,
-  sourceActorUserId: z.string().min(1),
-  targetSuggestionId: suggestionChildHandle,
-  originalApplicationFeedbackId: suggestionChildHandle.nullable(),
-  priorCorrectionApplicationFeedbackId: suggestionChildHandle.nullable(),
-});
+const imageDescriptionCorrectionOwner = z
+  .object({
+    kind: z.literal("correction"),
+    effectId: z.uuid(),
+    sourceFeedbackId: suggestionChildHandle,
+    sourceApplicationFeedbackId: suggestionChildHandle,
+    sourceActorUserId: z.string().min(1),
+    targetSuggestionId: suggestionChildHandle,
+    originalApplicationFeedbackId: suggestionChildHandle.nullable(),
+    priorCorrectionApplicationFeedbackId: suggestionChildHandle.nullable(),
+  })
+  .meta({ id: "ImageDescriptionCorrectionOwner" });
 
 /** Ownership of one selected text effect; model analyses remain separate evidence. */
 export const imageDescriptionConfirmationOwner = z.discriminatedUnion("kind", [
@@ -566,12 +575,13 @@ export const imageAssociationSchema = z.object({
 });
 export type ImageAssociation = z.infer<typeof imageAssociationSchema>;
 
-/** @public Names a generated native model. */
-export const importTargetSummarySchema = z.object({
-  runId: runShortcode,
-  state: runTargetState,
-  position: z.number().int().nullable(),
-});
+const importTargetSummarySchema = z
+  .object({
+    runId: runShortcode,
+    state: runTargetState,
+    position: z.number().int().nullable(),
+  })
+  .meta({ id: "ImportTargetSummary" });
 export type ImportTargetSummary = z.infer<typeof importTargetSummarySchema>;
 
 export function imageReadSchemas<

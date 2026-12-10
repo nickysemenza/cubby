@@ -16,6 +16,7 @@ import { renderClassificationPolicyArtifacts } from "../classification-policies.
 import { renderImagePolicyArtifacts } from "./image-policy.ts";
 import { renderRelatedViewArtifacts } from "./related-views.ts";
 import { renderSchemaWrapperArtifacts } from "./schema-wrappers.ts";
+import { scanUsedGeneratedImports } from "../../used-imports.ts";
 
 export {
   kernelHttpActionsFor,
@@ -26,22 +27,30 @@ export {
 /** One compiled declaration spine, projected by each artifact's owner. */
 export const renderEntityArtifacts = (
   entities: readonly CompiledEntity[],
-): EntityArtifacts[] => [
-  ...renderRelatedViewArtifacts(entities),
-  ...renderDataQualityArtifacts(entities),
-  ...renderClassificationPolicyArtifacts(entities),
-  ...renderSchemaWrapperArtifacts(entities),
-  ...renderImagePolicyArtifacts(entities),
-  ...renderFieldExplanationReference(entities),
-  ...renderEntityMetadataArtifacts(entities),
-  ...renderEntityDatabaseArtifacts(entities),
-  ...renderFieldSchemaArtifacts(entities),
-  ...renderFieldEnvelopeArtifacts(entities),
-  ...renderEntityReadArtifacts(entities),
-  ...renderEntitySchemaArtifacts(entities),
-  ...renderEntityEditValidationArtifacts(entities),
-  renderOptionGlyphs(entities),
-  ...renderSwiftEntityCatalog(entities),
-  ...renderStructuredValueSchemas(entities),
-  ...renderSwiftSharedConstants(),
-];
+): EntityArtifacts[] => {
+  const usedImports = scanUsedGeneratedImports();
+  const wrappers = renderSchemaWrapperArtifacts(entities, usedImports);
+  return [
+    ...renderRelatedViewArtifacts(entities),
+    ...renderDataQualityArtifacts(entities),
+    ...renderClassificationPolicyArtifacts(entities),
+    ...wrappers.artifacts,
+    ...renderImagePolicyArtifacts(entities),
+    ...renderFieldExplanationReference(entities),
+    ...renderEntityMetadataArtifacts(entities),
+    ...renderEntityDatabaseArtifacts(entities),
+    ...renderFieldSchemaArtifacts(
+      entities,
+      usedImports,
+      wrappers.neededContractImports,
+    ),
+    ...renderFieldEnvelopeArtifacts(entities),
+    ...renderEntityReadArtifacts(entities),
+    ...renderEntitySchemaArtifacts(entities),
+    ...renderEntityEditValidationArtifacts(entities),
+    renderOptionGlyphs(entities),
+    ...renderSwiftEntityCatalog(entities),
+    ...renderStructuredValueSchemas(entities),
+    ...renderSwiftSharedConstants(),
+  ];
+};

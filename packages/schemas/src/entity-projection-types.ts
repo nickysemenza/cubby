@@ -4,7 +4,6 @@ import type { RelationshipPathStep } from "./entity-integrity";
 import type {
   EntityDeclarationMetadata,
   CompiledEntityPresentation,
-  EntityFieldControlKind,
   EntityFieldKind,
   EntityFieldModelMetadata,
 } from "./entity-definitions/definition";
@@ -53,8 +52,7 @@ type CompiledFieldDisplay = Omit<
   itemsPath?: string;
 };
 
-/** @public Re-exported by generated modules. */
-export type GeneratedEntityFieldKind = EntityFieldKind;
+type GeneratedEntityFieldKind = EntityFieldKind;
 
 type GeneratedEntityFieldResolutionValue =
   | string
@@ -406,7 +404,6 @@ export type GeneratedGroupChoice<E extends string = Entity> = {
         readonly target: E;
         /**
          * Null reads the canonical repository title instead of a physical column.
-         * @public Re-exported by generated modules.
          */
         readonly titleColumn: string | null;
       }
@@ -604,6 +601,3 @@ type EntityFilterDescriptorMetadata = {
 type EntityPortSourceRoster = ReadonlyMetadata<
   EntityDeclarationMetadata["extensions"]["ports"]
 >;
-
-/** @public Re-exported by generated modules. */
-export type GeneratedEntityFieldControlKind = EntityFieldControlKind;

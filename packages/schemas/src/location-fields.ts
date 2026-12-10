@@ -29,13 +29,14 @@ const pricingCounts = z.object({
   miscNoPrice: z.number().int().nonnegative(),
 });
 
-/** @public Names a generated native model. */
-export const locationValuationTotals = z.object({
-  directValuation: money,
-  totalValuation: money,
-  directItemCount: z.number().int().nonnegative(),
-  totalItemCount: z.number().int().nonnegative(),
-});
+const locationValuationTotals = z
+  .object({
+    directValuation: money,
+    totalValuation: money,
+    directItemCount: z.number().int().nonnegative(),
+    totalItemCount: z.number().int().nonnegative(),
+  })
+  .meta({ id: "LocationValuationTotals" });
 
 export const locationValuation = locationValuationTotals.extend({
   direct: pricingCounts,

@@ -2,17 +2,14 @@ import { z } from "zod";
 
 // Ordered decisions a member makes before one apply. The server derives every
 // step; clients render them and never recompute readiness.
-/** @public Names a generated native model. */
-export const decisionStepStatus = z.enum([
-  "done",
-  "needs_input",
-  "blocked",
-  "not_needed",
-]);
+const decisionStepStatus = z
+  .enum(["done", "needs_input", "blocked", "not_needed"])
+  .meta({ id: "DecisionStepStatus" });
 
 // The outcome a pending decision will have; drives the action colour channel.
-/** @public Names a generated native model. */
-export const decisionAction = z.enum(["create", "link", "change", "remove"]);
+const decisionAction = z
+  .enum(["create", "link", "change", "remove"])
+  .meta({ id: "DecisionAction" });
 
 export const decisionStep = z.object({
   key: z.string().min(1),

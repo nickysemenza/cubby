@@ -146,9 +146,8 @@ const importOutcomeOptions = emailImportOutcome.options.map((value) => ({
 
 /**
  * The promoted processing ledger owns identity and headers; retained content is optional.
- * @public The shortcode registry generator parses this module's `definition` and `readSchemas`.
  */
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "email",
   edges: [
     fkEdge({
@@ -1579,3 +1578,5 @@ export default defineEntity(
   }),
   readSchemas,
 );
+
+export { definition };

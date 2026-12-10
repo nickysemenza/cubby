@@ -9,58 +9,63 @@ export const fieldExplanationSource = z.object({
   value: z.json(),
 });
 
-export const fieldDecisionReason = z.enum([
-  "assigned",
-  "not_set",
-  "explicit",
-  "household",
-  "inherit",
-  "acquisition_absent",
-  "acquisition_multiple",
-  "acquisition_single",
-  "acquisition_purchase_linked",
-  "acquisition_purchase_single",
-  "acquisition_purchase_absent",
-  "acquisition_purchase_multiple",
-  "acquisition_purchase_expense_only",
-  "beneficiary_absent",
-  "beneficiary_unknown",
-  "beneficiary_incomplete",
-  "beneficiary_split",
-  "beneficiary_unresolved",
-  "beneficiary_not_individual",
-  "beneficiary_conflict",
-  "beneficiary_agreement",
-  "vendor_absent",
-  "vendor_disabled",
-  "vendor_unusable",
-  "vendor_enabled",
-  "payment_absent",
-  "payment_disabled",
-  "payment_unresolved",
-  "payment_not_individual",
-  "payment_conflict",
-  "payment_agreement",
-]);
+const fieldDecisionReason = z
+  .enum([
+    "assigned",
+    "not_set",
+    "explicit",
+    "household",
+    "inherit",
+    "acquisition_absent",
+    "acquisition_multiple",
+    "acquisition_single",
+    "acquisition_purchase_linked",
+    "acquisition_purchase_single",
+    "acquisition_purchase_absent",
+    "acquisition_purchase_multiple",
+    "acquisition_purchase_expense_only",
+    "beneficiary_absent",
+    "beneficiary_unknown",
+    "beneficiary_incomplete",
+    "beneficiary_split",
+    "beneficiary_unresolved",
+    "beneficiary_not_individual",
+    "beneficiary_conflict",
+    "beneficiary_agreement",
+    "vendor_absent",
+    "vendor_disabled",
+    "vendor_unusable",
+    "vendor_enabled",
+    "payment_absent",
+    "payment_disabled",
+    "payment_unresolved",
+    "payment_not_individual",
+    "payment_conflict",
+    "payment_agreement",
+  ])
+  .meta({ id: "FieldDecisionReason" });
 
-export const fieldEvidenceCoverage = z.object({
-  total: z.number().int().nonnegative(),
-  shown: z.number().int().nonnegative(),
-  omitted: z.number().int().nonnegative(),
-});
+export const fieldEvidenceCoverage = z
+  .object({
+    total: z.number().int().nonnegative(),
+    shown: z.number().int().nonnegative(),
+    omitted: z.number().int().nonnegative(),
+  })
+  .meta({ id: "FieldEvidenceCoverage" });
 
 /** Observations describe decision inputs; callers identify live or published evidence. */
-export const fieldDecisionStep = z.object({
-  source: z.string(),
-  reason: fieldDecisionReason,
-  effect: z.enum(["used", "blocked", "fallback", "overridden", "context"]),
-  observed: z.array(fieldExplanationSource),
-  /**
-   * The matching row in chain.rows, including any branch summary rows.
-   * @public Names a generated native model.
-   */
-  rowIndex: z.number().int().nonnegative(),
-  branch: entityRefSchema.optional(),
-  coverage: fieldEvidenceCoverage.optional(),
-});
+export const fieldDecisionStep = z
+  .object({
+    source: z.string(),
+    reason: fieldDecisionReason,
+    effect: z.enum(["used", "blocked", "fallback", "overridden", "context"]),
+    observed: z.array(fieldExplanationSource),
+    /**
+     * The matching row in chain.rows, including any branch summary rows.
+     */
+    rowIndex: z.number().int().nonnegative(),
+    branch: entityRefSchema.optional(),
+    coverage: fieldEvidenceCoverage.optional(),
+  })
+  .meta({ id: "FieldDecisionStep" });
 export type FieldDecisionStep = z.infer<typeof fieldDecisionStep>;

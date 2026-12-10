@@ -1,4 +1,3 @@
-import { pascalCase } from "@cubby/shared/text-case";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -419,7 +418,7 @@ const renderNames = (tools: ResolvedTool[]): string =>
       {
         from: "../mcp-tool-name-types",
         typeOnly: true,
-        names: ["ToolName", "ToolActionName", "ToolAction", "TupleMember"],
+        names: ["ToolAction", "TupleMember"],
       },
     ],
     consts: [
@@ -433,10 +432,6 @@ const renderNames = (tools: ResolvedTool[]): string =>
         ),
       },
       {
-        name: "CUBBY_MCP_READ_ONLY_TOOLS",
-        value: tools.filter((tool) => tool.readOnly).map((tool) => tool.name),
-      },
-      {
         name: "CUBBY_MCP_MUTATION_ACTIONS",
         value: tools.flatMap((tool) =>
           tool.actions
@@ -447,14 +442,6 @@ const renderNames = (tools: ResolvedTool[]): string =>
     ],
     types: [
       {
-        name: "CubbyMcpToolName",
-        target: "ToolName<typeof CUBBY_MCP_TOOL_ACTIONS>",
-      },
-      {
-        name: "CubbyMcpToolActionName<Tool extends CubbyMcpToolName>",
-        target: "ToolActionName<typeof CUBBY_MCP_TOOL_ACTIONS, Tool>",
-      },
-      {
         name: "CubbyMcpToolAction",
         target: "ToolAction<typeof CUBBY_MCP_TOOL_ACTIONS>",
       },
@@ -462,10 +449,6 @@ const renderNames = (tools: ResolvedTool[]): string =>
         name: "CubbyMcpMutationAction",
         target: "TupleMember<typeof CUBBY_MCP_MUTATION_ACTIONS>",
       },
-      ...tools.map((tool) => ({
-        name: `${pascalCase(tool.name)}Action`,
-        target: `CubbyMcpToolActionName<${JSON.stringify(tool.name)}>`,
-      })),
     ],
   });
 

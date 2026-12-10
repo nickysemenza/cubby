@@ -77,7 +77,6 @@ export const purchaseId = ENTITY_ID_SCHEMA.purchase;
 export const deviceId = ENTITY_ID_SCHEMA.device;
 export const deviceInstallId = ENTITY_ID_SCHEMA.deviceInstall;
 export const emailId = ENTITY_ID_SCHEMA.email;
-/** @public Names a generated native model. */
 export const imageJobId = ENTITY_ID_SCHEMA.imageJob;
 
 export type RecipeId = EntityId<"recipe">;
@@ -164,7 +163,6 @@ const checkedEntityRef = z.custom<EntityRef>((value) => {
 
 /**
  * Parse and correlate an internal entity discriminator with its UUID brand.
- * @public Names a generated native model.
  */
 export function parseEntityRef<E extends ShortcodeEntity>(
   entity: E,
@@ -215,7 +213,6 @@ export {
   plantShortcode,
   emailShortcode,
 } from "@cubby/shared";
-/** @public Names a generated native model. */
 export { shipmentShortcode } from "@cubby/shared";
 export type {
   CookbookShortcode,

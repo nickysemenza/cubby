@@ -58,8 +58,7 @@ const deliveryStatusOptions = [
   { value: "unknown", label: "Unknown" },
 ];
 
-/** @public Parsed by the entity generator. */
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "shopOrder",
   names: { singular: "Shop order", plural: "Shop orders" },
   table: "ShopOrder",
@@ -502,3 +501,5 @@ export default defineEntity(
   }),
   readSchemas,
 );
+
+export { definition };

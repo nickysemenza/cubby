@@ -206,7 +206,7 @@ describe("recursive field projections", () => {
   });
   it("publishes canonical wrappers while declaration inputs remain raw", async () => {
     const entities = await loadEntityDeclarations();
-    const wrappers = renderSchemaWrapperArtifacts(entities);
+    const wrappers = renderSchemaWrapperArtifacts(entities).artifacts;
     const nativeCatalog = renderSwiftEntityCatalog(entities).find((artifact) =>
       artifact.relativePath.endsWith("/entity-manifest.json"),
     );

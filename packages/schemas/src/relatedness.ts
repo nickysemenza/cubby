@@ -89,22 +89,24 @@ const embeddingReadinessValues = [
 export const embeddingReadinessSchema = z.enum(embeddingReadinessValues);
 export type EmbeddingReadiness = z.infer<typeof embeddingReadinessSchema>;
 
-/** @public Names a generated native model. */
-export const relatednessEvidenceSchema = z.object({
-  signal: z.string(),
-  detail: z.string().nullable(),
-  weight: z.number(),
-});
+const relatednessEvidenceSchema = z
+  .object({
+    signal: z.string(),
+    detail: z.string().nullable(),
+    weight: z.number(),
+  })
+  .meta({ id: "RelatednessEvidence" });
 
-/** @public Names a generated native model. */
-export const relatednessItemSchema = z.object({
-  review: suggestionReviewReference.optional(),
-  entity: entitySchema,
-  shortcode: z.string(),
-  title: z.string(),
-  score: z.number(),
-  evidence: z.array(relatednessEvidenceSchema).min(1),
-});
+const relatednessItemSchema = z
+  .object({
+    review: suggestionReviewReference.optional(),
+    entity: entitySchema,
+    shortcode: z.string(),
+    title: z.string(),
+    score: z.number(),
+    evidence: z.array(relatednessEvidenceSchema).min(1),
+  })
+  .meta({ id: "RelatednessItem" });
 
 export const relatednessOutSchema = z.object({
   status: embeddingReadinessSchema,
