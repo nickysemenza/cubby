@@ -133,6 +133,18 @@ extension EntityDescriptor {
             items: response["items"]?.arrayValue ?? [], meta: try meta.decoded())
     }
 
+    /// The rows for `ids` in one read, each carrying only `fields`. An id the server does not
+    /// have is simply absent.
+    func rows(client: CubbyClient, ids: [String], fields: [String]) async throws -> [JSONValue] {
+        try require(.list)
+        guard
+            case .object(var body) = try listInput(
+                page: 1, pageSize: ids.count, sort: nil, filters: EntityFilterState(), fields: fields)
+        else { return [] }
+        body["filters"] = .object(["ids": .array(ids.map(JSONValue.string))])
+        return try await client.native_entity_list(body: .object(body))["items"]?.arrayValue ?? []
+    }
+
     /// `entity.timeline` over the same filter state as `listPage`, plus `ids`, `from`, `to` and
     /// `order` under their own names.
     func timeline(client: CubbyClient, filters: EntityFilterState) async throws -> EntityTimelineOut {

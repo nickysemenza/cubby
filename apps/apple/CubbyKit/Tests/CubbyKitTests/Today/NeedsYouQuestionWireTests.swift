@@ -71,6 +71,29 @@ struct NeedsYouQuestionWireTests {
         #expect(question.candidateRefs.map(\.id) == ["STR-0004"])
     }
 
+    @Test func answerLabelsNameComparedRecordsInsteadOfTheirCodes() throws {
+        let question = try Self.decode(
+            """
+            {"kind":"duplicate_or_conflict","id":"NYQ-0005","prompt":"Same charge?",\(Self.common),
+             "secondaryRef":null,
+             "candidateRefs":[
+               {"entity":"purchase","id":"PUR-0002"},
+               {"entity":"purchase","id":"PUR-0003"}],
+             "actions":[
+               {"id":"match","kind":"merge_same","label":"Matches PUR-0002","standing":false},
+               {"id":"keep","kind":"keep_distinct","label":"Different from PUR-0003","standing":false}]}
+            """)
+        let match = question.actions[0]
+        let keep = question.actions[1]
+        let names = ["PUR-0002": "Corner Cafe", "PUR-0003": "Bookshop"]
+        #expect(question.label(for: match) { names[$0.id] } == "Matches Corner Cafe")
+        // A name still loading leaves the code; a name two records share keeps the code beside it.
+        #expect(question.label(for: match) { _ in nil } == "Matches PUR-0002")
+        #expect(
+            question.label(for: keep) { _ in "Corner Cafe" } == "Different from Corner Cafe · PUR-0003")
+        #expect(question.clusterLabel(for: keep) == "Different from the compared purchase")
+    }
+
     @Test func unknownKindReadsAsEmpty() throws {
         let question = try Self.decode(#"{"kind":"something_new","id":"NYQ-0004"}"#)
         #expect(question.id == nil)

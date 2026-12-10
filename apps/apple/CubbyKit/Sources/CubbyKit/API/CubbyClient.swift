@@ -210,6 +210,16 @@ public actor CubbyClient {
         }
     }
 
+    /// The rows for `ids` in one read, each carrying only `fields`; empty for an entity without
+    /// a kernel read.
+    public func rows(_ descriptor: EntityDescriptor, ids: [String], fields: [String]) async throws
+        -> [EntityRow]
+    {
+        guard descriptor.key.nativeReadKind == .kernel, !ids.isEmpty else { return [] }
+        return try await descriptor.rows(client: self, ids: ids, fields: fields)
+            .compactMap(descriptor.row(from:))
+    }
+
     // MARK: - Entity relationships
 
     public func runSnapshot(runID: RunShortcode) async throws -> RunSnapshot {

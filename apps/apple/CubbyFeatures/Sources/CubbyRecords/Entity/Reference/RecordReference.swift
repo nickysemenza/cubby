@@ -24,16 +24,19 @@ package struct RecordReference: Hashable {
     package var qualifier: String?
     package var emoji: String?
     package var imageURL: URL?
+    /// The one self-explaining value a chip draws after the name ("$9.36", "Jan 3").
+    package var fact: String?
     package var state: State = .live
 
     package init(
         entity: EntityKey, id: String, title: String? = nil, qualifier: String? = nil,
-        emoji: String? = nil, imageURL: URL? = nil, state: State = .live
+        emoji: String? = nil, imageURL: URL? = nil, fact: String? = nil, state: State = .live
     ) {
         self.entity = entity
         self.id = id
         self.title = title
         self.qualifier = qualifier
+        self.fact = fact
         self.emoji = emoji
         self.imageURL = imageURL
         self.state = state
@@ -66,6 +69,29 @@ package struct RecordReference: Hashable {
             title != id, title != targetID
         else { return nil }
         return title
+    }
+
+    /// Whether the reference came with a real name; one without asks `ReferenceTitleStore`.
+    package var isNamed: Bool { givenTitle != nil }
+
+    /// This reference with the name, mark, qualifier and fact the store has resolved for it. A
+    /// named reference is returned as given: what the caller sent wins.
+    package func resolved(in appModel: AppModel?) -> RecordReference {
+        guard !isNamed, let found = appModel?.referenceTitles.title(for: entity, id: targetID) else {
+            return self
+        }
+        var copy = self
+        copy.title = found.title
+        copy.emoji = emoji ?? found.emoji
+        copy.qualifier = qualifier ?? found.qualifier
+        copy.fact = fact ?? found.fact
+        return copy
+    }
+
+    /// Asks the store for this reference's name when it came without one.
+    package func requestTitle(in appModel: AppModel?) {
+        guard !isNamed, opens || state == .current, let appModel else { return }
+        appModel.referenceTitles.request(entity, id: targetID, client: appModel.client)
     }
 
     /// What the reference reads as: its name less a repeated qualifier, never its code.

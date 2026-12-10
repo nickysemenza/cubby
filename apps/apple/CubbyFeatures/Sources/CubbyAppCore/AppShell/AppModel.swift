@@ -89,6 +89,8 @@ package final class AppModel {
     /// a new photo the moment it lands, so it matches before the next rebuild).
     package let featurePrints = FeaturePrintIndex()
     package let photoMatches = PhotoMatchStore()
+    /// Names for references a payload sent as a bare code, shared by every pill.
+    package let referenceTitles = ReferenceTitleStore()
     /// Browsing the system library is independent from Cubby's persisted analysis index. Keep it
     /// available immediately so opening persistent state cannot block the Photos tab.
     package let photoLibrary = PhotoLibraryStore()
@@ -676,6 +678,7 @@ package final class AppModel {
         stopAutomaticPhotoMatching()
         storedLibraryMetadataSync?.cancel()
         photoMatches.reset()
+        referenceTitles.reset()
         photoLibrary.reset()
         photoLibrary.matchHost = host
         let credentials = CredentialProvider(host: host, store: store)

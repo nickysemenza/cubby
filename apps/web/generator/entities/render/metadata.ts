@@ -49,7 +49,7 @@ const filterExpandRule = (name: string) => {
  * field whose value reads alone qualifies: money or a date. Counts and
  * quantities stay in their columns.
  */
-const recordFact = (entity: CompiledEntity) => {
+export const recordFact = (entity: CompiledEntity) => {
   const rail = entity.inspector.list.rail[0];
   const field = entity.fieldModel.fields.find(({ key }) => key === rail?.field);
   if (!field || field.display.readPath !== null) return null;

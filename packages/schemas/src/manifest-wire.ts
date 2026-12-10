@@ -490,6 +490,13 @@ export const manifestWire = {
   PrimarySearchDescriptor: record({ key: "string", placeholder: "string" }),
   /** Option value → SF Symbol for a record without an emoji or image. */
   RecordGlyph: record({ field: "string", symbols: "[string:string]" }),
+  RecordFactFormat: raw({
+    currency: "currency",
+    date: "date",
+    timestamp: "timestamp",
+  }),
+  /** The one self-explaining value a record pill shows after its name. */
+  RecordFact: record({ field: "string", format: "RecordFactFormat" }),
   EntityEmptyState: record({
     title: "string",
     description: "string",
@@ -511,6 +518,8 @@ export const manifestWire = {
       recordEmojiField: "string~",
       recordIconEntityField: "string~",
       recordGlyph: "RecordGlyph~",
+      recordQualifierField: "string~",
+      recordFact: "RecordFact~",
       searchable: "boolean",
       nativeBrowse: "boolean",
       hasRelatedness: "boolean",
