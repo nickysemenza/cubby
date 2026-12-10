@@ -54,7 +54,7 @@ import {
   reassignShipmentEvidence,
   editShipmentObservation,
   editShipmentReferences,
-  linkShipmentsByOrderIdPage,
+  convergeShipmentsPage,
 } from "./evidence";
 import { readShipmentTimeline } from "./timeline";
 
@@ -542,13 +542,13 @@ describe("Shipment retained evidence", () => {
       orderId: "SYN-SHIP-9",
     });
     // Order numbers are unique only per Vendor: a notice naming no Vendor never links.
-    await linkShipmentsByOrderIdPage(ctx.db, null);
+    await convergeShipmentsPage(ctx.db, null);
     expect(await read()).toMatchObject({ purchaseId: null });
     await getDb(ctx.db)
       .update(orderMail)
       .set({ vendorId: seller.id })
       .where(eq(orderMail.id, message!.orderMailId!));
-    await linkShipmentsByOrderIdPage(ctx.db, null);
+    await convergeShipmentsPage(ctx.db, null);
     expect(await read()).toEqual({
       orderId: "SYN-SHIP-9",
       purchaseId: order.id,

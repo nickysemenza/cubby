@@ -2,6 +2,7 @@ import type { EmailCarrierFeed } from "@cubby/schemas/email-fields";
 import type { shipmentEventKind } from "@cubby/schemas/shipment-evidence";
 import type { z } from "zod";
 
+import { shiftPlainDate } from "~/lib/household-date";
 import {
   carrierFromNumberInContext,
   normalizeTrackingNumber,
@@ -322,6 +323,22 @@ export const EXPECTED_LABEL =
   /\b(?:expected|scheduled|estimated|new estimated|new)\s+delivery(?:\s+(?:date|day|by))?|\barriv(?:ing|es)(?:\s+(?:on|by))?/iu;
 export const DELIVERED_LABEL = /\bdelivered(?:\s+on)?/iu;
 
+/**
+ * A forecast worded relative to the notice's own day ("scheduled for
+ * delivery tomorrow"), when no calendar day is printed.
+ */
+function relativeExpectedDay(text: string, receivedDay: string | null) {
+  if (!receivedDay) return null;
+  const match =
+    /\b(?:scheduled for delivery|expected delivery|delivery|arriving|arrives)\s+(today|tomorrow)\b/iu.exec(
+      text,
+    );
+  if (!match) return null;
+  return match[1]!.toLowerCase() === "today"
+    ? receivedDay
+    : shiftPlainDate(receivedDay, 1);
+}
+
 /** Where a number is printed in the text, ignoring whitespace, else -1. */
 function printedOffset(text: string, number: string) {
   const at = text.replace(/\s/gu, "").indexOf(number);
@@ -473,11 +490,12 @@ export function parseCarrierEmail(input: {
           status === "delivered"
             ? labelledDay(window, DELIVERED_LABEL, input.receivedDay)
             : null,
-        expectedDay: labelledDay(
-          many ? window : body,
-          EXPECTED_LABEL,
-          input.receivedDay,
-        ),
+        expectedDay:
+          labelledDay(
+            many ? window : body,
+            EXPECTED_LABEL,
+            input.receivedDay,
+          ) ?? relativeExpectedDay(many ? window : body, input.receivedDay),
       },
     ];
   });

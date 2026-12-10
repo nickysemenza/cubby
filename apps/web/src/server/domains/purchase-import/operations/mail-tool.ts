@@ -139,8 +139,10 @@ import {
   readOperation,
 } from "~/server/domains/run/repo/run-operation";
 import { trackingIdentityNumber } from "~/server/domains/shipment/repo/carrier-recognition";
-import { resolveOrderShipmentTargets } from "~/server/domains/shipment/repo/delivery-state";
-import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import {
+  convergeDeliveredOrderMail,
+  recordShipmentEvidence,
+} from "~/server/domains/shipment/repo/evidence";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
@@ -2299,15 +2301,13 @@ export async function resolveMail(
         }
       } else if (disposition.event === "delivered" && targets.length === 1) {
         const [onlyTarget] = targets;
-        if (onlyTarget) {
-          await recordDeliveredForSoleOpenShipment(tdb, {
+        if (onlyTarget)
+          await convergeResolvedDelivery(tdb, {
             mail,
-            target: onlyTarget,
-            checksum: input.checksum,
+            purchaseId: onlyTarget.id,
             actor,
             discovery,
           });
-        }
       }
       if (disposition.event === "refunded") {
         const message = await mailboxRow(tdb, mail);
@@ -2881,76 +2881,26 @@ export async function searchMail(
   }
 }
 
-async function recordDeliveredForSoleOpenShipment(
+/**
+ * Records a just-resolved `delivered` Email on the one open Shipment of its
+ * Purchase; a Shipment that arrives later converges through
+ * `convergeDeliveredOrderMail` from the Shipment side.
+ */
+async function convergeResolvedDelivery(
   tdb: Database,
   input: {
-    mail: Parameters<typeof mailboxRow>[1];
-    target: {
-      id: (typeof purchase.$inferSelect)["id"];
-      shortcode: string;
-      vendorId: (typeof purchase.$inferSelect)["vendorId"];
-    };
-    checksum: string;
+    mail: RetainedMail;
+    purchaseId: (typeof purchase.$inferSelect)["id"];
     actor: ActorContext;
     discovery?: boolean;
   },
 ) {
   const message = await mailboxRow(tdb, input.mail);
-  if (!message?.orderMailId) return;
-  const content = mailReadContent(input.mail.content, {});
-  const match = await resolveOrderShipmentTargets(tdb, {
-    ledgerPartyId: message.ledgerPartyId,
-    purchaseIds: [input.target.id],
-    orderKeys:
-      message.mailKeysChecksum === input.checksum
-        ? (message.orderKeys ?? [])
-        : [],
-    vendorId: input.target.vendorId,
-    excludeEmailId: message.id,
-    text: [message.subject, content.bodyText].filter(Boolean).join("\n"),
+  if (!message) return;
+  await convergeDeliveredOrderMail(tdb, {
+    purchaseIds: [input.purchaseId],
+    emailId: message.id,
+    actor: input.actor,
+    discovery: input.discovery,
   });
-  // Several open boxes, or one box while the order still has unshipped items,
-  // and no item that picks one: the Email stays linked to the Purchase and the
-  // choice is left to review rather than guessed.
-  if (match.kind !== "unique") return;
-  const onlyShipment = match.shipment;
-  const day = householdLocalDate(message.receivedAt ?? new Date());
-  await recordShipmentEvidence(
-    tdb,
-    {
-      source: {
-        kind: "email",
-        emailId: parseShortcodeFor("email", message.shortcode),
-        checksum: input.checksum,
-      },
-      purchaseId: parseShortcodeFor("purchase", input.target.shortcode),
-      shipments: [
-        {
-          shipmentId: parseShortcodeFor("shipment", onlyShipment.shortcode),
-          sourceShipmentKey: null,
-          distinctPackageEvidence: null,
-          carrierId: null,
-          carrierName: null,
-          trackingNumber: onlyShipment.trackingNumber,
-          extraTrackingNumbers: [],
-          purpose: "unknown",
-          observations: [
-            {
-              sourceEventKey: `${message.shortcode}:delivered`,
-              kind: "delivered",
-              time: { kind: "date", value: day },
-              timeBasis: "notification_received",
-              rawStatus: message.subject?.trim() || "Delivered",
-              location: null,
-              carrierId: null,
-              carrierName: null,
-              trackingNumber: onlyShipment.trackingNumber,
-            },
-          ],
-        },
-      ],
-    },
-    input.actor,
-    input.discovery ? "discovery" : undefined,
-  );
 }

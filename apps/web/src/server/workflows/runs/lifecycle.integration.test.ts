@@ -173,10 +173,11 @@ describe("Run admission and lifecycle", () => {
         .where(eq(run.id, id));
       owners.push({ id, scope });
     }
+    const daytime = new Date("2026-12-09T20:00:00Z");
     const release = () =>
       withTransactionDatabase(ctx.db, async (tx) => {
         await lockMailDiscoveryAdmission(tx, identity);
-        return mailDiscoveryWaitersToRelease(tx, identity);
+        return mailDiscoveryWaitersToRelease(tx, { ...identity, now: daytime });
       });
     const [targeted, broad, newMail] = owners;
     if (!targeted || !broad || !newMail)
@@ -195,6 +196,7 @@ describe("Run admission and lifecycle", () => {
             runId: owner.id,
             scope: owner.scope,
             recovery: false,
+            now: daytime,
           });
         }),
       ).resolves.toBe(expected);

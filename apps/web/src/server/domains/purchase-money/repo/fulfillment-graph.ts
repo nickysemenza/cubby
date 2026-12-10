@@ -9,6 +9,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
+import { SHIPMENT_IDENTITY_PERIOD_DAYS } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -432,15 +433,125 @@ export interface ResolvedShipmentPurchase {
   orderId: string | null;
 }
 
+/** A live Purchase an Email printing the Shipment's tracking number is linked to. */
+export interface TrackingLinkedPurchase {
+  purchaseId: PurchaseId;
+  vendorId: VendorId | null;
+  purchaserOverrideId: string | null;
+  accountPartyId: string | null;
+}
+
 /**
- * Inspects an unlinked, unreviewed live `Shipment` and all of its attached
- * `ShipmentSourceCapture`s (`Email` and `ShopOrder`) to resolve a unique live
- * `Purchase` from:
- * 1. An attached live `ShopOrder.linkedPurchaseId` (unique and owner-compatible), OR
- * 2. A unique normalized merchant `orderId` (from `Shipment.orderId`, attached
+ * Combines a Shipment's two order-level identities: the Purchases its
+ * tracking number reaches through directly linked Emails, and the one
+ * Purchase its order number names. The tracking bridge links only when it
+ * names one Purchase that every source owner may hold and no attributed
+ * Vendor contradicts; when both identities resolve they must agree, and any
+ * disagreement abstains rather than guessing.
+ */
+export function chooseShipmentPurchase(input: {
+  trackingLinked: readonly TrackingLinkedPurchase[];
+  orderPurchaseId: PurchaseId | null;
+  ownerIds: readonly string[];
+  vendorIds: readonly VendorId[];
+}): { purchaseId: PurchaseId; via: "tracking" | "order" } | null {
+  const bridged = [
+    ...new Map(
+      input.trackingLinked.map((row) => [row.purchaseId, row]),
+    ).values(),
+  ];
+  if (bridged.length > 1) return null;
+  const [linked] = bridged;
+  if (!linked)
+    return input.orderPurchaseId
+      ? { purchaseId: input.orderPurchaseId, via: "order" }
+      : null;
+  const ownerCompatible = input.ownerIds.every((partyId) =>
+    purchaseOwnerMatchesParty({
+      purchaserOverrideId: linked.purchaserOverrideId,
+      accountPartyId: linked.accountPartyId,
+      partyId,
+      mode: "allowUnowned",
+    }),
+  );
+  const vendorCompatible =
+    linked.vendorId === null ||
+    input.vendorIds.length === 0 ||
+    input.vendorIds.every((vendorId) => vendorId === linked.vendorId);
+  if (!ownerCompatible || !vendorCompatible) return null;
+  if (input.orderPurchaseId && input.orderPurchaseId !== linked.purchaseId)
+    return null;
+  return { purchaseId: linked.purchaseId, via: "tracking" };
+}
+
+/**
+ * Live Purchases directly linked (accepted order, active link decision) to a
+ * live Email of one of the Shipment's source owners that prints one of the
+ * Shipment's tracking numbers within the Shipment's identity period (carriers
+ * reuse numbers). Direct links only: a Purchase reached through this Shipment
+ * would be circular.
+ */
+async function findTrackingLinkedPurchases(
+  db: RepositoryQueryInput,
+  input: {
+    trackingNumbers: readonly string[];
+    ownerIds: readonly string[];
+    windowStart: Date;
+    windowEnd: Date;
+  },
+): Promise<TrackingLinkedPurchase[]> {
+  if (!input.trackingNumbers.length || !input.ownerIds.length) return [];
+  const rows = await repositoryQueries(db).execute<{
+    purchaseId: string;
+    vendorId: string | null;
+    purchaserOverrideId: string | null;
+    accountPartyId: string | null;
+  }>(sql`
+    SELECT DISTINCT
+      p.id AS "purchaseId",
+      p."vendorId",
+      p."purchaserOverrideId",
+      account."ledgerPartyId" AS "accountPartyId"
+    FROM "Email"
+    CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+    JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "VendorAccount" account
+      ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE ${notDeleted("Email")}
+      AND "Email"."ledgerPartyId" = ANY(${uuidArrayParam([...input.ownerIds])})
+      AND "Email"."receivedAt" BETWEEN
+        ${input.windowStart.toISOString()}::timestamp - make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+        AND ${input.windowEnd.toISOString()}::timestamp + make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+      AND jsonb_typeof("Email"."trackingKeys") = 'array'
+      AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements("Email"."trackingKeys") tk(entry)
+        WHERE upper(regexp_replace(tk.entry->>'number', '[^A-Za-z0-9]', '', 'g'))
+          = ANY(${textArrayParam([...input.trackingNumbers])})
+      )
+    LIMIT 10
+  `);
+  return rows.rows.map((row) => ({
+    purchaseId: parseEntityId("purchase", row.purchaseId),
+    vendorId: row.vendorId ? parseEntityId("vendor", row.vendorId) : null,
+    purchaserOverrideId: row.purchaserOverrideId,
+    accountPartyId: row.accountPartyId,
+  }));
+}
+
+/**
+ * The one authoritative Shipment-to-Purchase linker. Inspects an unlinked,
+ * unreviewed live `Shipment` and all of its attached `ShipmentSourceCapture`s
+ * (`Email` and `ShopOrder`) to resolve a unique live `Purchase` from:
+ * 1. An attached live `ShopOrder.linkedPurchaseId` (unique and owner-compatible), else
+ * 2. The tracking bridge and the order number together
+ *    ({@link chooseShipmentPurchase}): live Emails printing the Shipment's
+ *    tracking number that are directly linked to one Purchase, and a unique
+ *    normalized merchant `orderId` (from `Shipment.orderId`, attached
  *    `Email.orderKeys` / `OrderMailEvent.orderId`, or `ShopOrder.rawPayload`)
  *    plus consistent `vendorId` (exact `(vendorId, orderId)` match, or
  *    unambiguous live `Purchase.orderId` when no vendor is attributed yet).
+ *    The tracking bridge spans merchant and carrier order-number prefixes;
+ *    when both resolve and disagree, nothing links.
  */
 export async function resolveShipmentPurchaseFromSources(
   db: RepositoryQueryInput,
@@ -454,6 +565,9 @@ export async function resolveShipmentPurchaseFromSources(
       orderId: shipment.orderId,
       purchaseId: shipment.purchaseId,
       purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+      trackingNumber: shipment.trackingNumber,
+      extraTrackingNumbers: shipment.extraTrackingNumbers,
+      createdAt: shipment.createdAt,
     })
     .from(shipment)
     .where(and(eq(shipment.id, shipmentId), notDeleted(shipment)))
@@ -506,6 +620,7 @@ export async function resolveShipmentPurchaseFromSources(
             ledgerPartyId: email.ledgerPartyId,
             orderKeys: email.orderKeys,
             orderMailId: email.orderMailId,
+            receivedAt: email.receivedAt,
             vendorId: orderMail.vendorId,
           })
           .from(email)
@@ -622,9 +737,6 @@ export async function resolveShipmentPurchaseFromSources(
     recordOrderCandidate(extractShopPayloadOrderId(row.rawPayload));
   }
 
-  if (orderByNormalized.size !== 1) return null;
-  const resolvedOrderId = [...orderByNormalized.values()][0]!;
-
   const vendorIds = [
     ...new Set<VendorId>([
       ...emailRows.flatMap((row) => (row.vendorId ? [row.vendorId] : [])),
@@ -633,13 +745,53 @@ export async function resolveShipmentPurchaseFromSources(
   ];
   if (vendorIds.length > 1) return null;
 
-  const purchaseId = await findUniquePurchaseForShipmentOrder(db, {
-    orderId: resolvedOrderId,
-    vendorId: vendorIds[0] ?? null,
+  const resolvedOrderId =
+    orderByNormalized.size === 1 ? [...orderByNormalized.values()][0]! : null;
+  const orderPurchaseId = resolvedOrderId
+    ? await findUniquePurchaseForShipmentOrder(db, {
+        orderId: resolvedOrderId,
+        vendorId: vendorIds[0] ?? null,
+        ownerIds,
+      })
+    : null;
+
+  const trackingNumbers = [
+    ...new Set(
+      [
+        shipmentRow.trackingNumber,
+        ...(shipmentRow.extraTrackingNumbers ?? []).map(
+          (extra) => extra.trackingNumber,
+        ),
+      ]
+        .flatMap((raw) => (raw ? [normalizeTrackingNumber(raw)] : []))
+        .filter((number) => number.length >= 8),
+    ),
+  ];
+  const captureDates = emailRows.flatMap((row) =>
+    row.receivedAt ? [row.receivedAt.getTime()] : [],
+  );
+  const windowStart = captureDates.length
+    ? new Date(Math.min(...captureDates))
+    : shipmentRow.createdAt;
+  const windowEnd = captureDates.length
+    ? new Date(Math.max(...captureDates))
+    : shipmentRow.createdAt;
+  const chosen = chooseShipmentPurchase({
+    trackingLinked: await findTrackingLinkedPurchases(db, {
+      trackingNumbers,
+      ownerIds,
+      windowStart,
+      windowEnd,
+    }),
+    orderPurchaseId,
     ownerIds,
+    vendorIds,
   });
-  if (!purchaseId) return null;
-  return { purchaseId, orderId: resolvedOrderId };
+  if (!chosen) return null;
+  return {
+    purchaseId: chosen.purchaseId,
+    orderId: chosen.purchaseId === orderPurchaseId ? resolvedOrderId : null,
+  };
 }
 
 /**

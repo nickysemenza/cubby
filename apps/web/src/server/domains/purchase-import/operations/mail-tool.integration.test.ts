@@ -89,6 +89,11 @@ import {
   completeMemberSessionAssignment,
   startMemberSession,
 } from "~/server/domains/run/repo/member-session";
+import {
+  convergeShipmentsPage,
+  recordShipmentEvidence,
+} from "~/server/domains/shipment/repo/evidence";
+import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
@@ -2397,5 +2402,205 @@ describe("public mail tool", () => {
         });
       },
     );
+  });
+
+  describe("order-independent Shipment convergence", () => {
+    const lifecyclePacket = (number: string) =>
+      shipmentEvidence.parse({
+        shipmentId: null,
+        sourceShipmentKey: number,
+        distinctPackageEvidence: null,
+        carrierId: null,
+        carrierName: "Synthetic Lifecycle Carrier",
+        trackingNumber: number,
+        extraTrackingNumbers: [],
+        purpose: "incoming",
+        observations: [
+          {
+            sourceEventKey: null,
+            kind: "in_transit",
+            timeBasis: "stated_event",
+            time: { kind: "date", value: "2026-10-20" },
+            rawStatus: "In transit",
+            location: null,
+            carrierId: null,
+            carrierName: "Synthetic Lifecycle Carrier",
+            trackingNumber: number,
+          },
+        ],
+      });
+    const shortcodeOf = async (mail: RetainedMail) =>
+      (
+        await getDb(ctx.db)
+          .select({ shortcode: emailTable.shortcode })
+          .from(emailTable)
+          .where(eq(emailTable.orderMailId, mail.id))
+      )[0]!.shortcode;
+
+    // The merchant's delivered notice resolves before any box exists; the
+    // shipping notice that later creates the Purchase's only box records it.
+    it("records a delivered Email resolved before its Shipment, once, without recursion", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Late Box Shop",
+      });
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: "SYN-LATE-201",
+      });
+      const delivered = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "late-box-delivered",
+        checksum: "a".repeat(64),
+        subject: "Your order SYN-LATE-201 was delivered",
+        bodyText: "Order SYN-LATE-201 was delivered.",
+      });
+      await resolveMail(
+        ctx.db,
+        mailResolveInput.parse({
+          mailboxId,
+          messageId: delivered.messageId,
+          checksum: delivered.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "delivered",
+            purchaseIds: [target.shortcode],
+          },
+        }),
+        ctx.actor,
+      );
+      expect(await getDb(ctx.db).select().from(shipment)).toEqual([]);
+
+      const shipped = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "late-box-shipped",
+        checksum: "b".repeat(64),
+        bodyText: "Order SYN-LATE-201 shipped: SYN-LATE-BOX.",
+      });
+      const shippedInput = mailResolveInput.parse({
+        mailboxId,
+        messageId: shipped.messageId,
+        checksum: shipped.rawChecksum,
+        disposition: {
+          kind: "linked",
+          event: "shipped",
+          purchaseIds: [target.shortcode],
+          shipments: [
+            {
+              purchaseId: target.shortcode,
+              shipments: [lifecyclePacket("SYN-LATE-BOX")],
+            },
+          ],
+        },
+      });
+      await resolveMail(ctx.db, shippedInput, ctx.actor);
+
+      const deliveredKey = `${await shortcodeOf(delivered)}:delivered`;
+      const observed = async () =>
+        (await getDb(ctx.db).select().from(shipmentObservation)).map((row) => ({
+          kind: row.event.kind,
+          sourceEventKey: row.sourceEventKey,
+        }));
+      expect(
+        (await observed()).sort((a, b) => a.kind.localeCompare(b.kind)),
+      ).toEqual([
+        { kind: "delivered", sourceEventKey: deliveredKey },
+        { kind: "in_transit", sourceEventKey: null },
+      ]);
+
+      // Replaying either side and the catch-up sweep records nothing new.
+      await resolveMail(ctx.db, shippedInput, ctx.actor);
+      expect(await convergeShipmentsPage(ctx.db, null)).toBeNull();
+      expect(await observed()).toHaveLength(2);
+      const [box] = await getDb(ctx.db).select().from(shipment);
+      expect(box?.purchaseId).toBe(target.id);
+    });
+
+    // A carrier notice's box names the carrier's `W…` reference while the
+    // Purchase holds the merchant's `B…` order: the merchant Email printing
+    // the same tracking number bridges them.
+    it("links a carrier box to the Purchase a tracking-linked Email names across order prefixes", async () => {
+      const party = await member();
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Prefix Shop",
+      });
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: "B-SYN-301",
+      });
+      const carrier = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "prefix-carrier-notice",
+        checksum: "c".repeat(64),
+        sender: "Synthetic Carrier <notify@carrier.example>",
+        bodyText: "Package SYN-PREFIX-BOX is in transit.",
+        receivedAt: new Date(),
+      });
+      const recorded = await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", await shortcodeOf(carrier)),
+            checksum: carrier.rawChecksum,
+          },
+          purchaseId: null,
+          shipments: [lifecyclePacket("SYN-PREFIX-BOX")],
+        },
+        ctx.actor,
+      );
+      const code = recorded.shipmentIds[0]!;
+      await updateShipmentWhere(
+        ctx.db,
+        { orderId: "W-SYN-301" },
+        eq(shipment.shortcode, code),
+      );
+      const merchant = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: "prefix-merchant-notice",
+        checksum: "e".repeat(64),
+        bodyText: "Order B-SYN-301 shipped with tracking SYN-PREFIX-BOX.",
+        receivedAt: new Date(),
+      });
+      await resolveMail(
+        ctx.db,
+        mailResolveInput.parse({
+          mailboxId,
+          messageId: merchant.messageId,
+          checksum: merchant.rawChecksum,
+          disposition: {
+            kind: "linked",
+            event: "shipped",
+            purchaseIds: [target.shortcode],
+          },
+        }),
+        ctx.actor,
+      );
+      // Synthetic numbers carry no carrier format, so state the printed key.
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ trackingKeys: [{ carrier: null, number: "SYN-PREFIX-BOX" }] })
+        .where(eq(emailTable.orderMailId, merchant.id));
+      const read = async () =>
+        (
+          await getDb(ctx.db)
+            .select({
+              purchaseId: shipment.purchaseId,
+              orderId: shipment.orderId,
+            })
+            .from(shipment)
+            .where(eq(shipment.shortcode, code))
+        )[0];
+      expect(await read()).toEqual({ purchaseId: null, orderId: "W-SYN-301" });
+      await convergeShipmentsPage(ctx.db, null);
+      expect(await read()).toEqual({
+        purchaseId: target.id,
+        orderId: "W-SYN-301",
+      });
+    });
   });
 });

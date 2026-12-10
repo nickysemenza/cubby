@@ -1,4 +1,4 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type EmailId,
@@ -20,9 +20,12 @@ import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   piPublicationCheck,
@@ -42,13 +45,16 @@ import {
 import { readEmailAcceptedSourceOrders } from "~/server/domains/email/repo/email-purchase-associations";
 import { readRetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import { readEmailMailKeys } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
-import { matchingOrderIdSql } from "~/server/domains/purchase-money/repo/order-identity-sql";
 import {
   carrierCaptureEvidence,
   deliveryFieldCodes,
 } from "~/server/domains/shipment/repo/carrier-evidence";
 import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mutations";
-import { constraintViolation, createAppError } from "~/server/errors/app-error";
+import {
+  AppError,
+  constraintViolation,
+  createAppError,
+} from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
@@ -59,11 +65,16 @@ import {
   shipmentTrackingReferenceKey,
 } from "./carrier-references";
 import {
+  deliveredOrderMailEvidence,
+  pendingDeliveredOrderMail,
+} from "./delivered-mail";
+import {
   assertPurchaseSourceOwner,
   assertShipmentAssociation,
   canonical,
   canonicalDigest,
   carrierReference,
+  linkShipmentFromSources,
   lockShipmentWrites,
   processShipmentPacket,
   purchaseReference,
@@ -103,6 +114,7 @@ async function writeShipmentEvidence(
   input: ShipmentWriterInput,
   actor: ActorContext,
   authority?: "discovery",
+  options: { convergeDelivered: boolean } = { convergeDelivered: true },
 ) {
   return withMoneyLock(db, async (tdb) => {
     await lockShipmentWrites(tdb);
@@ -146,6 +158,12 @@ async function writeShipmentEvidence(
         purchaseId,
         shipmentIds: [...new Set(state.shipmentIds)],
       });
+    // A `delivered` order Email resolved before this Shipment existed or
+    // joined its Purchase converges now.
+    if (options.convergeDelivered && state.shipmentIds.length)
+      await convergeDeliveredOrderMail(tdb, {
+        purchaseIds: await shipmentPurchaseIds(tdb, state.shipmentIds),
+      });
     return {
       shipmentIds: [...new Set(state.shipmentIds)],
       insertedObservations: state.insertedObservations,
@@ -153,6 +171,24 @@ async function writeShipmentEvidence(
       unresolvedPackages: state.unresolvedPackages,
     };
   });
+}
+
+/** The live Purchases these Shipments belong to. */
+async function shipmentPurchaseIds(
+  db: Database,
+  shortcodes: readonly ShortcodeFor<"shipment">[],
+): Promise<PurchaseId[]> {
+  const rows = await getDb(db)
+    .selectDistinct({ purchaseId: shipment.purchaseId })
+    .from(shipment)
+    .where(
+      and(
+        inArray(shipment.shortcode, [...new Set(shortcodes)]),
+        isNotNull(shipment.purchaseId),
+        notDeleted(shipment),
+      ),
+    );
+  return rows.flatMap((row) => (row.purchaseId ? [row.purchaseId] : []));
 }
 
 /**
@@ -206,115 +242,136 @@ async function recordShipmentOrderId(
       notDeleted(shipment),
     ),
   ).then((rows) => rows.map((row) => ({ id: row.id })));
-  if (!recorded.length) return;
-  await linkShipmentsByOrderId(
+  await convergeUnlinkedShipments(
     db,
     recorded.map((row) => row.id),
   );
 }
 
-/**
- * Unlinked, unreviewed Shipments whose order number names exactly one live
- * Purchase join it: the same normalized order id, at the Vendor its source
- * Emails attribute when they name one, owned by those Emails' member.
- */
-async function linkShipmentsByOrderId(
+/** Joins each unlinked, unreviewed live Shipment through the one authoritative linker. */
+async function convergeUnlinkedShipments(
   db: Database,
   shipmentIds: readonly ShipmentId[],
-) {
-  if (!shipmentIds.length) return;
-  const database = getDb(db);
-  const matching = database
-    .select({
-      id: purchase.id,
-      vendorId: purchase.vendorId,
-      vendorAccountId: purchase.vendorAccountId,
-    })
-    .from(purchase)
-    .where(
-      and(
-        matchingOrderIdSql(purchase.orderId, shipment.orderId),
-        notDeleted(purchase),
-      ),
-    )
-    .offset(0)
-    .as("matching_purchase");
-  const candidates = await database
-    .select({
-      shipmentId: shipment.id,
-      purchaseId: sql<PurchaseId>`(array_agg(DISTINCT ${matching.id}))[1]`,
-    })
+): Promise<PurchaseId[]> {
+  if (!shipmentIds.length) return [];
+  const rows = await getDb(db)
+    .select({ id: shipment.id, orderId: shipment.orderId })
     .from(shipment)
-    .innerJoinLateral(matching, sql`true`)
     .where(
       and(
+        inArray(shipment.id, [...shipmentIds]),
         isNull(shipment.purchaseId),
         eq(shipment.purchaseAssociationReviewed, false),
-        isNotNull(shipment.orderId),
         notDeleted(shipment),
-        sql`${shipment.id} = ANY(${uuidArrayParam(shipmentIds)})`,
-        // Order numbers are only unique per Vendor: a source Email must name
-        // the Purchase's Vendor, and any source Vendor or member that
-        // disagrees blocks the link.
-        sql`EXISTS (
-          SELECT 1 FROM ${shipmentObservation} observation
-          JOIN ${shipmentSourceCapture} capture ON capture.id = observation."sourceCaptureId"
-          JOIN ${email} source_email ON source_email.id = capture."emailId"
-          JOIN "OrderMail" original ON original.id = source_email."orderMailId"
-          WHERE observation."shipmentId" = ${shipment.id} AND ${notDeleted("source_email")}
-            AND original."vendorId" = ${matching.vendorId}
-        )`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM ${shipmentObservation} observation
-          JOIN ${shipmentSourceCapture} capture ON capture.id = observation."sourceCaptureId"
-          JOIN ${email} source_email ON source_email.id = capture."emailId"
-          LEFT JOIN "OrderMail" original ON original.id = source_email."orderMailId"
-          LEFT JOIN "VendorAccount" account ON account.id = ${matching.vendorAccountId} AND ${notDeleted("account")}
-          WHERE observation."shipmentId" = ${shipment.id} AND ${notDeleted("source_email")}
-            AND ((original."vendorId" IS NOT NULL AND original."vendorId" IS DISTINCT FROM ${matching.vendorId})
-              OR (account."ledgerPartyId" IS NOT NULL AND account."ledgerPartyId" <> source_email."ledgerPartyId"))
-        )`,
       ),
-    )
-    .groupBy(shipment.id)
-    .having(sql`count(DISTINCT ${matching.id}) = 1`);
-  let linked = false;
-  for (const candidate of candidates) {
-    const [row] = await updateShipmentWhere(
-      db,
-      { purchaseId: candidate.purchaseId },
-      and(
-        eq(shipment.id, candidate.shipmentId),
-        isNull(shipment.purchaseId),
-        eq(shipment.purchaseAssociationReviewed, false),
-      ),
-    ).then((rows) => rows.map((row) => ({ id: row.id })));
-    if (!row) continue;
-    linked = true;
+    );
+  const linked: PurchaseId[] = [];
+  for (const row of rows) {
+    const purchaseId = await linkShipmentFromSources(db, row);
+    if (purchaseId) linked.push(purchaseId);
   }
-  if (linked)
+  if (linked.length)
     await recordChange(db, { kind: "source", categories: ["shipment"] });
+  return linked;
 }
 
-/** Bound late linking by Shipment UUIDs, even when a page has no eligible link. */
-export async function linkShipmentsByOrderIdPage(
+/**
+ * Records every pending `delivered` order Email of these Purchases on the one
+ * open Shipment its order reaches (`deliveredOrderMailEvidence`), whichever of
+ * the Email and the Shipment arrived or linked first. Idempotent: an Email
+ * whose delivery a Shipment of the Purchase records is no longer pending, and
+ * the nested evidence write never re-enters this convergence.
+ *
+ * With `emailId` (the instant a `delivered` Email resolves) it records only
+ * that Email as `actor`. Otherwise it is deferred: each Email records as its
+ * owning member under a savepoint, and a refused write leaves it pending
+ * rather than aborting the caller.
+ */
+export async function convergeDeliveredOrderMail(
+  db: Database,
+  input: {
+    purchaseIds: readonly PurchaseId[];
+    emailId?: EmailId;
+    actor?: ActorContext;
+    discovery?: boolean;
+  },
+) {
+  const pending = await pendingDeliveredOrderMail(db, {
+    purchaseIds: input.purchaseIds,
+    emailId: input.emailId,
+  });
+  let recorded = 0;
+  for (const item of pending) {
+    const deferred = !input.emailId || !input.actor;
+    const evidence = await deliveredOrderMailEvidence(db, item, { deferred });
+    if (!evidence) continue;
+    const parsed = recordShipmentEvidenceInput.parse(evidence);
+    if (!deferred && input.actor) {
+      await writeShipmentEvidence(
+        db,
+        parsed,
+        input.actor,
+        input.discovery ? "discovery" : undefined,
+        { convergeDelivered: false },
+      );
+      recorded += 1;
+      continue;
+    }
+    const ownerUserId = item.email.ownerUserId;
+    if (!ownerUserId) continue;
+    try {
+      await withTransactionDatabase(db, (savepoint) =>
+        writeShipmentEvidence(
+          savepoint,
+          parsed,
+          buildActorContext(ownerUserId, "system"),
+          undefined,
+          { convergeDelivered: false },
+        ),
+      );
+      recorded += 1;
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+    }
+  }
+  return recorded;
+}
+
+/**
+ * One bounded catch-up page by Shipment UUID, even when the page has nothing
+ * eligible: joins unlinked, unreviewed Shipments through the one
+ * authoritative linker, then records pending `delivered` order Emails on the
+ * page's linked Purchases.
+ */
+export async function convergeShipmentsPage(
   db: Database,
   after: ShipmentId | null,
-  _claim?: { deadline?: Date },
 ) {
   return withMoneyLock(db, async (tx) => {
     const size = 50;
-    // includes-deleted: page by primary key before evaluating linking eligibility.
+    // includes-deleted: page by primary key before evaluating eligibility.
     const page = await getDb(tx)
-      .select({ id: shipment.id })
+      .select({
+        id: shipment.id,
+        purchaseId: shipment.purchaseId,
+        live: sql<boolean>`${shipment.deletedAt} IS NULL`,
+      })
       .from(shipment)
       .where(after ? gt(shipment.id, after) : undefined)
       .orderBy(shipment.id)
       .limit(size);
-    await linkShipmentsByOrderId(
+    const linked = await convergeUnlinkedShipments(
       tx,
       page.map(({ id }) => id),
     );
+    await convergeDeliveredOrderMail(tx, {
+      purchaseIds: [
+        ...linked,
+        ...page.flatMap((row) =>
+          row.live && row.purchaseId ? [row.purchaseId] : [],
+        ),
+      ],
+    });
     return page.length === size ? page.at(-1)!.id : null;
   });
 }
