@@ -117,17 +117,7 @@ other side (a photo Product for a purchase-created one, or vice versa) per
 contract. Apply its obvious-duplicate merge rule, or route the unresolved pair
 as open work, before enriching both records.
 
-Set `kind` (`consumable` or `durable`) only when the published product or the
-order context makes it clear; never guess, and leave it unset when uncertain. It
-only informs project suggestions and is independent of `stockTracked`.
-
-For packaged grocery and pantry Products, set `packageForm` (`can`, `bottle`,
-`jar`, `bag`, `box`, `carton`, `pouch`, `tub`, `pack`, `jug`, `tin`, `tube`,
-`tray`, `roll`, `bar`, `sleeve`, `bunch`, `head`, `loaf`, `stick`, `packet`, or
-`container`) when the retailer listing or packaging photo establishes the retail
-container noun; shopping lists and meal views use it to render buy counts such
-as `4 × 15.5 oz cans` or `2 × 750 ml bottles`. Leave `packageForm` null for
-loose produce, durable goods, or when the container is unclear.
+Set `kind` (`consumable`/`durable`) only when clear (informs project suggestions, independent of `stockTracked`); set `packageForm` (e.g. `can`, `bottle`, `jar`, `bag`, `box`, `carton`, `pouch`) when listing or packaging proves the retail container (leave null for loose produce or durables).
 
 Patch `externalIds` with `entity.update product` (`{op: "add"|"replace"|"remove", key, value?, expect?}`) so unrelated IDs stay intact. Check `product_enrichment_read.external_id_collisions` or `product_enrichment_read.bulk_product_candidates` (`targetProductId`) before adding an ID. Brand renaming never relabels an existing tuple; follow [identity merge proof](references/product-identity.md#either-side-first) for collisions. `product_enrichment.verify_images` checks R2 storage integrity independently of visual fit.
 
@@ -156,8 +146,8 @@ exact variant.
 
 ## Report
 
-Return one compact row per candidate with identity, retained sources, changed
-and verified matching fields, image result, and the explicit outcome: verified,
-partially verified, researched with gaps, ambiguous, temporarily blocked, or no
-source found. Distinguish execution finishing from the Product being verified.
-State remaining identity and image gaps and any review proposal separately.
+Return one compact row per candidate: identity, retained sources, changed/verified
+fields, image result, and outcome (verified, partially verified, researched with
+gaps, ambiguous, temporarily blocked, or no source found). Distinguish execution
+finishing from verification; list remaining identity/image gaps and review
+proposals separately.
