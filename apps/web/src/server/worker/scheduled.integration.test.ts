@@ -3,12 +3,16 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { setCfEnv } from "~/server/cf-env";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
+import { discoverPurchases } from "~/server/workflows/catch-up";
 
+import type { BackgroundJobMessage } from "./background-jobs";
 import { handleScheduledInvocation } from "./scheduled";
 
-withTestDb();
+const ctx = withTestDb();
 
 afterEach(() => {
   setCfEnv(undefined);
@@ -71,4 +75,133 @@ it("delegates daytime cron ticks to CronGateDO and enqueues each due job once", 
       jobKey: "mailbox-discovery",
     }),
   ]);
+});
+
+it("paginates purchase-discovery through all phases and backs off when mail_import capacity is full", async () => {
+  // Seed 51 synthetic Shipments so convergeShipmentsPage (page size 50) must paginate.
+  for (let index = 0; index < 51; index++) {
+    await insertWithShortcode(ctx.db, "shipment", {
+      name: `Synthetic shipment ${index + 1}`,
+    });
+  }
+
+  const queued: { body: BackgroundJobMessage; delaySeconds?: number }[] = [];
+  const acquireSlot = vi.fn(async () => ({
+    acquired: true as const,
+    activeCount: 1,
+    expiresAtMs: Date.now() + 60_000,
+  }));
+  const releaseSlot = vi.fn(async () => {});
+  const gateStub = fromPartial({
+    activeSlotCount: async () => 0,
+    acquireSlot,
+    releaseSlot,
+    recordJobOutcome: async () => {},
+  });
+  const env = fromPartial<Env>({
+    CF_VERSION_METADATA: { id: "synthetic" },
+    GOOGLE_CLIENT_ID: "synthetic-google-id",
+    GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+    CRON_GATE: {
+      idFromName: () => fromPartial({}),
+      get: () => gateStub,
+      getByName: () => gateStub,
+    },
+    BACKGROUND_QUEUE: {
+      sendBatch: async (
+        batch: Iterable<{ body: BackgroundJobMessage; delaySeconds?: number }>,
+      ) => {
+        for (const item of batch) queued.push(item);
+      },
+    },
+  });
+
+  await withCfEnv(env, async () => {
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      manual: true,
+    });
+    expect(queued.length).toBe(1);
+    expect(queued[0]?.body).toMatchObject({
+      version: 4,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      manual: true,
+      cursor: { shipmentAfter: expect.any(String) },
+    });
+
+    // Drain remaining pages until the sweep finishes and releases its slot.
+    let pages = 1;
+    while (queued.length > 0 && pages < 12) {
+      const next = queued.shift()!;
+      pages += 1;
+      await executeBackgroundJobV4(ctx.db, next.body);
+    }
+    expect(queued).toEqual([]);
+    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(releaseSlot).toHaveBeenCalledTimes(1);
+
+    // Fill all 4 active mail_import Run slots and verify delayed backoff + cap.
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    for (let index = 0; index < 4; index++) {
+      await insertWithShortcode(ctx.db, "run", {
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic actor",
+        actorEmail: "synthetic@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        actorLedgerPartyName: party.name,
+        actorLedgerPartyKind: party.kind,
+        trigger: "discovery",
+        purpose: "mail_import",
+        status: "running",
+      });
+    }
+    queued.length = 0;
+    await executeBackgroundJobV4(ctx.db, {
+      version: 4,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      cursor: {
+        emailAfter: null,
+        shipmentAfter: null,
+        shopOrderAfter: null,
+        shipmentEmailAfter: null,
+        productsConverged: true,
+      },
+    });
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.delaySeconds).toBeGreaterThanOrEqual(25);
+    expect(queued[0]?.body).toMatchObject({
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      cursor: { productsConverged: true, capacityWaits: 1 },
+    });
+
+    const capped = await discoverPurchases(
+      ctx.db,
+      {
+        emailAfter: null,
+        shipmentAfter: null,
+        shopOrderAfter: null,
+        shipmentEmailAfter: null,
+        productsConverged: true,
+        capacityWaits: 20,
+      },
+      {
+        deadline: new Date(Date.now() + 25_000),
+        signal: new AbortController().signal,
+        fence: async () => {},
+        renew: async () => true,
+        fenced: async (work) => work(ctx.db),
+      },
+    );
+    expect(capped).toEqual({ cursor: null, done: true });
+  });
 });

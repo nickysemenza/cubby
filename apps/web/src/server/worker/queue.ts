@@ -247,6 +247,13 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   }
   if (job.kind === "derived_target_sweep" && job.cursor == null)
     return `${job.kind}:${job.target}`;
+  if (
+    job.kind === "scheduled_job" &&
+    job.jobKey === "purchase-discovery" &&
+    job.cursor == null &&
+    !job.manual
+  )
+    return "purchase_discovery";
   return null;
 }
 

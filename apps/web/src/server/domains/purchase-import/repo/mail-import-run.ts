@@ -1954,6 +1954,7 @@ export async function importPendingEmails(
       errors: [],
       after: options.after ?? null,
       resume: options.resume ?? null,
+      capacityReached: true,
     };
   }
   const transaction: PassPageTransaction = (work) =>
@@ -2681,7 +2682,8 @@ export async function importPendingEmails(
         finished: [...finished],
         timedOut: [...timedOut],
       },
+      capacityReached: error instanceof MailImportCapacityReachedError,
     };
   }
-  return { errors, after, resume: null };
+  return { errors, after, resume: null, capacityReached: false };
 }
