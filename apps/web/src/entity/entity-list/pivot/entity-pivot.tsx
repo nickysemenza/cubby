@@ -14,6 +14,7 @@ import {
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
 import type { CrossTabColumn } from "~/ui/data-ink/group-columns";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
@@ -485,12 +486,7 @@ export function EntityPivot({
                     className="inline-flex max-w-full items-center gap-1"
                     aria-expanded={open.has(row.key)}
                     onClick={() =>
-                      setOpen((previous) => {
-                        const next = new Set(previous);
-                        if (next.has(row.key)) next.delete(row.key);
-                        else next.add(row.key);
-                        return next;
-                      })
+                      setOpen((previous) => toggleInSet(previous, row.key))
                     }
                   >
                     {open.has(row.key) ? (

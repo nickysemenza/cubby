@@ -21,6 +21,7 @@ import { isSheetFormat, SHEET_LAYOUTS } from "~/features/labels/sheet-layouts";
 import { useQrUrls } from "~/features/labels/use-qr-urls";
 import { useShortcodeLookups } from "~/features/labels/use-shortcode-lookups";
 import { generateLabelCsv } from "~/lib/label-generator";
+import { toggleInSet } from "~/lib/toggle-in-set";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -86,15 +87,7 @@ export function LabelsPage() {
   const sheetLayout = isSheetFormat(format) ? SHEET_LAYOUTS[format] : null;
 
   function toggleHidden(shortcode: string) {
-    setHidden((prev) => {
-      const next = new Set(prev);
-      if (next.has(shortcode)) {
-        next.delete(shortcode);
-      } else {
-        next.add(shortcode);
-      }
-      return next;
-    });
+    setHidden((prev) => toggleInSet(prev, shortcode));
   }
 
   function handleDownloadCsv() {
