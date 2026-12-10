@@ -114,6 +114,13 @@ const RUN_STATUS_OPTIONS = [
     stage: "done",
   },
   {
+    value: "cancelled",
+    label: "Cancelled",
+    color: "neutral-status",
+    phase: "finished",
+    stage: "ended",
+  },
+  {
     value: "failed",
     label: "Failed",
     color: "destructive",
@@ -1847,6 +1854,11 @@ const { definition, readSchemas } = defineEntityModel({
             value: "completed",
             label: "Completed",
             color: "var(--positive)",
+          },
+          {
+            value: "cancelled",
+            label: "Cancelled",
+            color: "var(--muted-foreground)",
           },
           { value: "failed", label: "Failed", color: "var(--destructive)" },
           {

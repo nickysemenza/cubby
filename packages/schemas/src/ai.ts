@@ -783,10 +783,7 @@ export const executionMetrics = z.object({
 });
 export type ExecutionMetrics = z.infer<typeof executionMetrics>;
 
-export const dbMetricsRowSchema = z.object({
-  route: z.string(),
-  workload: z.string(),
-  release: z.string(),
+const dbMetricsQuantilesSchema = z.object({
   invocations: z.number(),
   durationMsP50: z.number(),
   durationMsP95: z.number(),
@@ -798,4 +795,16 @@ export const dbMetricsRowSchema = z.object({
   acquireActiveWallMsP95: z.number(),
   clientQueueActiveWallMsP50: z.number(),
   clientQueueActiveWallMsP95: z.number(),
+});
+
+export const dbMetricsReleaseRowSchema = dbMetricsQuantilesSchema.extend({
+  release: z.string(),
+});
+
+export const dbMetricsRowSchema = dbMetricsQuantilesSchema.extend({
+  route: z.string(),
+  workload: z.string(),
+  release: z.string(),
+  releaseCount: z.number().int().nonnegative().optional(),
+  releases: z.array(dbMetricsReleaseRowSchema).optional(),
 });

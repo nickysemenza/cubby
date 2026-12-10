@@ -1,5 +1,6 @@
 import type { EntityPhase } from "@cubby/schemas/entity-definitions/definition";
 import type { RecordStage as KernelStage } from "@cubby/schemas/field-provenance";
+import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import { runStatus } from "@cubby/schemas/run-fields";
 import type {
   ScheduledJob,
@@ -8,17 +9,25 @@ import type {
   ScheduledJobs,
 } from "@cubby/schemas/scheduled-jobs";
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
+import RTable from "~/entity/table/table";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { Facts } from "~/ui/domain/facts";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Badge } from "~/ui/primitives/badge";
@@ -41,12 +50,31 @@ const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
   "event_driven",
 ];
 
+const CADENCE_INDEX = new Map<ScheduledJobCadence, number>(
+  CADENCE_ORDER.map((cadence, index) => [cadence, index]),
+);
+
 const CADENCE_TITLE = {
   hourly: "Hourly",
   twice_daily: "Twice daily",
   daily_upkeep: "Daily upkeep",
   event_driven: "Event-driven",
 } as const satisfies Record<ScheduledJobCadence, string>;
+
+const CADENCE_CHOICE: GroupConfig["choice"] = {
+  key: "cadence",
+  listed: true,
+  multiple: false,
+  dateKind: null,
+  buckets: [],
+  label: "Cadence",
+  noValueLabel: "Other",
+  reason: null,
+  value: { kind: "derived", options: null },
+  filter: null,
+  levels: 0,
+  levelReason: "Cadence is a flat schedule section.",
+};
 
 const OUTCOME_STATE = {
   done: { option: { label: "Done", stage: "done" }, phase: "finished" },
@@ -85,6 +113,10 @@ const MAINTENANCE_STATUS_STATE = {
     option: { label: "Completed", stage: "done" },
     phase: "finished",
   },
+  cancelled: {
+    option: { label: "Cancelled", stage: "ended" },
+    phase: "finished",
+  },
   failed: { option: { label: "Failed", stage: "stuck" }, phase: "needs" },
   dispatch_failed: {
     option: { label: "Dispatch failed", stage: "stuck" },
@@ -105,8 +137,6 @@ function MaintenanceStatus({ status }: { status: string }) {
   const state = MAINTENANCE_STATUS_STATE[parsed.data];
   return <StateBadge option={state.option} phase={state.phase} />;
 }
-
-const MONO = "font-mono tabular-nums whitespace-nowrap";
 
 function at(iso: string | null, now: number | undefined) {
   if (!iso) return <span className="text-muted-foreground">—</span>;
@@ -165,161 +195,74 @@ function JobProgress({
   );
 }
 
-function JobTable({
-  jobs,
-  now,
-  onRun,
-  pendingJobKey,
-}: {
-  jobs: readonly ScheduledJob[];
-  now: number | undefined;
-  onRun: (jobKey: string) => void;
-  pendingJobKey: string | null;
-}) {
-  const showActions = jobs.some((job) => job.canRunNow);
-  return (
-    <StaticTable
-      rows={jobs}
-      rowKey={(job) => job.key}
-      className="min-w-3xl"
-      columns={[
-        {
-          id: "job",
-          header: "Job",
-          rowHeader: true,
-          cell: (job) => (
-            <span title={job.description} className="font-medium">
-              {job.label}
-            </span>
-          ),
-        },
-        {
-          id: "schedule",
-          header: "Cadence",
-          cellClassName: "whitespace-nowrap text-muted-foreground",
-          cell: (job) => <Cadence job={job} />,
-        },
-        {
-          id: "gate",
-          header: "Gate",
-          cellClassName: "whitespace-nowrap text-muted-foreground",
-          cell: (job) => (job.quietHoursGated ? "Quiet hours" : "—"),
-        },
-        {
-          id: "last",
-          header: "Last run",
-          headClassName: "text-right",
-          cellClassName: `${MONO} text-right`,
-          cell: (job) => at(lastRun(job), now),
-        },
-        {
-          id: "duration",
-          header: "Duration",
-          headClassName: "text-right",
-          cellClassName: `${MONO} text-right`,
-          cell: (job) =>
-            job.lastDurationMs === null ? (
-              <span className="text-muted-foreground">—</span>
-            ) : (
-              <span
-                title={
-                  job.durationHistoryMs.length > 1
-                    ? `Recent: ${job.durationHistoryMs.map(formatDuration).join(", ")}`
-                    : undefined
-                }
-              >
-                {formatDuration(job.lastDurationMs)}
-              </span>
-            ),
-        },
-        {
-          id: "outcome",
-          header: "Outcome",
-          cell: (job) => {
-            const state = OUTCOME_STATE[job.outcome];
-            return (
-              <span title={job.lastError ?? undefined}>
-                <StateBadge
-                  option={state.option}
-                  phase={state.phase}
-                  reason={
-                    job.outcome === "waiting"
-                      ? job.waitCause
-                      : job.outcome === "failed" && job.attempts
-                        ? `${job.attempts} attempts`
-                        : null
-                  }
-                />
-                {job.progress ? <JobProgress progress={job.progress} /> : null}
-              </span>
-            );
-          },
-        },
-        {
-          id: "next",
-          header: "Next run",
-          headClassName: "text-right",
-          cellClassName: `${MONO} text-right`,
-          cell: (job) => at(job.nextRunAt, now),
-        },
-        {
-          id: "action",
-          header: <span className="sr-only">Action</span>,
-          hidden: !showActions,
-          headClassName: "w-24",
-          cellClassName: "text-right",
-          cell: (job) =>
-            job.canRunNow ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={pendingJobKey !== null || job.outcome === "running"}
-                aria-label={`Run ${job.label} now`}
-                onClick={() => onRun(job.key)}
-              >
-                {pendingJobKey === job.key ? "Starting…" : "Run now"}
-              </Button>
-            ) : null,
-        },
-      ]}
-    />
-  );
-}
+const jobHelper = createCubbyColumnHelper<ScheduledJob>();
 
-/** The schedule's one-line frame: quiet hours, the last acknowledged mail check, the next tick. */
-function ScheduleFacts({ data }: { data: ScheduledJobs }) {
+const jobSearch = {
+  text: (job: ScheduledJob) =>
+    `${job.label} ${job.description} ${job.schedule} ${CADENCE_TITLE[job.cadence]} ${job.outcome}`,
+  placeholder: "Filter jobs…",
+};
+
+/** Schedule summary strip: quiet hours, last mail check, next tick, maintenance run. */
+function ScheduleSummary({
+  data,
+  now,
+}: {
+  data: ScheduledJobs;
+  now: number | undefined;
+}) {
   const hour = (value: number) => `${String(value).padStart(2, "0")}:00`;
   return (
-    <Facts
-      layout="inline"
-      facts={[
+    <KeyNumbers
+      layout="strip"
+      label="Schedule status"
+      items={[
         {
+          id: "quiet-hours",
           label: "Quiet hours",
           value: data.quietHours.active
-            ? `On until ${formatInstant(data.quietHours.endsAt ?? data.nextTickAt, "clock")} PT`
-            : `${hour(data.quietHours.startHour)}–${hour(data.quietHours.endHour)} PT`,
+            ? "Paused"
+            : `${hour(data.quietHours.startHour)}–${hour(data.quietHours.endHour)}`,
+          tone: data.quietHours.active ? "warning" : undefined,
+          context: data.quietHours.active
+            ? `Until ${formatInstant(data.quietHours.endsAt ?? data.nextTickAt, "clock")} PT`
+            : "Pacific · live reads active",
         },
         {
+          id: "last-mail-check",
           label: "Last mail check",
-          value: data.lastMailCheck ?? "None recorded",
-          className: "font-mono tabular-nums",
+          value: data.lastMailCheck
+            ? now === undefined
+              ? formatInstant(data.lastMailCheck, "clock")
+              : formatCompactRelative(data.lastMailCheck, now)
+            : "None",
+          context: data.lastMailCheck
+            ? `${formatInstant(data.lastMailCheck, "dateShortTime")} PT`
+            : "Never recorded",
         },
         {
+          id: "next-tick",
           label: "Next tick",
-          value: `${formatInstant(data.nextTickAt, "dateShortTime")} PT`,
-          className: "font-mono tabular-nums",
+          value:
+            now === undefined
+              ? formatInstant(data.nextTickAt, "clock")
+              : formatCompactRelative(data.nextTickAt, now),
+          context: `${formatInstant(data.nextTickAt, "dateShortTime")} PT`,
         },
         {
+          id: "maintenance",
           label: "Maintenance",
           value: data.maintenance ? (
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              <RecordPillHost host="prose">
-                <EntityRefLink entity="run" id={data.maintenance.runId} />
-              </RecordPillHost>
-              <MaintenanceStatus status={data.maintenance.status} />
-            </span>
+            <RecordPillHost host="prose">
+              <EntityRefLink entity="run" id={data.maintenance.runId} />
+            </RecordPillHost>
           ) : (
-            "Not run yet"
+            "Not run"
+          ),
+          context: data.maintenance ? (
+            <MaintenanceStatus status={data.maintenance.status} />
+          ) : (
+            "No retained run"
           ),
         },
       ]}
@@ -327,7 +270,7 @@ function ScheduleFacts({ data }: { data: ScheduledJobs }) {
   );
 }
 
-/** The schedule frame, then every job grouped by cadence. */
+/** One aligned, cadence-grouped RTable for every scheduled and recurring job. */
 function ScheduledJobsTable({
   data,
   now,
@@ -339,28 +282,212 @@ function ScheduledJobsTable({
   onRun: (jobKey: string) => void;
   pendingJobKey: string | null;
 }) {
+  const orderedJobs = useMemo(
+    () =>
+      data.jobs.toSorted(
+        (a, b) =>
+          (CADENCE_INDEX.get(a.cadence) ?? 99) -
+            (CADENCE_INDEX.get(b.cadence) ?? 99) ||
+          a.label.localeCompare(b.label),
+      ),
+    [data.jobs],
+  );
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<ScheduledJob>((add) => {
+        add(
+          jobHelper.accessor("label", {
+            id: "job",
+            header: "Job",
+            size: 220,
+            meta: attachCubbyColumnMeta<ScheduledJob>({
+              entityColumnRole: "identity",
+            }),
+            cell: ({ row }) => (
+              <span title={row.original.description} className="font-medium">
+                {row.original.label}
+              </span>
+            ),
+          }),
+        );
+        add(
+          jobHelper.accessor("schedule", {
+            id: "schedule",
+            header: "Cadence",
+            size: 190,
+            cell: ({ row }) => (
+              <span className="text-muted-foreground">
+                <Cadence job={row.original} />
+              </span>
+            ),
+          }),
+        );
+        add(
+          jobHelper.accessor("quietHoursGated", {
+            id: "gate",
+            header: "Gate",
+            size: 110,
+            cell: ({ row }) => (
+              <span className="text-muted-foreground">
+                {row.original.quietHoursGated ? "Quiet hours" : "—"}
+              </span>
+            ),
+          }),
+        );
+        add(
+          jobHelper.accessor((job) => lastRun(job) ?? "", {
+            id: "last",
+            header: "Last run",
+            size: 110,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ numeric: true }),
+            cell: ({ row }) => at(lastRun(row.original), now),
+          }),
+        );
+        add(
+          jobHelper.accessor((job) => job.lastDurationMs ?? -1, {
+            id: "duration",
+            header: "Duration",
+            size: 100,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ numeric: true }),
+            cell: ({ row }) => {
+              const job = row.original;
+              return job.lastDurationMs === null ? (
+                <span className="text-muted-foreground">—</span>
+              ) : (
+                <span
+                  title={
+                    job.durationHistoryMs.length > 1
+                      ? `Recent: ${job.durationHistoryMs.map(formatDuration).join(", ")}`
+                      : undefined
+                  }
+                >
+                  {formatDuration(job.lastDurationMs)}
+                </span>
+              );
+            },
+          }),
+        );
+        add(
+          jobHelper.accessor("outcome", {
+            id: "outcome",
+            header: "Outcome",
+            size: 170,
+            cell: ({ row }) => {
+              const job = row.original;
+              const state = OUTCOME_STATE[job.outcome];
+              return (
+                <span title={job.lastError ?? undefined}>
+                  <StateBadge
+                    option={state.option}
+                    phase={state.phase}
+                    reason={
+                      job.outcome === "waiting"
+                        ? job.waitCause
+                        : job.outcome === "failed" && job.attempts
+                          ? `${job.attempts} attempts`
+                          : null
+                    }
+                  />
+                  {job.progress ? (
+                    <JobProgress progress={job.progress} />
+                  ) : null}
+                </span>
+              );
+            },
+          }),
+        );
+        add(
+          jobHelper.accessor((job) => job.nextRunAt ?? "", {
+            id: "next",
+            header: "Next run",
+            size: 110,
+            meta: attachCubbyColumnMeta<ScheduledJob>({ numeric: true }),
+            cell: ({ row }) => at(row.original.nextRunAt, now),
+          }),
+        );
+        add(
+          jobHelper.display({
+            id: "action",
+            header: () => <span className="sr-only">Action</span>,
+            size: 100,
+            meta: attachCubbyColumnMeta<ScheduledJob>({
+              entityColumnRole: "action",
+            }),
+            cell: ({ row }) => {
+              const job = row.original;
+              return job.canRunNow ? (
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      pendingJobKey !== null || job.outcome === "running"
+                    }
+                    aria-label={`Run ${job.label} now`}
+                    onClick={() => onRun(job.key)}
+                  >
+                    {pendingJobKey === job.key ? "Starting…" : "Run now"}
+                  </Button>
+                </div>
+              ) : null;
+            },
+          }),
+        );
+      }),
+    [now, onRun, pendingJobKey],
+  );
+
+  const table = useLocalTable({
+    rows: orderedJobs,
+    columns,
+    getRowId: (job) => job.key,
+    search: jobSearch,
+  });
+
+  // Group when using the default order (no active column sort); sorting flattens cleanly.
+  const sorting = table.state.sorting;
+  const visibleRows = table.getRowModel().rows.map((row) => row.original);
+  const groupConfig = useMemo<GroupConfig | undefined>(() => {
+    if (sorting.length > 0 || visibleRows.length === 0) return undefined;
+    const groups: ListGroupSummary[] = [];
+    for (const job of visibleRows) {
+      const label = CADENCE_TITLE[job.cadence];
+      const last = groups.at(-1);
+      if (last?.label === label) last.count += 1;
+      else
+        groups.push({
+          key: JSON.stringify([job.cadence]),
+          path: [job.cadence],
+          label,
+          count: 1,
+          parentCount: visibleRows.length,
+          fraction: null,
+          overlapping: false,
+        });
+    }
+    return {
+      choice: CADENCE_CHOICE,
+      groups,
+      memberships: visibleRows.map((job) => ({
+        id: job.key,
+        path: [job.cadence],
+      })),
+    };
+  }, [sorting.length, visibleRows]);
+
   return (
     <Stack gap="md">
-      <ScheduleFacts data={data} />
-      {CADENCE_ORDER.map((cadence) => {
-        const jobs = data.jobs.filter((job) => job.cadence === cadence);
-        return jobs.length ? (
-          <Section
-            key={cadence}
-            headingAs="h3"
-            compact
-            title={CADENCE_TITLE[cadence]}
-            count={jobs.length}
-          >
-            <JobTable
-              jobs={jobs}
-              now={now}
-              pendingJobKey={pendingJobKey}
-              onRun={onRun}
-            />
-          </Section>
-        ) : null;
-      })}
+      <ScheduleSummary data={data} now={now} />
+      <RTable
+        table={table}
+        embedded
+        groupConfig={groupConfig}
+        ariaLabel="Scheduled & recurring jobs"
+        withoutImages="Scheduled jobs are background routines, not household records."
+      />
     </Stack>
   );
 }
@@ -374,7 +501,7 @@ export function ScheduledJobsSection() {
         ? RUNNING_REFRESH_MS
         : false,
   });
-  // The Background pane refetches on mount, so the started work shows there too.
+  // The Queue view refetches on mount, so the started work shows there too.
   const run = useActionMutation({
     mutationFn: () => machinery.runScheduledJobNow.mutationOptions(),
     success: (result: { started: boolean; reason?: string }) =>

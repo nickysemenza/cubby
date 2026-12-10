@@ -1,10 +1,19 @@
+import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import { useMemo, useState } from "react";
 
+import RTable from "~/entity/table/table";
 import { formatCount } from "~/lib/number-format";
+import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import type { GroupConfig } from "~/ui/data-ink/table/use-grouped-list";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { FilterChipGroup } from "~/ui/domain/filter-chips";
 import { KindTag } from "~/ui/domain/kind-tag";
-import { SearchField } from "~/ui/forms/search-field";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -52,6 +61,25 @@ function Coverage({
   );
 }
 
+const matrixHelper = createCubbyColumnHelper<MatrixRow>();
+const ENTITY_GROUP_CHOICE: GroupConfig["choice"] = {
+  key: "entityType",
+  listed: true,
+  multiple: false,
+  dateKind: null,
+  buckets: [],
+  label: "Entity",
+  noValueLabel: "Other",
+  reason: null,
+  value: { kind: "derived", options: null },
+  filter: null,
+  levels: 0,
+  levelReason: "Entity type is a flat grouping.",
+};
+
+const matrixRowId = (row: MatrixRow) =>
+  `${row.entityType}/${row.kind}/${row.source}/${row.issuerVendorName ?? ""}`;
+
 function IdMatrix({
   rows,
   labelFor,
@@ -60,22 +88,189 @@ function IdMatrix({
   labelFor: LabelFor;
 }) {
   const [entities, setEntities] = useState<ReadonlySet<string>>(new Set());
-  const [query, setQuery] = useState("");
   const entityTypes = useMemo(
     () => [...new Set(rows.map((row) => row.entityType))].toSorted(),
     [rows],
   );
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return rows.filter(
-      (row) =>
-        (entities.size === 0 || entities.has(row.entityType)) &&
-        (!needle ||
-          [row.kind, row.source, row.issuerVendorName ?? ""].some((value) =>
-            value.toLowerCase().includes(needle),
-          )),
+  const filtered = useMemo(() => {
+    const matching =
+      entities.size === 0
+        ? rows
+        : rows.filter((row) => entities.has(row.entityType));
+    return matching.toSorted(
+      (a, b) =>
+        labelFor(a.entityType).localeCompare(labelFor(b.entityType)) ||
+        b.liveClaims - a.liveClaims ||
+        a.kind.localeCompare(b.kind),
     );
-  }, [rows, entities, query]);
+  }, [rows, entities, labelFor]);
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<MatrixRow>((add) => {
+        add(
+          matrixHelper.accessor((row) => labelFor(row.entityType), {
+            id: "entity",
+            header: "Entity",
+            size: 130,
+            meta: attachCubbyColumnMeta<MatrixRow>({
+              entityColumnRole: "identity",
+            }),
+            cell: ({ row }) => (
+              <span className="font-medium">
+                {labelFor(row.original.entityType)}
+              </span>
+            ),
+          }),
+        );
+        add(
+          matrixHelper.accessor("kind", {
+            id: "kind",
+            header: "Kind",
+            size: 130,
+            cell: ({ row }) => (
+              <span className="font-mono text-xs">{row.original.kind}</span>
+            ),
+          }),
+        );
+        add(
+          matrixHelper.accessor("source", {
+            id: "source",
+            header: "Source",
+            size: 180,
+            cell: ({ row }) => (
+              <MiddleTruncate
+                text={row.original.source}
+                code
+                title={row.original.source}
+                className="font-mono text-xs"
+              />
+            ),
+          }),
+        );
+        add(
+          matrixHelper.accessor((row) => row.issuerVendorName ?? "", {
+            id: "issuer",
+            header: "Issuer",
+            size: 150,
+            cell: ({ row }) =>
+              row.original.issuerVendorName ?? (
+                <span className="text-muted-foreground">—</span>
+              ),
+          }),
+        );
+        add(
+          matrixHelper.accessor((row) => row.coveragePct ?? -1, {
+            id: "coverage",
+            header: "Coverage",
+            size: 210,
+            sortDescFirst: true,
+            cell: ({ row }) => (
+              <Coverage
+                covered={row.original.coveredEntities}
+                eligible={row.original.eligibleEntities}
+                pct={row.original.coveragePct}
+              />
+            ),
+          }),
+        );
+        add(
+          matrixHelper.accessor("liveClaims", {
+            id: "live",
+            header: "Live",
+            size: 80,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<MatrixRow>({ numeric: true }),
+            cell: ({ row }) => <Count value={row.original.liveClaims} />,
+          }),
+        );
+        add(
+          matrixHelper.accessor("historicalClaims", {
+            id: "historical",
+            header: "Historical",
+            size: 85,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<MatrixRow>({ numeric: true }),
+            cell: ({ row }) => <Count value={row.original.historicalClaims} />,
+          }),
+        );
+        add(
+          matrixHelper.accessor("missingPrimaryCount", {
+            id: "missingPrimary",
+            header: "No primary",
+            size: 90,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<MatrixRow>({ numeric: true }),
+            cell: ({ row }) => (
+              <Count value={row.original.missingPrimaryCount} tone="warning" />
+            ),
+          }),
+        );
+        add(
+          matrixHelper.accessor("softDeletedParentClaims", {
+            id: "softDeleted",
+            header: "Deleted parent",
+            size: 105,
+            sortDescFirst: true,
+            meta: attachCubbyColumnMeta<MatrixRow>({ numeric: true }),
+            cell: ({ row }) => (
+              <Count
+                value={row.original.softDeletedParentClaims}
+                tone="warning"
+              />
+            ),
+          }),
+        );
+      }),
+    [labelFor],
+  );
+
+  const search = useMemo(
+    () => ({
+      text: (row: MatrixRow) =>
+        `${labelFor(row.entityType)} ${row.kind} ${row.source} ${row.issuerVendorName ?? ""}`,
+      placeholder: "Filter kind, source or issuer…",
+    }),
+    [labelFor],
+  );
+
+  const table = useLocalTable({
+    rows: filtered,
+    columns,
+    getRowId: matrixRowId,
+    search,
+  });
+
+  const sorting = table.state.sorting;
+  const visibleRows = table.getRowModel().rows.map((row) => row.original);
+  const groupConfig = useMemo<GroupConfig | undefined>(() => {
+    if (sorting.length > 0 || visibleRows.length === 0) return undefined;
+    const groups: ListGroupSummary[] = [];
+    for (const row of visibleRows) {
+      const label = labelFor(row.entityType);
+      const last = groups.at(-1);
+      if (last?.label === label) last.count += 1;
+      else
+        groups.push({
+          key: JSON.stringify([row.entityType]),
+          path: [row.entityType],
+          label,
+          count: 1,
+          parentCount: visibleRows.length,
+          fraction: null,
+          overlapping: false,
+        });
+    }
+    return {
+      choice: ENTITY_GROUP_CHOICE,
+      groups,
+      memberships: visibleRows.map((row) => ({
+        id: matrixRowId(row),
+        path: [row.entityType],
+      })),
+    };
+  }, [sorting.length, visibleRows, labelFor]);
+
   const kinds = new Set(rows.map((row) => row.kind)).size;
   return (
     <Section
@@ -86,106 +281,23 @@ function IdMatrix({
       empty={rows.length === 0}
     >
       <Stack gap="sm">
-        <div className="flex flex-wrap items-start gap-2">
-          <FilterChipGroup
-            label="Entity"
-            options={entityTypes}
-            selected={entities}
-            formatLabel={labelFor}
-            onToggle={(entityType) => {
-              const next = new Set(entities);
-              if (!next.delete(entityType)) next.add(entityType);
-              setEntities(next);
-            }}
-          />
-          <SearchField
-            label="Filter kind, source or issuer"
-            placeholder="Kind, source or issuer"
-            value={query}
-            onChange={setQuery}
-            className="ml-auto w-56 max-sm:w-full"
-          />
-        </div>
-        <StaticTable
-          rows={shown}
-          rowKey={(row) =>
-            `${row.entityType}/${row.kind}/${row.source}/${row.issuerVendorName ?? ""}`
-          }
-          className="min-w-4xl"
-          emptyMessage="No external ID rows match this filter."
-          columns={[
-            {
-              id: "entity",
-              header: "Entity",
-              rowHeader: true,
-              cellClassName: "font-medium whitespace-nowrap",
-              cell: (row) => labelFor(row.entityType),
-            },
-            {
-              id: "kind",
-              header: "Kind",
-              cellClassName: "font-mono text-xs whitespace-nowrap",
-              cell: (row) => row.kind,
-            },
-            {
-              id: "source",
-              header: "Source",
-              cellClassName: "font-mono text-xs whitespace-nowrap",
-              cell: (row) => row.source,
-            },
-            {
-              id: "issuer",
-              header: "Issuer",
-              cellClassName: "whitespace-nowrap",
-              cell: (row) =>
-                row.issuerVendorName ?? (
-                  <span className="text-muted-foreground">—</span>
-                ),
-            },
-            {
-              id: "coverage",
-              header: "Coverage",
-              cell: (row) => (
-                <Coverage
-                  covered={row.coveredEntities}
-                  eligible={row.eligibleEntities}
-                  pct={row.coveragePct}
-                />
-              ),
-            },
-            {
-              id: "live",
-              header: "Live",
-              headClassName: NUM_HEAD,
-              cellClassName: NUM_CELL,
-              cell: (row) => <Count value={row.liveClaims} />,
-            },
-            {
-              id: "historical",
-              header: "Historical",
-              headClassName: NUM_HEAD,
-              cellClassName: NUM_CELL,
-              cell: (row) => <Count value={row.historicalClaims} />,
-            },
-            {
-              id: "missingPrimary",
-              header: "No primary",
-              headClassName: NUM_HEAD,
-              cellClassName: NUM_CELL,
-              cell: (row) => (
-                <Count value={row.missingPrimaryCount} tone="warning" />
-              ),
-            },
-            {
-              id: "softDeleted",
-              header: "Deleted parent",
-              headClassName: NUM_HEAD,
-              cellClassName: NUM_CELL,
-              cell: (row) => (
-                <Count value={row.softDeletedParentClaims} tone="warning" />
-              ),
-            },
-          ]}
+        <FilterChipGroup
+          label="Entity"
+          options={entityTypes}
+          selected={entities}
+          formatLabel={labelFor}
+          onToggle={(entityType) => {
+            const next = new Set(entities);
+            if (!next.delete(entityType)) next.add(entityType);
+            setEntities(next);
+          }}
+        />
+        <RTable
+          table={table}
+          embedded
+          groupConfig={groupConfig}
+          ariaLabel="External ID coverage"
+          withoutImages="External ID rows summarize identifier sources, not household records."
         />
       </Stack>
     </Section>

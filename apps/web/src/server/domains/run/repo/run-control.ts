@@ -975,7 +975,7 @@ export async function controlRun(
       await tx
         .update(runTable)
         .set({
-          status: "failed",
+          status: "cancelled",
           failureCode: dispatchAbort ? "dispatch_aborted" : "user_cancelled",
           endedAt: new Date(),
           updatedAt: new Date(),
@@ -993,7 +993,7 @@ export async function controlRun(
       await (
         await runPurposeLifecycle(locked.purpose)
       )?.cancelled?.(tx, { runId: scope.runId, input: locked.input });
-      return { publicId: input.runPublicId, status: "failed" as const };
+      return { publicId: input.runPublicId, status: "cancelled" as const };
     }
     if (input.action === "pause") {
       const refusal = runControlRefusal("pause", {

@@ -173,12 +173,14 @@ describe("/system/quality console", () => {
     renderView("scorecard");
 
     expect(await screen.findByText("Entity scorecard")).toBeVisible();
-    const product = screen
-      .getByRole("rowheader", { name: "Product" })
+    const scorecardTable = screen.getByRole("table", {
+      name: "Entity scorecard",
+    });
+    const product = within(scorecardTable)
+      .getByText("Product")
       .closest("tr") as HTMLElement;
     expect(within(product).getByText("88.2%")).toBeVisible();
-    expect(screen.getByText("2 of 2 entities")).toBeVisible();
-    expect(screen.getByText("Open-check burn-down")).toBeVisible();
+    expect(screen.getByText("Open checks")).toBeVisible();
     expect(screen.getByText("Fix once, show impact")).toBeVisible();
     expect(screen.getByText("Unblocks 14 recipe lines")).toBeVisible();
     expect(screen.getByRole("button", { name: /Refresh/ })).toBeEnabled();
@@ -198,17 +200,18 @@ describe("/system/quality console", () => {
     ).toBeVisible();
   });
 
-  it("renders provenance, standing answers and the recipe waterfall", async () => {
+  it("renders provenance, standing answers and recipe resolution coverage", async () => {
     answer = { meta: META, data: DATA };
     renderView("lineage");
 
     expect(await screen.findByText("Provenance mix")).toBeVisible();
+    expect(screen.getByText("Recipe resolution coverage")).toBeVisible();
     expect(screen.getByText("Synthetic pantry rule")).toBeVisible();
-    const waterfall = screen
+    const row = screen
       .getByText("Has usable price")
       .closest("tr") as HTMLElement;
-    expect(within(waterfall).getByText("30%")).toBeVisible();
-    expect(within(waterfall).getByText("30")).toBeVisible();
+    expect(within(row).getByText("30%")).toBeVisible();
+    expect(within(row).getByText("60")).toBeVisible();
   });
 
   it("shows the cold-night state with refresh held during quiet hours", async () => {

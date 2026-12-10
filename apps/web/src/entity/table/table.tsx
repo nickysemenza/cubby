@@ -981,6 +981,7 @@ function DesktopTableView<TItem extends RowData>({
           onContextMenu={rowContextMenu.onContextMenu}
         >
           <Table
+            layout="fixed"
             aria-label={ariaLabel}
             aria-busy={isTransitioning || isLoading}
             className={styles.table}

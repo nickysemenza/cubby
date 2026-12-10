@@ -4,10 +4,9 @@ import type { RecordStage } from "@cubby/schemas/field-provenance";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { Page } from "~/entity/page/page";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -386,12 +385,8 @@ function GroupTargets({
   );
 }
 
-/** Pipelines → Background: open work by state and its waits. */
-export function BackgroundWorkPage({
-  paneSwitcher,
-}: {
-  paneSwitcher: ReactNode;
-}) {
+/** Pipelines → Queue: open background work by state and its waits. */
+export function BackgroundWorkPage() {
   const [filter, setFilter] = useState<BackgroundWorkFilter | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const query = useQuery({
@@ -498,159 +493,149 @@ export function BackgroundWorkPage({
     },
   ];
   return (
-    <Page
-      variant="list"
-      title="Pipelines"
-      layout="full"
-      bodyGutter="standard"
-      actions={
-        <>
-          {paneSwitcher}
-          {data ? (
-            <span className="text-sm text-muted-foreground">
-              Observed {age === 0 ? "just now" : `${age} min ago`}
-              {live ? " · updating while work runs" : null}
-            </span>
-          ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={query.isFetching}
-            onClick={() => void query.refetch()}
-          >
-            {query.isFetching ? "Refreshing…" : "Refresh"}
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-6">
-        {query.isError ? (
-          <ErrorDisplay
-            title="background work"
-            error={query.error}
-            onRetry={() => void query.refetch()}
-          />
-        ) : null}
-        {!data && query.isPending ? (
-          <output>Reading background work…</output>
-        ) : null}
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {data ? (
-          <>
-            <Section headingAs="h2" title="Background work">
+          <span className="text-xs text-muted-foreground">
+            Observed {age === 0 ? "just now" : `${age} min ago`}
+            {live ? " · updating while work runs" : null}
+          </span>
+        ) : null}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={query.isFetching}
+          onClick={() => void query.refetch()}
+        >
+          {query.isFetching ? "Refreshing…" : "Refresh"}
+        </Button>
+      </div>
+      {query.isError ? (
+        <ErrorDisplay
+          title="background work"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+        />
+      ) : null}
+      {!data && query.isPending ? (
+        <output>Reading background work…</output>
+      ) : null}
+      {data ? (
+        <>
+          <Section headingAs="h2" title="Background work">
+            <p>
+              Automatic work starts between 7 AM and 11 PM Pacific. Started work
+              can finish at any hour.
+            </p>
+            <p className="text-muted-foreground">
+              Claimed means a live worker lease. This snapshot contains open
+              work; finished Runs appear in{" "}
+              <Link to="/system/runs" className="underline">
+                Runs
+              </Link>
+              .
+            </p>
+            <p className="text-muted-foreground">
+              Exhausted work appears in{" "}
+              <Link to="/system/pipelines" search={{}} className="underline">
+                Stuck work
+              </Link>
+              .
+            </p>
+          </Section>
+          {data.drain && data.drain.phase !== "idle" ? (
+            <DrainProgress drain={data.drain} />
+          ) : null}
+          {data.imagesWaitingForDevice ? (
+            <Section headingAs="h2" title="Evidence waits">
               <p>
-                Automatic work starts between 7 AM and 11 PM Pacific. Started
-                work can finish at any hour.
-              </p>
-              <p className="text-muted-foreground">
-                Claimed means a live worker lease. This snapshot contains open
-                work; finished Runs appear in{" "}
-                <Link to="/system/runs" className="underline">
-                  Runs
-                </Link>
-                .
-              </p>
-              <p className="text-muted-foreground">
-                Exhausted work appears in{" "}
-                <Link to="/system/pipelines" search={{}} className="underline">
-                  Stuck work
-                </Link>
-                .
+                {countLabel(data.imagesWaitingForDevice, "image", {
+                  formatted: true,
+                })}{" "}
+                waiting for an Apple device
               </p>
             </Section>
-            {data.drain && data.drain.phase !== "idle" ? (
-              <DrainProgress drain={data.drain} />
-            ) : null}
-            {data.imagesWaitingForDevice ? (
-              <Section headingAs="h2" title="Evidence waits">
-                <p>
-                  {countLabel(data.imagesWaitingForDevice, "image", {
-                    formatted: true,
-                  })}{" "}
-                  waiting for an Apple device
-                </p>
-              </Section>
-            ) : null}
-            {runResult ? <output>{runResult}</output> : null}
-            {run.isError ? (
-              <ErrorDisplay
-                title="starting work"
-                error={run.error}
-                live="alert"
-                onRetry={() => void query.refetch()}
+          ) : null}
+          {runResult ? <output>{runResult}</output> : null}
+          {run.isError ? (
+            <ErrorDisplay
+              title="starting work"
+              error={run.error}
+              live="alert"
+              onRetry={() => void query.refetch()}
+            />
+          ) : null}
+          {data.count === undefined ? (
+            <output>
+              Background Work counts are temporarily unavailable. Refresh to try
+              again.
+            </output>
+          ) : data.count === 0 ? (
+            <p>No background work is pending.</p>
+          ) : (
+            <>
+              <BackgroundWorkSummary
+                groups={data.groups}
+                total={data.count}
+                filter={filter}
+                onFilterChange={setFilter}
               />
-            ) : null}
-            {data.count === undefined ? (
-              <output>
-                Background Work counts are temporarily unavailable. Refresh to
-                try again.
-              </output>
-            ) : data.count === 0 ? (
-              <p>No background work is pending.</p>
-            ) : (
-              <>
-                <BackgroundWorkSummary
-                  groups={data.groups}
-                  total={data.count}
-                  filter={filter}
-                  onFilterChange={setFilter}
-                />
-                {filter ? (
-                  <p className="text-muted-foreground">
-                    {matchingCount.toLocaleString()} matching items in{" "}
-                    {countLabel(groups.length, "group", { formatted: true })}
-                  </p>
-                ) : null}
-                {STATES.map((state) => {
-                  const stateGroups = groups.filter(
-                    (group) => group.state === state,
-                  );
-                  const count = stateGroups.reduce(
-                    (total, group) => total + group.count,
-                    0,
-                  );
-                  return stateGroups.length ? (
-                    <Section
-                      key={state}
-                      headingAs="h2"
-                      title={STATE_LABELS[state]}
-                      count={count.toLocaleString()}
-                    >
-                      <StaticTable
-                        rows={stateGroups}
-                        rowKey={(group) => group.id}
-                        columns={groupColumns}
-                        containerClassName="overflow-visible"
-                        className={STACKED_TABLE}
-                        rowClassName={() => STACKED_ROW}
-                        rowDetail={(group) =>
-                          expandedGroups.includes(group.id) ? (
-                            <GroupItems
-                              key={data.observedAt}
-                              group={group}
-                              running={run.isPending}
-                              onRun={(itemId) => run.mutate({ itemId })}
-                            />
-                          ) : null
-                        }
-                      />
-                    </Section>
-                  ) : null;
-                })}
+              {filter ? (
                 <p className="text-muted-foreground">
-                  Times are Pacific.{" "}
-                  <Link
-                    to="/system/pipelines"
-                    search={{}}
-                    className="text-link hover:underline"
-                  >
-                    Open stuck work
-                  </Link>
+                  {matchingCount.toLocaleString()} matching items in{" "}
+                  {countLabel(groups.length, "group", { formatted: true })}
                 </p>
-              </>
-            )}
-          </>
-        ) : null}
-      </div>
-    </Page>
+              ) : null}
+              {STATES.map((state) => {
+                const stateGroups = groups.filter(
+                  (group) => group.state === state,
+                );
+                const count = stateGroups.reduce(
+                  (total, group) => total + group.count,
+                  0,
+                );
+                return stateGroups.length ? (
+                  <Section
+                    key={state}
+                    headingAs="h2"
+                    title={STATE_LABELS[state]}
+                    count={count.toLocaleString()}
+                  >
+                    <StaticTable
+                      rows={stateGroups}
+                      rowKey={(group) => group.id}
+                      columns={groupColumns}
+                      containerClassName="overflow-visible"
+                      className={STACKED_TABLE}
+                      rowClassName={() => STACKED_ROW}
+                      rowDetail={(group) =>
+                        expandedGroups.includes(group.id) ? (
+                          <GroupItems
+                            key={data.observedAt}
+                            group={group}
+                            running={run.isPending}
+                            onRun={(itemId) => run.mutate({ itemId })}
+                          />
+                        ) : null
+                      }
+                    />
+                  </Section>
+                ) : null;
+              })}
+              <p className="text-muted-foreground">
+                Times are Pacific.{" "}
+                <Link
+                  to="/system/pipelines"
+                  search={{}}
+                  className="text-link hover:underline"
+                >
+                  Open stuck work
+                </Link>
+              </p>
+            </>
+          )}
+        </>
+      ) : null}
+    </div>
   );
 }

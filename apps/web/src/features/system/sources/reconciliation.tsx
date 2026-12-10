@@ -2,9 +2,16 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import RTable from "~/entity/table/table";
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Facts } from "~/ui/domain/facts";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Section } from "~/ui/surfaces/section";
@@ -14,9 +21,6 @@ type Data = NonNullable<SourcesOverview["data"]>;
 type Convergence = Data["purchaseConvergence"];
 type PurchaseRow = Convergence["recent"][number];
 type RecoveryItem = Data["orderRecoveryInbox"][number];
-
-const MONO = "font-mono tabular-nums whitespace-nowrap";
-const NUM = `${MONO} text-right`;
 
 const SUMMARY = [
   ["threeWayMatched", "3-way matched"],
@@ -143,12 +147,113 @@ const EFFORT = {
   high: "High",
 } as const satisfies Record<RecoveryItem["effort"], string>;
 
-/** Unallocated charges, Shop email leads and retailers to chase, in the server's value order. */
+const EFFORT_RANK: Record<RecoveryItem["effort"], number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+};
+
+const recoveryHelper = createCubbyColumnHelper<RecoveryItem>();
+
+const recoveryColumns = createCubbyColumnCollection<RecoveryItem>((add) => {
+  add(
+    recoveryHelper.accessor("vendorName", {
+      id: "vendor",
+      header: "Vendor",
+      size: 200,
+      meta: attachCubbyColumnMeta<RecoveryItem>({
+        entityColumnRole: "identity",
+      }),
+      cell: ({ row }) =>
+        row.original.vendorShortcode ? (
+          <EntityRefLink
+            entity="vendor"
+            id={row.original.vendorShortcode}
+            name={row.original.vendorName}
+          />
+        ) : (
+          <span className="font-medium">{row.original.vendorName}</span>
+        ),
+    }),
+  );
+  add(
+    recoveryHelper.accessor((row) => KIND[row.kind], {
+      id: "kind",
+      header: "Lead",
+      size: 165,
+      cell: ({ getValue }) => (
+        <span className="text-muted-foreground">{getValue()}</span>
+      ),
+    }),
+  );
+  add(
+    recoveryHelper.accessor("orderCount", {
+      id: "orders",
+      header: "Orders",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<RecoveryItem>({ numeric: true }),
+      cell: ({ getValue }) => formatCount(getValue()),
+    }),
+  );
+  add(
+    recoveryHelper.accessor("totalCents", {
+      id: "value",
+      header: "Value",
+      size: 115,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<RecoveryItem>({ numeric: true }),
+      cell: ({ getValue }) => (
+        <CurrencyValue value={getValue() / 100} tone={false} />
+      ),
+    }),
+  );
+  add(
+    recoveryHelper.accessor((row) => EFFORT_RANK[row.effort], {
+      id: "effort",
+      header: "Effort",
+      size: 90,
+      cell: ({ row }) => EFFORT[row.original.effort],
+    }),
+  );
+  add(
+    recoveryHelper.display({
+      id: "action",
+      header: "Next step",
+      size: 155,
+      cell: ({ row }) => (
+        <Link
+          to={row.original.targetLink}
+          className="text-link hover:underline"
+        >
+          {row.original.actionLabel}
+        </Link>
+      ),
+    }),
+  );
+});
+
+const recoverySearch = {
+  text: (row: RecoveryItem) =>
+    `${row.vendorName} ${KIND[row.kind]} ${row.actionLabel}`,
+  placeholder: "Filter recovery leads…",
+};
+
+/** Unallocated charges, Shop email leads and retailers to chase, in a sortable RTable. */
 export function OrderRecoveryInbox({
   items,
 }: {
   items: readonly RecoveryItem[];
 }) {
+  const table = useLocalTable({
+    rows: items,
+    columns: recoveryColumns,
+    getRowId: (row) =>
+      `${row.kind}-${row.vendorShortcode ?? row.vendorName}-${row.orderCount}-${row.totalCents}`,
+    initialSorting: [{ id: "value", desc: true }],
+    search: recoverySearch,
+  });
+
   return (
     <Section
       headingAs="h2"
@@ -156,66 +261,12 @@ export function OrderRecoveryInbox({
       count={items.length}
       caption="Ranked by recoverable value, then order count; effort says how much work each lead takes."
     >
-      <StaticTable
-        rows={items}
-        rowKey={(row, index) => `${row.kind}-${row.vendorName}-${index}`}
-        aria-label="Order recovery inbox"
-        className="min-w-3xl"
-        emptyMessage="Nothing to recover: every charge and Shop lead has a Purchase."
-        columns={[
-          {
-            id: "vendor",
-            header: "Vendor",
-            rowHeader: true,
-            cell: (row) =>
-              row.vendorShortcode ? (
-                <EntityRefLink
-                  entity="vendor"
-                  id={row.vendorShortcode}
-                  name={row.vendorName}
-                />
-              ) : (
-                row.vendorName
-              ),
-          },
-          {
-            id: "kind",
-            header: "Lead",
-            cellClassName: "whitespace-nowrap text-muted-foreground",
-            cell: (row) => KIND[row.kind],
-          },
-          {
-            id: "orders",
-            header: "Orders",
-            headClassName: "text-right",
-            cellClassName: NUM,
-            cell: (row) => formatCount(row.orderCount),
-          },
-          {
-            id: "value",
-            header: "Value",
-            headClassName: "text-right",
-            cellClassName: "text-right",
-            cell: (row) => (
-              <CurrencyValue value={row.totalCents / 100} tone={false} />
-            ),
-          },
-          {
-            id: "effort",
-            header: "Effort",
-            cellClassName: "whitespace-nowrap",
-            cell: (row) => EFFORT[row.effort],
-          },
-          {
-            id: "action",
-            header: "Next step",
-            cell: (row) => (
-              <Link to={row.targetLink} className="text-link hover:underline">
-                {row.actionLabel}
-              </Link>
-            ),
-          },
-        ]}
+      <RTable
+        table={table}
+        embedded
+        ariaLabel="Order recovery inbox"
+        emptyState="Nothing to recover: every charge and Shop lead has a Purchase."
+        withoutImages="Rows are unallocated charges and order leads to reconcile."
       />
     </Section>
   );

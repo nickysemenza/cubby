@@ -87,7 +87,7 @@ describe("Run lifecycle through MCP", () => {
       .where(eq(runTable.id, original.id))
       .limit(1);
     expect(persisted).toMatchObject({
-      status: "failed",
+      status: "cancelled",
       failureCode: "user_cancelled",
     });
     const retried = await call(original.shortcode, "retry");
@@ -112,7 +112,7 @@ describe("Run lifecycle through MCP", () => {
           .limit(1)
       )[0],
     ).toMatchObject({
-      status: "failed",
+      status: "cancelled",
       failureCode: "user_cancelled",
       endedAt: persisted!.endedAt,
     });

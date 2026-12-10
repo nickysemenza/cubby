@@ -2323,7 +2323,7 @@ describe("public mail tool", () => {
 
   describe("a delegated Mail import Run", () => {
     it.each([
-      ["cancelled", { status: "failed", failureCode: "user_cancelled" }],
+      ["cancelled", { status: "cancelled", failureCode: "user_cancelled" }],
       ["retired", { retiredAt: new Date() }],
       ["deleted", { deletedAt: new Date() }],
     ] as const)(

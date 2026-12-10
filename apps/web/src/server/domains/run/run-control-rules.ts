@@ -40,6 +40,7 @@ const isFundingStoppedForReview = (row: RunControlRow) =>
 
 const AGENT_FINISHED = new Set([
   "completed",
+  "cancelled",
   "failed",
   "needs_review",
   "dispatch_failed",
@@ -48,6 +49,7 @@ const AGENT_FINISHED = new Set([
 export const AGENT_RETRYABLE: ReadonlySet<string> = new Set([
   "needs_review",
   "completed",
+  "cancelled",
   "failed",
 ]);
 const AGENT_RESUMABLE = new Set(["paused", "paused_auth", "paused_offline"]);
@@ -72,9 +74,9 @@ export function runControlRefusal(
           ? null
           : "Only paused AI work can be resumed";
       case "retry":
-        return row.status === "failed"
+        return row.status === "failed" || row.status === "cancelled"
           ? null
-          : `Only a failed Run can be retried (${row.status})`;
+          : `Only a failed or cancelled Run can be retried (${row.status})`;
       case "restart":
         return `A ${row.purpose} Run supports cancel and retry only`;
     }

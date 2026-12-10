@@ -2074,7 +2074,7 @@ describe("mail research admission", () => {
       expect(transmissions).toBe(1);
       await getDb(ctx.db)
         .update(run)
-        .set({ status: "failed", failureCode: "user_cancelled" })
+        .set({ status: "cancelled", failureCode: "user_cancelled" })
         .where(eq(run.id, parseEntityId("run", admitted.runId)));
       await expect(request()).rejects.toThrow(/executable/iu);
       expect(transmissions).toBe(1);

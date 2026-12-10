@@ -187,38 +187,32 @@ const RECIPE_STEPS = [
   string,
 ])[];
 
-function RecipeWaterfall({
+function RecipeResolutionCoverage({
   waterfall,
 }: {
   waterfall: QualityData["recipeWaterfall"];
 }) {
   const total = waterfall.totalLines;
-  const steps = RECIPE_STEPS.map(([key, label], index) => {
-    const previous = index === 0 ? null : RECIPE_STEPS[index - 1];
-    const count = waterfall[key];
-    return {
-      key,
-      label,
-      count,
-      dropped: previous ? waterfall[previous[0]] - count : null,
-    };
-  });
+  const steps = RECIPE_STEPS.map(([key, label]) => ({
+    key,
+    label,
+    count: waterfall[key],
+  }));
   return (
     <Section
       headingAs="h3"
       compact
-      title="Recipe resolution waterfall"
-      caption="How far each recipe line resolves toward a priced, nutritioned product."
+      title="Recipe resolution coverage"
+      caption="Independent coverage of each recipe line across ingredient linking, product linking, nutrition, unit conversion, and pricing."
       empty={total === 0}
     >
       <StaticTable
         rows={steps}
         rowKey={(step) => step.key}
-        className="min-w-xl"
         columns={[
           {
             id: "step",
-            header: "Step",
+            header: "Coverage dimension",
             rowHeader: true,
             cellClassName: "w-44 whitespace-nowrap",
             cell: (step) => step.label,
@@ -242,18 +236,6 @@ function RecipeWaterfall({
             cellClassName: `${NUM_CELL} w-20`,
             cell: (step) => <Pct value={share(step.count, total)} />,
           },
-          {
-            id: "dropped",
-            header: "Drop-off",
-            headClassName: NUM_HEAD,
-            cellClassName: `${NUM_CELL} w-20`,
-            cell: (step) =>
-              step.dropped === null ? (
-                <span className="text-muted-foreground">—</span>
-              ) : (
-                <Count value={step.dropped} tone="warning" />
-              ),
-          },
         ]}
       />
     </Section>
@@ -266,7 +248,7 @@ export function LineagePane({ data }: { data: QualityData }) {
     <Stack gap="lg">
       <ProvenanceMix rows={data.provenanceMix} labelFor={entityLabels(data)} />
       <StandingAnswers rows={data.standingAnswerImpact} />
-      <RecipeWaterfall waterfall={data.recipeWaterfall} />
+      <RecipeResolutionCoverage waterfall={data.recipeWaterfall} />
     </Stack>
   );
 }

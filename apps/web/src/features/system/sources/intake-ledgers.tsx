@@ -4,7 +4,6 @@ import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
-import { Grid } from "~/ui/surfaces/grid";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -23,7 +22,7 @@ const BANK_STEPS = [
 ] as const satisfies readonly (readonly [keyof Bank, string])[];
 
 /** Each step of bank import against the rows the files declared. */
-function BankBalanceSheet({ bank }: { bank: Bank }) {
+export function BankBalanceSheet({ bank }: { bank: Bank }) {
   const steps = BANK_STEPS.map(([key, label]) => ({
     key,
     label,
@@ -89,7 +88,11 @@ function BankBalanceSheet({ bank }: { bank: Bank }) {
 }
 
 /** How much attached evidence search can reach: photo vectors, PDF text, record text vectors. */
-function AttachmentSearch({ attachments: a }: { attachments: Attachments }) {
+export function AttachmentSearch({
+  attachments: a,
+}: {
+  attachments: Attachments;
+}) {
   // Count only eligible photos so uploaded PDFs and
   // non-photo rows in `totalImages` are never counted as queued photos.
   const photoTotal =
@@ -153,20 +156,5 @@ function AttachmentSearch({ attachments: a }: { attachments: Attachments }) {
         ]}
       />
     </Section>
-  );
-}
-
-export function IntakeLedgers({
-  bank,
-  attachments,
-}: {
-  bank: Bank;
-  attachments: Attachments;
-}) {
-  return (
-    <Grid cols="pair" gap="lg">
-      <BankBalanceSheet bank={bank} />
-      <AttachmentSearch attachments={attachments} />
-    </Grid>
   );
 }

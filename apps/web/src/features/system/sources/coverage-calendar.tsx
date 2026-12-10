@@ -1,8 +1,10 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { cn } from "cn";
+import { useMemo, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Button } from "~/ui/primitives/button";
 import { Section } from "~/ui/surfaces/section";
 
 type Month = NonNullable<SourcesOverview["data"]>["coverageCalendar"][number];
@@ -63,26 +65,6 @@ function Mark({ state }: { state: CoverageState }) {
   );
 }
 
-function rows(months: readonly Month[]): CalendarRow[] {
-  const byYear = new Map<string, Map<number, Month>>();
-  for (const month of months) {
-    const [year, index] = month.month.split("-");
-    if (!year || !index) continue;
-    const entry = byYear.get(year) ?? new Map<number, Month>();
-    entry.set(Number(index) - 1, month);
-    byYear.set(year, entry);
-  }
-  return [...byYear.entries()]
-    .sort(([a], [b]) => b.localeCompare(a))
-    .flatMap(([year, entry]) =>
-      (["mail", "shop"] as const).map((source) => ({
-        year,
-        source,
-        months: entry,
-      })),
-    );
-}
-
 function cellText(month: Month | undefined, source: Source, name: string) {
   if (!month) return `${name}: not tracked`;
   const state = source === "mail" ? month.mailState : month.shopState;
@@ -93,14 +75,73 @@ function cellText(month: Month | undefined, source: Source, name: string) {
   return `${name} ${SOURCE[source]}: ${STATE[state].label}, ${count}`;
 }
 
+function yearHasActivity(entry: Map<number, Month>): boolean {
+  for (const month of entry.values()) {
+    if (month.mailState !== "unknown" || month.shopState !== "unknown") {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Month-by-year history of what each source has searched, found, or only seen. */
 export function CoverageCalendar({ months }: { months: readonly Month[] }) {
-  const calendar = rows(months);
+  const [showAllYears, setShowAllYears] = useState(false);
+
+  const { activeRows, allRows, hiddenYearCount } = useMemo(() => {
+    const byYear = new Map<string, Map<number, Month>>();
+    for (const month of months) {
+      const [year, index] = month.month.split("-");
+      if (!year || !index) continue;
+      const entry = byYear.get(year) ?? new Map<number, Month>();
+      entry.set(Number(index) - 1, month);
+      byYear.set(year, entry);
+    }
+    const sortedYears = [...byYear.entries()].sort(([a], [b]) =>
+      b.localeCompare(a),
+    );
+    const toRows = (
+      entries: readonly (readonly [string, Map<number, Month>])[],
+    ) =>
+      entries.flatMap(([year, entry]) =>
+        (["mail", "shop"] as const).map((source) => ({
+          year,
+          source,
+          months: entry,
+        })),
+      );
+    // Keep the most recent 2 years plus every year that has non-unknown coverage.
+    const visibleYears = sortedYears.filter(
+      ([, entry], index) => index < 2 || yearHasActivity(entry),
+    );
+    return {
+      activeRows: toRows(visibleYears),
+      allRows: toRows(sortedYears),
+      hiddenYearCount: sortedYears.length - visibleYears.length,
+    };
+  }, [months]);
+
+  const calendar = showAllYears ? allRows : activeRows;
+
   return (
     <Section
       headingAs="h2"
       title="Historical coverage"
       caption="Mail and Shop by month. Searched months record what was scanned; seen-only months hold evidence no search has confirmed."
+      actions={
+        hiddenYearCount > 0 ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setShowAllYears((prev) => !prev)}
+          >
+            {showAllYears
+              ? "Hide earlier unknown years"
+              : `Show ${formatCount(hiddenYearCount)} earlier unknown ${hiddenYearCount === 1 ? "year" : "years"}`}
+          </Button>
+        ) : null
+      }
     >
       <ul
         aria-label="Coverage legend"

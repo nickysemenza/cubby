@@ -1,13 +1,19 @@
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
+import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import { roundTo } from "~/lib/round-to";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { Facts } from "~/ui/domain/facts";
-import { SearchField } from "~/ui/forms/search-field";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Button } from "~/ui/primitives/button";
 import { ProgressMeter } from "~/ui/primitives/progress-meter";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -26,86 +32,8 @@ import {
 } from "./shared";
 
 type ScoreRow = QualityData["entityScorecard"][number];
-type SortKey =
-  | "label"
-  | "totalRecords"
-  | "completenessPct"
-  | "open"
-  | "autoEnrichable"
-  | "needsYou"
-  | "waitingEvidence"
-  | "terminalExempt";
-type Sort = { key: SortKey; desc: boolean };
-
-const sortValue = (row: ScoreRow, key: SortKey): number | string => {
-  switch (key) {
-    case "label":
-      return row.label.toLowerCase();
-    case "totalRecords":
-    case "open":
-      return row[key];
-    case "completenessPct":
-      // Unassessed populations sort after every measured one.
-      return row.completenessPct ?? -1;
-    default:
-      return row.blockers[key];
-  }
-};
-
-function sortRows(rows: readonly ScoreRow[], sort: Sort) {
-  return rows.toSorted((a, b) => {
-    const left = sortValue(a, sort.key);
-    const right = sortValue(b, sort.key);
-    const order =
-      typeof left === "string" && typeof right === "string"
-        ? left.localeCompare(right)
-        : Number(left) - Number(right);
-    return (sort.desc ? -order : order) || a.label.localeCompare(b.label);
-  });
-}
-
-/** A column header that sorts its table; numbers sort largest first. */
-function SortHeader({
-  label,
-  column,
-  sort,
-  onSort,
-  align = "left",
-}: {
-  label: string;
-  column: SortKey;
-  sort: Sort;
-  onSort: (next: Sort) => void;
-  align?: "left" | "right";
-}) {
-  const active = sort.key === column;
-  return (
-    <button
-      type="button"
-      onClick={() =>
-        onSort({
-          key: column,
-          desc: active ? !sort.desc : column !== "label",
-        })
-      }
-      className={cn(
-        "inline-flex items-center gap-1 rounded-sm font-medium outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-        align === "right" && "flex-row-reverse",
-        active && "text-foreground",
-      )}
-    >
-      {label}
-      <span aria-hidden className="w-2 text-[11px]">
-        {active ? (sort.desc ? "↓" : "↑") : ""}
-      </span>
-    </button>
-  );
-}
-
-function ariaSort(sort: Sort, column: SortKey) {
-  if (sort.key !== column) return undefined;
-  return sort.desc ? "descending" : "ascending";
-}
+type Cohort = QualityData["cohortTrend"][number];
+type Leverage = QualityData["leverageRanking"][number];
 
 function checksProgress(row: ScoreRow) {
   return {
@@ -119,238 +47,258 @@ function checksProgress(row: ScoreRow) {
   };
 }
 
-function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
-  const [sort, setSort] = useState<Sort>({ key: "open", desc: true });
-  const [query, setQuery] = useState("");
-  const [openOnly, setOpenOnly] = useState(false);
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return sortRows(
-      rows.filter(
-        (row) =>
-          (!openOnly || row.open > 0) &&
-          (!needle ||
-            row.label.toLowerCase().includes(needle) ||
-            row.entityType.toLowerCase().includes(needle)),
+const scoreHelper = createCubbyColumnHelper<ScoreRow>();
+
+const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
+  add(
+    scoreHelper.accessor("label", {
+      id: "label",
+      header: "Entity",
+      size: 180,
+      meta: attachCubbyColumnMeta<ScoreRow>({
+        entityColumnRole: "identity",
+      }),
+      cell: ({ row }) => (
+        <span className="font-medium">{row.original.label}</span>
       ),
-      sort,
-    );
-  }, [rows, sort, query, openOnly]);
+    }),
+  );
+  add(
+    scoreHelper.accessor("totalRecords", {
+      id: "totalRecords",
+      header: "Records",
+      size: 90,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => <Count value={row.original.totalRecords} />,
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.completenessPct ?? -1, {
+      id: "checks",
+      header: "Checks",
+      size: 270,
+      enableSorting: false,
+      cell: ({ row }) => {
+        const item = row.original;
+        return (
+          <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
+            <ProgressMeter
+              variant="row"
+              value={checksProgress(item)}
+              label={null}
+            />
+            <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+              {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}
+              {formatCount(item.excepted)} exc · {formatCount(item.unassessed)}{" "}
+              n/a
+            </span>
+          </div>
+        );
+      },
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.completenessPct ?? -1, {
+      id: "completenessPct",
+      header: "Complete",
+      size: 95,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => <Pct value={row.original.completenessPct} />,
+    }),
+  );
+  add(
+    scoreHelper.accessor("open", {
+      id: "open",
+      header: "Open",
+      size: 90,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => <Count value={row.original.open} tone="warning" />,
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.blockers.autoEnrichable, {
+      id: "autoEnrichable",
+      header: "Auto",
+      size: 80,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => <Count value={row.original.blockers.autoEnrichable} />,
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.blockers.needsYou, {
+      id: "needsYou",
+      header: "Needs you",
+      size: 95,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => (
+        <Count value={row.original.blockers.needsYou} tone="warning" />
+      ),
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.blockers.waitingEvidence, {
+      id: "waitingEvidence",
+      header: "Waiting",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => (
+        <Count value={row.original.blockers.waitingEvidence} />
+      ),
+    }),
+  );
+  add(
+    scoreHelper.accessor((row) => row.blockers.terminalExempt, {
+      id: "terminalExempt",
+      header: "Exempt",
+      size: 85,
+      sortDescFirst: true,
+      meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
+      cell: ({ row }) => <Count value={row.original.blockers.terminalExempt} />,
+    }),
+  );
+});
 
-  const header = (label: string, column: SortKey, numeric = true) => ({
-    header: (
-      <SortHeader
-        label={label}
-        column={column}
-        sort={sort}
-        onSort={setSort}
-        align={numeric ? "right" : "left"}
-      />
-    ),
-    headClassName: numeric ? NUM_HEAD : undefined,
-    headProps: { "aria-sort": ariaSort(sort, column) } as const,
-  });
+const scorecardSearch = {
+  text: (row: ScoreRow) => `${row.label} ${row.entityType}`,
+  placeholder: "Filter entities…",
+};
 
-  const blocker = (
-    id: keyof ScoreRow["blockers"],
-    label: string,
-    tone?: "warning",
-  ) => ({
-    id,
-    ...header(label, id),
-    cellClassName: NUM_CELL,
-    cell: (row: ScoreRow) => <Count value={row.blockers[id]} tone={tone} />,
+function Scorecard({ rows }: { rows: readonly ScoreRow[] }) {
+  const [openOnly, setOpenOnly] = useState(false);
+  const filtered = useMemo(
+    () => (openOnly ? rows.filter((row) => row.open > 0) : rows),
+    [rows, openOnly],
+  );
+  const table = useLocalTable({
+    rows: filtered,
+    columns: scorecardColumns,
+    getRowId: (row) => row.entityType,
+    initialSorting: [{ id: "open", desc: true }],
+    search: scorecardSearch,
   });
 
   return (
     <Stack gap="sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <SearchField
-          label="Filter entities"
-          value={query}
-          onChange={setQuery}
-          className="w-56 max-sm:w-full"
-        />
-        <Button
-          type="button"
-          size="sm"
-          variant={openOnly ? "secondary" : "outline"}
-          aria-pressed={openOnly}
-          onClick={() => setOpenOnly(!openOnly)}
-        >
-          With open checks
-        </Button>
-        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-          {shown.length} of {rows.length} entities
-        </span>
-      </div>
-      <StaticTable
-        rows={shown}
-        rowKey={(row) => row.entityType}
-        className="min-w-4xl"
-        emptyMessage="No entity matches this filter."
-        columns={[
-          {
-            id: "label",
-            rowHeader: true,
-            ...header("Entity", "label", false),
-            cellClassName: "font-medium whitespace-nowrap",
-            cell: (row) => row.label,
-          },
-          {
-            id: "totalRecords",
-            ...header("Records", "totalRecords"),
-            cellClassName: NUM_CELL,
-            cell: (row) => <Count value={row.totalRecords} />,
-          },
-          {
-            id: "checks",
-            header: "Checks",
-            // The counts own their line: inside the meter's label they
-            // truncated to a single digit in a narrow column.
-            cellClassName: "min-w-60",
-            cell: (row) => (
-              <span className="flex flex-col gap-1">
-                <ProgressMeter
-                  variant="row"
-                  value={checksProgress(row)}
-                  label={null}
-                />
-                <span className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                  {formatCount(row.satisfied)} ok · {formatCount(row.open)} open
-                  · {formatCount(row.excepted)} exc ·{" "}
-                  {formatCount(row.unassessed)} n/a
-                </span>
-              </span>
-            ),
-          },
-          {
-            id: "completenessPct",
-            ...header("Complete", "completenessPct"),
-            cellClassName: NUM_CELL,
-            cell: (row) => <Pct value={row.completenessPct} />,
-          },
-          {
-            id: "open",
-            ...header("Open", "open"),
-            cellClassName: NUM_CELL,
-            cell: (row) => <Count value={row.open} tone="warning" />,
-          },
-          blocker("autoEnrichable", "Auto"),
-          blocker("needsYou", "Needs you", "warning"),
-          blocker("waitingEvidence", "Waiting"),
-          blocker("terminalExempt", "Exempt"),
-        ]}
+      <RTable
+        table={table}
+        embedded
+        ariaLabel="Entity scorecard"
+        withoutImages="Scorecard rows summarize entity types, not household records."
+        additionalToolbarContent={
+          <Button
+            type="button"
+            size="sm"
+            variant={openOnly ? "secondary" : "outline"}
+            aria-pressed={openOnly}
+            onClick={() => setOpenOnly((prev) => !prev)}
+          >
+            With open checks
+          </Button>
+        }
       />
     </Stack>
   );
 }
 
-type Cohort = QualityData["cohortTrend"][number];
-
-/** Open checks per daily cohort as a line over its own range; decorative. */
-function BurnDownLine({ cohorts }: { cohorts: readonly Cohort[] }) {
-  const values = cohorts.map((cohort) => cohort.totalOpen);
-  const peak = Math.max(1, ...values);
-  const floor = Math.min(...values);
-  const span = Math.max(1, peak - floor);
-  const step = values.length > 1 ? 100 / (values.length - 1) : 0;
-  const points = values
-    .map((value, at) => {
-      const y = 28 - ((value - floor) / span) * 24;
-      return `${roundTo(at * step, 2)},${roundTo(y, 2)}`;
-    })
-    .join(" ");
-  return (
-    <svg
-      aria-hidden
-      viewBox="0 0 100 32"
-      preserveAspectRatio="none"
-      className="h-16 w-full max-w-xl overflow-visible"
-    >
-      <line
-        x1="0"
-        x2="100"
-        y1="31.5"
-        y2="31.5"
-        stroke="var(--border)"
-        vectorEffect="non-scaling-stroke"
-      />
-      <polyline
-        points={`0,32 ${points} 100,32`}
-        fill="var(--chart-1)"
-        fillOpacity="0.08"
-        stroke="none"
-      />
-      <polyline
-        points={points}
-        fill="none"
-        stroke="var(--chart-1)"
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
-
-function BurnDown({ cohorts }: { cohorts: readonly Cohort[] }) {
-  const ordered = cohorts.toSorted((a, b) =>
-    a.cohortDate.localeCompare(b.cohortDate),
+/** KPI strip summarizing open-check burn-down using SparkBars (no hand-coded SVG). */
+function BurnDownStrip({
+  cohorts,
+  scorecard,
+}: {
+  cohorts: readonly Cohort[];
+  scorecard: readonly ScoreRow[];
+}) {
+  const ordered = useMemo(
+    () => cohorts.toSorted((a, b) => a.cohortDate.localeCompare(b.cohortDate)),
+    [cohorts],
   );
   const first = ordered[0];
   const last = ordered.at(-1);
-  if (!first || !last) return null;
-  const delta = last.totalOpen - first.totalOpen;
+  const totals = useMemo(
+    () =>
+      scorecard.reduce(
+        (acc, row) => ({
+          open: acc.open + row.open,
+          satisfied: acc.satisfied + row.satisfied,
+          excepted: acc.excepted + row.excepted,
+          needsYou: acc.needsYou + row.blockers.needsYou,
+        }),
+        { open: 0, satisfied: 0, excepted: 0, needsYou: 0 },
+      ),
+    [scorecard],
+  );
+
+  const delta = first && last ? last.totalOpen - first.totalOpen : null;
   const day = (date: string) => formatCalendarDay(date, "dateShort");
+  const rangeLabel =
+    first && last
+      ? `${day(first.cohortDate)} → ${day(last.cohortDate)} (${ordered.length}d)`
+      : undefined;
+
   return (
-    <Section
-      headingAs="h3"
-      compact
-      title="Open-check burn-down"
-      count={ordered.length}
-      caption={`${day(first.cohortDate)} → ${day(last.cohortDate)}`}
-    >
-      <Stack gap="sm">
-        <BurnDownLine cohorts={ordered} />
-        <Facts
-          layout="inline"
-          facts={[
-            {
-              label: "Open",
-              className: MONO,
-              value: (
-                <>
-                  {formatCount(first.totalOpen)} → {formatCount(last.totalOpen)}{" "}
-                  <StatusText
-                    tone={
-                      delta > 0 ? "warning" : delta < 0 ? "positive" : "muted"
-                    }
-                  >
-                    ({delta > 0 ? "+" : ""}
-                    {formatCount(delta)})
-                  </StatusText>
-                </>
-              ),
-            },
-            {
-              label: "Satisfied",
-              className: MONO,
-              value: `${formatCount(first.totalSatisfied)} → ${formatCount(last.totalSatisfied)}`,
-            },
-            {
-              label: "Excepted",
-              className: MONO,
-              value: `${formatCount(first.totalExcepted)} → ${formatCount(last.totalExcepted)}`,
-            },
-          ]}
-        />
-      </Stack>
-    </Section>
+    <KeyNumbers
+      layout="strip"
+      label="Open-check burn-down"
+      items={[
+        {
+          id: "open",
+          label: "Open checks",
+          value: formatCount(last?.totalOpen ?? totals.open),
+          tone: (last?.totalOpen ?? totals.open) > 0 ? "warning" : "positive",
+          spark:
+            ordered.length > 1 ? (
+              <SparkBars values={ordered.map((cohort) => cohort.totalOpen)} />
+            ) : undefined,
+          context:
+            first && last && delta !== null ? (
+              <span className={MONO}>
+                {formatCount(first.totalOpen)} → {formatCount(last.totalOpen)}{" "}
+                <StatusText
+                  tone={
+                    delta > 0 ? "warning" : delta < 0 ? "positive" : "muted"
+                  }
+                >
+                  ({delta > 0 ? "+" : ""}
+                  {formatCount(delta)})
+                </StatusText>
+              </span>
+            ) : (
+              "Current snapshot"
+            ),
+        },
+        {
+          id: "satisfied",
+          label: "Satisfied",
+          value: formatCount(last?.totalSatisfied ?? totals.satisfied),
+          tone: "positive",
+          context:
+            first && last
+              ? `${formatCount(first.totalSatisfied)} → ${formatCount(last.totalSatisfied)}`
+              : undefined,
+        },
+        {
+          id: "needs-you",
+          label: "Needs you",
+          value: formatCount(totals.needsYou),
+          tone: totals.needsYou > 0 ? "warning" : undefined,
+          context: "Member-blocked checks",
+        },
+        {
+          id: "excepted",
+          label: "Excepted",
+          value: formatCount(last?.totalExcepted ?? totals.excepted),
+          context: rangeLabel,
+        },
+      ]}
+    />
   );
 }
-
-type Leverage = QualityData["leverageRanking"][number];
 
 function LeverageRanking({
   rows,
@@ -375,7 +323,6 @@ function LeverageRanking({
       <StaticTable
         rows={ranked}
         rowKey={(row) => `${row.shortcode}/${row.gapKind}`}
-        className="min-w-3xl"
         emptyMessage="No shared-cause gaps."
         columns={[
           {
@@ -432,6 +379,10 @@ function LeverageRanking({
 export function ScorecardPane({ data }: { data: QualityData }) {
   return (
     <Stack gap="lg">
+      <BurnDownStrip
+        cohorts={data.cohortTrend}
+        scorecard={data.entityScorecard}
+      />
       <Section
         headingAs="h2"
         title="Entity scorecard"
@@ -439,9 +390,6 @@ export function ScorecardPane({ data }: { data: QualityData }) {
       >
         <Scorecard rows={data.entityScorecard} />
       </Section>
-      {data.cohortTrend.length > 0 ? (
-        <BurnDown cohorts={data.cohortTrend} />
-      ) : null}
       <LeverageRanking
         rows={data.leverageRanking}
         labelFor={entityLabels(data)}

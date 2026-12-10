@@ -204,14 +204,14 @@ export async function controlWorkflowRun(
     const [cancelled] = await database
       .update(runTable)
       .set({
-        status: "failed",
+        status: "cancelled",
         endedAt: new Date(),
         failureCode: "user_cancelled",
         dispatchError: MEMBER_CANCELLED_AI_WORK,
         progress:
           purpose === "mail_reclassify"
             ? runTable.progress
-            : sql`coalesce(${runTable.progress}, '{}'::jsonb) || '{"phase":"failed"}'::jsonb`,
+            : sql`coalesce(${runTable.progress}, '{}'::jsonb) || '{"phase":"cancelled"}'::jsonb`,
       })
       .where(
         and(

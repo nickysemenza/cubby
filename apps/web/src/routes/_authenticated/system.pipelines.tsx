@@ -10,9 +10,9 @@ import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/system/pipelines")({
   validateSearch: workQueueSearch,
-  loaderDeps: ({ search }) => ({ pane: search.pane }),
+  loaderDeps: ({ search }) => ({ view: search.view }),
   loader: ({ context, deps }) => {
-    if (!deps.pane || deps.pane === "overview") {
+    if (!deps.view || deps.view === "overview") {
       void prefetchStuckWork(context.queryClient);
       void context.queryClient.prefetchQuery(scheduledJobsQueryOptions());
     }
@@ -32,10 +32,10 @@ function PipelinesRoute() {
     <PipelinesPage
       search={search}
       renderedAt={renderedAt}
-      onPaneChange={(pane) =>
+      onViewChange={(view) =>
         void navigate({
-          // Each pane owns its own filters; switching starts clean.
-          search: pane === "overview" ? {} : { pane },
+          // Each view owns its own filters; switching starts clean.
+          search: view === "overview" ? {} : { view },
         })
       }
     />

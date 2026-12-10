@@ -63,7 +63,9 @@ function applyMailDiscoveryFailureOverlay(
   state: ProviderGateState,
   runs: readonly MailDiscoveryRunRow[],
 ): ProviderGateState {
-  const active = runs.filter((row) => row.failureCode !== "user_cancelled");
+  const active = runs.filter(
+    (row) => row.status !== "cancelled" && row.failureCode !== "user_cancelled",
+  );
   const latest = active[0];
   if (!latest) return state;
 

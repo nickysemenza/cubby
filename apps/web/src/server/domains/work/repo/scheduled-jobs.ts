@@ -117,7 +117,9 @@ const runProgress = (run: RecentRunRow): ScheduledJobProgress | null =>
     : null;
 
 function summarizeJobRuns(runs: readonly RecentRunRow[]) {
-  const active = runs.filter((run) => run.failureCode !== "user_cancelled");
+  const active = runs.filter(
+    (run) => run.status !== "cancelled" && run.failureCode !== "user_cancelled",
+  );
   const latest = active[0];
   if (!latest) return null;
 
@@ -223,7 +225,7 @@ async function readCronGate(): Promise<CronGateStatus | null> {
 }
 
 const runOutcome = (status: string): ScheduledJobOutcome => {
-  if (status === "completed") return "done";
+  if (status === "completed" || status === "cancelled") return "done";
   if (status === "running") return "running";
   if (status === "failed" || status === "dispatch_failed") return "failed";
   return "waiting";
@@ -317,7 +319,15 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     runsByPurpose.get(runPurpose.enum.maintenance) ?? []
   ).slice(0, 10);
   const latestRun = maintenanceRuns[0];
-  const lastMailCheck = cronJobs.get("mailbox-discovery")?.lastSlot ?? null;
+  const mailDiscoveryRecord = cronJobs.get("mailbox-discovery");
+  const lastMailCheck =
+    msIso(
+      mailDiscoveryRecord?.lastFinishedAtMs ??
+        mailDiscoveryRecord?.lastStartedAtMs ??
+        null,
+    ) ??
+    runsByPurpose.get(runPurpose.enum.mail_discovery)?.[0]?.startedAt ??
+    null;
   const sweeps = new Map(
     (gate?.sweeps ?? []).map((sweep) => [sweep.pool, sweep]),
   );

@@ -1,9 +1,7 @@
-import type { ReactNode } from "react";
-
 import { Page } from "~/entity/page/page";
 import { BackgroundWorkPage } from "~/features/activity/background-work-page";
 import type {
-  PipelinesPane,
+  PipelinesView,
   WorkQueueSearch,
 } from "~/features/work-queue/work-queue-search";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
@@ -13,64 +11,55 @@ import { Stack } from "~/ui/surfaces/stack";
 import { ScheduledJobsSection } from "./scheduled-jobs";
 import { HealthLine, StuckWork } from "./stuck-work";
 
-const PANES = [
+const VIEWS = [
   { value: "overview", label: "Overview" },
-  { value: "background", label: "Background" },
-] as const satisfies readonly { value: PipelinesPane; label: string }[];
+  { value: "queue", label: "Queue" },
+] as const satisfies readonly { value: PipelinesView; label: string }[];
 
 /**
  * Pipelines: the pulse, every scheduled job and stuck work; and open
- * background work by state.
+ * background queue work by state.
  */
 export function PipelinesPage({
   search,
   renderedAt,
-  onPaneChange,
+  onViewChange,
 }: {
   search: WorkQueueSearch;
   /** The loader's clock, so SSR and hydration print the same ages. */
   renderedAt: number;
-  onPaneChange: (pane: PipelinesPane) => void;
+  onViewChange: (view: PipelinesView) => void;
 }) {
-  const pane = search.pane ?? "overview";
-  const switcher = (
-    <Picker
-      mode="segmented"
-      label="Pipelines view"
-      compact
-      options={PANES}
-      value={pane}
-      onValueChange={(value) => {
-        const next = PANES.find((option) => option.value === value)?.value;
-        if (next) onPaneChange(next);
-      }}
-    />
-  );
-  if (pane === "background")
-    return <BackgroundWorkPage paneSwitcher={switcher} />;
-  return <PipelinesOverview switcher={switcher} renderedAt={renderedAt} />;
-}
-
-function PipelinesOverview({
-  switcher,
-  renderedAt,
-}: {
-  switcher: ReactNode;
-  renderedAt: number;
-}) {
+  const view: PipelinesView = search.view ?? "overview";
   const now = useDisplayNow() ?? renderedAt;
+
   return (
-    <Page
-      variant="list"
-      title="Pipelines"
-      layout="full"
-      bodyGutter="standard"
-      actions={switcher}
-    >
+    <Page variant="list" title="Pipelines" layout="full" bodyGutter="standard">
       <Stack gap="lg">
-        <HealthLine now={now} />
-        <ScheduledJobsSection />
-        <StuckWork now={now} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Picker
+            mode="segmented"
+            label="Pipelines view"
+            compact
+            options={VIEWS}
+            value={view}
+            onValueChange={(value) => {
+              const next = VIEWS.find(
+                (option) => option.value === value,
+              )?.value;
+              if (next) onViewChange(next);
+            }}
+          />
+        </div>
+        {view === "queue" ? (
+          <BackgroundWorkPage />
+        ) : (
+          <>
+            <HealthLine now={now} />
+            <ScheduledJobsSection />
+            <StuckWork now={now} />
+          </>
+        )}
       </Stack>
     </Page>
   );

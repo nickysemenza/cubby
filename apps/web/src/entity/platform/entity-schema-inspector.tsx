@@ -3,7 +3,7 @@ import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOu
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import {
   EntityIcon,
@@ -12,6 +12,7 @@ import {
 } from "~/entity/entities";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts as SharedFacts } from "~/ui/domain/facts";
+import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -541,42 +542,63 @@ function SchemaDetail({ entity }: { entity: Entity }) {
   const { data: presentation } = useSuspenseQuery(
     schemaEntityQueryOptions(entity),
   );
+  const [section, setSection] = useState<
+    "relations" | "overrides" | "filters" | "detail" | "views"
+  >("relations");
+  const tabs = [
+    {
+      value: "relations" as const,
+      label: `Relations (${presentation.relationships.length})`,
+    },
+    {
+      value: "overrides" as const,
+      label: `Overrides (${presentation.overrides.length})`,
+    },
+    {
+      value: "filters" as const,
+      label: `Filters (${presentation.filters.length})`,
+    },
+    {
+      value: "detail" as const,
+      label: `Detail sections (${presentation.detail.sections.length})`,
+    },
+    {
+      value: "views" as const,
+      label: `Saved views (${presentation.savedViews.length})`,
+    },
+  ];
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <Identity presentation={presentation} />
       <SchemaFacts presentation={presentation} wide />
-      <section className="space-y-1.5">
-        <Heading title="Relations" count={presentation.relationships.length} />
+      <Picker
+        mode="segmented"
+        label="Schema detail section"
+        compact
+        options={tabs}
+        value={section}
+        onValueChange={(value) => {
+          const next = tabs.find((tab) => tab.value === value)?.value;
+          if (next) setSection(next);
+        }}
+      />
+      {section === "relations" ? (
         <Relations presentation={presentation} target={pageTarget} full />
-      </section>
-      <section className="space-y-1.5">
-        <Heading
-          title="Declaration overrides"
-          count={presentation.overrides.length}
-        />
-        <Description size="2xs">
-          Explicit *Override inputs in the entity manifest. Each comparison
-          compiles the manifest with that input removed.
-        </Description>
-        <Overrides presentation={presentation} full />
-      </section>
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="space-y-1.5">
-          <Heading title="Filters" count={presentation.filters.length} />
-          <Filters presentation={presentation} />
-        </section>
-        <section className="space-y-1.5">
-          <Heading
-            title="Detail sections"
-            count={presentation.detail.sections.length}
-          />
-          <DetailSectionsTable presentation={presentation} />
-        </section>
-      </div>
-      <section className="space-y-1.5">
-        <Heading title="Saved views" />
+      ) : section === "overrides" ? (
+        <div className="space-y-2">
+          <Description size="2xs">
+            Explicit *Override inputs in the entity manifest. Each comparison
+            compiles the manifest with that input removed.
+          </Description>
+          <Overrides presentation={presentation} full />
+        </div>
+      ) : section === "filters" ? (
+        <Filters presentation={presentation} />
+      ) : section === "detail" ? (
+        <DetailSectionsTable presentation={presentation} />
+      ) : (
         <SavedViewChips presentation={presentation} />
-      </section>
+      )}
     </div>
   );
 }

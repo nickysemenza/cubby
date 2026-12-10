@@ -35,7 +35,7 @@ export const runDisplayStatusSql = (): SQL<RunDisplayStatus> => {
   const status = sql`${outer(run.status)}::text`;
   const failureCode = outer(run.failureCode);
   const released = sql`${outer(run.progress)}->'fundingReleasedAt'`;
-  const { needs_review, paused_auth, failed } = runStatus.enum;
+  const { needs_review, paused_auth, cancelled, failed } = runStatus.enum;
   const display = runDisplayStatus.enum;
   return sql<RunDisplayStatus>`(CASE
     WHEN ${outer(run.purpose)} = ${runPurpose.enum.mail_discovery} AND ${status} = ${paused_auth}
@@ -44,7 +44,7 @@ export const runDisplayStatusSql = (): SQL<RunDisplayStatus> => {
       THEN ${display.paused}::text
     WHEN ${failureCode} = 'execution_limit' AND ${status} IN (${needs_review}, ${paused_auth})
       THEN ${display.waiting_for_funding}::text
-    WHEN ${status} IN (${needs_review}, ${failed}) AND EXISTS (
+    WHEN ${status} IN (${needs_review}, ${cancelled}, ${failed}) AND EXISTS (
       SELECT 1 FROM "Run" successor
       WHERE successor."predecessorRunId" = ${outer(run.id)} AND successor."predecessorRunId" IS NOT NULL AND ${notDeleted("successor")})
       THEN ${display.retried}::text

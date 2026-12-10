@@ -7,15 +7,24 @@ import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
 
 type TableProps = React.ComponentProps<"table"> & {
   containerClassName?: string;
+  /**
+   * `content` (`table-auto`, default) sizes columns to their content so
+   * read-only reports never collide text across adjacent cells. `fixed`
+   * (`table-fixed`) is opt-in for tables that supply explicit `<colgroup>`
+   * widths (such as `RTable`) and clips cell overflow cleanly.
+   */
+  layout?: "content" | "fixed";
 };
 
 // Header and cell geometry match RTable's rows (one row height, 8px side
 // padding, hairline row rules), so a read-only table reads as the same
 // family as the interactive ones.
-// `table-fixed` makes columns share the available width and truncate, so the
-// table always fits its container instead of growing and forcing horizontal
-// scroll. Pair with `min-w-0` cells (the default below) for clean truncation.
-function Table({ className, containerClassName, ...props }: TableProps) {
+function Table({
+  className,
+  containerClassName,
+  layout = "content",
+  ...props
+}: TableProps) {
   return (
     <div
       data-slot="table-container"
@@ -23,7 +32,12 @@ function Table({ className, containerClassName, ...props }: TableProps) {
     >
       <table
         data-slot="table"
-        className={cn("w-full table-fixed caption-bottom text-xs", className)}
+        data-layout={layout}
+        className={cn(
+          "w-full caption-bottom text-xs",
+          layout === "fixed" ? "table-fixed" : "table-auto",
+          className,
+        )}
         {...props}
       />
     </div>
@@ -112,7 +126,7 @@ export function tableDataCellClassName(className?: string) {
 
 function tableCellClassName(className?: string) {
   return cn(
-    "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [&:has([role=checkbox])]:pr-0",
+    "h-(--table-row-height) min-w-0 px-2 py-0.5 align-middle whitespace-nowrap tabular-nums [[data-layout=fixed]_&]:overflow-hidden [[data-layout=fixed]_&]:text-ellipsis [&:has([role=checkbox])]:pr-0",
     className,
   );
 }
@@ -127,19 +141,6 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   );
 }
 
-function TableCaption({
-  className,
-  ...props
-}: React.ComponentProps<"caption">) {
-  return (
-    <caption
-      data-slot="table-caption"
-      className={cn("mt-4 text-xs text-muted-foreground", className)}
-      {...props}
-    />
-  )
-}
-
 export {
   Table,
   TableHeader,
@@ -148,5 +149,4 @@ export {
   TableHead,
   TableRow,
   TableCell,
-  TableCaption,
 };

@@ -1,11 +1,11 @@
 import { z } from "zod";
 
-/** Pipelines' panes: the pulse and schedule, and open background work. */
-const pipelinesPane = z.enum(["overview", "background"]);
-export type PipelinesPane = z.infer<typeof pipelinesPane>;
+/** Pipelines views: the pulse and schedule, and open background queue. */
+const pipelinesViewSchema = z.enum(["overview", "queue"]);
+export type PipelinesView = z.infer<typeof pipelinesViewSchema>;
 
-/** `/system/pipelines` URL state: the pane. */
+/** `/system/pipelines` URL state. */
 export const workQueueSearch = z.object({
-  pane: pipelinesPane.optional().catch(undefined),
+  view: pipelinesViewSchema.optional().catch(undefined),
 });
 export type WorkQueueSearch = z.output<typeof workQueueSearch>;

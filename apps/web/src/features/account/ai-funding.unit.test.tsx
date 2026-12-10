@@ -90,7 +90,7 @@ describe("AI funding controls", () => {
     expect(screen.getByText(/ChatGPT plan \$0\.75, Usable/u)).toBeVisible();
     expect(screen.getByRole("link", { name: "AI funding" })).toHaveAttribute(
       "href",
-      "/system/infra#ai-funding",
+      "/system/infra?view=usage#ai-funding",
     );
   });
 

@@ -28,6 +28,7 @@ import {
   usageChartDimensions,
 } from "~/features/ai/ai-usage-chart";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
+import { formatDuration } from "~/lib/format-duration";
 import {
   formatCount,
   formatAiCost as formatUsageCost,
@@ -42,6 +43,7 @@ import {
   createCubbyColumnHelper,
   useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -50,8 +52,6 @@ import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { QuerySection } from "~/ui/primitives/query-section";
-import { Skeleton } from "~/ui/primitives/skeleton";
-import { Grid } from "~/ui/surfaces/grid";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -124,11 +124,6 @@ function formatTokens(value: number | null | undefined): string {
   return formatCount(value ?? 0);
 }
 
-function formatMs(value: number): string {
-  if (value < 1000) return `${value}ms`;
-  return `${(value / 1000).toFixed(1)}s`;
-}
-
 function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
   return rows.reduce<UsageTotals>(
     (totals, row) => ({
@@ -186,26 +181,6 @@ function unpricedDetail(unpriced: number, totals: UsageTotals): string {
   return totals.failedWithoutUsageCount > 0
     ? `${unpriced} calls unpriced · ${totals.failedWithoutUsageCount} failed without usage`
     : `${unpriced} calls unpriced`;
-}
-
-function UsageMetric({
-  label,
-  value,
-  detail,
-}: {
-  label: string;
-  value: ReactNode;
-  detail?: string;
-}) {
-  return (
-    <div className="border border-border bg-card p-4">
-      <div className="text-xs font-medium text-muted-foreground">{label}</div>
-      <div className="mt-1 text-2xl font-semibold">{value}</div>
-      {detail ? (
-        <div className="text-xs text-muted-foreground">{detail}</div>
-      ) : null}
-    </div>
-  );
 }
 
 /** Exported for the UUID-boundary regression test; not part of the page's public surface. */
@@ -430,7 +405,7 @@ function SummaryTable({
           header: "Duration",
           size: 100,
           meta: { numeric: true },
-          cell: ({ getValue }) => formatMs(getValue()),
+          cell: ({ getValue }) => formatDuration(getValue()),
         }),
       );
     });
@@ -574,7 +549,7 @@ function RecentTable({
           header: "Duration",
           size: 100,
           meta: { numeric: true },
-          cell: ({ getValue }) => formatMs(getValue()),
+          cell: ({ getValue }) => formatDuration(getValue()),
         }),
       );
     });
@@ -873,47 +848,57 @@ function UsageSummary({
   return (
     <>
       {!summaryQuery.error ? (
-        <Grid cols="summary">
-          <UsageMetric label="Calls" value={formatTokens(totals.calls)} />
-          <UsageMetric
-            label="Tokens"
-            value={formatTokens(totals.inputTokens + totals.outputTokens)}
-            detail={`${formatTokens(totals.inputTokens)} in / ${formatTokens(
-              totals.outputTokens,
-            )} out`}
-          />
-          <UsageMetric
-            label="Charged cost"
-            value={formatAiCostSubtotal(
-              totals.chargedCost,
-              totals.chargedUnpricedCount,
-              totals.calls,
-            )}
-            detail={unpricedDetail(totals.chargedUnpricedCount, totals)}
-          />
-          <UsageMetric
-            label="Standard cost"
-            value={formatAiCostSubtotal(
-              totals.standardCost,
-              totals.standardUnpricedCount,
-              totals.calls,
-            )}
-            detail={unpricedDetail(totals.standardUnpricedCount, totals)}
-          />
-          <UsageMetric
-            label="Savings"
-            value={
-              totals.comparedCalls > 0
-                ? formatUsageCost(totals.savings)
-                : "unavailable"
-            }
-            detail={savingsBreakdown(totals)}
-          />
-          <UsageMetric
-            label="Provider time"
-            value={formatMs(totals.durationMs)}
-          />
-        </Grid>
+        <KeyNumbers
+          layout="strip"
+          label="AI usage totals"
+          items={[
+            {
+              id: "calls",
+              label: "Calls",
+              value: formatTokens(totals.calls),
+              context: `${formatTokens(totals.inputTokens)} in / ${formatTokens(totals.outputTokens)} out`,
+            },
+            {
+              id: "charged-cost",
+              label: "Charged cost",
+              money: true,
+              value: formatAiCostSubtotal(
+                totals.chargedCost,
+                totals.chargedUnpricedCount,
+                totals.calls,
+              ),
+              context: unpricedDetail(totals.chargedUnpricedCount, totals),
+            },
+            {
+              id: "standard-cost",
+              label: "Standard cost",
+              money: true,
+              value: formatAiCostSubtotal(
+                totals.standardCost,
+                totals.standardUnpricedCount,
+                totals.calls,
+              ),
+              context: unpricedDetail(totals.standardUnpricedCount, totals),
+            },
+            {
+              id: "savings",
+              label: "Savings",
+              money: true,
+              tone: totals.savings > 0 ? "positive" : undefined,
+              value:
+                totals.comparedCalls > 0
+                  ? formatUsageCost(totals.savings)
+                  : "—",
+              context: savingsBreakdown(totals),
+            },
+            {
+              id: "provider-time",
+              label: "Provider time",
+              value: formatDuration(totals.durationMs),
+              context: `${formatTokens(totals.inputTokens + totals.outputTokens)} total tokens`,
+            },
+          ]}
+        />
       ) : null}
 
       <UsageSection title="Cost by day">
@@ -966,19 +951,20 @@ function UsageSummary({
   );
 }
 
-/** The summary's figure cards, chart frame and table rows as static boxes. */
+/** The summary's figure strip, chart frame and table rows as static boxes. */
 function UsageSummaryPlaceholder() {
   return (
     <>
-      <Grid cols="summary" aria-busy aria-label="Loading AI usage">
-        {USAGE_METRICS.map((label) => (
-          <UsageMetric
-            key={label}
-            label={label}
-            value={<Skeleton className="my-1 h-6 w-20" />}
-          />
-        ))}
-      </Grid>
+      <KeyNumbers
+        layout="strip"
+        label="Loading AI usage"
+        items={USAGE_METRICS.map((label) => ({
+          id: label,
+          label,
+          value: null,
+          pending: true,
+        }))}
+      />
       <UsageSection title="Cost by day">
         <AiUsageChartPlaceholder />
       </UsageSection>

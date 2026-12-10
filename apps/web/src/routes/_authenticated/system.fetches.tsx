@@ -1,13 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
-
-import { FetchesPage } from "~/features/system/pages/fetches-page";
-import { webFetch } from "~/integrations/tanstack-query/generated/domains/webFetch.gen";
-import { pageTitle } from "~/lib/page-title";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/_authenticated/system/fetches")({
-  loader: ({ context }) => {
-    void context.queryClient.prefetchQuery(webFetch.summary.queryOptions({}));
+  beforeLoad: () => {
+    throw redirect({
+      to: "/system/infra",
+      search: { view: "fetches" },
+      replace: true,
+    });
   },
-  component: FetchesPage,
-  head: () => ({ meta: [{ title: pageTitle("Fetches") }] }),
 });

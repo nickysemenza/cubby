@@ -1,0 +1,2 @@
+ALTER TABLE "Run" DROP CONSTRAINT "Run_status_check", ADD CONSTRAINT "Run_status_check" CHECK ("status" IN ('running', 'paused', 'paused_auth', 'paused_offline', 'needs_review', 'completed', 'cancelled', 'failed', 'dispatch_failed'));--> statement-breakpoint
+UPDATE "Run" SET "status" = 'cancelled' WHERE "status" = 'failed' AND "failureCode" IN ('user_cancelled', 'run_cancelled', 'dispatch_aborted');

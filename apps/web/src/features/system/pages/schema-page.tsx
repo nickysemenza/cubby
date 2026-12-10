@@ -10,16 +10,37 @@ import { EntityManifestGrid } from "~/entity/platform/entity-manifest-grid";
 import { EntityRecordsTab } from "~/entity/platform/entity-records-tab";
 import {
   schemaSearchSchema,
-  schemaTabSchema,
+  schemaViewSchema,
+  type SchemaView,
 } from "~/features/system/schema-search";
 import { useTabParam } from "~/lib/hooks/use-tab-param";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
+import { Picker } from "~/ui/forms/picker";
+import { Stack } from "~/ui/surfaces/stack";
 
 const route = getRouteApi("/_authenticated/system/schema");
+
+const SCHEMA_VIEWS = [
+  { value: "entities", label: "Entities" },
+  { value: "overrides", label: "Overrides" },
+  { value: "relations", label: "Relations" },
+  { value: "photos", label: "Photo categories" },
+  { value: "graph", label: "Reference graph" },
+  { value: "records", label: "Records" },
+] as const satisfies readonly { value: SchemaView; label: string }[];
 
 export function SchemaPage() {
   const search = route.useSearch();
   const navigate = useNavigate({ from: "/system/schema" });
+  const viewTab = useTabParam(
+    search.view,
+    "entities",
+    schemaViewSchema,
+    (next) =>
+      void navigate({
+        search: (previous) => ({ ...previous, view: next }),
+      }),
+  );
+  const activeView = viewTab.value;
   const recordsSearch = entityRecordsInputSchema.parse({
     ...search,
     direction: search.recordsDirection,
@@ -33,37 +54,37 @@ export function SchemaPage() {
           ...filters,
           recordsDirection:
             direction ?? schemaSearchSchema.parse(previous).recordsDirection,
-          tab: "records",
+          view: "records",
         }),
       });
     },
     [navigate],
   );
-  const tabs = useTabParam(search.tab, "schema", schemaTabSchema, (next) =>
-    navigate({
-      search: (previous) => ({
-        ...previous,
-        tab: next === "schema" ? undefined : next,
-      }),
-    }),
-  );
   return (
     <Page variant="list" listChrome="workbench" title="Schema">
-      <Tabs value={tabs.value} onValueChange={tabs.onValueChange}>
-        <TabsList
-          variant="line"
-          className="h-auto max-w-full flex-wrap justify-start gap-2 [&>[data-slot=tabs-trigger]]:flex-none"
-        >
-          <TabsTrigger value="schema">Schema</TabsTrigger>
-          <TabsTrigger value="records">Records</TabsTrigger>
-        </TabsList>
-        <TabsContent value="schema">
+      <Stack gap="md">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Picker
+            mode="segmented"
+            label="Schema view"
+            compact
+            options={SCHEMA_VIEWS}
+            value={viewTab.value}
+            onValueChange={viewTab.onValueChange}
+          />
+        </div>
+        {activeView === "records" ? (
+          <EntityRecordsTab
+            search={recordsSearch}
+            onChange={changeRecordsSearch}
+          />
+        ) : (
           <EntityManifestGrid
             selected={search.entity ?? null}
-            sheet={search.sheet}
-            active={tabs.value === "schema"}
+            sheet={activeView}
+            active
             onSelect={(selected) =>
-              navigate({
+              void navigate({
                 replace: true,
                 search: (previous) => ({
                   ...previous,
@@ -71,25 +92,10 @@ export function SchemaPage() {
                 }),
               })
             }
-            onSheetChange={(next) =>
-              navigate({
-                search: (previous) => ({
-                  ...previous,
-                  sheet: next === "entities" ? undefined : next,
-                }),
-              })
-            }
+            onSheetChange={(next) => viewTab.onValueChange(next)}
           />
-        </TabsContent>
-        <TabsContent value="records">
-          {tabs.value === "records" && (
-            <EntityRecordsTab
-              search={recordsSearch}
-              onChange={changeRecordsSearch}
-            />
-          )}
-        </TabsContent>
-      </Tabs>
+        )}
+      </Stack>
     </Page>
   );
 }

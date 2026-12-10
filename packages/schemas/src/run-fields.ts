@@ -86,6 +86,7 @@ export const runStatus = z.enum([
   "paused_offline",
   "needs_review",
   "completed",
+  "cancelled",
   "failed",
   "dispatch_failed",
 ]);

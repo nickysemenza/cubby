@@ -735,6 +735,8 @@ function projectMailCoverage(
       case "completed":
         imports.completed += child.total;
         break;
+      case "cancelled":
+        break;
     }
     importsByParent.set(child.parentId, imports);
   }

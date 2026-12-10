@@ -387,7 +387,7 @@ describe("purchase import run admission", () => {
             .update(runTable)
             .set(
               changed === "status"
-                ? { status: "failed", failureCode: "user_cancelled" }
+                ? { status: "cancelled", failureCode: "user_cancelled" }
                 : changed === "generation"
                   ? { dispatchEventId: crypto.randomUUID() }
                   : changed === "row"
@@ -402,7 +402,9 @@ describe("purchase import run admission", () => {
         .select()
         .from(runTable)
         .where(eq(runTable.id, subject.id));
-      expect(stored?.status).toBe(changed === "status" ? "failed" : "running");
+      expect(stored?.status).toBe(
+        changed === "status" ? "cancelled" : "running",
+      );
       expect(stored?.failureCode).toBe(
         changed === "status" ? "user_cancelled" : null,
       );
