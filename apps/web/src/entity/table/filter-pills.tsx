@@ -29,7 +29,7 @@ interface FilterPillsState {
  * The visible values of a multiselect spec in URL state: its include list
  * (absent = every option) minus its Exclude list, unknown values ignored.
  */
-export function filterPillsState(
+function filterPillsState(
   spec: FilterSpec,
   search: FilterPillSearch,
 ): FilterPillsState {
@@ -60,7 +60,7 @@ export function filterPillsState(
  * a tie keeps "is"). Showing nothing is every value excluded, never an empty
  * include list, which would mean no constraint.
  */
-export function filterPillsParams(
+function filterPillsParams(
   { all, includeKey, excludeKey }: FilterPillsState,
   visible: ReadonlySet<string>,
 ): Record<string, string | undefined> {

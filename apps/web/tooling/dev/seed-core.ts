@@ -1,6 +1,9 @@
 import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
 import { getBackgroundQueue } from "../../src/server/cf-env";
-import { parseBackgroundJobMessage } from "../../src/server/worker/background-jobs";
+import {
+  enqueueBackgroundJob,
+  parseBackgroundJobMessage,
+} from "../../src/server/worker/background-jobs";
 import { createPostgresPool } from "../db/postgres-pool";
 import { buildScenarioDatabase } from "../scenarios/context";
 import { createSystemUserFixture } from "../../src/server/testing/repo.fixtures";
@@ -51,15 +54,16 @@ export async function seedCoreFixtures(options: {
           "SELECT id, body FROM cubby_dev_background_task ORDER BY id LIMIT 100",
         );
         if (rows.rows.length === 0) break;
-        await queue.sendBatch(
-          // The template captured both transports: v3 kernel permits and v4
-          // direct jobs (derived refreshes). Replay each in its own shape.
-          rows.rows.map((row) => ({
-            body:
-              parseBackgroundJobMessage(row.body) ??
-              backgroundTaskMessageSchema.parse(row.body),
-          })),
-        );
+        // The template captured both transports: v3 kernel permits and v4
+        // direct jobs (derived refreshes). Replay each through its own sender.
+        const permits = [];
+        for (const row of rows.rows) {
+          const job = parseBackgroundJobMessage(row.body);
+          if (job) await enqueueBackgroundJob(job);
+          else
+            permits.push({ body: backgroundTaskMessageSchema.parse(row.body) });
+        }
+        if (permits.length > 0) await queue.sendBatch(permits);
         await pool.query(
           "DELETE FROM cubby_dev_background_task WHERE id = ANY($1::bigint[])",
           [rows.rows.map((row) => row.id)],

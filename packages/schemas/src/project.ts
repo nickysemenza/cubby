@@ -83,7 +83,6 @@ export { plainDate } from "./base-entity";
 
 export {
   projectStatusSchema,
-  projectStatusValues,
   LIVE_PROJECT_STATUSES,
   isLiveProjectStatus,
 } from "./project-fields";
