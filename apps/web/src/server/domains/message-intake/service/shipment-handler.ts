@@ -153,10 +153,19 @@ export async function recordSmsShipment(
   return {
     status: "recorded",
     entityRefs: result.shipmentIds.map((id) => ({ entity: "shipment", id })),
-    summary: `${parse.observations[0]?.kind.replaceAll("_", " ") ?? "Status"} for ${describe(parse)}${
+    summary: `${describeObservation(parse.observations[0])} for ${describe(parse)}${
       result.insertedObservations ? "" : " (already known)"
     }.`,
   };
+}
+
+function describeObservation(
+  observation: SmsShipmentParse["observations"][number] | undefined,
+): string {
+  if (!observation) return "Status";
+  if (observation.timeBasis === "estimate")
+    return `Estimated delivery ${observation.time.value}`;
+  return observation.kind.replaceAll("_", " ");
 }
 
 function describe(parse: SmsShipmentParse): string {

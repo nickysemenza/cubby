@@ -37,21 +37,41 @@ describe("SMS shipment parser", () => {
   });
 
   it("records a delivery window as an estimate at its start", () => {
+    for (const content of [
+      `UPS: Your package ${TRACKING} is scheduled for delivery tomorrow 10:45 AM - 2:45 PM.`,
+      `UPS: ${TRACKING} delivering tomorrow 10:45 AM - 2:45 PM.`,
+    ]) {
+      const parsed = parseSmsShipment({ content, receivedAt });
+      expect(parsed?.observations).toEqual([
+        expect.objectContaining({
+          kind: "delivered",
+          timeBasis: "estimate",
+          time: {
+            kind: "local",
+            value: "2026-07-16T10:45",
+            timezone: "America/Los_Angeles",
+          },
+        }),
+      ]);
+    }
+  });
+
+  it("recognizes FedEx carrier-possession alerts with embedded tracking links", () => {
     const parsed = parseSmsShipment({
-      content: `UPS: Your package ${TRACKING} is scheduled for delivery tomorrow 10:45 AM - 2:45 PM.`,
+      content:
+        "FedEx: We've received your package. fedex.com/t/123456789012/en_US",
       receivedAt,
     });
-    expect(parsed?.observations).toEqual([
-      expect.objectContaining({
-        kind: "delivered",
-        timeBasis: "estimate",
-        time: {
-          kind: "local",
-          value: "2026-07-16T10:45",
-          timezone: "America/Los_Angeles",
-        },
-      }),
-    ]);
+    expect(parsed).toMatchObject({
+      carrierName: "FedEx",
+      trackingNumber: "123456789012",
+      observations: [
+        expect.objectContaining({
+          kind: "carrier_possession",
+          timeBasis: "notification_received",
+        }),
+      ],
+    });
   });
 
   it("stamps out-for-delivery as of the notification day", () => {
@@ -104,6 +124,8 @@ describe("SMS shipment parser", () => {
     expect(statedDay("arriving 7/20", "2026-07-15")).toBe("2026-07-20");
     expect(statedDay("arriving Dec 30", "2027-01-02")).toBe("2026-12-30");
     expect(statedClock("by 12:30 AM")).toBe("00:30");
+    expect(statedClock("before 8:00P.")).toBe("20:00");
+    expect(statedClock("at 11:51A.")).toBe("11:51");
     expect(statedClock("around noon")).toBe("12:00");
     expect(statedClock("soon")).toBeNull();
   });

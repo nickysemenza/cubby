@@ -140,7 +140,7 @@ function statusOf(text: string): Status | null {
   if (/\b(?:delayed|running late|is late|delay)\b/u.test(t))
     return { kind: "delayed", estimate: false };
   if (
-    /\b(?:arriving|arrives|expected|estimated delivery|scheduled (?:for )?delivery|delivery (?:is )?scheduled|will arrive|on (?:its|the) way)\b/u.test(
+    /\b(?:delivering|arriving|arrives|expected|estimated delivery|scheduled (?:for )?delivery|delivery (?:is )?scheduled|will arrive|on (?:its|the) way)\b/u.test(
       t,
     )
   )
@@ -148,7 +148,11 @@ function statusOf(text: string): Status | null {
   if (/\b(?:has shipped|have shipped|was shipped|shipped)\b/u.test(t))
     return { kind: "vendor_shipped", estimate: false };
   if (/\bin transit\b/u.test(t)) return { kind: "in_transit", estimate: false };
-  if (/\b(?:picked up|dropped off|received by)\b/u.test(t))
+  if (
+    /\b(?:picked up|dropped off|received by|received your (?:package|parcel|shipment))\b/u.test(
+      t,
+    )
+  )
     return { kind: "carrier_possession", estimate: false };
   if (/\b(?:label (?:was )?created|shipping label)\b/u.test(t))
     return { kind: "label_created", estimate: false };
@@ -253,12 +257,15 @@ export function statedDay(text: string, base: string): string | null {
 /** The first clock time a text prints, as 24-hour HH:mm. */
 export function statedClock(text: string): string | null {
   if (/\bnoon\b/iu.test(text)) return "12:00";
-  const match = /\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?/iu.exec(text);
+  const match =
+    /\b(\d{1,2})(?::(\d{2})\s*([ap])(?:\.?\s?m)?|\s*([ap])\.?\s?m)\b\.?/iu.exec(
+      text,
+    );
   if (!match) return null;
   let hour = Number(match[1]);
   const minute = Number(match[2] ?? "0");
   if (hour < 1 || hour > 12 || minute > 59) return null;
-  const pm = match[3]!.toLowerCase() === "p";
+  const pm = (match[3] ?? match[4])!.toLowerCase() === "p";
   if (pm && hour !== 12) hour += 12;
   if (!pm && hour === 12) hour = 0;
   return `${pad(hour)}:${pad(minute)}`;
