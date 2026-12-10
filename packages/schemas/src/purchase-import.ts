@@ -222,7 +222,7 @@ export const extractedOrderCandidate = z.object({
   sourceReferences: orderSourceReferences
     .optional()
     .describe(
-      "Literal source excerpts for identifiers, dates, totals and each line/payment in order. Required by ordinary Email extraction; older retained extractions may omit them. Each line excerpt includes the printed item, quantity and amount where present.",
+      "Literal source excerpts for identifiers, dates, totals and each line/payment in order. Required by ordinary Email extraction; older retained extractions may omit them. Each string must be one verbatim contiguous substring copied from the Email (whitespace/line breaks are normalized, so do not add ':', ',' or ';', skip intervening lines, or join separate sections). Each line excerpt includes the printed item, quantity and amount where present.",
     ),
   orderedAt: extractedOrderDate,
   merchant: z.string().trim().min(1).max(300).nullable(),

@@ -3,6 +3,7 @@ import {
   extractedMailOrderInput,
   extractionProposalIdentity,
 } from "@cubby/schemas/extracted-order";
+import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import {
   commitPurchaseImportInput,
   preparePurchaseImportInput,
@@ -15,6 +16,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { mailAttemptOutcome } from "./cubby-mcp";
 import { importExtractedOrderTool } from "./import-order-tool";
 
 const runId = "10000000-0000-4000-8000-000000000001";
@@ -281,6 +283,15 @@ describe("ordinary Email extraction", () => {
       kind: "operation_error",
       stage: "prepare",
     });
+    const gatewayOutage = writerPeer({ refusal: "AI_GATEWAY_UNAVAILABLE" });
+    const transientPrepare = await importExtractedOrderTool(
+      runId,
+      () => ordinaryMail,
+    ).execute(extraction, gatewayOutage.api, BACKGROUND_CONTEXT);
+    expect(transientPrepare.structuredOutput).toMatchObject({
+      kind: "operation_error",
+      stage: "prepare",
+    });
     const uncertain = writerPeer({ uncertainCommit: true });
     const held = await importExtractedOrderTool(
       runId,
@@ -373,6 +384,9 @@ describe("ordinary Email extraction", () => {
     expect(inventedReference.structuredOutput).toMatchObject({
       kind: "incomplete",
     });
+    expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, inventedReference)).toBe(
+      "refused",
+    );
     expect(peer.effects).toEqual([]);
   });
 });

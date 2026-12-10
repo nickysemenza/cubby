@@ -1,3 +1,4 @@
+import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import {
   MAIL_READ_RESPONSE_MAX_BYTES,
   mailAttachmentOriginal,
@@ -209,19 +210,32 @@ export function cubbyToolResult(
   // Only server metadata supplies retry codes. Email text is untrusted and
   // must never classify the outcome of a writer.
   const error = parsed.isError ? parsed._meta?.["cubby/error"] : undefined;
-  const diagnostics: ToolExecutionResult["diagnostics"] = error
-    ? [
-        {
-          severity: "error",
-          message: error.message,
-          code: `cubby:${
-            error.diagnostics?.stage === "output"
-              ? "RUN_OPERATION_OUTCOME_UNCERTAIN"
-              : (error.reason ?? error.code ?? "UNKNOWN_ERROR")
-          }`,
-        },
-      ]
+  const primaryCode = error
+    ? error.diagnostics?.stage === "output"
+      ? "RUN_OPERATION_OUTCOME_UNCERTAIN"
+      : (error.reason ?? error.code ?? "UNKNOWN_ERROR")
     : undefined;
+  const diagnostics: ToolExecutionResult["diagnostics"] =
+    error && primaryCode
+      ? [
+          {
+            severity: "error",
+            message: error.message,
+            code: `cubby:${primaryCode}`,
+          },
+          ...(error.code &&
+          TRANSIENT_SERVER_CODES.has(error.code) &&
+          error.code !== primaryCode
+            ? [
+                {
+                  severity: "error" as const,
+                  message: error.message,
+                  code: `cubby:${error.code}`,
+                },
+              ]
+            : []),
+        ]
+      : undefined;
   const content: NonNullable<ToolExecutionResult["output"]> = [];
   for (const block of parsed.content) {
     const text = textBlock.safeParse(block);
@@ -271,7 +285,7 @@ type WriterResult = Pick<ToolExecutionResult, "isError" | "diagnostics">;
  * proposal, which blocked every later extraction of its Email until the
  * per-Email request limit (2026-11-11).
  */
-export function harnessRejected(result: WriterResult): boolean {
+function harnessRejected(result: WriterResult): boolean {
   return (
     result.diagnostics?.some(
       (item) =>
@@ -289,6 +303,28 @@ export function hasWriterVerdict(result: WriterResult): boolean {
   );
 }
 
+const TRANSIENT_SERVER_CODES = new Set([
+  "SERVICE_UNAVAILABLE",
+  "TOO_MANY_REQUESTS",
+  "TIMEOUT",
+]);
+
+const TRANSIENT_WRITER_CODES = new Set([
+  "cubby:SERVICE_UNAVAILABLE",
+  "cubby:TOO_MANY_REQUESTS",
+  "cubby:TIMEOUT",
+  "cubby:AI_GATEWAY_UNAVAILABLE",
+  "cubby:DATABASE_CONNECTION_TIMEOUT",
+  "cubby:DATABASE_STATEMENT_TIMEOUT",
+  "cubby:DATABASE_WRITE_BUSY",
+  "cubby:DATABASE_WRITE_BUDGET_EXCEEDED",
+  "cubby:DATABASE_WRITE_OUTCOME_UNCERTAIN",
+  "cubby:QUIET_HOURS_SESSION_UNAVAILABLE",
+  "cubby:WRITE_COMMITTED_READBACK_FAILED",
+  "cubby:MCP_TOOL_DEADLINE_EXCEEDED",
+  "cubby:RUN_OPERATION_OUTCOME_UNCERTAIN",
+]);
+
 export function mailWriterOutcome({
   result,
   stage,
@@ -301,12 +337,56 @@ export function mailWriterOutcome({
   if (reasons.includes("cubby:MAIL_SOURCE_HELD_BY_RUN")) return "exempt";
   const uncertain =
     !hasWriterVerdict(result) ||
-    reasons.includes("cubby:MCP_TOOL_DEADLINE_EXCEEDED") ||
-    reasons.includes("cubby:RUN_OPERATION_OUTCOME_UNCERTAIN");
-  // Preparation publishes no money. Transport failures do not spend a
-  // semantic repair; an uncertain commit must retain the exact replay input.
+    reasons.some(
+      (code) => code !== undefined && TRANSIENT_WRITER_CODES.has(code),
+    );
+  // Preparation publishes no money. Transport and infrastructure failures do
+  // not spend a semantic repair; an uncertain commit retains its exact replay.
   if (uncertain) return stage === "prepare" ? "exempt" : "pending";
   return "invalid";
+}
+
+const extractionToolOutput = z.object({
+  kind: z.string().optional(),
+  stage: z.enum(["prepare", "commit"]).optional(),
+});
+
+function parseExtractionOutput(value: unknown) {
+  if (typeof value === "string") {
+    try {
+      return extractionToolOutput.safeParse(JSON.parse(value)).data;
+    } catch {
+      return undefined;
+    }
+  }
+  return extractionToolOutput.safeParse(value).data;
+}
+
+/**
+ * Classify one `import_extracted_order` or `purchase_import.prepare` result for
+ * durable attempt accounting. Pre-flight `incomplete` returns (schema parse,
+ * stale claim, unreadable extraction, or unverified `sourceReferences`) never
+ * reach a writer, so like a harness refusal they release only this invocation's
+ * reservation instead of spending a durable extraction attempt.
+ */
+export function mailAttemptOutcome(
+  toolName: string,
+  result: Pick<
+    ToolExecutionResult,
+    "isError" | "diagnostics" | "structuredOutput"
+  >,
+): "complete" | "exempt" | "invalid" | "pending" | "refused" {
+  if (harnessRejected(result)) return "refused";
+  const structured =
+    toolName === EXTRACT_ORDER_TOOL
+      ? parseExtractionOutput(result.structuredOutput)
+      : undefined;
+  if (structured?.kind === "incomplete") return "refused";
+  const stage =
+    toolName === EXTRACT_ORDER_TOOL
+      ? (structured?.stage ?? "commit")
+      : "prepare";
+  return mailWriterOutcome({ result, stage });
 }
 
 /**

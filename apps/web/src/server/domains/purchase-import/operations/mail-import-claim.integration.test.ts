@@ -14,6 +14,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId } from "@cubby/schemas/identifiers";
 import type { PurchaseId, RunId } from "@cubby/schemas/identifiers";
+import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
+import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
   importWriterInput,
   preparePurchaseImportInput,
@@ -30,6 +32,7 @@ import { z } from "zod";
 
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { wrapAiGatewayError } from "~/server/ai/gateway-error";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
 import {
@@ -49,6 +52,7 @@ import { loadEmailImportOutcomes } from "~/server/domains/email/repo/import-outc
 import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
 import {
   cubbyToolResult,
+  mailAttemptOutcome,
   mailWriterOutcome,
 } from "~/server/domains/purchase-agent/service/cubby-mcp";
 import { storedMailOutcome } from "~/server/domains/purchase-money/repo/mail-outcome";
@@ -62,6 +66,7 @@ import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
+import { requeueRecentUnsettled } from "../repo/mail-tracking-recovery";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
@@ -1182,5 +1187,224 @@ describe("Mail import claim", () => {
       kind: "none",
     });
     expect((await emailOf(source)).status).toBe("researching");
+  });
+
+  it("keeps primary and escalation budgets intact across pre-flight incomplete refs and AI Gateway outages, and releases non-pending receipts on requeue", async () => {
+    const { party } = await world();
+    const source = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId: "synthetic-multiline-order",
+      sender,
+      subject: "Synthetic order confirmation",
+      bodyText:
+        "Order #SYN-900\n\nSynthetic record\n\nQty: 1\n\n$22.38 / ea\n\nEstimated taxes\nBased on 94100\n$1.83\n\nTotal\n$23.09",
+      receivedAt: new Date(),
+      checksum: "d".repeat(64),
+    });
+    const { owner } = await admit(party, [source]);
+    async function claim(target: typeof owner) {
+      const generation = `synthetic-generation:${target.id}`;
+      await getDb(ctx.db)
+        .update(run)
+        .set({ dispatchEventId: generation })
+        .where(eq(run.id, target.id));
+      const result = await claimMailImportWork(ctx.db, target.id);
+      const parsed = z.object({ evidenceVersion: z.string() }).parse(result);
+      await insertOperation(getDb(ctx.db), {
+        runId: runEntityId.parse(target.id),
+        operationId: "synthetic-claim",
+        kind: "claim_next_work",
+        inputFingerprint: "synthetic",
+        state: "completed",
+        result,
+      });
+      return {
+        generation,
+        evidence: {
+          mailboxId,
+          messageId: source.messageId,
+          checksum: source.rawChecksum,
+          evidenceVersion: parsed.evidenceVersion,
+        },
+      };
+    }
+    const { generation, evidence } = await claim(owner);
+
+    // 1. Pre-flight incomplete sourceReferences must release its reservation.
+    const badRefsCall = {
+      source: evidence,
+      generation,
+      stage: "primary" as const,
+      action: "admit" as const,
+      identity: "synthetic-bad-refs",
+      invocation: "call-bad-refs",
+      publicationPossible: true,
+    };
+    expect(await recordMailAttempt(ctx.db, owner.id, badRefsCall)).toEqual({
+      kind: "admitted",
+    });
+    const incompleteAction = mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+      isError: false,
+      structuredOutput: {
+        kind: "incomplete",
+        reason: "Source references must quote the current retained Email.",
+      },
+    });
+    expect(incompleteAction).toBe("refused");
+    await recordMailAttempt(ctx.db, owner.id, {
+      ...badRefsCall,
+      action: incompleteAction,
+    });
+
+    // 2. An AI Gateway outage during prepare must settle as exempt (uncharged).
+    const outageCall = {
+      ...badRefsCall,
+      identity: "synthetic-fixed-refs-outage",
+      invocation: "call-outage",
+    };
+    expect(await recordMailAttempt(ctx.db, owner.id, outageCall)).toEqual({
+      kind: "admitted",
+    });
+    const gatewayFailure = wrapAiGatewayError(
+      new Error("Synthetic gateway outage"),
+      {
+        model: "typesafe/jev",
+        provider: "typesafe",
+        route: "typesafe-byok",
+        feature: "mail-attribution",
+        operation: "mail-source-admission",
+      },
+    );
+    const outageResult = cubbyToolResult({
+      isError: true,
+      content: [],
+      _meta: { "cubby/error": describeToolError(gatewayFailure) },
+    });
+    const outageAction = mailAttemptOutcome(EXTRACT_ORDER_TOOL, {
+      ...outageResult,
+      structuredOutput: { kind: "operation_error", stage: "prepare" },
+    });
+    expect(outageAction).toBe("exempt");
+    await recordMailAttempt(ctx.db, owner.id, {
+      ...outageCall,
+      action: outageAction,
+    });
+
+    // 3. Both primary slots remain intact, so two distinct real attempts fit.
+    for (const [identity, invocation] of [
+      ["synthetic-real-primary-1", "call-real-1"],
+      ["synthetic-real-primary-2", "call-real-2"],
+    ] as const) {
+      expect(
+        await recordMailAttempt(ctx.db, owner.id, {
+          ...badRefsCall,
+          identity,
+          invocation,
+        }),
+      ).toEqual({ kind: "admitted" });
+      await recordMailAttempt(ctx.db, owner.id, {
+        ...badRefsCall,
+        identity,
+        invocation,
+        action: "invalid",
+      });
+    }
+    expect(
+      await recordMailAttempt(ctx.db, owner.id, {
+        ...badRefsCall,
+        identity: "synthetic-real-primary-3",
+        invocation: "call-real-3",
+      }),
+    ).toEqual({ kind: "exhausted" });
+
+    // 4. Escalation (budget = 1): a pre-flight incomplete call leaves the sole
+    // escalation slot open for the repaired submission.
+    const escBadRefs = {
+      ...badRefsCall,
+      stage: "escalation" as const,
+      identity: "synthetic-esc-bad-refs",
+      invocation: "call-esc-bad-refs",
+    };
+    expect(await recordMailAttempt(ctx.db, owner.id, escBadRefs)).toEqual({
+      kind: "admitted",
+    });
+    await recordMailAttempt(ctx.db, owner.id, {
+      ...escBadRefs,
+      action: incompleteAction,
+    });
+    const escGood = {
+      ...escBadRefs,
+      identity: "synthetic-esc-good",
+      invocation: "call-esc-good",
+    };
+    expect(await recordMailAttempt(ctx.db, owner.id, escGood)).toEqual({
+      kind: "admitted",
+    });
+    await recordMailAttempt(ctx.db, owner.id, {
+      ...escGood,
+      action: "invalid",
+    });
+
+    // 5. Re-queuing the unsettled Email clears non-pending charged receipts so
+    // a successor Run gets a fresh budget.
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.id, owner.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "unsettled" })
+      .where(eq(emailTable.orderMailId, source.id));
+    const requeued = await requeueRecentUnsettled(
+      ctx.db,
+      recoverMailTrackingInputSchema.parse({ dryRun: false, requeueDays: 14 }),
+    );
+    expect(requeued.applied).toBe(1);
+
+    const successor = await admit(party, [source]);
+    const second = await claim(successor.owner);
+    expect(
+      await recordMailAttempt(ctx.db, successor.owner.id, {
+        ...badRefsCall,
+        source: second.evidence,
+        generation: second.generation,
+        identity: "synthetic-after-requeue",
+        invocation: "call-after-requeue",
+      }),
+    ).toEqual({ kind: "admitted" });
+
+    // 6. A pending uncertain commit receipt must survive requeue intact.
+    await recordMailAttempt(ctx.db, successor.owner.id, {
+      ...badRefsCall,
+      source: second.evidence,
+      generation: second.generation,
+      identity: "synthetic-after-requeue",
+      invocation: "call-after-requeue",
+      action: "pending",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed" })
+      .where(eq(run.id, successor.owner.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "unsettled" })
+      .where(eq(emailTable.orderMailId, source.id));
+    await requeueRecentUnsettled(
+      ctx.db,
+      recoverMailTrackingInputSchema.parse({ dryRun: false, requeueDays: 14 }),
+    );
+    const third = await admit(party, [source]);
+    const thirdClaim = await claim(third.owner);
+    expect(
+      await recordMailAttempt(ctx.db, third.owner.id, {
+        ...badRefsCall,
+        source: thirdClaim.evidence,
+        generation: thirdClaim.generation,
+        identity: "synthetic-changed-while-pending",
+        invocation: "call-changed-while-pending",
+      }),
+    ).toEqual({ kind: "pending" });
   });
 });

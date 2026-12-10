@@ -32,6 +32,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 
 import { mailReadContent } from "./gmail/read-content";
+import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import { readEmailStructuredSignals } from "./mail-rule-evidence";
 
 const QUOTE_PROOF_EXCEPTION =
@@ -226,9 +227,16 @@ export async function requeueRecentUnsettled(
         sql`${email.id} = ANY(${uuidArrayParam(rows.map((row) => row.id))})`,
       ),
     )
-    .returning({ id: email.id });
-  if (released.length)
+    .returning({
+      id: email.id,
+      ledgerPartyId: email.ledgerPartyId,
+      messageId: email.messageId,
+      checksum: email.checksum,
+    });
+  if (released.length) {
+    await releaseNonPendingMailAttempts(db, released);
     await recordChange(db, { kind: "source", categories: ["email"] });
+  }
   for (const row of released) await reconcileEmail(db, row.id);
   return step(rows.length, released.length, total);
 }

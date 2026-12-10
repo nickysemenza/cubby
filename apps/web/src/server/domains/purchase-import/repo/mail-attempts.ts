@@ -347,3 +347,43 @@ export async function readMailAttemptRecovery(
   ).data;
   return proposal ? { tool: EXTRACT_ORDER_TOOL, arguments: proposal } : null;
 }
+
+/**
+ * Release non-pending charged attempt receipts for re-queued Emails so their
+ * next Run gets a fresh extraction budget without disturbing any pending
+ * uncertain commit recovery receipt.
+ */
+export async function releaseNonPendingMailAttempts(
+  db: Database,
+  sources: readonly {
+    ledgerPartyId: LedgerPartyId;
+    messageId: string;
+    checksum: string;
+  }[],
+): Promise<void> {
+  const database = getDb(db);
+  for (const source of sources) {
+    const messageHash = sql`md5(${source.messageId}::text)`;
+    await database
+      .update(runOperation)
+      .set({
+        result: sql`jsonb_set(${runOperation.result}, '{charged}', 'false'::jsonb)`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          // Literal kind matches the partial lookup index on RunOperation.
+          sql`${runOperation.kind} = 'mail_extraction_attempt'`,
+          sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
+          sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
+          sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
+          sql`${runOperation.result}->>'charged' = 'true'`,
+          sql`${runOperation.result}->>'pending' = 'false'`,
+          sql`/* includes-deleted: Historical mail_import Runs still hold receipts for re-queued Emails. */
+          EXISTS (SELECT 1 FROM "Run" owner WHERE owner.id = ${runOperation.runId}
+            AND owner."ledgerPartyId" = ${source.ledgerPartyId}
+            AND owner.purpose = 'mail_import')`,
+        ),
+      );
+  }
+}

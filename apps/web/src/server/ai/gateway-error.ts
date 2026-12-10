@@ -1,3 +1,4 @@
+import { AppErrors } from "@cubby/shared";
 import type {
   GatewayResponseFailure,
   GatewayResponseWire,
@@ -6,6 +7,7 @@ import { retryAfterMs } from "@cubby/shared/retry";
 
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
+import { AppError } from "~/server/errors/app-error";
 
 class GatewayHttpError extends Error {
   readonly status: number;
@@ -29,9 +31,14 @@ class GatewayHttpError extends Error {
 }
 
 /** Keep request identity next to the provider's original error and stack. */
-class AiGatewayRequestError extends Error {
+class AiGatewayRequestError extends AppError {
   constructor(message: string, cause: unknown) {
-    super(message, { cause });
+    super({
+      code: AppErrors.AI_GATEWAY_UNAVAILABLE,
+      reason: "AI_GATEWAY_UNAVAILABLE",
+      message,
+      cause,
+    });
     this.name = "AiGatewayRequestError";
   }
 }
