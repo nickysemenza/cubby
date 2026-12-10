@@ -702,7 +702,7 @@ async function reconcileAssumedTransactions(
     hasDownstream: boolean;
     hasOpenAlert: boolean;
   }>(sql`
-    SELECT ft.id, ft.shortcode, ft.kind, ft.amount::text AS amount,
+    SELECT ft.id, ft.shortcode, ft.kind, ft."amountMinor"::text AS amount,
       ft."accountId" AS "accountId",
       coalesce(src."sourceCategory", ft."sourceCategory") AS "sourceCategory",
       coalesce(src."rawDescription", ft."rawDescription") AS "rawDescription",
