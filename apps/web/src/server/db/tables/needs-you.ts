@@ -20,8 +20,16 @@ const needsYouQuestionKind = z.enum([
   "duplicate_or_conflict",
   "ambiguous_purchaser",
   "triage_decision",
+  "world_anomaly",
 ]);
 export type NeedsYouQuestionKind = z.infer<typeof needsYouQuestionKind>;
+
+/**
+ * `alert` drives badges; `missing_fact` stays quiet until the member looks.
+ * Mirrors `needsYouUrgencySchema` in `@cubby/schemas/needs-you`.
+ */
+export const needsYouQuestionUrgency = z.enum(["alert", "missing_fact"]);
+export type NeedsYouQuestionUrgency = z.infer<typeof needsYouQuestionUrgency>;
 
 export const needsYouQuestionStatus = z.enum(["open", "answered", "dismissed"]);
 export type NeedsYouQuestionStatus = z.infer<typeof needsYouQuestionStatus>;
@@ -36,6 +44,8 @@ const needsYouQuestionActionSchema = z.object({
     "set_purchaser",
     "classify_kind",
     "approve_rule",
+    "acknowledge_alert",
+    "upload_evidence",
     "dismiss",
   ]),
   payload: z.record(z.string(), z.unknown()).default({}),
@@ -79,6 +89,10 @@ export function needsYouCandidates(
  * 3. `ambiguous_purchaser` — truly ambiguous purchaser on an order/email
  * 4. `triage_decision` — how to classify one record (kind, ignore, or approve
  *    a proposed StandingRule), usually with `metadata.aiSuggestion`
+ * 5. `world_anomaly` — a real-world anomaly (`metadata.anomaly`) to acknowledge
+ *
+ * `urgency` splits the queue: `alert` rows drive badge counts; `missing_fact`
+ * rows (with `metadata.missingFact`) stay quiet.
  */
 export const needsYouQuestion = pgTable(
   "NeedsYouQuestion",
@@ -90,6 +104,10 @@ export const needsYouQuestion = pgTable(
       .$type<NeedsYouQuestionStatus>()
       .notNull()
       .default("open"),
+    urgency: text("urgency")
+      .$type<NeedsYouQuestionUrgency>()
+      .notNull()
+      .default("missing_fact"),
     clusterKey: text("clusterKey").notNull(),
     prompt: text("prompt").notNull(),
     primaryEntity: text("primaryEntity").notNull(),
@@ -118,6 +136,11 @@ export const needsYouQuestion = pgTable(
       .where(
         sql`${table.status} = ${sqlEnumConstant(needsYouQuestionStatus, "open")}`,
       ),
+    index("NeedsYouQuestion_open_urgency_idx")
+      .on(table.urgency, table.createdAt)
+      .where(
+        sql`${table.status} = ${sqlEnumConstant(needsYouQuestionStatus, "open")}`,
+      ),
     index("NeedsYouQuestion_open_primary_idx")
       .on(table.primaryEntity, table.primaryEntityId)
       .where(
@@ -137,6 +160,15 @@ export const needsYouQuestion = pgTable(
       sql`${table.status} IN (${sql.join(
         needsYouQuestionStatus.options.map((v) =>
           sqlEnumConstant(needsYouQuestionStatus, v),
+        ),
+        sql`, `,
+      )})`,
+    ),
+    check(
+      "NeedsYouQuestion_urgency_check",
+      sql`${table.urgency} IN (${sql.join(
+        needsYouQuestionUrgency.options.map((v) =>
+          sqlEnumConstant(needsYouQuestionUrgency, v),
         ),
         sql`, `,
       )})`,

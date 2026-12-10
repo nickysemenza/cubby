@@ -2,17 +2,22 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   needsYouQuestion,
   needsYouQuestionStatus,
+  needsYouQuestionUrgency,
   type NeedsYouQuestionAction,
   type NeedsYouQuestionKind,
   type NeedsYouQuestionRow,
+  type NeedsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
 
 export type UpsertNeedsYouQuestionInput = {
   dedupeKey: string;
   kind: NeedsYouQuestionKind;
+  /** Badge band; defaults to the quiet `missing_fact`. */
+  urgency?: NeedsYouQuestionUrgency;
   clusterKey: string;
   prompt: string;
   primaryEntity: string;
@@ -34,12 +39,14 @@ export async function upsertNeedsYouQuestion(
   db: Database,
   input: UpsertNeedsYouQuestionInput,
 ): Promise<NeedsYouQuestionRow | null> {
+  const urgency = input.urgency ?? needsYouQuestionUrgency.enum.missing_fact;
   const rows = await repositoryQueries(db)
     .insert(needsYouQuestion)
     .values({
       dedupeKey: input.dedupeKey,
       kind: input.kind,
       status: needsYouQuestionStatus.enum.open,
+      urgency,
       clusterKey: input.clusterKey,
       prompt: input.prompt,
       primaryEntity: input.primaryEntity,
@@ -55,6 +62,7 @@ export async function upsertNeedsYouQuestion(
     .onConflictDoUpdate({
       target: needsYouQuestion.dedupeKey,
       set: {
+        urgency,
         clusterKey: input.clusterKey,
         prompt: input.prompt,
         primaryEntity: input.primaryEntity,
@@ -126,11 +134,24 @@ export async function dismissNeedsYouForRecord(
   return rows.length;
 }
 
-/** Counts open `NeedsYouQuestion` rows and distinct clusters visible to the member. */
+export type OpenNeedsYouCounts = {
+  /** Badge count: open `alert` rows only. */
+  count: number;
+  alertCount: number;
+  missingFactCount: number;
+  totalCount: number;
+  clusterCount: number;
+};
+
+/**
+ * Counts open `NeedsYouQuestion` rows visible to the member by urgency band.
+ * `count` is the badge number and counts `alert` rows only; quiet
+ * `missing_fact` rows are reported separately.
+ */
 export async function countOpenNeedsYouQuestions(
   db: Database,
   memberPartyId?: string | null,
-): Promise<{ count: number; clusterCount: number }> {
+): Promise<OpenNeedsYouCounts> {
   const conditions = [
     eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
   ];
@@ -144,13 +165,19 @@ export async function countOpenNeedsYouQuestions(
   }
   const [row] = await repositoryQueries(db)
     .select({
-      count: sql<number>`count(*)::int`,
+      totalCount: sql<number>`count(*)::int`,
+      alertCount: sql<number>`(count(*) FILTER (WHERE ${needsYouQuestion.urgency} = ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}))::int`,
       clusterCount: sql<number>`count(DISTINCT ${needsYouQuestion.clusterKey})::int`,
     })
     .from(needsYouQuestion)
     .where(and(...conditions));
+  const totalCount = row?.totalCount ?? 0;
+  const alertCount = row?.alertCount ?? 0;
   return {
-    count: row?.count ?? 0,
+    count: alertCount,
+    alertCount,
+    missingFactCount: totalCount - alertCount,
+    totalCount,
     clusterCount: row?.clusterCount ?? 0,
   };
 }

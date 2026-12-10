@@ -1,4 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import {
+  financialTransactionStatus,
+  type FinancialTransactionProofTier,
+} from "@cubby/schemas/financial-transaction-fields";
 import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import {
   statementHistorySelector,
@@ -8,7 +12,6 @@ import { parseShortcodeFor } from "@cubby/shared";
 import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
-import type { BankTriagePrompts } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -17,17 +20,22 @@ import {
   repositoryQueries,
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { withinPostingDateWindow } from "~/server/domains/financial-transaction/policy/settlement-window";
 import { matchStatementAccount } from "~/server/domains/financial-transaction/policy/statement-account";
 import {
   collectBankReconcileAiPrompts,
   loadBankReconcilePageCache,
   loadLiveEnrichedAccounts,
+  openBookingSignals,
   reconcileBankTransaction,
+  type BankReconcileAiPlan,
   type EnrichedAccount,
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import { matchTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
 import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
@@ -58,9 +66,36 @@ type HistoryRow = {
 type Selector = z.infer<typeof statementHistorySelector>;
 type HistoryOut = z.infer<typeof statementHistoryOut>;
 
+/** What one history page booked, by proof tier, and the cards it raised. */
+export type BookingTally = {
+  proofTierCounts: Record<FinancialTransactionProofTier, number>;
+  alertsOpened: number;
+  missingFactsOpened: number;
+};
+
+/** An empty {@link BookingTally}. */
+export const emptyBookingTally = (): BookingTally => ({
+  proofTierCounts: { member_pinned: 0, proven: 0, inferred: 0, assumed: 0 },
+  alertsOpened: 0,
+  missingFactsOpened: 0,
+});
+
+/** Counts one new booking's proof tier and the alerts and missing facts it raised. */
+export function tallyBooking(
+  tally: BookingTally,
+  booking: Extract<ReconcileBankTransactionResult, { kind: "created" }>,
+): void {
+  tally.proofTierCounts[booking.proofTier]++;
+  for (const signal of booking.signals) {
+    if (signal.urgency === "alert") tally.alertsOpened++;
+    else tally.missingFactsOpened++;
+  }
+}
+
 /**
  * Reconcile options a caller adds on top of what history acceptance sets
- * itself, such as active standing rules and the AI triage judge.
+ * itself, such as active standing rules, the AI triage judge, book-always
+ * and the page's Tier 2/4 cluster verdicts and evidence packets.
  */
 export type HistoryReconcileOptions = Omit<
   NonNullable<Parameters<typeof reconcileBankTransaction>[2]>,
@@ -72,6 +107,8 @@ export type HistoryReconcileOptions = Omit<
 > & {
   /** Override the default 100-head page size (smaller for AI-assisted pages). */
   pageSize?: number;
+  /** Counts the page's new bookings by proof tier and the cards they raised. */
+  tally?: BookingTally;
 };
 
 /**
@@ -409,10 +446,11 @@ type ApplySelector = Selector extends infer S
   : never;
 
 /**
- * Plans the model questions the next apply page of `history` would ask,
- * outside the money lock: selects the page exactly as
- * {@link acceptStatementHistory} does and reads its heads through the bank
- * reconciler's own read-only inspection. Places no write and no model call.
+ * Plans the model questions and held clusters the next apply page of
+ * `history` would ask about, outside the money lock: selects the page
+ * exactly as {@link acceptStatementHistory} does and reads its heads through
+ * the bank reconciler's own read-only inspection. Places no write and no
+ * model call.
  */
 export async function planStatementHistoryAiPrompts(
   db: Database,
@@ -421,7 +459,7 @@ export async function planStatementHistoryAiPrompts(
     pageSize?: number;
     standingRules: readonly StandingRuleRecord[];
   },
-): Promise<BankTriagePrompts> {
+): Promise<BankReconcileAiPlan> {
   const selected = await selectStatementHistoryPage(
     db,
     history,
@@ -444,7 +482,7 @@ export async function acceptStatementHistory(
   history: Selector,
   reconcileOptions: HistoryReconcileOptions = {},
 ): Promise<HistoryOut> {
-  const { pageSize, ...headReconcileOptions } = reconcileOptions;
+  const { pageSize, tally, ...headReconcileOptions } = reconcileOptions;
   const runPage = async (tx: Database): Promise<HistoryOut> => {
     const { roster, heads, skipped, alreadyBooked, nextAfter, readNeighbors } =
       await selectStatementHistoryPage(tx, history, pageSize);
@@ -521,12 +559,16 @@ export async function acceptStatementHistory(
         }),
       async (_head, outcome) => {
         if (outcome.kind === "attached") attached++;
-        if (!outcome.needsPurchaseReconcile) return;
-        await reconcilePurchaseOrder(
-          tx,
-          { kind: "transaction", transactionId: outcome.transactionId },
-          { actor },
-        );
+        if (outcome.needsPurchaseReconcile)
+          await reconcilePurchaseOrder(
+            tx,
+            { kind: "transaction", transactionId: outcome.transactionId },
+            { actor },
+          );
+        if (outcome.kind !== "created") return;
+        // Opened after the purchase pass, which dismisses the transaction's cards.
+        await openBookingSignals(tx, outcome.signals);
+        if (tally) tallyBooking(tally, outcome);
       },
     );
     if (applied.acceptedHeads.length) {
@@ -565,4 +607,62 @@ export async function acceptStatementHistory(
         accessMode: "read only",
       })
     : withMoneyLock(db, runPage);
+}
+
+const transferCardPrefix = "duplicate:transfer:%";
+
+/**
+ * After the last page, close the cards the drain left stale: every open card
+ * on a statement record whose event is now booked or no longer open, and the
+ * legacy transfer-pair cards, whose anchors re-run `matchTransferPair` (which
+ * pairs fungible legs and closes the cards on both) before any card left on
+ * a leg that is now linked, gone or void closes too. Returns how many closed.
+ */
+export async function finalizeStatementHistoryDrain(
+  tx: Database,
+  actor: ActorContext,
+): Promise<{ staleRecordCards: number; transferCards: number }> {
+  const q = repositoryQueries(tx);
+  const open = sqlEnumConstant(needsYouQuestionStatus, "open");
+  const dismissed = sqlEnumConstant(needsYouQuestionStatus, "dismissed");
+  const stale = await q.execute<{ id: string }>(sql`
+    UPDATE "NeedsYouQuestion" nq SET status = ${dismissed}, "updatedAt" = now()
+    FROM "SourceTransactionRecord" r
+    JOIN "SourceTransactionRecord" o ON o.id = r."eventId"
+    WHERE nq.status = ${open}
+      AND nq."primaryEntity" = ${"sourceTransactionRecord"}
+      AND nq."primaryEntityId" = r.id
+      AND (o."acceptedTransactionId" IS NOT NULL OR o.disposition <> ${"open"})
+    RETURNING nq.id`);
+
+  const transferCards = sql`nq.status = ${open}
+    AND nq.kind = ${"duplicate_or_conflict"}
+    AND nq."primaryEntity" = ${"financialTransaction"}
+    AND nq."dedupeKey" LIKE ${transferCardPrefix}`;
+  const countOpenTransferCards = async () =>
+    (
+      await q.execute<{ count: number }>(sql`
+        SELECT count(*)::int AS count FROM "NeedsYouQuestion" nq
+        WHERE ${transferCards}`)
+    ).rows[0]?.count ?? 0;
+  const openBefore = await countOpenTransferCards();
+  const anchors = await q.execute<{ anchorId: string }>(sql`
+    SELECT DISTINCT nq."primaryEntityId" AS "anchorId"
+    FROM "NeedsYouQuestion" nq WHERE ${transferCards} ORDER BY 1`);
+  for (const { anchorId } of anchors.rows)
+    await matchTransferPair(tx, anchorId, { actor });
+  await q.execute(sql`
+    UPDATE "NeedsYouQuestion" nq SET status = ${dismissed}, "updatedAt" = now()
+    WHERE ${transferCards}
+      AND (
+        -- includes-deleted: a deleted leg makes its pair card stale too.
+        EXISTS (
+          SELECT 1 FROM "FinancialTransaction" t
+          WHERE t.id IN (nq."primaryEntityId", nq."secondaryEntityId")
+            AND (t."ledgerTransferId" IS NOT NULL OR t."deletedAt" IS NOT NULL
+              OR t.status = ${sqlEnumConstant(financialTransactionStatus, "void")})))`);
+  return {
+    staleRecordCards: stale.rows.length,
+    transferCards: openBefore - (await countOpenTransferCards()),
+  };
 }

@@ -24,6 +24,7 @@ import { plainDate } from "@cubby/schemas/base-entity";
 import {
   financialTransactionKind,
   financialTransactionStatus,
+  financialTransactionProofTier,
   financialTransactionAllocations,
   financialTransactionItemization,
   financialTransactionNonZeroAmount,
@@ -191,6 +192,14 @@ export const { definition, readSchemas } = defineEntityModel(
             filters: [{ id: "purchasePresence", value: "none" }],
             sort: [{ id: "effectiveDate", desc: true }],
           },
+          {
+            id: "assumed",
+            label: "Assumed",
+            description:
+              "Booked at best guess without full proof — included in totals",
+            filters: [{ id: "proofTier", value: ["assumed"] }],
+            sort: [{ id: "effectiveDate", desc: true }],
+          },
         ],
       },
       titleField: "displayName",
@@ -266,6 +275,7 @@ export const { definition, readSchemas } = defineEntityModel(
               "accountId",
               "kind",
               "status",
+              "proofTier",
               "allocations",
               "itemizationExpectation",
               "sourceRefs",
@@ -833,6 +843,46 @@ export const { definition, readSchemas } = defineEntityModel(
           validation: requiredVal(financialTransactionStatus),
         },
         {
+          key: "proofTier",
+          kind: "enum",
+          description:
+            "How firmly Cubby knows this booking: a member's answer, proven by matching evidence, inferred by the model, or assumed at best guess.",
+          control: {
+            kind: "select",
+            initial: { value: "proven" },
+            options: [
+              {
+                value: "member_pinned",
+                label: "Confirmed",
+                color: "positive",
+              },
+              {
+                value: "proven",
+                quiet: true,
+                label: "Proven",
+                color: "positive",
+              },
+              {
+                value: "inferred",
+                label: "Inferred",
+                color: "neutral-status",
+              },
+              {
+                value: "assumed",
+                label: "Assumed",
+                color: "warning",
+              },
+            ],
+          },
+          display: {
+            columnGroup: "Evidence",
+            columnLabel: "Proof",
+            optionRole: "status",
+            optionColor: "neutral-status",
+          },
+          validation: defaultVal(financialTransactionProofTier, "proven"),
+        },
+        {
           key: "amount",
           kind: "number",
           // The canonical non-zero refinement reports a blank or zero amount
@@ -1125,6 +1175,11 @@ export const { definition, readSchemas } = defineEntityModel(
         "ledgerTransferId",
         { key: "kind", specialized: "enum:kind" },
         { key: "status", specialized: "enum:status" },
+        {
+          key: "proofTier",
+          specialized: "enum:proofTier",
+          defaultValue: "proven",
+        },
         { key: "amount", specialized: "minor-unit-money" },
         "transactionDate",
         "postedDate",
@@ -1185,6 +1240,7 @@ export const { definition, readSchemas } = defineEntityModel(
           "merchant",
           "kind",
           "status",
+          "proofTier",
           "createdAt",
           "updatedAt",
         ],
@@ -1264,6 +1320,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
         { on: ["kind"] },
         { on: ["status"] },
+        { on: ["proofTier"] },
         { on: ["transactionDate"] },
         { on: ["postedDate"] },
         // Statement preview's date-window candidates share their row's
@@ -1302,6 +1359,10 @@ export const { definition, readSchemas } = defineEntityModel(
         {
           name: "FinancialTransaction_posted_date_check",
           sql: "{status} <> 'posted' OR coalesce({transactionDate}, {postedDate}) IS NOT NULL",
+        },
+        {
+          name: "FinancialTransaction_proofTier_check",
+          sql: "{proofTier} IN ('member_pinned', 'proven', 'inferred', 'assumed')",
         },
       ],
       relations: {
@@ -1381,6 +1442,19 @@ export const { definition, readSchemas } = defineEntityModel(
             { value: "pending", label: "Pending" },
             { value: "posted", label: "Posted" },
             { value: "void", label: "Void" },
+          ],
+        },
+        {
+          columnId: "proofTier",
+          kind: "multiselect",
+          placeholder: "Filter by proof...",
+          deriveSchema: true,
+          schemaFromRead: true,
+          options: [
+            { value: "member_pinned", label: "Confirmed" },
+            { value: "proven", label: "Proven" },
+            { value: "inferred", label: "Inferred" },
+            { value: "assumed", label: "Assumed" },
           ],
         },
         {

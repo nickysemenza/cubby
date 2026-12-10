@@ -1,22 +1,31 @@
 import {
   needsYouAiSuggestionSchema,
+  needsYouAnomalySchema,
   needsYouListResponseSchema,
+  needsYouMissingFactSchema,
   needsYouQuestionWireSchema,
   shortcodeEntitySchema,
   type NeedsYouListResponse,
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
 } from "@cubby/schemas/needs-you";
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   needsYouCandidates,
   needsYouQuestion,
   needsYouQuestionStatus,
+  needsYouQuestionUrgency,
   type NeedsYouQuestionRow,
+  type NeedsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
+import { countOpenNeedsYouQuestions } from "~/server/domains/needs-you/repo/needs-you";
+
+/** True for an open `alert` row; alerts sort ahead of missing facts. */
+const isAlert = sql<boolean>`${needsYouQuestion.urgency} = ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}`;
 
 function parseEntityRef(entity: string, shortcode: string) {
   const parsedEntity = shortcodeEntitySchema.safeParse(entity);
@@ -44,6 +53,10 @@ function toWireQuestion(
   const suggestion = needsYouAiSuggestionSchema.safeParse(
     row.metadata?.aiSuggestion,
   );
+  const missingFact = needsYouMissingFactSchema.safeParse(
+    row.metadata?.missingFact,
+  );
+  const anomaly = needsYouAnomalySchema.safeParse(row.metadata?.anomaly);
   const base = {
     id: row.id,
     clusterKey: row.clusterKey,
@@ -52,6 +65,9 @@ function toWireQuestion(
     createdAt: row.createdAt.toISOString(),
     primaryRef,
     actions,
+    urgency: row.urgency,
+    ...(missingFact.success ? { missingFact: missingFact.data } : {}),
+    ...(anomaly.success ? { anomaly: anomaly.data } : {}),
     ...(suggestion.success &&
     actions.some((action) => action.id === suggestion.data.actionId)
       ? { aiSuggestion: suggestion.data }
@@ -98,45 +114,73 @@ function visibilityFilter(memberPartyId?: string | null) {
 
 /**
  * Reads open `NeedsYouQuestion` rows directly from Postgres (ADR 0036).
- * - Without `clusterKey`: returns one representative per cluster (oldest first),
- *   plus summary groups with exact per-cluster counts.
- * - With `clusterKey`: returns individual open rows in that cluster (oldest first).
+ * - Without `clusterKey`: returns one representative per cluster, plus summary
+ *   groups with exact per-cluster counts. Clusters holding an `alert` come
+ *   first, then `missing_fact` clusters; oldest first within each band.
+ * - With `clusterKey`: returns individual open rows in that cluster, alerts
+ *   first, oldest first.
+ * - `urgency` narrows rows to one band. `totalCount` and `clusterCount` count
+ *   the narrowed view; `alertCount` and `missingFactCount` always count every
+ *   open visible row so both band tabs can show their totals.
  */
 export async function readNeedsYouQuestions(
   db: Database,
   options?: {
     memberPartyId?: string | null;
     clusterKey?: string | null;
+    urgency?: NeedsYouQuestionUrgency | null;
     limit?: number;
     offset?: number;
   },
 ): Promise<NeedsYouListResponse> {
   const q = repositoryQueries(db);
+  const conditions: SQL[] = [
+    eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+  ];
   const vis = visibilityFilter(options?.memberPartyId);
-  const baseWhere = vis
-    ? and(eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open), vis)
-    : eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open);
+  if (vis) conditions.push(vis);
+  if (options?.urgency)
+    conditions.push(eq(needsYouQuestion.urgency, options.urgency));
+  const baseWhere = and(...conditions);
 
-  const clusterRows = await q
-    .select({
-      clusterKey: needsYouQuestion.clusterKey,
-      count: sql<number>`count(*)::int`,
-      firstCreatedAt: sql<Date>`min(${needsYouQuestion.createdAt})`,
-    })
-    .from(needsYouQuestion)
-    .where(baseWhere)
-    .groupBy(needsYouQuestion.clusterKey)
-    .orderBy(
-      sql`min(${needsYouQuestion.createdAt}) ASC`,
-      asc(needsYouQuestion.clusterKey),
-    );
+  const [bandCounts, clusterRows] = await Promise.all([
+    countOpenNeedsYouQuestions(db, options?.memberPartyId),
+    q
+      .select({
+        clusterKey: needsYouQuestion.clusterKey,
+        count: sql<number>`count(*)::int`,
+        hasAlert: sql<boolean>`bool_or(${isAlert})`,
+      })
+      .from(needsYouQuestion)
+      .where(baseWhere)
+      .groupBy(needsYouQuestion.clusterKey)
+      .orderBy(
+        sql`bool_or(${isAlert}) DESC`,
+        sql`coalesce(min(${needsYouQuestion.createdAt}) FILTER (WHERE ${isAlert}), min(${needsYouQuestion.createdAt})) ASC`,
+        asc(needsYouQuestion.clusterKey),
+      ),
+  ]);
 
-  const countByCluster = new Map<string, number>();
+  const clusterByKey = new Map<
+    string,
+    { count: number; urgency: NeedsYouQuestionUrgency }
+  >();
   let totalCount = 0;
   for (const row of clusterRows) {
-    countByCluster.set(row.clusterKey, row.count);
+    clusterByKey.set(row.clusterKey, {
+      count: row.count,
+      urgency: row.hasAlert
+        ? needsYouQuestionUrgency.enum.alert
+        : needsYouQuestionUrgency.enum.missing_fact,
+    });
     totalCount += row.count;
   }
+  const counts = {
+    totalCount,
+    alertCount: bandCounts.alertCount,
+    missingFactCount: bandCounts.missingFactCount,
+    clusterCount: clusterRows.length,
+  };
 
   const limit = Math.max(1, Math.min(options?.limit ?? 50, 100));
   const offset = Math.max(0, options?.offset ?? 0);
@@ -148,11 +192,16 @@ export async function readNeedsYouQuestions(
       .where(
         and(baseWhere, eq(needsYouQuestion.clusterKey, options.clusterKey)),
       )
-      .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id))
+      .orderBy(
+        desc(isAlert),
+        asc(needsYouQuestion.createdAt),
+        asc(needsYouQuestion.id),
+      )
       .limit(limit)
       .offset(offset);
 
-    const clusterCount = countByCluster.get(options.clusterKey) ?? rows.length;
+    const cluster = clusterByKey.get(options.clusterKey);
+    const clusterCount = cluster?.count ?? rows.length;
     const items = rows
       .map((row) => toWireQuestion(row, clusterCount))
       .filter((item): item is NeedsYouQuestionWire => item !== null);
@@ -161,47 +210,47 @@ export async function readNeedsYouQuestions(
           {
             clusterKey: options.clusterKey,
             kind: items[0].kind,
+            urgency: cluster?.urgency ?? items[0].urgency,
             count: clusterCount,
             sample: items[0],
           },
         ]
       : [];
 
-    return needsYouListResponseSchema.parse({
-      totalCount,
-      clusterCount: clusterRows.length,
-      items,
-      groups,
-    });
+    return needsYouListResponseSchema.parse({ ...counts, items, groups });
   }
 
-  // Distinct oldest row per cluster, ordered oldest first.
+  // One representative per cluster: its oldest row in the cluster's band.
   const allOpenRows = await q
     .select()
     .from(needsYouQuestion)
     .where(baseWhere)
     .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id));
 
-  const seenClusters = new Set<string>();
-  const clusterRepresentatives: NeedsYouQuestionWire[] = [];
+  const representativeByCluster = new Map<string, NeedsYouQuestionWire>();
   for (const row of allOpenRows) {
-    if (seenClusters.has(row.clusterKey)) continue;
-    seenClusters.add(row.clusterKey);
-    const wire = toWireQuestion(row, countByCluster.get(row.clusterKey) ?? 1);
-    if (wire) clusterRepresentatives.push(wire);
+    if (representativeByCluster.has(row.clusterKey)) continue;
+    const cluster = clusterByKey.get(row.clusterKey);
+    if (cluster && row.urgency !== cluster.urgency) continue;
+    const wire = toWireQuestion(row, cluster?.count ?? 1);
+    if (wire) representativeByCluster.set(row.clusterKey, wire);
   }
+  const clusterRepresentatives = clusterRows.flatMap((cluster) => {
+    const wire = representativeByCluster.get(cluster.clusterKey);
+    return wire ? [wire] : [];
+  });
 
   const pagedItems = clusterRepresentatives.slice(offset, offset + limit);
   const groups: NeedsYouSummaryGroup[] = pagedItems.map((sample) => ({
     clusterKey: sample.clusterKey,
     kind: sample.kind,
+    urgency: clusterByKey.get(sample.clusterKey)?.urgency ?? sample.urgency,
     count: sample.clusterCount,
     sample,
   }));
 
   return needsYouListResponseSchema.parse({
-    totalCount,
-    clusterCount: clusterRows.length,
+    ...counts,
     items: pagedItems,
     groups,
   });

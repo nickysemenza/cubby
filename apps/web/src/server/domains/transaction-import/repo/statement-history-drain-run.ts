@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { financialTransactionProofTier } from "@cubby/schemas/financial-transaction-fields";
 import {
   financialAccountShortcode,
   type RunId,
@@ -11,6 +12,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { ensureRun } from "~/server/domains/run/repo/ensure-run";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
@@ -26,6 +28,10 @@ const drainRunInput = z.strictObject({
   to: z.iso.date().nullable(),
   ai: z.boolean(),
   maxCostMicros: z.number().int().nonnegative(),
+  /** Book rows no tier settles at `assumed`; absent on older Runs (then `ai`). */
+  bookAlways: z.boolean().optional(),
+  /** Run Tier 2 evidence and the Tier 4 investigator; absent on older Runs (then `ai`). */
+  investigate: z.boolean().optional(),
 });
 export type DrainRunInput = z.infer<typeof drainRunInput>;
 
@@ -48,10 +54,26 @@ const drainRunProgress = z.strictObject({
   expenseDeltaMinor: z.string().regex(/^-?\d+$/),
   nextAfter: z.string().nullable(),
   stopReason: drainStopReason.nullable(),
+  /** New bookings by proof tier; absent on older Runs. */
+  proofTierCounts: z
+    .strictObject({
+      member_pinned: z.number().int().nonnegative(),
+      proven: z.number().int().nonnegative(),
+      inferred: z.number().int().nonnegative(),
+      assumed: z.number().int().nonnegative(),
+    })
+    .optional(),
+  alertsOpened: z.number().int().nonnegative().optional(),
+  missingFactsOpened: z.number().int().nonnegative().optional(),
 });
 export type DrainRunProgress = z.infer<typeof drainRunProgress>;
 
-/** Live Expense totals, and a digest of the rows that existed before this transaction. */
+/**
+ * Live Expense totals, and a digest of the guarded rows that existed before
+ * this transaction: Expenses with no booking transaction or one a member
+ * pinned or evidence proved. Expenses booked from an `inferred` or `assumed`
+ * transaction may be refined by a firmer tier, so they stay out of the digest.
+ */
 export type LedgerSnapshot = {
   count: number;
   totalMinor: bigint;
@@ -66,10 +88,17 @@ export const withDrainTransaction = <T>(
   work: (tx: Database) => Promise<T>,
 ) => withMoneyLock(db, work);
 
+/** A pre-existing Expense the drain must never change (see {@link LedgerSnapshot}). */
+const guardedPrior = sql`e."createdAt" < transaction_timestamp()
+  AND (t.id IS NULL OR t."proofTier" IN (${sqlEnumConstant(financialTransactionProofTier, "member_pinned")}, ${sqlEnumConstant(financialTransactionProofTier, "proven")}))`;
+
 /**
- * Live Expense count and total, plus a digest over the live Expenses created
- * before this transaction. `transaction_timestamp()` is fixed for the page
- * transaction, so rows the page inserts are never counted as pre-existing.
+ * Live Expense count and total, plus a digest over the guarded live Expenses
+ * created before this transaction (see {@link LedgerSnapshot}).
+ * `transaction_timestamp()` is fixed for the page transaction, so rows the
+ * page inserts are never counted as pre-existing. A page that upgrades a
+ * booking into a guarded tier changes the digest, which stops the drain:
+ * conservative, never silent.
  */
 export async function snapshotExpenseLedger(
   db: Database,
@@ -83,11 +112,13 @@ export async function snapshotExpenseLedger(
   }>(sql`
     SELECT count(*)::int AS count,
       coalesce(sum(e."costMinor"), 0)::text AS total,
-      (count(*) FILTER (WHERE e."createdAt" < transaction_timestamp()))::int AS "priorCount",
-      coalesce(sum(e."costMinor") FILTER (WHERE e."createdAt" < transaction_timestamp()), 0)::text AS "priorTotal",
+      (count(*) FILTER (WHERE ${guardedPrior}))::int AS "priorCount",
+      coalesce(sum(e."costMinor") FILTER (WHERE ${guardedPrior}), 0)::text AS "priorTotal",
       coalesce(md5(string_agg(e.id::text || ':' || e."costMinor"::text || ':' || coalesce(e."purchaseId"::text, ''), ',' ORDER BY e.id)
-        FILTER (WHERE e."createdAt" < transaction_timestamp())), '') AS "priorDigest"
+        FILTER (WHERE ${guardedPrior})), '') AS "priorDigest"
     FROM "Expense" e
+    LEFT JOIN "FinancialTransaction" t
+      ON t.shortcode = e."bookingTransactionCode" AND ${notDeleted("t")}
     WHERE ${notDeleted("e")}`);
   const row = rows[0]!;
   return {

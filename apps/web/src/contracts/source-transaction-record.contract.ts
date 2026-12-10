@@ -20,6 +20,18 @@ import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
 
+/**
+ * A drain request: its scope, AI switch and budget (up to $20, default $15),
+ * plus whether every row books at its best hypothesis and whether held
+ * clusters get the Tier 2 evidence and Tier 4 investigator pass.
+ */
+const drainHistoryInput = drainStatementHistoryInput.safeExtend({
+  /** Book rows no tier settles at proofTier "assumed" instead of holding them. */
+  bookAlways: z.boolean().default(true),
+  /** With ai, gather cluster evidence and run the strong-tier investigator. */
+  investigate: z.boolean().default(true),
+});
+
 export const sourceTransactionRecordContract = defineContract(
   "sourceTransactionRecord",
   {
@@ -50,14 +62,14 @@ export const sourceTransactionRecordContract = defineContract(
     }),
     previewDrain: query({
       description:
-        "Dry-run price of draining open statement history through AI triage, before any paid call. Counts open, ready, unbooked statement heads (optionally one accountId Financial Account shortcode and inclusive from/to statement dates), the distinct classifier questions they collapse to, how many already have a stored answer, and the estimated spend in USD micros for the rest against maxCostMicros (default $2). Every open head counts, including rows standing rules would settle first, so the estimate is an upper bound. Places no model call and writes nothing.",
+        "Dry-run price of draining open statement history through AI triage, before any paid call. Counts open, ready, unbooked statement heads (optionally one accountId Financial Account shortcode and inclusive from/to statement dates), the distinct classifier questions they collapse to, how many already have a stored answer, and the estimated spend in USD micros for the rest against maxCostMicros (default $15). Every open head counts, including rows standing rules would settle first, so the estimate is an upper bound. Places no model call and writes nothing.",
       input: previewDrainInput,
       output: previewDrainOut,
     }),
     drainHistory: mutation({
       description:
-        "Start a background drain of open statement history in a Member session: pages of 100 heads are accepted in order under the money lock with active finance standing rules, and with the AI triage funnel only when ai is true (spend capped at maxCostMicros, default $2). Returns the Run shortcode; the Run's progress holds accepted, attached, ignored and held counts, AI spend, the live Expense ledger delta and the next cursor. A drain already running is returned instead of starting another. The drain stops for review when the budget is spent or a page would change any pre-existing live Expense, which it rolls back. Preview the AI cost with previewDrain first.",
-      input: drainStatementHistoryInput,
+        "Start a background drain of open statement history in a Member session: pages of 100 heads (25 with ai) are accepted in order under the money lock with active finance standing rules; identical charges pair deterministically, and with ai true held clusters are proven from cross-table evidence or investigated by the strong tier (investigate, default true) before the fast AI triage funnel, all on one budget capped at maxCostMicros (default $15). With bookAlways (default true) every row still unsettled books at proof tier assumed with its safest kind, raising a quiet missing fact only when material, and real-world anomalies raise alerts. Returns the Run shortcode; the Run's progress holds accepted, attached, ignored and held counts, bookings by proof tier, alerts and missing facts opened, AI spend, the live Expense ledger delta and the next cursor. A drain already running is returned instead of starting another. The drain stops for review when the budget is spent or a page would change any pre-existing member-pinned or proven Expense, which it rolls back; the last page closes stale statement cards and settles legacy transfer-pair cards. Preview the AI cost with previewDrain first.",
+      input: drainHistoryInput,
       output: drainStatementHistoryOut,
       invalidates: ["runOnly", "sourceTransactionRecord"],
     }),

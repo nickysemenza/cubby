@@ -505,7 +505,7 @@ private struct DispatchStatusCard: View {
         .task(id: model.host) {
             while !Task.isCancelled {
                 if let page = try? await model.client.todayNeedsYou() {
-                    model.needsYouCount = page.totalCount
+                    model.needsYouCount = page.badgeCount
                 }
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
             }

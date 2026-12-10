@@ -14,17 +14,35 @@ import type {
 } from "@cubby/schemas/statement-decision";
 import type { z } from "zod";
 
-import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
+import {
+  investigateClusters,
+  type ClusterInvestigationResult,
+} from "~/server/ai/cluster-investigator";
+import {
+  DEFAULT_TRIAGE_MAX_COST_MICROS,
+  type ClusterEvidencePacket,
+} from "~/server/ai/policy/triage-features";
 import {
   createBankTriageJudge,
   resolveBankTriagePrompts,
 } from "~/server/ai/triage-funnel";
 import type { Database } from "~/server/db";
 import { backfillOpenSourceRecordAccountIds } from "~/server/domains/financial-account/repo/financial-account";
-import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
+import { loadClusterEvidencePacket } from "~/server/domains/financial-transaction/repo/evidence-packet";
+import {
+  bankTriagePromptsFor,
+  settlesCluster,
+} from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
+import {
+  activateInducedStandingRule,
+  loadActiveStandingRules,
+} from "~/server/domains/standing-rules/repo/standing-rules";
 import {
   acceptStatementHistory,
+  emptyBookingTally,
+  finalizeStatementHistoryDrain,
   planStatementHistoryAiPrompts,
+  type BookingTally,
   type HistoryReconcileOptions,
 } from "~/server/domains/transaction-import/repo/statement-history";
 import {
@@ -60,6 +78,7 @@ const SETTLED_SKIPS = new Set([
   "duplicate_of_other_source",
   "standing_rule_ignored",
   "p2p_pass_through",
+  "investigator_pass_through",
 ]);
 
 /** Pre-existing live Expenses changed: one was deleted, re-costed or moved. */
@@ -80,7 +99,9 @@ export function foldDrainPage(
   >,
   ledger: { before: LedgerSnapshot; after: LedgerSnapshot },
   aiCostMicros: number,
+  tally: BookingTally = emptyBookingTally(),
 ): DrainRunProgress {
+  const tiers = progress.proofTierCounts ?? emptyBookingTally().proofTierCounts;
   let ignored = 0;
   let held = 0;
   for (const [reason, count] of Object.entries(page.skipped)) {
@@ -101,6 +122,15 @@ export function foldDrainPage(
       ledger.before.totalMinor
     ).toString(),
     nextAfter: page.nextAfter,
+    proofTierCounts: {
+      member_pinned: tiers.member_pinned + tally.proofTierCounts.member_pinned,
+      proven: tiers.proven + tally.proofTierCounts.proven,
+      inferred: tiers.inferred + tally.proofTierCounts.inferred,
+      assumed: tiers.assumed + tally.proofTierCounts.assumed,
+    },
+    alertsOpened: (progress.alertsOpened ?? 0) + tally.alertsOpened,
+    missingFactsOpened:
+      (progress.missingFactsOpened ?? 0) + tally.missingFactsOpened,
   };
 }
 
@@ -131,6 +161,17 @@ export type DrainPageDependencies = {
   planAiPrompts: typeof planStatementHistoryAiPrompts;
   /** Phase 1: answers to those questions, read or paid for outside the lock. */
   resolveAiPrompts: typeof resolveBankTriagePrompts;
+  /** Phase 1, Tier 2: one held cluster's cross-table evidence packet. */
+  loadEvidencePacket: typeof loadClusterEvidencePacket;
+  /** Phase 1, Tiers 2 and 4: prove or investigate the held clusters. */
+  investigate: typeof investigateClusters;
+  /** Activates a standing rule the investigator induced; its shortcode, or null. */
+  activateRule: (
+    db: Database,
+    input: Parameters<typeof activateInducedStandingRule>[1],
+  ) => Promise<string | null>;
+  /** After the last page: close the cards the drain left stale. */
+  finalize: typeof finalizeStatementHistoryDrain;
   enqueue: typeof enqueueBackgroundJob;
 };
 
@@ -147,6 +188,11 @@ const drainPageDependencies: DrainPageDependencies = {
   judge: createBankTriageJudge,
   planAiPrompts: planStatementHistoryAiPrompts,
   resolveAiPrompts: resolveBankTriagePrompts,
+  loadEvidencePacket: loadClusterEvidencePacket,
+  investigate: investigateClusters,
+  activateRule: async (db, input) =>
+    (await activateInducedStandingRule(db, input)).shortcode,
+  finalize: finalizeStatementHistoryDrain,
   enqueue: enqueueBackgroundJob,
 };
 
@@ -165,7 +211,8 @@ const pageMessage = (runId: string, page: number): DrainPageMessage => ({
 export async function startStatementHistoryDrain(
   db: Database,
   actor: ActorContext,
-  request: DrainStatementHistoryInput,
+  request: DrainStatementHistoryInput &
+    Partial<Pick<DrainRunInput, "bookAlways" | "investigate">>,
 ) {
   const running = await findRunningDrain(db);
   if (running)
@@ -186,6 +233,9 @@ export async function startStatementHistoryDrain(
     expenseDeltaMinor: "0",
     nextAfter: null,
     stopReason: null,
+    proofTierCounts: emptyBookingTally().proofTierCounts,
+    alertsOpened: 0,
+    missingFactsOpened: 0,
   };
   const run = await createDrainRun(
     db,
@@ -197,6 +247,8 @@ export async function startStatementHistoryDrain(
       to: request.to ?? null,
       ai: request.ai,
       maxCostMicros: request.maxCostMicros ?? DEFAULT_TRIAGE_MAX_COST_MICROS,
+      bookAlways: request.bookAlways ?? request.ai,
+      investigate: request.investigate ?? request.ai,
     },
     progress,
   );
@@ -245,47 +297,97 @@ function drainPageSelector(
     : { accounts: "all" as const, ...dates };
 }
 
+/** What Phase 1 learned outside the money lock, for Phase 2 to apply. */
+type DrainPagePhaseOne = {
+  preloaded: Map<string, unknown>;
+  spentMicros: number;
+  clusterInvestigations?: Map<string, ClusterInvestigationResult>;
+  evidencePackets?: Map<string, ClusterEvidencePacket>;
+};
+
+/** Whether a Run books every row and investigates held clusters (older Runs: `ai`). */
+const bookAlwaysFor = (input: DrainRunInput) => input.bookAlways ?? input.ai;
+const investigateFor = (input: DrainRunInput) =>
+  input.ai && (input.investigate ?? input.ai);
+
 /**
- * Phase 1, outside the money lock: plan the page's model questions through
- * the reconciler's read-only inspection and answer them from the `Answer`
- * cache or the model. Runs only for a running AI drain still on this page
- * with budget left. Returns the answers for the page's judge and what they
- * cost, or null when Phase 1 did not run.
+ * Phase 1, outside the money lock: plan the page's model questions and held
+ * clusters through the reconciler's read-only inspection; when investigating,
+ * load each held cluster's Tier 2 evidence packet and let
+ * `investigateClusters` prove it (free) or ask the strong tier (Tier 4),
+ * activating the standing rules it induces; then answer the remaining
+ * fast-tier questions (Tier 3) from the `Answer` cache or the model,
+ * skipping clusters Tiers 2 and 4 already settled. Every paid call spends
+ * from the Run's one budget. Runs only for a running AI drain still on this
+ * page with budget left; null when Phase 1 did not run.
  */
 async function resolveDrainPageAi(
   db: Database,
   runId: RunId,
   page: number,
   deps: DrainPageDependencies,
-): Promise<{ preloaded: Map<string, unknown>; spentMicros: number } | null> {
+): Promise<DrainPagePhaseOne | null> {
   const run = await deps.readRun(db, runId);
   if (!run || run.progress.pagesCompleted !== page) return null;
   const { input, progress } = run;
   if (!input.ai || progress.aiCostMicros >= input.maxCostMicros) return null;
-  const prompts = await deps.planAiPrompts(
+  const plan = await deps.planAiPrompts(
     db,
     drainPageSelector(input, progress),
     { pageSize: AI_DRAIN_PAGE_SIZE, standingRules: await deps.loadRules(db) },
   );
   const spent = { value: progress.aiCostMicros };
-  const preloaded = await deps.resolveAiPrompts(db, prompts, {
-    maxCostMicros: input.maxCostMicros,
-    spentCostMicros: spent,
-    runId,
-  });
-  return { preloaded, spentMicros: spent.value - progress.aiCostMicros };
+  let clusterInvestigations:
+    | Map<string, ClusterInvestigationResult>
+    | undefined;
+  let evidencePackets: Map<string, ClusterEvidencePacket> | undefined;
+  if (investigateFor(input) && plan.clusters.length) {
+    const packets = await Promise.all(
+      plan.clusters.map((cluster) => deps.loadEvidencePacket(db, cluster)),
+    );
+    evidencePackets = new Map(
+      packets.map((packet) => [packet.clusterKey, packet]),
+    );
+    const investigated = await deps.investigate(db, packets, {
+      maxCostMicros: input.maxCostMicros,
+      spentCostMicros: spent,
+      runId,
+      activateRule: (draft, confidence) =>
+        deps.activateRule(db, { draft, confidence, runId }),
+    });
+    clusterInvestigations = investigated.results;
+  }
+  const settled = new Set(
+    [...(clusterInvestigations ?? [])].flatMap(([clusterKey, result]) =>
+      settlesCluster(result) ? [clusterKey] : [],
+    ),
+  );
+  const preloaded = await deps.resolveAiPrompts(
+    db,
+    bankTriagePromptsFor(plan, settled),
+    { maxCostMicros: input.maxCostMicros, spentCostMicros: spent, runId },
+  );
+  return {
+    preloaded,
+    spentMicros: spent.value - progress.aiCostMicros,
+    ...(clusterInvestigations ? { clusterInvestigations } : {}),
+    ...(evidencePackets ? { evidencePackets } : {}),
+  };
 }
 
 /**
- * One statement history page in two phases. Phase 1 (AI drains only) plans
- * the page's model questions and answers them outside the money lock, so the
- * lock holds no model latency. Phase 2, under the money lock: snapshot the
- * live Expense ledger, accept the page with active finance standing rules
- * (and the AI judge, serving Phase 1's answers from memory), snapshot again
- * and fold the counters into the Run in the same transaction; Phase 1's spend
- * joins the page's budget. A change to any pre-existing live Expense rolls the
- * page back and stops the drain for review. A stale or duplicate message is
- * dropped.
+ * One statement history page in two phases. Phase 1 (AI drains only, see
+ * {@link resolveDrainPageAi}) plans the page, gathers evidence, investigates
+ * held clusters and answers the fast-tier questions outside the money lock,
+ * so the lock holds no model latency. Phase 2, under the money lock:
+ * snapshot the live Expense ledger, accept the page with active finance
+ * standing rules, book-always, Phase 1's cluster verdicts and evidence, and
+ * the AI judge serving Phase 1's answers from memory; snapshot again and fold
+ * the counters (proof tiers and cards raised included) into the Run in the
+ * same transaction. Phase 1's spend joins the page's budget. A change to any
+ * guarded pre-existing Expense rolls the page back and stops the drain for
+ * review. The last page also closes the cards the drain left stale. A stale
+ * or duplicate message is dropped.
  */
 export async function executeDrainStatementHistoryPage(
   db: Database,
@@ -303,14 +405,24 @@ export async function executeDrainStatementHistoryPage(
       const run = await deps.lockRun(tx, runId);
       if (!run || run.progress.pagesCompleted !== message.page) return null;
       const { input, progress } = run;
+      const actor = actorInRun(systemActor(), runId);
       const budget = {
         maxCostMicros: input.maxCostMicros,
         spentCostMicros: {
           value: progress.aiCostMicros + (resolved?.spentMicros ?? 0),
         },
       };
+      const tally = emptyBookingTally();
       const options: HistoryReconcileOptions = {
         standingRules: await deps.loadRules(tx),
+        bookAlways: bookAlwaysFor(input),
+        tally,
+        ...(resolved?.clusterInvestigations
+          ? { clusterInvestigations: resolved.clusterInvestigations }
+          : {}),
+        ...(resolved?.evidencePackets
+          ? { evidencePackets: resolved.evidencePackets }
+          : {}),
         ...(input.ai
           ? {
               pageSize: AI_DRAIN_PAGE_SIZE,
@@ -327,7 +439,7 @@ export async function executeDrainStatementHistoryPage(
       const before = await deps.snapshotLedger(tx);
       const page = await deps.acceptPage(
         tx,
-        actorInRun(systemActor(), runId),
+        actor,
         drainPageSelector(input, progress),
         options,
       );
@@ -338,8 +450,10 @@ export async function executeDrainStatementHistoryPage(
         page,
         { before, after },
         budget.spentCostMicros.value,
+        tally,
       );
       const stop = drainStopAfterPage(input, next);
+      if (stop === "completed") await deps.finalize(tx, actor);
       const saved = { ...next, stopReason: stop === "completed" ? null : stop };
       await deps.saveRun(
         tx,

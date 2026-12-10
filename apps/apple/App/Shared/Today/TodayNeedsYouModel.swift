@@ -14,6 +14,10 @@ final class TodayNeedsYouModel {
 
     init(client: CubbyClient) { self.client = client }
 
+    /// Open alerts: the only count a badge (Today heading, Work tab, Mac sidebar) may show.
+    /// Missing facts stay quiet and never raise it.
+    var badgeCount: Int? { digest?.badgeCount }
+
     func refresh() async {
         guard !loading else { return }
         loading = true

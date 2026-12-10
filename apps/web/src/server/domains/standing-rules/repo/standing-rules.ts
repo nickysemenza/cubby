@@ -1,5 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { financialAccountShortcode } from "@cubby/schemas/identifiers";
+import {
+  financialAccountShortcode,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { sourceOccurrenceReviewState } from "@cubby/schemas/source-occurrence-fields";
 import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
 import {
@@ -376,6 +379,81 @@ export async function saveMemberStandingRule(
   if (!row) return toRecordOrThrow(existing);
   if (existing.status !== "active")
     await recordRuleDecision(db, actor, row, "active");
+  return toRecordOrThrow(row);
+}
+
+/**
+ * Activates a rule the AI induced from a cluster it settled, so the next
+ * matching row books without another model call. Idempotent by `(domain,
+ * match)`: a replay returns the live rule with the same match. An earlier AI
+ * proposal is promoted; a member's rule or a disabled rule stays as it is.
+ */
+export async function activateInducedStandingRule(
+  db: Database,
+  input: {
+    draft: StandingRuleDraft;
+    confidence: number;
+    rationale?: string | null;
+    runId?: RunId | null;
+  },
+): Promise<StandingRuleRecord> {
+  const match = standingRuleMatchSchema.parse(input.draft.match);
+  const outcome = standingRuleOutcomeSchema.parse(input.draft.outcome);
+  const domain = assertDomainsAgree({ match, outcome });
+  const confidence = Math.min(1, Math.max(0, input.confidence));
+  const existing = await findLiveRuleByMatch(db, domain, match);
+
+  let row: StandingRuleRow | undefined;
+  if (existing) {
+    if (existing.status === "proposed" && existing.source === "ai")
+      [row] = await repositoryQueries(db)
+        .update(standingRule)
+        .set({ status: "active", outcome, confidence, updatedAt: new Date() })
+        .where(
+          and(
+            eq(standingRule.id, existing.id),
+            eq(standingRule.status, "proposed"),
+          ),
+        )
+        .returning();
+    // Already active, member-owned, disabled, or promoted concurrently.
+    if (!row)
+      return toRecordOrThrow(
+        await findLiveRuleByShortcode(db, existing.shortcode),
+      );
+  } else {
+    row = await insertRule(db, {
+      domain,
+      status: "active",
+      source: "ai",
+      priority: input.draft.priority ?? 100,
+      label: input.draft.label,
+      match,
+      outcome,
+      confidence,
+    });
+  }
+
+  await repositoryQueries(db)
+    .insert(decision)
+    .values({
+      channel: "assignment",
+      subject: `standingRule:${row.id}`,
+      slot: "status",
+      field: "status",
+      kind: "set",
+      value: {
+        status: "active",
+        shortcode: row.shortcode,
+        label: row.label,
+        induced: true,
+        confidence,
+        rationale: input.rationale ?? null,
+        runId: input.runId ?? null,
+      },
+      actorKind: "system",
+      actorId: null,
+    });
   return toRecordOrThrow(row);
 }
 

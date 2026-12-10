@@ -3,7 +3,11 @@ import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import type { WorkStatus } from "@cubby/schemas/work-status";
 import { countLabel } from "@cubby/shared/pluralize";
 import { capitalize, sentenceCase } from "@cubby/shared/text-case";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useRef, useState } from "react";
@@ -12,8 +16,14 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel } from "~/entity/entity-identity";
 import {
   AiSuggestionNote,
+  bandUrgency,
   ComparedRefs,
   comparedRefs,
+  isNeedsYouAlert,
+  NeedsYouBandFilter,
+  NeedsYouDetail,
+  UrgencyBadge,
+  type NeedsYouBand,
 } from "~/entity/machinery/needs-you-parts";
 import {
   inlineActions,
@@ -197,16 +207,28 @@ function BackgroundGroupRow({ group }: { group: WorkGroup }) {
   );
 }
 
+const EMPTY_BAND: Record<NeedsYouBand, string> = {
+  all: "Nothing needs you. Cubby will ask here when it does.",
+  alert: "No alerts. Cubby flags anything odd in the world here.",
+  missing_fact: "No missing facts. Cubby books its best guess meanwhile.",
+};
+
 /**
- * Needs you as a split inbox: a compact queue on the left (J/K to move), the
- * chosen question's decision sheet on the right (A approves, S skips for this
- * session, E opens the record). Nothing applies on a timer; every answer is a
- * member's keypress or click.
+ * Needs you as a split inbox in two bands: loud Alerts (real-world anomalies,
+ * listed first) and quiet Missing facts, filterable with their counts. A
+ * compact queue on the left (J/K to move), the chosen question's decision
+ * sheet on the right (A approves, S skips for this session, E opens the
+ * record). Nothing applies on a timer; every answer is a member's keypress or
+ * click.
  */
 function NeedsYouInbox() {
   const hydrated = useHydrated();
   const now = useDisplayNow();
-  const needs = useQuery(needsYouTriageQueryOptions(QUEUE_SIZE));
+  const [band, setBand] = useState<NeedsYouBand>("all");
+  const needs = useQuery({
+    ...needsYouTriageQueryOptions(QUEUE_SIZE, bandUrgency(band)),
+    placeholderData: keepPreviousData,
+  });
   const decision = useNeedsYouDecision();
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -273,7 +295,8 @@ function NeedsYouInbox() {
     { scopeRef: inboxRef },
   );
 
-  const total = needs.data?.totalCount;
+  const alerts = needs.data?.alertCount;
+  const switching = needs.isPlaceholderData;
   return (
     <section
       ref={inboxRef}
@@ -289,14 +312,15 @@ function NeedsYouInbox() {
           >
             Needs you
           </h2>
-          {hydrated && total ? (
+          {hydrated && alerts ? (
             <Badge
               variant="signal"
               size="sm"
               radius="full"
               className="font-mono tabular-nums"
+              aria-label={countLabel(alerts, "alert", { formatted: true })}
             >
-              {formatCount(total)}
+              {formatCount(alerts)}
             </Badge>
           ) : null}
           {skipped.size > 0 ? (
@@ -310,13 +334,22 @@ function NeedsYouInbox() {
             </Button>
           ) : null}
         </div>
+        <NeedsYouBandFilter
+          value={band}
+          counts={hydrated ? needs.data : undefined}
+          onValueChange={(next) => {
+            setBand(next);
+            setSelectedKey(null);
+            setLastIndex(0);
+          }}
+        />
         {needs.isError ? (
           <ErrorDisplay
             error={needs.error}
             title="Needs you"
             onRetry={() => void needs.refetch()}
           />
-        ) : !hydrated || needs.isPending ? (
+        ) : !hydrated || needs.isPending || switching ? (
           <SunroomSheet className="grid gap-px p-1" aria-busy="true">
             {Array.from({ length: 5 }, (_, row) => (
               <Skeleton key={row} className="h-11 w-full" />
@@ -326,7 +359,7 @@ function NeedsYouInbox() {
           <SunroomSheet className="px-3.5 py-6 text-center text-sm text-muted-foreground">
             {skipped.size > 0
               ? `All caught up · ${countLabel(skipped.size, "skipped group")} for later`
-              : "Nothing needs you. Cubby will ask here when it does."}
+              : EMPTY_BAND[band]}
           </SunroomSheet>
         ) : (
           <SunroomSheet className="overflow-hidden">
@@ -362,7 +395,7 @@ function NeedsYouInbox() {
         )}
       </div>
       <div ref={sheetRef} className="min-w-0 scroll-mt-4">
-        {current ? (
+        {current && !switching ? (
           <DecisionSheet
             key={current.id}
             item={current}
@@ -411,6 +444,11 @@ function QueueRow({
           {item.prompt}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          {isNeedsYouAlert(item) ? (
+            <Badge variant="destructive" size="xs" radius="full">
+              Alert
+            </Badge>
+          ) : null}
           <span className="min-w-0 truncate">
             {entityLabel(item.primaryRef.entity)}
           </span>
@@ -435,10 +473,12 @@ function QueueRow({
 }
 
 /**
- * The chosen question as one decision. A duplicate or conflict shows the
- * compared record (or its candidates) beside it; an AI recommendation shows
- * its confidence and rationale and leads the answers. The first offered
- * answer is the page's one filled action.
+ * The chosen question as one decision. Its band leads: an alert shows its
+ * anomaly and offers Acknowledge first; a missing fact shows what Cubby
+ * searched and any bulk drop that would clear it. A duplicate or conflict
+ * shows the compared record (or its candidates) beside it; an AI
+ * recommendation shows its confidence and rationale and leads the answers.
+ * The first offered answer is the page's one filled action.
  */
 function DecisionSheet({
   item,
@@ -464,6 +504,7 @@ function DecisionSheet({
       className="flex min-w-0 flex-col gap-3 p-4"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <UrgencyBadge item={item} />
         <span>
           Waiting{" "}
           <time dateTime={item.createdAt} className="font-mono tabular-nums">
@@ -494,6 +535,7 @@ function DecisionSheet({
           </span>
         ) : null}
       </div>
+      <NeedsYouDetail item={item} className="text-sm" />
       {item.aiSuggestion ? (
         <AiSuggestionNote
           className="text-sm"

@@ -23,6 +23,7 @@ const base = {
   clusterKey: "finance:fac-test:synthetic-shop:outflow",
   clusterCount: 1,
   createdAt: "2026-12-01T12:00:00.000Z",
+  urgency: "missing_fact",
   primaryRef: {
     entity: "sourceTransactionRecord",
     id: "STR-AAAA",
@@ -99,6 +100,57 @@ const triage: NeedsYouQuestionWire = {
   ],
 };
 
+const anomaly: NeedsYouQuestionWire = {
+  ...base,
+  kind: "world_anomaly",
+  urgency: "alert",
+  prompt: "Two identical charges posted the same day.",
+  primaryRef: {
+    entity: "financialTransaction",
+    id: "FTX-AAB1",
+    label: "Synthetic gym",
+  },
+  secondaryRef: null,
+  anomaly: {
+    code: "merchant_double_bill",
+    summary: "Synthetic gym billed $42.00 twice on one day.",
+    amountMinor: -4200,
+  },
+  actions: [
+    { id: "dismiss", kind: "dismiss", label: "Dismiss", standing: false },
+    {
+      id: "acknowledge",
+      kind: "acknowledge_alert",
+      label: "Acknowledge",
+      standing: false,
+    },
+  ],
+};
+
+const missingFact: NeedsYouQuestionWire = {
+  ...base,
+  kind: "triage_decision",
+  prompt: "Booked as a purchase on a best guess.",
+  secondaryRef: null,
+  missingFact: {
+    fact: "Who received the synthetic payment-app transfers",
+    searchesTried: ["Emails within 3 days", "Orders at the same amount"],
+    supplier: "document",
+    unblocksCount: 7,
+    materialityMinor: 125_000,
+    suggestedDrop: "Drop the payment app's CSV export for 2026.",
+  },
+  actions: [
+    {
+      id: "upload_evidence",
+      kind: "upload_evidence",
+      label: "I added the evidence",
+      standing: false,
+    },
+    { id: "dismiss", kind: "dismiss", label: "Dismiss", standing: false },
+  ],
+};
+
 describe("NeedsYouCard", () => {
   it("shows up to three candidates and a +N more count when secondaryRef is null", () => {
     render(
@@ -154,7 +206,105 @@ describe("NeedsYouCard", () => {
   });
 });
 
+describe("NeedsYouCard bands", () => {
+  it("marks a world anomaly as an alert and leads with Acknowledge", () => {
+    const onAnswer = vi.fn();
+    render(
+      <NeedsYouCard
+        item={anomaly}
+        showClusterReview={false}
+        onAnswer={onAnswer}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const urgency = screen.getByTestId("needs-you-urgency");
+    expect(within(urgency).getByText("Alert")).toBeInTheDocument();
+    expect(within(urgency).getByText("Double bill")).toBeInTheDocument();
+    const note = screen.getByTestId("needs-you-anomaly");
+    expect(note).toHaveTextContent(
+      "Synthetic gym billed $42.00 twice on one day.",
+    );
+    expect(note).toHaveTextContent("$42.00");
+    expect(
+      screen.queryByTestId("needs-you-missing-fact"),
+    ).not.toBeInTheDocument();
+
+    const buttons = screen
+      .getAllByRole("button")
+      .filter((button) =>
+        ["Acknowledge", "Dismiss"].includes(button.textContent),
+      );
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Acknowledge",
+      "Dismiss",
+    ]);
+    fireEvent.click(buttons[0]!);
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "acknowledge_alert" }),
+    );
+  });
+
+  it("shows a missing fact quietly with its searches, stakes and suggested drop", () => {
+    render(
+      <NeedsYouCard
+        item={missingFact}
+        showClusterReview={false}
+        onAnswer={() => {}}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByTestId("needs-you-urgency")).toHaveTextContent(
+      "Missing fact",
+    );
+    expect(screen.queryByText("Alert")).not.toBeInTheDocument();
+    const note = screen.getByTestId("needs-you-missing-fact");
+    expect(
+      within(note).getByText(
+        "Who received the synthetic payment-app transfers",
+      ),
+    ).toBeInTheDocument();
+    expect(note).toHaveTextContent("$1,250.00");
+    expect(note).toHaveTextContent("unblocks 7 rows");
+    expect(within(note).getByText("Emails within 3 days")).toBeInTheDocument();
+    expect(
+      within(note).getByText("Orders at the same amount"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("needs-you-suggested-drop")).toHaveTextContent(
+      "Drop the payment app's CSV export for 2026.",
+    );
+  });
+
+  it("omits the drop callout when no bulk drop is suggested", () => {
+    render(
+      <NeedsYouCard
+        item={{
+          ...missingFact,
+          missingFact: { ...missingFact.missingFact!, suggestedDrop: null },
+        }}
+        showClusterReview={false}
+        onAnswer={() => {}}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByTestId("needs-you-missing-fact")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("needs-you-suggested-drop"),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("inlineActions", () => {
+  it("offers an alert cluster Acknowledge first and Dismiss inline", () => {
+    expect(
+      inlineActions({ ...anomaly, clusterCount: 3 }).map(
+        (action) => action.kind,
+      ),
+    ).toEqual(["acknowledge_alert", "dismiss"]);
+  });
+
   it("keeps the AI suggestion first even in a cluster that offers only standing answers", () => {
     const cluster = {
       ...triage,

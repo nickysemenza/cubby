@@ -1,43 +1,53 @@
 import type {
   NeedsYouActionWire,
   NeedsYouQuestionWire,
+  NeedsYouUrgency,
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/shared/pluralize";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { orderBySuggestion } from "~/entity/machinery/needs-you-parts";
+import { orderedActions } from "~/entity/machinery/needs-you-parts";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { formatCount } from "~/lib/number-format";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
-/** One row per cluster, oldest first: the queue Today and the triage deck work. */
-export const needsYouTriageQueryOptions = (limit: number) =>
-  machinery.needsYou.queryOptions({ limit });
+/**
+ * One row per cluster, alerts first then oldest first: the queue Today and
+ * the triage deck work. `urgency` reads one band; the band counts always
+ * cover every open question.
+ */
+export const needsYouTriageQueryOptions = (
+  limit: number,
+  urgency?: NeedsYouUrgency,
+) => machinery.needsYou.queryOptions(urgency ? { limit, urgency } : { limit });
 
 /** Cluster counts and Today's handful of representative questions. */
 export const needsYouSummaryQueryOptions = () =>
   machinery.needsYou.queryOptions({ summary: true });
 
-/**
- * The answers a row offers inline, the AI-recommended one first: a cluster of
- * several questions offers only its standing answers (and the recommendation)
- * here and opens its review group for the rest.
- */
-export function inlineActions(item: NeedsYouQuestionWire) {
-  const ordered = orderBySuggestion(item.actions, item.aiSuggestion);
-  return item.clusterCount > 1
-    ? ordered.filter(
-        (action) =>
-          action.standing || action.id === item.aiSuggestion?.actionId,
-      )
-    : ordered;
-}
-
 /** Answers a whole group can share: merges always stay per card. */
 export const clusterBulkable = (action: NeedsYouActionWire) =>
   action.kind !== "merge_same";
+
+/**
+ * The answers a row offers inline, the AI-recommended one (or an alert's
+ * Acknowledge) first: a cluster of several questions offers only its standing
+ * answers, the recommendation, and an alert's group answers here, and opens
+ * its review group for the rest.
+ */
+export function inlineActions(item: NeedsYouQuestionWire) {
+  const ordered = orderedActions(item);
+  return item.clusterCount > 1
+    ? ordered.filter(
+        (action) =>
+          action.standing ||
+          action.id === item.aiSuggestion?.actionId ||
+          (item.kind === "world_anomaly" && clusterBulkable(action)),
+      )
+    : ordered;
+}
 
 /** `machinery.decide` for one Needs-you question by its question and action ids. */
 export function useNeedsYouDecision() {

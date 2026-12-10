@@ -2,16 +2,17 @@ import Foundation
 
 extension CubbyClient {
     /// One representative open question per Needs you cluster, oldest first, with exact counts.
-    public func todayNeedsYou() async throws -> NeedsYouListResponse {
-        try await native_machinery_needsYou(body: .init(summary: .trueValue))
+    /// `urgency` narrows the digest to alerts or missing facts; the band counts stay whole.
+    public func todayNeedsYou(urgency: NeedsYouUrgency? = nil) async throws -> NeedsYouListResponse {
+        try await native_machinery_needsYou(body: .init(urgency: urgency, summary: .trueValue))
     }
 
     /// One cluster's open questions, oldest first, a page at a time.
     public func needsYouCluster(
-        _ clusterKey: String, limit: Int = 50, offset: Int = 0
+        _ clusterKey: String, limit: Int = 50, offset: Int = 0, urgency: NeedsYouUrgency? = nil
     ) async throws -> NeedsYouListResponse {
         try await native_machinery_needsYou(
-            body: .init(limit: limit, offset: offset, clusterKey: clusterKey))
+            body: .init(limit: limit, offset: offset, clusterKey: clusterKey, urgency: urgency))
     }
 
     /// Answers one question with one of its offered actions.
@@ -45,7 +46,8 @@ extension CubbyClient {
 /// stable property names, so a regenerated (renumbered) shared schema never breaks callers.
 public struct NeedsYouAction: Identifiable, Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
-        case mapAccount, mergeSame, keepDistinct, setPurchaser, classifyKind, approveRule, dismiss
+        case mapAccount, mergeSame, keepDistinct, setPurchaser, classifyKind, approveRule
+        case acknowledgeAlert, uploadEvidence, dismiss
         case other(String)
 
         public init(wire: String) {
@@ -56,6 +58,8 @@ public struct NeedsYouAction: Identifiable, Hashable, Sendable {
             case "set_purchaser": self = .setPurchaser
             case "classify_kind": self = .classifyKind
             case "approve_rule": self = .approveRule
+            case "acknowledge_alert": self = .acknowledgeAlert
+            case "upload_evidence": self = .uploadEvidence
             case "dismiss": self = .dismiss
             default: self = .other(wire)
             }
@@ -83,7 +87,8 @@ extension NeedsYouQuestionWire {
         case .unmappedAccount(let q):
             Common(
                 id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion,
+                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
+                missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
                     NeedsYouAction(
                         id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
@@ -92,7 +97,8 @@ extension NeedsYouQuestionWire {
         case .duplicateOrConflict(let q):
             Common(
                 id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion,
+                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
+                missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
                     NeedsYouAction(
                         id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
@@ -101,7 +107,8 @@ extension NeedsYouQuestionWire {
         case .ambiguousPurchaser(let q):
             Common(
                 id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion,
+                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
+                missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
                     NeedsYouAction(
                         id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
@@ -110,7 +117,18 @@ extension NeedsYouQuestionWire {
         case .triageDecision(let q):
             Common(
                 id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
-                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion,
+                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
+                missingFact: q.missingFact, anomaly: q.anomaly,
+                actions: q.actions.map {
+                    NeedsYouAction(
+                        id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
+                        standing: $0.standing)
+                })
+        case .worldAnomaly(let q):
+            Common(
+                id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
+                primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
+                missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
                     NeedsYouAction(
                         id: $0.id, kind: .init(wire: $0.kind.rawValue), label: $0.label,
@@ -127,6 +145,9 @@ extension NeedsYouQuestionWire {
         let clusterCount: Int
         let primaryRef: NeedsYouEntityRef
         let aiSuggestion: NeedsYouAiSuggestion?
+        let urgency: NeedsYouUrgency
+        let missingFact: NeedsYouMissingFact?
+        let anomaly: NeedsYouAnomaly?
         let actions: [NeedsYouAction]
     }
 
@@ -159,6 +180,23 @@ extension NeedsYouQuestionWire {
 
     public var actions: [NeedsYouAction] { common?.actions ?? [] }
 
+    /// The question's band: an `alert` is a real-world anomaly that earns a badge; a
+    /// `missing_fact` is a quiet, optional ask. Nil only for a kind this build does not know.
+    public var urgency: NeedsYouUrgency? { common?.urgency }
+
+    public var isAlert: Bool { urgency == .alert }
+
+    /// The concrete fact automation could not find, when the server named one.
+    public var missingFact: NeedsYouMissingFact? { common?.missingFact }
+
+    /// What looked wrong in the world, on a `world_anomaly` alert.
+    public var anomaly: NeedsYouAnomaly? { common?.anomaly }
+
+    public var isWorldAnomaly: Bool {
+        if case .worldAnomaly = self { return true }
+        return false
+    }
+
     public var isDuplicateOrConflict: Bool {
         if case .duplicateOrConflict = self { return true }
         return false
@@ -171,18 +209,22 @@ extension NeedsYouQuestionWire {
         case .duplicateOrConflict: "Duplicate or conflict"
         case .ambiguousPurchaser: "Who bought this"
         case .triageDecision: "Triage"
+        case .worldAnomaly: "Alert"
         case .unrecognized: "Question"
         }
     }
 
     /// The actions one answer can apply across the whole cluster: every action on one-record
     /// questions, only the uniform `keep_distinct` / `dismiss` on duplicate cards (merges stay
-    /// per card), matching the server's `resolveClusterAction`.
+    /// per card), and only `acknowledge_alert` / `dismiss` on world anomalies, matching the
+    /// server's `resolveClusterAction`.
     public var clusterActions: [NeedsYouAction] {
         switch self {
         case .unrecognized: []
         case .duplicateOrConflict:
             actions.filter { $0.kind == .keepDistinct || $0.kind == .dismiss }
+        case .worldAnomaly:
+            actions.filter { $0.kind == .acknowledgeAlert || $0.kind == .dismiss }
         default: actions
         }
     }
@@ -212,6 +254,60 @@ extension NeedsYouQuestionWire {
                 EntityKey(rawValue: ref.entity.rawValue).map { EntityCatalog[$0].singular.lowercased() }
                 ?? "record"
             return label.replacingOccurrences(of: ref.id, with: "the compared \(noun)")
+        }
+    }
+}
+
+extension NeedsYouListResponse {
+    /// Open alerts: the only count a badge may show. Missing facts stay quiet.
+    public var badgeCount: Int { alertCount }
+
+    /// Cluster summaries in the alert band, in server order.
+    public var alertGroups: [NeedsYouListResponseGroupsItem] {
+        groups.filter { $0.urgency == .alert }
+    }
+
+    /// Cluster summaries in the quiet missing-fact band (and any band this build does not know).
+    public var missingFactGroups: [NeedsYouListResponseGroupsItem] {
+        groups.filter { $0.urgency != .alert }
+    }
+}
+
+extension NeedsYouListResponseGroupsItem {
+    public var isAlert: Bool { urgency == .alert }
+}
+
+extension NeedsYouMissingFact {
+    /// The bulk export that would clear many rows at once ("Venmo CSV for 2025"), when one exists.
+    public var suggestedDropText: String? {
+        guard let drop = suggestedDrop.valueIfPresent ?? nil, !drop.isEmpty else { return nil }
+        return drop
+    }
+
+    /// Who can supply the fact, in words.
+    public var supplierLabel: String {
+        switch supplier {
+        case .member: "You"
+        case .connector: "A connected account"
+        case .document: "A document"
+        case .unrecognized(let raw): raw
+        }
+    }
+}
+
+extension NeedsYouAnomaly {
+    /// The amount at stake in minor units, when the server sent one.
+    public var amountMinorValue: Int? { amountMinor.valueIfPresent ?? nil }
+
+    /// A short human name for what looked wrong.
+    public var codeLabel: String {
+        switch code {
+        case .unrecognizedNewMerchant: "New merchant"
+        case .cardinalityInvariantViolation: "Count mismatch"
+        case .merchantDoubleBill: "Double bill"
+        case .recurringPriceJump: "Price jump"
+        case .largeAssumedCharge: "Large unexplained charge"
+        case .unrecognized: "Anomaly"
         }
     }
 }

@@ -4,9 +4,11 @@ import { describe, expect, it } from "vitest";
 import type { ReconcileBankTransactionResult } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import {
   applyHistoryHeads,
+  emptyBookingTally,
   previewNeighborFlags,
   scanHistoryPage,
   selectedAccountSql,
+  tallyBooking,
   type HistoryNeighbor,
 } from "~/server/domains/transaction-import/repo/statement-history";
 
@@ -100,7 +102,7 @@ describe("applyHistoryHeads", () => {
       transactionShortcode: "FTX-0000",
       needsPurchaseReconcile: true,
       ...(kind === "created"
-        ? { transactionKind: "spending" }
+        ? { transactionKind: "purchase", proofTier: "proven", signals: [] }
         : kind === "updated"
           ? { changed: true }
           : { rule: "one_to_one_copy" }),
@@ -219,5 +221,45 @@ describe("selectedAccountSql", () => {
     expect(query.sql).toContain('o."accountId" IS NULL');
     expect(query.sql).toContain("d.slot = 'accountId'");
     expect(query.params).toEqual([account, "assignment"]);
+  });
+});
+
+describe("tallyBooking", () => {
+  it("counts each booking's proof tier and the alerts and missing facts it raised", () => {
+    const tally = emptyBookingTally();
+    const card = (urgency: "alert" | "missing_fact") => ({
+      dedupeKey: `synthetic:${urgency}`,
+      kind: "world_anomaly" as const,
+      urgency,
+      clusterKey: "synthetic",
+      prompt: "Synthetic card.",
+      primaryEntity: "financialTransaction",
+      primaryEntityId: "00000000-0000-4000-8000-00000000f001",
+      primaryShortcode: "FTX-SYN01",
+      actions: [],
+    });
+    const booking = (
+      proofTier: "proven" | "assumed",
+      signals: ReturnType<typeof card>[],
+    ) => ({
+      kind: "created" as const,
+      sourceRecordId: "x",
+      transactionId: "tx",
+      transactionShortcode: "FTX-SYN01",
+      transactionKind: "purchase" as const,
+      proofTier,
+      needsPurchaseReconcile: false,
+      signals,
+    });
+    tallyBooking(tally, booking("proven", []));
+    tallyBooking(
+      tally,
+      booking("assumed", [card("alert"), card("missing_fact")]),
+    );
+    expect(tally).toEqual({
+      proofTierCounts: { member_pinned: 0, proven: 1, inferred: 0, assumed: 1 },
+      alertsOpened: 1,
+      missingFactsOpened: 1,
+    });
   });
 });

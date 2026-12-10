@@ -15,6 +15,7 @@ export async function readWorkStatus(
   ]);
   return {
     ...health,
-    needsYouCount: needsYou.count,
+    // Badges count open alerts only; missing facts stay quiet.
+    needsYouCount: needsYou.alertCount,
   };
 }

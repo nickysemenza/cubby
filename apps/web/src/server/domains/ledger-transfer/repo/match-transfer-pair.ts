@@ -24,7 +24,6 @@ import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/tran
 import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouForRecord,
-  upsertNeedsYouQuestion,
 } from "~/server/domains/needs-you/repo/needs-you";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
@@ -42,11 +41,6 @@ export type MatchTransferPairResult =
       transferShortcode: string;
       outflowId: string;
       inflowId: string;
-    }
-  | {
-      kind: "ambiguous";
-      anchorId: string;
-      candidateIds: string[];
     };
 
 function txDate(
@@ -79,11 +73,32 @@ function isEligibleTransferAccountPair(
 }
 
 /**
+ * The opposite leg an anchor pairs with among equal-amount eligible legs.
+ * Legs of one amount, kind and owner are fungible: nothing but their dates
+ * tells them apart, so the closest date wins, then the earlier date, then
+ * the lower id. Every run derives the same pairing and no member is asked to
+ * break the symmetry.
+ */
+export function pickFungibleTransferLeg<T extends { id: string }>(
+  anchorDate: string,
+  legs: readonly { leg: T; date: string }[],
+): T | undefined {
+  return [...legs].sort(
+    (left, right) =>
+      Math.abs(plainDateDaysBetween(anchorDate, left.date)) -
+        Math.abs(plainDateDaysBetween(anchorDate, right.date)) ||
+      (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
+      (left.leg.id < right.leg.id ? -1 : left.leg.id > right.leg.id ? 1 : 0),
+  )[0]?.leg;
+}
+
+/**
  * Direct transactional replacement for `transferPair` reconciler (ADR 0036).
- * Matches opposite-sign posted transfer/card-payment legs under the money lock:
- * - Mutual-unique 1:1 pair -> creates `LedgerTransfer` + links both legs + `AuditLog`.
- * - Multi-candidate ambiguity -> upserts a 2-record `NeedsYouQuestion` carrying
- *   both `primaryShortcode` and `secondaryShortcode`.
+ * Matches opposite-sign posted transfer/card-payment legs under the money
+ * lock: the anchor pairs with its `pickFungibleTransferLeg` among the
+ * eligible legs, creating a `LedgerTransfer`, linking both legs, writing
+ * `AuditLog` rows and dismissing any open question on either leg. Pairs a
+ * member marked distinct are never eligible.
  */
 export async function matchTransferPair(
   db: Database,
@@ -323,117 +338,72 @@ export async function matchTransferPair(
       return { kind: "noop", reason: "no_eligible_candidate" };
     }
 
-    if (eligible.length === 1) {
-      const other = eligible[0]!;
-      const outflow = anchor.amount > 0n ? anchor : other;
-      const inflow = anchor.amount < 0n ? anchor : other;
-      const fromPartyId = accountById.get(outflow.accountId)!.ledgerPartyId!;
-      const toPartyId = accountById.get(inflow.accountId)!.ledgerPartyId!;
-      const amount = outflow.amount < 0n ? -outflow.amount : outflow.amount;
-      const date = [txDate(outflow), txDate(inflow)]
-        .filter((d): d is string => d !== null)
-        .sort()[0]!;
+    const other = pickFungibleTransferLeg(
+      anchorDate,
+      eligible.map((leg) => ({ leg, date: txDate(leg)! })),
+    )!;
+    const outflow = anchor.amount > 0n ? anchor : other;
+    const inflow = anchor.amount < 0n ? anchor : other;
+    const fromPartyId = accountById.get(outflow.accountId)!.ledgerPartyId!;
+    const toPartyId = accountById.get(inflow.accountId)!.ledgerPartyId!;
+    const amount = outflow.amount < 0n ? -outflow.amount : outflow.amount;
+    const date = [txDate(outflow), txDate(inflow)]
+      .filter((d): d is string => d !== null)
+      .sort()[0]!;
 
-      const created = await repositoryTransaction(tx, async (innerTx) =>
-        insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
-          shortcode: generateShortcode("ledgerTransfer"),
-          fromPartyId,
-          toPartyId,
-          amount,
-          date,
-          notes: null,
-        }),
-      );
+    const created = await repositoryTransaction(tx, async (innerTx) =>
+      insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
+        shortcode: generateShortcode("ledgerTransfer"),
+        fromPartyId,
+        toPartyId,
+        amount,
+        date,
+        notes: null,
+      }),
+    );
 
-      await q
-        .update(financialTransaction)
-        .set({ ledgerTransferId: created.id, updatedAt: new Date() })
-        .where(inArray(financialTransaction.id, [outflow.id, inflow.id]));
+    await q
+      .update(financialTransaction)
+      .set({ ledgerTransferId: created.id, updatedAt: new Date() })
+      .where(inArray(financialTransaction.id, [outflow.id, inflow.id]));
 
-      await Promise.all([
-        logAuditEntry(tx, actor, {
-          entityKind: "ledgerTransfer",
-          entityId: created.id,
-          action: "create",
-          changes: computeChanges(
-            {},
-            { fromPartyId, toPartyId, amount: amount.toString(), date },
-            ["fromPartyId", "toPartyId", "amount", "date"],
-          ),
-        }),
-        logAuditEntry(tx, actor, {
-          entityKind: "financialTransaction",
-          entityId: outflow.id,
-          action: "update",
-          changes: {
-            ledgerTransferId: { from: null, to: created.id },
-          },
-        }),
-        logAuditEntry(tx, actor, {
-          entityKind: "financialTransaction",
-          entityId: inflow.id,
-          action: "update",
-          changes: {
-            ledgerTransferId: { from: null, to: created.id },
-          },
-        }),
-        dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),
-        dismissNeedsYouForRecord(tx, "financialTransaction", inflow.id),
-      ]);
-
-      return {
-        kind: "matched",
-        transferId: created.id,
-        transferShortcode: created.shortcode,
-        outflowId: outflow.id,
-        inflowId: inflow.id,
-      };
-    }
-
-    // Multiple eligible opposite legs: open a 2-record NeedsYouQuestion for each pair.
-    const outflowAnchor = anchor.amount > 0n ? anchor : eligible[0]!;
-    for (const candidate of eligible) {
-      const pairKey = [anchor.id, candidate.id].sort().join("|");
-      await upsertNeedsYouQuestion(tx, {
-        dedupeKey: `duplicate:transfer:${pairKey}`,
-        kind: "duplicate_or_conflict",
-        clusterKey: `transfer-pair:${anchor.id}`,
-        prompt: "Are these two bank transactions the same transfer?",
-        primaryEntity: "financialTransaction",
-        primaryEntityId: anchor.id,
-        primaryShortcode: anchor.shortcode,
-        secondaryEntity: "financialTransaction",
-        secondaryEntityId: candidate.id,
-        secondaryShortcode: candidate.shortcode,
-        memberPartyId: anchorAccount?.ledgerPartyId ?? null,
-        actions: [
-          {
-            id: `same:${candidate.id}`,
-            label: `Same transfer (${candidate.shortcode})`,
-            kind: "merge_same",
-            payload: {
-              primaryId: anchor.id,
-              secondaryId: candidate.id,
-              outflowId: outflowAnchor.id,
-            },
-          },
-          {
-            id: `distinct:${candidate.id}`,
-            label: `Different transfers (${candidate.shortcode})`,
-            kind: "keep_distinct",
-            payload: {
-              primaryId: anchor.id,
-              secondaryId: candidate.id,
-            },
-          },
-        ],
-      });
-    }
+    await Promise.all([
+      logAuditEntry(tx, actor, {
+        entityKind: "ledgerTransfer",
+        entityId: created.id,
+        action: "create",
+        changes: computeChanges(
+          {},
+          { fromPartyId, toPartyId, amount: amount.toString(), date },
+          ["fromPartyId", "toPartyId", "amount", "date"],
+        ),
+      }),
+      logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: outflow.id,
+        action: "update",
+        changes: {
+          ledgerTransferId: { from: null, to: created.id },
+        },
+      }),
+      logAuditEntry(tx, actor, {
+        entityKind: "financialTransaction",
+        entityId: inflow.id,
+        action: "update",
+        changes: {
+          ledgerTransferId: { from: null, to: created.id },
+        },
+      }),
+      dismissNeedsYouForRecord(tx, "financialTransaction", outflow.id),
+      dismissNeedsYouForRecord(tx, "financialTransaction", inflow.id),
+    ]);
 
     return {
-      kind: "ambiguous",
-      anchorId: anchor.id,
-      candidateIds: eligible.map((c) => c.id),
+      kind: "matched",
+      transferId: created.id,
+      transferShortcode: created.shortcode,
+      outflowId: outflow.id,
+      inflowId: inflow.id,
     };
   });
 }

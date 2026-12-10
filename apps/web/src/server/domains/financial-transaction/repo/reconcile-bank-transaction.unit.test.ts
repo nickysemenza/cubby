@@ -1,30 +1,41 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
 
+import type { ClusterInvestigationResult } from "~/server/ai/cluster-investigator";
+import type { ClusterEvidencePacket } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db/database";
 
 import {
+  assumedFallbackKind,
   bankPurchaseReconcileNeeded,
+  bankTriagePromptsFor,
   buildBankReconcilePageCache,
+  closestFungibleCandidate,
   collectBankReconcileAiPrompts,
   computeObservationAliasKey,
   decideBankCreateKind,
   dismissOpenNeedsYou,
   evaluateBankDedup,
   evaluateBankRecordCurrentGuard,
+  investigatedCreatePlan,
   merchantHistoryKind,
+  missingFactQuestion,
   pageCacheAcceptingOwners,
   pageCacheCandidates,
   pageCacheNearby,
+  refreshedClassification,
   resolveDeterministicBankAccount,
+  settleFungibleDuplicate,
   syncPageCacheAttached,
   syncPageCacheCreated,
   syncPageCacheRecord,
   validateTwinTransactionMerge,
+  worldAnomalyQuestions,
   type BankAccountCandidate,
   type BankDedupCandidate,
   type BankDedupInput,
   type BankDedupPeer,
+  type FungibleDuplicateRow,
 } from "./reconcile-bank-transaction";
 
 const ACCOUNT_A: BankAccountCandidate = {
@@ -1325,10 +1336,441 @@ describe("collectBankReconcileAiPrompts", () => {
         accounts: [],
         standingRules: [],
       }),
-    ).resolves.toEqual({
-      duplicateSubjects: [],
-      p2pSubjects: [],
+    ).resolves.toEqual({ duplicateSubjects: [], held: [], clusters: [] });
+  });
+
+  it("drops the fast-tier questions of clusters Tier 2/4 settled", () => {
+    const plan = {
+      duplicateSubjects: ["dup"],
+      held: [
+        {
+          clusterKey: "finance:a:cafe:outflow",
+          p2pSubject: null,
+          kindSubject: "k1",
+        },
+        {
+          clusterKey: "finance:b:venmo:outflow",
+          p2pSubject: "p1",
+          kindSubject: null,
+        },
+      ],
+      clusters: [],
+    };
+    expect(bankTriagePromptsFor(plan)).toEqual({
+      duplicateSubjects: ["dup"],
+      p2pSubjects: ["p1"],
+      kindSubjects: ["k1"],
+    });
+    expect(
+      bankTriagePromptsFor(plan, new Set(["finance:a:cafe:outflow"])),
+    ).toEqual({
+      duplicateSubjects: ["dup"],
+      p2pSubjects: ["p1"],
       kindSubjects: [],
     });
+  });
+});
+
+describe("Tier 1 fungible duplicates", () => {
+  const SNAPSHOT = "00000000-0000-4000-8000-000000000a01";
+  const OTHER_SNAPSHOT = "00000000-0000-4000-8000-000000000a02";
+  const row: FungibleDuplicateRow = {
+    id: "00000000-0000-4000-8000-000000000b01",
+    source: "copilot",
+    batchId: SNAPSHOT,
+    physicalImportId: null,
+    statementDate: "2026-04-10",
+    providerAmount: -290n,
+    merchant: null,
+    rawDescription: "APLPAY NYCT PAYGO",
+  };
+  const ride = (
+    suffix: string,
+    date: string,
+    owners: BankDedupCandidate["owners"],
+    merchant = "Metropolitan Transportation Authority",
+  ): BankDedupCandidate => ({
+    id: `00000000-0000-4000-8000-000000000c${suffix}`,
+    shortcode: `TXN-RIDE${suffix}`,
+    accountId: ACCOUNT_A.id,
+    amount: 290n,
+    status: "posted",
+    postedDate: date,
+    transactionDate: date,
+    rawDescription: null,
+    merchant,
+    owners,
+  });
+  const monarch = [
+    { source: "monarch", batchId: OTHER_SNAPSHOT, physicalImportId: null },
+  ];
+
+  it("attaches to the closest twin another snapshot booked, with no judge", () => {
+    const near = ride("01", "2026-04-10", monarch);
+    const far = ride("02", "2026-04-12", monarch);
+    expect(
+      settleFungibleDuplicate({
+        row,
+        ownerId: row.id,
+        candidates: [far, near],
+        peers: [],
+      }),
+    ).toEqual({ kind: "attach", candidate: near });
+  });
+
+  it("books a distinct ride when this snapshot already booked every twin", () => {
+    const own = [
+      { source: "copilot", batchId: SNAPSHOT, physicalImportId: null },
+    ];
+    expect(
+      settleFungibleDuplicate({
+        row,
+        ownerId: row.id,
+        candidates: [
+          ride("01", "2026-04-10", own),
+          ride("02", "2026-04-10", own),
+        ],
+        peers: [],
+      }),
+    ).toEqual({ kind: "create_distinct" });
+  });
+
+  it("asks the judge when a candidate names another merchant", () => {
+    expect(
+      settleFungibleDuplicate({
+        row,
+        ownerId: row.id,
+        candidates: [
+          ride("01", "2026-04-10", monarch),
+          ride("02", "2026-04-10", monarch, "Harbor Ferry"),
+        ],
+        peers: [],
+      }),
+    ).toEqual({ kind: "ask" });
+  });
+
+  it("asks when same-snapshot peers could need the other dated twins", () => {
+    const peer: BankDedupPeer = {
+      occurrenceId: "00000000-0000-4000-8000-000000000b02",
+      source: "copilot",
+      identityKind: "provider",
+      reviewState: "ready",
+      disposition: "open",
+      statementDate: "2026-04-11",
+      providerAmount: -290n,
+      rawDescription: "APLPAY NYCT PAYGO",
+      merchant: null,
+      accountDescriptor: "Pine Bank Sapphire 4421",
+      batchId: SNAPSHOT,
+      transactionId: null,
+      onSameAccount: true,
+      deferredToProviderId: null,
+    };
+    expect(
+      settleFungibleDuplicate({
+        row,
+        ownerId: row.id,
+        candidates: [
+          ride("01", "2026-04-10", monarch),
+          ride("02", "2026-04-11", monarch),
+        ],
+        peers: [peer],
+      }),
+    ).toEqual({ kind: "ask" });
+  });
+
+  it("falls back to the closest twin neither this snapshot nor source booked", () => {
+    const own = ride("01", "2026-04-10", [
+      { source: "copilot", batchId: OTHER_SNAPSHOT, physicalImportId: null },
+    ]);
+    const later = ride("02", "2026-04-12", monarch);
+    const earlier = ride("03", "2026-04-08", monarch);
+    expect(closestFungibleCandidate(row, [own, later, earlier])).toBe(earlier);
+    expect(closestFungibleCandidate(row, [own])).toBeNull();
+  });
+});
+
+describe("proof tiers", () => {
+  it("never lets automation rewrite a member-pinned booking", () => {
+    const pinned = {
+      kind: "purchase" as const,
+      proofTier: "member_pinned" as const,
+    };
+    expect(
+      refreshedClassification({
+        existing: pinned,
+        memberKind: null,
+        verdict: { kind: "account_transfer", proofTier: "proven" },
+      }),
+    ).toEqual(pinned);
+    expect(
+      refreshedClassification({
+        existing: pinned,
+        memberKind: "refund",
+        verdict: null,
+      }),
+    ).toEqual({ kind: "refund", proofTier: "member_pinned" });
+  });
+
+  it("upgrades an assumed booking to a firmer verdict and keeps equal evidence still", () => {
+    const assumed = {
+      kind: "purchase" as const,
+      proofTier: "assumed" as const,
+    };
+    expect(
+      refreshedClassification({
+        existing: assumed,
+        memberKind: null,
+        verdict: { kind: "account_transfer", proofTier: "proven" },
+      }),
+    ).toEqual({ kind: "account_transfer", proofTier: "proven" });
+    const inferred = {
+      kind: "purchase" as const,
+      proofTier: "inferred" as const,
+    };
+    const verdict = { kind: "fee" as const, proofTier: "inferred" as const };
+    expect(
+      refreshedClassification({
+        existing: inferred,
+        memberKind: null,
+        verdict,
+      }),
+    ).toEqual(inferred);
+    expect(
+      refreshedClassification({
+        existing: inferred,
+        memberKind: null,
+        verdict,
+        existingSourceTier: 1,
+        incomingSourceTier: 3,
+      }),
+    ).toEqual(verdict);
+  });
+
+  it("books a cluster verdict at its tier and ignores a pass-through", () => {
+    const proven: ClusterInvestigationResult = {
+      status: "proven",
+      transactionKind: "credit_card_payment",
+      citedShortcodes: ["FTX-LEG01"],
+      rationale: "Exact opposite leg.",
+    };
+    expect(investigatedCreatePlan(proven, null)).toMatchObject({
+      createKind: { kind: "create", transactionKind: "credit_card_payment" },
+      proofTier: "proven",
+      kindSource: "evidence_packet",
+    });
+    const inferred: ClusterInvestigationResult = {
+      status: "inferred",
+      resolution: "classify",
+      transactionKind: "income",
+      confidence: 0.9,
+      rationale: "Payroll emails.",
+      citedShortcodes: [],
+      activatedRuleShortcode: null,
+    };
+    expect(investigatedCreatePlan(inferred, "Venmo")).toMatchObject({
+      proofTier: "inferred",
+      kindSource: "cluster_investigator",
+      merchantOverride: "Venmo",
+    });
+    expect(
+      investigatedCreatePlan(
+        { ...inferred, resolution: "ignore_pass_through" },
+        null,
+      ),
+    ).toBe("ignore");
+    expect(
+      investigatedCreatePlan({ status: "failed", fallbackKind: "other" }, null),
+    ).toBeNull();
+  });
+
+  it("picks the safest assumed kind", () => {
+    const base = {
+      investigation: undefined,
+      p2pApp: null,
+      effectiveAmount: 4_200n,
+      accountKind: "credit_card" as const,
+      loanMovement: false,
+      hasPriorMerchantPurchase: false,
+    };
+    expect(assumedFallbackKind(base)).toBe("purchase");
+    expect(
+      assumedFallbackKind({
+        ...base,
+        accountKind: "bank_account",
+        loanMovement: true,
+      }),
+    ).toBe("other");
+    expect(assumedFallbackKind({ ...base, accountKind: "loan" })).toBe("other");
+    expect(assumedFallbackKind({ ...base, p2pApp: "Venmo" })).toBe("other");
+    expect(assumedFallbackKind({ ...base, effectiveAmount: -4_200n })).toBe(
+      "other",
+    );
+    expect(
+      assumedFallbackKind({
+        ...base,
+        effectiveAmount: -4_200n,
+        hasPriorMerchantPurchase: true,
+      }),
+    ).toBe("refund");
+    expect(
+      assumedFallbackKind({
+        ...base,
+        investigation: {
+          status: "missing_fact",
+          fallbackKind: "income",
+          missingFact: {
+            fact: "Who sent it.",
+            searchesTried: ["emails"],
+            supplier: "member",
+            suggestedDrop: null,
+          },
+          rationale: "No memo.",
+        },
+      }),
+    ).toBe("income");
+  });
+});
+
+describe("book-always signals", () => {
+  const transaction = {
+    id: "00000000-0000-4000-8000-000000000d01",
+    shortcode: "FTX-SYN01",
+  };
+  const packet = (
+    overrides: Partial<ClusterEvidencePacket> = {},
+  ): ClusterEvidencePacket => ({
+    clusterKey: "finance:acc-aaa01:lumen-outfitters:outflow",
+    accountShortcode: "ACC-AAA01",
+    accountKind: "credit_card",
+    accountName: "Pine Bank Sapphire",
+    direction: "outflow",
+    rowCount: 1,
+    totalAmountMinor: 18_000n,
+    sampleRows: [],
+    oppositeAccountTransfers: [],
+    priorMerchantPurchases: [],
+    matchingEmails: [],
+    matchingOrders: [],
+    merchantHistory: {
+      priorBookedCount: 0,
+      distinctKinds: [],
+      trailingMedianMinor: null,
+      priorSeriesCount: 0,
+    },
+    ...overrides,
+  });
+  const missingFact = (
+    effectiveAmount: bigint,
+    evidence?: ClusterEvidencePacket,
+  ) =>
+    missingFactQuestion({
+      clusterKey: "finance:acc-aaa01:zelle:outflow",
+      record: {
+        id: "00000000-0000-4000-8000-000000000d02",
+        sourceCategory: null,
+      },
+      transaction,
+      transactionKind: "other",
+      effectiveAmount,
+      descriptor: "ZELLE PAYMENT",
+      accountName: "Pine Checking",
+      p2pApp: null,
+      memberPartyId: null,
+      investigation: undefined,
+      evidence,
+    });
+
+  it("raises no missing fact for an immaterial row", () => {
+    expect(missingFact(4_000n)).toBeNull();
+  });
+
+  it("raises one quiet card per large row on the booked transaction", () => {
+    expect(missingFact(30_000n)).toMatchObject({
+      dedupeKey: "missing-fact:row:00000000-0000-4000-8000-000000000d02",
+      kind: "triage_decision",
+      urgency: "missing_fact",
+      primaryEntity: "financialTransaction",
+      primaryEntityId: transaction.id,
+      metadata: {
+        missingFact: {
+          unblocksCount: 1,
+          materialityMinor: 30_000,
+          supplier: "member",
+        },
+      },
+    });
+  });
+
+  it("shares one card across a material cluster and names a bulk drop", () => {
+    expect(
+      missingFact(12_000n, packet({ rowCount: 6, totalAmountMinor: 72_000n })),
+    ).toMatchObject({
+      dedupeKey: "missing-fact:finance:acc-aaa01:zelle:outflow",
+      metadata: {
+        missingFact: {
+          unblocksCount: 6,
+          materialityMinor: 72_000,
+          suggestedDrop: expect.stringContaining("Pine Checking statement"),
+        },
+      },
+    });
+  });
+
+  const anomalies = (
+    overrides: Partial<Parameters<typeof worldAnomalyQuestions>[0]>,
+  ) =>
+    worldAnomalyQuestions({
+      clusterKey: "finance:acc-aaa01:lumen-outfitters:outflow",
+      transaction,
+      transactionKind: "purchase",
+      proofTier: "inferred",
+      merchant: "Lumen Outfitters",
+      effectiveAmount: 18_000n,
+      statementDate: "2026-05-02",
+      source: "monarch",
+      memberPartyId: null,
+      evidence: undefined,
+      ...overrides,
+    });
+
+  it("alerts on a large assumed charge even without evidence", () => {
+    expect(anomalies({})).toEqual([]);
+    expect(
+      anomalies({ proofTier: "assumed", effectiveAmount: 60_000n }),
+    ).toMatchObject([
+      {
+        dedupeKey: `anomaly:large_assumed_charge:${transaction.id}`,
+        kind: "world_anomaly",
+        urgency: "alert",
+        actions: [{ kind: "acknowledge_alert" }, { kind: "dismiss" }],
+        metadata: {
+          anomaly: { code: "large_assumed_charge", amountMinor: 60_000 },
+        },
+      },
+    ]);
+  });
+
+  it("alerts on a new merchant only when the packet shows no receipt", () => {
+    expect(anomalies({ evidence: packet() })).toMatchObject([
+      {
+        clusterKey:
+          "anomaly:unrecognized_new_merchant:finance:acc-aaa01:lumen-outfitters:outflow",
+      },
+    ]);
+    expect(
+      anomalies({
+        evidence: packet({
+          matchingOrders: [
+            {
+              shortcode: "ORD-SYN01",
+              orderedAt: "2026-05-01",
+              grandTotalMinor: 18_000n,
+              vendorName: "Lumen Outfitters",
+            },
+          ],
+        }),
+      }),
+    ).toEqual([]);
   });
 });

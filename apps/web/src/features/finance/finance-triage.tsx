@@ -13,6 +13,11 @@ import {
   AiSuggestionNote,
   ComparedRefs,
   comparedRefs,
+  isNeedsYouAlert,
+  NeedsYouBandFilter,
+  NeedsYouDetail,
+  UrgencyBadge,
+  type NeedsYouBand,
 } from "~/entity/machinery/needs-you-parts";
 import {
   clusterBulkable,
@@ -47,6 +52,9 @@ const CLUSTER_LIMIT = 100;
 const DRAIN_POLL_MS = 3_000;
 /** A Run still moving; anything else is a final state. */
 const LIVE_STATUSES = new Set(["running", "pending", "queued"]);
+
+/** The drain's AI budget: the contract default, $15. */
+const DRAIN_BUDGET_MICROS = 15_000_000;
 
 const microsToDollars = (micros: number) => micros / 1_000_000;
 
@@ -186,18 +194,48 @@ function DrainProgress({ runId }: { runId: string }) {
   );
 }
 
+/** One labelled switch in the drain form. */
+function DrainSwitch({
+  checked,
+  onCheckedChange,
+  children,
+}: {
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <label
+      htmlFor={id}
+      className="flex items-center gap-2 text-sm text-foreground"
+    >
+      <Switch
+        id={id}
+        checked={checked}
+        onCheckedChange={(next) => onCheckedChange(next)}
+      />
+      {children}
+    </label>
+  );
+}
+
 /**
  * Drain safe history: price the AI pass, then start a background drain that
  * accepts open statement rows page by page under the money lock, applying
- * finance rules (and AI triage when chosen), and follow its Run.
+ * finance rules (and AI triage and the cluster investigator when chosen),
+ * books what nothing settles at proof tier Assumed, and follow its Run.
  */
 function DrainCard() {
-  const switchId = useId();
   const [ai, setAi] = useState(false);
+  const [bookAlways, setBookAlways] = useState(true);
+  const [investigate, setInvestigate] = useState(true);
   const [previewing, setPreviewing] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
   const preview = useQuery({
-    ...sourceTransactionRecord.previewDrain.queryOptions({}),
+    ...sourceTransactionRecord.previewDrain.queryOptions({
+      maxCostMicros: DRAIN_BUDGET_MICROS,
+    }),
     enabled: previewing,
   });
   const drain = useMutation(
@@ -207,9 +245,11 @@ function DrainCard() {
   return (
     <Section id="finance-drain" title="Drain safe history">
       <p className="max-w-prose text-sm text-muted-foreground">
-        Accepts open statement rows in pages of 100 with your finance rules. It
-        stops for review if a page would change an existing Expense, and holds
-        anything it can’t settle for you below.
+        Accepts open statement rows in pages with your finance rules. It stops
+        for review if a page would change a confirmed or proven Expense. With
+        Book always, rows nothing settles book at their best guess as Assumed
+        (still counted in totals); only real anomalies and material missing
+        facts reach you below.
       </p>
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
         <Button
@@ -223,24 +263,30 @@ function DrainCard() {
         >
           {preview.isFetching ? "Pricing…" : "Preview AI cost"}
         </Button>
-        <label
-          htmlFor={switchId}
-          className="flex items-center gap-2 text-sm text-foreground"
-        >
-          <Switch
-            id={switchId}
-            checked={ai}
-            onCheckedChange={(checked) => setAi(checked)}
-          />
-          Use AI triage (fast tier, $2 cap)
-        </label>
+        <DrainSwitch checked={ai} onCheckedChange={setAi}>
+          Use AI triage (
+          {formatCurrency(microsToDollars(DRAIN_BUDGET_MICROS), 0)} cap)
+        </DrainSwitch>
+        <DrainSwitch checked={bookAlways} onCheckedChange={setBookAlways}>
+          Book always (proof tiers)
+        </DrainSwitch>
+        {ai ? (
+          <DrainSwitch checked={investigate} onCheckedChange={setInvestigate}>
+            Strong-tier cluster investigator
+          </DrainSwitch>
+        ) : null}
         <Button
           size="sm"
           className="ml-auto max-sm:ml-0"
           disabled={drain.isPending}
           onClick={() =>
             drain.mutate(
-              { ai },
+              {
+                ai,
+                bookAlways,
+                investigate: ai && investigate,
+                maxCostMicros: DRAIN_BUDGET_MICROS,
+              },
               {
                 onSuccess: (result) => {
                   setRunId(result.runId);
@@ -307,6 +353,13 @@ function DrainCard() {
         </div>
       ) : null}
       {runId ? <DrainProgress runId={runId} /> : null}
+      <Link
+        to="/financial-transactions"
+        search={{ proofTier: "assumed" }}
+        className="self-start text-xs text-link hover:underline"
+      >
+        Review Assumed bookings
+      </Link>
     </Section>
   );
 }
@@ -321,9 +374,13 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
   const saveRuleId = useId();
   const bulk = useNeedsYouClusterDecision();
   const suggestion = item.aiSuggestion;
+  // The AI recommendation answers the group; an alert without one offers
+  // Acknowledge for the whole group.
   const suggested = suggestion
     ? item.actions.find((action) => action.id === suggestion.actionId)
-    : undefined;
+    : isNeedsYouAlert(item)
+      ? item.actions.find((action) => action.kind === "acknowledge_alert")
+      : undefined;
   const groupAnswer =
     suggested && clusterBulkable(suggested) ? suggested : null;
   const canSaveRule = groupAnswer?.kind === "classify_kind";
@@ -331,8 +388,9 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
     <li className="flex min-w-0 flex-col gap-2 border-b border-hairline-soft py-3 last:border-b-0">
       <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1">
-          <span className="text-sm font-medium text-foreground-strong">
-            {item.prompt}
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-foreground-strong">
+            <UrgencyBadge item={item} />
+            <span className="min-w-0">{item.prompt}</span>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <Badge
@@ -350,6 +408,7 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
             />
             <ComparedRefs refs={comparedRefs(item)} />
           </span>
+          <NeedsYouDetail item={item} />
           {suggestion ? (
             <AiSuggestionNote suggestion={suggestion} actions={item.actions} />
           ) : null}
@@ -406,10 +465,24 @@ function ClusterRow({ item }: { item: NeedsYouQuestionWire }) {
   );
 }
 
-/** The finance Needs you clusters, oldest first, each answerable as a group. */
+const inBand = (item: NeedsYouQuestionWire, band: NeedsYouBand) =>
+  band === "all" || (band === "alert") === isNeedsYouAlert(item);
+
+/**
+ * The finance Needs you clusters in two bands, loud Alerts first then quiet
+ * Missing facts, oldest first within each, each answerable as a group.
+ */
 function NeedsYouClusters() {
+  const [band, setBand] = useState<NeedsYouBand>("all");
   const needs = useQuery(needsYouTriageQueryOptions(CLUSTER_LIMIT));
-  const clusters = (needs.data?.items ?? []).filter(isFinance);
+  const finance = (needs.data?.items ?? []).filter(isFinance);
+  const counts = { totalCount: 0, alertCount: 0, missingFactCount: 0 };
+  for (const item of finance) {
+    counts.totalCount += item.clusterCount;
+    if (isNeedsYouAlert(item)) counts.alertCount += item.clusterCount;
+    else counts.missingFactCount += item.clusterCount;
+  }
+  const clusters = finance.filter((item) => inBand(item, band));
   const open = clusters.reduce((sum, item) => sum + item.clusterCount, 0);
   return (
     <Section
@@ -424,6 +497,11 @@ function NeedsYouClusters() {
         ) : null
       }
     >
+      <NeedsYouBandFilter
+        value={band}
+        counts={needs.data ? counts : undefined}
+        onValueChange={setBand}
+      />
       {needs.isError ? (
         <ErrorDisplay
           error={needs.error}
@@ -438,7 +516,11 @@ function NeedsYouClusters() {
         </div>
       ) : clusters.length === 0 ? (
         <EmptyState size="inline">
-          No finance questions are waiting on you.
+          {band === "alert"
+            ? "No finance alerts. Anything odd in the world shows here."
+            : band === "missing_fact"
+              ? "No missing facts are waiting on you."
+              : "No finance questions are waiting on you."}
         </EmptyState>
       ) : (
         <ul aria-label="Finance clusters" className="flex min-w-0 flex-col">

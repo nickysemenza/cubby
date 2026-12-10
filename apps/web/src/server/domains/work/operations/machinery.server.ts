@@ -62,6 +62,7 @@ export const machineryHandlers = implementOperationDomain(machineryContract, {
     return readNeedsYouQuestions(context.db, {
       memberPartyId,
       clusterKey: input.clusterKey ?? null,
+      urgency: input.urgency ?? null,
       limit: input.limit ?? (input.summary ? SUMMARY_LIMIT : undefined),
       offset: input.offset,
     });

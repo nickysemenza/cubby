@@ -20,6 +20,7 @@ import {
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   resolveBankTriagePrompts,
+  ROUTINE_INVESTIGATOR_DAILY_CAP_MICROS,
   runAiTriageFunnel,
   SPENDING_AUTO_APPLY_CAP_MINOR,
   type TriageFunnelPorts,
@@ -96,7 +97,8 @@ const keyFor = (row: (typeof rows)[number]) =>
 
 describe("auto-apply gates", () => {
   it("exposes the drain's ceilings", () => {
-    expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(2_000_000);
+    expect(DEFAULT_TRIAGE_MAX_COST_MICROS).toBe(15_000_000);
+    expect(ROUTINE_INVESTIGATOR_DAILY_CAP_MICROS).toBe(2_000_000);
     expect(SPENDING_AUTO_APPLY_CAP_MINOR).toBe(100_000n);
     expect(NON_SPENDING_AUTO_APPLY_CAP_MINOR).toBe(500_000n);
     expect(HIGH_CONFIDENCE_THRESHOLD).toBe(0.85);
@@ -110,9 +112,45 @@ describe("auto-apply gates", () => {
     expect(at("purchase", 99_999n)).toBe(true);
     expect(at("purchase", 100_000n)).toBe(false);
     expect(at("p2p_outflow", -99_999n)).toBe(true);
-    expect(at("duplicate_attach", 100_000n)).toBe(false);
+    expect(at("duplicate_distinct", 100_000n)).toBe(false);
     expect(at("account_transfer", 499_999n)).toBe(true);
     expect(at("income", 500_000n)).toBe(false);
+  });
+
+  it("attaches a confident duplicate at any amount", () => {
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.9,
+        absAmountMinor: 2_500_000n,
+        kind: "duplicate_attach",
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.8,
+        absAmountMinor: 100n,
+        kind: "duplicate_attach",
+      }),
+    ).toBe(false);
+  });
+
+  it("lifts every dollar cap in book-always mode but keeps the confidence bar", () => {
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.9,
+        absAmountMinor: 900_000n,
+        kind: "purchase",
+        allowAnyAmount: true,
+      }),
+    ).toBe(true);
+    expect(
+      isAutoApplyEligible({
+        confidence: 0.5,
+        absAmountMinor: 100n,
+        kind: "purchase",
+        allowAnyAmount: true,
+      }),
+    ).toBe(false);
   });
 
   it("holds low confidence at any amount", () => {
@@ -162,6 +200,42 @@ describe("runAiTriageFunnel", () => {
       "dry_run",
       "dry_run",
       "dry_run",
+    ]);
+  });
+
+  it("prices and reserves a heavier feature at its own per-call estimate", async () => {
+    const { ports, calls } = fakePorts(20_000);
+    const preview = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        dryRun: true,
+        estimatedCallCostMicros: 25_000,
+      },
+      ports,
+    );
+    expect(preview.estimatedCostMicros).toBe(50_000);
+
+    const live = await runAiTriageFunnel(
+      db,
+      {
+        feature: TRIAGE_STATEMENT_KIND_FEATURE,
+        items: rows,
+        keyFor,
+        maxCostMicros: 40_000,
+        concurrency: 1,
+        estimatedCallCostMicros: 25_000,
+      },
+      ports,
+    );
+    // The first call spends 20k, so the second's 25k reservation would cross 40k.
+    expect(calls).toHaveLength(1);
+    expect(live.items.map((item) => item.source)).toEqual([
+      "model",
+      "model",
+      "over_budget",
     ]);
   });
 

@@ -1,5 +1,8 @@
 import { backgroundWork } from "@cubby/schemas/background-work";
-import { needsYouListResponseSchema } from "@cubby/schemas/needs-you";
+import {
+  needsYouListResponseSchema,
+  needsYouUrgencySchema,
+} from "@cubby/schemas/needs-you";
 import { healthDigest } from "@cubby/schemas/observability";
 import { scheduledJobs } from "@cubby/schemas/scheduled-jobs";
 import { z } from "zod";
@@ -82,11 +85,12 @@ export const machineryContract = defineContract(
     needsYou: query({
       exposure: "capability",
       description:
-        "Open Needs you questions: account mappings, duplicate or conflicting records, purchaser choices, and triage decisions (how to classify a held statement row). Without clusterKey, read one representative question per cluster, oldest first, with exact per-cluster counts. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
+        "Open Needs you questions in two bands: urgency alert (real-world anomalies that drive badges, acknowledged with acknowledge_alert) and missing_fact (one fact automation could not find, named in missingFact, quiet). Kinds: account mappings, duplicate or conflicting records, purchaser choices, triage decisions (how to classify a held statement row), and world anomalies. Without clusterKey, read one representative question per cluster, alert clusters first then oldest first, with exact per-cluster counts; alertCount and missingFactCount always count every open question. Pass urgency to read one band. With clusterKey, page that cluster's questions. A duplicate or conflict card is one per record: a single compared record is secondaryRef, several are candidateRefs. aiSuggestion names a recommended action id with confidence and rationale. Answer with decide using a question id and one of its action ids.",
       input: z.strictObject({
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().nonnegative().optional(),
         clusterKey: z.string().min(1).optional(),
+        urgency: needsYouUrgencySchema.optional(),
         summary: z.literal(true).optional(),
       }),
       output: needsYouListResponseSchema,

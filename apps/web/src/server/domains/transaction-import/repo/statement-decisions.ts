@@ -546,12 +546,8 @@ export async function decideStatement(
 
     let gaps: string[] = [];
     if (isTransferPairKind(finalTx.kind)) {
-      const transferOutcome = await matchTransferPair(tx, id, { actor });
-      if (transferOutcome.kind === "ambiguous") {
-        gaps = [
-          "Multiple transfer legs match this transaction; review the transfer pair question.",
-        ];
-      }
+      // Fungible legs pair deterministically; an unmatched leg waits for its twin.
+      await matchTransferPair(tx, id, { actor });
     } else if (finalTx.status !== "void") {
       const purchaseOutcome = await reconcilePurchaseOrder(
         tx,

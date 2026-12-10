@@ -8,8 +8,10 @@ import {
   isReplaceableBankLumpPurchase,
   matchBankTransactionToPurchases,
   matchOrderToExistingPurchases,
+  pickBestPurchaseCandidate,
   planAdjustmentRefinement,
   planPurchaseEnrichment,
+  resolveOrderMatchTie,
   type BankPurchaseMatchCandidate,
   type OrderPurchaseMatchCandidate,
 } from "./reconcile-purchase-order";
@@ -272,7 +274,7 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
     ).toEqual({ kind: "none" });
   });
 
-  it("skips already-settled Purchases and surfaces ambiguity when two unsettled orders match", () => {
+  it("skips already-settled Purchases and reports a tie when two unsettled orders match", () => {
     const p1 = makePurchaseCandidate(
       "00000000-0000-4000-8000-000000005001",
       "PUR-AAA01",
@@ -282,10 +284,14 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
       "PUR-BBB02",
       { date: "2026-05-02" },
     );
-    expect(matchBankTransactionToPurchases(txInput, [p1, p2])).toEqual({
-      kind: "ambiguous",
-      purchases: [p1, p2],
-    });
+    const tie = matchBankTransactionToPurchases(txInput, [p1, p2]);
+    expect(tie).toEqual({ kind: "ambiguous", purchases: [p1, p2] });
+    // The tie allocates to the Purchase dated closest to the charge.
+    expect(
+      tie.kind === "ambiguous"
+        ? pickBestPurchaseCandidate(txInput.date, tie.purchases)
+        : null,
+    ).toBe(p2);
 
     const settledP1 = makePurchaseCandidate(
       "00000000-0000-4000-8000-000000005001",
@@ -457,7 +463,7 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
     });
   });
 
-  it("returns ambiguous (for 2-record Purchase NeedsYouQuestion) when multiple bank Purchases match", () => {
+  it("enriches the closest bank Purchase when several match, never asking", () => {
     const bank1 = bankLumpCandidate(
       "00000000-0000-4000-8000-000000006001",
       "PUR-BNK01",
@@ -471,11 +477,139 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
       },
     );
 
-    expect(matchOrderToExistingPurchases(baseOrder, [bank1, bank2])).toEqual({
+    const raw = matchOrderToExistingPurchases(baseOrder, [bank1, bank2]);
+    expect(raw).toEqual({
       kind: "ambiguous",
       candidates: [bank1, bank2],
       reason: "multiple_bank_purchases",
     });
+    expect(resolveOrderMatchTie(baseOrder, raw, [bank1, bank2])).toEqual({
+      kind: "enrich_bank_purchase",
+      purchase: bank1,
+    });
+  });
+
+  it("anchors the closest of several same-order-id Purchases", () => {
+    const early = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006011",
+      "PUR-ORD11",
+      { orderId: "SYN-900", date: "2026-06-01" },
+    );
+    const near = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006012",
+      "PUR-ORD12",
+      { orderId: "SYN-900", date: "2026-06-09" },
+    );
+    const order = { ...baseOrder, canonicalOrderId: "SYN-900" };
+    const raw = matchOrderToExistingPurchases(order, [early, near]);
+    expect(raw).toMatchObject({
+      kind: "ambiguous",
+      reason: "multiple_order_id_matches",
+    });
+    expect(resolveOrderMatchTie(order, raw, [early, near])).toEqual({
+      kind: "existing_order",
+      purchase: near,
+    });
+  });
+
+  it("keeps the order on its own Purchase when a bank duplicate cannot merge", () => {
+    const itemized = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006021",
+      "PUR-ORD21",
+      { orderId: "SYN-901", settledMinor: 6699n },
+    );
+    const bankDup = bankLumpCandidate(
+      "00000000-0000-4000-8000-000000006022",
+      "PUR-BNK22",
+    );
+    const order = { ...baseOrder, canonicalOrderId: "SYN-901" };
+    const raw = matchOrderToExistingPurchases(order, [itemized, bankDup]);
+    expect(raw).toMatchObject({
+      kind: "ambiguous",
+      reason: "bank_duplicate_requires_review",
+    });
+    expect(resolveOrderMatchTie(order, raw, [itemized, bankDup])).toEqual({
+      kind: "existing_order",
+      purchase: itemized,
+    });
+  });
+
+  it("merges the closest of several bank duplicates into the itemized order", () => {
+    const itemized = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006031",
+      "PUR-ORD31",
+      { orderId: "SYN-902" },
+    );
+    const farDup = bankLumpCandidate(
+      "00000000-0000-4000-8000-000000006032",
+      "PUR-BNK32",
+      { date: "2026-06-13" },
+    );
+    const nearDup = bankLumpCandidate(
+      "00000000-0000-4000-8000-000000006033",
+      "PUR-BNK33",
+      {
+        date: "2026-06-11",
+        allocationTransactionIds: ["00000000-0000-4000-8000-000000008003"],
+      },
+    );
+    const order = { ...baseOrder, canonicalOrderId: "SYN-902" };
+    const candidates = [itemized, farDup, nearDup];
+    const raw = matchOrderToExistingPurchases(order, candidates);
+    expect(raw).toMatchObject({
+      kind: "ambiguous",
+      reason: "multiple_bank_duplicates",
+    });
+    expect(resolveOrderMatchTie(order, raw, candidates)).toEqual({
+      kind: "merge_bank_into_itemized",
+      survivor: itemized,
+      bankDuplicate: nearDup,
+    });
+  });
+});
+
+describe("pickBestPurchaseCandidate (deterministic tie-break)", () => {
+  const candidate = (id: string, date: string | null) => ({ id, date });
+
+  it("prefers the closest date, then the earlier date, then the lowest id", () => {
+    expect(
+      pickBestPurchaseCandidate("2026-05-10", [
+        candidate("c", "2026-05-14"),
+        candidate("b", "2026-05-12"),
+        candidate("a", "2026-05-01"),
+      ])?.id,
+    ).toBe("b");
+    // Equidistant: the earlier date wins.
+    expect(
+      pickBestPurchaseCandidate("2026-05-10", [
+        candidate("a", "2026-05-12"),
+        candidate("b", "2026-05-08"),
+      ])?.id,
+    ).toBe("b");
+    // Same date: the lowest id wins, whatever the input order.
+    expect(
+      pickBestPurchaseCandidate("2026-05-10", [
+        candidate("z", "2026-05-10"),
+        candidate("m", "2026-05-10"),
+      ])?.id,
+    ).toBe("m");
+  });
+
+  it("ranks undated candidates last and handles a missing target date", () => {
+    expect(
+      pickBestPurchaseCandidate("2026-05-10", [
+        candidate("a", null),
+        candidate("b", "2026-06-30"),
+      ])?.id,
+    ).toBe("b");
+    expect(
+      pickBestPurchaseCandidate(null, [
+        candidate("b", "2026-05-02"),
+        candidate("a", null),
+        candidate("c", "2026-05-01"),
+      ])?.id,
+    ).toBe("c");
+    expect(pickBestPurchaseCandidate("2026-05-10", [])).toBeNull();
   });
 });
 
