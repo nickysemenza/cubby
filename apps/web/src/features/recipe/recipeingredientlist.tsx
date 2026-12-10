@@ -437,9 +437,9 @@ export const RecipeIngredientList: React.FC<{
         id: "ing name",
         header: "Ingredient",
         enableSorting: false,
-        size: 320,
-        minSize: 260,
-        maxSize: 480,
+        size: 340,
+        minSize: 300,
+        maxSize: 520,
         meta: { entityColumnRole: "identity" },
         footer: () => <span className="font-semibold">Totals</span>,
         cell: (info) => {
