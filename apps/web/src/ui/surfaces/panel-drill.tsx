@@ -10,7 +10,7 @@ import {
 
 import { Button } from "~/ui/primitives/button";
 
-export interface PanelDrillEntry {
+interface PanelDrillEntry {
   key: string;
   /** Short title shown in the drilled view's header bar. */
   title: ReactNode;

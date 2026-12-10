@@ -344,8 +344,7 @@ export const calendarPlantingItem = z.object({
   interaction: z.literal("read-only"),
 });
 
-export const calendarShipmentStage = z.enum(["delivered", "eta"]);
-export type CalendarShipmentStage = z.infer<typeof calendarShipmentStage>;
+const calendarShipmentStage = z.enum(["delivered", "eta"]);
 
 export const calendarShipmentItem = z.object({
   kind: z.literal("shipment"),
