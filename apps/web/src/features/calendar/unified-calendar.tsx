@@ -1085,6 +1085,17 @@ function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
 }
 
 /**
+ * A rail row wraps instead of squeezing: when a name and its amount do not fit
+ * on one line, the amount drops to its own right-aligned line, so names break
+ * only between words. The mark rides inline with its name so the two wrap
+ * together. Amounts stack as a digit-aligned column.
+ */
+const railRow = "flex min-w-0 flex-wrap items-start gap-x-1";
+const railName = "min-w-0 flex-auto break-words";
+const railAmount = "ml-auto shrink-0 font-mono tabular-nums";
+const railMark = "mr-1 inline-flex align-text-bottom";
+
+/**
  * Week total from the server's day summaries, then the week's spend by person
  * (purchaser on purchases, sole beneficiary on standalone expenses), every
  * spending category largest first, and every Project its spending names.
@@ -1181,17 +1192,21 @@ function WeekSpendRail({
           aria-label="Spend by person"
         >
           {people.map((person) => (
-            <li key={person.id} className="flex min-w-0 items-start gap-1">
-              <EntityIdentityMark
-                entity="ledgerParty"
-                id={person.id}
-                name={person.name}
-                displayImage={null}
-                size="compact"
-              />
-              <span className="min-w-0 flex-1 break-words">{person.name}</span>
-              <span className="shrink-0 font-mono tabular-nums">
-                {formatCurrency(person.amount)}
+            <li key={person.id} className={railRow}>
+              <span className={railName}>
+                <span className={railMark}>
+                  <EntityIdentityMark
+                    entity="ledgerParty"
+                    id={person.id}
+                    name={person.name}
+                    displayImage={null}
+                    size="compact"
+                  />
+                </span>
+                {person.name}
+              </span>
+              <span className={railAmount}>
+                {formatCurrency(person.amount, 2, { fixedCents: true })}
               </span>
             </li>
           ))}
@@ -1200,13 +1215,17 @@ function WeekSpendRail({
       {(categories.length > 0 || projects.length > 0) && (
         <ul className="flex min-w-0 flex-col gap-0.5" aria-label="Top spending">
           {categories.map((category) => (
-            <li key={category.name} className="flex min-w-0 items-start gap-1">
-              {category.emoji && <span aria-hidden>{category.emoji}</span>}
-              <span className="min-w-0 flex-1 break-words">
+            <li key={category.name} className={railRow}>
+              <span className={railName}>
+                {category.emoji && (
+                  <span aria-hidden className={railMark}>
+                    {category.emoji}
+                  </span>
+                )}
                 {category.name}
               </span>
-              <span className="shrink-0 font-mono tabular-nums">
-                {formatCurrency(category.amount)}
+              <span className={railAmount}>
+                {formatCurrency(category.amount, 2, { fixedCents: true })}
               </span>
             </li>
           ))}
