@@ -64,7 +64,7 @@ export const recordFact = (entity: CompiledEntity) => {
             field.display.format === "plainDate"
           ? ("date" as const)
           : null;
-  return format ? { field: field.readKey, format } : null;
+  return format && field.readKey ? { field: field.readKey, format } : null;
 };
 
 const browserFilterDescriptors = (entity: CompiledEntity) =>
