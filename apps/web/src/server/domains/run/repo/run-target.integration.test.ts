@@ -3,14 +3,13 @@ import {
   runEntityId,
 } from "@cubby/schemas/identifiers";
 import { runSummary } from "@cubby/schemas/run";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
-import { aiUsage, photoRunImage } from "~/server/db/schema";
+import { aiUsage, photoRunImage, run as runTable } from "~/server/db/schema";
 import { startPhotoInventoryRun } from "~/server/domains/photo-import/repo/run/photo-run";
 import { runHandlers } from "~/server/domains/run/operations/run.server";
 import { getRunWorkProgress } from "~/server/domains/run/repo/work-progress";
@@ -79,12 +78,11 @@ describe("run.reportDeviceWork", () => {
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
     });
-    const runRow = await getRelationalDb(ctx.db).query.run.findFirst({
-      where: {
-        RAW: (table, { eq }) => relationalSql(table, eq(table.id, run.id)),
-      },
-      columns: { shortcode: true },
-    });
+    const [runRow] = await getDb(ctx.db)
+      .select({ shortcode: runTable.shortcode })
+      .from(runTable)
+      .where(eq(runTable.id, run.id))
+      .limit(1);
     const image = await insertWithShortcode(ctx.db, "image", {
       key: `test-photos/${crypto.randomUUID()}.jpg`,
       filename: "device-work.jpg",

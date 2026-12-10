@@ -8,8 +8,16 @@ import { pollUntil } from "@cubby/shared/retry";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
 import { z } from "zod";
 import { imageId } from "@cubby/schemas/identifiers";
-import { getRelationalDb } from "~/server/db/relational";
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  expense,
+  financialTransaction,
+  image as imageTable,
+  inventoryEntry,
+  product,
+  run as runTable,
+} from "~/server/db/schema";
 import { listPhotoRunImages } from "~/server/domains/photo-import/repo/run/proposals";
 import { listImageSightings } from "~/server/domains/image/repo/image";
 import { listDescribeImageJobs } from "../test/convergence-harness";
@@ -94,7 +102,7 @@ export async function createSimulatorInputJourney(input: {
   run: Run;
 }) {
   const db = buildScenarioDatabase(input.pool);
-  const database = getRelationalDb(db);
+  const database = getDb(db);
   const inputs = path.join(input.artifacts, "inputs");
   mkdirSync(inputs, { recursive: true });
   const imageInputs = Array.from({ length: 25 }, (_, index) => {
@@ -268,24 +276,27 @@ export async function createSimulatorInputJourney(input: {
       await replay("input-photo");
       const run = await eventually(
         async () =>
-          database.query.run.findFirst({
-            where: { RAW: (table) => eq(table.purpose, "photo_inventory") },
-          }),
+          database
+            .select()
+            .from(runTable)
+            .where(eq(runTable.purpose, "photo_inventory"))
+            .limit(1)
+            .then((rows) => rows[0]),
         "native-created photo Run",
       );
       const images = await eventually(async () => {
         const result = await listPhotoRunImages(db, run.shortcode);
         return result.length === 25 ? result : undefined;
       }, "native stage/PUT/finalize");
-      const stored = await database.query.image.findMany({
-        where: {
-          RAW: (table) =>
-            inArray(
-              table.shortcode,
-              images.map((image) => image.id),
-            ),
-        },
-      });
+      const stored = await database
+        .select()
+        .from(imageTable)
+        .where(
+          inArray(
+            imageTable.shortcode,
+            images.map((image) => image.id),
+          ),
+        );
       if (
         stored.length !== 25 ||
         stored.some((image) => !image.sha256 || !digests.has(image.sha256))
@@ -339,24 +350,28 @@ export async function createSimulatorInputJourney(input: {
         );
         return found.length === 25 && coveredImages === 25 ? found : undefined;
       }, "native finalization cloud description jobs");
-      const products = await database.query.product.findMany({
-        where: { RAW: (table) => notDeleted(table) },
-      });
-      const expenses = await database.query.expense.findMany({
-        where: { RAW: (table) => notDeleted(table) },
-      });
-      const inventory = await database.query.inventoryEntry.findMany({
-        where: { RAW: (table) => notDeleted(table) },
-      });
+      const products = await database
+        .select()
+        .from(product)
+        .where(notDeleted(product));
+      const expenses = await database
+        .select()
+        .from(expense)
+        .where(notDeleted(expense));
+      const inventory = await database
+        .select()
+        .from(inventoryEntry)
+        .where(notDeleted(inventoryEntry));
       if (products.length || expenses.length || inventory.length)
         throw new Error(
           "Native photo import auto-created a Product, Expense or Inventory",
         );
       if (
         (
-          await database.query.financialTransaction.findMany({
-            where: { RAW: (table) => notDeleted(table) },
-          })
+          await database
+            .select()
+            .from(financialTransaction)
+            .where(notDeleted(financialTransaction))
         ).length
       )
         throw new Error(

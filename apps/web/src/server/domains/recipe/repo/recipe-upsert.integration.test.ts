@@ -75,12 +75,10 @@ describe("upsertRecipe", () => {
     expect(secondRun.id).toBe(firstRun.id);
     expect(thirdRun.id).toBe(firstRun.id);
 
-    const allRecipes = await getRelationalDb(ctx.db).query.recipe.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(recipe.name, "Test Recipe Direct")),
-      },
-    });
+    const allRecipes = await getDb(ctx.db)
+      .select()
+      .from(recipe)
+      .where(eq(recipe.name, "Test Recipe Direct"));
 
     expect(allRecipes).toHaveLength(1);
     // Relation counts carry reference metadata but remain numbers during page-fact hydration.
@@ -124,11 +122,10 @@ describe("upsertRecipe", () => {
 
     // The upsert recovered onto the winner's row — no throw, no duplicate.
     expect(result.id).toBe(winnerId);
-    const allRecipes = await getRelationalDb(ctx.db).query.recipe.findMany({
-      where: {
-        RAW: (table: PgTable) => relationalSql(table, eq(recipe.name, name)),
-      },
-    });
+    const allRecipes = await getDb(ctx.db)
+      .select()
+      .from(recipe)
+      .where(eq(recipe.name, name));
     expect(allRecipes).toHaveLength(1);
   });
 

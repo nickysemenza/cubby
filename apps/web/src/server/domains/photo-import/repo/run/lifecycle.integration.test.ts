@@ -6,14 +6,11 @@ import {
 } from "@cubby/schemas/photo-import-run";
 import { generateShortcode } from "@cubby/shared";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   image,
   imageProcessingJob,
@@ -129,18 +126,18 @@ describe("photo run lifecycle", () => {
   }) => {
     // One member party per login; a test seeding two Runs reuses it.
     const party =
-      (await getRelationalDb(ctx.db).query.ledgerParty.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                eq(ledgerParty.userId, ctx.actor.userId),
-                eq(ledgerParty.kind, "member"),
-              ),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(ledgerParty)
+          .where(
+            and(
+              eq(ledgerParty.userId, ctx.actor.userId),
+              eq(ledgerParty.kind, "member"),
             ),
-        },
-      })) ??
+          )
+          .limit(1)
+      )[0] ??
       (await insertWithShortcode(ctx.db, "ledgerParty", {
         name: "Lifecycle Member",
         kind: "member" as const,

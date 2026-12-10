@@ -1,5 +1,4 @@
-import type { PgTable } from "drizzle-orm/pg-core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { getDb } from "~/server/db/helpers/core";
 import { relationalSchema } from "~/server/db/schema";
 import { createDatabase } from "~/server/db/database-runtime";
 import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
@@ -13,7 +12,6 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { Database } from "~/server/db";
 import * as schema from "~/server/db/schema";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityBrowserMutationCommandSchema,
   type EntityBrowserMutationCommand,
@@ -194,19 +192,17 @@ export async function createFixtureGraph<Result>(
 export async function ensureMemberParty(page: Page, name: string) {
   const db = getFixtureDb();
   const userId = await fixtureUserId(page);
-  const existing = await getRelationalDb(db).query.ledgerParty.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            eq(schema.ledgerParty.userId, userId),
-            eq(schema.ledgerParty.kind, "member"),
-            isNull(schema.ledgerParty.deletedAt),
-          ),
-        ),
-    },
-  });
+  const [existing] = await getDb(db)
+    .select()
+    .from(schema.ledgerParty)
+    .where(
+      and(
+        eq(schema.ledgerParty.userId, userId),
+        eq(schema.ledgerParty.kind, "member"),
+        isNull(schema.ledgerParty.deletedAt),
+      ),
+    )
+    .limit(1);
   return (
     existing ??
     (await insertWithShortcode(db, "ledgerParty", {

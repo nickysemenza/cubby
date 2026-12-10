@@ -6,15 +6,12 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/shared";
 import { and, eq, or, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   email,
   expense,
@@ -115,12 +112,11 @@ describe("accepted source financial reconciliation", () => {
     await submit();
     await submit();
     const database = getDb(ctx.db);
-    const recorded = await getRelationalDb(database).query.purchase.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(purchase.orderId, rewardReceipt.orderId!)),
-      },
-    });
+    const [recorded] = await database
+      .select()
+      .from(purchase)
+      .where(eq(purchase.orderId, rewardReceipt.orderId!))
+      .limit(1);
     if (!recorded) throw new Error("Synthetic reward Purchase missing");
     expect(recorded.statedTotal).toBe(19657n);
     const lines = await database
@@ -236,20 +232,20 @@ describe("accepted source financial reconciliation", () => {
       externalKey: "synthetic:workshop:order",
     });
     const database = getDb(ctx.db);
-    const accepted = await getRelationalDb(database).query.purchase.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(purchase.orderId, candidate.orderId!)),
-      },
-    });
+    const [accepted] = await database
+      .select()
+      .from(purchase)
+      .where(eq(purchase.orderId, candidate.orderId!))
+      .limit(1);
     if (!accepted) throw new Error("Synthetic accepted Purchase missing");
     const state = async () => ({
-      purchase: await getRelationalDb(database).query.purchase.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(purchase.id, accepted.id)),
-        },
-      }),
+      purchase: (
+        await database
+          .select()
+          .from(purchase)
+          .where(eq(purchase.id, accepted.id))
+          .limit(1)
+      )[0],
       source: await database.select().from(importSourceClaim),
       orders: await database.select().from(importSourceOrder),
       payments: await database.select().from(purchasePaymentEvidence),
@@ -1198,17 +1194,11 @@ describe("accepted source financial reconciliation", () => {
     expect(
       association.originalOrder?.extraction.candidate?.printedGrandTotal,
     ).toBe(45);
-    const observation = await getRelationalDb(
-      database,
-    ).query.sourceOrderObservation.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            eq(sourceOrderObservation.id, association.acceptedObservationId!),
-          ),
-      },
-    });
+    const [observation] = await database
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, association.acceptedObservationId!))
+      .limit(1);
     expect(observation?.checksum).toBe("9".repeat(64));
     expect(after.expenses[0]!.cost).toBe(50);
   });

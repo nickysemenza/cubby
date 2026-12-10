@@ -4,14 +4,12 @@ import type {
   ProductId,
 } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
+import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry } from "~/server/db/schema";
 import { createInventoryEntry } from "~/server/domains/inventory/repo/crud";
 import {
@@ -74,20 +72,16 @@ describe("inventory ownership through product and ledger-party merges", () => {
     );
 
   const liveRows = async (productId: ProductId) =>
-    await getRelationalDb(ctx.db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(inventoryEntry.productId, productId),
-              notDeleted(inventoryEntry),
-            ),
-          ),
-      },
-      orderBy: (table: PgTable) =>
-        [inventoryEntry.id].flat().map((value) => relationalSql(table, value)),
-    });
+    await getDb(ctx.db)
+      .select()
+      .from(inventoryEntry)
+      .where(
+        and(
+          eq(inventoryEntry.productId, productId),
+          notDeleted(inventoryEntry),
+        ),
+      )
+      .orderBy(inventoryEntry.id);
 
   it("folds product inventory only when location, placement, and raw owner are compatible", async () => {
     const [owner, { keeper, loser, location }] = await Promise.all([

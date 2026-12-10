@@ -1,5 +1,3 @@
-import type { PgTable } from "drizzle-orm/pg-core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { fileURLToPath } from "node:url";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { operationCall } from "./support/operation";
@@ -9,7 +7,6 @@ import { eq } from "drizzle-orm";
 import type { TestHarness } from "wrangler";
 import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
-import { getRelationalDb } from "~/server/db/relational";
 import { createEvidenceHarnessContext } from "./fixtures/core";
 import { seedPhotoGroupReviewRun } from "./fixtures/photos";
 import {
@@ -168,31 +165,23 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
   await expect(
     page.getByText("Completed", { exact: true }).first(),
   ).toBeVisible({ timeout: 10_000 });
-  const savedProduct = await getRelationalDb(db).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(schema.product.name, correctedName)),
-    },
-  });
+  const [savedProduct] = await getDb(db)
+    .select()
+    .from(schema.product)
+    .where(eq(schema.product.name, correctedName))
+    .limit(1);
   expect(savedProduct).toBeDefined();
   expect(
-    await getRelationalDb(db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            eq(schema.inventoryEntry.productId, savedProduct!.id),
-          ),
-      },
-    }),
+    await getDb(db)
+      .select()
+      .from(schema.inventoryEntry)
+      .where(eq(schema.inventoryEntry.productId, savedProduct!.id)),
   ).toMatchObject([{ amountValue: 2, amountUnit: "each" }]);
   expect(
-    await getRelationalDb(db).query.product.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(schema.product.name, g2Name)),
-      },
-    }),
+    await getDb(db)
+      .select()
+      .from(schema.product)
+      .where(eq(schema.product.name, g2Name)),
   ).toEqual([]);
 });
 
@@ -214,12 +203,10 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
     stock.products[0]!.id,
   );
   const stockRows = () =>
-    getRelationalDb(db).query.inventoryEntry.findMany({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(schema.inventoryEntry.productId, productId)),
-      },
-    });
+    db
+      .select()
+      .from(schema.inventoryEntry)
+      .where(eq(schema.inventoryEntry.productId, productId));
   const before = await stockRows();
   expect(before).toHaveLength(1);
   expect(before[0]).toMatchObject({ amountValue: 2, amountUnit: "each" });
@@ -323,12 +310,11 @@ test("a member creates a Product from own item and label photos without an impor
   await expect(editor).not.toBeVisible({ timeout: 15_000 });
 
   const { db } = await createEvidenceHarnessContext(page);
-  const saved = await getRelationalDb(db).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(schema.product.name, name)),
-    },
-  });
+  const [saved] = await getDb(db)
+    .select()
+    .from(schema.product)
+    .where(eq(schema.product.name, name))
+    .limit(1);
   expect(saved).toBeDefined();
   await gotoAuthenticatedPage(page, `/products/${saved!.shortcode}#images`);
   await expect(

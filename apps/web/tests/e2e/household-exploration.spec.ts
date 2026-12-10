@@ -1,9 +1,6 @@
-import type { PgTable } from "drizzle-orm/pg-core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { eq } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
-import { getRelationalDb } from "~/server/db/relational";
 import { getFixtureDb } from "./fixtures/core";
 import {
   gotoAuthenticatedPage,
@@ -23,21 +20,16 @@ test("connected household supports wardrobe screenshots and garden exploration",
   page,
 }, testInfo) => {
   const db = getDb(getFixtureDb());
-  const shirt = await getRelationalDb(db).query.product.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          eq(schema.product.name, "Cedar Cotton Field Shirt"),
-        ),
-    },
-  });
-  const garden = await getRelationalDb(db).query.location.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(table, eq(schema.location.name, "Cedar Raised Beds")),
-    },
-  });
+  const [shirt] = await db
+    .select()
+    .from(schema.product)
+    .where(eq(schema.product.name, "Cedar Cotton Field Shirt"))
+    .limit(1);
+  const [garden] = await db
+    .select()
+    .from(schema.location)
+    .where(eq(schema.location.name, "Cedar Raised Beds"))
+    .limit(1);
   if (!shirt || !garden)
     throw new Error("Shared exploration household is missing curated records");
   await gotoAuthenticatedPage(page, `/products/${shirt.shortcode}`);

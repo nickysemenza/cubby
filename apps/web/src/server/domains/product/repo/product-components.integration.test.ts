@@ -9,14 +9,11 @@ import type { ProductId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { and, eq } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { entityLink, image, product } from "~/server/db/schema";
 import { attachPurchaseProducts } from "~/server/domains/purchase/repo/purchase-products";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -315,18 +312,15 @@ describe("product ⟷ product component links (kit composition)", () => {
         ctx.actor,
       );
 
-      const before = await getRelationalDb(ctx.db).query.entityLink.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                eq(entityLink.fromEntityId, kit.entityId),
-                ofLinkKind("productComponent"),
-              ),
-            ),
-        },
-      });
+      const before = await getDb(ctx.db)
+        .select()
+        .from(entityLink)
+        .where(
+          and(
+            eq(entityLink.fromEntityId, kit.entityId),
+            ofLinkKind("productComponent"),
+          ),
+        );
       expect(before).toHaveLength(2);
 
       await expect(
@@ -334,18 +328,15 @@ describe("product ⟷ product component links (kit composition)", () => {
       ).resolves.toMatchObject({ detachedImageKeys: [] });
 
       // The component rows are soft-deleted along with the kit...
-      const after = await getRelationalDb(ctx.db).query.entityLink.findMany({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                eq(entityLink.fromEntityId, kit.entityId),
-                ofLinkKind("productComponent"),
-              ),
-            ),
-        },
-      });
+      const after = await getDb(ctx.db)
+        .select()
+        .from(entityLink)
+        .where(
+          and(
+            eq(entityLink.fromEntityId, kit.entityId),
+            ofLinkKind("productComponent"),
+          ),
+        );
       for (const row of after) {
         expect(row.deletedAt).not.toBeNull();
       }
@@ -355,18 +346,18 @@ describe("product ⟷ product component links (kit composition)", () => {
       // composition edge cascades, it does not retain, and it must never
       // reach past the join row to the parts it names.
       const [liveA, liveB] = await Promise.all([
-        getRelationalDb(ctx.db).query.product.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(product.id, partA.entityId)),
-          },
-        }),
-        getRelationalDb(ctx.db).query.product.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(table, eq(product.id, partB.entityId)),
-          },
-        }),
+        getDb(ctx.db)
+          .select()
+          .from(product)
+          .where(eq(product.id, partA.entityId))
+          .limit(1)
+          .then((rows) => rows[0]),
+        getDb(ctx.db)
+          .select()
+          .from(product)
+          .where(eq(product.id, partB.entityId))
+          .limit(1)
+          .then((rows) => rows[0]),
       ]);
       expect(liveA?.deletedAt).toBeNull();
       expect(liveB?.deletedAt).toBeNull();

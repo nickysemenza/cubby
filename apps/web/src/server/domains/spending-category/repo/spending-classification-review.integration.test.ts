@@ -1,6 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { fromAny } from "@total-typescript/shoehorn";
-import { sql } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
 import { createEntity } from "tooling/factories/create";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -10,9 +10,8 @@ import { describe, expect, it } from "vitest";
 
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { unwrapDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
+import { unwrapDb, getDb } from "~/server/db/helpers/core";
+import { productCategory as productCategoryTable } from "~/server/db/schema";
 import { effectiveExpenseSpendingCategorySql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { findOrCreateVendor } from "~/server/domains/vendor/repo/vendor";
@@ -369,12 +368,11 @@ describe("reviewed spending classification", () => {
   });
 
   it("refuses taxonomy changes that would change Food allocation semantics", async () => {
-    const food = await getRelationalDb(ctx.db).query.productCategory.findFirst({
-      where: {
-        RAW: (category, { eq }) =>
-          relationalSql(category, eq(category.feature, "food")),
-      },
-    });
+    const [food] = await getDb(ctx.db)
+      .select()
+      .from(productCategoryTable)
+      .where(eq(productCategoryTable.feature, "food"))
+      .limit(1);
     if (!food) throw new Error("Missing synthetic Food feature root");
     const tools = await insertWithShortcode(ctx.db, "productCategory", {
       name: "Fixture tools root",

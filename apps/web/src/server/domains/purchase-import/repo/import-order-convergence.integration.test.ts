@@ -4,7 +4,6 @@ import { financialBookingInput } from "@cubby/schemas/financial-booking";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { and, eq, isNull } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { buildEntity } from "tooling/factories/build";
 import {
   buildKernelContext,
@@ -31,8 +30,6 @@ import type { Database } from "~/server/db";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { emailScaffold } from "~/server/domains/email/repo/email";
 import { currentMemberLedgerParty } from "~/server/domains/ledger-party/repo/current-member-party";
 import { setMemberLoginParty } from "~/server/domains/ledger-party/repo/member-login";
@@ -391,14 +388,11 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       }),
       actor,
     );
-    const account = await getRelationalDb(
-      database,
-    ).query.financialAccount.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(schema.financialAccount.id, cardId)),
-      },
-    });
+    const [account] = await database
+      .select()
+      .from(schema.financialAccount)
+      .where(eq(schema.financialAccount.id, cardId))
+      .limit(1);
     const evidence = recorded.batchId
       ? (
           await database
@@ -419,20 +413,16 @@ async function createConvergenceHarness(ctx: TestDbContext) {
       },
       actor,
     );
-    let transaction = await getRelationalDb(
-      database,
-    ).query.financialTransaction.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(schema.financialTransaction.accountId, cardId),
-              notDeleted(schema.financialTransaction),
-            ),
-          ),
-      },
-    });
+    let [transaction] = await database
+      .select()
+      .from(schema.financialTransaction)
+      .where(
+        and(
+          eq(schema.financialTransaction.accountId, cardId),
+          notDeleted(schema.financialTransaction),
+        ),
+      )
+      .limit(1);
     if (!transaction) {
       await executeEntity(kernel, {
         action: "create",
@@ -448,36 +438,34 @@ async function createConvergenceHarness(ctx: TestDbContext) {
           sourceRefs: [{ source, externalId: evidence.chargeKey }],
         }),
       });
-      transaction = await getRelationalDb(
-        database,
-      ).query.financialTransaction.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(
-              table,
-              and(
-                eq(schema.financialTransaction.accountId, cardId),
-                notDeleted(schema.financialTransaction),
-              ),
+      transaction = (
+        await database
+          .select()
+          .from(schema.financialTransaction)
+          .where(
+            and(
+              eq(schema.financialTransaction.accountId, cardId),
+              notDeleted(schema.financialTransaction),
             ),
-        },
-      });
+          )
+          .limit(1)
+      )[0];
     }
     if (!transaction) throw new Error("Imported statement transaction missing");
     const receipt = retailerDone
-      ? await getRelationalDb(database).query.purchase.findFirst({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                and(
-                  eq(schema.purchase.vendorId, vendorId),
-                  eq(schema.purchase.orderId, orderId),
-                  notDeleted(schema.purchase),
-                ),
+      ? (
+          await database
+            .select()
+            .from(schema.purchase)
+            .where(
+              and(
+                eq(schema.purchase.vendorId, vendorId),
+                eq(schema.purchase.orderId, orderId),
+                notDeleted(schema.purchase),
               ),
-          },
-        })
+            )
+            .limit(1)
+        )[0]
       : undefined;
     if (retailerDone && !receipt)
       throw new Error("Reviewed retailer Purchase missing");

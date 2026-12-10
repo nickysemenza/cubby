@@ -3,15 +3,14 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { expenseChargeContextOut } from "@cubby/schemas/project";
 import { purchaseUpdateData } from "@cubby/schemas/purchase";
 import { nullableWholeCentToMinor } from "@cubby/shared";
-import { eq } from "drizzle-orm";
+import { eq, asc } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
-import { purchase } from "~/server/db/schema";
+import { getDb } from "~/server/db/helpers/core";
+import { purchase, expense } from "~/server/db/schema";
 import { expenseHandlers } from "~/server/domains/expense/operations/expense.server";
 import { readExpense, updateExpense } from "~/server/domains/expense/repo/crud";
 import { resolveDraftExpenseFields } from "~/server/domains/expense/repo/expense-inheritance";
@@ -233,11 +232,13 @@ describe("purchase inheritance lifecycle", () => {
       expectedInherited,
     );
     expect(
-      await getRelationalDb(ctx.db).query.expense.findFirst({
-        where: {
-          RAW: (row, { eq }) => relationalSql(row, eq(row.id, item.id)),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(expense)
+          .where(eq(expense.id, item.id))
+          .limit(1)
+      )[0],
     ).toMatchObject({ spendingCategoryId: null });
     await updatePurchase(
       ctx.db,
@@ -341,9 +342,7 @@ describe("purchase inheritance lifecycle", () => {
       trade: null,
     });
     const readStored = () =>
-      getRelationalDb(ctx.db).query.expense.findMany({
-        orderBy: (row, { asc }) => [asc(row.id)],
-      });
+      getDb(ctx.db).select().from(expense).orderBy(asc(expense.id));
     const before = await readStored();
     const request = () => ({
       principal: systemPrincipal(buildKernelContext(ctx.db, ctx.actor.userId)),
@@ -607,11 +606,13 @@ describe("purchase inheritance lifecycle", () => {
       purchaseId: keeper.shortcode,
     });
     expect(
-      await getRelationalDb(ctx.db).query.purchase.findFirst({
-        where: {
-          RAW: (table, { eq }) => relationalSql(table, eq(table.id, keeper.id)),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(purchase)
+          .where(eq(purchase.id, keeper.id))
+          .limit(1)
+      )[0],
     ).toMatchObject({ defaultProjectId: second.id });
   });
 
@@ -749,11 +750,13 @@ describe("purchase inheritance lifecycle", () => {
       ),
     ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
     expect(
-      await getRelationalDb(ctx.db).query.purchase.findFirst({
-        where: {
-          RAW: (table, { eq }) => relationalSql(table, eq(table.id, keeper.id)),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(purchase)
+          .where(eq(purchase.id, keeper.id))
+          .limit(1)
+      )[0],
     ).toMatchObject({ deletedAt: null });
   });
 });

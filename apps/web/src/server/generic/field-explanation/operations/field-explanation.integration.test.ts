@@ -4,7 +4,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { itemizationExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import type { VendorSpendingProfile } from "@cubby/schemas/spending-classification";
 import { moneyToMinor } from "@cubby/shared";
-import { sql } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -12,9 +12,8 @@ import { describe, expect, it } from "vitest";
 
 import { setFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { unwrapDb } from "~/server/db/helpers/core";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
+import { unwrapDb, getDb } from "~/server/db/helpers/core";
+import { expense } from "~/server/db/schema";
 import { updateExpense } from "~/server/domains/expense/repo/crud";
 import { expenseSpendingCategoryResolutionSql } from "~/server/domains/expense/repo/expense-category-resolution";
 import { updateBankTransactionsWhere } from "~/server/domains/financial-transaction/repo/bank.fixtures";
@@ -398,13 +397,13 @@ describe("derived field explanations against canonical records", () => {
     expect(fieldValueOf(refreshed.envelope)).toBe("plumbing");
     expect(refreshed.resolutionEvidence?.outcome).toBe("resolved");
     expect(
-      await getRelationalDb(ctx.db).query.expense.findFirst({
-        where: {
-          RAW: (expense, { eq }) =>
-            relationalSql(expense, eq(expense.id, first.id)),
-        },
-        columns: { trade: true },
-      }),
+      (
+        await getDb(ctx.db)
+          .select({ trade: expense.trade })
+          .from(expense)
+          .where(eq(expense.id, first.id))
+          .limit(1)
+      )[0],
     ).toEqual({ trade: null });
   });
 

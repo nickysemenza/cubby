@@ -82,9 +82,7 @@ import {
 } from "~/server/db/entity-incoming-edges";
 import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { acquireMoneyLock } from "~/server/db/money-lock";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   financialTransaction,
   purchase,
@@ -974,34 +972,26 @@ async function seedSourceTransactionRecord(db: Database, ids: StagingIds) {
     }),
     TEST_ACTOR,
   );
-  const predecessor = await getRelationalDb(
-    db,
-  ).query.sourceTransactionRecord.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          eq(
-            sourceTransactionRecord.rawDescription,
-            "Synthetic deletion predecessor",
-          ),
-        ),
-    },
-  });
-  const successor = await getRelationalDb(
-    db,
-  ).query.sourceTransactionRecord.findFirst({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          eq(
-            sourceTransactionRecord.rawDescription,
-            "Synthetic deletion successor",
-          ),
-        ),
-    },
-  });
+  const [predecessor] = await getDb(db)
+    .select()
+    .from(sourceTransactionRecord)
+    .where(
+      eq(
+        sourceTransactionRecord.rawDescription,
+        "Synthetic deletion predecessor",
+      ),
+    )
+    .limit(1);
+  const [successor] = await getDb(db)
+    .select()
+    .from(sourceTransactionRecord)
+    .where(
+      eq(
+        sourceTransactionRecord.rawDescription,
+        "Synthetic deletion successor",
+      ),
+    )
+    .limit(1);
   if (!predecessor || !successor)
     throw new Error("Synthetic source record staging failed");
 }
@@ -1093,11 +1083,11 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
     ]);
   }
   if (imageId) {
-    const owner = await getRelationalDb(db).query.run.findFirst({
-      where: {
-        RAW: (table: PgTable) => relationalSql(table, eq(runTable.id, runId)),
-      },
-    });
+    const [owner] = await getDb(db)
+      .select()
+      .from(runTable)
+      .where(eq(runTable.id, runId))
+      .limit(1);
     if (!owner) throw new Error("Delete policy import Run missing");
     const photoRun = await insertWithShortcode(db, "run", {
       purpose: "photo_inventory",
@@ -1162,20 +1152,16 @@ async function seedRunEvidenceRows(
     purchaseId,
   } = ids;
   if (purchaseId) {
-    const imported = await getRelationalDb(db).query.purchase.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(purchase.id, purchaseId)),
-      },
-    });
-    const accepted = await getRelationalDb(
-      db,
-    ).query.importSourceOrder.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(table, eq(importSourceOrder.purchaseId, purchaseId)),
-      },
-    });
+    const [imported] = await getDb(db)
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, purchaseId))
+      .limit(1);
+    const [accepted] = await getDb(db)
+      .select()
+      .from(importSourceOrder)
+      .where(eq(importSourceOrder.purchaseId, purchaseId))
+      .limit(1);
     if (!imported || !accepted)
       throw new Error("Delete policy imported Purchase missing");
     await sourceOrderObservationFixture(db, {

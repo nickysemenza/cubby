@@ -1,6 +1,5 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vitest";
 
@@ -8,9 +7,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountToColumns } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
 import { ingredient, mealFoodEntry } from "~/server/db/schema";
 import { mergeIngredients } from "~/server/domains/ingredient/repo/merge";
 import {
@@ -125,12 +122,12 @@ describe("meal food entry lifecycle", () => {
       ]),
     );
     await expect(
-      getRelationalDb(ctx.db).query.ingredient.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(ingredient.id, lose.id)),
-        },
-      }),
+      getDb(ctx.db)
+        .select()
+        .from(ingredient)
+        .where(eq(ingredient.id, lose.id))
+        .limit(1)
+        .then((rows) => rows[0]),
     ).resolves.toBeUndefined();
   });
 
@@ -169,16 +166,15 @@ describe("meal food entry lifecycle", () => {
       ctx.actor,
     );
 
-    const moved = await getRelationalDb(ctx.db).query.mealFoodEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(eq(mealFoodEntry.id, entry.id), notDeleted(mealFoodEntry)),
-          ),
-      },
-      columns: { productId: true, amountValue: true, amountUnit: true },
-    });
+    const [moved] = await getDb(ctx.db)
+      .select({
+        productId: mealFoodEntry.productId,
+        amountValue: mealFoodEntry.amountValue,
+        amountUnit: mealFoodEntry.amountUnit,
+      })
+      .from(mealFoodEntry)
+      .where(and(eq(mealFoodEntry.id, entry.id), notDeleted(mealFoodEntry)))
+      .limit(1);
     expect(moved).toEqual({
       productId: keep.id,
       amountValue: 42.5,
@@ -214,19 +210,17 @@ describe("meal food entry lifecycle", () => {
     );
     expect(result.mergeSummary.foodEntryEdgesRepointed).toBe(1);
 
-    const moved = await getRelationalDb(ctx.db).query.mealFoodEntry.findFirst({
-      where: {
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            and(
-              eq(mealFoodEntry.id, entry.id),
-              isNull(mealFoodEntry.deletedAt),
-            ),
-          ),
-      },
-      columns: { ledgerPartyId: true, amountValue: true, amountUnit: true },
-    });
+    const [moved] = await getDb(ctx.db)
+      .select({
+        ledgerPartyId: mealFoodEntry.ledgerPartyId,
+        amountValue: mealFoodEntry.amountValue,
+        amountUnit: mealFoodEntry.amountUnit,
+      })
+      .from(mealFoodEntry)
+      .where(
+        and(eq(mealFoodEntry.id, entry.id), isNull(mealFoodEntry.deletedAt)),
+      )
+      .limit(1);
     expect(moved).toEqual({
       ledgerPartyId: keep.id,
       amountValue: 17.25,

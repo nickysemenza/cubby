@@ -5,7 +5,6 @@ import {
   type ImportWriterInput,
 } from "@cubby/schemas/purchase-import";
 import { and, eq, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,8 +13,6 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import {
   entityExternalId,
   expense,
@@ -1121,12 +1118,13 @@ describe("incomplete itemized purchase identity", () => {
       /original.*order|original.*line/i,
     );
     expect(
-      await getRelationalDb(ctx.db).query.product.findFirst({
-        where: {
-          RAW: (table: PgTable) =>
-            relationalSql(table, eq(product.id, item.id)),
-        },
-      }),
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(product)
+          .where(eq(product.id, item.id))
+          .limit(1)
+      )[0],
     ).toMatchObject({ deletedAt: null });
   });
 });
