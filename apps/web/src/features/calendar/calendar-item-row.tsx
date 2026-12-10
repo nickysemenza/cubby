@@ -118,31 +118,6 @@ function CalendarBeneficiaries({
   );
 }
 
-/** A spending record's amount in its money tone, for headers outside the card. */
-function CalendarItemAmount({
-  item,
-  className,
-}: {
-  item: CalendarItem;
-  className?: string;
-}) {
-  const today = useHouseholdToday();
-  if (item.kind !== "expense" && item.kind !== "purchase") return null;
-  const { money } = calendarItemPresentation(item, today).card;
-  if (!money) return null;
-  return (
-    <span
-      className={cn(
-        "shrink-0 font-mono tabular-nums",
-        MONEY_TONE[money.tone],
-        className,
-      )}
-    >
-      {money.text}
-    </span>
-  );
-}
-
 /**
  * One calendar record. The card is at most two lines: mark, title and money;
  * then any record gap, else context or detail, with the record's people. The row is the same record on one
@@ -265,11 +240,16 @@ function CalendarItemPresentation({
         <span className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[13px] text-muted-foreground">
           {card.gap ? (
             <span
-              className="flex min-w-0 flex-1 items-center gap-0.5 text-warning-ink"
-              title={card.gap}
+              className="flex min-w-0 flex-1 items-center gap-1"
+              title={[card.gap, secondary].filter(Boolean).join(" · ")}
             >
-              <CircleDashedIcon className="size-2.5 shrink-0" aria-hidden />
-              <span className="truncate">{card.gap}</span>
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-warning-ink">
+                <CircleDashedIcon className="size-2.5 shrink-0" aria-hidden />
+                <span>{card.gap}</span>
+              </span>
+              {secondary ? (
+                <span className="min-w-0 truncate">· {secondary}</span>
+              ) : null}
             </span>
           ) : (
             <span
@@ -286,9 +266,6 @@ function CalendarItemPresentation({
   );
 }
 
-const itemMetadata = (item: CalendarItem): string =>
-  calendarItemPresentation(item).metadata;
-
 /** A phone agenda line: the card, a touch target tall. */
 const calendarItemTriggerClassName =
   "flex min-h-11 w-full items-center border-b px-2 py-1.5 text-left outline-none last:border-b-0 hover:bg-well/50 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-0";
@@ -299,8 +276,6 @@ const calendarDayLineClassName =
 
 export {
   calendarDayLineClassName,
-  CalendarItemAmount,
   CalendarItemPresentation,
   calendarItemTriggerClassName,
-  itemMetadata,
 };

@@ -9,7 +9,10 @@ import {
   MEAL_KIND_LABELS,
   MEAL_TYPE_LABELS,
 } from "@cubby/schemas/meal-classification";
-import type { MeasureEstimate } from "@cubby/schemas/nutrition";
+import {
+  hasKnownEstimate,
+  type MeasureEstimate,
+} from "@cubby/schemas/nutrition";
 import { TRADE_LABELS, type Trade } from "@cubby/schemas/project";
 import {
   PROJECT_STATUS_LABELS,
@@ -35,10 +38,8 @@ import {
   taskCaptureRequest,
 } from "~/entity/editing/editor-requests";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
-import type { EntityEditIntent } from "~/entity/editing/intent-types";
-import type { EditableEntity, EntityEditRecord } from "~/entity/editing/types";
 import { formatCurrency } from "~/lib/number-format";
-import { formatEstimate } from "~/lib/nutrition-format";
+import { compactEstimateText } from "~/lib/nutrition-format";
 import { parsePlainDate } from "~/lib/plain-date";
 
 import { mealTypeIcon } from "../meal/meal-options";
@@ -50,18 +51,6 @@ import { KIND_ICONS } from "./calendar-icons";
 import { itemSpanLabel } from "./calendar-span";
 
 type ItemOf<K extends CalendarItemKind> = Extract<CalendarItem, { kind: K }>;
-type CalendarEditDescriptor =
-  | {
-      mode: "editable";
-      entity: EditableEntity;
-      intent: EntityEditIntent<"meal" | "task" | "expense", "update">;
-      record: EntityEditRecord;
-    }
-  | {
-      mode: "read-only";
-      entity: EditableEntity;
-      reason: string;
-    };
 
 /** How an amount reads: planned spend in warning ink, overdue planned in destructive, refunds positive. */
 type CalendarMoneyTone =
@@ -102,7 +91,6 @@ type CalendarKindSpec<K extends CalendarItemKind> = {
   // never called with one in practice.
   create?: (date?: string) => EntityEditDialogRequest;
   card: (item: ItemOf<K>, today: string) => CalendarCardLines;
-  edit: (item: ItemOf<K>) => CalendarEditDescriptor;
   event: (
     item: ItemOf<K>,
     today: string,
@@ -193,22 +181,24 @@ const STATUS_MARKS = {
   done: CheckCircleIcon,
 } satisfies Record<TaskStatus | ProjectStatus, Icon>;
 
-const estimateText = (estimate: MeasureEstimate, unit: "kcal" | "cost") =>
-  estimate.status === "unavailable" || estimate.status === "pending"
-    ? null
-    : unit === "kcal"
-      ? formatEstimate(estimate, "kcal", "kcal")
-      : formatEstimate(estimate, "cost");
+/** Compact trailing cost figure for calendar rows — never long prose that crushes titles. */
+const compactCostEstimate = (estimate: MeasureEstimate): string | null => {
+  if (!hasKnownEstimate(estimate)) return null;
+  const amount = formatCurrency(estimate.lower);
+  return estimate.status === "partial" ? `~${amount}` : amount;
+};
+
+const compactKcalEstimate = (estimate: MeasureEstimate): string | null =>
+  hasKnownEstimate(estimate)
+    ? `${compactEstimateText(estimate, "kcal")} kcal`
+    : null;
 
 function qualityGap(item: ItemOf<"meal">): string | null {
   const gaps =
     dataQuality.safeParse(fieldValueOf(item.source.fields.dataQuality)).data
       ?.gaps ?? [];
-  const [first] = gaps;
-  if (!first) return null;
-  return gaps.length > 1
-    ? `${first.message} +${gaps.length - 1}`
-    : first.message;
+  if (gaps.length === 0) return null;
+  return `${gaps.length} missing`;
 }
 
 const calendarKindRegistry = {
@@ -217,7 +207,7 @@ const calendarKindRegistry = {
     card: (item) => {
       const mealType = fieldValueOf(item.source.fields.mealType);
       const mealKind = fieldValueOf(item.source.fields.mealKind);
-      const cost = estimateText(item.mealTotals.cost, "cost");
+      const cost = compactCostEstimate(item.mealTotals.cost);
       const title = item.title.trim().toLowerCase();
       return {
         mark: mealTypeIcon(mealType),
@@ -226,7 +216,7 @@ const calendarKindRegistry = {
         context: join([
           mealType ? MEAL_TYPE_LABELS[mealType] : null,
           mealKind && mealKind !== "cooked" ? MEAL_KIND_LABELS[mealKind] : null,
-          estimateText(item.mealTotals.kcal, "kcal"),
+          compactKcalEstimate(item.mealTotals.kcal),
         ]),
         detail:
           (fieldValueOf(item.source.fields.recipeNames) ?? [])
@@ -235,21 +225,6 @@ const calendarKindRegistry = {
         gap: qualityGap(item),
       };
     },
-    edit: (item) =>
-      item.source.fields.mealType.current.controls.kind === "editable" &&
-      item.source.fields.mealKind.current.controls.kind === "editable"
-        ? {
-            mode: "editable",
-            entity: "meal",
-            intent: "calendar",
-            record: item.source,
-          }
-        : {
-            mode: "read-only",
-            entity: "meal",
-            reason:
-              "This meal's current fields cannot be edited from the calendar.",
-          },
     event: () => ({ color: "var(--brand-domain-cook)", priority: 10 }),
   },
   task: {
@@ -269,17 +244,6 @@ const calendarKindRegistry = {
         item.subjectProductName,
       ]),
       gap: null,
-    }),
-    edit: (item) => ({
-      mode: "editable",
-      entity: "task",
-      intent: "schedule",
-      record: {
-        id: item.id,
-        name: item.title,
-        status: item.status,
-        due: item.due,
-      },
     }),
     event: (item) => ({
       color: "var(--brand-domain-plan)",
@@ -312,26 +276,6 @@ const calendarKindRegistry = {
         gap: null,
       };
     },
-    edit: (item) =>
-      item.future
-        ? {
-            mode: "editable",
-            entity: "expense",
-            intent: "planned",
-            record: {
-              id: item.id,
-              name: item.title,
-              date: item.startDate,
-              cost: item.cost,
-              future: true,
-            },
-          }
-        : {
-            mode: "read-only",
-            entity: "expense",
-            reason:
-              "Recorded expenses stay read-only in the calendar. Open the full expense to make ledger changes.",
-          },
     event: (item, today) => {
       const planned = plannedState(item, today);
       return {
@@ -389,12 +333,6 @@ const calendarKindRegistry = {
         gap: null,
       };
     },
-    edit: (_item) => ({
-      mode: "read-only",
-      entity: "purchase",
-      reason:
-        "Open the full purchase to review its evidence and edit its spending lines.",
-    }),
     event: (item) => ({
       color: "var(--brand-domain-purchases)",
       priority: spendingPriority(item.cost),
@@ -416,12 +354,6 @@ const calendarKindRegistry = {
       detail: itemSpanLabel(item, today || undefined),
       gap: null,
     }),
-    edit: (_item) => ({
-      mode: "read-only",
-      entity: "project",
-      reason:
-        "Project dates are derived from its work and spending. Edit the full project to change its record.",
-    }),
     event: () => ({ color: "var(--brand-domain-plan)", priority: 100 }),
   },
   planting: {
@@ -438,12 +370,28 @@ const calendarKindRegistry = {
       detail: item.plannedWindow ? `Window ${item.plannedWindow}` : null,
       gap: null,
     }),
-    edit: (_item) => ({
-      mode: "read-only",
-      entity: "planting",
-      reason: "Planting dates are edited from the planting.",
-    }),
     event: () => ({ color: "var(--brand-domain-garden)", priority: 10 }),
+  },
+  shipment: {
+    card: (item) => ({
+      mark: KIND_ICONS.shipment,
+      image: true,
+      money:
+        item.stage === "delivered"
+          ? { text: "Delivered", tone: "positive" }
+          : { text: "ETA", tone: "muted" },
+      context: join([
+        item.carrierName,
+        item.stage === "eta" ? item.statusLabel : null,
+      ]),
+      detail: item.trackingNumber,
+      gap: null,
+    }),
+    event: (item) => ({
+      color: "var(--brand-domain-purchases)",
+      dashed: item.stage === "eta",
+      priority: 15,
+    }),
   },
 } satisfies {
   [K in CalendarItemKind]: CalendarKindSpec<K>;
@@ -503,25 +451,12 @@ function calendarItemPresentation(item: CalendarItem, today = "") {
         calendarKindRegistry.planting,
         today,
       );
-  }
-}
-
-function calendarItemEditDescriptor(
-  item: CalendarItem,
-): CalendarEditDescriptor {
-  switch (item.kind) {
-    case "meal":
-      return calendarKindRegistry.meal.edit(item);
-    case "task":
-      return calendarKindRegistry.task.edit(item);
-    case "expense":
-      return calendarKindRegistry.expense.edit(item);
-    case "purchase":
-      return calendarKindRegistry.purchase.edit(item);
-    case "project":
-      return calendarKindRegistry.project.edit(item);
-    case "planting":
-      return calendarKindRegistry.planting.edit(item);
+    case "shipment":
+      return calendarItemPresentationFor(
+        item,
+        calendarKindRegistry.shipment,
+        today,
+      );
   }
 }
 
@@ -534,7 +469,7 @@ function calendarItemCreateRequest(kind: CalendarItemKind, date?: string) {
   };
   if (!create) {
     // Callers only ever pass a kind from a creatable-kind list (e.g.
-    // `CREATE_KINDS` in unified-calendar.tsx) — reaching here is a caller bug,
+    // `CREATE_KINDS` in calendar-day-panel.tsx) — reaching here is a caller bug,
     // not a state a user action can trigger.
     throw new Error(`Calendar kind "${kind}" has no creation flow.`);
   }
@@ -542,8 +477,4 @@ function calendarItemCreateRequest(kind: CalendarItemKind, date?: string) {
 }
 
 export type { CalendarMoneyTone };
-export {
-  calendarItemCreateRequest,
-  calendarItemEditDescriptor,
-  calendarItemPresentation,
-};
+export { calendarItemCreateRequest, calendarItemPresentation };

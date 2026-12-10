@@ -715,7 +715,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         description:
           "The non-USD ISO-4217 code the expense line was stated in; null for USD.",
-        control: { kind: "text", placeholder: "EUR" },
+        control: { kind: "text", width: "half", placeholder: "EUR" },
         display: { columnGroup: "Booking", listHidden: true, width: "sm" },
         validation: defaultVal(foreignCurrencyCode.nullable(), null),
       },
@@ -726,7 +726,7 @@ export const { definition, readSchemas } = defineEntityModel({
         label: "Source cost",
         description:
           "The line's cost in the source currency's ISO-4217 minor units (cents for EUR, yen for JPY).",
-        control: { kind: "number" },
+        control: { kind: "number", width: "half" },
         display: { columnGroup: "Booking", listHidden: true, width: "sm" },
         validation: defaultVal(sourceMinorAmount.nullable(), null),
       },
@@ -782,6 +782,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
+          width: "half",
           options: selectControlOptions.expenseLineBasis,
         },
         display: { columnGroup: "Booking", listHidden: true, width: "md" },
@@ -798,6 +799,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
+          width: "half",
           options: selectControlOptions.costType,
           suggest: {
             basis: ["name", "productId", "vendor"],
@@ -1044,6 +1046,7 @@ Rules:
         control: {
           kind: "specialized",
           renderer: "vendor-name",
+          width: "half",
           suggest: {
             basis: ["name", "notes", "orderId"],
             backedBy: [
@@ -1071,7 +1074,7 @@ Rules:
         semanticRole: "externalIdentifier",
         kind: "text",
         nullable: true,
-        control: { kind: "text" },
+        control: { kind: "text", width: "half" },
         display: {
           readFields: ["vendor", "orderUrl"],
           columnGroup: "Links",

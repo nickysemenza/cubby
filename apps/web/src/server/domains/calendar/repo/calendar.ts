@@ -6,6 +6,7 @@ import {
   calendarProjectSource,
   calendarPurchaseSource,
   calendarPlantingSource,
+  calendarShipmentSource,
   rawCalendarMealSource,
   rawCalendarTaskSource,
   rawCalendarExpenseSource,
@@ -73,6 +74,7 @@ import {
   product,
   productCategory,
   project,
+  shipment,
   spendingCategory,
   task,
 } from "~/server/db/schema";
@@ -92,6 +94,7 @@ import { projectScaffold } from "~/server/domains/project/repo/lookup";
 import "~/server/domains/purchase/repo/purchase";
 import { loadProjectDateWindows } from "~/server/domains/project/repo/subtree";
 import { loadPurchaseSpending } from "~/server/domains/purchase/repo/purchase-spending";
+import { shipmentScaffold } from "~/server/domains/shipment/repo/entity-repository";
 import { readTasksByIds } from "~/server/domains/task/repo/crud";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 import { taskScaffold } from "~/server/domains/task/repo/lookup";
@@ -105,6 +108,7 @@ import {
   loadSchedulePlantingIds,
   mapPlantingItems,
 } from "./calendar-plantings";
+import { loadCalendarShipmentItems } from "./calendar-shipments";
 
 const NO_MEALS: MeasureEstimate = { status: "unavailable", reason: "empty" };
 
@@ -121,8 +125,9 @@ const itemOrder = {
   task: 1,
   planting: 2,
   meal: 3,
-  expense: 4,
-  purchase: 4,
+  shipment: 4,
+  expense: 5,
+  purchase: 5,
 } as const satisfies Record<CalendarItem["kind"], number>;
 
 /** How an unnamed meal names itself: its slot, or the generic fallback. */
@@ -137,16 +142,26 @@ const mealSlotDelta = (a: CalendarItem, b: CalendarItem): number =>
       mealTypeRank(fieldValueOf(b.source.fields.mealType))
     : 0;
 
-const sourceTables = { meal, task, spending: expense, project, planting };
+const sourceTables = {
+  meal,
+  task,
+  spending: expense,
+  project,
+  planting,
+  shipment,
+};
 const sourceScaffolds = {
   meal: mealScaffold,
   task: taskScaffold,
   spending: expenseScaffold,
   project: projectScaffold,
   planting: plantingScaffold,
+  shipment: shipmentScaffold,
 } satisfies Record<
   CalendarSourceKind,
-  NestedListScaffold<"meal" | "task" | "expense" | "project" | "planting">
+  NestedListScaffold<
+    "meal" | "task" | "expense" | "project" | "planting" | "shipment"
+  >
 >;
 
 /** Use the source's prepared list population, including derived fields and
@@ -678,6 +693,7 @@ async function getCalendarItems(
     purchaseItems,
     projectRows,
     plantingRows,
+    shipmentItems,
     projectDates,
   ] = await Promise.all([
     loadCalendarMeals(db, input, endInclusive, page),
@@ -688,6 +704,16 @@ async function getCalendarItems(
     calendarSourceWhere(db, input, "planting").then((condition) =>
       loadCalendarPlantings(db, input, endInclusive, condition, page),
     ),
+    wants("shipment")
+      ? (Object.values(input.filters?.shipment ?? {}).some(
+          (value) => value !== undefined,
+        )
+          ? calendarSourceWhere(db, input, "shipment")
+          : Promise.resolve(undefined)
+        ).then((condition) =>
+          loadCalendarShipmentItems(db, input, endInclusive, condition),
+        )
+      : Promise.resolve([]),
     // The date fold stays WHOLE-TREE on purpose. `aggregateSubtreeDates`
     // folds a parent's window up from its descendants, so scoping the fold to
     // the filtered set would make a filtered-in parent lose the window its
@@ -712,6 +738,7 @@ async function getCalendarItems(
     ...purchaseItems,
     ...projectItems,
     ...mapPlantingItems(plantingRows, input),
+    ...shipmentItems,
   ];
   const spendingLineCodes = [
     ...new Set(
@@ -766,6 +793,7 @@ async function getCalendarItems(
     purchase: calendarPurchaseSource,
     project: calendarProjectSource,
     planting: calendarPlantingSource,
+    shipment: calendarShipmentSource,
   };
   const sources = await publicFieldEnvelopeBatch({
     db,

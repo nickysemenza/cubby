@@ -2,13 +2,13 @@ import { calendarItemKey, type CalendarItem } from "@cubby/schemas/calendar";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { cn } from "cn";
 import { addDays } from "date-fns";
+import { useState } from "react";
 
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import {
   Popover,
   PopoverContent,
-  type PopoverHandle,
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
@@ -43,15 +43,15 @@ export function CalendarOngoingStrip({
   items,
   viewStart,
   today,
-  handle,
+  onInspect,
 }: {
   items: readonly CalendarItem[];
   /** The first painted day, a plain date. */
   viewStart: string;
   today: string;
-  /** The calendar's record inspector; each pill anchors it. */
-  handle: PopoverHandle<CalendarItem>;
+  onInspect: (item: CalendarItem) => void;
 }) {
+  const [moreOpen, setMoreOpen] = useState(false);
   if (items.length === 0) return null;
   const ordered = items
     .map((item) => ({
@@ -77,10 +77,10 @@ export function CalendarOngoingStrip({
       {shown.map(({ item, presentation }) => {
         const Mark = presentation.card.mark;
         return (
-          <PopoverTrigger
+          <button
             key={calendarItemKey(item)}
-            handle={handle}
-            payload={item}
+            type="button"
+            onClick={() => onInspect(item)}
             className={cn(pillClassName, "max-w-64")}
           >
             <Mark
@@ -94,11 +94,11 @@ export function CalendarOngoingStrip({
             <span className="shrink-0 text-muted-foreground">
               {ongoingHint(item, viewStart)}
             </span>
-          </PopoverTrigger>
+          </button>
         );
       })}
       {rest.length > 0 && (
-        <Popover>
+        <Popover open={moreOpen} onOpenChange={setMoreOpen}>
           <PopoverTrigger
             className={cn(pillClassName, "shrink-0 text-muted-foreground")}
             aria-label={`${rest.length} more ongoing`}
@@ -114,17 +114,20 @@ export function CalendarOngoingStrip({
               <PopoverTitle>Ongoing</PopoverTitle>
             </PopoverHeader>
             {rest.map(({ item }) => (
-              <PopoverTrigger
+              <button
                 key={calendarItemKey(item)}
-                handle={handle}
-                payload={item}
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onInspect(item);
+                }}
                 className={cn(calendarDayLineClassName, "gap-2")}
               >
                 <CalendarItemPresentation item={item} variant="row" />
                 <span className="shrink-0 text-muted-foreground">
                   {ongoingHint(item, viewStart)}
                 </span>
-              </PopoverTrigger>
+              </button>
             ))}
           </PopoverContent>
         </Popover>

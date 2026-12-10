@@ -309,6 +309,7 @@ export const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           control: {
             kind: "select",
+            width: "half",
             placeholder: "Which meal of the day?",
             options: selectControlOptions.mealType,
             suggest: {
@@ -349,6 +350,7 @@ Rules:
           kind: "enum",
           control: {
             kind: "select",
+            width: "half",
             options: selectControlOptions.mealKind,
             suggest: {
               basis: ["name"],

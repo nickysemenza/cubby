@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -136,6 +136,111 @@ export function deriveEffectiveDeliveryStatus(
 const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
   WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
+
+export type CalendarShipmentDateRow = {
+  id: string;
+  shortcode: string;
+  stage: "delivered" | "eta";
+  date: string;
+  status: ShipmentDeliveryStatus;
+};
+
+const calendarStateRow = stateRow.extend({
+  deliveredDay: z.string().nullable(),
+});
+
+/**
+ * Shipments whose delivery date (when delivered) or active forecast ETA
+ * (when still in transit) falls inside `[startDate, endInclusive]`.
+ */
+export async function loadCalendarShipmentDates(
+  db: Database | DrizzleTransaction,
+  startDate: string,
+  endInclusive: string,
+  sourceCondition?: SQL,
+): Promise<CalendarShipmentDateRow[]> {
+  const rows = await getDb(db).execute(
+    sql`SELECT "Shipment".id::text AS id, "Shipment".shortcode, "Shipment"."purchaseId"::text AS "purchaseId", "Shipment"."trackingNumber",
+      (("Shipment"."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date::text AS "createdDay",
+      t."latestKind",
+      t."lastEventDay"::text AS "lastEventDay",
+      t."deliveredDay"::text AS "deliveredDay",
+      t."etaDay"::text AS "etaDay",
+      t.delivered,
+      t.closed
+    FROM "Shipment"
+    CROSS JOIN LATERAL (
+      SELECT (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,
+        CASE e.kind
+          WHEN ${shipmentEventKind.enum.delivered} THEN 8
+          WHEN ${shipmentEventKind.enum.out_for_delivery} THEN 7
+          WHEN ${shipmentEventKind.enum.exception} THEN 6
+          WHEN ${shipmentEventKind.enum.delayed} THEN 5
+          WHEN ${shipmentEventKind.enum.delivery_attempt} THEN 4
+          WHEN ${shipmentEventKind.enum.in_transit} THEN 3
+          WHEN ${shipmentEventKind.enum.carrier_possession} THEN 2
+          WHEN ${shipmentEventKind.enum.vendor_shipped} THEN 1
+          WHEN ${shipmentEventKind.enum.label_created} THEN 0
+          ELSE -1
+        END DESC,
+        e."lastSeenAt" DESC, e.id) FILTER (WHERE NOT e.forecast))[1] AS "latestKind",
+        max(e.day) FILTER (WHERE NOT e.forecast) AS "lastEventDay",
+        max(e.day) FILTER (WHERE NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS "deliveredDay",
+        (array_agg(e.day ORDER BY e."lastSeenAt" DESC, e.id) FILTER (WHERE e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL))[1] AS "etaDay",
+        bool_or(NOT e.forecast AND e.kind = ${shipmentEventKind.enum.delivered}) AS delivered,
+        bool_or(NOT e.forecast AND e.kind IN (${shipmentEventKind.enum.cancelled}, ${shipmentEventKind.enum.returned})) AS closed
+      FROM (
+        SELECT o.id, o."lastSeenAt", o.event->>'kind' AS kind,
+          coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
+          ${eventDay} AS day
+        FROM "ShipmentObservation" o
+        WHERE o."shipmentId" = "Shipment".id AND o."supersededById" IS NULL
+      ) e
+    ) t
+    WHERE ${notDeleted("Shipment")}
+      AND "Shipment".purpose <> ${shipmentPurpose.enum.return}
+      AND EXISTS (
+        SELECT 1 FROM "ShipmentObservation" o
+        WHERE o."shipmentId" = "Shipment".id
+          AND o."supersededById" IS NULL
+          AND ${eventDay} BETWEEN ${startDate}::date AND ${endInclusive}::date
+      )
+      ${sourceCondition ? sql`AND (${sourceCondition})` : sql``}`,
+    "objects",
+  );
+  const today = householdLocalDate();
+  const out: CalendarShipmentDateRow[] = [];
+  for (const row of z.array(calendarStateRow).parse(rows)) {
+    const state = deriveShipmentDeliveryState(row, today);
+    if (state.status === "delivered") {
+      const date = row.deliveredDay ?? state.lastEventDay;
+      if (date && date >= startDate && date <= endInclusive) {
+        out.push({
+          id: row.id,
+          shortcode: row.shortcode,
+          stage: "delivered",
+          date,
+          status: "delivered",
+        });
+      }
+    } else if (
+      state.status !== null &&
+      state.lifecycle === "active" &&
+      state.etaDay &&
+      state.etaDay >= startDate &&
+      state.etaDay <= endInclusive
+    ) {
+      out.push({
+        id: row.id,
+        shortcode: row.shortcode,
+        stage: "eta",
+        date: state.etaDay,
+        status: state.status,
+      });
+    }
+  }
+  return out;
+}
 
 /** Delivery state of live Shipments, by Shipment id. */
 export async function loadShipmentDeliveryStates(

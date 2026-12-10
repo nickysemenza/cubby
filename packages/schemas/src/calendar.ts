@@ -37,6 +37,7 @@ import {
   projectShortcode,
   expenseShortcode,
   purchaseShortcode,
+  shipmentShortcode,
   taskShortcode,
   ledgerPartyShortcode,
   productShortcode,
@@ -45,6 +46,7 @@ import {
 } from "./identifiers";
 import { mealFilterFields } from "./meal";
 import { plantingFilterFields } from "./planting";
+import { shipmentFilterFields } from "./shipment";
 import { mealKindSchema, mealTypeSchema } from "./meal-classification";
 import { measureEstimate } from "./nutrition";
 import { plantingOut } from "@cubby/schemas/entities/planting";
@@ -81,6 +83,7 @@ export const calendarItemKind = z.enum([
   "purchase",
   "project",
   "planting",
+  "shipment",
 ]);
 export type CalendarItemKind = z.infer<typeof calendarItemKind>;
 
@@ -133,6 +136,10 @@ export const rawCalendarPlantingSource = z.object({
   id: plantingShortcode,
   displayImages: displayImagesField.default([]),
 });
+export const rawCalendarShipmentSource = z.object({
+  id: shipmentShortcode,
+  displayImages: displayImagesField.default([]),
+});
 export const calendarMealSource = withFieldEnvelopes(
   rawCalendarMealSource,
   {
@@ -169,6 +176,10 @@ export const calendarPurchaseSource = withFieldEnvelopes(
 );
 export const calendarPlantingSource = withFieldEnvelopes(
   rawCalendarPlantingSource,
+  { displayImages: null },
+);
+export const calendarShipmentSource = withFieldEnvelopes(
+  rawCalendarShipmentSource,
   { displayImages: null },
 );
 
@@ -333,6 +344,25 @@ export const calendarPlantingItem = z.object({
   interaction: z.literal("read-only"),
 });
 
+export const calendarShipmentStage = z.enum(["delivered", "eta"]);
+export type CalendarShipmentStage = z.infer<typeof calendarShipmentStage>;
+
+export const calendarShipmentItem = z.object({
+  kind: z.literal("shipment"),
+  source: calendarShipmentSource,
+  id: shipmentShortcode,
+  title: z.string(),
+  stage: calendarShipmentStage,
+  carrierName: z.string().nullable(),
+  vendorName: z.string().nullable(),
+  trackingNumber: z.string().nullable(),
+  purchaseId: purchaseShortcode.nullable(),
+  productNames: z.array(z.string()),
+  statusLabel: z.string().nullable(),
+  ...calendarItemBase,
+  interaction: z.literal("read-only"),
+});
+
 const calendarItem = z.discriminatedUnion("kind", [
   calendarMealItem,
   calendarTaskItem,
@@ -340,6 +370,7 @@ const calendarItem = z.discriminatedUnion("kind", [
   calendarPurchaseItem,
   calendarProjectItem,
   calendarPlantingItem,
+  calendarShipmentItem,
 ]);
 export type CalendarItem = z.infer<typeof calendarItem>;
 
@@ -383,6 +414,10 @@ const calendarFilterFields = {
         .object({ ...plantingFilterFields, ...calendarListFilterFields })
         .strict()
         .optional(),
+      shipment: z
+        .object({ ...shipmentFilterFields, ...calendarListFilterFields })
+        .strict()
+        .optional(),
     })
     .strict()
     .optional(),
@@ -395,12 +430,14 @@ export const calendarSources = {
   spending: { dates: ["date"] },
   project: { projection: "subtree-date-windows" },
   planting: { dates: ["season", "transplantedOn"] },
+  shipment: { projection: "delivery-and-eta" },
 } as const satisfies {
   meal: { dates: readonly (keyof MealOut)[] };
   task: { dates: readonly (keyof TaskOut)[] };
   spending: { dates: readonly (keyof ExpenseOut)[] };
   project: { projection: "subtree-date-windows" };
   planting: { dates: readonly (keyof z.infer<typeof plantingOut>)[] };
+  shipment: { projection: "delivery-and-eta" };
 };
 
 /** @public Names a generated native model. */

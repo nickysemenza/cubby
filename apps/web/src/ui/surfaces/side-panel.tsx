@@ -23,6 +23,11 @@ import {
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
+import {
+  PanelBackBar,
+  PanelDrillProvider,
+  usePanelDrillState,
+} from "~/ui/surfaces/panel-drill";
 
 /**
  * The docked panel's width, as one CSS custom property on the document root.
@@ -310,6 +315,7 @@ export function SidePanel({
   code,
   actions,
   headerRow,
+  back,
   onClose,
   closeLabel = "Close panel",
   onPrev,
@@ -330,6 +336,8 @@ export function SidePanel({
   actions?: ReactNode;
   /** The record's own verbs, on a row under its identity. */
   headerRow?: ReactNode;
+  /** Optional top back strip when this panel was drilled into from another view. */
+  back?: { label: string; onBack: () => void };
   onClose?: () => void;
   closeLabel?: string;
   onPrev?: () => void;
@@ -339,80 +347,117 @@ export function SidePanel({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLElement>(null);
-  usePanelKeys(ref, { onPrev, onNext, onClose });
-  const stepping = onPrev !== undefined || onNext !== undefined;
+  const drill = usePanelDrillState();
+  const activeDrill = drill.current;
+  const handleEscape = activeDrill ? drill.pop : onClose;
+  usePanelKeys(ref, {
+    onPrev: activeDrill ? undefined : onPrev,
+    onNext: activeDrill ? undefined : onNext,
+    onClose: handleEscape,
+  });
+  const stepping =
+    !activeDrill && (onPrev !== undefined || onNext !== undefined);
   return (
-    <aside
-      ref={ref}
-      aria-label={label}
-      data-side-panel=""
-      className={cn(
-        "relative flex h-full w-full max-w-full min-w-0 flex-col bg-background text-sm text-foreground",
-        className,
-      )}
-    >
-      {resizable ? <SidePanelResizeHandle /> : null}
-      <div className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
-        <header className="sticky top-0 z-20 border-b border-border bg-background px-4 py-2">
-          <div className="flex items-start gap-2.5">
-            {icon ? <div className="shrink-0">{icon}</div> : null}
-            <div className="min-w-0 flex-1">
-              {eyebrow ? (
-                <div className="truncate text-xs text-muted-foreground">
-                  {eyebrow}
-                </div>
-              ) : null}
-              <h2 className="text-base leading-5 font-semibold tracking-[-0.01em] break-words text-foreground-strong">
-                {title}
-              </h2>
-              {code ? (
-                <p className="mt-0.5 truncate">
-                  <CopyableShortcode
-                    code={code}
-                    className="font-mono text-xs text-muted-foreground"
-                  />
-                </p>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5">
-              {actions}
-              {onClose ? (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={closeLabel}
-                  onClick={onClose}
-                >
-                  <XIcon />
-                </Button>
-              ) : null}
+    <PanelDrillProvider controller={drill}>
+      <aside
+        ref={ref}
+        aria-label={label}
+        data-side-panel=""
+        className={cn(
+          "relative flex h-full w-full max-w-full min-w-0 flex-col bg-background text-sm text-foreground",
+          className,
+        )}
+      >
+        {resizable ? <SidePanelResizeHandle /> : null}
+        {activeDrill ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <PanelBackBar
+              label={activeDrill.backLabel ?? "Back"}
+              onBack={drill.pop}
+              trailing={
+                onClose ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={closeLabel}
+                    onClick={onClose}
+                  >
+                    <XIcon />
+                  </Button>
+                ) : null
+              }
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {activeDrill.content}
             </div>
           </div>
-          {headerRow}
-        </header>
-        {children}
-      </div>
-      {stepping || onClose ? (
-        <footer
-          aria-hidden
-          className="hidden shrink-0 items-center gap-3 border-t border-border bg-sidebar px-4 py-1.5 text-xs text-muted-foreground md:flex"
-        >
-          {stepping ? (
-            <span className="inline-flex items-center gap-1">
-              <Kbd>J</Kbd>
-              <Kbd>K</Kbd>
-              prev/next
-            </span>
-          ) : null}
-          {onClose ? (
-            <span className="inline-flex items-center gap-1">
-              <Kbd>Esc</Kbd>
-              close
-            </span>
-          ) : null}
-        </footer>
-      ) : null}
-    </aside>
+        ) : (
+          <div className="min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
+            {back ? (
+              <PanelBackBar label={back.label} onBack={back.onBack} />
+            ) : null}
+            <header className="sticky top-0 z-20 border-b border-border bg-background px-4 py-2">
+              <div className="flex items-start gap-2.5">
+                {icon ? <div className="shrink-0">{icon}</div> : null}
+                <div className="min-w-0 flex-1">
+                  {eyebrow ? (
+                    <div className="truncate text-xs text-muted-foreground">
+                      {eyebrow}
+                    </div>
+                  ) : null}
+                  <h2 className="text-base leading-5 font-semibold tracking-[-0.01em] break-words text-foreground-strong">
+                    {title}
+                  </h2>
+                  {code ? (
+                    <p className="mt-0.5 truncate">
+                      <CopyableShortcode
+                        code={code}
+                        className="font-mono text-xs text-muted-foreground"
+                      />
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {actions}
+                  {onClose ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={closeLabel}
+                      onClick={onClose}
+                    >
+                      <XIcon />
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              {headerRow}
+            </header>
+            {children}
+          </div>
+        )}
+        {stepping || handleEscape ? (
+          <footer
+            aria-hidden
+            className="hidden shrink-0 items-center gap-3 border-t border-border bg-sidebar px-4 py-1.5 text-xs text-muted-foreground md:flex"
+          >
+            {stepping ? (
+              <span className="inline-flex items-center gap-1">
+                <Kbd>J</Kbd>
+                <Kbd>K</Kbd>
+                prev/next
+              </span>
+            ) : null}
+            {handleEscape ? (
+              <span className="inline-flex items-center gap-1">
+                <Kbd>Esc</Kbd>
+                {activeDrill ? "back" : "close"}
+              </span>
+            ) : null}
+          </footer>
+        ) : null}
+      </aside>
+    </PanelDrillProvider>
   );
 }
 

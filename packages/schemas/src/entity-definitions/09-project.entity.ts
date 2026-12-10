@@ -631,6 +631,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
+          width: "half",
           options: selectControlOptions.projectStatus,
         },
         display: {
@@ -645,6 +646,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "select",
+          width: "half",
           options: selectControlOptions.projectKind,
           suggest: {
             basis: ["name", "notes"],
@@ -809,6 +811,7 @@ Rules:
         nullable: true,
         control: {
           kind: "select",
+          width: "half",
           options: selectControlOptions.trade,
           // Project has no vendor field, unlike `expense.trade`/
           // `purchase.defaultTrade` — `name`/`notes`/`kind` are the only
@@ -858,6 +861,7 @@ Rules:
         control: {
           kind: "number",
           renderer: "money",
+          width: "half",
           placeholder: "e.g. 500",
         },
         display: {

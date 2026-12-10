@@ -234,6 +234,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
+          width: "half",
           suggest: {
             basis: ["plannedTransplantOn", "transplantedOn", "season"],
             rules: [
@@ -276,7 +277,7 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "quantity",
         kind: "text",
         nullable: true,
-        control: { kind: "text" },
+        control: { kind: "text", width: "half" },
         display: { list: false },
         validation: defaultVal(optionalText, null),
       },
@@ -322,7 +323,7 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "plannedTransplantOn",
         kind: "date",
         nullable: true,
-        control: { kind: "date" },
+        control: { kind: "date", width: "half" },
         display: {
           columnGroup: "Schedule",
           columnLabel: "Transplant on",
@@ -336,7 +337,7 @@ export const { definition, readSchemas } = defineEntityModel({
         key: "transplantedOn",
         kind: "date",
         nullable: true,
-        control: { kind: "date" },
+        control: { kind: "date", width: "half" },
         display: {
           columnGroup: "Schedule",
           columnLabel: "Transplanted",

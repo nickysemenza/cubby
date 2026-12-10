@@ -21,6 +21,7 @@ const KIND_PILLS: readonly {
   { kind: "task", label: "Tasks", icon: KIND_ICONS.task },
   { kind: "meal", label: "Meals", icon: KIND_ICONS.meal },
   { kind: "spending", label: "Spending", icon: KIND_ICONS.purchase },
+  { kind: "shipment", label: "Shipments", icon: KIND_ICONS.shipment },
   { kind: "project", label: "Projects", icon: KIND_ICONS.project },
   { kind: "planting", label: "Plantings", icon: KIND_ICONS.planting },
 ];

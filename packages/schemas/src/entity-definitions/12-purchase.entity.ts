@@ -698,6 +698,7 @@ export const { definition, readSchemas } = defineEntityModel({
           columnLabel: "Purchaser",
           listOrder: 3,
           mobile: { slot: "meta", priority: 25 },
+          preview: true,
         },
         validation: readOnly(ledgerPartyShortcode.nullable()),
       },
@@ -959,6 +960,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         reference: { entity: "spendingCategory" },
         control: entitySelect({
+          width: "half",
           suggest: {
             fillOnly: true,
             basis: ["displayLabel", "vendorId", "notes"],
@@ -986,6 +988,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "select",
+          width: "half",
           suggest: {
             basis: ["displayLabel", "vendorId", "spendingCategoryId", "notes"],
             rules: [
@@ -1101,6 +1104,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         reference: { entity: "project" },
         control: entitySelect({
+          width: "half",
           suggest: {
             basis: ["displayLabel", "vendorId", "notes"],
             fillOnly: true,
@@ -1115,6 +1119,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "select",
+          width: "half",
           options: selectControlOptions.trade,
           // Purchase has no "name" field — `displayLabel` is its closest
           // equivalent (the operator-facing text for the purchase).
@@ -1150,12 +1155,14 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "text",
+          width: "half",
           placeholder: "Vendor order / receipt #",
         },
         display: {
           columnGroup: "Order",
           labelPath: "orderId",
           renderer: { list: "order-link" },
+          preview: true,
         },
         validation: defaultVal(z.string().nullable(), null),
       },
@@ -1164,7 +1171,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "vendorAccount" },
-        control: entitySelect(),
+        control: entitySelect({ width: "half" }),
         display: { list: false },
         validation: defaultVal(vendorAccountShortcode.nullable(), null),
       },
@@ -1189,6 +1196,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "date",
+          width: "half",
           initial: "today",
         },
         display: {
@@ -1196,6 +1204,7 @@ export const { definition, readSchemas } = defineEntityModel({
           listOrder: 2,
           format: "plainDate",
           mobile: { slot: "meta", priority: 30 },
+          preview: true,
         },
         validation: {
           read: plainDate
@@ -1214,6 +1223,7 @@ export const { definition, readSchemas } = defineEntityModel({
         control: {
           kind: "number",
           renderer: "money",
+          width: "half",
           placeholder: "What the receipt says",
         },
         display: {
@@ -1222,6 +1232,7 @@ export const { definition, readSchemas } = defineEntityModel({
           format: "currency",
           mobile: { slot: "trailing", priority: 1 },
           width: "sm",
+          preview: true,
         },
         validation: defaultVal(wholeCentAmount.nullable(), null),
       },
@@ -1231,7 +1242,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         description:
           "The non-USD ISO-4217 code the purchase was stated in; null for USD.",
-        control: { kind: "text", placeholder: "EUR" },
+        control: { kind: "text", width: "half", placeholder: "EUR" },
         display: { columnGroup: "Booking", listHidden: true, width: "sm" },
         validation: defaultVal(foreignCurrencyCode.nullable(), null),
       },
@@ -1242,7 +1253,7 @@ export const { definition, readSchemas } = defineEntityModel({
         label: "Source stated total",
         description:
           "The stated total in the source currency's ISO-4217 minor units (cents for EUR, yen for JPY).",
-        control: { kind: "number" },
+        control: { kind: "number", width: "half" },
         display: { columnGroup: "Booking", listHidden: true, width: "sm" },
         validation: defaultVal(sourceMinorAmount.nullable(), null),
       },
@@ -1276,7 +1287,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         label: "FX rate",
         description: "USD per one source-currency unit.",
-        control: { kind: "number" },
+        control: { kind: "number", width: "half" },
         display: { columnGroup: "Booking", listHidden: true, width: "sm" },
         validation: defaultVal(positiveFxRate.nullable(), null),
       },
@@ -1286,7 +1297,7 @@ export const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         label: "FX rate date",
         description: "The date the FX rate applies to.",
-        control: { kind: "text", placeholder: "YYYY-MM-DD" },
+        control: { kind: "text", width: "half", placeholder: "YYYY-MM-DD" },
         display: { columnGroup: "Booking", listHidden: true, width: "sm" },
         validation: defaultVal(plainDate.nullable(), null),
       },
@@ -1455,6 +1466,7 @@ export const { definition, readSchemas } = defineEntityModel({
           width: "sm",
           format: "signedCurrency",
           mobile: { slot: "trailing", priority: 5 },
+          preview: true,
         },
         provenance: {
           kind: "derived",
