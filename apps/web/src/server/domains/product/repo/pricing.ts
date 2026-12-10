@@ -16,7 +16,6 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import { formatCurrency } from "~/lib/number-format";
@@ -24,8 +23,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
-import { getRelationalDb } from "~/server/db/relational";
 import { product } from "~/server/db/schema";
 import {
   costWeighted,
@@ -396,16 +393,10 @@ export const loadEffectiveProductPricesById = async (
   ids: readonly ProductId[],
 ): Promise<Map<ProductId, number | null>> => {
   if (ids.length === 0) return new Map();
-  const rows = await getRelationalDb(db).query.product.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(inArray(product.id, [...ids]), notDeleted(product)),
-        ),
-    },
-    columns: { id: true, price: true },
-  });
+  const rows = await unwrapDb(db)
+    .select({ id: product.id, price: product.price })
+    .from(product)
+    .where(and(inArray(product.id, [...ids]), notDeleted(product)));
   const pricing = await loadProductPricing(db, rows);
   return new Map(
     rows.map((row) => [row.id, pricing.get(row.id)?.effectivePrice ?? null]),
@@ -418,20 +409,16 @@ export const loadIngredientIdsForProducts = async (
   ids: readonly ProductId[],
 ): Promise<IngredientId[]> => {
   if (ids.length === 0) return [];
-  const rows = await getRelationalDb(db).query.product.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
-          and(
-            inArray(product.id, [...ids]),
-            isNotNull(product.ingredientId),
-            notDeleted(product),
-          ),
-        ),
-    },
-    columns: { ingredientId: true },
-  });
+  const rows = await unwrapDb(db)
+    .select({ ingredientId: product.ingredientId })
+    .from(product)
+    .where(
+      and(
+        inArray(product.id, [...ids]),
+        isNotNull(product.ingredientId),
+        notDeleted(product),
+      ),
+    );
   return rows.flatMap((row) =>
     row.ingredientId === null ? [] : [row.ingredientId],
   );
