@@ -7,6 +7,7 @@ import {
   inventoryPublicReadFields,
 } from "./generated/entity-field-envelope-fields.inventory.gen";
 import { z } from "zod";
+import { includeExcludeValues } from "./filter-sentinel-fields";
 import { type EmbeddableEntity, type ShortcodeEntity } from "./entity-manifest";
 import {
   embeddableEntities,
@@ -66,16 +67,42 @@ export type { SearchType };
  * The shared lexical-search request. Entity scopes are an array so Explore,
  * MCP, and pickers can ask for the same constrained result set in one call.
  */
+const searchEntityKindList = z
+  .array(searchableEntitySchema)
+  .min(1)
+  .max(searchableEntities.length)
+  .optional();
+
 export const searchQueryInputFields = {
   query: z.string().trim().min(1).max(100),
-  entityKinds: z
-    .array(searchableEntitySchema)
-    .min(1)
-    .max(searchableEntities.length)
-    .optional()
-    .describe("Restrict results to these searchable entity types."),
+  entityKinds: searchEntityKindList.describe(
+    "Restrict results to these searchable entity types.",
+  ),
+  entityKindsExclude: searchEntityKindList.describe(
+    "Leave out these searchable entity types.",
+  ),
   limit: z.number().int().min(1).max(50).default(5),
 };
+
+type SearchEntityScopeInput = {
+  entityKinds?: readonly SearchableEntity[];
+  entityKindsExclude?: readonly SearchableEntity[];
+};
+
+/** The types a search covers: `entityKinds` (absent = every searchable
+ * type) minus `entityKindsExclude`. */
+export const searchEntityScope = (
+  input: SearchEntityScopeInput,
+): SearchableEntity[] =>
+  includeExcludeValues(
+    searchableEntities,
+    input.entityKinds?.length ? input.entityKinds : undefined,
+    input.entityKindsExclude,
+  );
+
+/** Whether a search narrows its types; only an unscoped search groups. */
+export const searchScopeNarrowed = (input: SearchEntityScopeInput): boolean =>
+  Boolean(input.entityKinds?.length || input.entityKindsExclude?.length);
 export const searchQueryInputSchema = z.object(searchQueryInputFields);
 export type SearchQueryInput = z.infer<typeof searchQueryInputSchema>;
 

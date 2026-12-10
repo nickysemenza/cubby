@@ -3,6 +3,7 @@ import type {
   CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import type { RawCalendarItem as CalendarItem } from "@cubby/schemas/calendar-raw-read";
+import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import { and, asc, eq, gte, isNotNull, isNull, lte, or } from "drizzle-orm";
@@ -58,7 +59,7 @@ export const loadCalendarPlantings = (
   sourceCondition?: SQL,
   page?: { limit: number; offset: number },
 ) => {
-  if (input.kinds && !input.kinds.includes("planting")) {
+  if (!matchesIncludeExclude("planting", input.kinds, input.kindsExclude)) {
     return Promise.resolve([]);
   }
   const query = getDb(db)

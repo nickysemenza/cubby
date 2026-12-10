@@ -15,6 +15,7 @@ import {
 } from "@cubby/schemas/entity-graph";
 import type { RelationshipProvenance } from "@cubby/schemas/entity-integrity";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
+import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
 import { sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
@@ -185,8 +186,11 @@ export async function readEntityGraph(
         (relationship) =>
           (!input.relationshipKeys ||
             input.relationshipKeys.includes(relationship.key)) &&
-          (!input.entityKinds ||
-            input.entityKinds.includes(relationship.target)),
+          matchesIncludeExclude(
+            relationship.target,
+            input.entityKinds,
+            input.entityKindsExclude,
+          ),
       );
     const relationSources = relationships.flatMap((relationship) =>
       relationship.sources.flatMap((source) =>

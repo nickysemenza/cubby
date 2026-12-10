@@ -10,8 +10,12 @@
  *     `endDate` are now manual OVERRIDES on a derived window, that overlap
  *     tests the project's dated CONTENT as well, not only the two columns.
  */
+import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
 import type { ProjectId } from "@cubby/schemas/identifiers";
-import type { ProjectDashboardFilters } from "@cubby/schemas/project";
+import type {
+  ProjectDashboardFilters,
+  ProjectDateWindow,
+} from "@cubby/schemas/project";
 import {
   and,
   gte,
@@ -33,35 +37,100 @@ import { project, task } from "~/server/db/schema";
 import { expenseProjectMembershipSql } from "~/server/domains/expense/repo/expense-derived-read";
 import { effectiveTaskDueDateSql } from "~/server/domains/task/repo/helpers";
 
+import { projectCompletionYear, type ProjectParentRow } from "./subtree";
+
+/** A nonempty value list, or undefined: an empty side is no constraint. */
+const listSide = <T>(values: readonly T[] | undefined): T[] | undefined =>
+  values && values.length > 0 ? [...values] : undefined;
+
+/**
+ * Effective-locations overlap with `values`. `locations` is a free-form
+ * text[] column — array-overlap membership (project matches if ANY of its
+ * locations is in the set), the other direction of the singular `location`
+ * filter in project/lookup.ts (`= ANY(...)`).
+ *
+ * SQL-valued inherited arrays need an explicit PostgreSQL text[] operand;
+ * passing a JS array to a raw expression becomes a row constructor.
+ */
+const locationsOverlap = (values: readonly string[]): SQL =>
+  sql`${effectiveFieldSql("project", "locations", { id: sql`${project.id}` })} && ARRAY[${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )}]::text[]`;
+
+/**
+ * Kind and location scope, each with its "is not" side. An exclusion keeps a
+ * project with no value — no kind, or no locations — as the generated Exclude
+ * predicates do (`IS NULL OR NOT IN`, `NOT COALESCE(overlap, false)`).
+ */
 export function dashboardKindLocationConditions(
-  filters: Pick<ProjectDashboardFilters, "kinds" | "locations">,
+  filters: Pick<
+    ProjectDashboardFilters,
+    "kinds" | "kindsExclude" | "locations" | "locationsExclude"
+  >,
 ): Array<SQL | undefined> {
+  const kinds = listSide(filters.kinds);
+  const kindsExclude = listSide(filters.kindsExclude);
+  const locations = listSide(filters.locations);
+  const locationsExclude = listSide(filters.locationsExclude);
   return [
-    filters.kinds && filters.kinds.length > 0
-      ? inArray(project.kind, filters.kinds)
+    kinds ? inArray(project.kind, kinds) : undefined,
+    kindsExclude
+      ? or(isNull(project.kind), notInArray(project.kind, kindsExclude))
       : undefined,
-    // `locations` is a free-form text[] column — array-overlap membership
-    // (project matches if ANY of its locations is in the filter set), the
-    // other direction of the singular `location` filter in
-    // project/lookup.ts (`= ANY(...)`).
-    //
-    // SQL-valued inherited arrays need an explicit PostgreSQL text[] operand;
-    // passing a JS array to a raw expression becomes a row constructor.
-    filters.locations && filters.locations.length > 0
-      ? sql`${effectiveFieldSql("project", "locations", { id: sql`${project.id}` })} && ARRAY[${sql.join(
-          filters.locations.map((value) => sql`${value}`),
-          sql`, `,
-        )}]::text[]`
+    locations ? locationsOverlap(locations) : undefined,
+    locationsExclude
+      ? sql`NOT COALESCE(${locationsOverlap(locationsExclude)}, false)`
       : undefined,
   ];
 }
 
-function dashboardStatusCondition(
-  filters: Pick<ProjectDashboardFilters, "statusScope">,
-): SQL | undefined {
-  return filters.statusScope && filters.statusScope.length > 0
-    ? inArray(project.status, filters.statusScope)
-    : undefined;
+function dashboardStatusConditions(
+  filters: Pick<ProjectDashboardFilters, "statusScope" | "statusScopeExclude">,
+): Array<SQL | undefined> {
+  const include = listSide(filters.statusScope);
+  const exclude = listSide(filters.statusScopeExclude);
+  return [
+    include ? inArray(project.status, include) : undefined,
+    exclude ? notInArray(project.status, exclude) : undefined,
+  ];
+}
+
+/** Whether the scope names a completion year on either side. */
+export const completionYearScoped = (
+  filters: Pick<
+    ProjectDashboardFilters,
+    "completionYear" | "completionYearExclude"
+  >,
+): boolean =>
+  listSide(filters.completionYear) !== undefined ||
+  listSide(filters.completionYearExclude) !== undefined;
+
+/**
+ * The ids of `rows` whose completion year passes the scope's two sides. A
+ * project with no date window has no completion year: an include drops it,
+ * an exclusion keeps it.
+ */
+export function completionScopeIds(
+  filters: Pick<
+    ProjectDashboardFilters,
+    "completionYear" | "completionYearExclude"
+  >,
+  rows: readonly ProjectParentRow[],
+  windows: ReadonlyMap<ProjectId, ProjectDateWindow>,
+): ProjectId[] {
+  const include = listSide(filters.completionYear);
+  const exclude = listSide(filters.completionYearExclude);
+  return rows
+    .filter((row) => {
+      const window = windows.get(row.id);
+      return matchesIncludeExclude(
+        window ? projectCompletionYear(row, window) : null,
+        include,
+        exclude,
+      );
+    })
+    .map((row) => row.id);
 }
 
 const qb = new QueryBuilder();
@@ -196,10 +265,10 @@ function dashboardScopeConditions(
   completionIds?: ProjectId[],
 ): Array<SQL | undefined> {
   return [
-    dashboardStatusCondition(filters),
+    ...dashboardStatusConditions(filters),
     ...dashboardKindLocationConditions(filters),
     dashboardProjectDateCondition(filters),
-    filters.completionYear
+    completionYearScoped(filters)
       ? inArray(project.id, completionIds ?? [])
       : undefined,
   ];
@@ -243,9 +312,9 @@ export function buildUndatedProjectWhere(
     project,
     [{ column: project.name, term: filters.search }],
     [
-      dashboardStatusCondition(filters),
+      ...dashboardStatusConditions(filters),
       ...dashboardKindLocationConditions(filters),
-      filters.completionYear
+      completionYearScoped(filters)
         ? inArray(project.id, completionIds ?? [])
         : undefined,
       isNull(project.startDate),

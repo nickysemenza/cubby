@@ -8,6 +8,10 @@ import { type ExpenseOut } from "@cubby/schemas/entities/expense";
 import { type TaskOut, taskOut } from "@cubby/schemas/entities/task";
 import { expenseBeneficiaryResult } from "./expense-beneficiaries";
 import { fieldResolutionsSchema } from "./field-resolution";
+import {
+  matchesIncludeExclude,
+  valueListFilterFields,
+} from "./filter-sentinel-fields";
 import { withFieldEnvelopes } from "./field-envelope";
 import {
   mealFieldEnvelopeFields,
@@ -389,8 +393,15 @@ const calendarListFilterFields = {
   ids: z.array(z.string()).max(500).optional(),
 };
 
+/** Which kinds show: `kinds` (absent = every kind) minus `kindsExclude`.
+ * Excluding every kind is an empty read, never an error. */
+const calendarKindFields = valueListFilterFields(
+  "kinds",
+  z.array(calendarSourceKind).nonempty().optional(),
+);
+
 const calendarFilterFields = {
-  kinds: z.array(calendarSourceKind).nonempty().optional(),
+  ...calendarKindFields,
   filters: z
     .object({
       meal: z
@@ -447,7 +458,7 @@ export const calendarSourceMatches = (
   kind: CalendarSourceKind,
   input: CalendarFiltersInput,
 ): boolean =>
-  (!input.kinds || input.kinds.includes(kind)) &&
+  matchesIncludeExclude(kind, input.kinds, input.kindsExclude) &&
   Object.entries(input.filters ?? {}).every(
     ([source, filters]) =>
       source === kind ||
@@ -461,7 +472,7 @@ export const calendarWindowInput = z
   .object({
     startDate: plainDate,
     endDateExclusive: plainDate,
-    kinds: calendarFilterFields.kinds,
+    ...calendarKindFields,
   })
   .strict()
   .refine((value) => value.startDate < value.endDateExclusive, {

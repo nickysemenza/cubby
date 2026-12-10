@@ -42,6 +42,7 @@ export async function listAuditLog(
   return getAuditLog(db, {
     entityKind: input.entityKind,
     entityKinds: input.entityKinds,
+    entityKindsExclude: input.entityKindsExclude,
     entityId: entity?.id,
     memberPartyId,
     channel: input.channel,

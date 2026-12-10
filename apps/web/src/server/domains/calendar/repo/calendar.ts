@@ -678,7 +678,7 @@ async function getCalendarItems(
   page?: { limit: number; offset: number },
 ): Promise<{ items: CalendarItem[]; hasMore: boolean }> {
   const endInclusive = shiftPlainDate(input.endDateExclusive, -1);
-  // Omitted `kinds` means all five, so the in-app calendar is unchanged. A
+  // Omitted `kinds` means every kind, less any `kindsExclude`. A
   // narrowed request skips whole reads rather than filtering after the fact —
   // the ICS feed asks for meals + tasks (or, for the garden feed, plantings),
   // and the project branch it drops is a whole-tree date fold it would
@@ -960,6 +960,10 @@ export async function visitCalendarFeedItems(
   input: CalendarRangeInput,
   visit: (items: CalendarItem[]) => Promise<void>,
 ): Promise<void> {
+  // A feed publishes an explicit allowlist; an exclusion could only make it
+  // go silently empty, so feeds refuse one rather than apply it.
+  if (input.kindsExclude)
+    throw new Error("Calendar feed pages do not accept kindsExclude");
   if (
     !input.kinds ||
     input.kinds.some(

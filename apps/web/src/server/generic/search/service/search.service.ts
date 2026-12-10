@@ -7,7 +7,7 @@ import {
   type SearchQueryInput,
   searchHitSchema,
   searchPlacementSummarySchema,
-  searchableEntities,
+  searchEntityScope,
 } from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/shared";
 import { createLogger } from "@cubby/worker-tracing";
@@ -144,9 +144,6 @@ const productionRelatedSearchPort: RelatedSearchPort = {
   rerank: rerankContexts,
 };
 
-const scopes = (entityKinds?: SearchableEntity[]) =>
-  entityKinds?.length ? entityKinds : [...searchableEntities];
-
 const textArray = (values: string[]): SQL =>
   values.length === 0
     ? sql`ARRAY[]::text[]`
@@ -250,7 +247,7 @@ export async function findLexicalSearchCandidates(
   const fuzzyLimit = paged
     ? Math.min((offset + limit) * 2, 200)
     : Math.min(limit * 2, 60);
-  const entityKinds = scopes(input.entityKinds);
+  const entityKinds = searchEntityScope(input);
   const matchTerms = textArray(searchTerms(input.query));
   // Direct index arms run first; GiST trigram fuzzy matching runs only when
   // direct matches do not fill the requested window, and caps its GiST probe
@@ -469,7 +466,7 @@ export async function findRelatedSearchCandidates(
       };
     if (signal?.aborted) throw abortError(signal);
     const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
-    const entityKinds = scopes(input.entityKinds);
+    const entityKinds = searchEntityScope(input);
     cacheStatus = embedding.cacheStatus;
     const fetchLimit = Math.min(Math.max(limit * 2, 16), 24);
     const scan = await raceWithSignal(

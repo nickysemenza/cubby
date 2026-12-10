@@ -15,7 +15,7 @@ import {
   searchInventoryPlacementSchema,
   searchPlacementSummarySchema,
 } from "@cubby/schemas/search";
-import { searchableEntities } from "@cubby/schemas/search";
+import { searchEntityScope, searchScopeNarrowed } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -200,10 +200,8 @@ async function findGroupedLexicalCandidates(
       fuzzyCount: 0,
       unindexedCount: 0,
     };
-  const entityKinds = input.entityKinds?.length
-    ? input.entityKinds
-    : [...searchableEntities];
-  const groupingEnabled = !input.entityKinds?.length;
+  const entityKinds = searchEntityScope(input);
+  const groupingEnabled = !searchScopeNarrowed(input);
   const candidateLimit = groupingEnabled
     ? Math.min(Math.max(input.limit * 4, 32), MAX_GROUP_CANDIDATES)
     : input.limit;
@@ -855,7 +853,7 @@ async function selectSearchGroups(
       candidate.matchKind === "exact" && candidate.matchField === "shortcode",
   );
   const sourceCandidates = exactShortcode ? [exactShortcode] : candidates;
-  const groupingEnabled = !input.entityKinds?.length && !exactShortcode;
+  const groupingEnabled = !searchScopeNarrowed(input) && !exactShortcode;
   const relationByCandidate = new Map<string, string | null>();
   const unprojectedForRelations: InternalSearchCandidate[] = [];
   for (const candidate of sourceCandidates) {

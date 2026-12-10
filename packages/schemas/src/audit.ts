@@ -1,5 +1,6 @@
 import { auditProvenance as kernelAuditProvenance } from "./field-provenance";
 import { z } from "zod";
+import { valueListFilterFields } from "./filter-sentinel-fields";
 import { dateTime } from "./codec";
 import { auditChannelSchema } from "./context";
 import { entitySchema } from "./entity";
@@ -52,8 +53,12 @@ export const auditLogActionSchema = z.enum(["create", "update", "delete"]);
 
 export const auditLogListInput = z.object({
   entityKind: auditEntitySchema.optional(),
-  /** Any of these entity kinds, e.g. one wayfinding domain's; ANDs with entityKind. */
-  entityKinds: z.array(auditEntitySchema).min(1).max(64).optional(),
+  /** Any of these entity kinds, e.g. one wayfinding domain's, less any in
+   * entityKindsExclude; ANDs with entityKind. */
+  ...valueListFilterFields(
+    "entityKinds",
+    z.array(auditEntitySchema).min(1).max(64).optional(),
+  ),
   entityId: auditableEntityIdSchema.optional(),
   channel: oneOrMany(auditChannelSchema).optional(),
   action: oneOrMany(auditLogActionSchema).optional(),

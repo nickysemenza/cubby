@@ -1,5 +1,6 @@
 import { backgroundTaskMessageSchema } from "@cubby/schemas/queue-messages";
 import { getBackgroundQueue } from "../../src/server/cf-env";
+import { parseBackgroundJobMessage } from "../../src/server/worker/background-jobs";
 import { createPostgresPool } from "../db/postgres-pool";
 import { buildScenarioDatabase } from "../scenarios/context";
 import { createSystemUserFixture } from "../../src/server/testing/repo.fixtures";
@@ -51,8 +52,12 @@ export async function seedCoreFixtures(options: {
         );
         if (rows.rows.length === 0) break;
         await queue.sendBatch(
+          // The template captured both transports: v3 kernel permits and v4
+          // direct jobs (derived refreshes). Replay each in its own shape.
           rows.rows.map((row) => ({
-            body: backgroundTaskMessageSchema.parse(row.body),
+            body:
+              parseBackgroundJobMessage(row.body) ??
+              backgroundTaskMessageSchema.parse(row.body),
           })),
         );
         await pool.query(

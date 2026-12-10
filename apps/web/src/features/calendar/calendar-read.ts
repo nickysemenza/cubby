@@ -39,33 +39,40 @@ function calendarRead({
     householdCalendarDate(anchorDate),
     period,
   );
+  // An embedded calendar's pinned kinds are its whole scope: the page's
+  // Show filter neither widens nor narrows it.
+  const kinds = lockedKinds
+    ? { kinds: nonEmpty(lockedKinds) }
+    : { kinds: filters?.kinds, kindsExclude: filters?.kindsExclude };
   if (period === "schedule") {
-    const selectedKinds = (lockedKinds ?? filters?.kinds)?.filter(
-      (kind) => kind === "task" || kind === "planting",
-    );
-    const input: CalendarRangeInput = {
-      startDate: formatPlainDate(range.activeStart),
-      endDateExclusive: formatPlainDate(range.activeEnd),
-      filters: {
-        task: filters?.filters?.task,
-        planting: filters?.filters?.planting,
+    // Schedule's server read evaluates its two sources against the same
+    // kind sides, so a Show filter naming neither is an empty Schedule.
+    return {
+      kind: "schedule",
+      input: {
+        startDate: formatPlainDate(range.activeStart),
+        endDateExclusive: formatPlainDate(range.activeEnd),
+        ...kinds,
+        filters: {
+          task: filters?.filters?.task,
+          planting: filters?.filters?.planting,
+        },
       },
     };
-    if (selectedKinds?.length) {
-      input.kinds = [selectedKinds[0]!, ...selectedKinds.slice(1)];
-    }
-    return { kind: "schedule", input };
   }
   return {
     kind: "range",
     input: {
       startDate: formatPlainDate(range.visibleStart),
       endDateExclusive: formatPlainDate(range.visibleEnd),
-      ...filters,
-      ...(lockedKinds ? { kinds: lockedKinds } : {}),
+      filters: filters?.filters,
+      ...kinds,
     },
   };
 }
+
+const nonEmpty = <T>(values: readonly T[]): [T, ...T[]] | undefined =>
+  values.length ? [values[0]!, ...values.slice(1)] : undefined;
 
 function prefetchCalendarRead(queryClient: QueryClient, read: CalendarRead) {
   return read.kind === "schedule"

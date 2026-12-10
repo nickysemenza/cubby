@@ -29,6 +29,7 @@ import {
   inArray,
   lt,
   lte,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -155,6 +156,7 @@ export async function getAuditLog(
   params: {
     entityKind?: AuditEntityKind;
     entityKinds?: readonly AuditEntityKind[];
+    entityKindsExclude?: readonly AuditEntityKind[];
     entityId?: string;
     /**
      * Repo-only cohort narrowing (uuids, not shortcodes): the entity timeline
@@ -200,6 +202,10 @@ export async function getAuditLog(
 
   if (params.entityKinds?.length)
     conditions.push(inArray(auditLog.entityKind, [...params.entityKinds]));
+  if (params.entityKindsExclude?.length)
+    conditions.push(
+      notInArray(auditLog.entityKind, [...params.entityKindsExclude]),
+    );
   if (params.entityKind) {
     conditions.push(eq(auditLog.entityKind, params.entityKind));
   }

@@ -67,15 +67,15 @@ export async function ensureEntityMetadata(
   return entityMetadata(queryClient, entity);
 }
 
-/** Loaders admit metadata before synchronous filter/editor compilation. */
-export function entityMetadata<E extends Entity>(
-  queryClient: QueryClient,
-  entity: E,
-): EntityMetadataFor<E>;
-export function entityMetadata(
+/**
+ * An entity's metadata when this document has admitted it, else undefined.
+ * For surfaces that mix entity kinds (the Records roster) and must render a
+ * row whose kind's metadata no loader fetched.
+ */
+export function peekEntityMetadata(
   queryClient: QueryClient,
   entity: Entity,
-): EntityMetadataSlice {
+): EntityMetadataSlice | undefined {
   const bundle = queryClient.getQueryData(
     entityMetadataQueryOptions(entity).queryKey,
   );
@@ -90,6 +90,20 @@ export function entityMetadata(
     );
     if (dependency) return dependency;
   }
+  return undefined;
+}
+
+/** Loaders admit metadata before synchronous filter/editor compilation. */
+export function entityMetadata<E extends Entity>(
+  queryClient: QueryClient,
+  entity: E,
+): EntityMetadataFor<E>;
+export function entityMetadata(
+  queryClient: QueryClient,
+  entity: Entity,
+): EntityMetadataSlice {
+  const metadata = peekEntityMetadata(queryClient, entity);
+  if (metadata) return metadata;
   throw new Error(`Metadata for ${entity} must be loaded before use`);
 }
 

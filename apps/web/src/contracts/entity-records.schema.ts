@@ -2,6 +2,7 @@ import { dateTime } from "@cubby/schemas/codec";
 import { dataQualityStatus } from "@cubby/schemas/data-quality";
 import { displayImagesField } from "@cubby/schemas/display-images";
 import { entitySchema } from "@cubby/schemas/entity";
+import { valueListFilterFields } from "@cubby/schemas/filter-sentinel-fields";
 import { sortDirection } from "@cubby/schemas/pagination";
 import { z } from "zod";
 
@@ -18,7 +19,7 @@ const missingCount = z.coerce.number().int().min(0);
 const date = z.iso.date().optional();
 export const entityRecordsInputSchema = z.object({
   q: z.string().max(200).optional(),
-  kind: entitySchema.optional(),
+  ...valueListFilterFields("kinds", z.array(entitySchema).optional()),
   image: z.enum(["has", "none"]).optional(),
   missingMin: missingCount.optional(),
   missingMax: missingCount.optional(),

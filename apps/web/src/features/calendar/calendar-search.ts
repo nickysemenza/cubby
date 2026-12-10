@@ -2,6 +2,7 @@ import {
   calendarSourceKind,
   type CalendarSourceKind,
 } from "@cubby/schemas/calendar-kinds";
+import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import { z } from "zod";
 
 import { urlStringParam } from "~/lib/search-params";
@@ -35,6 +36,14 @@ const calendarViewPeriodParam = z
 export const calendarKinds: CalendarSourceKind[] = [
   ...calendarSourceKind.options,
 ];
+
+/** The Show filter over item kinds; its URL keys are `kinds` and
+ * `kindsExclude`. Here, not beside the specs, so the route can read it eagerly. */
+export const CALENDAR_KINDS_FILTER = "kinds";
+export const calendarKindsFilterCore = multiFilterSpec({
+  columnId: CALENDAR_KINDS_FILTER,
+  kind: "multiselect",
+});
 
 /** Filter URL keys follow their source declarations. */
 export const calendarSearchSchema = z
