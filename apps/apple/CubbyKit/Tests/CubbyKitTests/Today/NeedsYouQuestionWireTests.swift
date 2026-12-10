@@ -82,7 +82,7 @@ struct NeedsYouQuestionWireTests {
     @Test func answerLabelsNameComparedRecordsInsteadOfTheirCodes() throws {
         let question = try Self.decode(
             """
-            {"kind":"duplicate_or_conflict","id":"NYQ-0005","prompt":"Same charge?",\(Self.common),
+            {"kind":"duplicate_or_conflict","id":"NYQ-0005","prompt":"Same charge?",\(Self.common(urgency: "missing_fact")),
              "secondaryRef":null,
              "candidateRefs":[
                {"entity":"purchase","id":"PUR-0002"},
