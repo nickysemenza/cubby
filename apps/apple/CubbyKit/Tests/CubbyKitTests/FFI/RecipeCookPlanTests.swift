@@ -73,9 +73,9 @@ struct RecipeCookPlanTests {
 
     @Test func labelsTheScaledYieldAndServings() throws {
         let plan = try #require(RecipeCookPlan(recipe: recipe()))
-        #expect(plan.yieldLabel(factor: 1.5) == "6 serving")
+        #expect(plan.yieldLabel(factor: 1.5) == "6 servings")
         #expect(plan.servings(factor: 1.5) == 6)
-        #expect(plan.yieldLabel(factor: 1.0 / 3.0) == "1.33 serving")
+        #expect(plan.yieldLabel(factor: 1.0 / 3.0) == "1.33 servings")
     }
 
     /// Governed servings arrive as a canonical envelope; the plan reads its effective result.

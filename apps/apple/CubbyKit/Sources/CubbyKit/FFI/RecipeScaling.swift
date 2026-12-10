@@ -287,7 +287,7 @@ public struct RecipeCookPlan: Sendable, Equatable {
         return line.modifier.map { "\(text), \($0)" } ?? text
     }
 
-    /// `6 serving` at 1.5×, or `nil` for a recipe with no yield.
+    /// `6 servings` at 1.5×, or `nil` for a recipe with no yield.
     public func yieldLabel(factor: Double) -> String? {
         yieldValue.map {
             ValueFormat.amount(unit: yieldUnit, value: RecipeScaling.count($0, factor: factor))
