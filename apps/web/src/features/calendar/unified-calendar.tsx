@@ -391,7 +391,7 @@ export function UnifiedCalendar({
 
   return (
     <>
-      <Stack gap="sm">
+      <Stack gap="xs">
         <Row align="center" wrap gap="xs">
           <PrevNextButtons
             previous={{
@@ -413,7 +413,9 @@ export function UnifiedCalendar({
               Today
             </Button>
           </PrevNextButtons>
-          <h2 className="font-heading text-lg font-semibold">{periodTitle}</h2>
+          <h2 className="font-heading text-base font-semibold tracking-tight">
+            {periodTitle}
+          </h2>
           {surface.kind !== "schedule" && (
             <CalendarPeriodTotals
               key={readKey}
@@ -966,7 +968,7 @@ const sumSpend = (
 function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
   if (!summary || (!summary.actualSpend && !summary.plannedSpend)) return null;
   return (
-    <span className="flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
+    <span className="flex items-center gap-1 font-mono text-[10.5px] tracking-[-0.02em] text-muted-foreground tabular-nums">
       {summary.actualSpend !== 0 && (
         <span>
           <span className="sr-only">Recorded spend </span>
@@ -1070,13 +1072,13 @@ function WeekSpendRail({
   if (!total.actual && !total.planned) return null;
   const ProjectIcon = KIND_ICONS.project;
   return (
-    <div className="flex min-w-0 flex-col gap-1 text-2xs text-muted-foreground">
-      <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
+    <div className="flex min-w-0 flex-col gap-0.5 text-[10.5px] leading-[13.5px] text-muted-foreground">
+      <span className="font-mono text-xs font-semibold tracking-[-0.02em] text-foreground tabular-nums">
         <span className="sr-only">Week recorded spend </span>
         {formatCurrency(total.actual)}
       </span>
       {total.planned !== 0 && (
-        <span className="font-mono text-warning-ink tabular-nums">
+        <span className="font-mono text-[10px] text-warning-ink tabular-nums">
           {formatCurrency(total.planned)} planned
         </span>
       )}
@@ -1097,7 +1099,7 @@ function WeekSpendRail({
               <span className="min-w-0 flex-1 truncate" title={person.name}>
                 {person.name}
               </span>
-              <span className="shrink-0 font-mono tabular-nums">
+              <span className="shrink-0 font-mono text-[10px] tracking-[-0.02em] tabular-nums">
                 {formatCompactCurrency(person.amount)}
               </span>
             </li>
@@ -1112,7 +1114,7 @@ function WeekSpendRail({
               <span className="min-w-0 flex-1 truncate" title={category.name}>
                 {category.name}
               </span>
-              <span className="shrink-0 font-mono tabular-nums">
+              <span className="shrink-0 font-mono text-[10px] tracking-[-0.02em] tabular-nums">
                 {formatCompactCurrency(category.amount)}
               </span>
             </li>

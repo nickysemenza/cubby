@@ -110,7 +110,7 @@ function EventCalendarMonthView({
   const slots = useEventCalendarMonthSlots();
   const railed = Boolean(slots.renderWeekRail);
   const gridTemplateColumns = `repeat(${headerDays.length}, minmax(0, 1fr))${
-    railed ? " var(--ec-week-rail-w, 8.5rem)" : ""
+    railed ? " var(--ec-week-rail-w, 6.75rem)" : ""
   }`;
   // Each row's busiest day and bar lanes, as one string so the selector stays
   // referentially stable between unrelated store updates.
@@ -185,7 +185,7 @@ function EventCalendarMonthView({
           {railed && (
             <div
               role="columnheader"
-              className="truncate border-s px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+              className="truncate border-s px-1.5 py-0.5 text-2xs font-medium text-muted-foreground"
             >
               {slots.weekRailLabel ?? "Week"}
             </div>
@@ -346,7 +346,7 @@ function EventCalendarMonthWeek({
         <div
           role="gridcell"
           data-slot="event-calendar-month-week-rail"
-          className="min-w-0 border-s px-2 py-1"
+          className="min-w-0 border-s px-1.5 py-1"
         >
           {slots.renderWeekRail(week)}
         </div>
@@ -570,7 +570,7 @@ function EventCalendarMonthCell({
       </div>
       <div
         data-slot="event-calendar-month-cell-content"
-        className="flex min-w-0 flex-col gap-px px-1"
+        className="flex min-w-0 flex-col px-1"
       >
         {lanes > 0 && (
           <div

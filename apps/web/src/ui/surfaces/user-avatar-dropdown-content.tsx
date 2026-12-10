@@ -4,8 +4,7 @@ import { Link } from "@tanstack/react-router";
 
 import { authClient } from "~/lib/auth-client";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { personInitials } from "~/ui/domain/person-avatar";
-import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
+import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { Description } from "~/ui/primitives/description";
 import {
   DropdownMenu,
@@ -16,28 +15,41 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
-import { AccountPlaceholder } from "~/ui/surfaces/user-avatar-dropdown";
+import {
+  AccountPlaceholder,
+  type AvatarToneResolver,
+} from "~/ui/surfaces/user-avatar-dropdown";
 
 export function UserAvatarMenu({
   user,
+  avatarId,
   onSignOut,
   onSettings,
 }: {
-  user: { name?: string | null; email?: string | null; image?: string | null };
+  user: {
+    id?: string | null;
+    name?: string | null;
+    email?: string | null;
+    image?: string | null;
+  };
+  avatarId?: string;
   onSignOut: () => void;
   /** Optional click handler for preview sandboxes that shouldn't navigate to `/settings`. */
   onSettings?: () => void;
 }) {
+  const displayName = user.name ?? user.email ?? "";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         className="flex size-10 items-center justify-center rounded-control border border-border bg-sheet transition-colors outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:size-7"
         aria-label="Account menu"
       >
-        <Avatar size="sm">
-          {user.image && <AvatarImage src={user.image} alt={user.name ?? ""} />}
-          <AvatarFallback>{personInitials(user.name ?? "")}</AvatarFallback>
-        </Avatar>
+        <PersonAvatar
+          id={avatarId ?? user.id ?? user.email ?? displayName}
+          name={displayName}
+          image={user.image}
+          size="sm"
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuGroup>
@@ -71,7 +83,11 @@ export function UserAvatarMenu({
   );
 }
 
-export const UserAvatarMenuContent = () => {
+export const UserAvatarMenuContent = ({
+  resolveAvatarId,
+}: {
+  resolveAvatarId?: AvatarToneResolver;
+} = {}) => {
   const hydrated = useHydrated();
   const session = authClient.useSession();
   const user = session.data?.user;
@@ -83,6 +99,10 @@ export const UserAvatarMenuContent = () => {
   if (!hydrated || !user) return <AccountPlaceholder />;
 
   return (
-    <UserAvatarMenu user={user} onSignOut={() => void authClient.signOut()} />
+    <UserAvatarMenu
+      user={user}
+      avatarId={resolveAvatarId?.(user)}
+      onSignOut={() => void authClient.signOut()}
+    />
   );
 };

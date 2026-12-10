@@ -1,73 +1,34 @@
-import { dataQuality } from "@cubby/schemas/data-quality";
 import { displayImagesField } from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
-import { countLabel } from "@cubby/shared/pluralize";
 import { useCallback, useState } from "react";
 
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
-import { EntityCover } from "~/entity/components/entity-cover";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityPreviewContent } from "~/entity/components/entity-preview-content";
 import { entityLabel } from "~/entity/entities";
-import { readRecordField } from "~/entity/entity-references";
-import {
-  hoverPreviewEntities,
-  type HoverPreviewEntity,
-} from "~/entity/preview/preview-entities";
-import { dataQualityStatusLabel } from "~/lib/data-quality-options";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
+import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
 import { useTableRowStep } from "~/ui/surfaces/side-panel";
-import { MonogramTile, Well } from "~/ui/surfaces/sunroom";
+import { MonogramTile } from "~/ui/surfaces/sunroom";
 
-const previewable = new Set<Entity>(hoverPreviewEntities);
-const isPreviewable = (entity: Entity): entity is HoverPreviewEntity =>
-  previewable.has(entity);
-
-function recordCover(record: unknown) {
+function recordCoverImage(record: unknown) {
   const envelope = fieldEnvelopeFor(record, "displayImages");
-  return envelope
+  const list = envelope
     ? (displayImagesField
         .nullable()
         .catch(null)
         .parse(fieldValueOf(envelope)) ?? [])
     : [];
-}
-
-/**
- * The record's own quality read, as the peek's provenance line: its status
- * and open gaps, straight from the detail projection. Nothing is shown for an
- * entity whose records carry no assessment.
- */
-function PeekQualityLine({ record }: { record: EntityActionRow }) {
-  const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
-  if (!quality) return null;
-  const gaps = quality.gaps.length;
-  return (
-    <Well className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-foreground-secondary">
-      <span>
-        Data quality ·{" "}
-        <span className="font-medium text-foreground">
-          {dataQualityStatusLabel(quality.status)}
-        </span>
-      </span>
-      <span
-        className={
-          gaps > 0
-            ? "font-mono font-semibold text-warning-ink"
-            : "font-mono text-positive"
-        }
-      >
-        {gaps > 0 ? countLabel(gaps, "gap") : "No gaps"}
-      </span>
-    </Well>
-  );
+  return list[0] ?? undefined;
 }
 
 /**
  * Level 1 of a list's detail continuum: the inspected row's identity, its
- * declared preview facts from the existing detail read, and its quality line.
+ * rich unified preview body (facts, inline related records, and quality).
  * J/K step the list's current row; Enter expands to the Nested Sheet.
  */
 export function EntityPeek({
@@ -101,16 +62,20 @@ export function EntityPeek({
   const label = entityLabel(entity);
   const title = name ?? seedName ?? label;
   const domain = entityRoster[entity].domain ?? undefined;
+  const displayImage = useEntityDisplayImage(
+    { entityKind: entity, entityId: id },
+    recordCoverImage(record),
+  );
   return (
     <PeekPopover
       label={`${label} peek`}
       leading={
-        <EntityCover
+        <EntityIdentityMark
           entity={entity}
-          images={recordCover(record)}
-          size={36}
-          // Decorative: the record's title is printed right beside it.
-          alt=""
+          id={id}
+          name={title}
+          displayImage={displayImage}
+          pixels={36}
           fallback={<MonogramTile label={title} domain={domain} size="md" />}
         />
       }
@@ -129,18 +94,18 @@ export function EntityPeek({
       onOpenFull={onOpenFull}
     >
       <div className="grid min-w-0 gap-2">
-        {isPreviewable(entity) ? (
+        {isHoverPreviewEntity(entity) ? (
           <EntityPreviewContent
             key={`${entity}:${id}`}
             entity={entity}
             id={id}
+            density="rich"
             showOpenAction={false}
             showIdentityHeader={false}
             onNameResolved={onNameResolved}
             onRecordResolved={onRecordResolved}
           />
         ) : null}
-        {record ? <PeekQualityLine record={record} /> : null}
       </div>
     </PeekPopover>
   );

@@ -9,7 +9,8 @@ import {
   type EntityActionRow,
 } from "~/entity/actions/entity-actions";
 import { AuditLogList } from "~/entity/audit-log/audit-log-list";
-import { EntityCover } from "~/entity/components/entity-cover";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import {
   detailEntities,
   type DetailEntity,
@@ -100,6 +101,12 @@ function EntityWorkbenchInspectorContent({
     [],
   );
 
+  const recordImage = recordImages(resolvedRecord)[0] ?? undefined;
+  const displayImage = useEntityDisplayImage(
+    { entityKind: entity, entityId: id },
+    recordImage,
+  );
+
   return (
     <EntityInspectorFrame
       entity={entity}
@@ -119,11 +126,12 @@ function EntityWorkbenchInspectorContent({
         </div>
       }
       leading={
-        <EntityCover
+        <EntityIdentityMark
           entity={entity}
-          images={recordImages(resolvedRecord)}
-          size={28}
-          alt={resolvedName ?? ""}
+          id={id}
+          name={resolvedName ?? seedName}
+          displayImage={displayImage}
+          pixels={28}
           preview
         />
       }
@@ -147,6 +155,7 @@ function EntityWorkbenchInspectorContent({
               <EntityPreviewContent
                 entity={entity}
                 id={id}
+                density="rich"
                 showOpenAction={false}
                 showIdentityHeader={false}
                 onNameResolved={handleNameResolved}

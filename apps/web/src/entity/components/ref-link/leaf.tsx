@@ -223,6 +223,8 @@ function PreviewRefLink({
         {showIdentityMark && (
           <EntityIdentityMark
             entity={entity}
+            id={id}
+            name={title}
             displayImage={displayImage ?? null}
             fallback={fallbackMark}
           />

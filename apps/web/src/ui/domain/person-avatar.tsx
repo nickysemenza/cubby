@@ -1,7 +1,7 @@
 import { cn } from "cn";
 
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
-import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /** Literal classes so Tailwind emits every category surface. */
@@ -44,43 +44,71 @@ export function personInitials(name: string): string {
   return letters.join("").toUpperCase();
 }
 
+export type PersonAvatarSize = "compact" | "pill" | "default" | "sm" | "lg";
+
+const PERSON_AVATAR_SIZE = {
+  compact: "size-3.5",
+  pill: "size-(--record-pill-mark)",
+  default: "size-5",
+  sm: "size-6",
+  lg: "size-10",
+} as const satisfies Record<PersonAvatarSize, string>;
+
+const PERSON_AVATAR_TEXT = {
+  compact: "text-2xs",
+  pill: "text-2xs",
+  default: "text-2xs",
+  sm: "text-2xs",
+  lg: "text-sm",
+} as const satisfies Record<PersonAvatarSize, string>;
+
 /**
- * A 20px initials disc before a person's name — room for two capitals
- * without clipping. Decorative: the name beside
- * it is the accessible label. `compact` and `pill` discs (14–18px) scale the
- * initials down optically so two capitals sit inside the circle.
+ * A person's photo or stable colored initials disc, shared by calendar cells,
+ * record pills, audit feeds, the account menu, and settings.
  */
 export function PersonAvatar({
   id,
   name,
+  image,
   size = "default",
+  title,
   className,
 }: {
   id: string;
   name: string;
-  size?: "compact" | "pill" | "default";
+  image?: string | null;
+  size?: PersonAvatarSize;
+  title?: string;
   className?: string;
 }) {
   const initials = personInitials(name);
+  const scaled = size === "compact" || size === "pill";
   return (
     <Avatar
       aria-hidden
-      className={cn("inline-flex size-5 rounded-full after:hidden", className)}
+      title={title}
+      className={cn(
+        "inline-flex shrink-0 rounded-full after:hidden",
+        PERSON_AVATAR_SIZE[size],
+        className,
+      )}
     >
+      {image ? <AvatarImage src={image} alt="" /> : null}
       <AvatarFallback
         aria-hidden
         data-person-avatar={avatarToneIndex(id) + 1}
         className={cn(
-          "rounded-full text-2xs leading-none font-semibold tracking-tight text-primary-foreground",
+          "rounded-full leading-none font-semibold tracking-tight text-primary-foreground",
+          PERSON_AVATAR_TEXT[size],
           AVATAR_TONES[avatarToneIndex(id)],
         )}
       >
-        {size === "default" ? (
-          initials
-        ) : (
+        {scaled ? (
           <span className="inline-block scale-[0.76] leading-none">
             {initials}
           </span>
+        ) : (
+          initials
         )}
       </AvatarFallback>
     </Avatar>

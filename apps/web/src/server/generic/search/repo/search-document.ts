@@ -6,6 +6,7 @@ import {
   entityMembership,
 } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import { selectImageRepresentationUrl } from "@cubby/schemas/image-summary";
 import {
   embeddableEntities,
   isEmbeddableEntity,
@@ -427,7 +428,13 @@ async function loadSearchDocumentProjections(
       source.entityKind === "product"
         ? source.entityId
         : (relations.get(key) ?? null);
-    const imageUrl = images.get(key)?.url ?? null;
+    const imageSummary = images.get(key);
+    const imageUrl = imageSummary
+      ? selectImageRepresentationUrl(imageSummary, {
+          surface: "avatar",
+          entityKind: source.entityKind,
+        })
+      : null;
     const coverImageKey = imageUrl
       ? (extractKeyFromUrl(imageUrl) ?? imageUrl)
       : null;

@@ -386,7 +386,7 @@
   --table-cell-leading: 1.2rem;
   --table-checkbox-size: 1rem;
   --table-checkbox-glyph: 0.875rem;
-  --nav-row-height: 28px;
+  --nav-row-height: 26px;
   --pill-height: 22px;
   --pill-font-size: var(--text-2xs);
   --record-pill-height: 22px;
@@ -399,9 +399,9 @@
   --section-gap: 1rem;
   --section-heading-pad: 0.375rem;
   --section-body-gap: 0.5rem;
-  --app-sidebar-expanded-width: 12.5rem;
+  --app-sidebar-expanded-width: 10.5rem;
   --app-sidebar-collapsed-width: 3rem;
-  --app-sidebar-header-height: 3rem;
+  --app-sidebar-header-height: 2.625rem;
   --side-panel-width: 28rem;
 }
 

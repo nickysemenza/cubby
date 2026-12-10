@@ -1,12 +1,14 @@
 import type { Entity } from "@cubby/schemas/entity";
-import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
+import {
+  shouldContainImageFit,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
-import { PersonAvatar } from "~/ui/domain/person-avatar";
 
-import { useMemberFullName } from "./member-full-name";
+import { MemberAvatar } from "./member-avatar";
 import { RecordEmoji } from "./record-emoji";
 
 export type EntityIdentityMarkSize =
@@ -24,23 +26,6 @@ const MARK_SIZE = {
   card: 40,
 } as const satisfies Record<EntityIdentityMarkSize, number>;
 
-const containedEntities = new Set<Entity>(["product", "vendor", "cookbook"]);
-
-/** A person's initials from their login's full name when one is cached. */
-function MemberAvatar({
-  id,
-  name,
-  ...props
-}: {
-  id: string;
-  name: string;
-  size: "compact" | "pill" | "default";
-  className?: string;
-}) {
-  const fullName = useMemberFullName(id, name) ?? name;
-  return <PersonAvatar id={id} name={fullName} {...props} />;
-}
-
 /**
  * Progressive identity shared by entity record links: the record's own emoji,
  * else its image, else its icon.
@@ -52,7 +37,9 @@ export function EntityIdentityMark({
   entity,
   displayImage,
   emoji,
+  record,
   size = "inline",
+  pixels: pixelOverride,
   fallback,
   id,
   name,
@@ -64,35 +51,48 @@ export function EntityIdentityMark({
   name?: string;
   displayImage: ImageUrlSummary | null;
   emoji?: string | null;
+  record?: unknown;
   size?: EntityIdentityMarkSize;
+  /** Optional explicit square size in px when a surface uses a non-preset box (e.g. 28, 32, 36, 56). */
+  pixels?: number;
   fallback?: ReactNode;
   className?: string;
   preview?: boolean;
 }) {
-  const pixels = MARK_SIZE[size];
+  const pixels = pixelOverride ?? MARK_SIZE[size];
   // A pill's mark follows the pill's own slot (14px in an 18px desktop pill,
   // 18px on the base scale); a fixed 18px image overflowed the desktop slot.
-  const fluid = size === "pill";
+  const fluid = size === "pill" && pixelOverride === undefined;
   const box = fluid ? undefined : { width: pixels, height: pixels };
+  const avatarSize =
+    pixels <= 16
+      ? "compact"
+      : fluid
+        ? "pill"
+        : pixels >= 36
+          ? "lg"
+          : pixels >= 24
+            ? "sm"
+            : "default";
+  const glyphSize =
+    pixels <= 14 ? 10 : pixels <= 18 ? 12 : pixels <= 28 ? 16 : 20;
   const fallbackMark =
     entity === "ledgerParty" && id && name ? (
       <MemberAvatar
-        id={id}
+        ledgerPartyId={id}
         name={name}
-        size={size === "compact" ? "compact" : fluid ? "pill" : "default"}
-        className={
-          size === "compact"
-            ? "size-3.5"
-            : fluid
-              ? "size-(--record-pill-mark)"
-              : undefined
-        }
+        size={avatarSize}
+        className={cn(
+          fluid && "size-(--record-pill-mark)",
+          !fluid && "size-full",
+        )}
       />
     ) : emoji || !fallback ? (
       <RecordEmoji
         entity={entity}
         emoji={emoji}
-        size={size === "compact" ? 10 : size === "inline" || fluid ? 12 : 16}
+        record={record}
+        size={glyphSize}
       />
     ) : (
       fallback
@@ -127,7 +127,7 @@ export function EntityIdentityMark({
       preview={preview}
       alt=""
       size={fluid ? undefined : pixels}
-      fit={containedEntities.has(entity) ? "contain" : "cover"}
+      fit={shouldContainImageFit({ entityKind: entity }) ? "contain" : "cover"}
       fallback={
         <span className="flex h-full w-full items-center justify-center bg-sheet">
           {fallbackMark}
@@ -136,7 +136,8 @@ export function EntityIdentityMark({
       // A hairline ring inside the chip radius: a 0px-contrast border vanished
       // against light photos.
       className={cn(
-        "rounded-chip bg-sheet outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
+        pixels < 32 ? "rounded-chip" : "rounded-well",
+        "bg-sheet outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
         fluid && "size-(--record-pill-mark)",
         className,
       )}

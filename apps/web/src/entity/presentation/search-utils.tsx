@@ -2,9 +2,10 @@ import type { SearchDestination, SearchHit } from "@cubby/schemas/search";
 import { locationTypeValues } from "@cubby/shared";
 import { cn } from "cn";
 
-import { EntityCover } from "~/entity/components/entity-cover";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { RecordEmoji } from "~/entity/components/record-emoji";
 import { EntityIcon, entities, entityDetailParams } from "~/entity/entities";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { IconTile } from "~/ui/domain/icon-tile";
 import { HighlightMatch } from "~/ui/primitives/highlight-match";
@@ -110,17 +111,16 @@ export function SearchResultMedia({
 }) {
   const media = mediaVariants[variant];
   const entity = item.entityKind;
-  if (item.imageUrl)
-    return (
-      <EntityCover
-        images={[{ url: item.imageUrl }]}
-        entity={entity}
-        alt=""
-        size={media.size}
-        className="rounded-sm outline-1 -outline-offset-1 outline-border/60"
-      />
-    );
-  return (
+  // Live-resolve the full layered ImageUrlSummary (with representations) via
+  // the shared display-image collector, using the indexed imageUrl as an
+  // immediate fallback while the coalesced batch resolves.
+  const liveImage = useEntityDisplayImage({
+    entityKind: entity,
+    entityId: item.id,
+  });
+  const displayImage =
+    liveImage ?? (item.imageUrl ? { url: item.imageUrl } : null);
+  const iconFallback = (
     <IconTile
       size={variant === "mobile" || variant === "preview" ? "lg" : "md"}
       className={cn(
@@ -131,6 +131,19 @@ export function SearchResultMedia({
     >
       <SearchHitIcon item={item} className={media.icon} />
     </IconTile>
+  );
+  return (
+    <EntityIdentityMark
+      entity={entity}
+      id={item.id}
+      name={item.title}
+      emoji={item.emoji}
+      displayImage={displayImage}
+      pixels={media.size}
+      fallback={iconFallback}
+      preview={variant === "preview"}
+      className="rounded-sm"
+    />
   );
 }
 

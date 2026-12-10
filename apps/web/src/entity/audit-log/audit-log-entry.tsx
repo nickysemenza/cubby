@@ -12,6 +12,7 @@ import { sortBy } from "es-toolkit";
 import { useState } from "react";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
+import { MemberAvatar } from "~/entity/components/member-avatar";
 import { EntityIcon } from "~/entity/entities";
 import { categoryReference } from "~/entity/presentation/category-reference";
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
@@ -21,7 +22,7 @@ import { wasm } from "~/lib/wasm";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { getStatusBadgeProps } from "~/ui/data-ink/status-tone";
 import { RecordDot, RecordRow } from "~/ui/domain/record-list";
-import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
+import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
 import { Button } from "~/ui/primitives/button";
 import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Panel } from "~/ui/surfaces/panel";
@@ -359,38 +360,36 @@ const auditVia = (entry: AuditLogEntry): string | null =>
         : entry.channel;
 
 const actorName = (entry: AuditLogEntry) =>
-  entry.user ? (entry.user.name ?? entry.user.email) : "System";
-
-const auditUserInitials = (user: AuditLogEntry["user"]): string => {
-  if (!user?.name) return "SY";
-  return user.name
-    .split(" ")
-    .map((name) => name[0])
-    .join("")
-    .toUpperCase()
-    .slice(0, 2);
-};
+  !entry.user || entry.channel === "system"
+    ? "System"
+    : (entry.user.name ?? entry.user.email);
 
 /** The writer as an initial badge; the full "by …" reads in its title and to assistive tech. */
 function AuditActor({ entry }: { entry: AuditLogEntry }) {
   const name = actorName(entry);
-  return (
-    <Avatar className="size-4 shrink-0" title={`by ${name}`}>
-      {entry.user?.image ? <AvatarImage src={entry.user.image} alt="" /> : null}
-      <AvatarFallback
-        className={cn(
-          "text-2xs",
-          !entry.user && "bg-muted text-muted-foreground",
-        )}
-      >
-        {entry.user ? (
-          auditUserInitials(entry.user)
-        ) : (
+  if (!entry.user || entry.channel === "system") {
+    return (
+      <Avatar className="size-4 shrink-0" title={`by ${name}`}>
+        <AvatarFallback className="bg-muted text-2xs text-muted-foreground">
           <RobotIcon className="size-2.5" />
-        )}
-      </AvatarFallback>
+        </AvatarFallback>
+        <span className="sr-only">by {name}</span>
+      </Avatar>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center">
+      <MemberAvatar
+        userId={entry.user.id}
+        email={entry.user.email}
+        name={name}
+        image={entry.user.image}
+        size="compact"
+        className="size-4 shrink-0"
+        title={`by ${name}`}
+      />
       <span className="sr-only">by {name}</span>
-    </Avatar>
+    </span>
   );
 }
 

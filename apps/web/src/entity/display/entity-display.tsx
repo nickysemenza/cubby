@@ -346,12 +346,15 @@ export function entityPreviewFacts<TRecord extends object>(
   queryClient: QueryClient,
   entity: Entity,
   record: TRecord,
-  limit = 4,
+  limit = 6,
   options: { singleLine?: boolean } = {},
 ): { label: string; value: ReactNode }[] {
   const { preview } = entityMetadata(queryClient, entity).summary.detail;
   const { detail, titleField } = entityMetadata(queryClient, entity).summary;
-  const section = detail.sections.find((item) => item.kind === "fields");
+  const sectionFields = detail.sections.flatMap((item) =>
+    item.kind === "fields" ? item.fields : [],
+  );
+  const whenField = detail.hero.when?.field;
   const keys = detail.preview.length
     ? detail.preview
     : [
@@ -359,7 +362,8 @@ export function entityPreviewFacts<TRecord extends object>(
           ...detail.summary.flatMap((slot) =>
             slot.kind === "fields" ? slot.fields : [],
           ),
-          ...(section?.kind === "fields" ? section.fields : []),
+          ...(whenField ? [whenField] : []),
+          ...sectionFields,
         ]),
       ].filter(
         (key) =>

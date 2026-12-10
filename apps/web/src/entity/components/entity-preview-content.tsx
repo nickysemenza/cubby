@@ -1,13 +1,24 @@
-import { entitySchema } from "@cubby/schemas/entity";
+import { dataQuality } from "@cubby/schemas/data-quality";
+import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
+import {
+  imageUrlSummary,
+  shouldContainImageFit,
+  type ImageUrlSummary,
+} from "@cubby/schemas/image-summary";
 import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 import { dataTypeLabel } from "@cubby/usda";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useQuery } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 import { z } from "zod";
 
 import type { EntityActionRow } from "~/entity/actions/entity-actions";
-import { RecordEmoji, recordEmojiOf } from "~/entity/components/record-emoji";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { recordEmojiOf } from "~/entity/components/record-emoji";
 import { entityPreviewFacts } from "~/entity/display/entity-display";
 import { heroChipLabel } from "~/entity/display/enum-field-display";
 import {
@@ -17,6 +28,7 @@ import {
   isBrowserRoutedEntity,
 } from "~/entity/entities";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { fdcIdFromParam } from "~/entity/entity-query";
 import {
   readDisplayReferenceField,
@@ -24,8 +36,12 @@ import {
 } from "~/entity/entity-references";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
+import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
+import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
+import { dataQualityStatusLabel } from "~/lib/data-quality-options";
 import { dataTypeColor, UsdaDataTypeDot } from "~/lib/usda-data-type";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
 
 import {
   type BodyBlock,
@@ -35,7 +51,12 @@ import {
 import type { HoverPreviewEntity } from "../preview/preview-entities";
 import { PreviewQuery } from "../preview/preview-query";
 
+export type EntityPreviewDensity = "compact" | "rich";
+
 type CompactPreviewPresentation = {
+  density?: EntityPreviewDensity;
+  includeRelations?: boolean;
+  excludeRelationTargets?: readonly Entity[];
   showOpenAction?: boolean;
   showIdentityHeader?: boolean;
   onNameResolved?: (name: string) => void;
@@ -44,9 +65,15 @@ type CompactPreviewPresentation = {
 };
 
 type StandardPreviewPresentation = Required<
-  Pick<CompactPreviewPresentation, "showOpenAction" | "showIdentityHeader">
+  Pick<
+    CompactPreviewPresentation,
+    "density" | "includeRelations" | "showOpenAction" | "showIdentityHeader"
+  >
 > &
-  Pick<CompactPreviewPresentation, "onNameResolved" | "onRecordResolved">;
+  Pick<
+    CompactPreviewPresentation,
+    "excludeRelationTargets" | "onNameResolved" | "onRecordResolved"
+  >;
 
 function ResolvedManifestCard({
   card,
@@ -55,7 +82,13 @@ function ResolvedManifestCard({
   showIdentityHeader,
   onNameResolved,
   onRecordResolved,
-}: CompactPreviewPresentation & {
+}: Pick<
+  CompactPreviewPresentation,
+  | "showOpenAction"
+  | "showIdentityHeader"
+  | "onNameResolved"
+  | "onRecordResolved"
+> & {
   card: ManifestCardProps;
   record: EntityActionRow;
 }) {
@@ -75,21 +108,165 @@ function ResolvedManifestCard({
   );
 }
 
-// The generic card: a record's manifest hero (chip → identity, breadcrumb →
-// cross-link, images → thumb) plus its declared preview facts
-// (`entityPreviewFacts`). usda-food keeps its own card: it is the external
-// USDA catalog read by fdc_id, not a kernel entity.
+// The generic card: a record's manifest hero (unified EntityIdentityMark,
+// chip → identity, breadcrumb → cross-link, images → thumb), its declared
+// preview facts (`entityPreviewFacts`), inline related records, and quality.
+// usda-food keeps its own card: it is the external USDA catalog read by fdc_id.
 
 type ManifestPreviewEntity = Exclude<HoverPreviewEntity, "usda-food">;
 
 const titleValue = z.string().nullish();
 const recordId = z.string();
-const displayImageUrls = z.array(z.looseObject({ url: z.string() })).nullish();
+const displayImageList = z.array(imageUrlSummary).nullish();
+
+const RELATION_TARGET_PRIORITY: Partial<Record<Entity, number>> = {
+  expense: 1,
+  inventory: 2,
+  recipe: 3,
+  product: 4,
+  purchase: 5,
+  vendor: 6,
+  meal: 7,
+  task: 8,
+  project: 9,
+  financialTransaction: 10,
+  location: 11,
+};
+
+function relationPriority(target: Entity): number {
+  return RELATION_TARGET_PRIORITY[target] ?? 50;
+}
+
+function nodeTrailingMeta(metadata: Record<string, string>): string | null {
+  for (const key of ["cost", "total", "amount", "location", "date", "status"]) {
+    const val = metadata[key];
+    if (val) return val;
+  }
+  const first = Object.values(metadata).find(Boolean);
+  return first ?? null;
+}
+
+function PreviewRelatedRecords({
+  entity,
+  id,
+  density,
+  excludeTargets,
+}: {
+  entity: ManifestPreviewEntity;
+  id: string;
+  density: EntityPreviewDensity;
+  excludeTargets?: readonly Entity[];
+}) {
+  const supported = supportsEntityGraph(entity);
+  const query = useQuery({
+    ...entityGraph.graph.queryOptions({
+      roots: [{ entityKind: entity, entityId: id }],
+      limit: 3,
+    }),
+    enabled: supported,
+  });
+
+  if (!supported || !query.data) return null;
+
+  const excluded = new Set<Entity>(["image", ...(excludeTargets ?? [])]);
+  const nodeByKey = new Map(
+    query.data.nodes.map((node) => [
+      entityRefKey(node.entityKind, node.entityId),
+      node,
+    ]),
+  );
+
+  const branches = query.data.branches
+    .filter(
+      (branch) =>
+        branch.totalCount > 0 &&
+        branch.items.length > 0 &&
+        !excluded.has(branch.target),
+    )
+    .toSorted(
+      (a, b) =>
+        relationPriority(a.target) - relationPriority(b.target) ||
+        b.totalCount - a.totalCount,
+    )
+    .slice(0, density === "rich" ? 3 : 1);
+
+  if (branches.length === 0) return null;
+
+  const maxItems = density === "rich" ? 3 : 3;
+
+  return (
+    <div className="flex flex-col gap-2">
+      {branches.map((branch) => {
+        const items = branch.items.slice(0, maxItems).flatMap((ref) => {
+          const node = nodeByKey.get(
+            entityRefKey(ref.entityKind, ref.entityId),
+          );
+          return node ? [node] : [];
+        });
+        if (items.length === 0) return null;
+        const remaining = branch.totalCount - items.length;
+        return (
+          <div key={branch.relationshipKey} className="flex flex-col gap-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <Eyebrow as="span">{branch.label}</Eyebrow>
+              {branch.totalCount > 1 && (
+                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {branch.totalCount}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              {items.map((node) => {
+                const trailing = nodeTrailingMeta(node.metadata);
+                return (
+                  <div
+                    key={entityRefKey(node.entityKind, node.entityId)}
+                    className="flex min-w-0 items-center gap-1.5 rounded-sm border border-border/60 bg-well/40 px-2 py-1 text-xs"
+                  >
+                    <EntityIdentityMark
+                      entity={node.entityKind}
+                      id={node.entityId}
+                      name={node.label}
+                      displayImage={node.image ?? null}
+                      size="inline"
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      <EntityRefLink
+                        entity={node.entityKind}
+                        id={node.entityId}
+                        name={node.label}
+                        displayImage={node.image ?? null}
+                        bare
+                        className="truncate font-medium"
+                      />
+                    </span>
+                    {trailing && (
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                        {trailing}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+              {remaining > 0 && (
+                <span className="px-0.5 font-mono text-2xs text-muted-foreground">
+                  +{remaining} more
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function manifestPreviewCard<E extends ManifestPreviewEntity>(
   queryClient: QueryClient,
   entity: E,
   data: EntityDetailByEntity[E],
+  resolvedImage: ImageUrlSummary | null,
+  density: EntityPreviewDensity,
 ): ManifestCardProps {
   const presentation = entityMetadata(queryClient, entity).summary;
   const { hero } = presentation.detail;
@@ -99,32 +276,61 @@ function manifestPreviewCard<E extends ManifestPreviewEntity>(
       ? undefined
       : fields.find((candidate) => candidate.key === key);
   const id = readRecordField(data, "id", recordId);
+  const name = readRecordField(data, presentation.titleField, titleValue) ?? id;
   const chipField = field(hero.chip);
   const breadcrumbField = field(hero.breadcrumb);
   const breadcrumb = breadcrumbField
     ? readDisplayReferenceField(data, breadcrumbField)
     : null;
-  const thumbUrl = hero.images
-    ? readRecordField(data, "displayImages", displayImageUrls)?.[0]?.url
+  const recordThumb = hero.images
+    ? readRecordField(data, "displayImages", displayImageList)?.[0]?.url
     : undefined;
-  const stats = entityPreviewFacts(queryClient, entity, data);
+  // Compact cards already display the unified EntityIdentityMark logo/photo in
+  // the header, so skip a 96px banner for logo-contained marks on hover.
+  const showBannerThumb =
+    Boolean(recordThumb) &&
+    (density === "rich" || !shouldContainImageFit({ entityKind: entity }));
+  const stats = entityPreviewFacts(
+    queryClient,
+    entity,
+    data,
+    density === "rich" ? 10 : 6,
+  );
+  const quality = readRecordField(data, "dataQuality", dataQuality.nullish());
 
   const body: BodyBlock[] = [];
-  if (thumbUrl) body.push({ kind: "thumb", url: thumbUrl });
-  if (stats.length > 0) body.push({ kind: "stats", stats });
+  if (showBannerThumb && recordThumb)
+    body.push({ kind: "thumb", url: recordThumb });
+  if (stats.length > 0)
+    body.push({
+      kind: "stats",
+      stats,
+      layout: density === "rich" ? "list" : "grid",
+    });
+  if (quality && (density === "rich" || quality.gaps.length > 0)) {
+    body.push({
+      kind: "quality",
+      statusLabel: dataQualityStatusLabel(quality.status),
+      gapCount: quality.gaps.length,
+      dense: density === "compact",
+    });
+  }
   const target = entitySchema.safeParse(breadcrumb?.entity).data;
   return {
     entity,
     routeParam: id,
     icon: (
-      <RecordEmoji
+      <EntityIdentityMark
         entity={entity}
-        record={data}
+        id={id}
+        name={name}
         emoji={recordEmojiOf(entity, data)}
-        size={14}
+        record={data}
+        displayImage={resolvedImage}
+        pixels={density === "rich" ? 28 : 20}
       />
     ),
-    name: readRecordField(data, presentation.titleField, titleValue) ?? id,
+    name,
     tag: entity,
     identity: chipField
       ? (heroChipLabel(queryClient, entity, data, chipField) ?? undefined)
@@ -222,6 +428,9 @@ function UsdaFoodPreviewContent({
 function ManifestPreviewContent<E extends ManifestPreviewEntity>({
   entity,
   id,
+  density,
+  includeRelations,
+  excludeRelationTargets,
   showOpenAction,
   showIdentityHeader,
   onNameResolved,
@@ -230,6 +439,14 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const query = useQuery(entityDetailFor(entity).queryOptions(id));
+  const detailImage = query.data
+    ? (readRecordField(query.data, "displayImages", displayImageList)?.[0] ??
+      undefined)
+    : undefined;
+  const resolvedImage = useEntityDisplayImage(
+    { entityKind: entity, entityId: id },
+    detailImage,
+  );
   return (
     <PreviewQuery
       query={query}
@@ -237,14 +454,30 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
       onUnavailable={onRecordResolved}
     >
       {(data) => (
-        <ResolvedManifestCard
-          card={manifestPreviewCard(queryClient, entity, data)}
-          record={data}
-          showOpenAction={showOpenAction}
-          showIdentityHeader={showIdentityHeader}
-          onNameResolved={onNameResolved}
-          onRecordResolved={onRecordResolved}
-        />
+        <div className="flex min-w-0 flex-col gap-2">
+          <ResolvedManifestCard
+            card={manifestPreviewCard(
+              queryClient,
+              entity,
+              data,
+              resolvedImage,
+              density,
+            )}
+            record={data}
+            showOpenAction={showOpenAction}
+            showIdentityHeader={showIdentityHeader}
+            onNameResolved={onNameResolved}
+            onRecordResolved={onRecordResolved}
+          />
+          {includeRelations && (
+            <PreviewRelatedRecords
+              entity={entity}
+              id={id}
+              density={density}
+              excludeTargets={excludeRelationTargets}
+            />
+          )}
+        </div>
       )}
     </PreviewQuery>
   );
@@ -253,6 +486,9 @@ function ManifestPreviewContent<E extends ManifestPreviewEntity>({
 export function EntityPreviewContent({
   entity,
   id,
+  density = "compact",
+  includeRelations = true,
+  excludeRelationTargets,
   showOpenAction = true,
   showIdentityHeader = true,
   onNameResolved,
@@ -265,6 +501,7 @@ export function EntityPreviewContent({
     return (
       <UsdaFoodPreviewContent
         fdcId={fdcIdFromParam(id)}
+        density={density}
         showOpenAction={showOpenAction}
         showIdentityHeader={showIdentityHeader}
         onNameResolved={onNameResolved}
@@ -276,6 +513,9 @@ export function EntityPreviewContent({
       key={entity}
       entity={entity}
       id={id}
+      density={density}
+      includeRelations={includeRelations}
+      excludeRelationTargets={excludeRelationTargets}
       showOpenAction={showOpenAction}
       showIdentityHeader={showIdentityHeader}
       onNameResolved={onNameResolved}
