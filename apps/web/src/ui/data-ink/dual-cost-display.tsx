@@ -118,7 +118,14 @@ export function DualCostCell({
   const effectiveUsed = usedCost ?? checkoutCost ?? 0;
   const effectiveCheckout = checkoutCost ?? effectiveUsed;
   const delta = effectiveCheckout - effectiveUsed;
-  const hasOverage = Math.abs(delta) >= 0.05;
+  // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
+  // stock meaningfully reduces checkout below used cost (more than the 5%
+  // package-count slack tolerance).
+  const hasOverage =
+    delta >= 0.05 ||
+    (delta <= -0.05 &&
+      effectiveUsed > 0 &&
+      effectiveCheckout <= effectiveUsed * 0.94);
 
   const primary = emphasize === "checkout" ? effectiveCheckout : effectiveUsed;
   const secondary =

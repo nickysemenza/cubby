@@ -95,7 +95,9 @@ export function TreeNodeCell({
         <span aria-hidden="true" className="size-6 shrink-0" />
       ) : null}
       {leading}
-      <div className="min-w-0 flex-1">{children}</div>
+      <div data-cell-value="" className="min-w-0 flex-1">
+        {children}
+      </div>
       {trailing}
       {childCount != null && childCount > 0 ? (
         <span

@@ -626,8 +626,8 @@ export function MealDependencyTree({
           helper.display({
             id: "amount",
             header: mode === "meal" ? "Amount" : "Need",
-            size: mode === "meal" ? 168 : 156,
-            minSize: 120,
+            size: mode === "meal" ? 172 : 164,
+            minSize: 164,
             meta: attachCubbyColumnMeta({ numeric: true }),
             cell: (info) => {
               const row = info.row.original;
@@ -683,8 +683,8 @@ export function MealDependencyTree({
             helper.display({
               id: "cost",
               header: "Est. cost",
-              size: 132,
-              minSize: 96,
+              size: 176,
+              minSize: 168,
               meta: attachCubbyColumnMeta({
                 numeric: true,
                 widthKind: "money",
@@ -805,8 +805,8 @@ export function MealDependencyTree({
           helper.display({
             id: "status",
             header: mode === "meal" ? "Buy / Pantry" : "Buy",
-            size: 152,
-            minSize: 104,
+            size: 156,
+            minSize: 144,
             meta: attachCubbyColumnMeta({ numeric: true }),
             cell: (info) => {
               const row = info.row.original;

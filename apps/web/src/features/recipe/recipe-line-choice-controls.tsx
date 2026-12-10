@@ -393,7 +393,7 @@ export function RecipeLineChoiceControls({
   return (
     <span
       className={cn(
-        "inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 align-baseline",
+        "inline-flex max-w-full flex-nowrap items-center gap-x-1.5 align-baseline",
         resolved.excluded && "opacity-55",
       )}
     >
@@ -420,12 +420,15 @@ export function RecipeLineChoiceControls({
       {chips.length > 0 ? (
         <span
           className={cn(
-            "inline-flex flex-wrap items-center gap-1",
+            "inline-flex min-w-0 flex-nowrap items-center gap-1",
             resolved.excluded && "line-through",
           )}
         >
           {chips.map((chip, index) => (
-            <span key={chip.key} className="inline-flex items-center gap-1">
+            <span
+              key={chip.key}
+              className="inline-flex shrink-0 items-center gap-1"
+            >
               {index > 0 && (
                 <span className="text-2xs text-muted-foreground">or</span>
               )}
@@ -442,7 +445,12 @@ export function RecipeLineChoiceControls({
           ))}
         </span>
       ) : (
-        <span className={cn(resolved.excluded && "line-through")}>
+        <span
+          className={cn(
+            "min-w-0 truncate",
+            resolved.excluded && "line-through",
+          )}
+        >
           {renderPrimaryName()}
         </span>
       )}
@@ -494,7 +502,7 @@ export function RecipeLineChoiceControls({
               : "Mark this sub-recipe as already made on hand"
           }
           className={cn(
-            "inline-flex cursor-pointer items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight transition-colors",
+            "inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight whitespace-nowrap transition-colors",
             isOnHand
               ? "border-positive/50 bg-positive/10 text-positive"
               : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",

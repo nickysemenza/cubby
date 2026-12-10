@@ -437,8 +437,10 @@ export const RecipeIngredientList: React.FC<{
         id: "ing name",
         header: "Ingredient",
         enableSorting: false,
-        minSize: 224,
-        meta: { className: "w-60" },
+        size: 320,
+        minSize: 260,
+        maxSize: 480,
+        meta: { entityColumnRole: "identity" },
         footer: () => <span className="font-semibold">Totals</span>,
         cell: (info) => {
           const row = info.row.original;
@@ -520,9 +522,10 @@ export const RecipeIngredientList: React.FC<{
         id: "amounts",
         header: "Amounts",
         enableSorting: false,
+        size: 136,
+        minSize: 128,
         meta: {
           numeric: true,
-          className: "w-28",
         },
         cell: (info) => {
           const row = info.row.original;
@@ -618,7 +621,9 @@ export const RecipeIngredientList: React.FC<{
         {
           id: "grams",
           header: "Weight",
-          meta: { numeric: true, className: "w-36" },
+          size: 168,
+          minSize: 160,
+          meta: { numeric: true },
           sortUndefined: "last",
           footer: () =>
             totals ? (
