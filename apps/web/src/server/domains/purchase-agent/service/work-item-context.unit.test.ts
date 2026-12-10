@@ -82,4 +82,25 @@ describe("currentWorkItemMessages attachment media", () => {
     ];
     expect(currentWorkItemMessages(messages)).toBe(messages);
   });
+
+  it("keeps every image in tool results after the last assistant message, trimming only older turns", () => {
+    const multiAttachment: Message = fromPartial({
+      role: "toolResult",
+      toolCallId: "newest",
+      toolName: "codemode",
+      isError: false,
+      content: [
+        { type: "image", data: "X".repeat(4 * MIB), mimeType: "image/png" },
+        { type: "image", data: "Y".repeat(4 * MIB), mimeType: "image/png" },
+        { type: "image", data: "Z".repeat(4 * MIB), mimeType: "image/png" },
+      ],
+    });
+    const messages: Message[] = [
+      call("old", "mcp__cubby__purchase_import_read"),
+      attachment("old", "O".repeat(16)),
+      call("newest", "codemode"),
+      multiAttachment,
+    ];
+    expect(images(currentWorkItemMessages(messages))).toEqual(["X", "Y", "Z"]);
+  });
 });

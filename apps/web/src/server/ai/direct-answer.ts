@@ -39,9 +39,7 @@ export async function withDirectAnswer<I, O>(
 ): Promise<O> {
   const envelope = buildAnswerEnvelope(spec, input);
   const inputHash = await answerInputHashOf(envelope);
-  const q = repositoryQueries(db);
-
-  const [existing] = await q
+  const [existing] = await repositoryQueries(db)
     .select({ output: answer.output })
     .from(answer)
     .where(eq(answer.inputHash, inputHash))
@@ -72,7 +70,9 @@ export async function withDirectAnswer<I, O>(
   const revision =
     declaredRevisionSchema.safeParse(envelope.input).data?.revision ?? null;
 
-  await q
+  // Re-resolve the query handle after `produce`: a long model send may have
+  // released and closed the background pool via `withInvocationDbReleased`.
+  await repositoryQueries(db)
     .insert(answer)
     .values({
       inputHash,

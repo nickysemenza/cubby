@@ -81,6 +81,7 @@ import {
   type ShopSyncMode,
 } from "~/server/domains/shop/policy/read";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import {
   acquireCronGateSlot,
@@ -435,18 +436,24 @@ async function recordCoordinatorFailure(
   return { status: "waiting", delaySeconds, detail: "coordinator_retry" };
 }
 
+const COORDINATOR_MAINTENANCE_DELAY_SECONDS = 300;
+const COORDINATOR_LEASE_RECOVERY_REASON = "lease_recovery";
+
 async function executeCoordinatorStep(
   db: Database,
   row: RunRow,
   purpose: "mail_import" | "photo_inventory",
   memberRequested: boolean,
+  stepReason?: string,
 ): Promise<ExecuteRunStepJobResult> {
   const cronGate = getCronGateStub();
   const parsedPurpose = agentImportRunPurpose.parse(purpose);
 
   // Non-reentrant per Run: a duplicate delivery never enters `work()` beside
-  // its twin, and never re-enqueues; the holder enqueues the next step and the
-  // coordinator's alarm is the backstop.
+  // its twin. Schedule one delayed `lease_recovery` probe past the live lease
+  // expiry so a dead Worker's Run recovers promptly instead of waiting for
+  // daily maintenance; if the probe still sees `already_held`, a new holder is
+  // actively running so the probe drops cleanly with no twin chain.
   const leaseToken = crypto.randomUUID();
   const slot = await acquireCronGateSlot(
     cronGate,
@@ -456,8 +463,25 @@ async function executeCoordinatorStep(
     { maxSlots: MAX_COORDINATOR_SLOTS, leaseMs: COORDINATOR_SLOT_LEASE_MS },
   );
   if (!slot.acquired) {
-    if (slot.reason === "already_held")
-      return { status: "skipped", detail: "coordinator_already_active" };
+    if (slot.reason === "already_held") {
+      if (stepReason === COORDINATOR_LEASE_RECOVERY_REASON)
+        return { status: "skipped", detail: "coordinator_already_active" };
+      const delaySeconds = slot.earliestExpiryMs
+        ? Math.min(
+            Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000) + 5,
+            secondsUntil(slot.earliestExpiryMs, 5),
+          )
+        : Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000) + 5;
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds,
+        reason: COORDINATOR_LEASE_RECOVERY_REASON,
+      });
+      return {
+        status: "waiting",
+        delaySeconds,
+        detail: "coordinator_lease_recovery",
+      };
+    }
     const delaySeconds = slot.earliestExpiryMs
       ? Math.min(180, secondsUntil(slot.earliestExpiryMs, 15))
       : SLOT_UNAVAILABLE_FALLBACK_SECONDS;
@@ -496,6 +520,17 @@ async function executeCoordinatorStep(
     const env = getCoordinatorHostEnv();
     if (!env) {
       return { status: "skipped", detail: "no_worker_env" };
+    }
+    if (isMaintenanceMode(env)) {
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds: COORDINATOR_MAINTENANCE_DELAY_SECONDS,
+        reason: "maintenance",
+      });
+      return {
+        status: "waiting",
+        delaySeconds: COORDINATOR_MAINTENANCE_DELAY_SECONDS,
+        detail: "maintenance",
+      };
     }
 
     const generation = row.dispatchEventId;
@@ -543,6 +578,17 @@ async function executeCoordinatorStep(
     } catch (error) {
       if (isWorkflowInterrupted(error))
         return { status: "skipped", detail: "interrupted" };
+      if (isMaintenanceMode(env)) {
+        await requeueRunStep(row.id, parsedPurpose, {
+          delaySeconds: COORDINATOR_MAINTENANCE_DELAY_SECONDS,
+          reason: "maintenance",
+        });
+        return {
+          status: "waiting",
+          delaySeconds: COORDINATOR_MAINTENANCE_DELAY_SECONDS,
+          detail: "maintenance",
+        };
+      }
       const providerDelay = await handleProviderDelayError(
         error,
         row.id,
@@ -552,7 +598,18 @@ async function executeCoordinatorStep(
       return await recordCoordinatorFailure(db, row, parsedPurpose, error);
     }
     if (outcome.state === "busy") {
-      return { status: "skipped", detail: "coordinator_already_active" };
+      if (stepReason === COORDINATOR_LEASE_RECOVERY_REASON)
+        return { status: "skipped", detail: "coordinator_already_active" };
+      const delaySeconds = Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000);
+      await requeueRunStep(row.id, parsedPurpose, {
+        delaySeconds,
+        reason: COORDINATOR_LEASE_RECOVERY_REASON,
+      });
+      return {
+        status: "waiting",
+        delaySeconds,
+        detail: "coordinator_lease_recovery",
+      };
     }
 
     const latest = await readRun(db, row.id);
@@ -1525,6 +1582,7 @@ export async function executeRunStepJob(
       purpose,
       generation,
       memberRequested,
+      input.reason,
     );
     // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
     if (outcome.status === "terminal" && outcome.runStatus === "completed")
@@ -1539,11 +1597,18 @@ function executePurposeStep(
   purpose: HostedRunStepPurpose,
   generation: number,
   memberRequested: boolean,
+  stepReason?: string,
 ): Promise<ExecuteRunStepJobResult> {
   switch (purpose) {
     case "mail_import":
     case "photo_inventory":
-      return executeCoordinatorStep(db, row, purpose, memberRequested);
+      return executeCoordinatorStep(
+        db,
+        row,
+        purpose,
+        memberRequested,
+        stepReason,
+      );
     case "maintenance":
     case "sweep":
       return executeStepLedgerStep(db, row, purpose, generation);

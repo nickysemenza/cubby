@@ -36,6 +36,13 @@ const IMAGE_OMITTED =
   "[An earlier attachment image was omitted from this request after you reviewed it. Read that attachment again if you need to look at it.]";
 
 function retainRecentImages(messages: readonly Message[]): readonly Message[] {
+  let lastAssistantIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role === "assistant") {
+      lastAssistantIndex = index;
+      break;
+    }
+  }
   let kept = 0;
   let chars = 0;
   let changed = false;
@@ -44,11 +51,14 @@ function retainRecentImages(messages: readonly Message[]): readonly Message[] {
     const message = retained[index]!;
     if (message.role !== "toolResult") continue;
     if (!message.content.some((part) => part.type === "image")) continue;
+    const unseenByModel = index > lastAssistantIndex;
     let omitted = false;
     const content = message.content.map((part) => {
       if (part.type !== "image") return part;
-      // The newest image always stays: the model has not answered it yet.
+      // Tool results after the last assistant turn have not been reviewed yet;
+      // keep every image in them intact and trim only older already-seen ones.
       if (
+        unseenByModel ||
         kept === 0 ||
         (kept < RETAINED_IMAGES &&
           chars + part.data.length <= RETAINED_IMAGE_CHARS)
