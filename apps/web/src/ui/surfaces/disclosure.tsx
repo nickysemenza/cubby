@@ -115,6 +115,7 @@ export function Disclosure({
   meta,
   aside,
   trace = false,
+  keepFolded = false,
   className,
   children,
   ...state
@@ -124,10 +125,12 @@ export function Disclosure({
   aside?: ReactNode;
   /** Raw diagnostics, technical details or a transcript: it folds even on a record sheet. */
   trace?: boolean;
+  /** Keep this auxiliary drawer folded even inside an `Unfolded` record dossier. */
+  keepFolded?: boolean;
   className?: string;
   children: ReactNode;
 }) {
-  const unfolded = useContext(UnfoldedContext) && !trace;
+  const unfolded = useContext(UnfoldedContext) && !trace && !keepFolded;
   const summaryRow = (label: ReactNode) => (
     <div
       data-slot="disclosure-summary"

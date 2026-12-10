@@ -578,7 +578,7 @@ export const nativeCoverage = {
       "Recipe source metadata and timing are edited on web.",
     ),
     "recipe.sections": handoff(
-      { section: "contents", label: "Edit recipe sections on web" },
+      { section: "workflow", label: "Edit recipe sections on web" },
       "Recipe ingredients and instructions are edited on web.",
     ),
     "recipe.yield": handoff(

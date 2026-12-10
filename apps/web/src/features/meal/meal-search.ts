@@ -11,13 +11,13 @@ const dateParamSchema = z
   .optional()
   .catch(undefined);
 
-/** A renderer, not a view: both draw the same server-selected set. */
-export type ShoppingListView = "list" | "matrix";
+/** A renderer, not a view: all three draw the same server-selected set. */
+export type ShoppingListView = "list" | "meal" | "matrix";
 
 export const shoppingListSearchSchema = z.object({
-  // A bare enum is right here — neither token is a JSON literal, so TanStack's
-  // parseSearch won't coerce it (that's what `urlStringParam` exists for).
-  view: z.enum(["list", "matrix"]).optional().catch(undefined),
+  // A bare enum is right here — none of the tokens is a JSON literal, so
+  // TanStack's parseSearch won't coerce it (that's what `urlStringParam` is for).
+  view: z.enum(["list", "meal", "matrix"]).optional().catch(undefined),
   from: dateParamSchema,
   to: dateParamSchema,
   // Comma-joined meal shortcodes rather than a JSON array, so a shared list

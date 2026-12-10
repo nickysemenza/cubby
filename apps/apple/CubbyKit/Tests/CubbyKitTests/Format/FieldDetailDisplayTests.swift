@@ -84,8 +84,6 @@ struct FieldDetailDisplayTests {
             (.financialTransaction, "sourceRefs", "sourceRefsLabel"),
             (.financialTransaction, "vendorInference", "possibleVendorLabel"),
             (.vendor, "agentHints", "agentHintsLabel"),
-            (.recipe, "sections", "compositionLabel"),
-            (.recipe, "totals", "totalsLabel"),
             (.image, "provenanceEvidence", "provenanceEvidenceLabel"),
         ]
         for (entity, key, label) in declared {

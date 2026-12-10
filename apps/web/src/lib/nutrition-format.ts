@@ -11,6 +11,7 @@ import {
   type NutrientKey,
 } from "@cubby/usda";
 
+import { formatCurrency } from "~/lib/number-format";
 import { roundTo } from "~/lib/round-to";
 import { wasmFormat } from "~/lib/wasm";
 
@@ -44,6 +45,20 @@ export const compactEstimateText = (
   estimate: MeasureEstimate,
   unit: CompactEstimateUnit,
 ): string => wasmFormat.format_compact_estimate(estimate, unit);
+
+/**
+ * The one-line cost cell: a range joins with an en dash, a partial estimate
+ * ends in `+`, and anything unavailable or pending is `—`.
+ */
+export function compactCostText(estimate: MeasureEstimate): string {
+  if (!hasKnownEstimate(estimate)) return "—";
+  const lower = formatCurrency(estimate.lower);
+  const range =
+    estimate.upper != null && Math.abs(estimate.upper - estimate.lower) >= 0.005
+      ? `${lower}–${formatCurrency(estimate.upper)}`
+      : lower;
+  return estimate.status === "partial" ? `${range}+` : range;
+}
 
 /** Accessible detail for an otherwise compact unavailable/pending cell. */
 export function estimateStatusText(estimate: MeasureEstimate): string | null {

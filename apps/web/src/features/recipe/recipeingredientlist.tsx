@@ -1,3 +1,4 @@
+import type { WAmount } from "@cubby/recipebridge";
 import type {
   IngredientShortcode,
   RecipeShortcode,
@@ -11,6 +12,7 @@ import {
   type NutrientKey,
 } from "@cubby/usda";
 import { Link } from "@tanstack/react-router";
+import type { ExpandedState } from "@tanstack/react-table";
 import { cn } from "cn";
 import { mapValues } from "es-toolkit";
 import { useId, useMemo, useState } from "react";
@@ -40,11 +42,16 @@ import {
   createCubbyColumnHelper,
   useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
+import {
+  TreeExpandAllButton,
+  TreeNodeCell,
+} from "~/ui/data-ink/table/tree-node-cell";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Description } from "~/ui/primitives/description";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -62,6 +69,7 @@ import {
   formatScalingPct,
   pickDefaultBaseRowId,
 } from "./recipe-scaling-pct";
+import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
 
 // What an unmeasured estimated row shows in its Amounts cell, per usage.
 // "absorbed" keeps its established meaning for frying oil; the rest read as
@@ -90,16 +98,95 @@ const DEFAULT_NUTRIENT_KEYS = new Set([
 ]);
 
 // The row data with the re-anchorable scaling % + base flag + resolved line
-// choice baked in. RTable memoizes rows and only re-renders them when
-// `row.original` changes, so carrying resolved choice & scaling base in the
-// row identity ensures clicks re-render immediately.
+// choice + optional recursive sub-recipe rows baked in. RTable memoizes rows
+// and only re-renders them when `row.original` changes, so carrying resolved
+// choice & scaling base in the row identity ensures clicks re-render immediately.
 type ScalingRow = IngredientDataItem & {
+  /** Stable unique row id across nested sub-recipe paths (`linePath`). */
+  treeRowId: string;
+  linePath: string;
+  ownerRecipeId?: RecipeShortcode;
   scalingPct: number | null;
   isScalingBase: boolean;
   resolved: ResolvedLineChoice;
+  subRows?: ScalingRow[];
 };
 
-const getScalingRowId = (row: ScalingRow) => row.id;
+const getScalingRowId = (row: ScalingRow) => row.treeRowId;
+const getScalingSubRows = (row: ScalingRow) =>
+  row.subRows && row.subRows.length > 0 ? row.subRows : undefined;
+
+const scaleWAmount = (amt: WAmount, factor: number): WAmount =>
+  factor === 1
+    ? amt
+    : {
+        ...amt,
+        value: amt.value * factor,
+        ...(amt.upper_value != null
+          ? { upper_value: amt.upper_value * factor }
+          : {}),
+      };
+
+const scaleResolvedAmounts = (
+  resolved: ResolvedLineChoice,
+  factor: number,
+): ResolvedLineChoice =>
+  factor === 1
+    ? resolved
+    : {
+        ...resolved,
+        amounts: resolved.amounts.map((amt) => ({
+          ...amt,
+          value: amt.value * factor,
+          ...(amt.upperValue != null
+            ? { upperValue: amt.upperValue * factor }
+            : {}),
+        })),
+      };
+
+function buildSubRecipeScalingRows(
+  node: RecipeTreeNode,
+  nutritionFactor: number,
+): ScalingRow[] {
+  const childCosting = node.costing;
+  const costingByRowId = new Map(
+    (childCosting?.rows ?? []).map((row) => [row.id, row] as const),
+  );
+  const factor = node.cumulativeFactor;
+  const rows: ScalingRow[] = [];
+
+  for (const section of node.sections) {
+    for (const treeRow of section.rows) {
+      const base = costingByRowId.get(treeRow.id);
+      if (!base) continue;
+      const scaledPriceInfo =
+        base.priceInfo && factor !== 1
+          ? {
+              ...base.priceInfo,
+              price: base.priceInfo.price.map((p) => scaleWAmount(p, factor)),
+              gram: base.priceInfo.gram.map((g) => scaleWAmount(g, factor)),
+            }
+          : base.priceInfo;
+      const nestedSubRows =
+        treeRow.kind === "subrecipe"
+          ? buildSubRecipeScalingRows(treeRow.child, nutritionFactor)
+          : undefined;
+      rows.push({
+        ...base,
+        treeRowId: treeRow.linePath,
+        linePath: treeRow.linePath,
+        ownerRecipeId: node.recipe.id,
+        priceInfo: scaledPriceInfo,
+        nutrition: scaleNutrition(base.nutrition, factor * nutritionFactor),
+        scalingPct: treeRow.kind === "stub" ? null : treeRow.pct,
+        isScalingBase: false,
+        resolved: scaleResolvedAmounts(treeRow.resolved, factor),
+        subRows: nestedSubRows,
+      });
+    }
+  }
+  return rows;
+}
 
 const NUTRIENT_OPTIONS: PickerOption[] = TIER1_NUTRIENT_KEYS.map((key) => ({
   value: key,
@@ -118,6 +205,8 @@ export const RecipeIngredientList: React.FC<{
    * Baker % is own-gram based, so the (unmeasured) oil row stays at "—".
    */
   costing: RecipeCosting | null;
+  /** Recursive sub-recipe tree so sub-recipes expand inline inside the ingredient table. */
+  tree?: RecipeTreeNode | null;
   /** The prioritized totals gaps (same source as the coverage popover) — makes
    * each missing Cost/Weight cell a deep-link to its fix. */
   gaps?: RecipeTotalsGap[];
@@ -143,9 +232,10 @@ export const RecipeIngredientList: React.FC<{
   ) => void;
   isMutating?: boolean;
 }> = ({
-  ingredients,
+  ingredients: _ingredients,
   ingMap,
   costing,
+  tree = null,
   gaps,
   recipeShortcode,
   nutritionFactor = 1,
@@ -159,6 +249,7 @@ export const RecipeIngredientList: React.FC<{
 }) => {
   const totals = costing?.totals;
   const estimatedRows = costing?.estimatedRows ?? EMPTY_ESTIMATED;
+  const [expanded, setExpanded] = useState<ExpandedState>({});
   const [focusedNutrient, setFocusedNutrient] =
     useState<(typeof TIER1_NUTRIENT_KEYS)[number]>("kcal");
 
@@ -246,22 +337,46 @@ export const RecipeIngredientList: React.FC<{
     ).resolvedByPath;
   }, [rootRecipe, recipeMap, decisions, substituteNames]);
 
-  // Bake the scaling % + base flag + resolved choice into each row so
-  // re-anchoring or option toggling changes `row.original` and re-renders the
-  // memoized RTable rows.
+  const rootTreeRowById = useMemo(() => {
+    const map = new Map<string, RecipeTreeRow>();
+    if (!tree) return map;
+    for (const section of tree.sections) {
+      for (const row of section.rows) {
+        map.set(row.id, row);
+      }
+    }
+    return map;
+  }, [tree]);
+
+  // Bake the scaling % + base flag + resolved choice + recursive sub-recipe
+  // rows into each row so re-anchoring or option toggling changes
+  // `row.original` and re-renders the memoized RTable rows.
   const displayData: ScalingRow[] = useMemo(
     () =>
-      (costing?.rows ?? []).map((r) => ({
-        ...r,
-        nutrition: scaleNutrition(r.nutrition, nutritionFactor),
-        scalingPct: scalingPct.get(r.id) ?? null,
-        isScalingBase: r.id === baseId,
-        resolved:
-          resolvedByPath?.get(r.id) ??
-          resolveLineChoice(r, r.id, recipeMap, decisions, substituteNames),
-      })),
+      (costing?.rows ?? []).map((r) => {
+        const treeRow = rootTreeRowById.get(r.id);
+        const subRows =
+          treeRow?.kind === "subrecipe"
+            ? buildSubRecipeScalingRows(treeRow.child, nutritionFactor)
+            : undefined;
+        return {
+          ...r,
+          treeRowId: r.id,
+          linePath: r.id,
+          ownerRecipeId: rootRecipe?.id,
+          nutrition: scaleNutrition(r.nutrition, nutritionFactor),
+          scalingPct: scalingPct.get(r.id) ?? null,
+          isScalingBase: r.id === baseId,
+          resolved:
+            resolvedByPath?.get(r.id) ??
+            resolveLineChoice(r, r.id, recipeMap, decisions, substituteNames),
+          subRows,
+        };
+      }),
     [
       costing,
+      rootTreeRowById,
+      rootRecipe?.id,
       scalingPct,
       baseId,
       nutritionFactor,
@@ -270,6 +385,10 @@ export const RecipeIngredientList: React.FC<{
       decisions,
       substituteNames,
     ],
+  );
+  const hasAnySubRows = useMemo(
+    () => displayData.some((row) => (row.subRows?.length ?? 0) > 0),
+    [displayData],
   );
   const displayedNutrition = useMemo(
     () =>
@@ -315,19 +434,23 @@ export const RecipeIngredientList: React.FC<{
           const row = info.row.original;
           const rawLine = row.rawLine;
           const name = row.resolved.name;
-          return (
+          const content = (
             <div className="min-w-0">
               <div className="whitespace-normal" title={name}>
                 <RecipeLineChoiceControls
                   row={row}
-                  linePath={row.id}
-                  ownerRecipeId={rootRecipe?.id}
+                  linePath={row.linePath}
+                  ownerRecipeId={row.ownerRecipeId ?? rootRecipe?.id}
                   resolved={row.resolved}
                   rootRecipe={rootRecipe}
                   recipeMap={recipeMap}
                   decisions={decisions}
                   onDecisionsChange={onDecisionsChange}
-                  onPromoteOption={rootRecipe ? onPromoteOption : undefined}
+                  onPromoteOption={
+                    (row.ownerRecipeId ?? rootRecipe?.id)
+                      ? onPromoteOption
+                      : undefined
+                  }
                   onSetSubRecipeDefault={onSetSubRecipeDefault}
                   isMutating={isMutating}
                   renderPrimaryName={() =>
@@ -367,6 +490,22 @@ export const RecipeIngredientList: React.FC<{
                 />
               )}
             </div>
+          );
+
+          if (!hasAnySubRows && info.row.depth === 0) return content;
+
+          return (
+            <TreeNodeCell
+              depth={info.row.depth}
+              canExpand={info.row.getCanExpand()}
+              isExpanded={info.row.getIsExpanded()}
+              onToggle={() => info.row.getToggleExpandedHandler()()}
+              alignTopLevelLeaves={hasAnySubRows}
+              dimmed={row.resolved.excluded}
+              childCount={row.subRows?.length}
+            >
+              {content}
+            </TreeNodeCell>
           );
         },
       }),
@@ -651,19 +790,23 @@ export const RecipeIngredientList: React.FC<{
       columnOrder: defaultLayout.columnOrder,
       columnPinning: defaultLayout.columnPinning,
     },
-    meta: { defaultLayout },
+    meta: { defaultLayout, rowContentVersion: expanded },
     enableFilters: false,
     getRowId: getScalingRowId,
-    rowCount: ingredients.length,
+    getSubRows: getScalingSubRows,
+    paginateExpandedRows: false,
     state: {
       columnVisibility,
-      pagination: {
-        pageSize: ingredients.length,
-        pageIndex: 0,
-      },
+      expanded,
     },
     onColumnVisibilityChange: setColumnVisibility,
+    onExpandedChange: setExpanded,
   });
+
+  const hasExpandable = table
+    .getCoreRowModel()
+    .flatRows.some((row) => row.getCanExpand());
+  const allExpanded = table.getIsAllRowsExpanded();
 
   const nutrientPickerId = useId();
   const selectNutrient = (key: (typeof TIER1_NUTRIENT_KEYS)[number]) => {
@@ -673,76 +816,7 @@ export const RecipeIngredientList: React.FC<{
   };
 
   return (
-    <div>
-      <section
-        className="mb-4 border border-border p-3"
-        aria-label="Nutrition contributions"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold">Nutrition contributions</h3>
-            <Description size="xs">
-              Select a nutrient to reveal its column and ingredient
-              contributions.
-            </Description>
-          </div>
-          <div className="flex items-center gap-2 text-xs font-medium">
-            <label htmlFor={nutrientPickerId}>Focused nutrient</label>
-            <Picker
-              inputId={nutrientPickerId}
-              label="Focused nutrient"
-              className="w-44"
-              options={NUTRIENT_OPTIONS}
-              value={focusedNutrient}
-              onValueChange={(next) => {
-                if (next) selectNutrient(nutrientKey.parse(next));
-              }}
-            />
-          </div>
-        </div>
-        <div
-          className="mt-3 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2"
-          data-testid="nutrition-contributions"
-        >
-          {displayData.map((row) => {
-            const name = row.resolved.name;
-            return (
-              <div
-                key={row.id}
-                className={cn(
-                  "flex items-center justify-between gap-3 border-t border-border/60 py-2",
-                  row.resolved.excluded && "opacity-55",
-                )}
-              >
-                <span
-                  className={cn(
-                    "min-w-0 truncate",
-                    row.resolved.excluded && "line-through",
-                  )}
-                  title={name}
-                >
-                  {name}
-                </span>
-                <span className="shrink-0 font-mono text-xs tabular-nums">
-                  {renderNutrient(row, focusedNutrient)}
-                </span>
-              </div>
-            );
-          })}
-          {displayedNutrition ? (
-            <div className="col-span-full flex justify-between gap-3 border-t border-foreground pt-2 font-semibold">
-              <span>Known subtotal</span>
-              <span className="font-mono text-xs">
-                {formatEstimate(
-                  displayedNutrition[focusedNutrient],
-                  focusedNutrient === "kcal" ? "kcal" : "macro",
-                  TIER1_NUTRIENTS[focusedNutrient].unit.toLowerCase(),
-                )}
-              </span>
-            </div>
-          ) : null}
-        </div>
-      </section>
+    <Stack gap="md">
       <RTable
         table={table}
         // Costing is null until it loads; a recipe with no ingredients has
@@ -753,6 +827,15 @@ export const RecipeIngredientList: React.FC<{
         verticalAlign="top"
         embedded
         showColumnMenu
+        additionalToolbarContent={
+          hasExpandable ? (
+            <TreeExpandAllButton
+              allExpanded={allExpanded}
+              hasExpandable={hasExpandable}
+              onToggleAll={() => table.toggleAllRowsExpanded(!allExpanded)}
+            />
+          ) : undefined
+        }
         getRowClassName={(row) =>
           row.original.resolved.excluded
             ? "opacity-55"
@@ -763,6 +846,75 @@ export const RecipeIngredientList: React.FC<{
               : undefined
         }
       />
-    </div>
+      <Disclosure
+        summary="Nutrition contributions"
+        keepFolded
+        className="border border-border px-3 py-2"
+      >
+        <section className="pt-2" aria-label="Nutrition contributions">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Description size="xs">
+              Select a nutrient to reveal its column and ingredient
+              contributions.
+            </Description>
+            <div className="flex items-center gap-2 text-xs font-medium">
+              <label htmlFor={nutrientPickerId}>Focused nutrient</label>
+              <Picker
+                inputId={nutrientPickerId}
+                label="Focused nutrient"
+                className="w-44"
+                options={NUTRIENT_OPTIONS}
+                value={focusedNutrient}
+                onValueChange={(next) => {
+                  if (next) selectNutrient(nutrientKey.parse(next));
+                }}
+              />
+            </div>
+          </div>
+          <div
+            className="mt-3 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2"
+            data-testid="nutrition-contributions"
+          >
+            {displayData.map((row) => {
+              const name = row.resolved.name;
+              return (
+                <div
+                  key={row.treeRowId}
+                  className={cn(
+                    "flex items-center justify-between gap-3 border-t border-border/60 py-2",
+                    row.resolved.excluded && "opacity-55",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "min-w-0 truncate",
+                      row.resolved.excluded && "line-through",
+                    )}
+                    title={name}
+                  >
+                    {name}
+                  </span>
+                  <span className="shrink-0 font-mono text-xs tabular-nums">
+                    {renderNutrient(row, focusedNutrient)}
+                  </span>
+                </div>
+              );
+            })}
+            {displayedNutrition ? (
+              <div className="col-span-full flex justify-between gap-3 border-t border-foreground pt-2 font-semibold">
+                <span>Known subtotal</span>
+                <span className="font-mono text-xs">
+                  {formatEstimate(
+                    displayedNutrition[focusedNutrient],
+                    focusedNutrient === "kcal" ? "kcal" : "macro",
+                    TIER1_NUTRIENTS[focusedNutrient].unit.toLowerCase(),
+                  )}
+                </span>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      </Disclosure>
+    </Stack>
   );
 };

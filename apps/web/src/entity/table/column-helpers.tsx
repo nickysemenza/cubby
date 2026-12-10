@@ -10,7 +10,6 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelope, fieldValueOf } from "@cubby/schemas/field-envelope";
 import { isDisplayableImageFile } from "@cubby/schemas/image";
 import { locationType } from "@cubby/schemas/location";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { EyeIcon } from "@phosphor-icons/react/dist/csr/Eye";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
@@ -68,8 +67,8 @@ import {
   attachCubbyColumnMeta,
   type FilterConfig,
 } from "~/ui/data-ink/table/table-meta";
+import { TreeNodeCell } from "~/ui/data-ink/table/tree-node-cell";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
-import { Button } from "~/ui/primitives/button";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
 import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -393,61 +392,24 @@ export function createNameColumn<T extends BaseRow>(
         </IdentityLines>
       );
 
-      // Tree affordance: depth indent + chevron toggle. Only applied when the
-      // `expandable` option is set (opt-in per table), so non-tree tables emit
-      // no extra markup. The indent is data-driven (row.depth), so an inline
-      // style is correct here — like the chart bars — not a spacing class.
+      // Tree affordance: continuous hairline guides + chevron toggle shared
+      // across all hierarchical RTable surfaces (Kits, Locations, Categories,
+      // Meals, Recipes, Shopping). Opt-in per table so flat tables emit no
+      // extra markup.
       const row = info.row;
       const wrapExpandable = (content: ReactNode) => {
         if (!options?.expandable) return content;
-        const expanded = row.getIsExpanded();
-        // A server tree names how many nested rows match before they load.
         const childCount = serverTreeChildCount(row.original);
         return (
-          <Row
-            align="center"
-            gap="xs"
-            className="min-w-0"
-            style={{ paddingLeft: `${row.depth * 1.25}rem` }}
+          <TreeNodeCell
+            depth={row.depth}
+            canExpand={row.getCanExpand()}
+            isExpanded={row.getIsExpanded()}
+            onToggle={() => row.getToggleExpandedHandler()()}
+            childCount={childCount}
           >
-            {row.getCanExpand() ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-expanded={expanded}
-                aria-label={expanded ? "Collapse" : "Expand"}
-                // Toggle only — stop the click from bubbling to the row's
-                // onRowClick (which opens the preview sheet), matching how the
-                // in-cell actions menu / editable links fence their clicks.
-                onClick={(e) => {
-                  e.stopPropagation();
-                  row.getToggleExpandedHandler()();
-                }}
-              >
-                <CaretRightIcon
-                  className={cn(
-                    "transition-transform",
-                    expanded && "rotate-90",
-                  )}
-                />
-              </Button>
-            ) : row.depth > 0 ? (
-              // Nested leaves keep the disclosure lane so their indentation
-              // remains visually subordinate to the expandable parent. A
-              // top-level leaf has no tree relationship to signal, so it must
-              // start at the cell edge instead of carrying a dead 24px gutter.
-              <span aria-hidden className="size-6 shrink-0" />
-            ) : null}
-            <span className="min-w-0 flex-1 truncate">{content}</span>
-            {childCount > 0 ? (
-              <span
-                className="shrink-0 text-xs text-muted-foreground tabular-nums"
-                aria-label={`${childCount} nested`}
-              >
-                {childCount}
-              </span>
-            ) : null}
-          </Row>
+            <span className="block min-w-0 truncate">{content}</span>
+          </TreeNodeCell>
         );
       };
 

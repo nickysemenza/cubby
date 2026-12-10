@@ -2,7 +2,7 @@ import {
   shoppingListContribution,
   shoppingListItem,
 } from "@cubby/schemas/meal";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -77,22 +77,12 @@ it.each([1440, 402])(
         screen.getByRole("checkbox", { name: "Check Synthetic lentils" }),
       ).toBeChecked(),
     );
-    if (width >= 768)
-      await userEvent.click(
-        screen.getByRole("button", { name: "Expand Synthetic lentils" }),
-      );
-    else
-      await userEvent.click(
-        screen.getByRole("button", { name: /Synthetic lentils/ }),
-      );
-    const detail = await screen.findByRole("table", {
-      name: "Meals needing Synthetic lentils",
-    });
+    await userEvent.click(screen.getByRole("button", { name: "Expand" }));
     expect(
-      within(detail).getByRole("link", { name: "Synthetic stew" }),
+      await screen.findByRole("link", { name: "Synthetic stew" }),
     ).toHaveAttribute("href", "/recipes/RCP-4K7M");
     expect(
-      within(detail).getByRole("link", { name: /Synthetic dinner/ }),
+      screen.getByRole("link", { name: /Synthetic dinner/ }),
     ).toHaveAttribute("href", "/meals/MEL-4K7M");
     const search = screen.getByRole("textbox", { name: "Search ingredients" });
     await userEvent.fill(search, "unmatched");

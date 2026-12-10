@@ -1,5 +1,6 @@
 import { GridNineIcon } from "@phosphor-icons/react/dist/csr/GridNine";
 import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
+import { TreeStructureIcon } from "@phosphor-icons/react/dist/csr/TreeStructure";
 import { getRouteApi } from "@tanstack/react-router";
 
 import { Page } from "~/entity/page/page";
@@ -15,11 +16,20 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 const route = getRouteApi("/_authenticated/meals/shopping-list");
 
 const VIEW_OPTIONS: readonly (PickerOption & { value: ShoppingListView })[] = [
-  { value: "list", label: "List", icon: <ListIcon className="size-4" /> },
   {
     value: "matrix",
     label: "Matrix",
     icon: <GridNineIcon className="size-4" />,
+  },
+  {
+    value: "list",
+    label: "By ingredient",
+    icon: <ListIcon className="size-4" />,
+  },
+  {
+    value: "meal",
+    label: "By meal",
+    icon: <TreeStructureIcon className="size-4" />,
   },
 ];
 

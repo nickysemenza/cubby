@@ -151,13 +151,17 @@ function MissingIngredients({
     ),
   );
   return (
-    <Description as="span" size="xs">
-      Need:{" "}
+    <Description
+      as="div"
+      size="xs"
+      className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5 leading-snug"
+    >
+      <span className="font-medium text-foreground/80">Need:</span>
       {missing.map((name, index) => {
         const ingredientId = idByName.get(name);
+        const comma = index < missing.length - 1 ? "," : "";
         return (
-          <span key={name}>
-            {index > 0 && ", "}
+          <span key={name} className="inline-flex items-baseline">
             {ingredientId ? (
               <EntityRefLink
                 entity="ingredient"
@@ -166,8 +170,9 @@ function MissingIngredients({
                 bare
               />
             ) : (
-              name
+              <span>{name}</span>
             )}
+            {comma}
           </span>
         );
       })}
@@ -187,22 +192,25 @@ function RecipeCoverageCard({ recipe }: { recipe: RecipeAvailability }) {
     recipe.unexpandedSubRecipes > 0 ||
     recipe.ingredients.some((row) => row.quantityIssues.length > 0);
   const ready = recipe.coverage >= 1 && !hasIncompleteInformation;
-  const pct = Math.round(recipe.coverage * 100);
+  const pct = Math.min(100, Math.max(0, Math.round(recipe.coverage * 100)));
 
   // The card body is the recipe link; the footer holds "Add to meal" as a
   // sibling so planning doesn't hijack card navigation.
   return (
     <Panel
       tone="default"
-      className="space-y-2 p-3 transition-colors hover:bg-well/50"
+      className="flex h-full flex-col gap-2.5 p-3.5 transition-colors hover:bg-well/50"
     >
       <Link
         {...entityDetailLink("recipe", recipe.recipeId)}
         className="flex flex-col gap-2"
       >
         <Row align="start" justify="between" gap="sm">
-          <span className="font-medium">{recipe.recipeName}</span>
-          <Badge variant={ready ? "default" : "secondary"}>
+          <span className="leading-snug font-medium">{recipe.recipeName}</span>
+          <Badge
+            variant={ready ? "positive" : "secondary"}
+            className="shrink-0"
+          >
             {ready
               ? "Ready"
               : recipe.missing.length > 0
@@ -210,10 +218,31 @@ function RecipeCoverageCard({ recipe }: { recipe: RecipeAvailability }) {
                 : "Review recipe"}
           </Badge>
         </Row>
-        <Description as="span" size="xs">
-          {recipe.availableIngredients}/{recipe.totalIngredients} ingredients
-          {recipe.totalIngredients > 0 ? ` · ${pct}%` : ""}
-        </Description>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
+            <span>
+              {recipe.availableIngredients}/{recipe.totalIngredients}{" "}
+              ingredients
+            </span>
+            {recipe.totalIngredients > 0 ? (
+              <span className="font-mono text-2xs">{pct}%</span>
+            ) : null}
+          </div>
+          {recipe.totalIngredients > 0 ? (
+            <div
+              aria-hidden="true"
+              className="h-1 w-full overflow-hidden rounded-full bg-well"
+            >
+              <div
+                className={cn(
+                  "h-full transition-all",
+                  ready ? "bg-positive" : "bg-primary/70",
+                )}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          ) : null}
+        </div>
         {assumedNames.length > 0 && (
           <Description as="span" size="xs">
             Staples assumed: {assumedNames.join(", ")}
@@ -231,7 +260,7 @@ function RecipeCoverageCard({ recipe }: { recipe: RecipeAvailability }) {
           ingredients={recipe.ingredients}
         />
       )}
-      <Row justify="end">
+      <Row justify="end" className="mt-auto pt-1">
         <AddToMeal recipeId={recipe.recipeId} recipeName={recipe.recipeName} />
       </Row>
     </Panel>

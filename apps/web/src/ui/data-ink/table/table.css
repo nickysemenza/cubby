@@ -219,3 +219,48 @@
     background-color: inherit;
   }
 }
+
+/*
+  Recursive tree tables (Meals, Recipes, Shopping, Kits, Locations, Categories):
+  continuous hairline guides per depth level and quiet tonal stepping so nested
+  dependencies read as subordinate without nesting cards inside rows.
+*/
+.cubby-tree-guide {
+  position: relative;
+  display: inline-block;
+  width: 0.9375rem;
+  flex-shrink: 0;
+}
+.cubby-tree-guide::before {
+  content: "";
+  position: absolute;
+  left: 0.4375rem;
+  top: -0.75rem;
+  bottom: -0.75rem;
+  width: 1px;
+  background: var(--hairline-soft);
+}
+.cubby-tree-leaf-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex-shrink: 0;
+}
+.cubby-tree-leaf-dot::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--hairline-strong);
+}
+[data-slot="table"] tr[data-row-depth="1"] {
+  background-color: color-mix(in srgb, var(--well) 45%, var(--card));
+}
+[data-slot="table"] tr[data-row-depth="2"] {
+  background-color: color-mix(in srgb, var(--well) 72%, var(--card));
+}
+[data-slot="table"] tr[data-row-depth="3"] {
+  background-color: var(--well);
+}

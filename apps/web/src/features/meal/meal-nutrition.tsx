@@ -34,14 +34,17 @@ function NutrientRows({
   keys: readonly NutrientKey[];
 }) {
   return (
-    <dl className="grid grid-cols-1 gap-x-3 gap-y-1 text-2xs sm:grid-cols-2 lg:grid-cols-3">
+    <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-2xs sm:grid-cols-2">
       {keys.map((key) => (
-        <div key={key} className="flex min-w-0 items-baseline gap-1">
-          <dt className="truncate text-muted-foreground">
+        <div
+          key={key}
+          className="flex min-w-0 items-baseline justify-between gap-2 border-b border-border/40 pb-0.5"
+        >
+          <dt className="min-w-0 text-muted-foreground">
             {TIER1_NUTRIENTS[key].displayName}
           </dt>
           <dd
-            className="ml-auto min-w-0 text-right font-mono tabular-nums"
+            className="shrink-0 text-right font-mono whitespace-nowrap tabular-nums"
             title={estimateStatusText(totals.nutrition[key]) ?? undefined}
           >
             {formatNutrientEstimate(totals, key)}
@@ -62,7 +65,7 @@ export function MealNutritionEstimates({
   return (
     <div className="space-y-2">
       <NutrientRows totals={totals} keys={KEY_NUTRIENT_KEYS} />
-      <Disclosure summary="More nutrients" className="text-xs">
+      <Disclosure summary="More nutrients" keepFolded className="text-xs">
         <div className="border-t pt-2">
           <NutrientRows totals={totals} keys={more} />
         </div>

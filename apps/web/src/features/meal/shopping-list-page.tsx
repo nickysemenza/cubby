@@ -23,12 +23,15 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { MealDependencyTree } from "./meal-dependency-tree";
 import type { ShoppingListView } from "./meal-search";
+import { buildShoppingByMealTree } from "./meal-tree-model";
 import { RecipeDecisionNodesList } from "./recipe-decision-nodes";
 import { ShoppingCard } from "./shopping-card";
 import { ShoppingMatrix } from "./shopping-matrix";
@@ -36,6 +39,7 @@ import {
   buildShoppingColumns,
   groupShoppingDecisionNodes,
   type ShoppingDecisionGroup,
+  type ShoppingRow,
   shoppingRowsToText,
 } from "./shopping-model";
 import { ShoppingOmissionNote } from "./shopping-omission-note";
@@ -45,6 +49,22 @@ import {
   useShoppingRows,
   useUpdateMealRecipeDecisions,
 } from "./use-shopping-list";
+
+const ASSUMED_TAP_WATER_NAMES = new Set([
+  "water",
+  "tap water",
+  "cold water",
+  "warm water",
+  "hot water",
+  "boiling water",
+  "ice water",
+  "ice",
+]);
+
+const isAssumedTapWater = (row: ShoppingRow): boolean =>
+  row.item.membership === "buy" &&
+  row.item.haveValue == null &&
+  ASSUMED_TAP_WATER_NAMES.has(row.item.name.trim().toLowerCase());
 
 type ShoppingListOptions = ReturnType<typeof meal.getShoppingList.queryOptions>;
 
@@ -239,8 +259,11 @@ function ShoppingListContent({
   onToggleCheck: (key: string) => void;
 }) {
   const { data, isFetching } = useSuspenseQuery(options);
-  const { rows, unexpanded, decisionNodes, buyCount, remaining } =
-    useShoppingRows(data, checked, excluded);
+  const { rows, unexpanded, decisionNodes, buyCount } = useShoppingRows(
+    data,
+    checked,
+    excluded,
+  );
   const { columns, groups } = useMemo(
     () => buildShoppingColumns(data, excluded),
     [data, excluded],
@@ -249,11 +272,39 @@ function ShoppingListContent({
     () => groupShoppingDecisionNodes(data, excluded),
     [data, excluded],
   );
+  const byMealRows = useMemo(
+    () =>
+      view === "meal"
+        ? buildShoppingByMealTree({ data, excluded, checked })
+        : [],
+    [view, data, excluded, checked],
+  );
   const {
     updateDecisions,
     isPending: isUpdatingDecisions,
     pendingMealRecipeId,
   } = useUpdateMealRecipeDecisions();
+
+  const buyRows = useMemo(
+    () =>
+      rows.filter(
+        (row) => row.item.membership === "buy" && !isAssumedTapWater(row),
+      ),
+    [rows],
+  );
+  const onHandRows = useMemo(
+    () =>
+      rows.filter(
+        (row) =>
+          row.item.membership === "usuallyOnHand" || isAssumedTapWater(row),
+      ),
+    [rows],
+  );
+  const coveredRows = useMemo(
+    () => rows.filter((row) => row.item.membership === "covered"),
+    [rows],
+  );
+  const remainingBuy = buyRows.filter((r) => !r.isChecked).length;
 
   if (data.meals.length === 0)
     return (
@@ -265,6 +316,48 @@ function ShoppingListContent({
         .
       </Description>
     );
+
+  const renderSectionContent = (sectionRows: ShoppingRow[]) => (
+    <>
+      {view === "matrix" && (
+        <Stack gap="sm" className="sm:hidden print:hidden">
+          <Description as="div" size="xs">
+            Matrix view needs a wider screen — showing the list.
+          </Description>
+          {sectionRows.map((r) => (
+            <ShoppingCard
+              key={r.key}
+              row={r}
+              onToggleCheck={() => onToggleCheck(r.key)}
+            />
+          ))}
+        </Stack>
+      )}
+      {match(view)
+        .with("matrix", () => (
+          <ShoppingMatrix
+            rows={sectionRows}
+            columns={columns}
+            groups={groups}
+            unexpanded={unexpanded}
+            excluded={excluded}
+            onToggleCheck={onToggleCheck}
+          />
+        ))
+        .with("list", () => (
+          <ShoppingTable
+            rows={sectionRows}
+            excluded={excluded}
+            onToggleCheck={onToggleCheck}
+            decisionNodes={decisionNodes}
+            onUpdateDecisions={updateDecisions}
+            isUpdatingDecisions={isUpdatingDecisions}
+          />
+        ))
+        .with("meal", () => null)
+        .exhaustive()}
+    </>
+  );
 
   return (
     <>
@@ -308,7 +401,7 @@ function ShoppingListContent({
         omittedMeals={data.omittedMeals}
       />
 
-      {decisionGroups.length > 0 && (
+      {view !== "meal" && decisionGroups.length > 0 && (
         <ShoppingDecisionsPanel
           groups={decisionGroups}
           activeNodes={decisionNodes}
@@ -318,33 +411,52 @@ function ShoppingListContent({
         />
       )}
 
-      {buyCount === 0 && (
-        <EmptyState size="inline">
-          Nothing to buy for the selected meals.
-        </EmptyState>
-      )}
-      {(
-        [
-          ["buy", "To buy"],
-          ["usuallyOnHand", "Usually on hand"],
-          ["covered", "Recorded stock covers"],
-        ] as const
-      ).map(([membership, heading]) => {
-        const sectionRows = rows.filter(
-          (row) => row.item.membership === membership,
-        );
-        if (sectionRows.length === 0 && membership !== "usuallyOnHand")
-          return null;
-        return (
-          <Section
-            key={membership}
-            title={heading}
-            headingAs="h2"
-            count={sectionRows.length}
-            caption={
-              membership === "buy" ? (
+      {view === "meal" ? (
+        <Section
+          title="Planned meals & ingredients"
+          headingAs="h2"
+          count={byMealRows.length}
+          caption={
+            <>
+              {remainingBuy} of {buyRows.length} to buy
+              {data.pricedItems > 0 && (
                 <>
-                  {remaining} of {buyCount} left
+                  {" · "}~{formatCurrency(data.estimatedTotal)} for{" "}
+                  {data.pricedItems} of {buyCount} priced
+                </>
+              )}
+            </>
+          }
+        >
+          {byMealRows.length === 0 ? (
+            <EmptyState size="inline">
+              No active meals selected in this range.
+            </EmptyState>
+          ) : (
+            <MealDependencyTree
+              mode="shopping"
+              rows={byMealRows}
+              defaultExpanded="all"
+              isPending={isUpdatingDecisions || isFetching}
+              onUpdateDecisions={updateDecisions}
+              onToggleCheck={onToggleCheck}
+            />
+          )}
+        </Section>
+      ) : (
+        <>
+          {buyRows.length === 0 ? (
+            <EmptyState size="inline">
+              Nothing to buy for the selected meals.
+            </EmptyState>
+          ) : (
+            <Section
+              title="To buy"
+              headingAs="h2"
+              count={buyRows.length}
+              caption={
+                <>
+                  {remainingBuy} of {buyRows.length} left
                   {data.pricedItems > 0 && (
                     <>
                       {" · "}~{formatCurrency(data.estimatedTotal)} for{" "}
@@ -352,60 +464,39 @@ function ShoppingListContent({
                     </>
                   )}
                 </>
-              ) : undefined
-            }
-          >
-            {membership === "usuallyOnHand" && (
-              <Description>
-                Assumed available. Required quantities are shown for review;
-                recorded inventory is unchanged.
-              </Description>
-            )}
-            {sectionRows.length === 0 ? (
-              <Description>No usually-on-hand ingredients needed.</Description>
-            ) : (
-              <>
-                {view === "matrix" && (
-                  <Stack gap="sm" className="sm:hidden print:hidden">
-                    <Description as="div" size="xs">
-                      Matrix view needs a wider screen — showing the list.
-                    </Description>
-                    {sectionRows.map((r) => (
-                      <ShoppingCard
-                        key={r.key}
-                        row={r}
-                        onToggleCheck={() => onToggleCheck(r.key)}
-                      />
-                    ))}
-                  </Stack>
-                )}
-                {match(view)
-                  .with("matrix", () => (
-                    <ShoppingMatrix
-                      rows={sectionRows}
-                      columns={columns}
-                      groups={groups}
-                      unexpanded={unexpanded}
-                      excluded={excluded}
-                      onToggleCheck={onToggleCheck}
-                    />
-                  ))
-                  .with("list", () => (
-                    <ShoppingTable
-                      rows={sectionRows}
-                      excluded={excluded}
-                      onToggleCheck={onToggleCheck}
-                      decisionNodes={decisionNodes}
-                      onUpdateDecisions={updateDecisions}
-                      isUpdatingDecisions={isUpdatingDecisions}
-                    />
-                  ))
-                  .exhaustive()}
-              </>
-            )}
-          </Section>
-        );
-      })}
+              }
+            >
+              {renderSectionContent(buyRows)}
+            </Section>
+          )}
+
+          {onHandRows.length > 0 && (
+            <Disclosure
+              summary={`Usually on hand & tap water (${onHandRows.length})`}
+              keepFolded
+              className="border-t pt-3"
+            >
+              <Stack gap="sm" className="pt-2">
+                <Description size="xs">
+                  Assumed pantry staples and tap water — tucked out of your
+                  primary buy list. Recorded inventory is unchanged.
+                </Description>
+                {renderSectionContent(onHandRows)}
+              </Stack>
+            </Disclosure>
+          )}
+
+          {coveredRows.length > 0 && (
+            <Disclosure
+              summary={`Recorded stock covers (${coveredRows.length})`}
+              keepFolded
+              className="border-t pt-3"
+            >
+              <div className="pt-2">{renderSectionContent(coveredRows)}</div>
+            </Disclosure>
+          )}
+        </>
+      )}
     </>
   );
 }

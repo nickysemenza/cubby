@@ -15,21 +15,29 @@ import {
 
 import type { ShoppingRow } from "./shopping-model";
 
+const METRIC_WHOLE_UNITS = new Set([
+  "g",
+  "gram",
+  "grams",
+  "ml",
+  "milliliter",
+  "milliliters",
+]);
+
 /**
  * Format a shopping-list need/have/shortfall amount, via the same WASM
- * formatter every other amount surface uses (`tryFormatAmount`) — this used
- * to hand-round with `Math.round(value * 100) / 100` and string-concat the
- * unit, which bypassed the engine's range/"each" handling and rendered by a
- * different rule than the rest of the app.
- *
- * `basisUnit` is `null` (or, per `availability.rs`'s "needs nothing" group,
- * `""`) when there's no unit to report; WASM's own bare-count sentinel unit
- * ("whole") renders the value with no unit suffix (see
- * format-amount.unit.test.ts's "bare-count" cases), so falling back to it
- * here reuses that behavior instead of re-deriving it.
+ * formatter every other amount surface uses (`tryFormatAmount`) — with large
+ * metric weights/volumes rounded to whole grams/ml so scaled sub-recipes never
+ * print awkward fractions like "5184 4/5 g".
  */
-export const formatAmount = (value: number, unit: string | null): string =>
-  tryFormatAmount({ value, unit: unit || "whole" });
+export const formatAmount = (value: number, unit: string | null): string => {
+  const normalized = unit?.trim().toLowerCase() ?? "";
+  const rounded =
+    METRIC_WHOLE_UNITS.has(normalized) && Math.abs(value) >= 10
+      ? Math.round(value)
+      : value;
+  return tryFormatAmount({ value: rounded, unit: unit || "whole" });
+};
 
 /**
  * The shopping-list spelling of an amount: the same WASM formatter, laddered

@@ -1,24 +1,28 @@
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
-import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
+import type {
+  ShoppingListContribution,
+  ShoppingListDecisionNode,
+} from "@cubby/schemas/meal";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
-import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
-import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
+import type { ExpandedState } from "@tanstack/react-table";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { toggleInSet } from "~/lib/toggle-in-set";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import {
+  TreeExpandAllButton,
+  TreeNodeCell,
+} from "~/ui/data-ink/table/tree-node-cell";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
   formatAmount,
@@ -36,130 +40,39 @@ import {
   visibleContributions,
 } from "./shopping-model";
 
-const helper = createCubbyColumnHelper<ShoppingRow>();
-const rowId = (row: ShoppingRow) => row.key;
+type ShoppingIngredientTreeRow =
+  | {
+      id: string;
+      kind: "ingredient";
+      row: ShoppingRow;
+      subRows: ShoppingIngredientTreeRow[];
+    }
+  | {
+      id: string;
+      kind: "contribution";
+      parent: ShoppingRow;
+      contribution: ShoppingListContribution;
+      subRows: ShoppingIngredientTreeRow[];
+    };
+
+const helper = createCubbyColumnHelper<ShoppingIngredientTreeRow>();
+const getRowId = (row: ShoppingIngredientTreeRow) => row.id;
+const getSubRows = (row: ShoppingIngredientTreeRow) =>
+  row.subRows.length > 0 ? row.subRows : undefined;
+
 const search = {
-  text: (row: ShoppingRow) => row.item.name,
+  text: (row: ShoppingIngredientTreeRow) =>
+    row.kind === "ingredient"
+      ? row.row.item.name
+      : `${row.parent.item.name} ${row.contribution.recipeName} ${row.contribution.mealName ?? ""}`,
   placeholder: "Search ingredients",
 };
 
-function MealBreakdown({
-  row,
-  excluded,
-  decisionNodes,
-  onUpdateDecisions,
-  isUpdatingDecisions = false,
-}: {
-  row: ShoppingRow;
-  excluded: ReadonlySet<string>;
-  decisionNodes?: readonly ShoppingListDecisionNode[];
-  onUpdateDecisions?: (
-    mealRecipeId: MealRecipeId,
-    decisions: RecipeDecisions,
-  ) => void;
-  isUpdatingDecisions?: boolean;
-}) {
-  return (
-    <StaticTable
-      aria-label={`Meals needing ${row.item.name}`}
-      rows={visibleContributions(row.item, excluded)}
-      rowKey={(contribution) =>
-        `${contribution.lineIndex}:${contribution.via.map((v) => v.recipeId).join("/")}`
-      }
-      columns={[
-        {
-          id: "meal",
-          header: "Meal",
-          cell: (c) => (
-            <EntityRefLink
-              entity="meal"
-              id={c.mealId}
-              name={c.mealName || "Meal"}
-              qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
-            />
-          ),
-        },
-        {
-          id: "recipe",
-          header: "Recipe",
-          cell: (c) => {
-            const via = c.via.at(-1);
-            const subRecipeMatch =
-              via && decisionNodes
-                ? findSubRecipeDecisionNodesForContribution(c, decisionNodes)
-                : null;
-            const expandableNodes = subRecipeMatch?.nodes.filter(
-              (node) => !node.excluded && node.subRecipeMode !== "on_hand",
-            );
-            return (
-              <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
-                <span>
-                  {c.scale !== 1 ? `${c.scale}× ` : ""}
-                  <EntityRefLink
-                    entity="recipe"
-                    id={c.recipeId}
-                    name={c.recipeName}
-                  />
-                </span>
-                {via ? (
-                  <span title={c.via.map((v) => v.name).join(" → ")}>
-                    · via{" "}
-                    <EntityRefLink
-                      entity="recipe"
-                      id={via.recipeId}
-                      name={via.name}
-                      bare
-                    />
-                  </span>
-                ) : null}
-                {onUpdateDecisions &&
-                subRecipeMatch &&
-                expandableNodes &&
-                expandableNodes.length > 0 ? (
-                  <button
-                    type="button"
-                    disabled={isUpdatingDecisions}
-                    aria-label={`Mark ${subRecipeMatch.via.name} already made`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const first = expandableNodes[0]!;
-                      onUpdateDecisions(
-                        first.mealRecipeId,
-                        buildDecisionUpdateForSubRecipeOnHand(
-                          first,
-                          true,
-                          expandableNodes.map((node) => node.linePath),
-                          "all",
-                        ),
-                      );
-                    }}
-                    className="ml-1 inline-flex items-center rounded-sm border border-border bg-sheet px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-positive/40 hover:bg-positive/10 hover:text-positive disabled:opacity-50"
-                  >
-                    Already made
-                  </button>
-                ) : null}
-              </span>
-            );
-          },
-        },
-        {
-          id: "need",
-          header: "Need",
-          headClassName: "text-right",
-          cellClassName: "text-right",
-          cell: (c) =>
-            c.needValue == null
-              ? c.amount == null
-                ? "Unspecified"
-                : formatAmount(c.amount.value, c.amount.unit)
-              : formatAmount(c.needValue, row.item.basisUnit),
-        },
-      ]}
-    />
-  );
-}
-
-/** Shared interactive rows; checked shopping state stays separate from bulk selection. */
+/**
+ * Shared recursive `Ingredient -> (Meal · Recipe · via Sub-recipe)` tree table.
+ * Uses the unified `RTable` + `TreeNodeCell` pattern so expanding an ingredient
+ * reveals its meal/recipe provenance in-line with aligned quantities.
+ */
 export function ShoppingTable({
   rows,
   excluded,
@@ -178,172 +91,338 @@ export function ShoppingTable({
   ) => void;
   isUpdatingDecisions?: boolean;
 }) {
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [expanded, setExpanded] = useState<ExpandedState>({});
+
+  const treeRows = useMemo<ShoppingIngredientTreeRow[]>(
+    () =>
+      rows.map((row) => {
+        const contributions = visibleContributions(row.item, excluded);
+        return {
+          id: row.key,
+          kind: "ingredient",
+          row,
+          subRows: contributions.map((contribution, index) => ({
+            id: `${row.key}::${contribution.lineIndex}:${contribution.via.map((v) => v.recipeId).join("/")}:${index}`,
+            kind: "contribution",
+            parent: row,
+            contribution,
+            subRows: [],
+          })),
+        };
+      }),
+    [rows, excluded],
   );
-  // Streamed rows arrive before their handlers attach.
-  const hydrated = useHydrated();
+
   const columns = useMemo(
     () =>
-      createCubbyColumnCollection<ShoppingRow>((add) => {
-        add(
-          helper.display({
-            id: "check",
-            header: "Checked",
-            size: 60,
-            meta: attachCubbyColumnMeta<ShoppingRow>({}),
-            cell: ({ row: { original: row } }) =>
-              row.item.membership === "buy" ? (
-                <Checkbox
-                  aria-label={`Check ${row.item.name}`}
-                  checked={row.isChecked}
-                  onCheckedChange={() => onToggleCheck(row.key)}
-                />
-              ) : null,
-          }),
-        );
-        add(
-          helper.accessor((row) => row.item.name, {
-            id: "ingredient",
-            header: "Ingredient",
-            size: 320,
-            meta: attachCubbyColumnMeta<ShoppingRow>({}),
-            // The column fits its first rows, so a longer name later in the
-            // list ends in an ellipsis (full name on hover) instead of being
-            // cut off at the cell edge.
-            cell: ({ row: { original: row } }) => (
-              <span className="flex max-w-full min-w-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={!hydrated}
-                  aria-label={`${expanded.has(row.key) ? "Collapse" : "Expand"} ${row.item.name}`}
-                  aria-expanded={expanded.has(row.key)}
-                  onClick={() =>
-                    setExpanded((current) => toggleInSet(current, row.key))
-                  }
-                  className="flex min-h-8 shrink-0 items-center text-muted-foreground"
-                >
-                  {expanded.has(row.key) ? (
-                    <CaretDownIcon className="size-3.5" />
-                  ) : (
-                    <CaretRightIcon className="size-3.5" />
-                  )}
-                </button>
-                {row.item.ingredientId ? (
-                  <EntityRefLink
-                    entity="ingredient"
-                    id={row.item.ingredientId}
-                    name={row.item.name}
-                    bare
-                    className={cn(
-                      "min-w-0 truncate",
-                      row.isChecked && "line-through",
-                    )}
-                  />
-                ) : (
-                  <span
-                    title={row.item.name}
-                    className={cn(
-                      "min-w-0 truncate",
-                      row.isChecked && "line-through",
-                    )}
-                  >
-                    {row.item.name}
-                  </span>
-                )}
-              </span>
-            ),
-          }),
-        );
+      createCubbyColumnCollection<ShoppingIngredientTreeRow>((add) => {
         add(
           helper.accessor(
-            (row) =>
-              row.item.membership === "usuallyOnHand"
-                ? "Assumed available"
-                : statusLabel(row.status),
+            (item) =>
+              item.kind === "ingredient"
+                ? item.row.item.name
+                : item.contribution.recipeName,
             {
-              id: "status",
-              header: "Status",
-              size: 160,
-              meta: attachCubbyColumnMeta<ShoppingRow>({
-                filterConfig: { placeholder: "Filter status" },
+              id: "ingredient",
+              header: "Ingredient",
+              size: 420,
+              minSize: 220,
+              meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                entityColumnRole: "identity",
               }),
-              cell: ({ row: { original: row }, getValue }) => (
-                <span className={statusClass(row.status)}>{getValue()}</span>
-              ),
+              cell: (info) => {
+                const item = info.row.original;
+                if (item.kind === "ingredient") {
+                  const row = item.row;
+                  return (
+                    <TreeNodeCell
+                      depth={info.row.depth}
+                      canExpand={info.row.getCanExpand()}
+                      isExpanded={info.row.getIsExpanded()}
+                      onToggle={() => info.row.getToggleExpandedHandler()()}
+                      alignTopLevelLeaves
+                      dimmed={row.isChecked}
+                      leading={
+                        row.item.membership === "buy" ? (
+                          <Checkbox
+                            aria-label={`Check ${row.item.name}`}
+                            checked={row.isChecked}
+                            onCheckedChange={() => onToggleCheck(row.key)}
+                            className="shrink-0"
+                          />
+                        ) : null
+                      }
+                      childCount={
+                        item.subRows.length > 1
+                          ? item.subRows.length
+                          : undefined
+                      }
+                    >
+                      {row.item.ingredientId ? (
+                        <EntityRefLink
+                          entity="ingredient"
+                          id={row.item.ingredientId}
+                          name={row.item.name}
+                          bare
+                          className={cn(
+                            "block min-w-0 truncate",
+                            row.isChecked && "line-through",
+                          )}
+                        />
+                      ) : (
+                        <span
+                          title={row.item.name}
+                          className={cn(
+                            "block min-w-0 truncate",
+                            row.isChecked && "line-through",
+                          )}
+                        >
+                          {row.item.name}
+                        </span>
+                      )}
+                    </TreeNodeCell>
+                  );
+                }
+
+                // Child contribution row: Meal · Recipe · via Sub-recipe + inline Already made
+                const c = item.contribution;
+                const via = c.via.at(-1);
+                const subRecipeMatch =
+                  via && decisionNodes
+                    ? findSubRecipeDecisionNodesForContribution(
+                        c,
+                        decisionNodes,
+                      )
+                    : null;
+                const expandableNodes = subRecipeMatch?.nodes.filter(
+                  (node) => !node.excluded && node.subRecipeMode !== "on_hand",
+                );
+
+                return (
+                  <TreeNodeCell
+                    depth={info.row.depth}
+                    canExpand={false}
+                    isExpanded={false}
+                    onToggle={() => {}}
+                    trailing={
+                      onUpdateDecisions &&
+                      subRecipeMatch &&
+                      expandableNodes &&
+                      expandableNodes.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={isUpdatingDecisions}
+                          aria-label={`Mark ${subRecipeMatch.via.name} already made`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const first = expandableNodes[0]!;
+                            onUpdateDecisions(
+                              first.mealRecipeId,
+                              buildDecisionUpdateForSubRecipeOnHand(
+                                first,
+                                true,
+                                expandableNodes.map((node) => node.linePath),
+                                "all",
+                              ),
+                            );
+                          }}
+                          className="inline-flex shrink-0 items-center rounded-sm border border-border bg-sheet px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-positive/40 hover:bg-positive/10 hover:text-positive disabled:opacity-50"
+                        >
+                          Already made
+                        </button>
+                      ) : null
+                    }
+                  >
+                    <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                      <EntityRefLink
+                        entity="meal"
+                        id={c.mealId}
+                        name={c.mealName || "Meal"}
+                        qualifier={formatCalendarDay(c.date, "weekdayNumeric")}
+                        bare
+                        className="text-muted-foreground"
+                      />
+                      <span className="text-muted-foreground">·</span>
+                      <span>
+                        {c.scale !== 1 ? (
+                          <span className="mr-1 font-mono text-2xs text-primary tabular-nums">
+                            {c.scale}×
+                          </span>
+                        ) : null}
+                        <EntityRefLink
+                          entity="recipe"
+                          id={c.recipeId}
+                          name={c.recipeName}
+                          bare
+                          className="font-medium"
+                        />
+                      </span>
+                      {via ? (
+                        <span
+                          className="text-muted-foreground"
+                          title={c.via.map((v) => v.name).join(" → ")}
+                        >
+                          via{" "}
+                          <EntityRefLink
+                            entity="recipe"
+                            id={via.recipeId}
+                            name={via.name}
+                            bare
+                          />
+                        </span>
+                      ) : null}
+                    </span>
+                  </TreeNodeCell>
+                );
+              },
             },
           ),
         );
+
         add(
-          helper.accessor((row) => row.need, {
-            id: "need",
-            header: "Need",
-            size: 110,
-            meta: attachCubbyColumnMeta<ShoppingRow>({
-              numeric: true,
-            }),
-            cell: ({ row }) => needText(row.original),
-          }),
+          helper.accessor(
+            (item) =>
+              item.kind === "ingredient"
+                ? item.row.item.membership === "usuallyOnHand"
+                  ? "Assumed available"
+                  : statusLabel(item.row.status)
+                : "",
+            {
+              id: "status",
+              header: "Status",
+              size: 150,
+              meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                filterConfig: { placeholder: "Filter status" },
+              }),
+              cell: ({ row: { original: item }, getValue }) =>
+                item.kind === "ingredient" ? (
+                  <span className={statusClass(item.row.status)}>
+                    {getValue()}
+                  </span>
+                ) : (
+                  <NoneValue />
+                ),
+            },
+          ),
         );
+
         add(
-          helper.accessor((row) => row.item.haveValue, {
-            id: "have",
-            header: "Have",
-            size: 110,
-            meta: attachCubbyColumnMeta<ShoppingRow>({
-              numeric: true,
-            }),
-            cell: ({ row }) => haveText(row.original),
-          }),
+          helper.accessor(
+            (item) =>
+              item.kind === "ingredient"
+                ? item.row.need
+                : item.contribution.needValue,
+            {
+              id: "need",
+              header: "Need",
+              size: 110,
+              minSize: 80,
+              meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                numeric: true,
+                widthKind: "money",
+              }),
+              cell: ({ row: { original: item } }) => {
+                if (item.kind === "ingredient") return needText(item.row);
+                const c = item.contribution;
+                return (
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {c.needValue == null
+                      ? c.amount == null
+                        ? "Unspecified"
+                        : formatAmount(c.amount.value, c.amount.unit)
+                      : formatAmount(c.needValue, item.parent.item.basisUnit)}
+                  </span>
+                );
+              },
+            },
+          ),
         );
+
         add(
-          helper.accessor((row) => row.shortfall, {
-            id: "short",
-            header: "Short",
-            size: 110,
-            meta: attachCubbyColumnMeta<ShoppingRow>({
-              numeric: true,
-            }),
-            cell: ({ row: { original: row } }) => (
-              <span className={shortClass(row)}>{shortText(row)}</span>
-            ),
-          }),
+          helper.accessor(
+            (item) =>
+              item.kind === "ingredient" ? item.row.item.haveValue : null,
+            {
+              id: "have",
+              header: "Have",
+              size: 110,
+              minSize: 80,
+              meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                numeric: true,
+                widthKind: "money",
+              }),
+              cell: ({ row: { original: item } }) =>
+                item.kind === "ingredient" ? haveText(item.row) : <NoneValue />,
+            },
+          ),
+        );
+
+        add(
+          helper.accessor(
+            (item) => (item.kind === "ingredient" ? item.row.shortfall : null),
+            {
+              id: "short",
+              header: "Short",
+              size: 110,
+              minSize: 80,
+              meta: attachCubbyColumnMeta<ShoppingIngredientTreeRow>({
+                numeric: true,
+                widthKind: "money",
+              }),
+              cell: ({ row: { original: item } }) =>
+                item.kind === "ingredient" ? (
+                  <span className={shortClass(item.row)}>
+                    {shortText(item.row)}
+                  </span>
+                ) : (
+                  <NoneValue />
+                ),
+            },
+          ),
         );
       }),
-    [expanded, hydrated, onToggleCheck],
+    [decisionNodes, isUpdatingDecisions, onToggleCheck, onUpdateDecisions],
   );
+
   const table = useLocalTable({
-    rows,
+    rows: treeRows,
     columns,
-    getRowId: rowId,
+    getRowId,
+    getSubRows,
+    expanded,
+    onExpandedChange: setExpanded,
     search,
-    rowContentVersion: expanded,
+    rowContentVersion: {
+      expanded,
+      isUpdatingDecisions,
+    },
   });
+
+  const hasExpandable = table
+    .getCoreRowModel()
+    .flatRows.some((row) => row.getCanExpand());
+  const allExpanded = table.getIsAllRowsExpanded();
+
   return (
     <RTable
       table={table}
-      printable
       embedded
-      ariaLabel="Shopping ingredients"
-      withoutImages="Shopping needs are computed ingredient aggregates, including unresolved ingredient names."
-      onRowClick={(row) =>
-        setExpanded((current) => toggleInSet(current, row.id))
-      }
-      getRowClassName={(row) =>
-        row.original.isChecked ? "opacity-60" : undefined
-      }
-      rowDetail={{
-        openIds: expanded,
-        render: (row) => (
-          <MealBreakdown
-            row={row.original}
-            excluded={excluded}
-            decisionNodes={decisionNodes}
-            onUpdateDecisions={onUpdateDecisions}
-            isUpdatingDecisions={isUpdatingDecisions}
+      printable
+      withoutImages="Aggregated shopping list totals"
+      additionalToolbarContent={
+        hasExpandable ? (
+          <TreeExpandAllButton
+            allExpanded={allExpanded}
+            hasExpandable={hasExpandable}
+            onToggleAll={() => table.toggleAllRowsExpanded(!allExpanded)}
           />
-        ),
-      }}
+        ) : undefined
+      }
+      getRowClassName={({ original }) =>
+        original.kind === "ingredient" && original.row.isChecked
+          ? "opacity-60"
+          : undefined
+      }
     />
   );
 }
