@@ -155,6 +155,43 @@ const failOnUndefinedImport: NonNullable<
 };
 
 /**
+ * Name Worker chunks after the module they wrap (`assets/server/domains/x/y.js`,
+ * `assets/vendor/drizzle-orm/...`) instead of `[name]-[hash]`. A Worker version
+ * deploys atomically, so it needs no cache-busting hashes, and stable names keep
+ * Workers Issues fingerprints (and stack frames) the same across deploys.
+ */
+const workerChunkFileName = ({
+  name,
+  facadeModuleId,
+  moduleIds,
+}: {
+  name: string;
+  facadeModuleId: string | null;
+  moduleIds: string[];
+}) => {
+  // A shared chunk has no facade; it takes its name from one of its modules
+  // (an `index` module lends its directory's name), and a module lives in
+  // exactly one chunk, so that module's path is unique.
+  const id = (
+    facadeModuleId ??
+    moduleIds.find((moduleId) => path.parse(moduleId).name === name) ??
+    moduleIds.find(
+      (moduleId) =>
+        path.parse(moduleId).name === "index" &&
+        path.basename(path.dirname(moduleId)) === name,
+    )
+  )?.split("?")[0];
+  if (!id || !path.isAbsolute(id)) return "assets/[name].js";
+  const vendor = id.lastIndexOf("/node_modules/");
+  const stem =
+    vendor === -1
+      ? path.relative(repoRoot, id).replace(/^apps\/web\/src\//, "")
+      : `vendor/${id.slice(vendor + "/node_modules/".length)}`;
+  if (stem.startsWith("..")) return "assets/[name].js";
+  return `assets/${stem.replace(/\.[cm]?[jt]sx?$/, "")}.js`;
+};
+
+/**
  * zod's namespace re-exports every locale, and better-auth reads that
  * namespace by computed key, so all ~50 locales (~270 KB) stayed in the Worker.
  * The app only uses zod's default English messages.
@@ -532,7 +569,13 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
             onLog: failOnUndefinedImport,
             // Worker chunk splitting must initialize Drizzle's Column before
             // PgColumn, even when schema and pool imports form a chunk cycle.
-            output: { keepNames: true, strictExecutionOrder: true },
+            output: {
+              keepNames: true,
+              strictExecutionOrder: true,
+              // Workers Issues fingerprints errors by their top stack frame's
+              // file. Hashed chunk names opened a new issue on every deploy.
+              chunkFileNames: workerChunkFileName,
+            },
           },
         },
       },

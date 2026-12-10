@@ -15,7 +15,7 @@
  * - Sentry build-time instrumentation. `sentryTanstackStart` injects
  *   `require("@sentry/server-utils")` into pg, pg-pool and other dependencies;
  *   Rolldown then bundles the CommonJS builds of @sentry/core, server-utils and
- *   conventions (a 1.1 MB `assets/cjs-*.js` chunk) beside the ESM copies the
+ *   conventions (a 1.1 MB CommonJS chunk) beside the ESM copies the
  *   SDK already uses. vite.config.ts sets `buildTimeInstrumentation: false`;
  *   `findSentryOrchestrionInjection` fails the build if it comes back.
  * - Generated tables and contract schemas (entity-field-model.gen, generated operation
@@ -31,9 +31,12 @@ const MB = 1_000_000;
 const STATIC_IMPORT =
   /(?:import|export)\s*(?:[\w*{}\s,$]*?from\s*)?["'`](\.{1,2}\/[^"'`]+\.js)["'`]/g;
 const DYNAMIC_IMPORT = /import\(\s*["'`](\.{1,2}\/[^"'`]+\.js)["'`]\s*\)/g;
-const REQUEST_PATH_CHUNK = /(?:^|\/)assets\/(?:server|router)-[^/]+\.js$/;
+// Worker chunks are named after their source module (vite.config.ts
+// `workerChunkFileName`).
+const REQUEST_PATH_CHUNK =
+  /(?:^|\/)assets\/(?:vendor\/@tanstack\/react-start\/dist\/default-entry\/esm\/server|router)\.js$/;
 const BROWSER_DISPATCH_CHUNK =
-  /(?:^|\/)assets\/browser-operation-dispatch-[^/]+\.js$/;
+  /(?:^|\/)assets\/server\/operation-runtime\/browser-operation-dispatch\.js$/;
 
 type Closure = { files: string[]; bytes: number };
 type ClosureScope = "entry" | "browserDispatch" | "firstRequest";
@@ -204,7 +207,7 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
 
 /** Bundler-synthesized runtime helpers emitted without user source maps. */
 const VIRTUAL_BUNDLER_HELPER =
-  /^assets\/(?:rolldown-runtime|_rolldown_dynamic_import_helper|__23tanstack-start-server-fn-resolver|_tanstack-start-manifest_v)-[^/]+\.js$/;
+  /^assets\/(?:rolldown-runtime|_rolldown_dynamic_import_helper|__23tanstack-start-server-fn-resolver|_tanstack-start-manifest_v)\.js$/;
 
 function readMapSources(root: string, file: string): string[] {
   const mapPath = path.join(root, `${file}.map`);
