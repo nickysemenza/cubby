@@ -31,7 +31,7 @@ function avatarToneIndex(id: string): number {
  * "Alex Rivera" → "AR"; "Sam" → "SA"; "Sam · Household" → "SA"; empty → "?".
  * A " · " qualifier and punctuation-only tokens never contribute a letter.
  */
-export function personInitials(name: string): string {
+function personInitials(name: string): string {
   const words = (name.split(" · ")[0] ?? name)
     .trim()
     .split(/\s+/)

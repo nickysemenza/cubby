@@ -1,5 +1,6 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
 import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import {
   imageUrlSummary,
   shouldContainImageFit,
@@ -36,7 +37,6 @@ import {
 } from "~/entity/entity-references";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
-import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { dataQualityStatusLabel } from "~/lib/data-quality-options";
@@ -51,7 +51,7 @@ import {
 import type { HoverPreviewEntity } from "../preview/preview-entities";
 import { PreviewQuery } from "../preview/preview-query";
 
-export type EntityPreviewDensity = "compact" | "rich";
+type EntityPreviewDensity = "compact" | "rich";
 
 type CompactPreviewPresentation = {
   density?: EntityPreviewDensity;
@@ -157,7 +157,7 @@ function PreviewRelatedRecords({
   density: EntityPreviewDensity;
   excludeTargets?: readonly Entity[];
 }) {
-  const supported = supportsEntityGraph(entity);
+  const supported = entityRoster[entity].graph;
   const query = useQuery({
     ...entityGraph.graph.queryOptions({
       roots: [{ entityKind: entity, entityId: id }],

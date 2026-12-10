@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
+import type { OperationQueryKey } from "~/integrations/tanstack-query/operation-catalog";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
 type MemberLoginUser = {
@@ -25,6 +25,17 @@ type MemberIndex = {
   byEmail: ReadonlyMap<string, MemberLoginUser>;
 };
 
+/**
+ * Cache-only key matching `ledgerParty.memberLogins.queryKey(null)`.
+ * Declared as a typed key (instead of importing `ledgerParty.gen`) so shell
+ * chrome and identity marks keep `finance.contract` out of the entry bundle.
+ */
+const MEMBER_LOGINS_QUERY_KEY: OperationQueryKey<null> = [
+  "operation",
+  "ledgerParty.memberLogins",
+  { input: null },
+];
+
 /** Stands in when a component renders outside a QueryClientProvider. */
 let detachedClient: QueryClient | undefined;
 
@@ -40,37 +51,24 @@ function buildMemberIndex(roster: MemberLogins): MemberIndex {
   return { byShortcode, byUserId, byEmail };
 }
 
+/**
+ * Cache-only: the authenticated shell prefetches `ledgerParty.memberLogins`;
+ * this never starts a request, so isolated tests and previews stay quiet. It
+ * returns undefined until hydration, so server and first client markup match.
+ */
 function useCachedMemberIndex(): MemberIndex | undefined {
   const contextClient = useContext(QueryClientContext);
   const hydrated = useHydrated();
   const client = contextClient ?? (detachedClient ??= new QueryClient());
-  const { data } = useQuery(
+  const { data } = useQuery<MemberLogins, Error, MemberIndex>(
     {
-      ...ledgerParty.memberLogins.queryOptions(null),
+      queryKey: MEMBER_LOGINS_QUERY_KEY,
       enabled: false,
       select: buildMemberIndex,
     },
     client,
   );
   return hydrated ? data : undefined;
-}
-
-/**
- * A member ledger party's login full name ("Alex Rivera"), else the party's own
- * short name. Ledger parties store first names, so initials read "AL" without it.
- *
- * Cache-only: the authenticated shell prefetches `ledgerParty.memberLogins`;
- * this never starts a request, so isolated tests and previews stay quiet. It
- * returns the fallback until hydration, so server and first client markup match.
- */
-export function useMemberFullName(
-  id: string | undefined,
-  fallbackName: string | undefined,
-): string | undefined {
-  const index = useCachedMemberIndex();
-  if (!id || !index) return fallbackName;
-  const matched = index.byShortcode.get(id)?.name.trim();
-  return matched || fallbackName;
 }
 
 /**
