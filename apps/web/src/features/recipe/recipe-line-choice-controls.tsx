@@ -420,17 +420,19 @@ export function RecipeLineChoiceControls({
       {chips.length > 0 ? (
         <span
           className={cn(
-            "inline-flex min-w-0 flex-nowrap items-center gap-1",
+            "inline-flex min-w-0 flex-nowrap items-center gap-1 overflow-hidden",
             resolved.excluded && "line-through",
           )}
         >
           {chips.map((chip, index) => (
             <span
               key={chip.key}
-              className="inline-flex shrink-0 items-center gap-1"
+              className="inline-flex min-w-0 items-center gap-1"
             >
               {index > 0 && (
-                <span className="text-2xs text-muted-foreground">or</span>
+                <span className="shrink-0 text-2xs text-muted-foreground">
+                  or
+                </span>
               )}
               <SelectableEntityChip
                 entity={chip.entity}
@@ -479,7 +481,7 @@ export function RecipeLineChoiceControls({
                 : `Changes update all ${subRecipePaths.length} occurrences — click for this line only`
             }
             className={cn(
-              "inline-flex cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight transition-colors",
+              "inline-flex shrink-0 cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-2xs leading-tight whitespace-nowrap transition-colors",
               singleOnly
                 ? "border-primary/50 bg-primary/10 text-primary"
                 : "border-border/70 text-muted-foreground hover:border-foreground/40 hover:text-foreground",
