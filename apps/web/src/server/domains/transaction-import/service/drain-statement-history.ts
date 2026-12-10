@@ -210,8 +210,8 @@ export async function startStatementHistoryDrain(
   };
 }
 
-/** Smaller page size for AI-assisted drains so pre-warm + write stay well under Worker timeouts. */
-const AI_DRAIN_PAGE_SIZE = 50;
+/** Smaller page size for AI-assisted drains so pre-warm + write finish in one parallel wave well under Worker timeouts. */
+const AI_DRAIN_PAGE_SIZE = 20;
 
 class PriorExpensesChanged extends Error {}
 
