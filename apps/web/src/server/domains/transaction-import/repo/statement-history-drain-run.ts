@@ -167,7 +167,9 @@ export async function createDrainRun(
 
 /**
  * Lock a running drain's Run row for this page transaction and read its
- * state; null when it is not a running drain.
+ * state; null when it is not a running drain. Uses `FOR NO KEY UPDATE` so
+ * out-of-transaction `AiUsage` / `Answer` inserts referencing `Run.id` via FK
+ * (`FOR KEY SHARE`) never deadlock against the page lock.
  */
 export async function lockDrainRun(
   db: Database,
@@ -181,7 +183,7 @@ export async function lockDrainRun(
     })
     .from(runTable)
     .where(and(eq(runTable.id, runId), notDeleted(runTable)))
-    .for("update")
+    .for("no key update")
     .limit(1);
   const input = drainRunInput.safeParse(row?.input);
   const progress = drainRunProgress.safeParse(row?.progress);
