@@ -32,6 +32,11 @@ export type CronGateSlotResult =
   | { acquired: true; activeCount: number; expiresAtMs: number }
   | {
       acquired: false;
+      /**
+       * `already_held`: the holder already works under a live lease with
+       * another token; `earliestExpiryMs` is that lease's expiry.
+       */
+      reason: "pool_full" | "already_held";
       activeCount: number;
       earliestExpiryMs: number | null;
     };
@@ -121,12 +126,19 @@ export interface CronGateRpc {
     provider: CronGateProviderKey,
     nowMs?: number,
   ): Promise<CronGateProviderState>;
+  /** Acquire or, under the token already held, renew the holder's lease. */
   acquireSlot(
     pool: string,
     holderId: string,
+    leaseToken: string,
     options?: CronGateSlotOptions,
   ): Promise<CronGateSlotResult>;
-  releaseSlot(pool: string, holderId: string): Promise<void>;
+  /** True when `leaseToken` owned the holder's lease and it is now released. */
+  releaseSlot(
+    pool: string,
+    holderId: string,
+    leaseToken: string,
+  ): Promise<boolean>;
   activeSlotCount(pool: string, nowMs?: number): Promise<number>;
   recordJobOutcome(
     jobKey: CronGateJobKey,

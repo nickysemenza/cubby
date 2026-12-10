@@ -29,6 +29,7 @@ import {
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { reconcilePurchaseOrder } from "~/server/domains/purchase-money/repo/reconcile-purchase-order";
+import { loadActiveStandingRules } from "~/server/domains/standing-rules/repo/standing-rules";
 import { statementProviderAccountId } from "~/server/domains/transaction-import/policy/source-transaction-record-identity";
 
 /** Candidate heads per page. */
@@ -501,12 +502,17 @@ export async function acceptStatementHistory(
 
     // One prefetch serves every head's reads; reconcile keeps it in step.
     const pageCache = await loadBankReconcilePageCache(tx, heads);
+    // One rule read serves the page; reconcile otherwise rereads per head.
+    const standingRules =
+      reconcileOptions.standingRules ??
+      (heads.length ? await loadActiveStandingRules(tx, "finance") : []);
     let attached = 0;
     const applied = await applyHistoryHeads(
       heads,
       (head) =>
         reconcileBankTransaction(tx, head.observationId, {
           ...headReconcileOptions,
+          standingRules,
           actor,
           skipDownstream: true,
           preloadedAccounts: roster,

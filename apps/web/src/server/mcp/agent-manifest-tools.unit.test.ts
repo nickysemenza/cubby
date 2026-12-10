@@ -48,4 +48,36 @@ describe("household action catalog", () => {
       member.tools.map(entry),
     );
   });
+  it("scopes a Run's catalog to the writers its purpose can reach and every local read", () => {
+    const bindingByName = new Map(Object.entries(MCP_TOOL_BINDINGS));
+    const names = (purpose: "mail_import" | "photo_inventory") =>
+      purchaseAgentToolCatalog(purpose).map((tool) => tool.name);
+    const writers = (purpose: "mail_import" | "photo_inventory") =>
+      names(purpose).filter((name) => !bindingByName.get(name)?.readOnly);
+    expect(writers("mail_import").sort()).toEqual([
+      "entity",
+      "field_authority",
+      "finance",
+      "purchase_import",
+      "run",
+      "shipments",
+    ]);
+    expect(writers("photo_inventory").sort()).toEqual([
+      "entity",
+      "field_authority",
+      "run",
+    ]);
+    for (const purpose of ["mail_import", "photo_inventory"] as const) {
+      expect(names(purpose)).toEqual(
+        expect.arrayContaining([
+          "entity_read",
+          "playbook",
+          "purchase_import_read",
+          "run_read",
+        ]),
+      );
+      // Member controls are refused to every delegated Run.
+      expect(names(purpose)).not.toContain("ai_funding");
+    }
+  });
 });

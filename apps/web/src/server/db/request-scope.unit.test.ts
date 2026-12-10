@@ -1,8 +1,20 @@
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
+import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { afterResponse, runWithExecutionCtx } from "~/server/cf-env";
 
-import { getRequestDbScope, withInvocationDb } from "./request-scope";
+import {
+  createDatabase,
+  type DatabaseClient,
+  type DatabaseRuntime,
+} from "./database-runtime";
+import {
+  getRequestDbScope,
+  withInvocationDb,
+  withInvocationDbReleased,
+} from "./request-scope";
 
 const connection = "postgresql://background.example/cubby";
 
@@ -76,5 +88,106 @@ describe("withInvocationDb", () => {
     await Promise.all(waitUntil);
     expect(seen).toEqual([undefined]);
     expect(scope?.closed).toBe(true);
+  });
+});
+
+describe("withInvocationDbReleased", () => {
+  it("closes the held pool before the long await and keeps the scope open for a fresh one", async () => {
+    const events: string[] = [];
+    await withInvocationDb(connection, async () => {
+      const scope = getRequestDbScope()!;
+      const held = {
+        close: async () => {
+          events.push("closed");
+        },
+      } as unknown as DatabaseRuntime;
+      scope.runtimes.strong = held;
+      const result = await withInvocationDbReleased(async () => {
+        events.push("rpc");
+        expect(scope.runtimes).toEqual({});
+        expect(scope.closed).toBeUndefined();
+        return 42;
+      });
+      expect(result).toBe(42);
+    });
+    expect(events).toEqual(["closed", "rpc"]);
+  });
+
+  it("runs the work unchanged outside a background scope", async () => {
+    await expect(withInvocationDbReleased(async () => "ok")).resolves.toBe(
+      "ok",
+    );
+  });
+
+  it("lets withDirectAnswer store its Answer on a fresh pool after produce releases the old one", async () => {
+    let created = 0;
+    let inserts = 0;
+
+    function makeRuntime(): DatabaseRuntime {
+      let ended = false;
+      created += 1;
+      const client = fromPartial<DatabaseClient>({
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => {
+                if (ended)
+                  throw new Error(
+                    "Cannot use a pool after calling end on the pool",
+                  );
+                return [];
+              },
+            }),
+          }),
+        }),
+        insert: () => ({
+          values: () => ({
+            onConflictDoNothing: async () => {
+              if (ended)
+                throw new Error(
+                  "Cannot use a pool after calling end on the pool",
+                );
+              inserts += 1;
+            },
+          }),
+        }),
+      });
+      return {
+        client,
+        withConnection: (fn) => fn(client),
+        close: async () => {
+          ended = true;
+        },
+      };
+    }
+
+    const db = createDatabase(() => {
+      const scope = getRequestDbScope();
+      if (!scope) throw new Error("missing scope");
+      return (scope.runtimes.strong ??= makeRuntime());
+    });
+
+    await withInvocationDb(connection, async () => {
+      const result = await withDirectAnswer(
+        db,
+        {
+          feature: "purchase-agent-turn",
+          producer: "model",
+          promptVersion: "1",
+          policy: { model: "synthetic", tier: "fast" },
+          input: z.object({ prompt: z.string() }),
+          output: z.object({ reply: z.string() }),
+          produce: async () =>
+            withInvocationDbReleased(async () => ({
+              output: { reply: "stored-on-fresh-pool" },
+            })),
+        },
+        { prompt: "hello" },
+      );
+      expect(result).toEqual({ reply: "stored-on-fresh-pool" });
+    });
+
+    expect(created).toBe(2);
+    expect(inserts).toBe(1);
   });
 });

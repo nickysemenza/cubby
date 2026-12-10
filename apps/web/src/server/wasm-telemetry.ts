@@ -16,6 +16,8 @@ export type WasmModuleName = "recipebridge" | "media" | "html";
 
 interface ModuleTelemetry {
   getMemoryBytes: () => number;
+  /** The loader's own high-water mark, which survives instance reclamation. */
+  getPeakBytes: () => number;
   peakBytes: number;
   loggedStepMiB: number;
 }
@@ -23,8 +25,11 @@ interface ModuleTelemetry {
 const modules = new Map<WasmModuleName, ModuleTelemetry>();
 let trapCount = 0;
 
-function readBytes(rawModule: object): () => number {
-  const getter: unknown = Reflect.get(rawModule, "getWasmMemoryBytes");
+function readBytes(
+  rawModule: object,
+  key: "getWasmMemoryBytes" | "getWasmPeakMemoryBytes",
+): () => number {
+  const getter: unknown = Reflect.get(rawModule, key);
   if (typeof getter !== "function") return () => 0;
   return () => {
     const value: unknown = Reflect.apply(getter, undefined, []);
@@ -37,13 +42,26 @@ export function registerWasmModuleTelemetry(
   name: WasmModuleName,
   rawModule: object,
 ): () => number {
-  const getMemoryBytes = readBytes(rawModule);
+  const getMemoryBytes = readBytes(rawModule, "getWasmMemoryBytes");
   modules.set(name, {
     getMemoryBytes,
+    getPeakBytes: readBytes(rawModule, "getWasmPeakMemoryBytes"),
     peakBytes: 0,
     loggedStepMiB: 0,
   });
   return getMemoryBytes;
+}
+
+/** A module's isolate high-water linear memory, including reclaimed instances. */
+export function wasmModulePeakBytes(name: WasmModuleName): number {
+  const entry = modules.get(name);
+  if (!entry) return 0;
+  entry.peakBytes = Math.max(
+    entry.peakBytes,
+    entry.getMemoryBytes(),
+    entry.getPeakBytes(),
+  );
+  return entry.peakBytes;
 }
 
 function highestCrossedStepMiB(bytes: number): number {
@@ -63,7 +81,8 @@ function collectMemorySnapshot(): {
   let totalBytes = 0;
   for (const [name, entry] of modules) {
     const bytes = entry.getMemoryBytes();
-    if (bytes > entry.peakBytes) entry.peakBytes = bytes;
+    // A reclaiming module may already have dropped the instance that spiked.
+    entry.peakBytes = Math.max(entry.peakBytes, bytes, entry.getPeakBytes());
     totalBytes += bytes;
     if (bytes > 0) {
       byModuleKb[`wasm.memory.${name}_kb`] = Math.round(bytes / KIB);
@@ -79,7 +98,6 @@ function collectMemorySnapshot(): {
  */
 function snapshotWasmMemoryAttributes(): Record<string, number> {
   const { byModuleKb, totalBytes } = collectMemorySnapshot();
-  if (totalBytes === 0) return {};
 
   for (const [name, entry] of modules) {
     const step = highestCrossedStepMiB(entry.peakBytes);
@@ -101,6 +119,7 @@ function snapshotWasmMemoryAttributes(): Record<string, number> {
       });
     }
   }
+  if (totalBytes === 0) return {};
 
   return {
     ...byModuleKb,

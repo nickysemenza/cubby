@@ -11,7 +11,7 @@ export class TurnBoundaryReached extends WorkDeferredError {
   }
 }
 
-type Pause = Exclude<CoordinatorPage, { state: "idle" }>;
+type Pause = Exclude<CoordinatorPage, { state: "idle" | "busy" }>;
 
 /**
  * Cap consecutive model turns inside one Durable Object `work` RPC so fast

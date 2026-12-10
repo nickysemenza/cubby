@@ -67,7 +67,9 @@ export type PurchaseCoordinatorClaim = {
 export type CoordinatorPage =
   | { state: "idle" }
   | { state: "daylight" | "checkpoint" }
-  | { state: "waiting"; at: number };
+  | { state: "waiting"; at: number }
+  /** Another `work` page is already running on this object; this call did nothing. */
+  | { state: "busy" };
 
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
@@ -182,9 +184,10 @@ export interface PurchaseAgentEnvironment {
   readonly services: RunServices;
   /**
    * The purpose's Cubby MCP tools as the server describes them to the agent,
-   * derived from the same compiled catalog the MCP server lists.
+   * derived from the same compiled catalog the MCP server lists and narrowed
+   * to the tools a Run of `purpose` can reach (`agent-tool-catalog.ts`).
    */
-  mcpTools(): Promise<McpToolDefinition[]>;
+  mcpTools(purpose?: AgentImportRunPurpose): Promise<McpToolDefinition[]>;
   /** Workerd harness only: the scripted model peer replacing the Gateway. */
   testModel?: { fetch(request: Request): Promise<Response> };
   /** Harness only: select Responses before serialization; never switch funding models. */

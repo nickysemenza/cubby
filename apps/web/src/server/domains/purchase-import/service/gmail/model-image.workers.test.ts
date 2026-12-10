@@ -6,6 +6,7 @@ import {
   prepareModelImage,
 } from "~/server/domains/image-processing/service/model-image";
 import { getMediaWasmMemoryBytes } from "~/server/wasm-media";
+import { wasmModulePeakBytes } from "~/server/wasm-telemetry";
 
 import { INLINE_EMAIL_PNG_BASE64 } from "./email-html.fixtures";
 import animatedWebp from "./fixtures/synthetic-animated.webp?inline";
@@ -107,12 +108,24 @@ describe("private local image transformation in workerd", () => {
     expect(result!.bytes.slice(0, 3)).toEqual(new Uint8Array([255, 216, 255]));
   });
 
-  it("reports live linear memory telemetry after decoding in workerd", async () => {
-    const heavy = await prepareModelImage(
-      inlineBytes(nearLimitPortrait),
-      "detail",
-    );
+  it("records a decode's high-water memory, then reclaims it for a fresh instance", async () => {
+    const MIB = 1024 * 1024;
+    const bytes = inlineBytes(nearLimitPortrait);
+    const heavy = await prepareModelImage(bytes, "detail");
     expect(heavy!.bytes.byteLength).toBeLessThanOrEqual(128 * 1024);
-    expect(getMediaWasmMemoryBytes()).toBeGreaterThan(4 * 1024 * 1024);
+    // Telemetry keeps the spike although the instance that held it is gone.
+    expect(wasmModulePeakBytes("media")).toBeGreaterThan(16 * MIB);
+    expect(getMediaWasmMemoryBytes()).toBe(0);
+    // The next calls instantiate afresh and address the new linear memory.
+    const again = await prepareModelImage(bytes, "detail");
+    expect(again!.bytes).toEqual(heavy!.bytes);
+    const small = await prepareModelImage(
+      Buffer.from(INLINE_EMAIL_PNG_BASE64, "base64"),
+      "standard",
+    );
+    expect(small!.bytes.slice(0, 3)).toEqual(new Uint8Array([255, 216, 255]));
+    const live = getMediaWasmMemoryBytes();
+    expect(live).toBeGreaterThan(0);
+    expect(live).toBeLessThanOrEqual(16 * MIB);
   });
 });

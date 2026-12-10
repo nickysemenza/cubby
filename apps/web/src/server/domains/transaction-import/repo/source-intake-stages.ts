@@ -251,11 +251,17 @@ export async function lockAndLoadSourceIntake(
       ...input.confirmedWithdrawals,
     ]),
   ];
+  // Provider identities match through `providerIds`; their shared scope
+  // (`provider:monarch`) would load the source's whole history. A positioned
+  // scope names one collection, so it stays bounded by that collection.
   const scopes = [
     ...new Set(
-      prepared.flatMap((row) => (row.identity ? [row.identity.scope] : [])),
+      prepared.flatMap((row) =>
+        row.identity?.kind === "positioned" ? [row.identity.scope] : [],
+      ),
     ),
   ];
+  const preparedKeys = new Set(prepared.map((row) => row.key));
   // An unambiguous legacy reference within this source joins re-exports.
   const positioned = prepared.filter(
     (row) => row.identity?.kind === "positioned",
@@ -325,7 +331,7 @@ export async function lockAndLoadSourceIntake(
   );
   const relevant = possibleOwners.filter(
     (owner) =>
-      prepared.some((row) => row.key === identityKey(storedIdentity(owner))) ||
+      preparedKeys.has(identityKey(storedIdentity(owner))) ||
       input.confirmedWithdrawals.includes(owner.providerIdentity ?? "") ||
       redirectIds.includes(owner.id) ||
       aliasOwnerIds.includes(owner.id) ||

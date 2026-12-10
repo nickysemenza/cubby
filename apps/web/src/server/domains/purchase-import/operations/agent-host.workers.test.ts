@@ -273,3 +273,43 @@ describe("purchase agent host alarm", () => {
     expect(outcome.alarm).toBeNull();
   });
 });
+
+describe("purchase agent host work serialization", () => {
+  it("answers a duplicate work RPC busy while a page runs, without touching it", async () => {
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(crypto.randomUUID(), "mail_import"),
+    );
+    const claim = (token: string) => ({
+      mode: "run_actor" as const,
+      token,
+      generation: "synthetic-generation",
+      sendBefore: Date.now() + 60_000,
+    });
+
+    await runInDurableObject(stub, async (instance) => {
+      const page = Promise.withResolvers<{ state: "checkpoint" }>();
+      const started: string[] = [];
+      // SAFETY: replaces the private page body so the test holds a page open
+      // without a database claim or a model.
+      (
+        instance as unknown as {
+          workPage: (claim: { token: string }) => Promise<unknown>;
+        }
+      ).workPage = (active) => {
+        started.push(active.token);
+        return page.promise;
+      };
+
+      const first = instance.work(claim("first"));
+      expect(await instance.work(claim("twin"))).toEqual({ state: "busy" });
+      page.resolve({ state: "checkpoint" });
+      expect(await first).toEqual({ state: "checkpoint" });
+      expect(started).toEqual(["first"]);
+
+      // The finished page frees the next one.
+      const next = instance.work(claim("next"));
+      expect(started).toEqual(["first", "next"]);
+      await next;
+    });
+  });
+});

@@ -72,10 +72,15 @@ export async function clearCronProviderGate(
   });
 }
 
+/**
+ * Acquire `holderId`'s lease in `pool` under `leaseToken`. Retrying with the
+ * same token renews rather than refuses, so a transport retry stays idempotent.
+ */
 export async function acquireCronGateSlot(
   stub: CronGateRpc | null,
   pool: string,
   holderId: string,
+  leaseToken: string,
   options?: CronGateSlotOptions,
 ): Promise<CronGateSlotResult> {
   if (!stub) {
@@ -86,19 +91,22 @@ export async function acquireCronGateSlot(
         (options?.nowMs ?? Date.now()) + (options?.leaseMs ?? 600_000),
     };
   }
-  return retryDoCall(() => stub.acquireSlot(pool, holderId, options), {
-    maxAttempts: 2,
-  });
+  return retryDoCall(
+    () => stub.acquireSlot(pool, holderId, leaseToken, options),
+    { maxAttempts: 2 },
+  );
 }
 
+/** Release the lease `leaseToken` owns; another caller's live lease stays held. */
 export async function releaseCronGateSlot(
   stub: CronGateRpc | null,
   pool: string,
   holderId: string,
+  leaseToken: string,
 ): Promise<void> {
   if (!stub) return;
   try {
-    await retryDoCall(() => stub.releaseSlot(pool, holderId), {
+    await retryDoCall(() => stub.releaseSlot(pool, holderId, leaseToken), {
       maxAttempts: 2,
     });
   } catch {

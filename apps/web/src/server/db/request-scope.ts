@@ -22,16 +22,49 @@ const log = createLogger("db");
 export const getRequestDbScope = (): RequestDatabaseRuntimeScope | undefined =>
   requestDbStore.getStore();
 
-async function closeScope(holder: RequestDatabaseRuntimeScope) {
-  holder.closed = true;
+async function closeRuntimes(
+  runtimes: RequestDatabaseRuntimeScope["runtimes"],
+) {
   const closed = await Promise.allSettled(
-    Object.values(holder.runtimes).map((runtime) => runtime.close?.()),
+    Object.values(runtimes).map((runtime) => runtime.close?.()),
   );
   for (const result of closed) {
     if (result.status === "rejected")
       log.error("Failed closing database pool", { error: result.reason });
   }
 }
+
+async function closeScope(holder: RequestDatabaseRuntimeScope) {
+  holder.closed = true;
+  await closeRuntimes(holder.runtimes);
+}
+
+/**
+ * Close any open background-scope pools while `fn` runs (e.g. across a long
+ * Durable Object RPC or LLM HTTP request) so Hyperdrive does not drop idle
+ * sockets. The next query after `fn` lazily opens a fresh pool. Outside a
+ * background scope, `fn` simply runs.
+ *
+ * Callers must not invoke this inside an active transaction or `withConnection`
+ * on the same scope (`pool.end()` waits for checked-out clients and would
+ * deadlock, and reopening while one stays checked out would exceed the 2-socket
+ * background pool budget), and must not reuse a `repositoryQueries(db)` handle
+ * captured before the release.
+ */
+export const withInvocationDbReleased = async <T>(
+  fn: () => Promise<T>,
+): Promise<T> => {
+  const active = requestDbStore.getStore();
+  if (!active || active.closed || active.kind !== "background") return fn();
+  const released = active.runtimes;
+  active.runtimes = {};
+  const closing = closeRuntimes(released);
+  try {
+    return await fn();
+  } finally {
+    await closing;
+  }
+};
 
 /**
  * Run a request with per-request strong and bounded-stale database bindings.

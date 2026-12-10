@@ -9,6 +9,7 @@ import {
   refusedBeforeSending,
 } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db/database";
+import { withInvocationDbReleased } from "~/server/db/request-scope";
 import { readRun } from "~/server/domains/run/repo/ai-work-state";
 import { pendingFundingResumeAt } from "~/server/domains/run/repo/execution-context";
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/server/domains/run/repo/run-work-retirement";
@@ -108,22 +109,30 @@ export async function runAgentTurn(
       await fence().catch((error: unknown) => {
         throw refusedBeforeSending(error);
       });
-      let response: Response;
+      // The send and its streamed body can take minutes: hold no pool
+      // across them. The Answer and its ledger reopen one afterward.
+      let ok: boolean;
+      let output: z.infer<typeof agentTurnResponse>;
       try {
-        response = await send();
+        ({ ok, output } = await withInvocationDbReleased(async () => {
+          const response = await send();
+          return {
+            ok: response.ok,
+            output: {
+              status: response.status,
+              headers: Object.fromEntries(
+                [...response.headers].filter(([key]) => key !== "set-cookie"),
+              ),
+              body: await response.text(),
+            },
+          };
+        }));
       } catch (error) {
         const recorded = declaredRefusal();
         if (recorded instanceof WorkDeferredError) throw recorded;
         throw error;
       }
-      const output = {
-        status: response.status,
-        headers: Object.fromEntries(
-          [...response.headers].filter(([key]) => key !== "set-cookie"),
-        ),
-        body: await response.text(),
-      };
-      if (response.ok) return { output };
+      if (ok) return { output };
       const failure = new ModelTurnResponseError(output);
       const recorded = declaredRefusal();
       // Preserve a transport's declared capacity or rate-limit wait (cause and
