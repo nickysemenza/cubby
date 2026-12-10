@@ -298,7 +298,7 @@ export const buildDecisionUpdateForExcluded = (
     node.currentDecisions,
     [node.linePath],
     node.linePath,
-    { excluded },
+    { excluded: excluded === node.optional ? undefined : excluded },
     "single",
   );
 

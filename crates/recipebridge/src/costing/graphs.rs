@@ -357,8 +357,9 @@ impl ProductGraphs {
         convert(&each, None, graph, MeasureKind::Weight).map(|value| value.measure)
     }
 
-    /// A price-only product may borrow an unambiguous sibling package; a
-    /// product declaring a package must resolve through that package itself.
+    /// A priced product must resolve `each` through its own package mappings
+    /// (plus shared density/food edges); it must never borrow a different
+    /// sibling product's `each` package size.
     pub(super) fn priced_each(
         &self,
         index: usize,
@@ -366,11 +367,7 @@ impl ProductGraphs {
         qualifier: Option<DensityQualifier>,
     ) -> Option<ResolvedConversion> {
         let target = MeasureKind::Other("each".to_string());
-        let direct = if self.products.get(index)?.pairs.is_empty() {
-            self.resolve(amounts, qualifier, target)
-        } else {
-            resolve_on_graph(amounts, qualifier, self.product_graph(index)?, target)
-        };
+        let direct = resolve_on_graph(amounts, qualifier, self.product_graph(index)?, target);
         if direct.is_some() {
             return direct;
         }
@@ -393,6 +390,54 @@ impl ProductGraphs {
                 }],
             })
         })
+    }
+
+    /// Resolve `amounts` to money through both per-product scalar prices (via
+    /// `priced_each`, which combines each product's package graph with shared
+    /// density/food edges) AND stored money edges in the graph, picking the
+    /// cheapest finite route. Shared by recipe costing and shopping shortfall
+    /// estimation so both surfaces agree.
+    pub(crate) fn cheapest_money(
+        &self,
+        prices: &[Option<f64>],
+        amounts: &[Measure],
+        qualifier: Option<DensityQualifier>,
+    ) -> Option<ResolvedConversion> {
+        let scalar = prices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, price)| {
+                let price = (*price)?;
+                if !price.is_finite() {
+                    return None;
+                }
+                let each = self.priced_each(index, amounts, qualifier)?;
+                let value = each.measure.value() * price;
+                value.is_finite().then(|| {
+                    let upper = each.measure.upper_value().map(|bound| bound * price);
+                    let measure = match upper {
+                        Some(bound) if bound > value => Measure::with_range("dollar", value, bound),
+                        _ => Measure::new("dollar", value),
+                    };
+                    let mut steps = each.steps;
+                    steps.push(ConversionStep {
+                        from_unit: Unit::Each,
+                        to_unit: Unit::Cent,
+                        factor: price * 100.0,
+                    });
+                    ResolvedConversion { measure, steps }
+                })
+            })
+            .min_by(|left, right| left.measure.value().total_cmp(&right.measure.value()));
+        let edge = self.resolve(amounts, qualifier, MeasureKind::Money);
+        match (scalar, edge) {
+            (Some(s), Some(e)) => Some(if e.measure.value() < s.measure.value() {
+                e
+            } else {
+                s
+            }),
+            (s, e) => s.or(e),
+        }
     }
 }
 

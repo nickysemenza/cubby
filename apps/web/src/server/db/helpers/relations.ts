@@ -669,7 +669,9 @@ export const relations = {
   },
   meal: {
     // A meal with its planned recipes (each joined to its recipe summary, incl.
-    // the persisted `totals` used for the cost rollup). `where: notDeleted(mealRecipe)`
+    // the persisted `totals` used for the cost rollup). Occurrence columns are
+    // all selected, so `decisions` / `decisionTotals` / `decisionTotalsComputedAt`
+    // reach `mealRecipeFields`, which prefers decision-adjusted totals. `where: notDeleted(mealRecipe)`
     // below filters soft-deleted occurrences; the to-one `recipe` join can't be
     // filtered here, so `mealRecipeFields` keeps `recipe.deletedAt` as a backstop.
     full: {

@@ -72,16 +72,18 @@ describe("recipe-decisions pure helpers", () => {
     ).toBe(true);
   });
 
-  it("prunes default fields while preserving explicit optionIndex 0", () => {
+  it("prunes default fields while preserving explicit optionIndex 0 and excluded: false", () => {
     const subId = testShortcode("ingredient", "dec-prune-sub");
     const pruned = pruneDefaultDecisions({
-      "row-default": { excluded: false, subRecipeMode: "expand" },
+      "row-default": { subRecipeMode: "expand" },
+      "row-opt-in": { excluded: false, subRecipeMode: "expand" },
       "row-keep-zero": { optionIndex: 0, excluded: false },
       "row-on-hand": { subRecipeMode: "on_hand" },
       "row-sub": { substituteIngredientId: subId },
     });
     expect(pruned).toEqual({
-      "row-keep-zero": { optionIndex: 0 },
+      "row-opt-in": { excluded: false },
+      "row-keep-zero": { optionIndex: 0, excluded: false },
       "row-on-hand": { subRecipeMode: "on_hand" },
       "row-sub": { substituteIngredientId: subId },
     });

@@ -207,6 +207,8 @@ export async function getMealNutritionRows(
             recipeServings: recipe.servings,
             scale: mealRecipe.scale,
             decisions: mealRecipe.decisions,
+            decisionTotals: mealRecipe.decisionTotals,
+            decisionTotalsComputedAt: mealRecipe.decisionTotalsComputedAt,
             actualYieldGrams: mealRecipe.actualYieldGrams,
             estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
           })

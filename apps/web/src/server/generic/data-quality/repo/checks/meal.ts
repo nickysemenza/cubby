@@ -75,10 +75,12 @@ async function loadMealQualityRecords(
           AND ${notDeleted("dq_meal_cost")}
           AND ${notDeleted("dq_recipe_cost")}
           AND (
-            dq_recipe_cost."totals" -> 'cost' ->> 'status' = ${partialCost}
+            -- Decision-adjusted totals (stored only while decisions affect
+            -- cost) replace the recipe's own for this occurrence.
+            COALESCE(dq_meal_cost."decisionTotals", dq_recipe_cost."totals") -> 'cost' ->> 'status' = ${partialCost}
             OR (
-              dq_recipe_cost."totals" -> 'cost' ->> 'status' = ${unavailableCost}
-              AND COALESCE((dq_recipe_cost."totals" #>> '{cost,coverage,total}')::int, 0) > 0
+              COALESCE(dq_meal_cost."decisionTotals", dq_recipe_cost."totals") -> 'cost' ->> 'status' = ${unavailableCost}
+              AND COALESCE((COALESCE(dq_meal_cost."decisionTotals", dq_recipe_cost."totals") #>> '{cost,coverage,total}')::int, 0) > 0
             )
           )
       )`,

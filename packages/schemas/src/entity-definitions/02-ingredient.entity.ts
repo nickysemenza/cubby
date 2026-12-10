@@ -894,6 +894,24 @@ export const { definition, readSchemas } = defineEntityModel(
           },
           { table: "RecipeSectionIngredient", match: { ingredientId: "id" } },
           { table: "Product", match: { ingredientId: "id" } },
+          // Sibling unit prices: a linked Product's mappings and the Expense
+          // lines its derived price averages.
+          {
+            table: "ProductUnitMapping",
+            match: { productId: "id" },
+            path: [
+              { table: "Product", from: "id", to: "ingredientId" },
+              { table: "Ingredient", from: "id", to: "id" },
+            ],
+          },
+          {
+            table: "Expense",
+            match: { productId: "id" },
+            path: [
+              { table: "Product", from: "id", to: "ingredientId" },
+              { table: "Ingredient", from: "id", to: "id" },
+            ],
+          },
         ],
         checks: [
           {
@@ -913,6 +931,17 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "defect",
             label: "Deleted sub-recipe",
             message: "This sub-recipe ingredient's recipe is deleted.",
+          },
+          {
+            id: "ingredient_product_price_outlier",
+            satisfiedLabel: "Linked product prices agree",
+            placement: { section: "nutrition-product" },
+            facet: "integrity",
+            kind: "defect",
+            scoring: "unscored",
+            label: "Product price outlier",
+            message:
+              "Linked products' unit prices ($/100 g or $/100 ml) differ by more than 5x. One is usually mislinked, such as a prepared dip linked to fresh garlic, or has a wrong package size. Compare the linked products' unit prices and relink or fix the outlier.",
           },
         ],
       },

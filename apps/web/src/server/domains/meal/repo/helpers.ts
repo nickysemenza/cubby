@@ -20,6 +20,7 @@ import {
   pendingTotals,
   scaleTotals,
 } from "~/lib/nutrition-estimates";
+import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { MappableImageRecord } from "~/server/db/helpers/transform";
 import { mealCostLabel } from "~/server/generic/list/repo/list-display-labels";
 
@@ -33,14 +34,61 @@ const scaledRecipeTotals = (
   return scaleTotals(totals, scale);
 };
 
-type PlannedRecipeForTotals = {
-  deletedAt: Date | null;
-  scale: number;
+/** A planned occurrence's stored totals inputs: its decisions' and its recipe's. */
+type MealRecipeTotalsSource = {
+  decisions: RecipeDecisions | null;
+  decisionTotals: StoredRecipeTotals | null;
+  decisionTotalsComputedAt: Date | null;
   recipe: {
-    deletedAt: Date | null;
     totals: StoredRecipeTotals | null;
     totalsComputedAt: Date | null;
   };
+};
+
+/**
+ * The unscaled stored totals a planned occurrence contributes: its
+ * decision-adjusted `decisionTotals` while its decisions change cost or
+ * nutrition and the drain has stored them, else its recipe's `totals`. A
+ * stale `decisionTotalsComputedAt` reads as stale, like a stale recipe.
+ */
+export const effectiveMealRecipeTotals = (
+  entry: MealRecipeTotalsSource,
+): { totals: StoredRecipeTotals | null; computedAt: Date | null } =>
+  hasNutritionAffectingDecisions(entry.decisions) && entry.decisionTotals
+    ? {
+        totals: entry.decisionTotals,
+        computedAt: entry.decisionTotalsComputedAt,
+      }
+    : {
+        totals: entry.recipe.totals,
+        computedAt: entry.recipe.totalsComputedAt,
+      };
+
+/**
+ * True when an occurrence's decisions change its totals but no fresh stored
+ * decision totals exist yet, so a reader that can afford the engine should
+ * compute them live instead of reading the fallback.
+ */
+export const needsLiveDecisionTotals = (
+  entry: Pick<
+    MealRecipeTotalsSource,
+    "decisions" | "decisionTotals" | "decisionTotalsComputedAt"
+  >,
+): boolean =>
+  hasNutritionAffectingDecisions(entry.decisions) &&
+  (entry.decisionTotals == null || entry.decisionTotalsComputedAt == null);
+
+const scaledMealRecipeTotals = (
+  entry: MealRecipeTotalsSource & { scale: number },
+): NutritionTotals => {
+  const { totals, computedAt } = effectiveMealRecipeTotals(entry);
+  return scaledRecipeTotals(totals, computedAt, entry.scale);
+};
+
+type PlannedRecipeForTotals = MealRecipeTotalsSource & {
+  deletedAt: Date | null;
+  scale: number;
+  recipe: MealRecipeTotalsSource["recipe"] & { deletedAt: Date | null };
 };
 
 /** Soft-deleted associations and Recipes never contribute to Meal totals. */
@@ -55,15 +103,7 @@ const livePlannedRecipes = <T extends PlannedRecipeForTotals>(
 export const rollupMealTotals = (
   recipes: readonly PlannedRecipeForTotals[],
 ): NutritionTotals =>
-  aggregateTotals(
-    livePlannedRecipes(recipes).map((entry) =>
-      scaledRecipeTotals(
-        entry.recipe.totals,
-        entry.recipe.totalsComputedAt,
-        entry.scale,
-      ),
-    ),
-  );
+  aggregateTotals(livePlannedRecipes(recipes).map(scaledMealRecipeTotals));
 
 /** Shape of a meal row loaded with `relations.meal.full`. */
 type MealRow = {
@@ -85,6 +125,8 @@ type MealRow = {
     estimatedYieldGrams: number | null;
     actualYieldGrams: number | null;
     decisions: RecipeDecisions | null;
+    decisionTotals: StoredRecipeTotals | null;
+    decisionTotalsComputedAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
     deletedAt: Date | null;
@@ -129,11 +171,7 @@ export const mealRecipeFields = (
       },
       scale: mr.scale,
       sortOrder: mr.sortOrder,
-      scaledTotals: scaledRecipeTotals(
-        mr.recipe.totals,
-        mr.recipe.totalsComputedAt,
-        mr.scale,
-      ),
+      scaledTotals: scaledMealRecipeTotals(mr),
       createdAt: mr.createdAt,
       updatedAt: mr.updatedAt,
     }));

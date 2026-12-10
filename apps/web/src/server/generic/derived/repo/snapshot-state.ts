@@ -73,8 +73,11 @@ const dirtySearchRefSchema = z.object({
 export type DirtySearchRef = z.infer<typeof dirtySearchRefSchema>;
 
 const catchUpCursorSchema = z.object({
-  phase: z.enum(["recipe_totals", "search"]).default("recipe_totals"),
+  phase: z
+    .enum(["recipe_totals", "meal_recipe_decision_totals", "search"])
+    .default("recipe_totals"),
   afterRecipeId: z.uuid().nullable().default(null),
+  afterMealRecipeId: z.uuid().nullable().default(null),
   kindIndex: z.int().nonnegative().default(0),
   skippedIds: z.array(z.uuid()).default([]),
   dirtySearchRefs: z.array(dirtySearchRefSchema).default([]),

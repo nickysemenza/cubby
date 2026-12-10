@@ -75,6 +75,7 @@ export function formatDecisionBadgeText(summary: DecisionSummary): string {
 export function formatLineDecisionLabel(entry: RecipeLineDecision): string {
   const parts: string[] = [];
   if (entry.excluded === true) parts.push("Excluded");
+  else if (entry.excluded === false) parts.push("Included");
   if (entry.subRecipeMode === "on_hand") parts.push("Already made");
   if (entry.substituteIngredientId !== undefined) parts.push("Substituted");
   else if (entry.optionIndex !== undefined) {

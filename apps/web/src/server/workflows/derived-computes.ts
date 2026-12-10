@@ -18,6 +18,11 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { expenseDerivedComputes } from "~/server/domains/expense/repo/derived";
 import { inventoryDerivedComputes } from "~/server/domains/inventory/repo/derived";
 import { locationDerivedComputes } from "~/server/domains/location/repo/derived";
+import {
+  MEAL_RECIPE_DECISION_TOTALS_COMPUTE,
+  commitMealRecipeDecisionTotals,
+  prepareMealRecipeDecisionTotals,
+} from "~/server/domains/meal/repo/decision-totals";
 import { productDerivedComputes } from "~/server/domains/product/repo/derived";
 import {
   computeProductReadFacts,
@@ -133,6 +138,30 @@ const recipeTotalsSink = derivedSink({
   },
 });
 
+/**
+ * Decision-adjusted totals of planned recipes (`MealRecipe.decisionTotals`),
+ * drained by the catch-up after `recipe.totals` since they derive from it.
+ */
+const mealRecipeDecisionTotalsSink = derivedSink({
+  preparationBatchSize: 20,
+  prepare: (db, ids) =>
+    prepareMealRecipeDecisionTotals(
+      db,
+      new RecipeCostingService(db, {
+        findFoodsBatch: (lookups) =>
+          new USDAClient(requestUsdaRelease()).findFoodsBatch(lookups),
+      }),
+      ids,
+    ),
+  publish: async (tx, ids, prepared) => {
+    const keep = new Set(ids);
+    await commitMealRecipeDecisionTotals(
+      tx,
+      prepared.filter((entry) => keep.has(entry.id)),
+    );
+  },
+});
+
 const conversionCoverageSink = derivedSink({
   preparationBatchSize: 100,
   prepare: (db, ids) =>
@@ -171,5 +200,6 @@ export const derivedComputes: DerivedComputes = {
   ...qualityDerivedComputes,
   ...searchComputes,
   "recipe.totals": recipeTotalsSink,
+  [MEAL_RECIPE_DECISION_TOTALS_COMPUTE]: mealRecipeDecisionTotalsSink,
   "product.conversionCoverage": conversionCoverageSink,
 };

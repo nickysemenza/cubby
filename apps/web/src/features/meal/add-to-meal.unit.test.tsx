@@ -255,7 +255,7 @@ describe("AddToMeal", () => {
         scale={2}
         decisions={{
           "line-a": { optionIndex: 1 },
-          "line-default": { excluded: false, subRecipeMode: "expand" },
+          "line-default": { subRecipeMode: "expand" },
         }}
         operations={testOperations}
       />,

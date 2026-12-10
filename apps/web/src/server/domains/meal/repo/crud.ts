@@ -48,6 +48,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
@@ -57,6 +58,10 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import {
+  decisionTotalsColumnsFor,
+  decisionTotalsNeedDrain,
+} from "./decision-totals";
 import { loadMealFoodEntriesByMealIds, mapMealFoodEntryRow } from "./food";
 import {
   rollupMealTotals,
@@ -111,10 +116,12 @@ export const mealScaffold = listScaffold("meal", meal, {
         AND ${notDeleted("meal_cost_recipe")}
         AND ${notDeleted("recipe_cost")}
         AND (
-          recipe_cost."totals" -> 'cost' ->> 'status' = ${partialMealRecipeCost}
+          -- Decision-adjusted totals (stored only while decisions affect
+          -- cost) replace the recipe's own for this occurrence.
+          COALESCE(meal_cost_recipe."decisionTotals", recipe_cost."totals") -> 'cost' ->> 'status' = ${partialMealRecipeCost}
           OR (
-            recipe_cost."totals" -> 'cost' ->> 'status' = ${unavailableMealRecipeCost}
-            AND COALESCE((recipe_cost."totals" #>> '{cost,coverage,total}')::int, 0) > 0
+            COALESCE(meal_cost_recipe."decisionTotals", recipe_cost."totals") -> 'cost' ->> 'status' = ${unavailableMealRecipeCost}
+            AND COALESCE((COALESCE(meal_cost_recipe."decisionTotals", recipe_cost."totals") #>> '{cost,coverage,total}')::int, 0) > 0
           )
         )
     )`,
@@ -286,7 +293,13 @@ export const getUpcomingMealSummary = async (
     },
     with: {
       recipes: {
-        columns: { scale: true, deletedAt: true },
+        columns: {
+          scale: true,
+          deletedAt: true,
+          decisions: true,
+          decisionTotals: true,
+          decisionTotalsComputedAt: true,
+        },
         with: {
           recipe: {
             columns: {
@@ -357,8 +370,11 @@ export const createMealWithEntityId = defineMutationWriter({
             sortOrder: r.sortOrder ?? null,
             estimatedYieldGrams: r.estimatedYieldGrams ?? null,
             decisions: r.decisions ?? null,
+            ...decisionTotalsColumnsFor(r.decisions),
           })),
         );
+        if (data.recipes.some((r) => decisionTotalsNeedDrain(r.decisions)))
+          await requestDerivedCatchUp(tx);
       }
       if (data.pendingImageIds && data.pendingImageIds.length > 0) {
         const resolvedImageIds = await resolveAllPresent(
@@ -503,7 +519,10 @@ export const addRecipeToMeal = async (
       sortOrder: input.sortOrder ?? null,
       estimatedYieldGrams: input.estimatedYieldGrams ?? null,
       decisions: input.decisions ?? null,
+      ...decisionTotalsColumnsFor(input.decisions),
     });
+    if (decisionTotalsNeedDrain(input.decisions))
+      await requestDerivedCatchUp(tx);
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
       entityId: mealId,
@@ -545,11 +564,17 @@ const updateMealRecipe = async (
 ): Promise<RawMealOutput> => {
   const mealId = await getMealIdForRecipe(db, id);
   await withTransaction(db, async (tx) => {
-    const recipePatch: typeof data = {};
+    const recipePatch: Partial<typeof mealRecipe.$inferInsert> = {};
     if (data.scale !== undefined) recipePatch.scale = data.scale;
     if (data.sortOrder !== undefined) recipePatch.sortOrder = data.sortOrder;
-    if (data.decisions !== undefined) recipePatch.decisions = data.decisions;
+    if (data.decisions !== undefined) {
+      // Stored totals are unscaled, so only a decisions change invalidates them.
+      recipePatch.decisions = data.decisions;
+      Object.assign(recipePatch, decisionTotalsColumnsFor(data.decisions));
+    }
     await updateAndReturn(tx, mealRecipe, recipePatch, eq(mealRecipe.id, id));
+    if (decisionTotalsNeedDrain(data.decisions))
+      await requestDerivedCatchUp(tx);
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
       entityId: mealId,

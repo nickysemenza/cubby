@@ -15,12 +15,12 @@ import type {
 
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import { aggregateTotals, scaleTotals } from "~/lib/nutrition-estimates";
-import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { Database } from "~/server/db";
 import { getIngredientsByIDs } from "~/server/domains/ingredient/repo/ingredient-with-food";
 import { getMealNutritionRows } from "~/server/domains/meal/repo/food";
+import { needsLiveDecisionTotals } from "~/server/domains/meal/repo/helpers";
 import {
-  batchTotalsFor,
+  effectiveBatchTotalsFor,
   yieldBasisFor,
 } from "~/server/domains/meal/repo/portions";
 import { productScaffold } from "~/server/domains/product/repo/crud";
@@ -143,10 +143,12 @@ export async function getMealNutrition(
     decisions: RecipeDecisions;
   }> = [];
   const seenDecisionMealRecipes = new Set<string>();
+  // Stored decision totals serve fresh occurrences; only ones the drain has
+  // not reached yet pay for a live engine call.
   for (const p of rows.portions) {
     if (
       !seenDecisionMealRecipes.has(p.mealRecipeId) &&
-      hasNutritionAffectingDecisions(p.decisions) &&
+      needsLiveDecisionTotals(p) &&
       p.decisions
     ) {
       seenDecisionMealRecipes.add(p.mealRecipeId);
@@ -178,7 +180,7 @@ export async function getMealNutrition(
     const decisionTotals = decisionTotalsByMealRecipeId.get(p.mealRecipeId);
     const batch = decisionTotals
       ? scaleTotals(decisionTotals, p.scale)
-      : batchTotalsFor(p.recipeTotals, p.totalsComputedAt, p.scale);
+      : effectiveBatchTotalsFor(p);
     const result = calculateFoodAmount(amount, {
       kind: "recipe",
       batch,

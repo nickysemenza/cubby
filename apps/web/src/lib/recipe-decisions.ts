@@ -49,6 +49,7 @@ type DecisionLineCommon = {
   quantity?: StoredIngredientQuantity | null;
   modifier?: string | null;
   densityQualifier?: DensityQualifier | null;
+  optional?: boolean;
   options?: readonly DecisionLineOption[];
 };
 
@@ -110,7 +111,7 @@ export const hasNutritionAffectingDecisions = (
   for (const d of Object.values(decisions)) {
     if (
       d.optionIndex !== undefined ||
-      d.excluded === true ||
+      d.excluded !== undefined ||
       d.substituteIngredientId !== undefined ||
       (d.amountsOverride !== undefined && d.amountsOverride.length > 0) ||
       d.retainedFraction !== undefined
@@ -122,9 +123,10 @@ export const hasNutritionAffectingDecisions = (
 };
 
 /**
- * Strip default-only fields (`excluded: false`, `subRecipeMode: "expand"`,
- * empty `amountsOverride`) and drop keys with no remaining fields. Preserves
- * explicit `optionIndex: 0` because it can override `Recipe.defaultSubstituteIngredientId`.
+ * Strip default-only fields (`subRecipeMode: "expand"`, empty `amountsOverride`)
+ * and drop keys with no remaining fields. Preserves explicit `optionIndex: 0`
+ * (can override `Recipe.defaultSubstituteIngredientId`) and explicit
+ * `excluded: false` (can opt an `optional: true` line into costing/shopping).
  */
 export const pruneDefaultDecisions = (
   decisions: RecipeDecisions,
@@ -136,8 +138,8 @@ export const pruneDefaultDecisions = (
     if (entry.optionIndex !== undefined) {
       cleaned.optionIndex = entry.optionIndex;
     }
-    if (entry.excluded === true) {
-      cleaned.excluded = true;
+    if (entry.excluded !== undefined) {
+      cleaned.excluded = entry.excluded;
     }
     if (entry.subRecipeMode === "on_hand") {
       cleaned.subRecipeMode = "on_hand";
@@ -252,6 +254,7 @@ const toWDecisionLine = (row: DecisionLineRow): WDecisionLineInput => ({
   ...(row.quantity ? { quantity: row.quantity } : {}),
   ...(row.modifier != null ? { modifier: row.modifier } : {}),
   ...(row.densityQualifier ? { density_qualifier: row.densityQualifier } : {}),
+  ...(row.optional ? { optional: true } : {}),
   ...(row.options && row.options.length > 0
     ? { options: row.options.map(toWDecisionOption) }
     : {}),

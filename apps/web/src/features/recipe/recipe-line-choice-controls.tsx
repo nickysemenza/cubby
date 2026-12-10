@@ -403,7 +403,7 @@ export function RecipeLineChoiceControls({
           checked={!resolved.excluded}
           onChange={(event) =>
             applyLinePatch(
-              { excluded: event.target.checked ? undefined : true },
+              { excluded: event.target.checked ? false : undefined },
               true,
             )
           }

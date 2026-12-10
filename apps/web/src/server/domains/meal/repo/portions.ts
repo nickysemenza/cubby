@@ -32,7 +32,6 @@ import {
   scaleTotals,
 } from "~/lib/nutrition-estimates";
 import { safeConvertAmount } from "~/lib/recipe-costing";
-import { hasNutritionAffectingDecisions } from "~/lib/recipe-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -52,6 +51,8 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import { effectiveMealRecipeTotals, needsLiveDecisionTotals } from "./helpers";
 
 type PortionRow = {
   id: string;
@@ -132,6 +133,31 @@ export const batchTotalsFor = (
   if (!totals) return pendingTotals("totals_missing");
   if (!totalsComputedAt) return pendingTotals("totals_stale");
   return scaleTotals(totals, scale);
+};
+
+/**
+ * A flat occurrence row's scaled batch totals from its effective stored
+ * totals: fresh decision totals while its decisions affect totals, else its
+ * recipe's.
+ */
+export const effectiveBatchTotalsFor = (row: {
+  decisions: RecipeDecisions | null;
+  decisionTotals: StoredRecipeTotals | null;
+  decisionTotalsComputedAt: Date | null;
+  recipeTotals: StoredRecipeTotals | null;
+  totalsComputedAt: Date | null;
+  scale: number;
+}): NutritionTotals => {
+  const effective = effectiveMealRecipeTotals({
+    decisions: row.decisions,
+    decisionTotals: row.decisionTotals,
+    decisionTotalsComputedAt: row.decisionTotalsComputedAt,
+    recipe: {
+      totals: row.recipeTotals,
+      totalsComputedAt: row.totalsComputedAt,
+    },
+  });
+  return batchTotalsFor(effective.totals, effective.computedAt, row.scale);
 };
 
 export const portionTotalsFor = (
@@ -473,6 +499,8 @@ const getMealPreparationsRaw = async (
       estimatedYieldGrams: mealRecipe.estimatedYieldGrams,
       actualYieldGrams: mealRecipe.actualYieldGrams,
       decisions: mealRecipe.decisions,
+      decisionTotals: mealRecipe.decisionTotals,
+      decisionTotalsComputedAt: mealRecipe.decisionTotalsComputedAt,
       portionId: mealRecipePortion.id,
       targetMealId: targetMeal.id,
       targetMealShortcode: targetMeal.shortcode,
@@ -535,6 +563,7 @@ const getMealPreparationsRaw = async (
       estimatedYieldGrams: number | null;
       actualYieldGrams: number | null;
       decisions: RecipeDecisions | null;
+      liveDecisionTotals: boolean;
       yieldBasis: MealPreparationYieldBasis;
       recipeYield: RecipeYield | null;
       recipeServings: number | null;
@@ -568,14 +597,11 @@ const getMealPreparationsRaw = async (
         estimatedYieldGrams: row.estimatedYieldGrams,
         actualYieldGrams: row.actualYieldGrams,
         decisions: row.decisions,
+        liveDecisionTotals: needsLiveDecisionTotals(row),
         yieldBasis,
         recipeYield: row.recipeYield,
         recipeServings: row.recipeServings,
-        totals: batchTotalsFor(
-          row.recipeTotals,
-          row.totalsComputedAt,
-          row.scale,
-        ),
+        totals: effectiveBatchTotalsFor(row),
         portions: [],
       };
       preparations.set(row.mealRecipeId, preparation);
@@ -609,11 +635,11 @@ const getMealPreparationsRaw = async (
     }
   }
 
+  // Stored decision totals serve fresh rows; only rows the drain has not
+  // reached yet pay for a live engine call.
   if (recipeCosting) {
     const decisionPreparations = [...preparations.values()].filter(
-      (preparation) =>
-        hasNutritionAffectingDecisions(preparation.decisions) &&
-        preparation.decisions,
+      (preparation) => preparation.liveDecisionTotals && preparation.decisions,
     );
     if (decisionPreparations.length > 0) {
       const computed = await recipeCosting.computeTotalsWithDecisions(

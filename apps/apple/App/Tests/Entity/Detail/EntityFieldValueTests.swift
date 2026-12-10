@@ -89,7 +89,7 @@ struct EntityFieldValueTests {
         #expect(
             EntityFieldValue.text(
                 in: ["yield": ["value": 4, "unit": "serving"]], field: yield, surface: "detail")
-                == "4 serving")
+                == "4 servings")
     }
 
     /// A reference field resolves its target from the sibling `<stem>Name` projection, or from
