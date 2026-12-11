@@ -20,6 +20,14 @@ const Toaster = ({
       duration={duration}
       closeButton={closeButton}
       className="toaster group"
+      // Toasts (an Undo among them) clear an open floating inspector: left of
+      // its card on desktop, above its sheet on phones.
+      offset={{
+        right: "calc(24px + var(--floating-inspector-toast-inset, 0px))",
+      }}
+      mobileOffset={{
+        bottom: "calc(16px + var(--floating-inspector-sheet-inset, 0px))",
+      }}
       icons={{
         success: <CheckCircleIcon className="size-4" />,
         info: <InfoIcon className="size-4" />,

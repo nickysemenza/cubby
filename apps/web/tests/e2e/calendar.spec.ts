@@ -3,7 +3,7 @@ import { seedTaskPrerequisite } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 
-test("calendar events open the docked inspector, edit through the dialog, and close on Escape", async ({
+test("calendar events open the floating inspector, edit through the dialog, and close on Escape", async ({
   page,
 }, testInfo) => {
   const name = `e2e inline calendar task ${Date.now()}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}`;

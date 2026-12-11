@@ -71,7 +71,11 @@ import {
   TableHeader,
   TableRow,
 } from "~/ui/primitives/table";
-import { SidePanelLayout, TableRowStepContext } from "~/ui/surfaces/side-panel";
+import {
+  FloatingInspectorLayout,
+  useInFloatingInspectorHost,
+} from "~/ui/surfaces/floating-inspector";
+import { TableRowStepContext } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
@@ -271,11 +275,6 @@ export interface RTableProps<TItem extends RowData> {
    */
   emptyState?: ReactNode;
   /**
-   * Wide-desktop companion pane for a current record. Page workbenches may use
-   * it; embedded relationship ledgers retain their existing standalone shape.
-   */
-  desktopInspector?: ReactNode;
-  /**
    * A floating row surface (Peek popover, Nested Sheet) that reserves no
    * width and steps this table's current row with J/K.
    */
@@ -284,8 +283,12 @@ export interface RTableProps<TItem extends RowData> {
   filterOptionHints?: Readonly<
     Record<string, Readonly<Record<string, string>>>
   >;
-  /** Table-owned row inspector, docked at xl and presented in a sheet below. */
+  /**
+   * Table-owned row inspector: a floating card over the table's end edge (a
+   * detent sheet on phones). J/K step this table's current row.
+   */
   inspector?: {
+    /** The open panel, or null when nothing is inspected. */
     content: ReactNode;
     title: string;
     onClose: () => void;
@@ -301,15 +304,22 @@ function TableInspectorLayout({
 }) {
   if (!inspector) return children;
   return (
-    <SidePanelLayout
+    <FloatingInspectorLayout
       panel={inspector.content}
       title={inspector.title}
       onClose={inspector.onClose}
+      selection={currentRowBox}
     >
       {children}
-    </SidePanelLayout>
+    </FloatingInspectorLayout>
   );
 }
+
+/** The inspected row, so the card can jump off it when it would cover it. */
+const currentRowBox = () =>
+  document
+    .querySelector("tr.table-record-row[data-current='true']")
+    ?.getBoundingClientRect() ?? null;
 
 function TablePrintView<TItem extends RowData>({
   table,
@@ -868,7 +878,6 @@ function DesktopTableView<TItem extends RowData>({
   entity,
   embedded = false,
   fillViewport = false,
-  desktopInspector,
   externalToolbar,
   desktopToolbar,
   infiniteScroll,
@@ -887,7 +896,6 @@ function DesktopTableView<TItem extends RowData>({
   | "entity"
   | "embedded"
   | "fillViewport"
-  | "desktopInspector"
   | "infiniteScroll"
   | "timing"
   | "ariaLabel"
@@ -916,6 +924,9 @@ function DesktopTableView<TItem extends RowData>({
   } = controller;
   const declaresTotals = useListQuery(entity)?.declaresTotals ?? false;
   const { density } = useRowDensity({ embedded });
+  // A floating inspector covers the pane's end edge: the toolbar and the
+  // columns get that much trailing room, so the last ones scroll clear of it.
+  const trailingRoom = useInFloatingInspectorHost();
 
   const paneStyle = desktopPaneStyle({
     embedded,
@@ -942,7 +953,12 @@ function DesktopTableView<TItem extends RowData>({
   return (
     <>
       {externalToolbar && desktopToolbar ? (
-        <div className="shrink-0 border-b border-hairline-soft bg-card [&:empty]:hidden">
+        <div
+          className={cn(
+            "shrink-0 border-b border-hairline-soft bg-card [&:empty]:hidden",
+            trailingRoom && "pe-(--floating-inspector-inset)",
+          )}
+        >
           {desktopToolbar}
         </div>
       ) : null}
@@ -956,14 +972,16 @@ function DesktopTableView<TItem extends RowData>({
           // scrolls inside this pane and never widens a parent track.
           "relative flex flex-col [contain:inline-size]",
           !embedded && "border-r border-b border-[var(--border)]",
-          // The inspector hook only docks a panel where the presentation is
-          // "dock"; the pane reserves its width whenever one is present.
-          desktopInspector && !embedded && "pr-(--side-panel-width)",
         )}
         style={paneStyle}
       >
         {desktopToolbar && !externalToolbar ? (
-          <div className="shrink-0 border-b border-hairline-soft bg-card">
+          <div
+            className={cn(
+              "shrink-0 border-b border-hairline-soft bg-card",
+              trailingRoom && "pe-(--floating-inspector-inset)",
+            )}
+          >
             {desktopToolbar}
           </div>
         ) : null}
@@ -977,7 +995,13 @@ function DesktopTableView<TItem extends RowData>({
             isNarrowTable(tableContainerWidth) ? "" : undefined
           }
           aria-label={ariaLabel}
-          className="min-h-0 flex-1 overflow-auto bg-card outline-none"
+          // With the inspector over the end edge, the scrollport keeps that
+          // much room after the last column: the columns fit beside the card,
+          // and a wider table still scrolls its last column clear of it.
+          className={cn(
+            "min-h-0 flex-1 overflow-auto bg-card outline-none",
+            trailingRoom && "pe-(--floating-inspector-inset)",
+          )}
           onContextMenu={rowContextMenu.onContextMenu}
         >
           <Table
@@ -1048,14 +1072,6 @@ function DesktopTableView<TItem extends RowData>({
           </TableFooterBar>
         ) : null}
         {rowContextMenu.menu}
-        {desktopInspector && !embedded ? (
-          <div
-            className="absolute inset-y-0 right-0 w-(--side-panel-width) overflow-y-auto border-l border-border bg-card transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0"
-            data-desktop-inspector
-          >
-            {desktopInspector}
-          </div>
-        ) : null}
       </div>
     </>
   );
@@ -1134,7 +1150,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     showColumnMenu = false,
     toolbarMode = "auto",
     emptyState,
-    desktopInspector,
     rowOverlay,
     inspector,
     filterOptionHints,
@@ -1258,13 +1273,6 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
             entity={entity}
             embedded={embedded}
             fillViewport={fillViewport}
-            desktopInspector={
-              desktopInspector ? (
-                <TableRowStepContext.Provider value={stepRow}>
-                  {desktopInspector}
-                </TableRowStepContext.Provider>
-              ) : undefined
-            }
             externalToolbar={externalToolbar}
             desktopToolbar={desktopToolbar}
             infiniteScroll={infiniteScroll}

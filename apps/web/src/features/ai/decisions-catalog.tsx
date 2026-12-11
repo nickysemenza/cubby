@@ -23,7 +23,8 @@ import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
-import { SidePanel, SidePanelLayout } from "~/ui/surfaces/side-panel";
+import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
+import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 const helper = createCubbyColumnHelper<DecisionCatalogRow>();
@@ -291,8 +292,9 @@ function DecisionsTable({
     if (index >= 0 && next) onSelect(next.key);
   };
   return (
-    <SidePanelLayout
+    <FloatingInspectorLayout
       title={current?.label ?? "Decision"}
+      selection={currentRowBox}
       onClose={() => onSelect(undefined)}
       panel={
         current ? (
@@ -324,6 +326,11 @@ function DecisionsTable({
         currentRowId={selected}
         emptyState="No decision matches that search."
       />
-    </SidePanelLayout>
+    </FloatingInspectorLayout>
   );
 }
+
+const currentRowBox = () =>
+  document
+    .querySelector("tr.table-record-row[data-current='true']")
+    ?.getBoundingClientRect() ?? null;

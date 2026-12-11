@@ -71,9 +71,9 @@ import { showErrorToast } from "~/ui/primitives/error-details";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
 import { QuerySection } from "~/ui/primitives/query-section";
+import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import { Row } from "~/ui/surfaces/row";
-import { SidePanelLayout } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { CalendarAgenda } from "./calendar-agenda";
@@ -914,7 +914,7 @@ function CalendarRangeRead({
   );
   const showWeekRail = periodSpend.actual !== 0 || periodSpend.planned !== 0;
 
-  const dockedPanel = inspected ? (
+  const inspectorPanel = inspected ? (
     <Suspense fallback={null}>
       <LazyEntityWorkbenchInspector
         key={`${inspected.entityKind}:${inspected.id}`}
@@ -966,8 +966,8 @@ function CalendarRangeRead({
 
   return (
     <EntityDisplayImagesProvider refs={imageRefs} seeded={seededImages}>
-      <SidePanelLayout
-        panel={dockedPanel}
+      <FloatingInspectorLayout
+        panel={inspectorPanel}
         title={panelTitle}
         onClose={closePanel}
       >
@@ -1061,7 +1061,7 @@ function CalendarRangeRead({
             />
           </div>
         )}
-      </SidePanelLayout>
+      </FloatingInspectorLayout>
     </EntityDisplayImagesProvider>
   );
 }

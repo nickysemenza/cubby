@@ -33,6 +33,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { Description } from "~/ui/primitives/description";
 import { NoneValue } from "~/ui/primitives/none-value";
+import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -339,10 +340,16 @@ export function USDAFoodList({
     onRowHover,
     onRowHoverEnd,
     PreviewSheet,
-    dockedInspector,
+    floatingInspector,
+    closePreview,
     preview,
     inspectorToggle,
   } = inspection;
+  const inspector = {
+    content: floatingInspector,
+    title: preview?.name ?? "USDA food inspector",
+    onClose: closePreview,
+  };
 
   useEffect(() => {
     if (
@@ -364,7 +371,7 @@ export function USDAFoodList({
           onRowHover={onRowHover}
           onRowHoverEnd={onRowHoverEnd}
           currentRowId={preview?.rowKey ?? preview?.id}
-          desktopInspector={dockedInspector}
+          inspector={inspector}
           inspectorToggle={inspectorToggle}
         />
       ) : (
@@ -375,12 +382,11 @@ export function USDAFoodList({
             portalWorkbenchUtilities
           />
           {inspectorToggle}
-          <div
-            className={
-              dockedInspector
-                ? "grid min-w-0 grid-cols-[minmax(0,1fr)_var(--side-panel-width)]"
-                : "min-w-0"
-            }
+          <FloatingInspectorLayout
+            panel={inspector.content}
+            title={inspector.title}
+            onClose={inspector.onClose}
+            className="pe-(--floating-inspector-inset)"
           >
             <div className="min-w-0">
               <EntityShelf
@@ -403,12 +409,7 @@ export function USDAFoodList({
                 currentRowId={preview?.id}
               />
             </div>
-            {dockedInspector && (
-              <aside className="max-h-[calc(100vh-10rem)] overflow-y-auto border-l border-[var(--border)]">
-                {dockedInspector}
-              </aside>
-            )}
-          </div>
+          </FloatingInspectorLayout>
         </Stack>
       )}
       <PreviewSheet />

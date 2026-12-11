@@ -1,6 +1,7 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
+import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import {
   createContext,
+  Fragment,
   type ReactNode,
   useCallback,
   useContext,
@@ -10,30 +11,37 @@ import {
 
 import { Button } from "~/ui/primitives/button";
 
-interface PanelDrillEntry {
+/** One level pushed above an inspector's root: a related record, a Why. */
+export interface PanelDrillEntry {
+  /** Pushing the key already on top replaces that level in place. */
   key: string;
-  /** Short title shown in the drilled view's header bar. */
+  /** The level's crumb. */
   title: ReactNode;
-  /** Label on the back button; defaults to "Back". */
-  backLabel?: string;
   content: ReactNode;
+  /** J/K while this level is on top; absent, the keys do nothing here. */
+  onPrev?: () => void;
+  onNext?: () => void;
 }
 
 export interface PanelDrillController {
   readonly stack: readonly PanelDrillEntry[];
   readonly current: PanelDrillEntry | null;
   push: (entry: PanelDrillEntry) => void;
+  /** One level back. */
   pop: () => void;
+  /** Back to the level `depth` levels above the root (0 = the root). */
+  popTo: (depth: number) => void;
   clear: () => void;
 }
 
 const PanelDrillContext = createContext<PanelDrillController | null>(null);
 
+/** The drill stack of the surface around this one, if any. */
 export function usePanelDrill(): PanelDrillController | null {
   return useContext(PanelDrillContext);
 }
 
-/** Local drill-down stack owned by a SidePanel or PeekPopover. */
+/** The levels a surface stacks above its root. */
 export function usePanelDrillState(): PanelDrillController {
   const [stack, setStack] = useState<PanelDrillEntry[]>([]);
   const push = useCallback((entry: PanelDrillEntry) => {
@@ -48,8 +56,13 @@ export function usePanelDrillState(): PanelDrillController {
   const pop = useCallback(() => {
     setStack((previous) => previous.slice(0, -1));
   }, []);
+  const popTo = useCallback((depth: number) => {
+    setStack((previous) =>
+      previous.length > depth ? previous.slice(0, depth) : previous,
+    );
+  }, []);
   const clear = useCallback(() => {
-    setStack([]);
+    setStack((previous) => (previous.length === 0 ? previous : []));
   }, []);
   return useMemo(
     () => ({
@@ -57,9 +70,10 @@ export function usePanelDrillState(): PanelDrillController {
       current: stack.at(-1) ?? null,
       push,
       pop,
+      popTo,
       clear,
     }),
-    [stack, push, pop, clear],
+    [stack, push, pop, popTo, clear],
   );
 }
 
@@ -77,31 +91,71 @@ export function PanelDrillProvider({
   );
 }
 
-/** Compact tinted back bar for in-place drill-down inside a panel or peek card. */
-export function PanelBackBar({
-  label,
-  onBack,
+export interface PanelCrumb {
+  key: string;
+  label: ReactNode;
+  /** Absent on the current level. */
+  onSelect?: () => void;
+}
+
+/**
+ * The path of a drilled panel (`Dec 12 › Seal gaps › Workshop insulation`):
+ * every earlier level is a button back to it, the last one is where you are.
+ * It appears past the root only; the root's own header names the root.
+ */
+export function PanelCrumbs({
+  crumbs,
   trailing,
 }: {
-  label: string;
-  onBack: () => void;
+  crumbs: readonly PanelCrumb[];
   trailing?: ReactNode;
 }) {
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/45 px-3 py-1.5">
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        mobileSize="compact"
-        className="-ms-1.5 max-w-full min-w-0 text-xs text-muted-foreground hover:text-foreground"
-        onClick={onBack}
-      >
-        <ArrowLeftIcon className="size-3.5 shrink-0" />
-        <span className="truncate">{label}</span>
-      </Button>
+    <div
+      data-panel-crumbs=""
+      className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border bg-sheet ps-2 pe-1.5"
+    >
+      <nav aria-label="Panel path" className="min-w-0 flex-1">
+        <ol className="flex min-w-0 items-center gap-0.5 text-xs">
+          {crumbs.map((crumb, index) => {
+            const last = index === crumbs.length - 1;
+            return (
+              <Fragment key={crumb.key}>
+                {index > 0 ? (
+                  <li aria-hidden className="shrink-0 text-muted-foreground">
+                    <CaretRightIcon className="size-3" />
+                  </li>
+                ) : null}
+                <li
+                  className={
+                    last
+                      ? "min-w-0 flex-1 truncate px-1 font-medium text-foreground-strong"
+                      : "max-w-[40%] min-w-0 shrink"
+                  }
+                  aria-current={last ? "location" : undefined}
+                >
+                  {last || !crumb.onSelect ? (
+                    <span className="block truncate">{crumb.label}</span>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      mobileSize="compact"
+                      className="max-w-full min-w-0 px-1 text-xs font-normal text-muted-foreground hover:text-foreground"
+                      onClick={crumb.onSelect}
+                    >
+                      <span className="truncate">{crumb.label}</span>
+                    </Button>
+                  )}
+                </li>
+              </Fragment>
+            );
+          })}
+        </ol>
+      </nav>
       {trailing ? (
-        <div className="flex shrink-0 items-center gap-1">{trailing}</div>
+        <div className="flex shrink-0 items-center gap-0.5">{trailing}</div>
       ) : null}
     </div>
   );

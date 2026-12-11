@@ -11,6 +11,7 @@ import {
 } from "~/entity/entities";
 import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { Button } from "~/ui/primitives/button";
+import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
 import {
   SidePanel,
@@ -101,10 +102,13 @@ export function EntityInspectorFrame({
   headerActions?: ReactNode;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
-  /** Optional top back strip when drilled in from another panel (e.g. Calendar Day). */
+  /** A crumb back to the panel this was opened from (e.g. Calendar Day). */
   back?: { label: string; onBack: () => void };
   onClose?: () => void;
-  /** J/K; defaults step the docked table's current row. */
+  /**
+   * J/K; at an inspector's root they default to stepping the inspected
+   * table's current row. A related record drilled into has none.
+   */
   onPrev?: () => void;
   onNext?: () => void;
   overview: ReactNode;
@@ -112,9 +116,10 @@ export function EntityInspectorFrame({
   activity?: ReactNode;
 }) {
   const step = useTableRowStep();
+  const drilled = (useInspectorLevel()?.depth ?? 1) > 1;
   const label = entityLabel(entity);
-  const prev = onPrev ?? (() => void step(-1));
-  const next = onNext ?? (() => void step(1));
+  const prev = onPrev ?? (drilled ? undefined : () => void step(-1));
+  const next = onNext ?? (drilled ? undefined : () => void step(1));
   const hasRelations = relations !== undefined;
   const hasActivity = activity !== undefined;
   const prefix = useId();
@@ -164,11 +169,13 @@ export function EntityInspectorFrame({
       }
       actions={
         <>
-          <RecordStepButtons
-            noun={label.toLowerCase()}
-            onPrev={prev}
-            onNext={next}
-          />
+          {prev && next ? (
+            <RecordStepButtons
+              noun={label.toLowerCase()}
+              onPrev={prev}
+              onNext={next}
+            />
+          ) : null}
           <OpenEntityLink entity={entity} id={id} name={name} />
         </>
       }

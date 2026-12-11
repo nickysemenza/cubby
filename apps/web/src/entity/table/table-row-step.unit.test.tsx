@@ -65,22 +65,18 @@ function Harness({
       currentRowId="row-150"
       onRowClick={(row) => onRowClick(row.id)}
       embedded={embedded}
-      {...(embedded
-        ? {
-            inspector: {
-              content: <StepButtons />,
-              title: "Synthetic inspector",
-              onClose: () => {},
-            },
-          }
-        : { desktopInspector: <StepButtons /> })}
+      inspector={{
+        content: <StepButtons />,
+        title: "Synthetic inspector",
+        onClose: () => {},
+      }}
     />
   );
 }
 
 // Regression: J/K walked mounted DOM siblings, so once the inspected row
 // scrolled out of the virtualized range both keys did nothing.
-describe("docked panel row stepping", () => {
+describe("floating inspector row stepping", () => {
   let harness: ReturnType<typeof createBrowserTestHarness>;
   beforeEach(() => {
     harness = createBrowserTestHarness();
