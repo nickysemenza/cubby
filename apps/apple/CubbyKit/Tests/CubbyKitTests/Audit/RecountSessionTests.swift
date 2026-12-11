@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// A recount service whose every answer the test scripts. Records calls so "no request was
 /// made" is observable, and can fail the next reconcile as stale.

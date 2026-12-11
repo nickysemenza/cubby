@@ -3,6 +3,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// Receiving never changes stock by default: a Product the server reports as already counted opens
 /// on "Nothing new arrived", and units are only written after "Additional units arrived" plus a typed

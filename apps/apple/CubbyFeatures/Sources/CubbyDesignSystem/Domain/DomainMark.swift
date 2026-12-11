@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 /// A record-context mark: neutral beside records. Wayfinding (the Library catalog, matching the

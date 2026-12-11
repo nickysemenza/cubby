@@ -287,10 +287,10 @@ targets:
         excludes: ["LiveActivity.entitlements"]
       - path: App/Shared/Intents/ControlIntents.swift
       # The image-queue Live Activity ID the app's activity center also uses.
-      - path: CubbyKit/Sources/CubbyKit/ImageProcessing/DeviceWorkIdentity.swift
+      - path: CubbyKit/Sources/CubbyKitPhoto/ImageProcessing/DeviceWorkIdentity.swift
       # The Household Pulse widget reads the snapshot the app stores. Compiled here instead of
       # linking CubbyKit, whose Rust FFI and GRDB do not fit a widget's memory budget.
-      - path: CubbyKit/Sources/CubbyKit/Today/HouseholdPulseSnapshot.swift
+      - path: CubbyKit/Sources/CubbyKitWorkflows/Today/HouseholdPulseSnapshot.swift
       # Shared colour roles (`Interaction`) for the widget.
       - path: App/Assets.xcassets
     info:

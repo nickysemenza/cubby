@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 @Suite("PhotoVisionGate", .timeLimit(.minutes(1)))
 struct PhotoVisionGateTests {

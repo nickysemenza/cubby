@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// A plain fixture standing in for `PHAsset` — `LibraryAssetFacts` exists precisely so CubbyKit's
 /// tests never need PhotoKit or a real device library.

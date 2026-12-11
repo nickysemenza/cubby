@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// Synthetic questions only: shortcodes and labels are placeholders.
 @Suite("Needs you question wire")

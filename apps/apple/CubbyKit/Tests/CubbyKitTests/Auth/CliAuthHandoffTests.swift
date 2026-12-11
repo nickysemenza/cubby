@@ -4,6 +4,7 @@
     import Testing
 
     @testable import CubbyKit
+    @testable import CubbyKitCore
 
     // Serialized: parallel loopback listeners flake with connection-lost errors under
     // load. Production is a single one-shot listener per CLI invocation, which is unaffected.

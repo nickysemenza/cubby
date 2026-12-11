@@ -1,6 +1,8 @@
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 @Suite("Offline scan reading")
 struct ScanCodeTests {

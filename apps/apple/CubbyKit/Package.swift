@@ -1,6 +1,14 @@
 // swift-tools-version: 6.4
 import PackageDescription
 
+// Line tables only for generated models: nothing here is ever stepped through, and full debug
+// info for the generated client is what makes LLDB stall on launch. `unsafeFlags` is safe because
+// CubbyKit is only ever consumed as a local path dependency, never as a versioned remote package.
+// Forward to the frontend so the driver's later default -g cannot override this.
+let generatedModelSettings: [SwiftSetting] = [
+    .unsafeFlags(["-Xfrontend", "-gline-tables-only"])
+]
+
 let package = Package(
     name: "CubbyKit",
     platforms: [
@@ -9,6 +17,7 @@ let package = Package(
     ],
     products: [
         .library(name: "CubbyKit", targets: ["CubbyKit"]),
+        .library(name: "CubbyKitCore", targets: ["CubbyKitCore"]),
         .executable(name: "cubby", targets: ["cubby"]),
     ],
     dependencies: [
@@ -30,22 +39,47 @@ let package = Package(
         ),
         // Shared codecs and branded identifiers used by the plain generated native models.
         .target(name: "CubbyAPISupport"),
-        // `pnpm generate` emits Models/*.gen.swift. Keep them in their own module so
-        // handwritten CubbyKit edits do not recompile these model declarations.
+        // `pnpm generate` splits Models/*.gen.swift into Shared plus three balanced single-domain
+        // buckets so Release WMO compiles the domain models in parallel across cores and edits to
+        // one domain keep the other buckets warm in the compiler CAS.
+        .target(
+            name: "CubbyAPIShared",
+            dependencies: ["CubbyAPISupport"],
+            path: "Sources/CubbyAPI/Models/Shared",
+            swiftSettings: generatedModelSettings
+        ),
+        .target(
+            name: "CubbyAPIDomains1",
+            dependencies: ["CubbyAPISupport", "CubbyAPIShared"],
+            path: "Sources/CubbyAPI/Models/Domains1",
+            swiftSettings: generatedModelSettings
+        ),
+        .target(
+            name: "CubbyAPIDomains2",
+            dependencies: ["CubbyAPISupport", "CubbyAPIShared"],
+            path: "Sources/CubbyAPI/Models/Domains2",
+            swiftSettings: generatedModelSettings
+        ),
+        .target(
+            name: "CubbyAPIDomains3",
+            dependencies: ["CubbyAPISupport", "CubbyAPIShared"],
+            path: "Sources/CubbyAPI/Models/Domains3",
+            swiftSettings: generatedModelSettings
+        ),
         .target(
             name: "CubbyAPI",
             dependencies: [
-                "CubbyAPISupport"
+                "CubbyAPIShared",
+                "CubbyAPIDomains1",
+                "CubbyAPIDomains2",
+                "CubbyAPIDomains3",
             ],
-            // Line tables only: nothing here is ever stepped through, and full debug info for
-            // the generated client is what makes LLDB stall on launch. `unsafeFlags` is safe
-            // because CubbyKit is only ever consumed as a local path dependency, never as a
-            // versioned remote package.
-            // Forward to the frontend so the driver's later default -g cannot override this.
-            swiftSettings: [.unsafeFlags(["-Xfrontend", "-gline-tables-only"])]
+            path: "Sources/CubbyAPI/Umbrella"
         ),
+        // Core client, manifest, auth, records, and generated operation helpers. Keeps path
+        // `Sources/CubbyKit` so `Sources/CubbyKit/Generated/` stays in place.
         .target(
-            name: "CubbyKit",
+            name: "CubbyKitCore",
             dependencies: [
                 "CubbyAPI",
                 "CubbyAPISupport",
@@ -54,6 +88,7 @@ let package = Package(
                 .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
+            path: "Sources/CubbyKit",
             // `EntityCatalog`'s descriptors and the native coverage record, written by
             // `pnpm generate` (gitignored) and decoded by the descriptor types in
             // Generated/EntityDescriptors.swift and Manifest/NativeCoverage.swift.
@@ -62,6 +97,41 @@ let package = Package(
                 .copy("Generated/entity-manifest.json"),
                 .copy("Generated/native-coverage.json"),
             ]
+        ),
+        // Photo library hashing, import staging, and Vision/CoreML image processing. Compiles in
+        // parallel with `CubbyKitWorkflows` and `CubbyDesignSystem`.
+        .target(
+            name: "CubbyKitPhoto",
+            dependencies: [
+                "CubbyKitCore",
+                "CubbyAPI",
+                "CubbyAPISupport",
+                "CubbyFFI",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
+            path: "Sources/CubbyKitPhoto"
+        ),
+        // Independent domain workflows (Calendar, Audit, Today, Scan, Receiving, etc.). Compiles
+        // in parallel with `CubbyKitPhoto` and `CubbyDesignSystem`.
+        .target(
+            name: "CubbyKitWorkflows",
+            dependencies: [
+                "CubbyKitCore",
+                "CubbyAPI",
+                "CubbyAPISupport",
+                "CubbyFFI",
+            ],
+            path: "Sources/CubbyKitWorkflows"
+        ),
+        // Umbrella module preserving `import CubbyKit` for downstream consumers.
+        .target(
+            name: "CubbyKit",
+            dependencies: [
+                "CubbyKitCore",
+                "CubbyKitPhoto",
+                "CubbyKitWorkflows",
+            ],
+            path: "Sources/CubbyKitUmbrella"
         ),
         .executableTarget(
             name: "cubby",
@@ -72,7 +142,12 @@ let package = Package(
         ),
         .testTarget(
             name: "CubbyKitTests",
-            dependencies: ["CubbyKit"],
+            dependencies: [
+                "CubbyKit",
+                "CubbyKitCore",
+                "CubbyKitPhoto",
+                "CubbyKitWorkflows",
+            ],
             resources: [.copy("Fixtures")]
         ),
         .testTarget(

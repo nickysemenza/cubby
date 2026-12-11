@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import Foundation
 
 #if os(iOS)

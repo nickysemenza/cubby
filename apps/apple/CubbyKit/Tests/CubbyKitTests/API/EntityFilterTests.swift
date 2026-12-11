@@ -3,6 +3,9 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
+@testable import CubbyKitWorkflows
 
 private final class FilterStub: URLProtocol, @unchecked Sendable {
     static let handler = Mutex<StubNetworking.Handler?>(nil)

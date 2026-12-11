@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// The Photos "New ‹entity›" destination's create-editor prefill: uploaded ids always travel as
 /// `pendingImageIds`, and the selection's earliest capture date fills any date field the catalog

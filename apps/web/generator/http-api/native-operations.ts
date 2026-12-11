@@ -34,7 +34,7 @@ export function renderNativeOperations(
     .filter(({ id }) => typed.has(id))
     .map(
       (operation) =>
-        `    func native_${swiftId(operation.id)}(${parameter(operation)}) async throws -> ${type(operation.output)} {\n        try await request(${JSON.stringify(operation.id)}${argument(operation)})\n    }`,
+        `    package func native_${swiftId(operation.id)}(${parameter(operation)}) async throws -> ${type(operation.output)} {\n        try await request(${JSON.stringify(operation.id)}${argument(operation)})\n    }`,
     )
     .join("\n\n");
   const conveniences = Object.entries(CLIENT_PASSTHROUGH_METHODS)

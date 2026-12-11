@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 @Suite("Entity provenance model")
 struct EntityProvenanceModelTests {

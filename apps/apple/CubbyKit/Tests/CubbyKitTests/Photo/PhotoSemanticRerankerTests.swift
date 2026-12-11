@@ -3,6 +3,8 @@ import FoundationModels
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 private struct StubPhotoSemanticModel: PhotoSemanticModel {
     let status: PhotoSemanticModelAvailability

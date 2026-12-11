@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 // Failure modes: credentials reaching an untrusted redirect/frame/origin; malformed bridge
 // messages routing a different record; USDA losing its numeric route; cookies from another host;

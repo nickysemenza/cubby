@@ -6,6 +6,8 @@ import ImageIO
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 @Suite("Companion image processor")
 struct CompanionImageProcessorTests {

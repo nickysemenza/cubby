@@ -3,6 +3,9 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
+@testable import CubbyKitWorkflows
 
 /// Captures every request the stub session sees; `CubbyClient` methods make exactly one call
 /// each, so the last-seen request is enough.

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// Shared with `packages/shared/src/calendar-layout/*.unit.test.ts`: both clients place days,
 /// break spans and stack lanes identically (`packages/shared/golden-vectors/calendar-period.json`

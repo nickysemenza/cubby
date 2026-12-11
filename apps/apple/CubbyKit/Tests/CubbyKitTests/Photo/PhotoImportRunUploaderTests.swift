@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// Per-suite network stub (`Tests/CubbyKitTests/Support/StubURLProtocol.swift`'s doc comment):
 /// Swift Testing runs `@Suite` types concurrently even when each is `.serialized`, so a handler

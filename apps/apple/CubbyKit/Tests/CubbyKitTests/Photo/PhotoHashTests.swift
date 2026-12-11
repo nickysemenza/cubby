@@ -5,6 +5,8 @@ import Testing
 import UniformTypeIdentifiers
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 @Suite("PerceptualHash64")
 struct PerceptualHashTests {

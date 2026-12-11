@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// `NativeCoverageManifest.shared` decodes the bundled `native-coverage.json` (declared in
 /// `packages/schemas/src/native-coverage.ts`) and traps when it cannot. The generator already

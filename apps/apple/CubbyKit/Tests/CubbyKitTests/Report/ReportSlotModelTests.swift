@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// A recording stand-in for the server: answers the report read from a script and records every
 /// write, so a test can prove what a tap did and did not send.

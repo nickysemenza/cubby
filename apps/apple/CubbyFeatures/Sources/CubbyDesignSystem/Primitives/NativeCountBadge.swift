@@ -1,4 +1,4 @@
-import CubbyKit
+import CubbyKitCore
 import SwiftUI
 
 /// A row's record count: plain, muted, tabular digits at the trailing edge — no box, so a column

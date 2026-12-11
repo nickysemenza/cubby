@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// A standalone companion (`cubby companion`) owns a host's outbox and a device id on disk.
 /// Ways that breaks: two processes sharing one outbox (each rewrites the whole snapshot, so one

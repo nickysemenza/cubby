@@ -1,6 +1,7 @@
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 @Suite("IngredientParser (Rust via UniFFI)")
 struct FFIParseTests {

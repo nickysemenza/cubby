@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// The server-composed report is drawn by one generic view on native. Failure modes: a block kind
 /// the decoder drops, a missing figure rendered as zero, a stacked bar scaled past its estimate

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Native draws a detail field from what its declaration says to read, never from the shape of
 /// the structured value: server-composed text (`detailLabelPath`), display rows (`itemsPath`),

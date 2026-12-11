@@ -21,8 +21,7 @@ struct BackgroundActivityCenterTests {
     }
 
     @Test func queueSourceReportsLocalProgressAndStopsWhenIdle() {
-        var queue = CompanionImageQueueProgress(startedAt: .now)
-        queue.completedCount = 20
+        let queue = CompanionImageQueueProgress(startedAt: .now, completedCount: 20)
         var worker = CompanionImageWorkerActivity(
             phase: .processing, queueProgress: queue, processingCount: 4)
         let source = CompanionActivitySource { worker }

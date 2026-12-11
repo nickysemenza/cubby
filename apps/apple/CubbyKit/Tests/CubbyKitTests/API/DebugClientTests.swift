@@ -3,6 +3,9 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
+@testable import CubbyKitWorkflows
 
 // The per-suite handler is protected by Mutex; URLProtocol owns instance callbacks.
 // This stub needs response headers, which StubNetworking does not model.

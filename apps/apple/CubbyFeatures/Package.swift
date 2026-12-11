@@ -2,15 +2,19 @@
 import PackageDescription
 
 // The app's UI and app-state code, split out of the `Cubby` app target so an edit recompiles one
-// module instead of the whole app. Layered bottom to top; a module never imports one above it:
+// module instead of the whole app. Layered bottom to top with parallel sibling slices; a module
+// never imports one above it:
 //
-//   CubbyDesignSystem  tokens and shared controls
-//   CubbyAppCore       AppModel, navigation, diagnostics, background activity, photo services
-//   CubbyRecords       record lists and detail, editors, reports and the detail-slot features
-//   CubbyPhoto         the Photos library, review and import screens
+//   CubbyDesignSystem             tokens and shared controls (depends only on CubbyKitCore, so it
+//                                 compiles in parallel with CubbyKitPhoto and CubbyKitWorkflows)
+//   CubbyDesignSystemKitchenSink  Sunroom gallery & catalog (compiles in parallel with upper stack)
+//   CubbyAppCore                  AppModel, navigation, diagnostics, background activity, photo services
+//   CubbyRecords                  record lists and detail, editors, reports and detail-slot features
+//   CubbyCalendar                 household calendar screen (compiles in parallel with CubbyRecords)
+//   CubbyPhoto                    the Photos library, review and import screens
 //
 // The app target (`project.yml`) sits on top and installs the views lower modules present but
-// cannot import (`FeatureViews`). It compiles with this package's name (`SWIFT_PACKAGE_NAME`), so
+// cannot import (`AppHooks`). It compiles with this package's name (`SWIFT_PACKAGE_NAME`), so
 // `package` declarations here are visible to it and to its tests.
 //
 // App code is MainActor by default and uses Approachable Concurrency (`project.yml`); every target
@@ -32,7 +36,14 @@ let package = Package(
     products: [
         .library(
             name: "CubbyFeatures",
-            targets: ["CubbyDesignSystem", "CubbyAppCore", "CubbyRecords", "CubbyPhoto"]
+            targets: [
+                "CubbyDesignSystem",
+                "CubbyDesignSystemKitchenSink",
+                "CubbyAppCore",
+                "CubbyRecords",
+                "CubbyCalendar",
+                "CubbyPhoto",
+            ]
         )
     ],
     dependencies: [
@@ -45,9 +56,17 @@ let package = Package(
         .target(
             name: "CubbyDesignSystem",
             dependencies: [
-                .product(name: "CubbyKit", package: "CubbyKit"),
+                .product(name: "CubbyKitCore", package: "CubbyKit"),
                 .product(name: "Nuke", package: "Nuke"),
                 .product(name: "NukeUI", package: "Nuke"),
+            ],
+            swiftSettings: appSettings
+        ),
+        .target(
+            name: "CubbyDesignSystemKitchenSink",
+            dependencies: [
+                "CubbyDesignSystem",
+                .product(name: "CubbyKitCore", package: "CubbyKit"),
             ],
             swiftSettings: appSettings
         ),
@@ -73,6 +92,15 @@ let package = Package(
             swiftSettings: appSettings
         ),
         .target(
+            name: "CubbyCalendar",
+            dependencies: [
+                "CubbyDesignSystem",
+                "CubbyAppCore",
+                .product(name: "CubbyKit", package: "CubbyKit"),
+            ],
+            swiftSettings: appSettings
+        ),
+        .target(
             name: "CubbyPhoto",
             dependencies: [
                 "CubbyDesignSystem",
@@ -86,7 +114,10 @@ let package = Package(
         // `swift test --package-path apps/apple/CubbyFeatures`.
         .testTarget(
             name: "CubbyDesignSystemTests",
-            dependencies: ["CubbyDesignSystem"],
+            dependencies: [
+                "CubbyDesignSystem",
+                "CubbyDesignSystemKitchenSink",
+            ],
             swiftSettings: appSettings
         ),
     ],

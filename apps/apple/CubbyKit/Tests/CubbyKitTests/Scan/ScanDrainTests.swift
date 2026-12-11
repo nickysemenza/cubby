@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 @Suite("ScanDrain", .timeLimit(.minutes(1)))
 @MainActor

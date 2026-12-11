@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Failure modes: date-only values shifting through UTC; elapsed-hour comparisons crossing DST;
 /// future values losing their sign; minutes and months sharing an ambiguous abbreviation;

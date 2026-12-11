@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// The shared source stack keeps the server's order and marks levels only from server facts.
 @Suite("Source stack")

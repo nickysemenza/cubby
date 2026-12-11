@@ -3,6 +3,8 @@
     import Vision
 
     @testable import CubbyKit
+    @testable import CubbyKitCore
+    @testable import CubbyKitPhoto
 
     /// `PhotoImportCatalog.categories` (generated from `packages/schemas/src/photo-categories.ts` —
     /// see `apps/web/generator/entities/render/image-policy.ts`) declares every category's *effective*

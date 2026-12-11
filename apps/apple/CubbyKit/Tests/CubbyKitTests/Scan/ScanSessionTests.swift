@@ -3,6 +3,8 @@ import Synchronization
 import Testing
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitWorkflows
 
 /// A scan service whose behaviour each test scripts. Records the maximum number of in-flight
 /// scans so serialization is observable, and can hold a scan open until released.

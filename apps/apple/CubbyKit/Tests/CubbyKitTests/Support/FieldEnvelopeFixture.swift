@@ -1,6 +1,7 @@
 import Foundation
 
 @testable import CubbyKit
+@testable import CubbyKitCore
 
 /// Synthetic canonical field envelopes (`row.fields[key]`) in the server's public wire shape.
 enum FieldEnvelopeFixture {

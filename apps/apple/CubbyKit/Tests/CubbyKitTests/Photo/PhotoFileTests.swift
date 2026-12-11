@@ -5,6 +5,8 @@ import Testing
 import UniformTypeIdentifiers
 
 @testable import CubbyKit
+@testable import CubbyKitCore
+@testable import CubbyKitPhoto
 
 /// Writes a small JPEG fixture with real EXIF/TIFF/GPS metadata, so `PhotoFile`'s EXIF read is
 /// exercised against actual ImageIO-decoded bytes rather than a hand-built properties dictionary.
