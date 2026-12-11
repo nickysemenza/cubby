@@ -98,6 +98,18 @@ export const NATIVE_COVERAGE_KINDS = [
 ] as const;
 export type NativeCoverageKind = (typeof NATIVE_COVERAGE_KINDS)[number];
 
+/**
+ * Entity detail and base output payloads decoded directly by name in
+ * handwritten Swift from kernel responses, rather than through a typed RPC.
+ */
+export const NATIVE_DETAIL_ENTITIES = [
+  "inventory",
+  "product",
+] as const satisfies readonly Entity[];
+export const NATIVE_OUTPUT_ENTITIES = [
+  "image",
+] as const satisfies readonly Entity[];
+
 const classify =
   <const Status extends "implemented" | "generic" | "ownedElsewhere">(
     status: Status,

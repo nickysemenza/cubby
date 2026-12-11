@@ -39,6 +39,7 @@ export const upcContract = defineContract(
   "upc",
   {
     lookup: query({
+      native: true,
       input: upcLookupInput,
       output: productLookupResponseSchema.nullable(),
     }),

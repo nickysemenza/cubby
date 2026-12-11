@@ -213,7 +213,7 @@ extension CalendarCard {
 
     /// The effective purchaser, then every explicit beneficiary who differs (inherited ones stay in
     /// the inspector, as on web).
-    private static func people(purchaser: SharedSchema374?, context: SharedSchema370?) -> [Person] {
+    private static func people(purchaser: CalendarParty?, context: CalendarSpendingContext?) -> [Person] {
         var marks: [Person] = []
         var seen = Set<String>()
         if let purchaser {
@@ -230,7 +230,7 @@ extension CalendarCard {
     }
 
     /// The largest spending-category share, then the Projects the spending names.
-    private static func spendingContextText(_ context: SharedSchema370?) -> String? {
+    private static func spendingContextText(_ context: CalendarSpendingContext?) -> String? {
         guard let context else { return nil }
         var category: String?
         if let first = context.spendingCategories.first {

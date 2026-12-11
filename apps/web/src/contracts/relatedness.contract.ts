@@ -18,6 +18,7 @@ export const relatednessContract = defineContract(
   "relatedness",
   {
     forEntity: query({
+      native: true,
       exposure: "view",
       cache: { tags: [["relatedData"], ...ENTITY_ROOT_TAGS] },
       input: relatednessInputSchema,

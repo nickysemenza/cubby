@@ -80,6 +80,7 @@ export const productContract = defineContract(
       invalidates: ["productLookup"],
     }),
     findOrCreateByCode: mutation({
+      native: true,
       exposure: "capability",
       note: "product_enrichment.find_or_create_by_upc covers UPCs only, not ISBNs",
       description:
@@ -163,11 +164,13 @@ export const productContract = defineContract(
     }),
     /** The proposed amount and warnings for stocking one product, before the write. */
     addToInventoryPreview: query({
+      native: { method: "addToInventoryPreview" },
       ...productWorkflowSchemas.addToInventoryPreview,
       cache: { tags: [["product"], ["inventory"]] },
     }),
     /** Which shelf a discard touches and what it will warn about, before it commits. */
     discardPreview: query({
+      native: { method: "discardPreview" },
       ...productWorkflowSchemas.discardPreview,
       cache: { tags: [["product"], ["inventory"]] },
     }),

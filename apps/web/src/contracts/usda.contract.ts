@@ -37,6 +37,7 @@ export const usdaFoodContract = defineContract(
   "usda-food",
   {
     list: query({
+      native: true,
       exposure: "view",
       note: "Native browse with linked-product filters; agents search with product_enrichment_read.search",
       input: usdaListInput,
@@ -44,6 +45,7 @@ export const usdaFoodContract = defineContract(
       cache: { tags: [["usda-food"]] },
     }),
     detail: query({
+      native: true,
       exposure: "view",
       input: usdaFoodIdInput,
       output: foodSummaryWithLinkedProducts.nullable(),

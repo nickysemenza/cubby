@@ -102,6 +102,7 @@ export const mealContract = defineContract(
   {
     // Bounded Home summary; see expense.monthlySummary.
     getNutrition: query({
+      native: true,
       exposure: "view",
       note: "Home macro tiles for a meal or a household day; agents read nutrition_read.daily_intake per person and nutrition_read.preparations_detail per meal",
       input: schemas.mealNutritionInput,
@@ -156,6 +157,10 @@ export const mealContract = defineContract(
       output: schemas.shoppingListOut,
     }),
     addRecipe: mutation({
+      native: {
+        method: "addRecipeToMeal",
+        doc: "Plans a recipe into a meal at a scale; the composition report's Add recipe command sends it.",
+      },
       exposure: "view",
       note: "Meal form shortcut; agents plan recipes through nutrition.plan_recipe",
       command: {
@@ -183,6 +188,10 @@ export const mealContract = defineContract(
       invalidates: ["meal"],
     }),
     updateRecipe: mutation({
+      native: {
+        method: "updateMealRecipe",
+        doc: "Changes the scale of one recipe in a meal.",
+      },
       description:
         "Adjust a planned recipe's scale or sort order within its meal.",
       command: {
@@ -203,6 +212,10 @@ export const mealContract = defineContract(
       invalidates: ["meal"],
     }),
     removeRecipe: mutation({
+      native: {
+        method: "removeMealRecipe",
+        doc: "Removes one recipe from a meal, after the report's confirmation.",
+      },
       description: "Remove a planned recipe from its meal.",
       command: { label: "Remove recipe", confirmation: null },
       input: schemas.mealRecipeIdInput,
@@ -227,6 +240,10 @@ export const mealContract = defineContract(
       invalidates: ["meal"],
     }),
     savePreparation: mutation({
+      native: {
+        method: "saveMealPreparation",
+        doc: "Sets or removes a prepared recipe's portions and records its yield.",
+      },
       description:
         "Record measured yield and portions served from one planned recipe occurrence. Assigned portions count in daily intake by the target meal date: future is planned, today/past is logged. Confirmation fields remain for legacy compatibility and do not gate daily intake.",
       command: { label: "Save preparation", confirmation: null },

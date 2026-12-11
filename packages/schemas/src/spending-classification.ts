@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 
 import { spendingCategoryShortcode } from "./identifier-fields";
@@ -27,30 +28,34 @@ export const spendingCategoryAllocationSchema = z.object({
   basis: z.enum(["principal", "positive", "refund", "default", "unclassified"]),
   incomplete: z.boolean(),
 });
-export const spendingCategoryAllocationsSchema = z.array(
-  spendingCategoryAllocationSchema,
+export const spendingCategoryAllocationsSchema = withNativeMeta(
+  z.array(spendingCategoryAllocationSchema),
+  { nativeRecord: true },
 );
-export const spendingCategorySummarySchema = z.object({
-  state: z.enum([
-    "single",
-    "mixed",
-    "partial",
-    "unclassified",
-    "not_applicable",
-  ]),
-  categories: z.array(
-    z.object({
-      id: spendingCategoryShortcode,
-      name: z.string(),
-      amount: z.number().nullable(),
-    }),
-  ),
-  lineCount: z.number().int().nonnegative(),
-  categorizedLineCount: z.number().int().nonnegative(),
-  uncategorizedLineCount: z.number().int().nonnegative(),
-  complete: z.boolean(),
-  amountsKnown: z.boolean(),
-});
+export const spendingCategorySummarySchema = withNativeMeta(
+  z.object({
+    state: z.enum([
+      "single",
+      "mixed",
+      "partial",
+      "unclassified",
+      "not_applicable",
+    ]),
+    categories: z.array(
+      z.object({
+        id: spendingCategoryShortcode,
+        name: z.string(),
+        amount: z.number().nullable(),
+      }),
+    ),
+    lineCount: z.number().int().nonnegative(),
+    categorizedLineCount: z.number().int().nonnegative(),
+    uncategorizedLineCount: z.number().int().nonnegative(),
+    complete: z.boolean(),
+    amountsKnown: z.boolean(),
+  }),
+  { nativeRecord: true },
+);
 export type SpendingCategorySummary = z.infer<
   typeof spendingCategorySummarySchema
 >;

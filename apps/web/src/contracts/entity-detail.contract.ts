@@ -13,6 +13,7 @@ export const entityDetailContract = defineContract(
   "entity",
   {
     detail: query({
+      native: true,
       note: "The browser detail read; agents use entity_read.get",
       input: z.custom<EntityDetailInputByEntity[DetailEntity]>(),
       output: z.custom<EntityDetailByEntity[DetailEntity] | null>(),

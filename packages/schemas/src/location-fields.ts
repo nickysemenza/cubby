@@ -3,6 +3,7 @@ import {
   productCategoryFeature,
 } from "./product-category-fields";
 import { locationTypeValues } from "@cubby/shared";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import { productShortcode, locationShortcode } from "./identifier-fields";
 import { money, moneyNullable } from "./money";
@@ -10,9 +11,12 @@ import { money, moneyNullable } from "./money";
 /** The declaration and background descendant walks share the same tree bound. */
 export const MAX_LOCATION_TREE_DEPTH = 10;
 
-export const locationType = z
-  .enum(locationTypeValues)
-  .describe("type of location (room, container, etc)");
+export const locationType = withNativeMeta(
+  z
+    .enum(locationTypeValues)
+    .describe("type of location (room, container, etc)"),
+  { nativeRecord: true },
+);
 
 /** Location identity for stock, scan, and recommendation responses. */
 export const locationRefOut = z.object({

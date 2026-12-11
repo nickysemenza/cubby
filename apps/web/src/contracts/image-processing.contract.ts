@@ -34,12 +34,14 @@ export const imageProcessingContract = defineContract(
   "imageProcessing",
   {
     pull: mutation({
+      native: { method: "pullCompanionImageProcessing" },
       exposure: "view",
       note: "Native companion job lease plumbing",
       input: pullCompanionImageProcessingInput,
       output: pullCompanionImageProcessingOutput,
     }),
     complete: mutation({
+      native: { method: "completeCompanionImageProcessing" },
       exposure: "view",
       note: "Native companion job result upload",
       input: completeCompanionImageProcessingInput,
@@ -47,24 +49,28 @@ export const imageProcessingContract = defineContract(
       invalidates: ["image", "product"],
     }),
     release: mutation({
+      native: { method: "releaseCompanionImageProcessing" },
       exposure: "view",
       note: "Native companion job lease release",
       input: releaseCompanionImageProcessingInput,
       output: releaseCompanionImageProcessingOutput,
     }),
     renew: mutation({
+      native: { method: "renewCompanionImageProcessing" },
       exposure: "view",
       note: "Native companion job lease renewal",
       input: renewCompanionImageProcessingInput,
       output: renewCompanionImageProcessingOutput,
     }),
     analyses: query({
+      native: { method: "imageAnalyses" },
       exposure: "view",
       input: imageAnalysisHistoryInput,
       output: imageAnalysisHistoryOutput,
       cache: { tags: [["image"]] },
     }),
     retry: mutation({
+      native: { method: "retryImageProcessing" },
       exposure: "capability",
       description:
         "Retry failed current steps for the specified images as one submission. Supply up to 99 additional images to retry a group and a stable operationId to replay its receipt.",
@@ -82,6 +88,7 @@ export const imageProcessingContract = defineContract(
       invalidates: ["image", "product"],
     }),
     status: query({
+      native: { method: "imageProcessingStatus" },
       exposure: "capability",
       description:
         "An image's durable description and transparent-cutout processing status.",

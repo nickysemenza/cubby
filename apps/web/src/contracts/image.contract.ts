@@ -28,6 +28,7 @@ export const imageContract = defineContract(
   "image",
   {
     recordSightings: mutation({
+      native: true,
       exposure: "view",
       note: "Photos-library sighting sync",
       input: imageRecordSightingsInput,
@@ -43,12 +44,14 @@ export const imageContract = defineContract(
       output: z.object({ markdown: z.string(), tokens: z.number() }),
     }),
     analysis: query({
+      native: true,
       note: "Native photo diagnostics",
       input: z.object({ id: z.string() }),
       output: localPhotoAnalysisSchema.nullable(),
       cache: { tags: [] },
     }),
     recordAnalysis: mutation({
+      native: true,
       exposure: "view",
       note: "Native on-device photo analysis sync",
       // A fresh instance (not `localPhotoAnalysisSchema`): see the builder's
@@ -68,6 +71,7 @@ export const imageContract = defineContract(
       invalidates: ["image"],
     }),
     attachExisting: mutation({
+      native: { method: "attachExistingImage" },
       exposure: "capability",
       description:
         "Attach an existing uploaded image without re-uploading it. Galleries append and restore detached links; specify role cover for a Cookbook or logo for a Vendor to replace the current singular image. Repeating the current attachment is idempotent.",
@@ -86,6 +90,7 @@ export const imageContract = defineContract(
       output: projectImageSummariesOut,
     }),
     hashIndex: query({
+      native: true,
       exposure: "view",
       note: "Native deduplication index",
       input: z.undefined(),
@@ -93,6 +98,7 @@ export const imageContract = defineContract(
       cache: { tags: [] },
     }),
     setPerceptualHashes: mutation({
+      native: true,
       exposure: "view",
       note: "Native perceptual-hash sync for the deduplication index",
       input: setPerceptualHashesInputSchema,

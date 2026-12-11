@@ -1,36 +1,18 @@
-import * as commandContracts from "../../src/contracts/index.ts";
-import type { OperationContract } from "../../src/contracts/define.ts";
 import { generatedHeader } from "../artifacts.ts";
 import type { EntityArtifacts } from "../entities/declarations.ts";
-import type { NativeContract } from "./native-contract.ts";
+import type { NativeContract } from "./native-ir.ts";
 
 /** Command metadata and routing stay declared; composed bodies remain JSON end to end. */
 export function renderNativeCommands(
   contract: NativeContract,
 ): EntityArtifacts {
-  const operations = new Map(
-    contract.operations.map((operation) => [operation.id, operation]),
-  );
-  const commands = Object.values<OperationContract>(commandContracts).flatMap(
-    (declaration) =>
-      Object.entries(declaration.ops).flatMap(([member, definition]) => {
-        const id = `${declaration.domain}.${member}`;
-        if (
-          definition.kind !== "mutation" ||
-          !definition.command ||
-          !operations.has(id)
-        )
-          return [];
-        const operation = operations.get(id)!;
-        if (operation.input !== "body" || !operation.body)
-          throw new Error(`${id}: native commands require a JSON body`);
-        return [{ id, definition, command: definition.command }];
-      }),
+  const commands = [...(contract.commands ?? [])].sort((left, right) =>
+    left.id.localeCompare(right.id),
   );
   const metadata = commands
     .map(
-      ({ id, definition, command: c }) =>
-        `        case ${JSON.stringify(id)}: return .init(label: ${JSON.stringify(c.label)}, confirmation: ${c.confirmation === null ? "nil" : JSON.stringify(c.confirmation)}, booleanInputs: ${JSON.stringify(c.booleanInputs ?? [])}, runIdsPath: ${c.runIdsPath ? JSON.stringify(c.runIdsPath) : "nil"}, navigateRunPath: ${c.navigateRunPath ? JSON.stringify(c.navigateRunPath) : "nil"}, success: ${c.success ? JSON.stringify(c.success) : "nil"}, changed: ${JSON.stringify(c.affectedEntities ?? definition.invalidates ?? [])}, resultFields: [${(c.resultFields ?? []).map((field) => `.init(label: ${JSON.stringify(field.label)}, path: ${JSON.stringify(field.path)})`).join(", ")}])`,
+      (c) =>
+        `        case ${JSON.stringify(c.id)}: return .init(label: ${JSON.stringify(c.label)}, confirmation: ${c.confirmation === null ? "nil" : JSON.stringify(c.confirmation)}, booleanInputs: ${JSON.stringify(c.booleanInputs)}, runIdsPath: ${c.runIdsPath ? JSON.stringify(c.runIdsPath) : "nil"}, navigateRunPath: ${c.navigateRunPath ? JSON.stringify(c.navigateRunPath) : "nil"}, success: ${c.success ? JSON.stringify(c.success) : "nil"}, changed: ${JSON.stringify(c.changed)}, resultFields: [${c.resultFields.map((field) => `.init(label: ${JSON.stringify(field.label)}, path: ${JSON.stringify(field.path)})`).join(", ")}])`,
     )
     .join("\n");
   return {

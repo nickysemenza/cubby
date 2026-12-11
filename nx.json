@@ -49,9 +49,10 @@
     // tree. Apple/Rust native sources and prose never change their output.
     "repo": [
       "{workspaceRoot}/**/*",
+      "!{workspaceRoot}/**/*.swift",
       "!{workspaceRoot}/apps/apple/*.{json,ts,tsx,js,jsx}",
       "!{workspaceRoot}/apps/apple/{App,CubbyKit,Generated,docs,e2e}/**/*.{json,ts,tsx,js,jsx}",
-      "!{workspaceRoot}/crates/cubby-ffi/**",
+      "!{workspaceRoot}/crates/**",
       "!{workspaceRoot}/**/*.md",
       "!{workspaceRoot}/.claude/**"
     ],
@@ -59,6 +60,7 @@
     // their narrower artifact inputs; source coverage remains broad.
     "gate": [
       "{workspaceRoot}/**/*",
+      "!{workspaceRoot}/**/*.swift",
       // The runner image, Node, and the locale and time zone tests format
       // dates with. Each command prints only deterministic stdout: Nx hashes
       // stdout and stderr.

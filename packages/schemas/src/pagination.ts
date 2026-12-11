@@ -2,6 +2,7 @@ import {
   CURRENT_MEMBER_FILTER,
   UNRESOLVABLE_ENTITY_FILTER,
 } from "../../shared/src/filter.ts";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 
 /** The one page-size ceiling and default every list boundary shares. */
@@ -340,7 +341,10 @@ export type ListBatch = z.infer<typeof listBatchSchema>;
  */
 export const LIST_BATCH_COMMAND_LIMIT = 50;
 /** Select known matches or candidates awaiting a declared result. */
-export const listResultMembership = z.enum(["known", "unresolved"]);
+export const listResultMembership = withNativeMeta(
+  z.enum(["known", "unresolved"]),
+  { nativeRecord: true },
+);
 export type ListResultMembership = z.infer<typeof listResultMembership>;
 /** A tree row's directly nested children that match the list's filters. */
 export const listChildCountSchema = z.number().int().nonnegative().optional();

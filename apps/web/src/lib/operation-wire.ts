@@ -1,3 +1,4 @@
+import { nativeSchemaRegistry } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 
 /**
@@ -129,6 +130,13 @@ function remember(source: z.ZodType, io: WireIo, wire: z.ZodType): z.ZodType {
     if (Object.keys(rest).length) result = result.meta(rest);
     if (id !== undefined && !wireRegistry.get(result))
       wireRegistry.add(result, { id: `${io}_${id}` });
+  }
+  const nativeMeta = nativeSchemaRegistry.get(source);
+  if (nativeMeta && result !== source) {
+    nativeSchemaRegistry.add(result, {
+      ...nativeSchemaRegistry.get(result),
+      ...nativeMeta,
+    });
   }
   if (result !== source && !result.description && source.description) {
     result = result.describe(source.description);

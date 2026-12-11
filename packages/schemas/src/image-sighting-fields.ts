@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { imageCaptureLocation } from "./image-capture-fields";
@@ -29,27 +30,30 @@ export const imageSightingCamera = z.object({
 export type ImageSightingCamera = z.infer<typeof imageSightingCamera>;
 
 /** A sighting as the Image detail reads it: owner and reporter are named. */
-export const imageSightingOut = z.object({
-  ledgerPartyId: ledgerPartyShortcode.nullable(),
-  ownerName: z.string().nullable(),
-  deviceId: deviceShortcode.nullable(),
-  deviceName: z.string().nullable(),
-  assetKey: z.string(),
-  sourceType: imageSightingSourceType,
-  mediaSubtypes: z.array(z.string()),
-  originalFilename: z.string().nullable(),
-  pixelWidth: z.number().int().nullable(),
-  pixelHeight: z.number().int().nullable(),
-  hasAdjustments: z.boolean(),
-  capturedAt: dateTime.nullable(),
-  capturedAtOffsetMinutes: z.number().int().nullable(),
-  addedAt: dateTime.nullable(),
-  location: imageSightingLocation.nullable(),
-  placeName: z.string().nullable(),
-  camera: imageSightingCamera.nullable(),
-  matchKind: imageSightingMatchKind,
-  hashDistance: z.number().int().nullable(),
-  aspectGate: z.boolean().nullable(),
-  observedAt: dateTime,
-});
+export const imageSightingOut = withNativeMeta(
+  z.object({
+    ledgerPartyId: ledgerPartyShortcode.nullable(),
+    ownerName: z.string().nullable(),
+    deviceId: deviceShortcode.nullable(),
+    deviceName: z.string().nullable(),
+    assetKey: z.string(),
+    sourceType: imageSightingSourceType,
+    mediaSubtypes: z.array(z.string()),
+    originalFilename: z.string().nullable(),
+    pixelWidth: z.number().int().nullable(),
+    pixelHeight: z.number().int().nullable(),
+    hasAdjustments: z.boolean(),
+    capturedAt: dateTime.nullable(),
+    capturedAtOffsetMinutes: z.number().int().nullable(),
+    addedAt: dateTime.nullable(),
+    location: imageSightingLocation.nullable(),
+    placeName: z.string().nullable(),
+    camera: imageSightingCamera.nullable(),
+    matchKind: imageSightingMatchKind,
+    hashDistance: z.number().int().nullable(),
+    aspectGate: z.boolean().nullable(),
+    observedAt: dateTime,
+  }),
+  { nativeRecord: true },
+);
 export type ImageSightingOut = z.infer<typeof imageSightingOut>;

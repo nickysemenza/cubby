@@ -21,6 +21,7 @@ export const calendarContract = defineContract(
   "calendar",
   {
     range: query({
+      native: true,
       exposure: "capability",
       description:
         "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, and shipment deliveries/ETAs) with per-day summaries. Supports optional kinds/kindsExclude and members/membersExclude (household member LPY- shortcodes plus 'shared').",

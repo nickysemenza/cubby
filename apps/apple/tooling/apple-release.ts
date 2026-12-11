@@ -9,8 +9,9 @@
 //
 // Locally: GITHUB_TOKEN="$(gh auth token)" GITHUB_REPOSITORY=<owner/repo>
 // node apps/apple/tooling/apple-release.ts plan (inspected as a nightly run).
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -33,7 +34,42 @@ export type Checkpoint = {
   version: string;
   build: number;
   uploadedAt: string;
+  appleGenHash?: string;
 };
+
+/** The 4 generated Apple directories uploaded between Linux plan and macOS jobs. */
+export const APPLE_GENERATED_DIRS = [
+  "apps/apple/Generated",
+  "apps/apple/CubbyKit/Sources/CubbyKit/Generated",
+  "apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated",
+  "apps/apple/CubbyKit/Sources/CubbyAPI/Models",
+] as const;
+
+/** Deterministic SHA-256 over every generated Apple artifact's relative path and bytes. */
+export function hashAppleGeneratedArtifacts(cwd: string): string {
+  const files: string[] = [];
+  const walk = (relDir: string) => {
+    const absDir = path.join(cwd, relDir);
+    if (!existsSync(absDir)) return;
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      const rel = `${relDir}/${entry.name}`;
+      if (entry.isDirectory()) walk(rel);
+      else if (entry.isFile()) files.push(rel);
+    }
+  };
+  for (const dir of APPLE_GENERATED_DIRS) walk(dir);
+  files.sort();
+  if (files.length === 0)
+    throw new Error("No generated Apple artifacts found to hash.");
+  const hash = createHash("sha256");
+  for (const file of files) {
+    hash.update(file);
+    hash.update("\0");
+    hash.update(readFileSync(path.join(cwd, file)));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
 export type GitHub = {
   // Resolves to the documented GitHub REST response shape for `route`.
   get: <T>(route: string) => Promise<T>;
@@ -119,11 +155,18 @@ const parseCheckpoint = (tag: string, text: string): Checkpoint => {
   } catch {
     throw malformed;
   }
+  const rawGenHash =
+    typeof fields.appleGenHash === "string" && fields.appleGenHash.length > 0
+      ? fields.appleGenHash
+      : undefined;
+  if (rawGenHash !== undefined && !/^[0-9a-f]{64}$/u.test(rawGenHash))
+    throw malformed;
   const checkpoint: Checkpoint = {
     sha: String(fields.sha),
     version: String(fields.version),
     build: Number.isSafeInteger(fields.build) ? fields.build : Number.NaN,
     uploadedAt: String(fields.uploadedAt),
+    ...(rawGenHash !== undefined ? { appleGenHash: rawGenHash } : {}),
   };
   if (
     /^[0-9a-f]{40}$/u.test(checkpoint.sha) &&
@@ -262,9 +305,13 @@ const versionAtCommit = (cwd: string, before: string): string | null => {
 };
 
 async function main(command: string | undefined) {
+  if (command === "hash-generated") {
+    console.log(hashAppleGeneratedArtifacts(process.cwd()));
+    return;
+  }
   if (command !== "plan" && command !== "guard")
     throw new Error(
-      "usage: node apps/apple/tooling/apple-release.ts plan|guard",
+      "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated",
     );
   const local = !process.env.GITHUB_ACTIONS;
   const github = restGitHub(
@@ -328,6 +375,7 @@ async function main(command: string | undefined) {
     action: decision.action,
     reason: decision.action === "compare" ? "native changes" : decision.reason,
     base: decision.action === "compare" ? decision.base : "",
+    base_gen_hash: checkpoint?.appleGenHash ?? "",
   };
   console.log(JSON.stringify({ checkpoint, ...outputs }, null, 2));
   if (process.env.GITHUB_OUTPUT)

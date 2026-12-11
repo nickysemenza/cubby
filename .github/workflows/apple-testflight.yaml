@@ -41,6 +41,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
+      gen_hash: ${{ steps.gen-hash.outputs.hash }}
     steps:
       # Manual dispatches always publish HEAD and only inspect checkpoint tags;
       # schedule and push runs need commit history back to the last upload.
@@ -83,47 +84,85 @@ jobs:
               - "!crates/cookbook-wasm/**"
               - "!Cargo.{toml,lock}"
               - "!docker-compose*"
-            apple:
+            native:
               - "apps/apple/**"
               - "crates/cubby-ffi/**"
               - "crates/recipebridge/**"
               - "crates/cubby-media/**"
               - "crates/cookbook-wasm/**"
               - "Cargo.{toml,lock}"
-              - "packages/{schemas,shared}/**"
-              - "apps/web/src/**"
-              - "apps/web/generator/**"
+              - "packages/design-tokens/**"
+              - "scripts/design-tokens.ts"
+              - "packages/shared/src/apple-*.ts"
               - "apps/web/cloudflare.config.ts"
               - "apps/web/tooling/workerd/cloudflare-public-config.ts"
               - "apps/web/tooling/dev/config.ts"
               - "apps/web/tooling/dev-services/dev-profile.ts"
               - *notMarkdown
+            codegen:
+              - "apps/web/src/**"
+              - "apps/web/generator/**"
+              - "packages/{schemas,shared}/**"
+              - *notMarkdown
+      - name: Classify generation need
+        id: preflight
+        env:
+          ACTION: ${{ steps.plan.outputs.action }}
+          FULL: ${{ steps.paths.outputs.full }}
+          NATIVE: ${{ steps.paths.outputs.native }}
+          CODEGEN: ${{ steps.paths.outputs.codegen }}
+        run: |
+          if [[ "$ACTION" == publish || ( "$ACTION" == compare && ( "$FULL" == true || "$NATIVE" == true ) ) ]]; then
+            echo "direct=true" >> "$GITHUB_OUTPUT"
+            echo "needs_generate=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$ACTION" == compare && "$CODEGEN" == true ]]; then
+            echo "direct=false" >> "$GITHUB_OUTPUT"
+            echo "needs_generate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "direct=false" >> "$GITHUB_OUTPUT"
+            echo "needs_generate=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.preflight.outputs.needs_generate == 'true'
+        uses: ./.github/actions/setup-node-with-deps
+        with:
+          workspace-filter: "cubby @cubby/schemas..."
+          postinstall-generate: "false"
+      - name: Generate Apple inputs
+        if: steps.preflight.outputs.needs_generate == 'true'
+        run: pnpm generate
+      - name: Hash generated Apple inputs
+        id: gen-hash
+        if: steps.preflight.outputs.needs_generate == 'true'
+        run: |
+          hash="$(node apps/apple/tooling/apple-release.ts hash-generated)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - name: Report
         id: gate
         env:
           ACTION: ${{ steps.plan.outputs.action }}
           REASON: ${{ steps.plan.outputs.reason }}
           FULL: ${{ steps.paths.outputs.full }}
-          APPLE: ${{ steps.paths.outputs.apple }}
+          NATIVE: ${{ steps.paths.outputs.native }}
+          CODEGEN: ${{ steps.paths.outputs.codegen }}
+          DIRECT: ${{ steps.preflight.outputs.direct }}
+          BASE_GEN_HASH: ${{ steps.plan.outputs.base_gen_hash }}
+          HEAD_GEN_HASH: ${{ steps.gen-hash.outputs.hash }}
         run: |
-          if [[ "$ACTION" == compare ]]; then
-            echo "::notice::Native changes since the last upload: full=$FULL apple=$APPLE"
-          else
-            echo "::notice::$ACTION: $REASON"
-          fi
-          if [[ "$ACTION" == publish || ( "$ACTION" == compare && ( "$FULL" == true || "$APPLE" == true ) ) ]]; then
+          if [[ "$DIRECT" == true ]]; then
+            echo "::notice::Publishing TestFlight ($ACTION: $REASON, full=$FULL native=$NATIVE)"
             echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$ACTION" == compare && "$CODEGEN" == true ]]; then
+            if [[ -n "$BASE_GEN_HASH" && "$HEAD_GEN_HASH" == "$BASE_GEN_HASH" ]]; then
+              echo "::notice::Web/schema changes produced identical Apple generated artifacts ($HEAD_GEN_HASH); skipping TestFlight."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::Generated Apple artifacts changed ($BASE_GEN_HASH -> $HEAD_GEN_HASH); publishing TestFlight."
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            fi
           else
+            echo "::notice::$ACTION: $REASON (full=$FULL native=$NATIVE codegen=$CODEGEN)"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.gate.outputs.publish == 'true'
-        uses: ./.github/actions/setup-node-with-deps
-        with:
-          workspace-filter: "cubby @cubby/schemas..."
-          postinstall-generate: "false"
-      - name: Generate Apple inputs
-        if: steps.gate.outputs.publish == 'true'
-        run: pnpm generate
       - name: Upload Apple generated inputs
         if: steps.gate.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -321,6 +360,7 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           VERSION: ${{ needs.plan.outputs.version }}
           BUILD: ${{ needs.plan.outputs.build }}
+          GEN_HASH: ${{ needs.plan.outputs.gen_hash }}
         run: |
           set -euo pipefail
           # A failed checkpoint job can be rerun without the guarded upload jobs.
@@ -331,7 +371,8 @@ jobs:
           tag="testflight/$VERSION-$BUILD"
           message="$(jq -n --arg sha "$SHA" --arg version "$VERSION" --argjson build "$BUILD" \
             --arg uploadedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            '{sha: $sha, version: $version, build: $build, uploadedAt: $uploadedAt}')"
+            --arg appleGenHash "$GEN_HASH" \
+            '{sha: $sha, version: $version, build: $build, uploadedAt: $uploadedAt} + (if $appleGenHash != "" then {appleGenHash: $appleGenHash} else {} end)')"
           object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" \
             -f message="$message" -f object="$SHA" -f type=commit --jq .sha)"
           # Creating an existing ref fails, so a recorded upload is never rewritten.

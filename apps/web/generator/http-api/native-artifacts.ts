@@ -1,40 +1,29 @@
-import { fileURLToPath } from "node:url";
+import { nativeSchemaRegistry } from "@cubby/shared/native-schema-meta";
+import {
+  NATIVE_DETAIL_ENTITIES,
+  NATIVE_OUTPUT_ENTITIES,
+} from "@cubby/schemas/compiler/native-coverage";
+import { pascalCase } from "@cubby/shared/text-case";
 import { z } from "zod";
 
-import { generatedHeader } from "../artifacts.ts";
 import type {
   CompiledEntity,
   EntityArtifacts,
 } from "../entities/declarations.ts";
 import type { KernelActions } from "../entities/render/index.ts";
-import { renderEntityKernelArtifacts } from "./entity-kernel.ts";
 import { loadContracts } from "../operations/collect.ts";
-import { checkHeroActionPlans } from "./native-plan-validation.ts";
+import { renderEntityKernelArtifacts } from "./entity-kernel.ts";
 import { collectNativeContract } from "./native-contract.ts";
-import { renderNativeCommands } from "./native-commands.ts";
-import { CLIENT_PASSTHROUGH_METHODS } from "./native-methods.ts";
-import { renderNativeOperations, swiftId } from "./native-operations.ts";
+import { NATIVE_CONTRACT_PATH } from "./native-ir.ts";
+import { checkHeroActionPlans } from "./native-plan-validation.ts";
 import { registerSchemaNames } from "./schema-names.ts";
-import { scanSwiftCallers } from "./swift-callers.ts";
-import {
-  SWIFT_MODEL_BUCKETS,
-  type SwiftModelBucket,
-  renderSwiftModels,
-} from "./swift-models.ts";
-import { NATIVE_TYPED_RECORDS } from "./type-overrides.ts";
 
 type EntityOutputs = ReadonlyMap<string, string | null>;
 
-// Device callers depend on these exact wire names, so the scan cannot drop them.
-const ALWAYS_TYPED_OPERATIONS = new Set([
-  "run.reportDeviceWork",
-  "observability.householdPulse",
-  "observability.markActivitySeen",
-  "observability.financeAnomalies",
-  "observability.recordTrace",
-]);
-
-/** Native artifacts are derived from declarations, independently of documentation formats. */
+/**
+ * Emits the intermediate `native-contract.gen.json` IR plus entity-kernel
+ * manifests from declarations. Swift source emission runs in `gen-apple.ts`.
+ */
 export async function renderDirectNativeArtifacts(
   actions: KernelActions,
   operationIds: readonly string[],
@@ -48,19 +37,22 @@ export async function renderDirectNativeArtifacts(
   const { detailEntities, getEntityDetailOutputSchema } =
     await import("../../src/server/entity-reads/detail-contracts.ts");
   const records = new Map<string, z.ZodType>();
-  for (const name of NATIVE_TYPED_RECORDS) {
-    const exported = named.get(name);
-    if (exported) {
-      records.set(name, exported);
-      continue;
+  for (const [name, schema] of named) {
+    if (nativeSchemaRegistry.get(schema)?.nativeRecord) {
+      records.set(name, schema);
     }
-    const entity = /^(?<entity>[A-Z][a-z]+)Detail$/u.exec(name)?.groups?.entity;
-    if (!entity) throw new Error(`Missing native record ${name}`);
+  }
+  for (const entity of NATIVE_OUTPUT_ENTITIES) {
+    const name = `${pascalCase(entity)}Out`;
+    const schema = named.get(name);
+    if (!schema) throw new Error(`Missing native output schema ${name}`);
+    records.set(name, schema);
+  }
+  for (const entity of NATIVE_DETAIL_ENTITIES) {
+    const parsed = z.enum(detailEntities).parse(entity);
     records.set(
-      name,
-      getEntityDetailOutputSchema(
-        z.enum(detailEntities).parse(entity.toLowerCase()),
-      ),
+      `${pascalCase(entity)}Detail`,
+      getEntityDetailOutputSchema(parsed),
     );
   }
   const contract = collectNativeContract(
@@ -69,7 +61,7 @@ export async function renderDirectNativeArtifacts(
     named,
     operationIds,
   );
-  const exposed = new Set(contract.operations.map(({ id }) => id));
+  const exposed = new Set((contract.catalog ?? []).map(({ id }) => id));
   if (
     operationIds.length !== exposed.size ||
     operationIds.some((id) => !exposed.has(id))
@@ -92,66 +84,11 @@ export async function renderDirectNativeArtifacts(
     }
   }
   checkHeroActionPlans({ bodies, generatedOperationIds: exposed, actions });
-  const missing = [...ALWAYS_TYPED_OPERATIONS].filter((id) => !exposed.has(id));
-  if (missing.length > 0)
-    throw new Error(
-      `Missing required native operations: ${missing.join(", ")}`,
-    );
-  const callers = scanSwiftCallers(
-    fileURLToPath(new URL("../../../apple/", import.meta.url)),
-  );
-  const passthrough: Readonly<Record<string, { method: string }>> =
-    CLIENT_PASSTHROUGH_METHODS;
-  const typedOperations = contract.operations.filter(
-    ({ id }) =>
-      ALWAYS_TYPED_OPERATIONS.has(id) ||
-      id.startsWith("machinery.") ||
-      callers.operationIds.has(id) ||
-      callers.tokens.has(`native_${swiftId(id)}`) ||
-      (passthrough[id] !== undefined &&
-        callers.tokens.has(passthrough[id].method)),
-  );
-  const fullModels = renderSwiftModels(contract, callers.tokens);
-  const modelOf = (reference: string) =>
-    fullModels.types.get(`native://${reference}`);
-  // Roots: what kept operations reach, record roots, and any model named
-  // in handwritten Swift. Inferred types are reached through the operation closure.
-  const models = fullModels.prune(
-    [
-      ...typedOperations.flatMap(({ body, output }) => [
-        ...(body ? [modelOf(body)] : []),
-        modelOf(output),
-      ]),
-      ...contract.records.map(modelOf),
-      ...fullModels.names.filter((name) => callers.tokens.has(name)),
-    ].filter((name) => name !== undefined),
-  );
-  const identifiableByBucket = new Map<SwiftModelBucket, Set<string>>(
-    SWIFT_MODEL_BUCKETS.map((bucket) => [bucket, new Set()]),
-  );
-  for (const [ref, name] of models.types) {
-    if (!ref.startsWith("native://output/") || ref.includes("#")) continue;
-    const schema = contract.models[ref.slice("native://".length)];
-    // Deduplicated aliases share one conformance with their canonical model.
-    if (schema?.properties?.id && models.names.includes(name)) {
-      const target = models.canonical(name);
-      identifiableByBucket
-        .get(models.bucketOf(target))!
-        .add(`extension ${target}: Identifiable {}`);
-    }
-  }
   return [
-    ...models.artifacts,
-    ...renderNativeOperations(
-      contract,
-      new Set(typedOperations.map(({ id }) => id)),
-      models,
-    ),
-    renderNativeCommands(contract),
+    {
+      relativePath: NATIVE_CONTRACT_PATH,
+      source: `${JSON.stringify(contract, null, 2)}\n`,
+    },
     ...renderEntityKernelArtifacts(actions, operationIds, entities),
-    ...SWIFT_MODEL_BUCKETS.map((bucket) => ({
-      relativePath: `apps/apple/CubbyKit/Sources/CubbyAPI/Models/${bucket}/native-identifiable.gen.swift`,
-      source: `${generatedHeader}// swift-format-ignore-file\n${[...identifiableByBucket.get(bucket)!].join("\n")}\n`,
-    })),
   ];
 }

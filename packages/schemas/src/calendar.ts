@@ -223,28 +223,32 @@ const calendarCategoryShare = z.object({
   amount: z.number().nullable(),
 });
 
-const calendarParty = z.object({
-  id: ledgerPartyShortcode,
-  name: z.string(),
-  inherited: z.boolean(),
-});
+const calendarParty = z
+  .object({
+    id: ledgerPartyShortcode,
+    name: z.string(),
+    inherited: z.boolean(),
+  })
+  .meta({ id: "CalendarParty" });
 
-const calendarSpendingContext = z.object({
-  beneficiarySources: z.array(calendarBeneficiarySource),
-  projectNames: z.array(z.string()),
-  /** Effective spending-category allocations, largest share first. */
-  spendingCategories: z.array(
-    calendarCategoryShare.extend({ id: spendingCategoryShortcode }),
-  ),
-  /** Product categories of the event's lines, largest share first. */
-  productCategories: z.array(
-    calendarCategoryShare.extend({
-      id: productCategoryShortcode,
-      lineCount: z.number().int().positive(),
-    }),
-  ),
-  parties: z.array(calendarParty),
-});
+const calendarSpendingContext = z
+  .object({
+    beneficiarySources: z.array(calendarBeneficiarySource),
+    projectNames: z.array(z.string()),
+    /** Effective spending-category allocations, largest share first. */
+    spendingCategories: z.array(
+      calendarCategoryShare.extend({ id: spendingCategoryShortcode }),
+    ),
+    /** Product categories of the event's lines, largest share first. */
+    productCategories: z.array(
+      calendarCategoryShare.extend({
+        id: productCategoryShortcode,
+        lineCount: z.number().int().positive(),
+      }),
+    ),
+    parties: z.array(calendarParty),
+  })
+  .meta({ id: "CalendarSpendingContext" });
 
 export const calendarExpenseItem = z.object({
   kind: z.literal("expense"),

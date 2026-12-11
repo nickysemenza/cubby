@@ -118,6 +118,7 @@ export const entityListContract = defineContract(
       observability: { entities: listEntities },
     }),
     list: query({
+      native: true,
       note: "The browser list read; agents use entity_read.list",
       input: z.custom<EntityListInputByEntity[ListEntity]>(),
       output: z.custom<

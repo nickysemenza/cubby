@@ -44,6 +44,10 @@ export const fieldAuthorityContract = defineContract(
       output: fieldGuessOut,
     }),
     apply: mutation({
+      native: {
+        method: "applyFieldAuthority",
+        doc: "Keep Cubby's value, clear a wrong one, or let Cubby decide a field.",
+      },
       description:
         "Keep a value Cubby set (it becomes yours), clear a wrong value Cubby set so it can try again, or release your value so Cubby may decide this field.",
       input: fieldAuthorityActionInput,

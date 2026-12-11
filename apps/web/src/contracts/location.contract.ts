@@ -28,6 +28,7 @@ export const locationContract = defineContract(
   "location",
   {
     makeTree: query({
+      native: true,
       input: z.undefined(),
       output: infLocationListOut,
       cache: { profile: "browse" },
@@ -38,6 +39,7 @@ export const locationContract = defineContract(
       output: locationValuationSummaryOut,
     }),
     ensureGlobalUnknown: mutation({
+      native: true,
       note: "The audit's relocate target",
       input: z.undefined(),
       output: infLocation,

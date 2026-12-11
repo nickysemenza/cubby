@@ -11,11 +11,13 @@ export const devicePushContract = defineContract(
   "devicePush",
   {
     register: mutation({
+      native: { method: "registerDevicePush" },
       note: "Native push token registration for the signed-in install",
       input: devicePushRegisterInput,
       output: devicePushRegisterOutput,
     }),
     end: mutation({
+      native: { method: "endDevicePush" },
       note: "Native push token teardown for the signed-in install",
       input: z.null(),
       output: devicePushRegisterOutput,

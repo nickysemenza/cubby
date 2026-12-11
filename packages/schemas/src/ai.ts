@@ -7,6 +7,7 @@ import type {
   FinanceReviewField,
 } from "./field-suggestion-policy";
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
 import { productPackageFormSchema } from "./product-fields";
@@ -446,25 +447,30 @@ const financeReviewFieldValues = wireValues<FinanceReviewField>()([
   "defaultSpendingCategoryId",
   "spendingProfile",
 ]);
-export const financeCategoryReviewSchema = z.object({
-  evidence: suggestionPurchaseEvidenceSchema.optional(),
-  entity: z.enum(financeReviewEntityValues),
-  entityId: z.string().min(1),
-  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  field: z.enum(financeReviewFieldValues).optional(),
-});
-export const financeCategoryApplyInput = financeCategoryReviewSchema
-  .omit({ evidence: true })
-  .extend({
+export const financeCategoryReviewSchema = withNativeMeta(
+  z.object({
+    evidence: suggestionPurchaseEvidenceSchema.optional(),
+    entity: z.enum(financeReviewEntityValues),
+    entityId: z.string().min(1),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    field: z.enum(financeReviewFieldValues).optional(),
+  }),
+  { nativeRecord: true },
+);
+export const financeCategoryApplyInput = withNativeMeta(
+  financeCategoryReviewSchema.omit({ evidence: true }).extend({
     spendingCategoryId: spendingCategoryShortcode.optional(),
     defaultSpendingCategoryId: spendingCategoryShortcode.optional(),
     spendingProfile: vendorSpendingProfile.optional(),
-  });
-export const financeCategoryApplyOut = financeCategoryApplyInput
-  .omit({ fingerprint: true })
-  .extend({
+  }),
+  { nativeRecord: true },
+);
+export const financeCategoryApplyOut = withNativeMeta(
+  financeCategoryApplyInput.omit({ fingerprint: true }).extend({
     sideEffects: mutationSideEffectsSchema,
-  });
+  }),
+  { nativeRecord: true },
+);
 export type FinanceCategoryApplyInput = z.infer<
   typeof financeCategoryApplyInput
 >;

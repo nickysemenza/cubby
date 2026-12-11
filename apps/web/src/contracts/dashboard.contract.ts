@@ -8,6 +8,7 @@ export const dashboardContract = defineContract(
   {
     // The dashboard's local snapshot owns its write revision; a failed snapshot falls back to a strong query without paying a separate freshness RPC.
     counts: query({
+      native: { method: "dashboardCounts" },
       input: z.undefined(),
       output: dashboardCountsOut,
     }),

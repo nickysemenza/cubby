@@ -311,6 +311,7 @@ export const photoImportContract = defineContract(
   "photoImport",
   {
     startGrouping: mutation({
+      native: { method: "startPhotoGrouping" },
       exposure: "view",
       note: "The uploader starts grouping after finalize",
       input: z.object({ runId: runShortcode }),
@@ -323,6 +324,7 @@ export const photoImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     review: query({
+      native: { method: "photoRunReview" },
       exposure: "view",
       note: "Agents read proposals through run_read.proposals",
       input: z.object({ runId: runShortcode }),
@@ -512,24 +514,31 @@ export const photoImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     stage: mutation({
+      native: { method: "stagePhotoImport" },
       exposure: "view",
       note: "Native manifest import",
       input: photoImportStageInputSchema,
       output: photoImportStageOutputSchema,
     }),
     commit: mutation({
+      native: { method: "commitPhotoImport" },
       exposure: "view",
       note: "Native manifest import",
       input: photoImportCommitInputSchema,
       output: photoImportCommitResultSchema,
     }),
     createRun: mutation({
+      native: {
+        method: "createPhotoRun",
+        doc: "Starts a native-tagged photo-inventory run (`PhotoImportRunUploader`'s bulk-upload entry point). Distinct from the manifest-based `stage`/`commit` pair: a run has no per-photo destination, only ordered positions finalized in chunks.",
+      },
       exposure: "view",
       note: "Native photo import run creation",
       input: photoImportCreateRunInputSchema,
       output: photoImportCreateRunOutputSchema,
     }),
     admitBatch: mutation({
+      native: { method: "admitPhotoImportBatch" },
       exposure: "view",
       note: "Native upload batch admission",
       input: photoImportAdmitBatchInput,
@@ -537,6 +546,7 @@ export const photoImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     sealBatch: mutation({
+      native: { method: "sealPhotoImportBatch" },
       exposure: "view",
       note: "Native upload batch close from the review screen",
       command: {
@@ -564,6 +574,7 @@ export const photoImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     excludeFailed: mutation({
+      native: { method: "excludeFailedPhotoDescriptions" },
       exposure: "view",
       note: "Native recovery choice after failed uploads",
       command: {
@@ -576,36 +587,48 @@ export const photoImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     registerLiveActivity: mutation({
+      native: { method: "registerPhotoRunLiveActivity" },
       exposure: "view",
       note: "Native Live Activity registration",
       input: photoRunLiveActivityRegisterInput,
       output: photoRunLiveActivityRegisterOutput,
     }),
     endLiveActivity: mutation({
+      native: { method: "endPhotoRunLiveActivity" },
       exposure: "view",
       note: "Native Live Activity teardown",
       input: photoRunLiveActivityEndInput,
       output: photoRunLiveActivityEndOutput,
     }),
     registerNotification: mutation({
+      native: { method: "registerPhotoRunNotification" },
       exposure: "view",
       note: "Native run notification registration",
       input: photoRunNotificationRegisterInput,
       output: photoRunNotificationRegisterOutput,
     }),
     endNotification: mutation({
+      native: { method: "endPhotoRunNotification" },
       exposure: "view",
       note: "Native run notification teardown",
       input: photoRunNotificationEndInput,
       output: photoRunNotificationEndOutput,
     }),
     finalize: mutation({
+      native: {
+        method: "finalizePhotoRun",
+        doc: "Finalizes one chunk (≤100 images) of a bulk upload into `input.runId`. Idempotent: a retry after a transport error replays safely, since a previously finalized image comes back in `alreadyFinalized` rather than erroring.",
+      },
       exposure: "view",
       note: "Native upload completion handshake",
       input: photoImportFinalizeInputSchema,
       output: photoImportFinalizeOutputSchema,
     }),
     reconcile: mutation({
+      native: {
+        method: "reconcilePhotoImport",
+        doc: "Waits for any in-flight commit touching these rows, then returns one transactionally consistent status and direct-association snapshot.",
+      },
       exposure: "view",
       note: "Native manifest reconciliation against uploaded photos",
       input: photoImportReconcileInputSchema,
