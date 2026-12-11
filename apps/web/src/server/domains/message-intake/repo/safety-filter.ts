@@ -110,7 +110,7 @@ function messageCueDomains(content: string): MessageIntakeDomain[] {
  * a delivery, not merely name a store.
  */
 export function hasDeliveryCue(content: string): boolean {
-  return /\b(?:deliver(?:ed|y|ing)?|out for delivery|arriv(?:ing|es|ed)|shipped|ships|in transit|package|parcel|tracking|picked up|label)\b/iu.test(
+  return /\b(?:deliver(?:ed|y|ing)?|out for delivery|arriv(?:ing|es|ed)|shipped|ships|in transit|on (?:its|the) way|cleared customs|package|parcel|tracking|picked up|label)\b/iu.test(
     content,
   );
 }
