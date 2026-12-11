@@ -477,6 +477,17 @@ export const RUN_KINDS = {
         input: once,
       },
       {
+        key: "mail-keys",
+        scope:
+          "Recomputes the order and tracking keys of retained Email originals whose stored keys are stale; links and records stay as they are.",
+        label: "Email key refresh",
+        purpose:
+          "Re-reads order numbers and tracking from retained Emails after the reader changes.",
+        action: "Refreshing Email keys",
+        unit: "Emails",
+        input: once,
+      },
+      {
         key: "original-disposal",
         scope:
           "Disposes stored Email originals eligible under the existing retention policy.",

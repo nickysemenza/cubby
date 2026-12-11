@@ -999,7 +999,9 @@ const { definition, readSchemas } = defineEntityModel({
       { key: "searchExpiresAt", kind: "timestamp" },
       { key: "contentClearedAt", kind: "timestamp" },
       // Exact-linking keys from the retained content whose checksum is
-      // `mailKeysChecksum`; null or stale keys are recomputed at claim time.
+      // `mailKeysChecksum`; null or stale keys are recomputed at claim time,
+      // and stale keys of a retained original by the maintenance `mail-keys`
+      // step (an extractor change clears `mailKeysChecksum` to request it).
       {
         key: "orderKeys",
         kind: "json",

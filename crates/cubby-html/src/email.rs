@@ -663,8 +663,117 @@ fn is_identifier(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/'))
 }
 
+/// Words that end a street name or name a unit within an address: the number
+/// after `Ave #`, `Suite #` or `Street, #` is a unit, never an order.
+const ADDRESS_WORDS: &[&str] = &[
+    "st",
+    "street",
+    "ave",
+    "av",
+    "avenue",
+    "blvd",
+    "boulevard",
+    "rd",
+    "road",
+    "dr",
+    "drive",
+    "ln",
+    "lane",
+    "way",
+    "pkwy",
+    "parkway",
+    "ct",
+    "court",
+    "pl",
+    "place",
+    "plz",
+    "plaza",
+    "hwy",
+    "highway",
+    "sq",
+    "square",
+    "ter",
+    "terrace",
+    "cir",
+    "circle",
+    "trl",
+    "suite",
+    "ste",
+    "unit",
+    "apt",
+    "apartment",
+    "fl",
+    "floor",
+    "rm",
+    "room",
+    "bldg",
+    "building",
+    "box",
+];
+const DIRECTIONS: &[&str] = &[
+    "n", "s", "e", "w", "ne", "nw", "se", "sw", "north", "south", "east", "west",
+];
+
+fn bare_word(token: &str) -> String {
+    trim_token(token).to_lowercase()
+}
+
+/// `15th`, `1st`, `22nd`, `3rd`: a numbered street.
+fn is_ordinal(word: &str) -> bool {
+    let digits = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit())
+        && matches!(&word[digits.len()..], "st" | "nd" | "rd" | "th")
+}
+
+/// A house number opening a street address (`201 W 11th St`, `2221 15th St`,
+/// `5800 Bristol Pkwy`): a receipt's delivery address, not its order number.
+fn opens_street_address(tokens: &[&str], index: usize) -> bool {
+    let number = trim_token(tokens[index]);
+    if number.is_empty() || number.len() > 6 || !number.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let word = |offset: usize| tokens.get(index + offset).map(|token| bare_word(token));
+    word(1).is_some_and(|next| DIRECTIONS.contains(&next.as_str()) || is_ordinal(&next))
+        || word(2).is_some_and(|suffix| ADDRESS_WORDS.contains(&suffix.as_str()))
+}
+
+/// A CSS color leaked into the text (`color: #c5c5c5;`, `solid #FF9900;`,
+/// `#d6001a;`). `ref #1234;` in prose stays an identifier.
+fn is_css_color(token: &str, value: &str, previous: Option<&str>) -> bool {
+    let property = |word: &str| {
+        let word = bare_word(word);
+        word.ends_with("color")
+            || word.starts_with("background")
+            || word.starts_with("border")
+            || matches!(word.as_str(), "fill" | "stroke" | "outline")
+    };
+    matches!(value.len(), 3 | 4 | 6 | 8)
+        && value.chars().all(|c| c.is_ascii_hexdigit())
+        && ((token.ends_with(';') && value.chars().any(|c| c.is_ascii_alphabetic()))
+            || previous.is_some_and(|previous| {
+                (previous.ends_with(':') && property(previous))
+                    || matches!(
+                        bare_word(previous).as_str(),
+                        "solid" | "dashed" | "dotted" | "double"
+                    )
+            }))
+}
+
+/// A calendar date (`1/4`, `03/04/2014`, `2026-11-14`), never an order.
+fn is_date(value: &str) -> bool {
+    let parts: Vec<&str> = value.split(['/', '-']).collect();
+    (2..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| matches!(part.len(), 1 | 2 | 4) && part.chars().all(|c| c.is_ascii_digit()))
+        && parts.iter().filter(|part| part.len() == 4).count() <= 1
+}
+
 /// Identifiers a keyword introduces (`Order #A-123`, `Invoice no. 42`,
 /// `order:123`) and bare `#`-prefixed identifiers with three or more digits.
+/// Street and unit numbers of an address, CSS colors and dates are not
+/// identifiers, whatever word precedes them.
 fn identifiers(text: &str) -> Vec<&str> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let mut found = Vec::new();
@@ -672,7 +781,13 @@ fn identifiers(text: &str) -> Vec<&str> {
         let lower = token.to_lowercase();
         if let Some(rest) = token.strip_prefix('#') {
             let rest = trim_token(rest);
-            if is_identifier(rest) && rest.chars().filter(char::is_ascii_digit).count() >= 3 {
+            let previous = index.checked_sub(1).map(|at| tokens[at]);
+            if is_identifier(rest)
+                && rest.chars().filter(char::is_ascii_digit).count() >= 3
+                && !is_date(rest)
+                && !is_css_color(token, rest, previous)
+                && !previous.is_some_and(|word| ADDRESS_WORDS.contains(&bare_word(word).as_str()))
+            {
                 found.push(rest);
                 continue;
             }
@@ -686,20 +801,21 @@ fn identifiers(text: &str) -> Vec<&str> {
         // `order#123` / `order:123` in one token.
         let attached = trim_token(token.get(keyword.len()..).unwrap_or_default());
         if is_identifier(attached) {
-            found.push(attached);
+            if !is_date(attached) {
+                found.push(attached);
+            }
             continue;
         }
         if trim_token(&lower) != *keyword {
             continue;
         }
-        let candidate = tokens
-            .iter()
-            .skip(index + 1)
-            .take(4)
-            .map(|next| trim_token(next))
-            .find(|next| !ID_CONNECTORS.contains(&next.to_lowercase().as_str()));
-        if let Some(candidate) = candidate.filter(|candidate| is_identifier(candidate)) {
-            found.push(candidate);
+        let candidate = (index + 1..tokens.len().min(index + 5))
+            .find(|&at| !ID_CONNECTORS.contains(&bare_word(tokens[at]).as_str()));
+        if let Some(at) = candidate {
+            let value = trim_token(tokens[at]);
+            if is_identifier(value) && !is_date(value) && !opens_street_address(&tokens, at) {
+                found.push(value);
+            }
         }
     }
     found
@@ -1458,6 +1574,40 @@ mod tests {
         assert_eq!(found.omitted, 6);
         assert!(!found.cues.iter().any(|cue| cue == "SYN-40217"));
         assert_eq!(purchase_cues("Bowl 1 $24.00").omitted, 0);
+    }
+
+    #[test]
+    fn reads_no_order_from_addresses_colors_or_dates() {
+        let ids = |text: &str| {
+            identifiers(text)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        for text in [
+            "Sample Pet Shop Total: $29.91 Your receipt 201 W 11th St, Sampletown, NY 10014",
+            "Your receipt 2221 15th St, Sampletown, CA 94114",
+            "Receipt 5800 SAMPLE PKWY SAMPLETOWN CA 90230",
+            "Synthetic Co 440 N Sample Ave #3955 Sampletown, CA 91723",
+            "CUSTOMER COPY 200 Sample Ave, Suite #205 Sampletown, CA",
+            "110 Sample Street, #6012, New York, NY 10005",
+            "a:visited { color: #d6001a; } .header a { color: #c5c5c5; }",
+            "border-bottom: 6px solid #FF9900; height: 0px",
+            "Reservation 03/04/2014 confirmed",
+            "Order #1/4",
+        ] {
+            assert_eq!(ids(text), Vec::<String>::new(), "{text}");
+        }
+        for (text, expected) in [
+            ("Order #4220 confirmed", vec!["4220", "4220"]),
+            ("Invoice number 851 TRACK SHIPMENT", vec!["851"]),
+            ("Confirmation: BD8DF4 Check-In", vec!["BD8DF4"]),
+            ("Order 12345 shipped to St. Louis", vec!["12345"]),
+            ("Order no. 113-6447960-2837002", vec!["113-6447960-2837002"]),
+            ("Genius record #E79358 Sample Store", vec!["E79358"]),
+        ] {
+            assert_eq!(ids(text), expected, "{text}");
+        }
     }
 
     #[test]
