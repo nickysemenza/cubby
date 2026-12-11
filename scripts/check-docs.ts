@@ -14,6 +14,7 @@ const files = (patterns: string[]) =>
 
 const wordBudgets = new Map(
   Object.entries({
+    ".agents/skills/audit-ledger-data/SKILL.md": 650,
     ".agents/skills/cubby-meal-logging/SKILL.md": 550,
     ".agents/skills/cubby-triage/SKILL.md": 750,
     ".agents/skills/diagnose-silent-feed/SKILL.md": 240,
