@@ -123,7 +123,7 @@ export function createNativeE2ERun(
                   const watchdog = spawn(
                     process.execPath,
                     [
-                      path.join(webRoot, "tooling/e2e/e2e-db-watchdog.mjs"),
+                      path.join(webRoot, "tooling/e2e/e2e-db-watchdog.ts"),
                       adminURL,
                       databaseName,
                       String(process.pid),

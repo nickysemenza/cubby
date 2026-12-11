@@ -9,7 +9,7 @@
       "entry": [
         "neon.ts!",
         // Invoked by .husky/commit-msg and .husky/pre-push.
-        "scripts/check-public-shortcodes.mjs"
+        "scripts/check-public-shortcodes.ts"
       ],
       "project": [
         "**/*.{ts,mts,js,mjs}",
@@ -56,7 +56,7 @@
         "tooling/dev/corpus-template.ts!",
         "tooling/dev/preview/main.tsx!",
         "tooling/dev/worker.ts!",
-        "tooling/e2e/e2e-db-watchdog.mjs!",
+        "tooling/e2e/e2e-db-watchdog.ts!",
         "tooling/local-providers/local-offline-peers.ts!",
         "tooling/native/mac-import-e2e.ts!",
         "tooling/test/integration-teardown.ts!",

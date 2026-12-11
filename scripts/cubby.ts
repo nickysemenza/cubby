@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
 import { once } from "node:events";
+import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -20,24 +19,44 @@ Batch input: one {"tool":"...","action":"...","input":{},"id":"optional"}
 object per line. Output is ordered, one {id,result} or {id,error} per line.`;
 
 const protocolVersion = "2026-07-28";
-const isObject = (value) =>
+
+type JsonObject = Record<string, unknown>;
+type AuthHeaders = Record<string, string>;
+
+const isObject = (value: unknown): value is JsonObject =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-async function readStdin() {
+async function readStdin(): Promise<string> {
   process.stdin.setEncoding("utf8");
   let text = "";
-  for await (const chunk of process.stdin) text += chunk;
+  for await (const chunk of process.stdin) text += String(chunk);
   return text;
 }
 
 class CallError extends Error {
-  constructor(message, detail) {
+  detail: unknown;
+  constructor(message: string, detail: unknown) {
     super(message);
     this.detail = detail;
   }
 }
 
-async function callTool(endpoint, auth, { tool, action, input }, id) {
+function findTextContent(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  for (const item of content) {
+    if (isObject(item) && item.type === "text" && typeof item.text === "string")
+      return item.text;
+  }
+  return undefined;
+}
+
+async function callTool(
+  endpoint: URL,
+  auth: AuthHeaders,
+  call: { tool: unknown; action: unknown; input: unknown },
+  id: string | number,
+): Promise<unknown> {
+  const { tool, action, input } = call;
   if (
     typeof tool !== "string" ||
     !/^[a-zA-Z0-9_.-]+$/u.test(tool) ||
@@ -78,16 +97,26 @@ async function callTool(endpoint, auth, { tool, action, input }, id) {
       },
     }),
   });
-  const rpc = await response.json().catch(() => null);
-  if (rpc?.error)
-    throw new CallError(rpc.error.message ?? "MCP request failed", rpc.error);
+  const rpc: unknown = await response.json().catch(() => null);
+  if (isObject(rpc) && isObject(rpc.error)) {
+    const message =
+      typeof rpc.error.message === "string"
+        ? rpc.error.message
+        : "MCP request failed";
+    throw new CallError(message, rpc.error);
+  }
   if (!response.ok)
     throw new Error(`MCP request failed (HTTP ${response.status})`);
-  if (rpc?.jsonrpc !== "2.0" || rpc.id !== id || !isObject(rpc.result))
+  if (
+    !isObject(rpc) ||
+    rpc.jsonrpc !== "2.0" ||
+    rpc.id !== id ||
+    !isObject(rpc.result)
+  )
     throw new Error("Invalid MCP response");
   const { result } = rpc;
   if (result.isError) {
-    const message = result.content?.find((item) => item.type === "text")?.text;
+    const message = findTextContent(result.content);
     throw new CallError(
       message ?? "MCP tool failed",
       result.structuredContent ?? result,
@@ -96,35 +125,53 @@ async function callTool(endpoint, auth, { tool, action, input }, id) {
   return result.structuredContent ?? result;
 }
 
-function errorOutput(error) {
-  return { message: error.message, detail: error.detail };
+function errorOutput(error: unknown): { message: string; detail?: unknown } {
+  if (error instanceof CallError)
+    return { message: error.message, detail: error.detail };
+  if (error instanceof Error) return { message: error.message };
+  return { message: String(error) };
 }
 
-async function callBatch(endpoint, auth, { concurrency = "4", file }) {
-  const limit = Number(concurrency);
+async function callBatch(
+  endpoint: URL,
+  auth: AuthHeaders,
+  options: { concurrency?: string; file?: string },
+): Promise<void> {
+  const limit = Number(options.concurrency ?? "4");
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new Error("--concurrency must be a positive integer");
   const text =
-    file === undefined ? await readStdin() : await readFile(file, "utf8");
+    options.file === undefined
+      ? await readStdin()
+      : await readFile(options.file, "utf8");
   const lines = text.split(/\r?\n/u).filter((line) => line.trim());
-  const results = Array.from({ length: lines.length });
+  const results: Array<Record<string, unknown>> = Array.from({
+    length: lines.length,
+  });
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(limit, lines.length) }, async () => {
       while (next < lines.length) {
         const index = next++;
-        let id = index;
+        const line = lines[index];
+        if (line === undefined) break;
+        let id: string | number = index;
         try {
-          const item = JSON.parse(lines[index]);
+          const item: unknown = JSON.parse(line);
           if (!isObject(item)) throw new Error("Expected an NDJSON object");
-          if (typeof item.id === "string" || Number.isFinite(item.id))
+          if (typeof item.id === "string") id = item.id;
+          else if (typeof item.id === "number" && Number.isFinite(item.id))
             id = item.id;
           results[index] = {
             id,
             result: await callTool(
               endpoint,
               auth,
-              { ...item, input: item.input ?? {} },
+              {
+                tool: item.tool,
+                action: item.action,
+                input: item.input ?? {},
+              },
               id,
             ),
           };
@@ -138,7 +185,7 @@ async function callBatch(endpoint, auth, { concurrency = "4", file }) {
   for (const result of results) console.log(JSON.stringify(result));
 }
 
-async function main([command, ...args]) {
+async function main([command, ...args]: string[]): Promise<void> {
   if (!command || command === "--help" || command === "help") {
     console.log(usage);
     return;
@@ -154,7 +201,7 @@ async function main([command, ...args]) {
       stdio: "inherit",
     });
     const [code] = await once(child, "exit");
-    process.exitCode = code ?? 1;
+    process.exitCode = typeof code === "number" ? code : 1;
     return;
   }
   if (command === "upload") {
@@ -164,12 +211,13 @@ async function main([command, ...args]) {
       allowPositionals: true,
     });
     const [file] = positionals;
-    if (positionals.length !== 1 || !values.url)
+    if (positionals.length !== 1 || !file || !values.url)
       throw new Error(
         "Usage: cubby upload <filePath> --url <presignedPutUrl> [--content-type MIME]",
       );
     const info = await stat(file);
     if (!info.isFile()) throw new Error("Upload path must be a file");
+    const bytes = info.size === 0 ? new Uint8Array(0) : await readFile(file);
     const response = await fetch(values.url, {
       method: "PUT",
       redirect: "error",
@@ -179,8 +227,7 @@ async function main([command, ...args]) {
           "Content-Type": values["content-type"],
         }),
       },
-      body: info.size === 0 ? new Uint8Array(0) : createReadStream(file),
-      duplex: "half",
+      body: bytes,
     });
     await response.body?.cancel();
     if (!response.ok)
@@ -207,9 +254,11 @@ async function main([command, ...args]) {
   );
   const token = values.token ?? process.env.CUBBY_TOKEN;
   const apiKey = process.env.CUBBY_API_KEY;
-  const auth = token
+  const auth: AuthHeaders | undefined = token
     ? { Authorization: `Bearer ${token}` }
-    : apiKey && { "x-api-key": apiKey };
+    : apiKey
+      ? { "x-api-key": apiKey }
+      : undefined;
   if (!auth)
     throw new Error("Supply a Cubby OAuth token with --token or CUBBY_TOKEN");
   if (values.batch) {
@@ -229,12 +278,12 @@ async function main([command, ...args]) {
     raw === "-" || (raw === undefined && !process.stdin.isTTY)
       ? await readStdin()
       : raw;
-  const input = text?.trim() ? JSON.parse(text) : {};
+  const input: unknown = text?.trim() ? JSON.parse(text) : {};
   const result = await callTool(endpoint, auth, { tool, action, input }, 0);
   console.log(JSON.stringify(result, null, 2));
 }
 
-main(process.argv.slice(2)).catch((error) => {
+main(process.argv.slice(2)).catch((error: unknown) => {
   console.error(JSON.stringify({ error: errorOutput(error) }));
   process.exitCode = 1;
 });

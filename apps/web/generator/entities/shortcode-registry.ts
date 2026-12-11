@@ -173,7 +173,7 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
           "shortcode-registry.gen.ts",
           tsModule({
             imports: [
-              { from: "../record", typeOnly: true, names: ["RecordKey"] },
+              { from: "../record.ts", typeOnly: true, names: ["RecordKey"] },
             ],
             consts: [
               { name: "ENTITY_KEYS", value: entityKeys },
