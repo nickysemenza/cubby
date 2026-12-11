@@ -6,7 +6,11 @@
   // fixtures), dist/, coverage/ and artifacts/.
   "workspaces": {
     ".": {
-      "entry": ["neon.ts!"],
+      "entry": [
+        "neon.ts!",
+        // Invoked by .husky/commit-msg and .husky/pre-push.
+        "scripts/check-public-shortcodes.mjs"
+      ],
       "project": [
         "**/*.{ts,mts,js,mjs}",
         "!**/{.*,dist,coverage,artifacts,DerivedData,SourcePackages}/**"

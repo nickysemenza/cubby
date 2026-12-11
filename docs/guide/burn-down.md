@@ -1,6 +1,6 @@
 # Work a selection with a Member session
 
-Open a record or discover a cause through `machinery_read.gaps`. Select the
+Open a record or discover a cause through each entity's `research-queue` saved view (`entity_read.list`) or `machinery_read.needs_you`. Select the
 records and start a Member session with `run.member_session_start`. Open its
 Run in the signed-in client. The assignment protects those records and links
 verified outcomes to the session.

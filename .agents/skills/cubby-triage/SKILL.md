@@ -1,7 +1,6 @@
 ---
 name: cubby-triage
 description: Run the weekly Cubby ops triage covering Sentry root-cause grouping, live production sanity checks, and Work queue burn-down.
-disable-model-invocation: true
 ---
 
 # Cubby weekly triage
@@ -18,7 +17,7 @@ Run this read-only weekly operations loop against live Cubby before proposing fi
    gh issue list --state open --limit 30
    ```
 
-3. If `clock.quietHoursActive` is `true` (23:00 to 07:00 Pacific, when Neon sleeps), skip direct Neon SQL checks unless investigating an active outage and note the skip in the report.
+3. If `clock.quietHoursActive` is `true` (23:00 to 07:00 Pacific, when unattended crons pause so Neon sleeps), skip unsolicited Neon SQL checks during routine sweeps unless investigating an active outage or running work the member explicitly requested now.
 
 ## 2. Sentry triage grouped by root cause
 
@@ -44,7 +43,8 @@ Follow the project IDs and saved views in [docs/runbooks/sentry-triage.md](../..
 Follow [docs/guide/work-queue.md](../../../docs/guide/work-queue.md) and [docs/guide/burn-down.md](../../../docs/guide/burn-down.md).
 
 1. Read current queue counts through `nicky-mcp`:
-   - `cubby_machinery_read`: `needs_you`, `gaps`, `work_flow`, `background_work`, and `scheduler_status`.
+   - `cubby_machinery_read`: `needs_you`, `background_work`, `scheduled_jobs`, and `health_digest`.
+   - `cubby_entity_read`: `list` on `product`, `vendor`, `purchase`, and `expense` with each entity's `research-queue` saved view.
    - `cubby_work`: `retailer_shortlist`.
 2. Classify open items into three buckets:
    - **Stuck background work or failed Runs.** Inspect cause in `cubby_activity_read` (`diagnostics`) and `/system/pipelines`. Retry only after identifying the root cause.
