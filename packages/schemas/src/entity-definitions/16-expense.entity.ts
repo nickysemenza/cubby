@@ -374,9 +374,13 @@ export const { definition, readSchemas } = defineEntityModel({
         {
           id: "unattached",
           label: "Unattached",
-          description: "Expenses with no Purchase attached",
-          // The Purchase column keeps the vendor URL filter despite its new field ID.
-          filters: [{ id: "purchaseId", value: [FILTER_NONE] }],
+          description: "Non-zero expenses with no Purchase attached",
+          // Exclude $0 quantity-only discards and free acquisitions (whose
+          // costSign is null) so the view surfaces only actual unattached spend.
+          filters: [
+            { id: "purchaseId", value: [FILTER_NONE] },
+            { id: "costSign", value: ["positive", "negative"] },
+          ],
         },
         {
           id: "goods-no-product",
