@@ -422,6 +422,14 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     };
   }, [baseOverrides, entity, fields, liveRecipeCost]);
 
+  const stickyShownRef = useRef<{
+    id: string;
+    keys: Set<string>;
+  }>({ id: record.id, keys: new Set() });
+  if (stickyShownRef.current.id !== record.id) {
+    stickyShownRef.current = { id: record.id, keys: new Set() };
+  }
+
   const checks = quality?.checks ?? [];
   const recorded: string[] = [];
   const empty: string[] = [];
@@ -430,11 +438,19 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     const field = model.find((candidate) => candidate.key === key);
     const fieldChecks = fieldQualityChecks(checks, key);
     if (field && !fieldRecorded(entity, record, field)) {
-      if (fieldChecks.length > 0) recorded.push(key);
-      else empty.push(key);
+      if (
+        fieldChecks.length > 0 ||
+        fieldResolutionFor(record, key) !== undefined ||
+        stickyShownRef.current.keys.has(key)
+      ) {
+        recorded.push(key);
+      } else {
+        empty.push(key);
+      }
       continue;
     }
     recorded.push(key);
+    stickyShownRef.current.keys.add(key);
     const reason = unconfirmedReason(record, key, fieldChecks);
     if (reason) unconfirmed.set(key, reason);
   }

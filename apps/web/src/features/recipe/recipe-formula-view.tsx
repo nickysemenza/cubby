@@ -2,6 +2,8 @@ import type {
   IngredientAvailabilityStatus,
   RecipeAvailability,
 } from "@cubby/schemas/availability";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { preferredImageUrl } from "@cubby/schemas/image-summary";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
@@ -10,6 +12,7 @@ import { Fragment, type ReactNode, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
+import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import {
   buildWeightPresentation,
@@ -21,6 +24,7 @@ import {
   collectSubRecipeLinePaths,
 } from "~/lib/recipe-decisions";
 import { UnitSystemSwitch } from "~/ui/data-ink/quantity-display";
+import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -201,7 +205,7 @@ function SpecStrip({
     (entry) => entry.subRecipeMode === "on_hand",
   );
   return (
-    <dl className="grid grid-cols-3 gap-x-4 gap-y-3 border-t-2 border-foreground pt-3 sm:grid-cols-6">
+    <dl className="grid min-w-0 flex-1 grid-cols-3 gap-x-4 gap-y-3 sm:grid-cols-6">
       <SpecFigure label="Yield">
         {scaled.yield?.value ? formatYield(scaled.yield) : "—"}
       </SpecFigure>
@@ -830,9 +834,24 @@ export function RecipeFormulaView({
     pantryById,
   };
 
+  const heroImage =
+    useEntityDisplayImage({ entityKind: "recipe", entityId: recipe.id }) ??
+    fieldValueOf(recipe.fields.displayImages)?.[0];
+
   return (
     <Stack gap="lg">
-      <SpecStrip recipe={recipe} model={model} decisions={decisions} />
+      <div className="flex flex-col gap-4 border-t-2 border-foreground pt-3 sm:flex-row sm:items-start">
+        <SpecStrip recipe={recipe} model={model} decisions={decisions} />
+        {heroImage ? (
+          <Image
+            src={preferredImageUrl(heroImage)}
+            alt={recipe.name}
+            fit="cover"
+            className="rounded-card h-24 w-full shrink-0 sm:h-20 sm:w-28"
+            displayWidth={240}
+          />
+        ) : null}
+      </div>
       <Row
         align="center"
         wrap
