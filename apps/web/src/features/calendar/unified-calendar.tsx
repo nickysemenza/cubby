@@ -346,7 +346,7 @@ function barEndHint(datum: CalendarGridDatum) {
 }
 
 /**
- * A single-day record is a line (two in Week and 2 weeks) in its cell. A
+ * A single-day record is its card in Week and 2 weeks, a line elsewhere. A
  * record crossing days is a tinted bar in its week's lanes, titled in every
  * row it crosses; a bar running on past the row says where it ends, and a
  * short bar's title spills into the free cells after it.

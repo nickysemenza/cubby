@@ -76,12 +76,13 @@ const MIN_FOLD_LINES = 4;
 const FOLD_BOTTOM_GAP = 4;
 
 /**
- * Week and 2 weeks give each record two lines; Week's trailing next week and
- * the folded periods give it one.
+ * Week and 2 weeks draw each record as its full card (up to three lines, a
+ * dashed outline while tentative); Week's trailing next week and the folded
+ * periods give it one line.
  */
 function rowDensity(period: CalendarPeriod, row: number): EventCalendarDensity {
   return period === "fortnight" || (period === "week" && row === 0)
-    ? "brief"
+    ? "card"
     : "line";
 }
 
@@ -222,9 +223,7 @@ function EventCalendarMonthView({
         demands.map((demand, row) => ({
           ...demand,
           recordPx:
-            rowDensity(period, row) === "brief"
-              ? WEEK_ROW.brief
-              : WEEK_ROW.line,
+            rowDensity(period, row) === "card" ? WEEK_ROW.card : WEEK_ROW.line,
         })),
       )
         .map((height) => `minmax(${height}px, auto)`)
@@ -752,7 +751,7 @@ function EventCalendarMonthCell({
           <EventCalendarDropPlaceholder
             color={inlineDrop.color}
             valid={inlineDrop.valid}
-            className={cn("rounded-sm", density === "brief" ? "h-8" : "h-5")}
+            className={cn("rounded-sm", density === "card" ? "h-9" : "h-5")}
           />
         )}
         {showSlot && !loading && slot}

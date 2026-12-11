@@ -130,6 +130,25 @@ function CalendarBeneficiaries({
   );
 }
 
+/**
+ * The picture that leads a record: its own cover when its kind shows one
+ * (a meal, a purchase's product, a parcel's contents), else nothing.
+ */
+function useCalendarItemImage(
+  item: CalendarItem,
+  card: ReturnType<typeof calendarItemPresentation>["card"],
+) {
+  const resolvedImage = useEntityDisplayImage({
+    entityKind: item.kind,
+    entityId: item.id,
+  });
+  return card.image
+    ? (resolvedImage ??
+        fieldValueOf(item.source.fields.displayImages)?.[0] ??
+        null)
+    : null;
+}
+
 function calendarContextLead(
   contextMark: ReturnType<
     typeof calendarItemPresentation
@@ -193,8 +212,15 @@ function CalendarItemGlance({
   brief: boolean;
 }) {
   const today = useHouseholdToday();
-  const { card, event, metadata } = calendarItemPresentation(item, today);
+  const presentation = calendarItemPresentation(item, today);
+  const { card, event, metadata } = presentation;
   const late = today ? calendarItemLateDays(item, today) : null;
+  const image = useCalendarItemImage(item, card);
+  // A grid line has room for one picture: the record's own, else the logo of
+  // whoever carries it (a parcel's carrier), else the kind glyph.
+  const picture =
+    late === null ? (image ?? card.contextMark?.image ?? null) : null;
+  const pictureEntity = image ? presentation.entity : card.contextMark?.entity;
   const Mark = card.mark;
   const done = item.kind === "task" && item.status === "done";
   const MoneyIcon = card.money?.icon;
@@ -231,13 +257,23 @@ function CalendarItemGlance({
       )}
     >
       <span className="flex min-w-0 items-center gap-1 text-xs leading-4">
-        <Mark
-          className="size-3 shrink-0"
-          style={{ color: late !== null ? undefined : event.color }}
-          aria-hidden={card.markLabel ? undefined : true}
-          aria-label={card.markLabel}
-          role={card.markLabel ? "img" : undefined}
-        />
+        {picture && pictureEntity ? (
+          <EntityCover
+            images={[picture]}
+            entity={pictureEntity}
+            size={12}
+            placeholder="none"
+            alt=""
+          />
+        ) : (
+          <Mark
+            className="size-3 shrink-0"
+            style={{ color: late !== null ? undefined : event.color }}
+            aria-hidden={card.markLabel ? undefined : true}
+            aria-label={card.markLabel}
+            role={card.markLabel ? "img" : undefined}
+          />
+        )}
         <span
           className={cn(
             "min-w-0 flex-1 truncate",
@@ -293,17 +329,9 @@ function CalendarItemCard({
   edge: boolean;
 }) {
   const today = useHouseholdToday();
-  const resolvedImage = useEntityDisplayImage({
-    entityKind: item.kind,
-    entityId: item.id,
-  });
   const presentation = calendarItemPresentation(item, today);
   const { card, event } = presentation;
-  const image = card.image
-    ? (resolvedImage ??
-      fieldValueOf(item.source.fields.displayImages)?.[0] ??
-      null)
-    : null;
+  const image = useCalendarItemImage(item, card);
   const Mark = card.mark;
   const mark = image ? (
     <EntityCover
