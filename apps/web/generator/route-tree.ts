@@ -40,8 +40,18 @@ const writeRouterPaths = (webRoot: string) => {
   const paths = [
     ...new Set([...tree.matchAll(/fullPath: '([^']+)'/gu)].map((m) => m[1]!)),
   ].sort();
-  writeFileSync(
-    resolve(webRoot, "src/lib/generated/router-paths.gen.ts"),
-    `// Generated from routeTree.gen.ts by generator/route-tree.ts.\nexport const ROUTER_PATHS = ${JSON.stringify(paths, null, 2)} as const;\n`,
-  );
+  const targetPath = resolve(webRoot, "src/lib/generated/router-paths.gen.ts");
+  const source = `// Generated from routeTree.gen.ts by generator/route-tree.ts.\nexport const ROUTER_PATHS = ${JSON.stringify(paths, null, 2)} as const;\n`;
+  try {
+    if (readFileSync(targetPath, "utf8") === source) return;
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !("code" in error) ||
+      error.code !== "ENOENT"
+    ) {
+      throw error;
+    }
+  }
+  writeFileSync(targetPath, source);
 };

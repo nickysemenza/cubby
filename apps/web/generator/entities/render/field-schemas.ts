@@ -1,7 +1,6 @@
 import { CURRENT_MEMBER_FILTER } from "@cubby/shared/filter";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import { tsModule, tsReference } from "../../artifacts.ts";
-import type { UsedGeneratedImports } from "../../used-imports.ts";
 import { entityContractName } from "../contracts.ts";
 import { EntityDeclarationError, declarationModules } from "../declarations.ts";
 import type {
@@ -219,8 +218,6 @@ const compileDerivedFilterSpec = (
 
 export const renderFieldSchemaArtifacts = (
   entities: readonly CompiledEntity[],
-  usedImports?: UsedGeneratedImports,
-  wrapperContractImports?: ReadonlyMap<string, ReadonlySet<string>>,
 ): EntityArtifacts[] => {
   const fieldByKey = (entity: CompiledEntity, key: string) => {
     const field = entity.fieldModel.fields.find(
@@ -271,30 +268,6 @@ export const renderFieldSchemaArtifacts = (
       ? "mergeAuditFilterFields"
       : "mergeFilterFields";
 
-    const scannedContracts = usedImports?.entityContracts.get(entity.key);
-    const fromWrappers = wrapperContractImports?.get(entity.key);
-    const selfContractRefs = new Set<string>();
-    const contractModule = `@cubby/schemas/entity-contracts/${entity.key}`;
-    for (const ref of [
-      entity.contract?.create,
-      entity.contract?.update,
-      entity.contract?.output,
-      entity.contract?.list,
-      entity.contract?.detail,
-      entity.contract?.mcpOutput,
-      entity.contract?.mcpList,
-      entity.contract?.mcpDetail,
-      entity.filterSchema,
-    ]) {
-      if (ref?.module === contractModule) selfContractRefs.add(ref.export);
-    }
-    const isContractUsed = (symbol: string): boolean =>
-      usedImports === undefined ||
-      scannedContracts === null ||
-      (scannedContracts?.has(symbol) ?? false) ||
-      (fromWrappers?.has(symbol) ?? false) ||
-      selfContractRefs.has(symbol);
-
     const rawSpecs = [
       { val: `${name}RawOut`, type: `${pascal}RawOut`, prop: "output" },
       {
@@ -309,37 +282,18 @@ export const renderFieldSchemaArtifacts = (
       },
     ] as const;
 
-    const contractConsts: Array<{
-      name: string;
-      value: unknown;
-      exported?: boolean;
-    }> = [];
-    const contractTypes: Array<{ name: string; target: string }> = [];
-    for (const spec of rawSpecs) {
-      const wantVal = isContractUsed(spec.val);
-      const wantType = isContractUsed(spec.type);
-      if (wantVal || wantType) {
-        contractConsts.push({
-          name: spec.val,
-          value: tsReference("definition", "readSchemas", spec.prop),
-          ...(wantVal ? {} : { exported: false }),
-        });
-      }
-      if (wantType) {
-        contractTypes.push({
-          name: spec.type,
-          target: `SchemaOutput<typeof ${spec.val}>`,
-        });
-      }
-    }
+    const contractConsts = rawSpecs.map((spec) => ({
+      name: spec.val,
+      value: tsReference("definition", "readSchemas", spec.prop),
+    }));
+    const contractTypes = rawSpecs.map((spec) => ({
+      name: spec.type,
+      target: `SchemaOutput<typeof ${spec.val}>`,
+    }));
 
-    const wantCreate = hasCreate && isContractUsed(`${name}CreateInput`);
-    const wantUpdate = hasUpdate && isContractUsed(`${name}UpdateData`);
-    const wantFilters = isContractUsed(`${name}FilterFields`);
-    const wantWrites = wantCreate || wantUpdate;
-
+    const wantWrites = hasCreate || hasUpdate;
     const contractBindings = [
-      ...(wantCreate
+      ...(hasCreate
         ? [
             {
               name: `${name}CreateInput`,
@@ -348,7 +302,7 @@ export const renderFieldSchemaArtifacts = (
             },
           ]
         : []),
-      ...(wantUpdate
+      ...(hasUpdate
         ? [
             {
               name: `${name}UpdateData`,
@@ -357,87 +311,51 @@ export const renderFieldSchemaArtifacts = (
             },
           ]
         : []),
-      ...(wantFilters
-        ? [
-            {
-              name: `${name}FilterFields`,
-              factory: mergeFactory,
-              args: [
-                tsReference("relatedFilterFieldsByEntity", entity.key),
-                tsReference(`${prefix}FilterFields`),
-              ],
-            },
-          ]
-        : []),
+      {
+        name: `${name}FilterFields`,
+        factory: mergeFactory,
+        args: [
+          tsReference("relatedFilterFieldsByEntity", entity.key),
+          tsReference(`${prefix}FilterFields`),
+        ],
+      },
     ];
 
-    const helperNames = [
-      ...(wantFilters ? [mergeFactory] : []),
-      ...(wantWrites ? ["objectSchema"] : []),
-    ];
+    const helperNames = [mergeFactory, ...(wantWrites ? ["objectSchema"] : [])];
     const fieldSchemaImportNames = [
-      ...(wantFilters ? [`${prefix}FilterFields`] : []),
+      `${prefix}FilterFields`,
       ...(wantWrites ? [`${prefix}FieldSchemas`] : []),
     ];
 
-    const contractArtifacts: EntityArtifacts[] =
-      contractConsts.length > 0 ||
-      contractBindings.length > 0 ||
-      contractTypes.length > 0
-        ? [
-            {
-              relativePath: `packages/schemas/src/generated/entity-contracts.${entity.key}.gen.ts`,
-              source: tsModule({
-                imports: [
-                  ...(contractConsts.length > 0
-                    ? [{ from: declaration.path, default: "definition" }]
-                    : []),
-                  ...(helperNames.length > 0
-                    ? [
-                        {
-                          from: "../entity-contract-helpers",
-                          names: helperNames,
-                        },
-                      ]
-                    : []),
-                  ...(contractTypes.length > 0
-                    ? [
-                        {
-                          from: "../entity-contract-helpers",
-                          typeOnly: true,
-                          names: ["SchemaOutput"],
-                        },
-                      ]
-                    : []),
-                  ...(fieldSchemaImportNames.length > 0
-                    ? [
-                        {
-                          from: `./entity-field-schemas.${entity.key}.gen`,
-                          names: fieldSchemaImportNames,
-                        },
-                      ]
-                    : []),
-                  ...(wantFilters
-                    ? [
-                        {
-                          from: "./related-view-filters.gen",
-                          names: ["relatedFilterFieldsByEntity"],
-                        },
-                      ]
-                    : []),
-                ],
-                consts: contractConsts,
-                bindings: contractBindings,
-                types: contractTypes,
-              }),
-            },
-          ]
-        : [];
-
-    const emitFieldFilterFields = wantFilters || entity.contract !== null;
-
     return [
-      ...contractArtifacts,
+      {
+        relativePath: `packages/schemas/src/generated/entity-contracts.${entity.key}.gen.ts`,
+        source: tsModule({
+          imports: [
+            { from: declaration.path, default: "definition" },
+            {
+              from: "../entity-contract-helpers",
+              names: helperNames,
+            },
+            {
+              from: "../entity-contract-helpers",
+              typeOnly: true,
+              names: ["SchemaOutput"],
+            },
+            {
+              from: `./entity-field-schemas.${entity.key}.gen`,
+              names: fieldSchemaImportNames,
+            },
+            {
+              from: "./related-view-filters.gen",
+              names: ["relatedFilterFieldsByEntity"],
+            },
+          ],
+          consts: contractConsts,
+          bindings: contractBindings,
+          types: contractTypes,
+        }),
+      },
       {
         relativePath: `packages/schemas/src/generated/entity-field-schemas.${entity.key}.gen.ts`,
         source: tsModule({
@@ -447,43 +365,33 @@ export const renderFieldSchemaArtifacts = (
               from: "../entity-definitions/definition",
               names: ["fieldSchemasOf"],
             },
-            ...(emitFieldFilterFields
-              ? [
-                  {
-                    from: "../entity-contract-helpers",
-                    names: ["compileDerivedFilterFields"],
-                  },
-                  ...filterFields.imports,
-                ]
-              : []),
+            {
+              from: "../entity-contract-helpers",
+              names: ["compileDerivedFilterFields"],
+            },
+            ...filterFields.imports,
           ],
-          consts: emitFieldFilterFields
-            ? [
-                {
-                  name: "filterFieldSpec",
-                  exported: false,
-                  value: filterFields.spec,
-                },
-              ]
-            : [],
+          consts: [
+            {
+              name: "filterFieldSpec",
+              exported: false,
+              value: filterFields.spec,
+            },
+          ],
           bindings: [
             {
               name: `${prefix}FieldSchemas`,
               factory: "fieldSchemasOf",
               args: [tsReference("definition")],
             },
-            ...(emitFieldFilterFields
-              ? [
-                  {
-                    name: `${prefix}FilterFields`,
-                    factory: "compileDerivedFilterFields",
-                    args: [
-                      tsReference(`${prefix}FieldSchemas`),
-                      tsReference("filterFieldSpec"),
-                    ],
-                  },
-                ]
-              : []),
+            {
+              name: `${prefix}FilterFields`,
+              factory: "compileDerivedFilterFields",
+              args: [
+                tsReference(`${prefix}FieldSchemas`),
+                tsReference("filterFieldSpec"),
+              ],
+            },
           ],
           exports: declaration.enumExports.length
             ? [{ from: declaration.path, names: declaration.enumExports }]

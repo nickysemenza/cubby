@@ -330,6 +330,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     );
   const build = step("pnpm", ["--dir", profile.webRoot, "run", "build:cf"], {
     CUBBY_DEV_PREVIEW_BUILD: "true",
+    CUBBY_VITE_ENSURED: "1",
   });
   /** One runtime launch through its exit; true when a startup port collision needs another. */
   const launch = (attempt: number) =>
@@ -352,6 +353,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
             env: {
               ...devProcessEnvironment(profile),
               CUBBY_DEV_SUPERVISOR_PID: String(process.pid),
+              CUBBY_VITE_ENSURED: "1",
             },
             stdio: ["ignore", "pipe", "pipe"],
             onSpawn: (child) => {

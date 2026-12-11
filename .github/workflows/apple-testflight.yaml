@@ -123,7 +123,7 @@ jobs:
           postinstall-generate: "false"
       - name: Generate Apple inputs
         if: steps.gate.outputs.publish == 'true'
-        run: pnpm generate:if-stale
+        run: pnpm generate
       - name: Upload Apple generated inputs
         if: steps.gate.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

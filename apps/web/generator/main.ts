@@ -1,6 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import type {
   CompiledEntity,
   EntityArtifacts,
@@ -11,13 +10,8 @@ import {
   writeArtifacts,
 } from "./artifacts.ts";
 import { EntityDeclarationError } from "./entities/source.ts";
-import {
-  canSkipGeneration,
-  computeGeneratorInputDigest,
-  GENERATOR_INPUT_DIGEST_PATH,
-} from "./input-digest.ts";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const ROOT = resolve(import.meta.dirname, "..", "..", "..");
 
 const validateConnectedViews = async (entities: readonly CompiledEntity[]) => {
   const { z } = await import("zod");
@@ -87,15 +81,6 @@ const main = async () => {
     throw new EntityDeclarationError(
       `Unknown arguments: ${unknownArguments.join(", ")}.`,
     );
-  }
-
-  const inputDigest = computeGeneratorInputDigest(ROOT);
-  if (
-    process.env.CUBBY_FORCE_GENERATE !== "1" &&
-    canSkipGeneration(ROOT, inputDigest)
-  ) {
-    console.log("Generated artifacts are unchanged (fast path).");
-    return;
   }
 
   const { getTableName, is } = await import("drizzle-orm");
@@ -234,12 +219,6 @@ const main = async () => {
     `${JSON.stringify(written.map(({ relativePath }) => relativePath).sort(), null, 2)}\n`,
   );
   await writeRouteTree(ROOT);
-  const digestPath = resolve(ROOT, GENERATOR_INPUT_DIGEST_PATH);
-  await mkdir(dirname(digestPath), { recursive: true });
-  await writeFile(
-    digestPath,
-    `${JSON.stringify({ digest: inputDigest }, null, 2)}\n`,
-  );
   console.log(
     changed.length === 0 && removed.length === 0
       ? "Generated artifacts are unchanged."
