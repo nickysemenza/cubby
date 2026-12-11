@@ -70,28 +70,45 @@ struct CalendarShadeBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: CubbyTokens.Space.md) {
-            Picker("Shade", selection: $shade) {
-                ForEach(CalendarShade.allCases) { Text($0.title).tag($0) }
+        // Beside the picker when it fits (iPad, Mac); under it on iPhone, never squeezed.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: CubbyTokens.Space.md) {
+                picker
+                legend
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            if shade != .events {
-                HStack(spacing: 3) {
-                    Text("Less").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
-                    ForEach(1...CubbyTokens.heatStepCount, id: \.self) { step in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(
-                                shade.color.opacity(
-                                    CubbyTokens.heatFraction(step: step, colorScheme: colorScheme))
-                            )
-                            .frame(width: 12, height: 12)
-                    }
-                    Text("More").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
+            VStack(spacing: CubbyTokens.Space.xs) {
+                picker
+                legend
+            }
+        }
+    }
+
+    private var picker: some View {
+        Picker("Shade", selection: $shade) {
+            ForEach(CalendarShade.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var legend: some View {
+        if shade != .events {
+            HStack(spacing: 3) {
+                Text("Less").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
+                ForEach(1...CubbyTokens.heatStepCount, id: \.self) { step in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(
+                            shade.color.opacity(
+                                CubbyTokens.heatFraction(step: step, colorScheme: colorScheme))
+                        )
+                        .frame(width: 12, height: 12)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Legend: lighter is less \(shade.title.lowercased()), darker is more")
+                Text("More").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Legend: lighter is less \(shade.title.lowercased()), darker is more")
         }
     }
 }
@@ -247,7 +264,9 @@ struct CalendarMiniYear: View {
         let heat = CalendarHeat(shade: shade == .events ? .busyness : shade, window: window, range: range)
         let months = (0..<12).map { CalendarDays.addMonths(range.start, $0) }
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: cell * 7 + 24), spacing: CubbyTokens.Space.lg)],
+            columns: [
+                GridItem(.adaptive(minimum: cell * 7 + 24), spacing: CubbyTokens.Space.lg, alignment: .topLeading)
+            ],
             spacing: CubbyTokens.Space.lg
         ) {
             ForEach(months, id: \.self) { month in
@@ -257,6 +276,7 @@ struct CalendarMiniYear: View {
                     miniMonth(month, heat: heat)
                 }
                 .buttonStyle(.plain)
+                .id(month)
                 .accessibilityLabel(accessibilityLabel(month))
                 .accessibilityHint("Opens the month")
             }
@@ -282,6 +302,7 @@ struct CalendarMiniYear: View {
             }
         }
         .padding(CubbyTokens.Space.xs)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .frame(minHeight: CubbyTokens.touchTarget)
     }
@@ -302,7 +323,9 @@ struct CalendarMiniYear: View {
                     RoundedRectangle(cornerRadius: 2).strokeBorder(CubbyTokens.urgency, lineWidth: 1.5)
                 }
             }
-            .frame(width: cell, height: cell)
+            // Cells share the column's width (at least `cell`), so two mini-months fill an iPhone row.
+            .frame(minWidth: cell, maxWidth: cell * 2)
+            .aspectRatio(1, contentMode: .fit)
     }
 
     private func accessibilityLabel(_ month: EpochDay) -> String {

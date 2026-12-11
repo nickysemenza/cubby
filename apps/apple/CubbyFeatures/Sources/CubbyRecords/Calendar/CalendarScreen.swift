@@ -196,7 +196,17 @@ private struct CalendarContent: View {
                             detail = .range(range)
                         })
                 } else {
-                    ScrollView { CalendarMiniYear(model: model, window: window, shade: shade).padding() }
+                    // The year looks back: open on the selected (or current) month, not January.
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            CalendarMiniYear(model: model, window: window, shade: shade)
+                                .padding(CubbyTokens.Space.md)
+                        }
+                        .onAppear {
+                            let day = model.selectedDay ?? model.today
+                            proxy.scrollTo(CalendarDays.startOfMonth(day), anchor: .center)
+                        }
+                    }
                 }
             }
         } else if typeSize.isAccessibilitySize {
@@ -262,6 +272,10 @@ private struct CalendarContent: View {
                 .presentationDetents([Self.peekDetent, .medium, .large], selection: $detent)
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                 .presentationDragIndicator(.visible)
+                // A record drilled inside the sheet needs the room: rise to large on push.
+                .onChange(of: detailPath.count) { old, new in
+                    if new > old { detent = .large }
+                }
                 #if os(macOS)
                     .frame(minWidth: 420, minHeight: 520)
                 #endif
@@ -442,9 +456,13 @@ private struct CalendarHeader: View {
         let totals = window.totals(range)
         var parts = ["\(CalendarStyle.money(totals.actualSpend)) spent"]
         if totals.plannedSpend > 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
-        if model.showsDinners {
+        // Dinners x/n plans ahead (Week → Month); the long periods look back, so they count meals instead.
+        let looksBack = [.quarter, .halfYear, .year].contains(model.period)
+        if model.showsDinners && !looksBack {
             parts.append("Dinners \(totals.dinnerDays)/\(range.count)")
             if totals.unslottedMealCount > 0 { parts.append("\(totals.unslottedMealCount) unslotted") }
+        } else if model.showsDinners && totals.mealCount > 0 {
+            parts.append(totals.mealCount == 1 ? "1 meal" : "\(totals.mealCount) meals")
         }
         if totals.openTaskCount > 0 {
             parts.append(totals.openTaskCount == 1 ? "1 open task" : "\(totals.openTaskCount) open tasks")

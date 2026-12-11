@@ -88,7 +88,7 @@ struct CalendarDayContent: View {
         if summary.actualSpend != 0 { facts.append("\(CalendarStyle.money(summary.actualSpend)) spent") }
         if summary.plannedSpend != 0 { facts.append("\(CalendarStyle.money(summary.plannedSpend)) planned") }
         if summary.mealCount > 0, let kcal = summary.mealKcal {
-            facts.append(ValueFormat.compactEstimate(kcal, unit: .kcal))
+            facts.append(ValueFormat.estimate(kcal, measure: .kcal, unit: "kcal"))
         }
         if summary.openTaskCount > 0 {
             facts.append(summary.openTaskCount == 1 ? "1 open task" : "\(summary.openTaskCount) open tasks")
@@ -111,7 +111,7 @@ struct CalendarDayContent: View {
             Group(id: "task", title: "Tasks", entries: of([.task]), trailing: count(of([.task]))),
             Group(
                 id: "meal", title: "Meals", entries: of([.meal]),
-                trailing: summary.mealKcal.map { ValueFormat.compactEstimate($0, unit: .kcal) }),
+                trailing: summary.mealKcal.map { ValueFormat.estimate($0, measure: .kcal, unit: "kcal") }),
             Group(
                 id: "money", title: "Spending", entries: money,
                 trailing: money.isEmpty ? nil : CalendarStyle.money(spent)),
@@ -220,12 +220,23 @@ struct CalendarDetailStack: View {
                 RouteDestinationView(route: route)
                     .toolbar {
                         if case .entityDetail(let key, let id) = route {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button("Open full record", systemImage: "arrow.up.forward.square") {
-                                    onOpenFull(RecordSelection(key: key, id: id))
+                            // The card and the iPhone sheet are too narrow for a fourth bar button beside the
+                            // record's own lens picker, Share, More and Edit, so ↗ rides the bottom bar on iOS.
+                            #if os(iOS)
+                                ToolbarItem(placement: .bottomBar) {
+                                    Button("Open full record", systemImage: "arrow.up.forward.square") {
+                                        onOpenFull(RecordSelection(key: key, id: id))
+                                    }
+                                    .labelStyle(.titleAndIcon)
                                 }
-                                .help("Open the full record")
-                            }
+                            #else
+                                ToolbarItem(placement: .primaryAction) {
+                                    Button("Open full record", systemImage: "arrow.up.forward.square") {
+                                        onOpenFull(RecordSelection(key: key, id: id))
+                                    }
+                                    .help("Open the full record")
+                                }
+                            #endif
                             #if os(macOS)
                                 ToolbarItem(placement: .primaryAction) {
                                     Button("Open in New Window", systemImage: "macwindow.badge.plus") {
