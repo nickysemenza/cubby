@@ -1,9 +1,10 @@
-import { buildActorContext } from "@cubby/schemas/context";
+import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
   type LedgerPartyId,
   type UserId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
@@ -23,6 +24,7 @@ import {
   toastPurchaseLines,
   verifyCentConservation,
 } from "~/server/domains/message-intake/repo/toast-receipt-parser";
+import { toastVendorsHoldingCharge } from "~/server/domains/message-intake/repo/toast-vendor-match";
 import {
   extractToastReceiptWithLlm,
   type MessageIntakeExtractors,
@@ -38,6 +40,7 @@ import {
   readVendorById,
   resolveVendorNames,
   updateVendor,
+  vendorIdentityMatches,
 } from "~/server/domains/vendor/repo/vendor";
 import { AppError } from "~/server/errors/app-error";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -128,25 +131,24 @@ export async function importToastReceipt(
       summary: `${receipt.restaurantName} receipt does not add up.`,
     };
 
-  let vendorId;
-  try {
-    vendorId = await findOrCreateVendor(db, receipt.restaurantName, {
-      website: null,
-      actor,
-    });
-  } catch (error) {
-    if (!(error instanceof AppError)) throw error;
-    const [resolved] = await resolveVendorNames(db, [receipt.restaurantName]);
+  const orderedAt =
+    receipt.orderDate ?? householdLocalDate(new Date(source.receivedAt));
+  const resolved = await resolveToastVendor(db, receipt.restaurantName, {
+    orderedAt,
+    paidCents: conserved.totalCents,
+    actor,
+  });
+  if (resolved.kind === "ambiguous")
     return {
       status: "unmatched",
       parserStage,
-      candidates: (resolved?.candidates ?? []).map((candidate) => ({
+      candidates: resolved.candidates.map((id) => ({
         entity: "vendor" as const,
-        id: candidate.id,
+        id,
       })),
       summary: `"${receipt.restaurantName}" matches several Vendors; not guessing.`,
     };
-  }
+  const vendorId = resolved.id;
   const vendorRow = await readVendorById(db, vendorId);
   const vendorCode = parseShortcodeFor("vendor", vendorRow.id);
   const statementLabel = `TST* ${receipt.restaurantName}`;
@@ -186,8 +188,6 @@ export async function importToastReceipt(
     source.ledgerPartyId,
   ) as LedgerPartyId;
   const orderLocator = link.token.slice(0, 128);
-  const orderedAt =
-    receipt.orderDate ?? householdLocalDate(new Date(source.receivedAt));
   await ingestRetailerCapture(
     db,
     actor,
@@ -282,4 +282,58 @@ export async function importToastReceipt(
     ],
     summary: `${receipt.restaurantName} · ${formatCurrency(conserved.totalCents / 100, 2, { fixedCents: true })} booked as a Purchase and a ${mealKindFor(receipt.diningOption).replace("_", " ")} Meal.`,
   };
+}
+
+/**
+ * The Vendor a Toast receipt books under. A name or alias that is the
+ * restaurant's wins; otherwise the Vendor already holding the bank charge for
+ * exactly this amount (Toast prints a location, "Senor Sisig - SF Mission",
+ * where the statement said "Señor Sisig"); only then a new Vendor.
+ */
+async function resolveToastVendor(
+  db: Database,
+  restaurantName: string,
+  charge: { orderedAt: string; paidCents: number; actor: ActorContext },
+): Promise<
+  { kind: "vendor"; id: VendorId } | { kind: "ambiguous"; candidates: string[] }
+> {
+  const named = await vendorIdentityMatches(db, {
+    names: [restaurantName],
+    website: null,
+  });
+  if (!named.length) {
+    const holding = await toastVendorsHoldingCharge(db, {
+      restaurantName,
+      orderedAt: charge.orderedAt,
+      paidCents: charge.paidCents,
+    });
+    const [only] = holding;
+    if (holding.length === 1 && only)
+      // SAFETY: the id is a live Vendor row's primary key, read by toastVendorsHoldingCharge.
+      return {
+        kind: "vendor",
+        id: parseEntityId("vendor", only.id) as VendorId,
+      };
+    if (holding.length > 1)
+      return {
+        kind: "ambiguous",
+        candidates: holding.map((row) => row.shortcode),
+      };
+  }
+  try {
+    return {
+      kind: "vendor",
+      id: await findOrCreateVendor(db, restaurantName, {
+        website: null,
+        actor: charge.actor,
+      }),
+    };
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error;
+    const [resolved] = await resolveVendorNames(db, [restaurantName]);
+    return {
+      kind: "ambiguous",
+      candidates: (resolved?.candidates ?? []).map((candidate) => candidate.id),
+    };
+  }
 }

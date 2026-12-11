@@ -424,6 +424,48 @@ describe("imports.ingestMessage", () => {
     expect(report.blocks).not.toHaveLength(0);
   });
 
+  it("books a Toast receipt under the Vendor already holding its bank charge", async () => {
+    const who = await member();
+    // The statement named the restaurant without Toast's location or accent.
+    const known = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Nóodle",
+    });
+    const charge = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: known.id,
+      date: "2026-07-16",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: charge.id,
+      name: "Synthetic Noodle charge",
+      date: "2026-07-16",
+      cost: 3_826n,
+      economicRole: "vendor",
+      lineKind: "principal",
+      costType: "services",
+      lineBasis: "allocation",
+    });
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message("Receipt: https://www.toasttab.com/receipts/synthetic-token-3"),
+      deps({
+        fetchPage: fetchPage(
+          TOAST_PAGE.replace(
+            "# Synthetic Noodle House",
+            "# Synthetic Noodle - Example Street",
+          ),
+        ),
+      }),
+    );
+    expect(result.status).toBe("recorded");
+    const restaurants = await getDb(ctx.db).select().from(vendor);
+    expect(restaurants.map((row) => row.name)).not.toContain(
+      "Synthetic Noodle - Example Street",
+    );
+    const booked = await getDb(ctx.db).select().from(purchase);
+    expect(booked.map((row) => row.id)).toEqual([charge.id]);
+  });
+
   it("fails a Toast receipt whose totals do not conserve cents", async () => {
     const who = await member();
     const result = await ingestMessage(
