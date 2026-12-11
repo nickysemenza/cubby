@@ -5,7 +5,10 @@ import { isLockedColumn, MIN_COLUMN_WIDTH } from "./column-layout";
 import type { CubbyTable } from "./table-features";
 
 // Bound the amount of rich cell DOM measured on a mount or horizontal scroll.
+// Bounded local tables (`completeLocalData`) sample more rows so grouped
+// sections beyond row 4 (e.g. a later group's longer badge) are not clipped.
 const SAMPLE_ROWS = 4;
+const LOCAL_SAMPLE_ROWS = 25;
 const HEADER_CAP = 160;
 const EDITOR = "input,textarea,[contenteditable=true]";
 const SCROLLING = "data-table-scrolling";
@@ -158,6 +161,7 @@ export function useRenderedColumnWidths<TData extends RowData>(
     .getVisibleLeafColumns()
     .map((column) => column.id)
     .join(",");
+  const completeLocalData = Boolean(table.options.meta?.completeLocalData);
   const currentColumn = useEffectEvent((id: string) => table.getColumn(id));
 
   useEffect(() => {
@@ -189,7 +193,8 @@ export function useRenderedColumnWidths<TData extends RowData>(
       // A skeleton has only headers: fitting to them collapsed the identity to
       // its label until the rows arrived, and the columns jumped on load.
       if (bodyRows.length === 0) return;
-      const rows = Array.from(bodyRows).slice(0, SAMPLE_ROWS);
+      const sampleLimit = completeLocalData ? LOCAL_SAMPLE_ROWS : SAMPLE_ROWS;
+      const rows = Array.from(bodyRows).slice(0, sampleLimit);
       const values = rows.flatMap((row) => [
         ...row.querySelectorAll<HTMLElement>(":scope > td[data-column-id]"),
       ]);
@@ -350,7 +355,7 @@ export function useRenderedColumnWidths<TData extends RowData>(
       scrollObserver.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [container, scope, enabled, columnsKey]);
+  }, [container, scope, enabled, columnsKey, completeLocalData]);
 
   // A new scope keeps the prior fit until its own first measure replaces it, so
   // a transition holds its columns instead of snapping them to their defaults.

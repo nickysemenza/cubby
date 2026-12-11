@@ -42,7 +42,7 @@ export function SourcesPage() {
   };
 
   return (
-    <Page variant="list" listChrome="workbench" title="Sources" layout="full">
+    <Page variant="list" title="Sources" layout="full" bodyGutter="standard">
       <Stack gap="lg">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Picker

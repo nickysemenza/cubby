@@ -78,7 +78,9 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
       id: "checks",
       header: "Checks",
       size: 270,
+      minSize: 240,
       enableSorting: false,
+      meta: attachCubbyColumnMeta<ScoreRow>({ widthKind: "progress" }),
       cell: ({ row }) => {
         const item = row.original;
         return (

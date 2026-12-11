@@ -1,7 +1,9 @@
 import type { Icon } from "@phosphor-icons/react/lib";
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import type { ReactNode } from "react";
+
+import { useSlidingIndicator } from "~/lib/hooks/use-sliding-indicator";
 
 export type RouteTab = {
   to: NonNullable<LinkProps["to"]>;
@@ -28,39 +30,10 @@ export function RouteTabs({
   current: string | undefined;
   pending: boolean;
 }) {
-  const containerRef = useRef<HTMLElement>(null);
-  const indicatorRef = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    const indicator = indicatorRef.current;
-    if (!container || !indicator) return;
-    const place = () => {
-      const active = container.querySelector("[data-indicator-active]");
-      indicator.hidden = !active;
-      if (!active) return;
-      const box = container.getBoundingClientRect();
-      const rect = active.getBoundingClientRect();
-      indicator.style.setProperty(
-        "--indicator-x",
-        `${rect.left - box.left + container.scrollLeft}px`,
-      );
-      indicator.style.setProperty("--indicator-scale", String(rect.width));
-    };
-    place();
-    container
-      .querySelector("[data-indicator-active]")
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    const frame = requestAnimationFrame(() => {
-      indicator.dataset.armed = "";
-    });
-    const observer =
-      "ResizeObserver" in window ? new ResizeObserver(place) : null;
-    observer?.observe(container);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer?.disconnect();
-    };
-  }, [current]);
+  const { containerRef, indicatorRef } = useSlidingIndicator<HTMLElement>(
+    current,
+    { scrollActiveIntoView: true },
+  );
   return (
     <nav
       aria-label={label}
@@ -97,7 +70,7 @@ export function RouteTabs({
       <span
         ref={indicatorRef}
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-px origin-left [transform:translateX(var(--indicator-x,0px))_scaleX(var(--indicator-scale,0))] bg-foreground data-armed:transition-transform data-armed:duration-(--brand-motion-standard) data-armed:ease-move"
+        className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-(--indicator-w) translate-x-(--indicator-x) bg-foreground data-armed:transition-[translate,width] data-armed:duration-(--brand-motion-standard) data-armed:ease-move"
       />
     </nav>
   );

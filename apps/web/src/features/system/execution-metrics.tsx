@@ -365,6 +365,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
       id: "operations",
       header: "Operations",
       size: 210,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({ prose: true }),
       cell: ({ getValue }) =>
         getValue() ? (
           <MiddleTruncate
@@ -382,6 +383,7 @@ const quietWakeColumns = createCubbyColumnCollection<QuietWakeRow>((add) => {
       id: "kind",
       header: "Kind",
       size: 130,
+      meta: attachCubbyColumnMeta<QuietWakeRow>({ widthKind: "state" }),
       cell: ({ getValue }) =>
         getValue() ? (
           <Badge variant="warning" size="sm">

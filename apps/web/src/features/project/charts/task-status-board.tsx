@@ -13,6 +13,10 @@ import { RecordMark } from "~/entity/components/record-mark";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { getStatusChartColor } from "~/ui/data-ink/status-tone";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { NoneValue } from "~/ui/primitives/none-value";
 
@@ -104,82 +108,69 @@ export function TaskStatusBoard({
     ...rows.flatMap((r) => statuses.map((s) => counts(r.breakdown, s))),
   );
 
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-xs">
-        <thead>
-          <tr>
-            <th className="pr-2 pb-2 text-left font-medium text-muted-foreground">
-              Project
-            </th>
-            {statuses.map((s) => (
-              <th
-                key={s}
-                className="px-2 pb-2 text-center font-medium text-muted-foreground"
-              >
-                {TASK_STATUS_LABELS[s]}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.projectId} className="border-t border-border/50">
-              <td className="max-w-[150px] truncate py-2 pr-2 font-medium">
-                {row.projectShortcode ? (
-                  <Link
-                    to={entities.project.routes.detail}
-                    params={entityDetailParams(row.projectShortcode)}
-                    className="hover:underline"
-                    title={row.name}
-                  >
-                    <span className="inline-flex max-w-full items-center gap-1">
-                      <RecordMark
-                        entity="project"
-                        emoji={row.emoji}
-                        size={12}
-                      />
-                      <span className="truncate">{row.name}</span>
-                    </span>
-                  </Link>
-                ) : (
-                  <span
-                    title={row.name}
-                    className="inline-flex max-w-full items-center gap-1"
-                  >
-                    <RecordMark entity="project" emoji={row.emoji} size={12} />
-                    <span className="truncate">{row.name}</span>
-                  </span>
-                )}
-              </td>
-              {statuses.map((status) => {
-                const count = counts(row.breakdown, status);
-                const intensity = count / maxCount;
-                const color = getStatusChartColor(status);
+  const columns: StaticTableColumn<(typeof rows)[number]>[] = [
+    {
+      id: "project",
+      header: "Project",
+      rowHeader: true,
+      cellClassName: "max-w-[150px] truncate font-medium",
+      cell: (row) =>
+        row.projectShortcode ? (
+          <Link
+            to={entities.project.routes.detail}
+            params={entityDetailParams(row.projectShortcode)}
+            className="hover:underline"
+            title={row.name}
+          >
+            <span className="inline-flex max-w-full items-center gap-1">
+              <RecordMark entity="project" emoji={row.emoji} size={12} />
+              <span className="truncate">{row.name}</span>
+            </span>
+          </Link>
+        ) : (
+          <span
+            title={row.name}
+            className="inline-flex max-w-full items-center gap-1"
+          >
+            <RecordMark entity="project" emoji={row.emoji} size={12} />
+            <span className="truncate">{row.name}</span>
+          </span>
+        ),
+    },
+    ...statuses.map((status): StaticTableColumn<(typeof rows)[number]> => ({
+      id: status,
+      header: TASK_STATUS_LABELS[status],
+      headClassName: "text-center",
+      cellClassName: "text-center",
+      cell: (row) => {
+        const count = counts(row.breakdown, status);
+        const intensity = count / maxCount;
+        const color = getStatusChartColor(status);
+        return count > 0 ? (
+          <span
+            className="inline-flex h-6 w-8 items-center justify-center text-xs font-medium text-background tabular-nums"
+            style={{
+              backgroundColor: color,
+              opacity: 0.3 + intensity * 0.7,
+            }}
+          >
+            {count}
+          </span>
+        ) : (
+          <NoneValue />
+        );
+      },
+    })),
+  ];
 
-                return (
-                  <td key={status} className="px-2 py-2 text-center">
-                    {count > 0 ? (
-                      <span
-                        className="inline-flex h-6 w-8 items-center justify-center text-xs font-medium text-background"
-                        style={{
-                          backgroundColor: color,
-                          opacity: 0.3 + intensity * 0.7,
-                        }}
-                      >
-                        {count}
-                      </span>
-                    ) : (
-                      <NoneValue />
-                    )}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+  return (
+    <StaticTable
+      rows={rows}
+      columns={columns}
+      rowKey={(row) => row.projectId}
+      className="text-xs"
+      aria-label="Project task status board"
+    />
   );
 }
 

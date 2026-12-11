@@ -181,6 +181,7 @@ const recoveryColumns = createCubbyColumnCollection<RecoveryItem>((add) => {
       id: "kind",
       header: "Lead",
       size: 165,
+      meta: attachCubbyColumnMeta<RecoveryItem>({ valueKind: "enum" }),
       cell: ({ getValue }) => (
         <span className="text-muted-foreground">{getValue()}</span>
       ),
@@ -213,6 +214,7 @@ const recoveryColumns = createCubbyColumnCollection<RecoveryItem>((add) => {
       id: "effort",
       header: "Effort",
       size: 90,
+      meta: attachCubbyColumnMeta<RecoveryItem>({ valueKind: "enum" }),
       cell: ({ row }) => EFFORT[row.original.effort],
     }),
   );

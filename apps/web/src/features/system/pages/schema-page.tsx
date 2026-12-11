@@ -61,7 +61,7 @@ export function SchemaPage() {
     [navigate],
   );
   return (
-    <Page variant="list" listChrome="workbench" title="Schema">
+    <Page variant="list" title="Schema" layout="full" bodyGutter="standard">
       <Stack gap="md">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Picker

@@ -221,7 +221,7 @@ function ViewTabs({
     return () => observer.disconnect();
   }, [containerRef, tabs.length]);
   return (
-    <div className="flex min-w-0 items-end gap-1">
+    <div className="flex min-w-0 items-stretch gap-1">
       <nav
         aria-label={label}
         onPointerEnter={onRequestCounts}
@@ -229,7 +229,7 @@ function ViewTabs({
         onFocusCapture={onRequestCounts}
         ref={containerRef}
         className={cn(
-          "relative flex min-w-0 flex-1 [scrollbar-width:none] items-end gap-0.5 overflow-x-auto overscroll-x-contain",
+          "relative flex min-w-0 flex-1 [scrollbar-width:none] items-stretch gap-0.5 overflow-x-auto overscroll-x-contain",
           OVERFLOW_FADE_X,
         )}
       >
@@ -246,7 +246,7 @@ function ViewTabs({
             data-indicator-active={tab.active ? "" : undefined}
             onClick={tab.onSelect}
             className={cn(
-              "-mb-px flex h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11",
+              "-mb-px flex min-h-8 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11",
               tab.active
                 ? "border-transparent text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",
