@@ -146,6 +146,16 @@ package enum CubbyTokens {
     /// Detail column reading width on Mac.
     package static let readingWidth: CGFloat = 720
 
+    /// Calendar heat lenses: five binned steps of one lens hue mixed into Sheet, lightest first
+    /// (`heat-steps` in the shared tokens). 0 outside the steps.
+    package static let heatStepCount = CubbyMetrics.heatStepsLight.count
+    package static func heatFraction(step: Int, colorScheme: ColorScheme) -> Double {
+        CubbyMetrics.heatFraction(step: step, colorScheme: colorScheme)
+    }
+
+    /// A design token's generated colour asset by name (`CalendarKindSpec.ColorToken.asset`).
+    package static func asset(_ name: String) -> Color { Color(name) }
+
     /// A server option's colour token. The generated map sends `--interaction` to the CTA asset;
     /// links and selection on native read the `interaction` role instead, so an option tinted
     /// "interaction" matches the rest of the app.

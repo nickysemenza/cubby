@@ -1,0 +1,245 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// A day's full list, grouped the way the day is planned: late items first, then tasks, meals,
+/// money, garden, deliveries and what is ongoing. Rows push the record inside the enclosing
+/// stack (the floating card's or the phone sheet's), never the screen behind.
+struct CalendarDayContent: View {
+    let day: EpochDay
+    let window: CalendarWindow
+    let model: CalendarModel
+
+    private struct Group: Identifiable {
+        let id: String
+        let title: String
+        let entries: [CalendarEntry]
+        var trailing: String? = nil
+    }
+
+    var body: some View {
+        let today = model.today
+        let summary = window.day(day)
+        let entries = window.entries(on: day, where: model.isVisible)
+        List {
+            Section {
+                header(summary: summary, today: today)
+                    .listRowSeparator(.hidden)
+            }
+            if entries.isEmpty {
+                Text(day < today ? "Nothing recorded" : "Nothing planned")
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            ForEach(groups(entries, summary: summary, today: today)) { group in
+                Section {
+                    ForEach(group.entries) { entry in
+                        NavigationLink(value: entry.route) {
+                            CalendarEntryRow(entry: entry, today: today)
+                        }
+                        .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                } header: {
+                    HStack {
+                        Text(group.title)
+                        Spacer()
+                        if let trailing = group.trailing {
+                            Text(trailing).font(.cubbyData).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                    }
+                    .textCase(nil)
+                }
+            }
+            if day == window.rolledDay, window.rolledOverflow > 0 {
+                Text("\(window.rolledOverflow) more late items are older than this read")
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .navigationTitle(CalendarStyle.shortDay(day))
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    private func header(summary: CalendarDay, today: EpochDay) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(CalendarStyle.longDay(day))
+                .font(.cubbyHeadline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
+            if day == today {
+                Text("Today").font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            let facts = dayFacts(summary)
+            if !facts.isEmpty {
+                Text(facts.joined(separator: " · "))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func dayFacts(_ summary: CalendarDay) -> [String] {
+        var facts: [String] = []
+        if summary.actualSpend != 0 { facts.append("\(CalendarStyle.money(summary.actualSpend)) spent") }
+        if summary.plannedSpend != 0 { facts.append("\(CalendarStyle.money(summary.plannedSpend)) planned") }
+        if summary.mealCount > 0, let kcal = summary.mealKcal {
+            facts.append(ValueFormat.compactEstimate(kcal, unit: .kcal))
+        }
+        if summary.openTaskCount > 0 {
+            facts.append(summary.openTaskCount == 1 ? "1 open task" : "\(summary.openTaskCount) open tasks")
+        }
+        return facts
+    }
+
+    private func groups(_ entries: [CalendarEntry], summary: CalendarDay, today: EpochDay) -> [Group] {
+        let late = entries.filter { $0.lateDays(today: today) != nil }
+        let rest = entries.filter { $0.lateDays(today: today) == nil }
+        let ongoing = rest.filter { $0.isMultiDay }
+        let single = rest.filter { !$0.isMultiDay }
+        func of(_ kinds: Set<CalendarEntryKind>) -> [CalendarEntry] {
+            single.filter { kinds.contains($0.kind) }
+        }
+        let money = of([.expense, .purchase])
+        let spent = money.compactMap(\.amount).reduce(0, +)
+        return [
+            Group(id: "late", title: "Late", entries: late),
+            Group(id: "task", title: "Tasks", entries: of([.task]), trailing: count(of([.task]))),
+            Group(
+                id: "meal", title: "Meals", entries: of([.meal]),
+                trailing: summary.mealKcal.map { ValueFormat.compactEstimate($0, unit: .kcal) }),
+            Group(
+                id: "money", title: "Spending", entries: money,
+                trailing: money.isEmpty ? nil : CalendarStyle.money(spent)),
+            Group(id: "garden", title: "Garden", entries: of([.planting])),
+            Group(id: "shipment", title: "Deliveries", entries: of([.shipment])),
+            Group(id: "project", title: "Projects", entries: of([.project])),
+            Group(id: "ongoing", title: "Ongoing", entries: ongoing, trailing: count(ongoing)),
+        ].filter { !$0.entries.isEmpty }
+    }
+
+    private func count(_ entries: [CalendarEntry]) -> String? {
+        entries.count > 1 ? "\(entries.count)" : nil
+    }
+}
+
+/// A dragged run of days on Year, read back: its totals and what happened inside it.
+struct CalendarRangeSummary: View {
+    let range: DayRange
+    let window: CalendarWindow
+    let model: CalendarModel
+    let onOpenWeeks: () -> Void
+
+    var body: some View {
+        let totals = window.totals(range)
+        let entries = Set(
+            (range.start..<range.end).flatMap { window.entries(on: $0, where: model.isVisible) })
+        let projects = entries.filter { $0.kind == .project || ($0.isMultiDay && $0.kind != .planting) }
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("\(CalendarStyle.monthDay(range.start)) → \(CalendarStyle.monthDay(range.end - 1))")
+                        .font(.cubbyHeadline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(range.count) days · looking back")
+                        .font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Text(
+                        [
+                            "\(CalendarStyle.money(totals.actualSpend)) spent",
+                            "\(totals.mealCount) cooked",
+                            "\(totals.taskCount - totals.openTaskCount) tasks done",
+                        ].joined(separator: " · ")
+                    )
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                .accessibilityElement(children: .combine)
+                .listRowSeparator(.hidden)
+                Button("Show as weeks", systemImage: "calendar", action: onOpenWeeks)
+            }
+            if !projects.isEmpty {
+                Section("Inside the range") {
+                    ForEach(projects.sorted { $0.start < $1.start }) { entry in
+                        NavigationLink(value: entry.route) {
+                            CalendarEntryRow(entry: entry, today: model.today)
+                        }
+                        .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .navigationTitle("Range")
+    }
+}
+
+/// What the floating card or phone sheet shows at its root.
+enum CalendarDetailSubject: Hashable {
+    case day(EpochDay)
+    case range(DayRange)
+}
+
+/// The day detail's own navigation stack: the day (or range) at the root and the existing record
+/// detail pushed inside it. ↗ hands the record to the full route; on Mac ⌘Return opens it in a
+/// record window.
+struct CalendarDetailStack: View {
+    let subject: CalendarDetailSubject
+    let window: CalendarWindow
+    let model: CalendarModel
+    @Binding var path: [Route]
+    let onOpenFull: (RecordSelection) -> Void
+    let onOpenWeeks: (DayRange) -> Void
+    let onClose: () -> Void
+    #if os(macOS)
+        @Environment(\.openWindow) private var openWindow
+    #endif
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Group {
+                switch subject {
+                case .day(let day):
+                    CalendarDayContent(day: day, window: window, model: model)
+                case .range(let range):
+                    CalendarRangeSummary(range: range, window: window, model: model) { onOpenWeeks(range) }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark", action: onClose)
+                        .labelStyle(.iconOnly)
+                        .help("Close day details (Esc)")
+                }
+            }
+            .navigationDestination(for: Route.self) { route in
+                RouteDestinationView(route: route)
+                    .toolbar {
+                        if case .entityDetail(let key, let id) = route {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button("Open full record", systemImage: "arrow.up.forward.square") {
+                                    onOpenFull(RecordSelection(key: key, id: id))
+                                }
+                                .help("Open the full record")
+                            }
+                            #if os(macOS)
+                                ToolbarItem(placement: .primaryAction) {
+                                    Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                                        openWindow(
+                                            id: RecordSelection.windowID,
+                                            value: RecordSelection(key: key, id: id))
+                                    }
+                                    .keyboardShortcut(.return, modifiers: .command)
+                                    .help("Open in a new window (⌘Return)")
+                                }
+                            #endif
+                        }
+                    }
+            }
+        }
+    }
+}
