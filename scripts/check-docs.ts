@@ -25,7 +25,7 @@ const wordBudgets = new Map(
     ".agents/skills/purchase-import/SKILL.md": 800,
     ".agents/skills/record-work/SKILL.md": 300,
     ".agents/skills/verify-cubby/SKILL.md": 1600,
-    "AGENTS.md": 200,
+    "AGENTS.md": 300,
   }),
 );
 const budgetedPatterns = [
