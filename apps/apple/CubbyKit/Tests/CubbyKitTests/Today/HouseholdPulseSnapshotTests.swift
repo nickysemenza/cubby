@@ -58,7 +58,7 @@ struct HouseholdPulseSnapshotTests {
 
     private static let stored = HouseholdPulseSnapshot(
         caughtUpSentence: "2 items need your attention", statusTone: .warn, needsYouCount: 2,
-        arrivingCount: 1, outForDeliveryItems: [], quietHoursActive: false, quietHoursUntil: nil,
+        arrivingCount: 1, deliveries: [], quietHoursActive: false, quietHoursUntil: nil,
         updatedAt: now.addingTimeInterval(-3600))
 
     @Test func mapsCountsToneAndArrivingShipments() throws {
@@ -80,25 +80,24 @@ struct HouseholdPulseSnapshotTests {
         #expect(snapshot.arrivingCount == 4)
         #expect(snapshot.statusTone == .warn)
         #expect(
-            snapshot.outForDeliveryItems.map(\.shipmentShortcode) == [
+            snapshot.deliveries.map(\.shipmentShortcode) == [
                 "SHIP-0001", "SHIP-0002", "SHIP-0003", "SHIP-0004",
             ])
-        #expect(snapshot.outForDeliveryItems[3].delayed)
-        #expect(snapshot.outForDeliveryItems[0].displayTitle == "Air Filter Pack + 1 more")
-        #expect(snapshot.outForDeliveryItems[0].displayVendorContext == "Vendor SHIP-0001")
-        #expect(snapshot.outForDeliveryItems[0].imageURL == "https://media.example.invalid/filter.jpg")
+        #expect(snapshot.deliveries[3].delayed)
+        #expect(snapshot.deliveries[0].displayTitle == "Air Filter Pack + 1 more")
+        #expect(snapshot.deliveries[0].displayVendorContext == "Vendor SHIP-0001")
+        #expect(snapshot.deliveries[0].imageURL == "https://media.example.invalid/filter.jpg")
         #expect(
-            snapshot.outForDeliveryItems[0].resolvedThumbnailURL
+            snapshot.deliveries[0].resolvedThumbnailURL
                 == "https://media.example.invalid/filter.jpg")
-        #expect(!snapshot.outForDeliveryItems[0].thumbnailIsLogo)
+        #expect(!snapshot.deliveries[0].thumbnailIsLogo)
         #expect(
-            snapshot.outForDeliveryItems[1].resolvedThumbnailURL
+            snapshot.deliveries[1].resolvedThumbnailURL
                 == "https://media.example.invalid/carrier.png")
-        #expect(snapshot.outForDeliveryItems[1].thumbnailIsLogo)
-        #expect(snapshot.outForDeliveryItems[2].displayTitle == "Vendor SHIP-0003")
-        #expect(snapshot.outForDeliveryItems[2].displayVendorContext == nil)
-        #expect(snapshot.outForDeliveryItems[2].etaDate == "2027-01-15")
-        #expect(snapshot.outForDeliveryItems[0].convergenceLine == "Email ✓ · Charge ✓")
+        #expect(snapshot.deliveries[1].thumbnailIsLogo)
+        #expect(snapshot.deliveries[2].displayTitle == "Vendor SHIP-0003")
+        #expect(snapshot.deliveries[2].displayVendorContext == nil)
+        #expect(snapshot.deliveries[2].etaDate == "2027-01-15")
         #expect(snapshot.headline(at: Self.now) == "Caught up")
         #expect(!snapshot.isQuiet(at: Self.now))
     }

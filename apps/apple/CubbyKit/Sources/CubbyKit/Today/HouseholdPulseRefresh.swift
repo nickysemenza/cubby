@@ -16,7 +16,7 @@ extension HouseholdPulseSnapshot {
             statusTone: tone,
             needsYouCount: data.needsYouCount,
             arrivingCount: data.arriving.count,
-            outForDeliveryItems: data.arriving.map(Delivery.init),
+            deliveries: data.arriving.map(Delivery.init),
             quietHoursActive: pulse.meta.quietHoursActive,
             quietHoursUntil: pulse.meta.quietHoursUntil,
             updatedAt: pulse.meta.computedAt ?? now)
@@ -31,8 +31,7 @@ extension HouseholdPulseSnapshot.Delivery {
             itemSummary: item.itemSummary, itemCount: item.itemCount, imageURL: item.imageUrl,
             carrierImageURL: item.carrierImageUrl, status: item.status,
             statusDay: item.statusDay.valueIfPresent ?? nil,
-            hasEmail: item.convergence.hasEmail, hasShop: item.convergence.hasShop,
-            hasCharge: item.convergence.hasCharge, delivered: item.convergence.delivered,
+            delivered: item.convergence.delivered,
             outForDelivery: item.outForDelivery, delayed: item.delayed, etaFrom: item.etaFrom,
             itemNames: item.items.map { line in
                 if let quantity = line.quantity, quantity > 1 {
@@ -127,27 +126,15 @@ public enum DeliveryActivityPlan: Equatable, Sendable {
         now: Date? = nil
     ) -> DeliveryActivityPlan {
         let cap = max(1, limit)
-        let today = HouseholdDay.string(for: now ?? snapshot.updatedAt)
-        var seen: Set<String> = []
-        let unique = snapshot.outForDeliveryItems.filter {
-            seen.insert($0.shipmentShortcode).inserted
-        }
-        // Keep start/end rules: starts when something is out for delivery; stays running while
-        // something is out for delivery or delayed.
-        let hasActive = unique.contains {
-            !$0.delivered && ($0.outForDelivery || ($0.delayed && hasRunningActivity))
-        }
-        let outForDelivery = unique.filter { !$0.delivered && $0.outForDelivery }
-        let delayed = unique.filter { !$0.delivered && !$0.outForDelivery && $0.delayed }
-        let dueToday = unique.filter {
-            !$0.delivered && !$0.outForDelivery && !$0.delayed && isDueToday($0, today: today)
-        }
-        let deliveredToday = unique.filter {
-            $0.delivered && ($0.statusDay == nil || $0.statusDay == today)
-        }
+        let today = snapshot.today(on: HouseholdDay.string(for: now ?? snapshot.updatedAt))
+        let outForDelivery = today.outForDelivery
+        let deliveredToday = today.deliveredToday
+        // Starts when something is out for delivery; stays running while something is out for
+        // delivery or delayed.
+        let hasActive = !outForDelivery.isEmpty || (hasRunningActivity && !today.delayed.isEmpty)
 
         if hasActive {
-            let ordered = outForDelivery + delayed + dueToday + deliveredToday
+            let ordered = today.ordered
             let summary = Summary(
                 items: Array(ordered.prefix(cap)), totalCount: ordered.count,
                 outForDeliveryCount: outForDelivery.count, allDelivered: false)
@@ -161,12 +148,5 @@ public enum DeliveryActivityPlan: Equatable, Sendable {
                     outForDeliveryCount: 0, allDelivered: true))
         }
         return .endImmediate
-    }
-
-    private static func isDueToday(_ item: HouseholdPulseSnapshot.Delivery, today: String) -> Bool {
-        guard let etaDate = item.etaDate else { return false }
-        if etaDate == today { return true }
-        if let etaFrom = item.etaFrom, etaFrom <= today, today <= etaDate { return true }
-        return false
     }
 }
