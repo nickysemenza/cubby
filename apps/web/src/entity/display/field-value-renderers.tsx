@@ -568,10 +568,10 @@ export const renderDateRangeValue = <TRecord extends object>(
   const value = readDateRange(record, field);
   if (value === null) return <NoneValue />;
   const period = field.dateRange?.semantics === "period";
-  // One unbreakable run so the date never clips; the flex gap spaces it, the
-  // trailing space keeps the text content readable.
+  // The prefix and the date never split; DateDisplay breaks only between the
+  // date and its distance, so a narrow card wraps instead of clipping.
   return (
-    <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+    <span className="inline-flex flex-wrap items-baseline gap-x-1">
       {period && value.start && !value.end
         ? "From "
         : !value.start

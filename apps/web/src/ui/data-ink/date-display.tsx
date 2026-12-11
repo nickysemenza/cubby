@@ -64,17 +64,26 @@ function DateContents({
         suppressSecondaryHydrationWarning
       />
     );
+  // The date and its distance each stay whole: a narrow column breaks the line
+  // between them instead of clipping "9 days overdue", and the separator stays
+  // on the date's line so a wrap never leads with "·".
+  const tone = overdue ? "text-urgency" : "text-muted-foreground";
   return (
     <>
-      <span className="tabular-nums">{primary}</span>
+      <span className="whitespace-nowrap tabular-nums">
+        {primary}
+        {secondary && <span className={tone}> ·</span>}
+      </span>
       {secondary && (
-        <span
-          className={overdue ? "text-urgency" : "text-muted-foreground"}
-          suppressHydrationWarning
-        >
-          {" · "}
-          {secondary}
-        </span>
+        <>
+          {" "}
+          <span
+            className={cn("whitespace-nowrap", tone)}
+            suppressHydrationWarning
+          >
+            {secondary}
+          </span>
+        </>
       )}
     </>
   );
