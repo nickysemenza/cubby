@@ -1,0 +1,285 @@
+{
+  "_doc": "Calendar period maths. Read by packages/shared/src/calendar-layout/period.unit.test.ts and the Apple CubbyKit calendar period tests. Each case maps an anchor day and a period to its ranges and to the anchor one period earlier (`previous`) and later (`next`). Every end is exclusive. `active` is the period; `visible` is the window to read, never more than 366 days. Weeks start on Sunday; quarter and half-year END with the anchor's month; year is the anchor's calendar year.",
+  "cases": [
+    {
+      "anchor": "2026-11-30",
+      "period": "week",
+      "activeStart": "2026-11-29",
+      "activeEnd": "2026-12-06",
+      "visibleStart": "2026-11-29",
+      "visibleEnd": "2026-12-06",
+      "previous": "2026-11-23",
+      "next": "2026-12-07"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "fortnight",
+      "activeStart": "2026-11-29",
+      "activeEnd": "2026-12-13",
+      "visibleStart": "2026-11-29",
+      "visibleEnd": "2026-12-13",
+      "previous": "2026-11-16",
+      "next": "2026-12-14"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "4-weeks",
+      "activeStart": "2026-11-29",
+      "activeEnd": "2026-12-27",
+      "visibleStart": "2026-11-29",
+      "visibleEnd": "2026-12-27",
+      "previous": "2026-11-02",
+      "next": "2026-12-28"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "month",
+      "activeStart": "2026-11-01",
+      "activeEnd": "2026-12-01",
+      "visibleStart": "2026-11-01",
+      "visibleEnd": "2026-12-06",
+      "previous": "2026-10-30",
+      "next": "2026-12-30"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "quarter",
+      "activeStart": "2026-09-01",
+      "activeEnd": "2026-12-01",
+      "visibleStart": "2026-09-01",
+      "visibleEnd": "2026-12-01",
+      "previous": "2026-08-01",
+      "next": "2027-02-01"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "half-year",
+      "activeStart": "2026-06-01",
+      "activeEnd": "2026-12-01",
+      "visibleStart": "2026-06-01",
+      "visibleEnd": "2026-12-01",
+      "previous": "2026-05-01",
+      "next": "2027-05-01"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "year",
+      "activeStart": "2026-01-01",
+      "activeEnd": "2027-01-01",
+      "visibleStart": "2026-01-01",
+      "visibleEnd": "2027-01-01",
+      "previous": "2025-01-01",
+      "next": "2027-01-01"
+    },
+    {
+      "anchor": "2026-11-30",
+      "period": "schedule",
+      "activeStart": "2026-11-01",
+      "activeEnd": "2026-12-01",
+      "visibleStart": "2026-11-01",
+      "visibleEnd": "2026-12-01",
+      "previous": "2026-10-30",
+      "next": "2026-12-30"
+    },
+    {
+      "anchor": "2028-08-14",
+      "period": "year",
+      "activeStart": "2028-01-01",
+      "activeEnd": "2029-01-01",
+      "visibleStart": "2028-01-01",
+      "visibleEnd": "2029-01-01",
+      "previous": "2027-01-01",
+      "next": "2029-01-01"
+    },
+    {
+      "anchor": "2028-08-14",
+      "period": "quarter",
+      "activeStart": "2028-06-01",
+      "activeEnd": "2028-09-01",
+      "visibleStart": "2028-06-01",
+      "visibleEnd": "2028-09-01",
+      "previous": "2028-05-01",
+      "next": "2028-11-01"
+    },
+    {
+      "anchor": "2028-08-14",
+      "period": "half-year",
+      "activeStart": "2028-03-01",
+      "activeEnd": "2028-09-01",
+      "visibleStart": "2028-03-01",
+      "visibleEnd": "2028-09-01",
+      "previous": "2028-02-01",
+      "next": "2029-02-01"
+    },
+    {
+      "anchor": "2028-02-29",
+      "period": "month",
+      "activeStart": "2028-02-01",
+      "activeEnd": "2028-03-01",
+      "visibleStart": "2028-01-30",
+      "visibleEnd": "2028-03-05",
+      "previous": "2028-01-29",
+      "next": "2028-03-29"
+    },
+    {
+      "anchor": "2028-02-29",
+      "period": "quarter",
+      "activeStart": "2027-12-01",
+      "activeEnd": "2028-03-01",
+      "visibleStart": "2027-12-01",
+      "visibleEnd": "2028-03-01",
+      "previous": "2027-11-01",
+      "next": "2028-05-01"
+    },
+    {
+      "anchor": "2028-02-29",
+      "period": "half-year",
+      "activeStart": "2027-09-01",
+      "activeEnd": "2028-03-01",
+      "visibleStart": "2027-09-01",
+      "visibleEnd": "2028-03-01",
+      "previous": "2027-08-01",
+      "next": "2028-08-01"
+    },
+    {
+      "anchor": "2028-02-29",
+      "period": "year",
+      "activeStart": "2028-01-01",
+      "activeEnd": "2029-01-01",
+      "visibleStart": "2028-01-01",
+      "visibleEnd": "2029-01-01",
+      "previous": "2027-01-01",
+      "next": "2029-01-01"
+    },
+    {
+      "anchor": "2028-02-29",
+      "period": "week",
+      "activeStart": "2028-02-27",
+      "activeEnd": "2028-03-05",
+      "visibleStart": "2028-02-27",
+      "visibleEnd": "2028-03-05",
+      "previous": "2028-02-22",
+      "next": "2028-03-07"
+    },
+    {
+      "anchor": "2026-01-31",
+      "period": "month",
+      "activeStart": "2026-01-01",
+      "activeEnd": "2026-02-01",
+      "visibleStart": "2025-12-28",
+      "visibleEnd": "2026-02-01",
+      "previous": "2025-12-31",
+      "next": "2026-02-28"
+    },
+    {
+      "anchor": "2026-01-31",
+      "period": "schedule",
+      "activeStart": "2026-01-01",
+      "activeEnd": "2026-02-01",
+      "visibleStart": "2026-01-01",
+      "visibleEnd": "2026-02-01",
+      "previous": "2025-12-31",
+      "next": "2026-02-28"
+    },
+    {
+      "anchor": "2026-01-31",
+      "period": "quarter",
+      "activeStart": "2025-11-01",
+      "activeEnd": "2026-02-01",
+      "visibleStart": "2025-11-01",
+      "visibleEnd": "2026-02-01",
+      "previous": "2025-10-01",
+      "next": "2026-04-01"
+    },
+    {
+      "anchor": "2026-01-15",
+      "period": "quarter",
+      "activeStart": "2025-11-01",
+      "activeEnd": "2026-02-01",
+      "visibleStart": "2025-11-01",
+      "visibleEnd": "2026-02-01",
+      "previous": "2025-10-01",
+      "next": "2026-04-01"
+    },
+    {
+      "anchor": "2026-01-15",
+      "period": "half-year",
+      "activeStart": "2025-08-01",
+      "activeEnd": "2026-02-01",
+      "visibleStart": "2025-08-01",
+      "visibleEnd": "2026-02-01",
+      "previous": "2025-07-01",
+      "next": "2026-07-01"
+    },
+    {
+      "anchor": "2026-03-11",
+      "period": "week",
+      "activeStart": "2026-03-08",
+      "activeEnd": "2026-03-15",
+      "visibleStart": "2026-03-08",
+      "visibleEnd": "2026-03-15",
+      "previous": "2026-03-04",
+      "next": "2026-03-18"
+    },
+    {
+      "anchor": "2026-03-11",
+      "period": "fortnight",
+      "activeStart": "2026-03-08",
+      "activeEnd": "2026-03-22",
+      "visibleStart": "2026-03-08",
+      "visibleEnd": "2026-03-22",
+      "previous": "2026-02-25",
+      "next": "2026-03-25"
+    },
+    {
+      "anchor": "2026-12-30",
+      "period": "week",
+      "activeStart": "2026-12-27",
+      "activeEnd": "2027-01-03",
+      "visibleStart": "2026-12-27",
+      "visibleEnd": "2027-01-03",
+      "previous": "2026-12-23",
+      "next": "2027-01-06"
+    },
+    {
+      "anchor": "2026-12-30",
+      "period": "fortnight",
+      "activeStart": "2026-12-27",
+      "activeEnd": "2027-01-10",
+      "visibleStart": "2026-12-27",
+      "visibleEnd": "2027-01-10",
+      "previous": "2026-12-16",
+      "next": "2027-01-13"
+    },
+    {
+      "anchor": "2026-12-30",
+      "period": "4-weeks",
+      "activeStart": "2026-12-27",
+      "activeEnd": "2027-01-24",
+      "visibleStart": "2026-12-27",
+      "visibleEnd": "2027-01-24",
+      "previous": "2026-12-02",
+      "next": "2027-01-27"
+    },
+    {
+      "anchor": "2026-12-30",
+      "period": "month",
+      "activeStart": "2026-12-01",
+      "activeEnd": "2027-01-01",
+      "visibleStart": "2026-11-29",
+      "visibleEnd": "2027-01-03",
+      "previous": "2026-11-30",
+      "next": "2027-01-30"
+    },
+    {
+      "anchor": "2026-02-10",
+      "period": "month",
+      "activeStart": "2026-02-01",
+      "activeEnd": "2026-03-01",
+      "visibleStart": "2026-02-01",
+      "visibleEnd": "2026-03-01",
+      "previous": "2026-01-10",
+      "next": "2026-03-10"
+    }
+  ]
+}
