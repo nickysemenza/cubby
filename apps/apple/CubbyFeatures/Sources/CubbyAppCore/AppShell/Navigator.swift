@@ -24,6 +24,7 @@ package final class Navigator {
             case .photos, .browse, .graph: .library
             case .search, .dev: .find
             case .settings: .settings
+            case .calendar: .calendar
             }
         }
         set { section = newValue.rootSection }
@@ -42,6 +43,34 @@ package final class Navigator {
             section = .today
         }
     #endif
+
+    #if os(iOS)
+        /// The sidebar-only Calendar becomes a push when an iPad window narrows or a link opens
+        /// it on iPhone: onto the tab it was opened from (Library when that has no stack of its
+        /// own), keeping what it was asked to show.
+        package func adaptCalendarToCompactNavigation(from previous: AppSection = .browse) {
+            guard section == .calendar else { return }
+            section = previous
+            if !PhoneTab.primary.contains(phoneTab) { section = .browse }
+            paths[phoneTab.rootSection, default: []].append(.calendar(pendingCalendar ?? CalendarRequest()))
+            pendingCalendar = nil
+        }
+    #endif
+
+    /// What the next calendar shown should jump to; the calendar section takes it once.
+    package var pendingCalendar: CalendarRequest?
+
+    /// Opens the calendar: its own section on Mac and in a regular-width iPad sidebar, and a push
+    /// on Library on iPhone (`adaptCalendarToCompactNavigation`).
+    package func openCalendar(_ request: CalendarRequest = CalendarRequest()) {
+        pendingCalendar = request
+        section = .calendar
+    }
+
+    package func takeCalendarRequest() -> CalendarRequest? {
+        defer { pendingCalendar = nil }
+        return pendingCalendar
+    }
 
     package func openGraph(root: EntityRef? = nil) {
         #if os(macOS)
@@ -240,6 +269,8 @@ package final class Navigator {
         case .today:
             section = .today
             paths[.today] = []
+        case .calendar(let period, let date):
+            openCalendar(CalendarRequest(period: period, date: date))
         case .search:
             section = .search
             paths[.search] = []
@@ -401,6 +432,7 @@ package extension SidebarManifest.Destination {
         case "/": return .section(.today)
         case "/work": return .section(.activity)
         case "/graph": return .section(.graph)
+        case "/calendar": return .section(.calendar)
         default: return nil
         }
     }

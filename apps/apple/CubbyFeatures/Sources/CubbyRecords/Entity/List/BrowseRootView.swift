@@ -11,6 +11,7 @@ import SwiftUI
         package var title = "Browse"
 
         @Environment(AppModel.self) private var model
+        @Environment(\.horizontalSizeClass) private var sizeClass
         @State private var query = ""
 
         package init(title: String = "Browse") {
@@ -53,13 +54,17 @@ import SwiftUI
         @ViewBuilder private var catalogSections: some View {
             ForEach(SidebarManifest.sections) { section in
                 let destinations = section.destinations.filter {
-                    $0.entity != nil && $0.nativeDestination != nil && matchesQuery($0)
+                    ($0.entity != nil || $0.nativeDestination == .section(.calendar))
+                        && $0.nativeDestination != nil && matchesQuery($0)
                 }
                 if !destinations.isEmpty {
                     Section {
                         ForEach(destinations, id: \.route) { destination in
                             if let key = destination.entity {
                                 row(for: EntityCatalog[key])
+                                    .listRowInsets(browseRowInsets)
+                            } else {
+                                calendarRow(destination)
                                     .listRowInsets(browseRowInsets)
                             }
                         }
@@ -139,6 +144,30 @@ import SwiftUI
                     bottom: 0, trailing: CubbyTokens.Space.md
                 )
             )
+        }
+
+        /// Calendar pushes in a compact width; in an iPad sidebar it is a tab of its own.
+        @ViewBuilder
+        private func calendarRow(_ destination: SidebarManifest.Destination) -> some View {
+            let label = HStack(spacing: CubbyTokens.Space.md) {
+                Image(systemName: destination.sfSymbol ?? AppSection.calendar.symbol)
+                    .foregroundStyle(AppDomain.plan.color)
+                    .cubbyIconSlot()
+                Text(destination.label).font(.cubbyBody)
+                Spacer(minLength: CubbyTokens.Space.sm)
+            }
+            .frame(minHeight: CubbyTokens.touchTarget)
+            .accessibilityIdentifier("library.calendar")
+            if sizeClass == .compact {
+                NavigationLink(value: Route.calendar(CalendarRequest())) { label }
+            } else {
+                Button {
+                    model.navigator.openCalendar()
+                } label: {
+                    label.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
 
         private func row(for descriptor: EntityDescriptor) -> some View {

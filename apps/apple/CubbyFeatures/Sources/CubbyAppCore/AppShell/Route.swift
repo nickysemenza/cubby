@@ -24,12 +24,30 @@ package enum Route: Hashable, Codable {
     /// Sunroom Hybrid design system kitchen sink, optionally focused on one layer (`cubby://ui`).
     case designSystem(layer: String? = nil)
     case settings
+    /// The household calendar pushed on a stack (iPhone Library › Plan, Today's week strip, an
+    /// entity calendar). On Mac and regular-width iPad it is a sidebar section instead.
+    case calendar(CalendarRequest)
+}
+
+/// What a link or entry point asked the calendar to show; every part is optional.
+package struct CalendarRequest: Hashable, Codable {
+    package var period: CalendarViewPeriod?
+    package var date: String?
+    /// An entity calendar (`meal.calendar`) locks its kinds to that entity.
+    package var lockedKind: CalendarEntryKind?
+
+    package init(period: CalendarViewPeriod? = nil, date: String? = nil, lockedKind: CalendarEntryKind? = nil)
+    {
+        self.period = period
+        self.date = date
+        self.lockedKind = lockedKind
+    }
 }
 
 /// Stable iOS destinations. Their paths live on root sections so a deep link into a workflow
 /// selects a visible tab without replacing another tab's navigation history.
 package enum PhoneTab: String, CaseIterable, Identifiable {
-    case today, library, find, work, capture, settings
+    case today, library, find, work, capture, settings, calendar
 
     package var id: String { rawValue }
 
@@ -41,6 +59,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         case .work: "Work"
         case .capture: "Capture"
         case .settings: "Settings"
+        case .calendar: "Calendar"
         }
     }
 
@@ -52,6 +71,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         case .work: "bolt"
         case .capture: "camera"
         case .settings: "gearshape"
+        case .calendar: "calendar"
         }
     }
 
@@ -67,6 +87,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
         case .work: .activity
         case .capture: .capture
         case .settings: .settings
+        case .calendar: .calendar
         }
     }
 }
@@ -74,7 +95,7 @@ package enum PhoneTab: String, CaseIterable, Identifiable {
 /// Top-level sections. iOS maps them into `PhoneTab`. On Mac, `browse` has no sidebar row of its
 /// own: it holds the entity lists that the sidebar's manifest rows open.
 package enum AppSection: String, CaseIterable, Identifiable, Codable {
-    case today, activity, capture, photos, browse, search, graph, dev, settings
+    case today, activity, capture, photos, browse, search, graph, dev, settings, calendar
 
     package var id: String { rawValue }
 
@@ -95,6 +116,7 @@ package enum AppSection: String, CaseIterable, Identifiable, Codable {
         case .dev: "Dev"
         case .settings: "Settings"
         case .graph: "Graph"
+        case .calendar: "Calendar"
         }
     }
 
@@ -114,6 +136,7 @@ package enum AppSection: String, CaseIterable, Identifiable, Codable {
         case .dev: "wrench.and.screwdriver"
         case .settings: "gearshape"
         case .graph: "point.3.connected.trianglepath.dotted"
+        case .calendar: "calendar"
         }
     }
 
@@ -123,7 +146,7 @@ package enum AppSection: String, CaseIterable, Identifiable, Codable {
         #if os(iOS)
             [.today, .browse, .search, .activity]
         #else
-            [.today, .activity, .capture, .photos, .search, .graph]
+            [.today, .activity, .capture, .photos, .search, .graph, .calendar]
         #endif
     }
 }
