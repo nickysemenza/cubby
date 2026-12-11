@@ -29,17 +29,59 @@ jobs:
       url: https://cubby.nickysemenza.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/deploy-worker
+
+      # A newer push supersedes this one; only current main deploys.
+      - name: Check current main before building
+        id: current_main
+        run: |
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [[ -n "$current" ]] || { echo "::error::Could not resolve refs/heads/main"; exit 1; }
+          echo "current=$([[ "$current" == "$GITHUB_SHA" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          [[ "$current" == "$GITHUB_SHA" ]] || echo "::notice::Skipping stale deployment for $GITHUB_SHA; main is $current"
+
+      - uses: ./.github/actions/setup-node-with-deps
+        if: steps.current_main.outputs.current == 'true'
         with:
-          package: "@cubby/web"
-          workspace-filter: "@cubby/web..."
           wasm: "toolchain"
           generate: "false"
-          build-command: "pnpm exec nx run @cubby/web:build-cf --outputStyle=stream"
-          sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          # Uses the same deploy:prebuilt script as a local `pnpm deploy:prod`;
-          # deploy-worker has already built the bundle and applied migrations.
-          deploy-command: "pnpm --filter @cubby/web run deploy:prebuilt"
-          production-direct-database-url: ${{ secrets.PRODUCTION_DIRECT_DATABASE_URL }}
-          production-migration-through: ${{ vars.PRODUCTION_MIGRATION_THROUGH }}
-          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workspace-filter: "@cubby/web..."
+
+      - name: Build @cubby/web and apply production migrations
+        if: steps.current_main.outputs.current == 'true'
+        env:
+          PRODUCTION_DIRECT_DATABASE_URL: ${{ secrets.PRODUCTION_DIRECT_DATABASE_URL }}
+          PRODUCTION_MIGRATION_THROUGH: ${{ vars.PRODUCTION_MIGRATION_THROUGH }}
+        run: |
+          migrate_args=(--target=production)
+          if [[ -n "$PRODUCTION_MIGRATION_THROUGH" ]]; then
+            migrate_args+=("--through=$PRODUCTION_MIGRATION_THROUGH")
+          fi
+          pnpm exec nx run @cubby/web:build-cf --outputStyle=stream &
+          build_pid=$!
+          pnpm --filter @cubby/web db:migrate "${migrate_args[@]}" &
+          migrate_pid=$!
+          build_status=0
+          migrate_status=0
+          wait "$build_pid" || build_status=$?
+          wait "$migrate_pid" || migrate_status=$?
+          if (( build_status != 0 || migrate_status != 0 )); then
+            exit 1
+          fi
+
+      # Stops a deploy whose build or migration outlived a newer push.
+      - name: Re-check current main before deployment
+        if: steps.current_main.outputs.current == 'true'
+        id: deploy_current
+        run: |
+          current="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [[ -n "$current" ]] || { echo "::error::Could not resolve refs/heads/main"; exit 1; }
+          echo "current=$([[ "$current" == "$GITHUB_SHA" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          [[ "$current" == "$GITHUB_SHA" ]] || echo "::notice::Skipping stale deployment for $GITHUB_SHA; main is $current"
+
+      - name: Deploy @cubby/web
+        if: steps.deploy_current.outputs.current == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        # Uses the same deploy:prebuilt script as a local `pnpm deploy:prod`.
+        run: pnpm --filter @cubby/web run deploy:prebuilt

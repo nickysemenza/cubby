@@ -1,27 +1,12 @@
-import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineRule } from "@oxlint/plugins";
 import type { ESTree } from "@oxlint/plugins";
-import { z } from "zod";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
-const baseline = z
-  .record(z.number().int().nonnegative())
-  .parse(
-    JSON.parse(
-      readFileSync(
-        resolve(
-          repoRoot,
-          "tools/oxlint/cubby/no-record-set-query-expansion-baseline.json",
-        ),
-        "utf8",
-      ),
-    ),
-  );
 
 /**
  * The mapper binds each element as a parameter. Mappers that render
@@ -88,8 +73,6 @@ export const noRecordSetQueryExpansionRule = defineRule({
     messages: {
       expansion:
         "Use requested(), requestedRows() or an array parameter (= ANY) for a record set instead of expanding query parameters.",
-      staleBaseline:
-        "This file has {{actual}} record-set expansions, below its baseline of {{allowed}}; lower the baseline.",
     },
   },
   create(context) {
@@ -111,12 +94,10 @@ export const noRecordSetQueryExpansionRule = defineRule({
       relativeFilename.endsWith("predicate-compiler.ts")
     )
       return {};
-    const violations: ESTree.Node[] = [];
-    let program: ESTree.Program | undefined;
+    const report = (node: ESTree.Node) => {
+      context.report({ node, messageId: "expansion" });
+    };
     return {
-      Program(node) {
-        program = node;
-      },
       CallExpression(node) {
         if (
           !inRepository ||
@@ -151,7 +132,7 @@ export const noRecordSetQueryExpansionRule = defineRule({
             callee.object.type !== "Identifier"
           )
             continue;
-          violations.push(node);
+          report(node);
           break;
         }
       },
@@ -160,8 +141,7 @@ export const noRecordSetQueryExpansionRule = defineRule({
         for (let i = 0; i < node.quasi.expressions.length; i++) {
           const preceding = node.quasi.quasis[i]?.value.raw ?? "";
           if (/\bIN\s*\(\s*$/i.test(preceding)) {
-            if (isRequestSetJoin(node.quasi.expressions[i]))
-              violations.push(node);
+            if (isRequestSetJoin(node.quasi.expressions[i])) report(node);
             continue;
           }
           if (!inRepository || !/\bVALUES\s*$/i.test(preceding)) continue;
@@ -192,22 +172,8 @@ export const noRecordSetQueryExpansionRule = defineRule({
             )
           )
             continue;
-          violations.push(node);
+          report(node);
         }
-      },
-      "Program:exit"() {
-        const allowed = baseline[relativeFilename] ?? 0;
-        if (violations.length < allowed) {
-          context.report({
-            node: program!,
-            messageId: "staleBaseline",
-            data: { actual: violations.length, allowed },
-          });
-          return;
-        }
-        if (violations.length > allowed)
-          for (const node of violations)
-            context.report({ node, messageId: "expansion" });
       },
     };
   },

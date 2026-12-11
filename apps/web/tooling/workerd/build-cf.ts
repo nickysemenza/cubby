@@ -5,7 +5,7 @@ import {
   writeWorkerConfig,
 } from "@cloudflare/build-output-utils";
 import { execFile, execFileSync } from "node:child_process";
-import { type FSWatcher, rmSync, watch } from "node:fs";
+import { rmSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -191,88 +191,9 @@ export const buildWebWorker = (signal?: AbortSignal) =>
     },
   );
 
-// Outputs, caches and test evidence; edits here never change the build.
-const IGNORED_PARTS = new Set([
-  ".cloudflare",
-  ".cubby-dev",
-  ".git",
-  ".nx",
-  ".vitest",
-  "artifacts",
-  "blob-report",
-  "dist",
-  "node_modules",
-  "playwright-report",
-  "target",
-  "test-results",
-  "tests",
-]);
-
-/**
- * Rerun the Nx build after each burst of source edits. Every run produces the
- * complete client/Worker pair (never a partial Vite watch cycle), and an edit
- * outside build-cf's inputs is a cache hit. A test started mid-rebuild can see
- * the output being replaced; rerun it after `[web watch] current`.
- */
-async function watchWebBuild(signal: AbortSignal) {
-  let changed: () => void = () => {};
-  let pending = false;
-  const notify = (_event: string, file: string | Buffer | null) => {
-    if (
-      file &&
-      String(file)
-        .split(path.sep)
-        .some((part) => IGNORED_PARTS.has(part))
-    )
-      return;
-    pending = true;
-    changed();
-  };
-  const watchers: FSWatcher[] = [
-    "apps/web",
-    "packages",
-    "crates/recipebridge",
-    "crates/cubby-media",
-    "crates/cubby-html",
-    "crates/cookbook-wasm",
-    "scripts",
-    "docs",
-    ".agents/skills",
-  ].map((root) =>
-    watch(path.join(repoRoot, root), { recursive: true, signal }, notify),
-  );
-  try {
-    while (!signal.aborted) {
-      await new Promise<void>((resolve) => {
-        changed = resolve;
-        signal.addEventListener("abort", () => resolve(), { once: true });
-        if (pending) resolve();
-      });
-      // Coalesce a save burst (formatters, multi-file edits) into one build.
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      if (signal.aborted) break;
-      pending = false;
-      try {
-        await buildWebWorker(signal);
-        console.log("[web watch] current");
-      } catch (error) {
-        // An unchanged failure waits for the next edit instead of looping.
-        if (!signal.aborted) console.error(error);
-      }
-    }
-  } finally {
-    for (const watcher of watchers) watcher.close();
-  }
-}
-
 if (
   process.argv[1] &&
   pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
 ) {
-  if (process.argv.includes("--watch")) {
-    const controller = new AbortController();
-    process.once("SIGINT", () => controller.abort());
-    process.once("SIGTERM", () => controller.abort());
-    await watchWebBuild(controller.signal);
-  } else await buildCloudflare();
+  await buildCloudflare();
 }

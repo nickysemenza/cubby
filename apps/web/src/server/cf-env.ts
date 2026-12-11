@@ -288,7 +288,7 @@ type SourceReleaseEnv = Partial<
 
 /**
  * The deployed source, read from Worker values set at deploy time
- * (`.github/actions/deploy-worker`) or by local runtimes, never compiled into
+ * (`.github/workflows/deploy.yaml`) or by local runtimes, never compiled into
  * the bundle, so one build serves every commit with identical content. Unset
  * outside a configured Worker: `unknown`, and no date.
  */

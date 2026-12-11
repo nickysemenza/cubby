@@ -21,17 +21,14 @@ import {
   noRawDetailsRule,
   noRawKbdRule,
   noRawPgPoolRule,
-  noRawValueControlRule,
-  noRawConsoleRule,
   noRawTableRule,
   noServerProcessEnvMutationRule,
-  noServerSetIntervalRule,
-  noSuggestionTableInsertRule,
   noUnboundedPageSizeRule,
   noSubFloorTextSizeRule,
   noUndefinedMoneyClassRule,
   preferSizeUtilityRule,
 } from "./rules/generic-paths.ts";
+import { noModuleMockingRule } from "./rules/no-module-mocking.ts";
 import { noOrdinaryDialogBypassRule } from "./rules/no-ordinary-dialog-bypass.ts";
 import { domainLayersRule } from "./rules/domain-layers.ts";
 import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
@@ -47,11 +44,13 @@ import { noRecordSetQueryExpansionRule } from "./rules/no-record-set-query-expan
 import { noRawEnumLiteralInSqlRule } from "./rules/no-raw-enum-literal-in-sql.ts";
 import { noSwallowedCatchRule } from "./rules/no-swallowed-catch.ts";
 import { noUnsafeIdentifiersRule } from "./rules/no-unsafe-identifiers.ts";
+import { noUnsafeSqlArrayInterpolationRule } from "./rules/no-unsafe-sql-array-interpolation.ts";
 import { purchaseAgentBoundaryRule } from "./rules/purchase-agent-boundary.ts";
 import {
   noUnstableHookDefaultRule,
   requireUseQueriesCombineRule,
 } from "./rules/react-query-patterns.ts";
+import { requireSafetyCommentForTypeAssertionRule } from "./rules/require-safety-comment-for-type-assertion.ts";
 import { requireSoftDeleteFilterRule } from "./rules/require-soft-delete-filter.ts";
 import {
   noFlatRqbQueryRule,
@@ -86,8 +85,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-raw-kbd": noRawKbdRule,
     "no-direct-column-layout": noDirectColumnLayoutRule,
     "no-direct-clipboard-write": noDirectClipboardWriteRule,
-    "no-server-set-interval": noServerSetIntervalRule,
-    "no-suggestion-table-insert": noSuggestionTableInsertRule,
+    "no-module-mocking": noModuleMockingRule,
     "no-raw-pg-pool": noRawPgPoolRule,
     "no-server-process-env-mutation": noServerProcessEnvMutationRule,
     "no-hardcoded-sentry-dsn": noHardcodedSentryDsnRule,
@@ -110,8 +108,6 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-placeholder-entity-ref-name": noPlaceholderEntityRefNameRule,
     "no-raw-entity-shortcode": noRawEntityShortcodeRule,
     "no-raw-details": noRawDetailsRule,
-    "no-raw-value-control": noRawValueControlRule,
-    "no-raw-console": noRawConsoleRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,
     "no-plain-error-refusal": noPlainErrorRefusalRule,
     "no-entity-roster": noEntityRosterRule,
@@ -121,7 +117,10 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-unbounded-page-size": noUnboundedPageSizeRule,
     "no-swallowed-catch": noSwallowedCatchRule,
     "no-unsafe-identifiers": noUnsafeIdentifiersRule,
+    "no-unsafe-sql-array-interpolation": noUnsafeSqlArrayInterpolationRule,
     "purchase-agent-boundary": purchaseAgentBoundaryRule,
+    "require-safety-comment-for-type-assertion":
+      requireSafetyCommentForTypeAssertionRule,
     "require-soft-delete-filter": requireSoftDeleteFilterRule,
   },
 });

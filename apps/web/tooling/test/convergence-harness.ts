@@ -497,25 +497,6 @@ export async function completeDescribeImageJobs(
   }
 }
 
-/** Why a describe job refused its lease: state, due time, source-hash match. */
-export async function describeJobDiagnostic(db: Database, jobId: string) {
-  const diagnostic = await getDb(db).execute(
-    sql`
-    SELECT j.state, j.attempts, j."nextAttemptAt" <= now() AS "due",
-      j."nextAttemptAt", now() AS "databaseNow", j."lastError",
-      j."attemptId" IS NOT NULL AS "hasAttempt",
-      i.status AS "imageStatus", i."deletedAt" IS NOT NULL AS "imageDeleted",
-      i.sha256 = j."sourceContentHash" AS "sourceMatches",
-      s.metadata AS settings
-    FROM "ImageProcessingJob" j JOIN "Image" i ON i.id = j."imageId"
-    LEFT JOIN "AppSettings" s ON s.id = '00000000-0000-4000-8000-000000000071'
-    WHERE j.id = ${jobId}
-  `,
-    "objects",
-  );
-  return JSON.stringify(diagnostic);
-}
-
 export interface ConvergenceScope {
   vendorId: string;
   cardId: string;

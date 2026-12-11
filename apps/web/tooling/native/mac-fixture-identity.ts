@@ -28,7 +28,7 @@ export function macFixturePaths() {
 
 type SigningIdentity = { selector: string; team: string };
 /** Reject ad-hoc, unavailable and ambiguous identities before any app or signing operation. */
-export function selectMacFixtureSigningIdentity(
+function selectMacFixtureSigningIdentity(
   inventory: string,
   team: string,
   requested?: string,
@@ -92,10 +92,7 @@ export function acquireMacFixtureLease(root: string, nonce: string) {
     },
   };
 }
-export function assertFixtureProcessesAbsent(
-  processes: string,
-  apps: string[],
-): void {
+function assertFixtureProcessesAbsent(processes: string, apps: string[]): void {
   const existing = processes.split("\n").find((line) =>
     apps.some((app) => {
       const command = line.trim().replace(/^\d+\s+/u, "");
@@ -115,7 +112,7 @@ export function assertMacFixturesIdle(): void {
   );
 }
 
-export const nativeBundleFingerprint = (directory: string): string =>
+const nativeBundleFingerprint = (directory: string): string =>
   digestTree(directory, {
     skip: (name) => name === ".DS_Store",
     includeSymlinks: true,

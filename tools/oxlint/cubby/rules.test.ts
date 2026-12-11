@@ -121,11 +121,7 @@ afterAll(() => {
     rmSync(directory, { recursive: true, maxRetries: 5 });
 });
 
-function lintFixture(
-  ruleName: string,
-  fixtureName: string,
-  plugin = "anti-slop",
-) {
+function lintFixture(ruleName: string, fixtureName: string, plugin = "cubby") {
   return fixtureRuns
     .get(`global:${fixtureName}`)!
     .filter((diagnostic) => diagnostic.code === `${plugin}(${ruleName})`);
@@ -238,8 +234,9 @@ test("sql array interpolation requires typed helpers", () => {
 
 test("only the operation cache may call TanStack invalidation directly", () => {
   const diagnostics = lintFixture(
-    "no-direct-query-invalidation",
+    "no-restricted-properties",
     "no-direct-query-invalidation.txt",
+    "eslint",
   );
 
   assert.deepEqual(
@@ -478,18 +475,17 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
       list.push(d.labels[0]?.span.line ?? 0);
       byCode.set(d.code, list);
     }
-    assert.deepEqual(byCode.get("cubby(no-server-set-interval)"), [10]);
+    assert.deepEqual(byCode.get("eslint(no-restricted-globals)"), [10]);
     assert.deepEqual(byCode.get("cubby(no-server-process-env-mutation)"), [11]);
-    assert.deepEqual(byCode.get("cubby(no-suggestion-table-insert)"), [12]);
-    assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [13]);
-    // Nested `with`/`extras`/spread reads (13, 19, 20) stay on RQB.
-    assert.deepEqual(byCode.get("cubby(no-flat-rqb-query)"), [17, 18]);
-    assert.deepEqual(byCode.get("cubby(no-raw-pg-pool)"), [14]);
-    assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [15]);
-    assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [16]);
+    assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [12]);
+    // Nested `with`/`extras`/spread reads (12, 18, 19) stay on RQB.
+    assert.deepEqual(byCode.get("cubby(no-flat-rqb-query)"), [16, 17]);
+    assert.deepEqual(byCode.get("cubby(no-raw-pg-pool)"), [13]);
+    assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [14]);
+    assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [15]);
     assert.deepEqual(
       byCode.get("cubby(no-unparenthesized-sql-or-in-and)"),
-      [21],
+      [20],
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });

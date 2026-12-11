@@ -50,11 +50,43 @@ jobs:
           ffi-targets: sim
           wasm: toolchain
           build-cache: "true"
-      - uses: ./.github/actions/setup-apple-test-runner-cache
+      - name: Compute Apple test runner cache host key
+        id: runner-host
+        run: echo "hash=$({ sw_vers -productVersion; sw_vers -buildVersion; } 2>&1 | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # The SDK certifies products and metadata. Xcode build databases and
+      # workspace state are host-specific and must not cross runners.
+      - name: Resolve Apple test runner cache paths
+        id: runner-paths
+        run: |
+          cat >> "$GITHUB_OUTPUT" <<'EOF'
+          paths<<RUNNER_CACHE_PATHS
+          ~/.agent-device/apple-runner/derived/**/Build/Products
+          ~/.agent-device/apple-runner/derived/**/.agent-device-runner-cache.json
+          !~/.agent-device/apple-runner/derived/**/AgentDeviceRunner.env.session-*
+          ~/.agent-device/snapshot-source/*/snapshot-bridge
+          ~/.agent-device/snapshot-source/*/manifest.json
+          !~/.agent-device/snapshot-source/.*/**
+          RUNNER_CACHE_PATHS
+          EOF
+      - name: Restore Apple test runner cache
         id: test-runner
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          toolchain-hash: ${{ steps.apple.outputs.toolchain-hash }}
-      - uses: ./.github/actions/start-native-postgres
+          path: ${{ steps.runner-paths.outputs.paths }}
+          key: agent-device-apple-runner-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.apple.outputs.toolchain-hash }}-${{ steps.runner-host.outputs.hash }}-${{ hashFiles('.github/workflows/journeys.yaml', 'node_modules/agent-device/package.json') }}
+      - name: Start native PostgreSQL 17 with pgvector
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          brew install postgresql@17 pgvector
+          pg_bin="$(brew --prefix postgresql@17)/bin"
+          echo "$pg_bin" >> "$GITHUB_PATH"
+          "$pg_bin/initdb" -D "$RUNNER_TEMP/cubby-sim-pg" -A trust -U postgres
+          "$pg_bin/pg_ctl" -D "$RUNNER_TEMP/cubby-sim-pg" -l "$RUNNER_TEMP/cubby-sim-pg.log" -o '-h 127.0.0.1 -p 55432' start
+          "$pg_bin/psql" -h 127.0.0.1 -p 55432 -U postgres -d postgres -c "ALTER USER postgres WITH PASSWORD 'password'"
+          "$pg_bin/psql" -h 127.0.0.1 -p 55432 -U postgres -d postgres -Atc "SELECT name FROM pg_available_extensions WHERE name = 'vector'" | grep -qx vector
       - name: Run native read and write against a disposable database
         env:
           CUBBY_SIM_DB_EXTERNAL: "1"
@@ -66,13 +98,30 @@ jobs:
           else
             pnpm test:e2e:sim -- --extended-journey
           fi
+      # Presence prevents an immutable, incomplete v5 archive after early failure.
+      # The SDK still validates source/toolchain identity and bytes before reuse.
+      - name: Check Apple snapshot helper cache
+        id: runner-snapshot
+        run: |
+          ready=false
+          snapshot_cache_root="${SNAPSHOT_CACHE_ROOT:-$HOME/.agent-device/snapshot-source}"
+          shopt -s nullglob
+          for bridge in "$snapshot_cache_root"/[0-9a-f]*/snapshot-bridge; do
+            directory="${bridge%/*}"
+            if [[ "${directory##*/}" =~ ^[0-9a-f]{32}$ && -f "$bridge" && ! -L "$bridge" && -f "$directory/manifest.json" && ! -L "$directory/manifest.json" ]]; then
+              ready=true
+              break
+            fi
+          done
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
       - name: Save Apple test runner cache
-        uses: ./.github/actions/save-apple-test-runner-cache
+        if: success() && steps.runner-snapshot.outputs.ready == 'true'
+        uses: ./.github/actions/save-cache-main-only
         with:
-          path: ${{ steps.test-runner.outputs.cache-paths }}
-          key: ${{ steps.test-runner.outputs.cache-key }}
+          path: ${{ steps.runner-paths.outputs.paths }}
+          key: ${{ steps.test-runner.outputs.cache-primary-key }}
           cache-hit: ${{ steps.test-runner.outputs.cache-hit }}
-          matched-key: ${{ steps.test-runner.outputs.matched-key }}
+          matched-key: ${{ steps.test-runner.outputs.cache-matched-key }}
       - name: Save simulator compilation cache
         uses: ./.github/actions/save-cache-main-only
         with:

@@ -1,5 +1,5 @@
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import { entityKeys, entitySummary } from "@cubby/schemas/entity-summary";
+import { entitySummary } from "@cubby/schemas/entity-summary";
 import type { Faker } from "@faker-js/faker";
 import { z } from "zod";
 
@@ -75,15 +75,6 @@ const DOMAIN_DEFAULTS = {
 } satisfies {
   [E in CreatableEntity]?: (filler: Filler) => EntityOverrides<E>;
 };
-
-function creatableEntities(): CreatableEntity[] {
-  return entityKeys.filter((entity): entity is CreatableEntity =>
-    Object.entries(ENTITY_SCHEMA_BINDINGS).some(
-      ([key, binding]) => key === entity && binding.createInput !== null,
-    ),
-  );
-}
-export const CREATABLE_ENTITIES = creatableEntities();
 
 /** The un-parsed field bag: defaults first, then the caller's overrides. */
 function entityDefaults<E extends CreatableEntity>(

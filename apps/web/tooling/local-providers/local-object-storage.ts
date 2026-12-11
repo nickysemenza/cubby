@@ -115,7 +115,3 @@ export async function createE2EObjectStorage() {
       }),
   };
 }
-
-export type E2EObjectStorage = Awaited<
-  ReturnType<typeof createE2EObjectStorage>
->;

@@ -139,7 +139,7 @@ export const emailReclassifyResult = z
     error: z.string().nullable(),
   })
   .strict();
-export const emailReclassifyResults = z.array(emailReclassifyResult);
+const emailReclassifyResults = z.array(emailReclassifyResult);
 export const reclassifyEmailsOut = z
   .object({ runIds: z.array(runShortcode) })
   .strict();

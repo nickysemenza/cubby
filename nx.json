@@ -75,10 +75,10 @@
       "!{workspaceRoot}/.claude/**",
       // Workflows that deploy, publish, review, or run journeys run no check.
       "!{workspaceRoot}/.github/workflows/{deploy.yaml,deploy-nx-cache.yaml,apple-testflight.yaml,claude.yml,journeys.yaml}",
-      // Markdown tests read: docs, and the playbooks with their Claude plugin
-      // stubs (apps/web/generator/playbooks.ts, claude-plugin.test.ts).
+      // Markdown tests read: docs, AGENTS.md, and skills with their Claude plugin
+      // stubs (apps/web/generator/playbooks.ts, claude-plugin.test.ts, repo-invariants.test.ts).
       {
-        "runtime": "git ls-files -z -co --exclude-standard -- docs README.md plugins $(node scripts/check-docs.ts --playbook-paths) | xargs -0 shasum -a 256"
+        "runtime": "git ls-files -z -co --exclude-standard -- AGENTS.md 'apps/*/AGENTS.md' docs README.md plugins .agents/skills | xargs -0 shasum -a 256"
       }
     ],
     // What Cargo reads for the recipebridge and cubby-ffi merge-gate lanes:

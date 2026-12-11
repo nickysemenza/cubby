@@ -265,9 +265,6 @@ jobs:
       - name: Formatting
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec nx run cubby-checks:format --outputStyle=stream
-      - name: Check documentation and prompt budgets
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: node scripts/check-docs.ts
       - name: Check relative Markdown links
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         env:

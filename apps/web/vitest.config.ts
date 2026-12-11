@@ -496,7 +496,6 @@ export default defineConfig({
               "apps/web/generator/**/*.test.ts",
               "apps/web/tooling/**/*.test.ts",
               "apps/apple/tooling/**/*.test.ts",
-              "apps/apple/scripts/*.test.ts",
               "apps/nx-cache/tests/*.test.mjs",
             ],
             exclude: [

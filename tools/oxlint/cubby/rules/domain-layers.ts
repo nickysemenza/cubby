@@ -101,6 +101,7 @@ type LayerMessage =
   | "policyImpure"
   | "serviceDb"
   | "platformUpward"
+  | "serverRoute"
   | "uiUpward"
   | "entityUpward"
   | "workerWasm";
@@ -117,6 +118,8 @@ export function violation(
     : roleOf(from);
   const toRole = roleOf(to);
   if (from.startsWith(SERVER)) {
+    if (!typeOnly && (to.startsWith(`${SRC}routes/`) || to.endsWith(".tsx")))
+      return "serverRoute";
     if (fromRole?.role === "service" && isDbInternals(to)) return "serviceDb";
     if (AI_POLICY_PATH.test(from) && !AI_POLICY_PATH.test(to))
       return "policyImpure";
@@ -169,6 +172,8 @@ export const domainLayersRule = defineRule({
         'A service may not import "{{source}}": reach the database through a repo function.',
       platformUpward:
         'Platform and generic code may not import a domain\'s service or operations ("{{source}}"); depend on its repo or invert the call.',
+      serverRoute:
+        'Server code may not import browser route or TSX module "{{source}}".',
       uiUpward:
         'ui/ may not import "{{source}}": shared UI stays independent of entity, feature and query code.',
       entityUpward:

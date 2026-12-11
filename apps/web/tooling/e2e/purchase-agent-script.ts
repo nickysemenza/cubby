@@ -48,16 +48,6 @@ export const call = (
   args: tool === "claim_next_import_work" ? args : { operationId: id, ...args },
 });
 
-/**
- * The run id from the coordinator's instructions, as a real model reads it:
- * a run started from the UI has no id until the member clicks.
- */
-export const currentRunId: ScriptValue = { $runId: true };
-
-/**
- * All MCP tools publish {action, input}; the agent validates a call against
- * that schema, so a script nests its action fields the same way.
- */
 const toolArguments = ({
   action,
   ...fields
@@ -95,17 +85,4 @@ export const mcpRead = (
   args: toolArguments(args),
 });
 
-export type AwaitMarker =
-  | string
-  | { $from: string; path: string; prefix: string };
-
-export const awaitEvent = (...markers: string[]): ScriptStep => ({
-  await: markers.map((marker) => `purchase-import.${marker}`),
-});
-
-/** Wait for the browser result of one specific command step. */
-export const awaitBrowserResult = (browserCallId: string): ScriptStep => ({
-  await: [
-    { $from: browserCallId, path: "commandId", prefix: "browser-result:" },
-  ],
-});
+type AwaitMarker = string | { $from: string; path: string; prefix: string };

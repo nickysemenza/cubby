@@ -3,7 +3,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineRule } from "@oxlint/plugins";
 import type { ESTree } from "@oxlint/plugins";
-import { z } from "zod";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -25,16 +24,6 @@ const entityKeys = new Set(
       return key;
     }),
 );
-const baseline = z
-  .record(z.number().int().nonnegative())
-  .parse(
-    JSON.parse(
-      readFileSync(
-        resolve(repoRoot, "tools/oxlint/cubby/no-entity-roster-baseline.json"),
-        "utf8",
-      ),
-    ),
-  );
 
 function entityKeyType(text: string): boolean {
   if (/\b(?:Entity|\w*Entity(?:Key|Kind|Type)?|ShortcodeType)\b/.test(text))
@@ -53,16 +42,10 @@ export const noEntityRosterRule = defineRule({
     },
     messages: {
       roster:
-        "This file has {{actual}} entity rosters, above its baseline of {{allowed}}; use declarations and generic ports instead.",
-      staleBaseline:
-        "This file has {{actual}} entity rosters, below its baseline of {{allowed}}; lower the baseline.",
+        "This file has {{actual}} entity rosters; use declarations and generic ports instead.",
     },
   },
   create(context) {
-    const filename = context.filename.replaceAll("\\", "/");
-    const relativeFilename = filename.startsWith(`${repoRoot}/`)
-      ? filename.slice(repoRoot.length + 1)
-      : filename;
     let total = 0;
     let first: ESTree.Node | undefined;
     let program: ESTree.Program | undefined;
@@ -144,18 +127,11 @@ export const noEntityRosterRule = defineRule({
         }
       },
       "Program:exit"() {
-        const allowed = baseline[relativeFilename] ?? 0;
-        if (total < allowed)
-          context.report({
-            node: program!,
-            messageId: "staleBaseline",
-            data: { actual: total, allowed },
-          });
-        else if (total > allowed)
+        if (total > 0)
           context.report({
             node: first ?? program!,
             messageId: "roster",
-            data: { actual: total, allowed },
+            data: { actual: total },
           });
       },
     };

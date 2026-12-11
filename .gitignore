@@ -116,7 +116,7 @@ apps/web/.e2e/
 /apps/apple/CubbyKit/Sources/CubbyAPISupport/Generated/
 /apps/apple/CubbyKit/Sources/CubbyAPI/Models/
 /apps/apple/Generated/
-# UniFFI bindings, written by apps/apple/scripts/build-rust.sh.
+# UniFFI bindings, written by apps/apple/tooling/build-rust.sh.
 /apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
 .neon
 .cubby-dev/

@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { pollUntil, retryWithBackoff } from "@cubby/shared/retry";
 import { nativeSourceFingerprint } from "./native-source-fingerprint.ts";
 import { holdLock, NATIVE_DEVICE_LOCK } from "../dev-services/harness-lock.ts";
-import { sharedDeviceCommand } from "cubby/tooling/shared-device-command";
+import { sharedDeviceCommand } from "./shared-device-command";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,

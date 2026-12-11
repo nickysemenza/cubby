@@ -15,7 +15,7 @@ import type { ESTree } from "@oxlint/plugins";
  * this port resolves types and values declared in THIS file only. An assertion to a
  * type/alias imported from elsewhere is not flagged even if that type is branded at
  * its declaration site. This is an accepted, documented loss (operator decision, see
- * docs/agents/validation.md) — `anti-slop/require-safety-comment-for-type-assertion`
+ * docs/agents/validation.md) — `cubby/require-safety-comment-for-type-assertion`
  * still requires a SAFETY comment on every non-const assertion regardless.
  */
 

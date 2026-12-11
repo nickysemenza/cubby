@@ -316,7 +316,7 @@ async function resetTestDb() {
 }
 
 /** What a fixture seed may return: it is stored in, and read back from, SQL. */
-export type FixtureJson =
+type FixtureJson =
   | string
   | number
   | boolean

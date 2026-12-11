@@ -11,10 +11,6 @@
   ],
   "jsPlugins": [
     {
-      "name": "anti-slop",
-      "specifier": "./tools/oxlint/anti-slop/index.ts"
-    },
-    {
       "name": "cubby",
       "specifier": "./tools/oxlint/cubby/index.ts"
     }
@@ -28,8 +24,6 @@
     "reportUnusedDisableDirectives": "error"
   },
   "ignorePatterns": [
-    "**/.output/**",
-    "**/.vinxi/**",
     "**/build/**",
     "**/coverage/**",
     "**/dist/**",
@@ -41,8 +35,6 @@
     "apps/apple/**",
     "!apps/apple/tooling/",
     "!apps/apple/tooling/**",
-    "!apps/apple/scripts/",
-    "!apps/apple/scripts/*.test.ts",
     "crates/cubby-ffi/**"
   ],
   "rules": {
@@ -52,10 +44,16 @@
         "max": 50
       }
     ],
-    "anti-slop/no-direct-query-invalidation": "error",
-    "anti-slop/no-module-mocking": "error",
-    "anti-slop/no-unsafe-sql-array-interpolation": "error",
-    "anti-slop/require-safety-comment-for-type-assertion": [
+    "eslint/no-restricted-properties": [
+      "error",
+      {
+        "property": "invalidateQueries",
+        "message": "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags."
+      }
+    ],
+    "cubby/no-module-mocking": "error",
+    "cubby/no-unsafe-sql-array-interpolation": "error",
+    "cubby/require-safety-comment-for-type-assertion": [
       "error",
       {
         "allowLiteralTypes": true
@@ -159,7 +157,13 @@
         "**/test-support/**"
       ],
       "rules": {
-        "anti-slop/require-safety-comment-for-type-assertion": "off"
+        "cubby/require-safety-comment-for-type-assertion": "off"
+      }
+    },
+    {
+      "files": ["apps/web/src/integrations/tanstack-query/operation-cache.ts"],
+      "rules": {
+        "eslint/no-restricted-properties": "off"
       }
     },
     {
@@ -414,7 +418,7 @@
         "packages/worker-tracing/src/log.ts"
       ],
       "rules": {
-        "cubby/no-raw-console": "error"
+        "eslint/no-console": "error"
       }
     },
     {
@@ -473,7 +477,6 @@
         "cubby/no-raw-table": "error",
         "cubby/no-hand-rolled-record-list": "error",
         "cubby/no-native-select": "error",
-        "cubby/no-raw-value-control": "error",
         "cubby/no-native-number-date-input": "error",
         "cubby/no-placeholder-entity-ref-name": "error",
         "cubby/no-raw-entity-shortcode": "error",
@@ -498,12 +501,6 @@
         "apps/web/src/entity/platform/entity-reference-graph.tsx"
       ],
       "rules": { "cubby/no-raw-details": "off" }
-    },
-    {
-      "files": ["apps/web/src/ui/forms/picker.tsx"],
-      "rules": {
-        "cubby/no-raw-value-control": "off"
-      }
     },
     {
       "files": [
@@ -544,7 +541,7 @@
     {
       "files": ["packages/schemas/src/pagination.ts"],
       "rules": {
-        "cubby/no-raw-console": "off"
+        "eslint/no-console": "off"
       }
     },
     {
@@ -565,7 +562,7 @@
       // These sources were globally ignored; retain their other lint exclusions.
       "files": ["apps/web/src/ui/primitives/**"],
       "rules": {
-        "anti-slop/require-safety-comment-for-type-assertion": "off",
+        "cubby/require-safety-comment-for-type-assertion": "off",
         "cubby/no-swallowed-catch": "off",
         "eslint/no-unmodified-loop-condition": "off",
         "jsx-a11y/click-events-have-key-events": "off",
@@ -598,6 +595,49 @@
         "cubby/no-raw-kbd": "error",
         "cubby/no-unstable-hook-default": "error",
         "cubby/require-use-queries-combine": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@base-ui/react",
+                "importNames": [
+                  "Combobox",
+                  "Select",
+                  "Autocomplete",
+                  "ToggleGroup"
+                ],
+                "message": "Use Picker (mode \"search\", \"choose\", or \"segmented\"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior."
+              },
+              {
+                "name": "~/ui/primitives/toggle-group",
+                "message": "Use Picker (mode \"search\", \"choose\", or \"segmented\"; `multiple` for several) instead of ~/ui/primitives/toggle-group; it owns rows, pictures, and keyboard behavior."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "^d3(?:/|-|$)",
+                "message": "Use Nivo charts or shared UI visualizations instead of importing d3 directly."
+              },
+              {
+                "regex": "^drizzle-seed$",
+                "message": "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed."
+              },
+              {
+                "regex": "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
+                "message": "Use Picker (mode \"search\", \"choose\", or \"segmented\"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "apps/web/src/ui/primitives/**",
+        "apps/web/src/ui/forms/picker.tsx"
+      ],
+      "rules": {
         "no-restricted-imports": [
           "error",
           {
@@ -668,7 +708,35 @@
         "no-restricted-imports": [
           "error",
           {
+            "paths": [
+              {
+                "name": "@base-ui/react",
+                "importNames": [
+                  "Combobox",
+                  "Select",
+                  "Autocomplete",
+                  "ToggleGroup"
+                ],
+                "message": "Use Picker (mode \"search\", \"choose\", or \"segmented\"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior."
+              },
+              {
+                "name": "~/ui/primitives/toggle-group",
+                "message": "Use Picker (mode \"search\", \"choose\", or \"segmented\"; `multiple` for several) instead of ~/ui/primitives/toggle-group; it owns rows, pictures, and keyboard behavior."
+              }
+            ],
             "patterns": [
+              {
+                "regex": "^d3(?:/|-|$)",
+                "message": "Use Nivo charts or shared UI visualizations instead of importing d3 directly."
+              },
+              {
+                "regex": "^drizzle-seed$",
+                "message": "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed."
+              },
+              {
+                "regex": "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
+                "message": "Use Picker (mode \"search\", \"choose\", or \"segmented\"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior."
+              },
               {
                 "regex": "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
                 "message": "Use Page from ~/entity/page/page instead of importing PageWrapper directly."
@@ -682,7 +750,25 @@
       "files": ["apps/web/src/server/**/*.ts"],
       "excludeFiles": ["**/*.test.ts", "**/*.live-eval.ts"],
       "rules": {
-        "cubby/no-server-set-interval": "error",
+        "eslint/no-restricted-globals": [
+          "error",
+          {
+            "name": "setInterval",
+            "message": "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code."
+          }
+        ],
+        "eslint/no-restricted-properties": [
+          "error",
+          {
+            "property": "invalidateQueries",
+            "message": "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags."
+          },
+          {
+            "object": "globalThis",
+            "property": "setInterval",
+            "message": "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code."
+          }
+        ],
         "cubby/no-rqb-object-where": "error",
         "cubby/no-server-process-env-mutation": "error"
       }
@@ -702,17 +788,6 @@
       ],
       "rules": {
         "cubby/no-flat-rqb-query": "error"
-      }
-    },
-    {
-      "files": ["apps/web/src/server/**/*.ts"],
-      "excludeFiles": [
-        "**/*.test.ts",
-        "**/*.fixtures.ts",
-        "apps/web/src/server/testing/**"
-      ],
-      "rules": {
-        "cubby/no-suggestion-table-insert": "error"
       }
     },
     {

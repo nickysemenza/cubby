@@ -13,7 +13,7 @@ import { join } from "node:path";
  * Paths resolve from `apps/web` (the hasher joins them onto `process.cwd()`),
  * which is where both Vitest and Playwright run.
  */
-export const schemaTemplateInputs = [
+const schemaTemplateInputs = [
   "./drizzle/**/*",
   "./tooling/db/db-migrate.ts",
   "./tooling/db/db-extensions.ts",

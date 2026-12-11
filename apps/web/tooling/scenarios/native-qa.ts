@@ -232,7 +232,7 @@ export async function startSyntheticRun(
 }
 
 /** A member-paused import Run with one recorded operation in its transcript. */
-export async function seedPausedRun(
+async function seedPausedRun(
   pool: Pool,
   userId: string,
 ): Promise<Record<string, string>> {
