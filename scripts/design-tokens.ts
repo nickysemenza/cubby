@@ -575,11 +575,23 @@ export function renderMetricsSwift(
 }
 
 function sync(path: string, content: string, check: boolean) {
+  let existing: string | undefined;
+  try {
+    existing = readFileSync(path, "utf8");
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !("code" in error) ||
+      error.code !== "ENOENT"
+    ) {
+      throw error;
+    }
+  }
   if (check) {
-    if (readFileSync(path, "utf8") !== content) {
+    if (existing !== content) {
       throw new Error(`Design token output is stale: ${path}`);
     }
-  } else {
+  } else if (existing !== content) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
   }

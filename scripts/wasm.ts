@@ -41,7 +41,6 @@ export function prepareWasm(mode: string | undefined, runTarget: () => void) {
     const tools = [
       command("wasm-pack", ["--version"]),
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
-      readFileSync(join(ROOT, "scripts/ensure.ts"), "utf8"),
       ...ADAPTER_FILES.map((file) => readFileSync(join(ROOT, file), "utf8")),
     ];
     try {

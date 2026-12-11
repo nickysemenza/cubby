@@ -14,7 +14,6 @@
         // declarations and contracts import, and the web app (contracts,
         // routes, list sources).
         "{workspaceRoot}/apps/web/generator/**/*",
-        "{workspaceRoot}/scripts/lib/tree-digest.ts",
         "{workspaceRoot}/packages/**/*",
         "!{workspaceRoot}/packages/**/*.test.ts",
         "{workspaceRoot}/apps/web/src/**/*",

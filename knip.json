@@ -100,6 +100,17 @@
       "project": ["src/**/*.ts!"]
     }
   },
+  // Generated per-entity schema wrappers, contracts, and named shortcodes
+  // publish the uniform surface for every entity deterministically instead of
+  // AST-scanning callers at generation time.
+  "ignoreIssues": {
+    "packages/schemas/src/generated/entities/*.gen.ts": ["exports", "types"],
+    "packages/schemas/src/generated/entity-contracts.*.gen.ts": [
+      "exports",
+      "types"
+    ],
+    "packages/shared/src/generated/shortcode-named.gen.ts": ["exports", "types"]
+  },
   // System tools, never npm dependencies: the Apple test-service runtime, the
   // Mac import harness's screenshots, and the Rust toolchain's wasm-pack.
   "ignoreBinaries": ["container", "screencapture", "wasm-pack"],

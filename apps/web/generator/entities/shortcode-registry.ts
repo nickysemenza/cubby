@@ -5,7 +5,6 @@ import { parseSync, type Expression, type ObjectExpression } from "oxc-parser";
 import { format } from "oxfmt";
 import { z } from "zod";
 import { type EntityArtifacts, tsModule, tsReference } from "../artifacts.ts";
-import { scanUsedGeneratedImports } from "../used-imports.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
 
 const property = (object: ObjectExpression, name: string) =>
@@ -134,19 +133,14 @@ export const renderShortcodeRegistryArtifacts = async (): Promise<
       imageStorageOrder.indexOf(left) - imageStorageOrder.indexOf(right),
   );
   const prefixKeys = Object.keys(prefixes);
-  const { shortcodes: usedShortcodes } = scanUsedGeneratedImports();
-  const shortcodeConsts = prefixKeys
-    .map((type) => ({
-      name: `${type}Shortcode`,
-      value: tsReference("SHORTCODE_SCHEMA", type),
-    }))
-    .filter(({ name }) => usedShortcodes === null || usedShortcodes.has(name));
-  const shortcodeTypes = prefixKeys
-    .map((type) => ({
-      name: `${capitalize(type)}Shortcode`,
-      target: `ShortcodeFor<${JSON.stringify(type)}>`,
-    }))
-    .filter(({ name }) => usedShortcodes === null || usedShortcodes.has(name));
+  const shortcodeConsts = prefixKeys.map((type) => ({
+    name: `${type}Shortcode`,
+    value: tsReference("SHORTCODE_SCHEMA", type),
+  }));
+  const shortcodeTypes = prefixKeys.map((type) => ({
+    name: `${capitalize(type)}Shortcode`,
+    target: `ShortcodeFor<${JSON.stringify(type)}>`,
+  }));
   return [
     {
       relativePath:

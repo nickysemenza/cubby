@@ -27,14 +27,13 @@ export function appleFfiFingerprint(
   targets = process.env.CUBBY_FFI_TARGETS ?? "all",
 ) {
   checkAppleFfiTargets(targets);
-  // The bindgen package generates the committed Swift shim, so its graph is
+  // The bindgen package generates the gitignored Swift shim, so its graph is
   // an input of the artifact even though it never links into a slice.
   return rustFingerprint(
     join(ROOT, "Cargo.toml"),
     ["cubby-ffi", "cubby-ffi-bindgen"],
     [
       readFileSync(fileURLToPath(import.meta.url), "utf8"),
-      readFileSync(join(ROOT, "scripts/ensure.ts"), "utf8"),
       readFileSync(join(ROOT, "apps/apple/scripts/build-rust.sh"), "utf8"),
       command("xcodebuild", ["-version"]),
       command("uname", ["-m"]),
