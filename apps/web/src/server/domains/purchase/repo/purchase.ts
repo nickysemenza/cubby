@@ -7,6 +7,10 @@ import {
   resolveExpenseLineKind,
   type ExpenseLineKind,
 } from "@cubby/schemas/expense-line-kind";
+import {
+  financialTransactionStatus,
+  purchaseSettlementKinds,
+} from "@cubby/schemas/financial-transaction";
 import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import {
   type ExpenseId,
@@ -95,6 +99,7 @@ import {
   entityAttachment,
   expense,
   expenseAttribution,
+  financialTransaction,
   financialTransactionAllocation,
   image,
   importSourceOrder,
@@ -135,12 +140,7 @@ import {
   settleableExpenseTotal,
   settleableUnpricedExpenseCount,
   vendorExpenseAggregate,
-  vendorExpenseCount,
   vendorExpenseTotal,
-  vendorSourceExpenseCount,
-  vendorSourceExpenseTotalMinor,
-  vendorSourceUnpricedExpenseCount,
-  vendorUnpricedExpenseCount,
 } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
 import {
   applyAllocationChanges,
@@ -285,17 +285,25 @@ const purchaseSettleableUnpricedExpenseCount =
   settleableUnpricedExpenseCount(purchaseId);
 
 const purchaseVendorExpenseTotal = vendorExpenseTotal(purchaseId);
-const purchaseVendorExpenseCount = vendorExpenseCount(purchaseId);
-const purchaseVendorUnpricedExpenseCount =
-  vendorUnpricedExpenseCount(purchaseId);
-
-const purchaseVendorSourceExpenseTotalMinor =
-  vendorSourceExpenseTotalMinor(purchaseId);
-const purchaseVendorSourceExpenseCount = vendorSourceExpenseCount(purchaseId);
-const purchaseVendorSourceUnpricedExpenseCount =
-  vendorSourceUnpricedExpenseCount(purchaseId);
-
 const purchasePostedRefundTotal = postedRefundTotal(purchaseId);
+
+const purchasePostedSettlementTotal = related(
+  financialTransactionAllocation,
+  (allocation) => eq(allocation.purchaseId, purchaseId),
+)
+  .where((allocation) =>
+    related(financialTransaction, (transaction) =>
+      eq(transaction.id, allocation.transactionId),
+    )
+      .where((transaction) =>
+        and(
+          inArray(transaction.kind, [...purchaseSettlementKinds]),
+          eq(transaction.status, financialTransactionStatus.enum.posted),
+        ),
+      )
+      .exists(),
+  )
+  .sum((allocation) => sql`${allocation.amountMinor}`);
 
 const purchaseDocumentCount = declaredRollup(
   "purchase",
@@ -378,14 +386,6 @@ const syncPurchaseImages = async (
   return detachedImageKeys;
 };
 
-/**
- * The verdict `reconcilePurchase` gives, in its order. The verdicts are
- * disjoint, so the CASE matches what each verdict's own condition would.
- * Mismatch is the `paperwork_mismatch` gap, not a restated predicate: the
- * The mismatch filter must honour a recorded
- * `expected_mismatch` exception, which only the gap condition applies, so an
- * excepted mismatch has no verdict.
- */
 /** `sourceReconciliationToleranceMinor` in SQL: 0 for a zero-decimal code, else 1. */
 const ZERO_DECIMAL_CURRENCIES = Object.entries(CURRENCY_MINOR_DIGITS)
   .filter(([, digits]) => digits === 0)
@@ -400,45 +400,41 @@ const PAPERWORK_MISMATCH_CHECK: DataCheckOf<"purchase"> = "paperwork_mismatch";
 
 const reconciliationSql = (): SQL => {
   const tolerance = cents(RECONCILIATION_TOLERANCE);
-  const aggregate = vendorExpenseAggregate(purchaseId);
-  const refund = purchasePostedRefundTotal;
+  const aggregate = vendorExpenseAggregate((id) => sql`${id} = ${purchaseId}`);
+  const isForeign = sql`${purchase.sourceCurrency} IS NOT NULL AND ${purchase.sourceStatedTotalMinor} IS NOT NULL`;
   const paperworkWaived = sql`EXISTS (
     SELECT 1 FROM "DataException" exception
     WHERE exception."entityId" = ${purchaseId}
       AND exception."entityKind" = ${entitySchema.enum.purchase}
       AND exception."check" = ${sql.raw(`'${PAPERWORK_MISMATCH_CHECK}'`)}
   )`;
-  // One vendor-expense scan feeds every verdict; the delta and refund are
-  // whole cents, as `reconcilePurchase` compares them. Mirrors its
-  // zero-expense guard: once the totals fail to match, a purchase with no
-  // lines is `unknown` rather than a mismatch. A recorded `paperwork_mismatch`
-  // DataException suppresses the mismatch verdict live without reading QualitySnapshot.
-  // A foreign purchase reconciles in its source currency, to one minor unit
-  // (none for a zero-decimal currency); USD-native lines carry no source cost
-  // and stay out of the comparison. A posted refund explains only a USD gap.
+  const asCents = (value: SQL) => sql`floor((${value} * 100)::numeric + 0.5)`;
+  const usdNet = asCents(sql`agg."vendorTotal"`);
+  const refundDelta = sql`${usdNet} - ${purchase.statedTotal}
+    - CASE WHEN ${isForeign} THEN ${asCents(sql`agg."vendorChargeUsdNativeFeeTotal"`)} ELSE 0 END`;
+
+  // Mirrors reconcilePurchase, with a live exception for the mismatch filter.
   return sql`(SELECT CASE
-    WHEN verdict."sourceCurrency" IS NOT NULL AND verdict."sourceStated" IS NOT NULL THEN CASE
-      WHEN abs(verdict."sourceDelta") <= verdict."sourceTolerance" THEN ${purchaseReconciliation.enum.match}::text
-      WHEN verdict."sourceExpenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
-      WHEN verdict.stated IS NOT NULL AND verdict."unpricedCount" = 0 AND verdict."sourceUnpricedCount" = 0
-        AND verdict.delta < ${-tolerance} AND verdict.refund = verdict.delta THEN ${purchaseReconciliation.enum.refund_adjusted}::text
-      WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
-    END
-    WHEN verdict.stated IS NULL OR NOT (abs(verdict.delta) <= ${tolerance} OR verdict."expenseCount" > 0) THEN ${purchaseReconciliation.enum.unknown}::text
-    WHEN abs(verdict.delta) <= ${tolerance} THEN ${purchaseReconciliation.enum.match}::text
-    WHEN verdict."unpricedCount" = 0 AND verdict.delta < ${-tolerance}
-      AND verdict.refund = verdict.delta THEN ${purchaseReconciliation.enum.refund_adjusted}::text
+    WHEN verdict.stated IS NULL THEN ${purchaseReconciliation.enum.unknown}::text
+    WHEN abs(verdict.net - verdict.stated) <= verdict.tolerance THEN ${purchaseReconciliation.enum.match}::text
+    WHEN verdict."expenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
+    WHEN verdict."unpricedCount" = 0 AND (
+      (verdict."refundDelta" < ${-tolerance} AND verdict.refund = verdict."refundDelta")
+      OR (verdict."refundCount" > 0 AND abs(verdict.net) <= verdict.tolerance
+        AND abs(verdict.gross - verdict.stated) <= verdict.tolerance
+        AND ${purchasePostedSettlementTotal} = 0)
+    ) THEN ${purchaseReconciliation.enum.refund_adjusted}::text
     WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
   END FROM (
-    SELECT ${purchase.statedTotal} AS stated,
-      floor((agg.total * 100)::numeric + 0.5) - ${purchase.statedTotal} AS delta,
-      agg."expenseCount", agg."unpricedCount",
-      floor((${refund} * 100)::numeric + 0.5) AS refund,
-      ${purchase.sourceCurrency} AS "sourceCurrency",
-      ${purchase.sourceStatedTotalMinor} AS "sourceStated",
-      agg."sourceTotalMinor" - ${purchase.sourceStatedTotalMinor} AS "sourceDelta",
-      ${sourceToleranceMinorSql(purchase.sourceCurrency)} AS "sourceTolerance",
-      agg."sourceExpenseCount", agg."sourceUnpricedCount"
+    SELECT CASE WHEN ${isForeign} THEN ${purchase.sourceStatedTotalMinor} ELSE ${purchase.statedTotal} END AS stated,
+      CASE WHEN ${isForeign} THEN agg."vendorSourceTotalMinor" ELSE ${usdNet} END AS net,
+      CASE WHEN ${isForeign} THEN agg."vendorSourceGrossTotalMinor" ELSE ${asCents(sql`agg."vendorGrossTotal"`)} END AS gross,
+      CASE WHEN ${isForeign} THEN ${sourceToleranceMinorSql(purchase.sourceCurrency)} ELSE ${tolerance} END AS tolerance,
+      CASE WHEN ${isForeign} THEN agg."vendorSourceCount" ELSE agg."vendorCount" END AS "expenseCount",
+      agg."vendorUnpricedCount" + CASE WHEN ${isForeign} THEN agg."vendorSourceUnpricedCount" ELSE 0 END AS "unpricedCount",
+      agg."vendorRefundCount" AS "refundCount",
+      ${refundDelta} AS "refundDelta",
+      ${asCents(purchasePostedRefundTotal)} AS refund
     FROM (${aggregate}) agg
   ) verdict)`;
 };
@@ -519,6 +515,11 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       // Expense rollups the coverage and reconciliation verdicts read; loaded
       // only when a projection names one of those keys.
       const aggregates = bind.ids(async ({ db, ids }) => {
+        const pageIds = purchaseIds(ids);
+        const paperwork = vendorExpenseAggregate(
+          (id) => inArray(id, pageIds),
+          true,
+        );
         const rows = await unwrapDb(db)
           .select({
             id: purchase.id,
@@ -526,21 +527,27 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             expenseCount: purchaseExpenseCount,
             unpricedExpenseCount: purchaseUnpricedExpenseCount,
             expenseTotal: purchaseExpenseTotal,
-            vendorExpenseTotal: purchaseVendorExpenseTotal,
-            vendorExpenseCount: purchaseVendorExpenseCount,
-            vendorUnpricedExpenseCount: purchaseVendorUnpricedExpenseCount,
-            vendorSourceExpenseTotalMinor:
-              purchaseVendorSourceExpenseTotalMinor,
-            vendorSourceExpenseCount: purchaseVendorSourceExpenseCount,
-            vendorSourceUnpricedExpenseCount:
-              purchaseVendorSourceUnpricedExpenseCount,
+            vendorExpenseTotal: sql<number>`coalesce(paperwork."vendorTotal", 0)`,
+            vendorGrossExpenseTotal: sql<number>`coalesce(paperwork."vendorGrossTotal", 0)`,
+            vendorRefundExpenseCount: sql<number>`coalesce(paperwork."vendorRefundCount", 0)`,
+            vendorChargeUsdNativeFeeTotal: sql<number>`coalesce(paperwork."vendorChargeUsdNativeFeeTotal", 0)`,
+            vendorExpenseCount: sql<number>`coalesce(paperwork."vendorCount", 0)`,
+            vendorUnpricedExpenseCount: sql<number>`coalesce(paperwork."vendorUnpricedCount", 0)`,
+            vendorSourceExpenseTotalMinor: sql<number>`coalesce(paperwork."vendorSourceTotalMinor", 0)`,
+            vendorSourceGrossExpenseTotalMinor: sql<number>`coalesce(paperwork."vendorSourceGrossTotalMinor", 0)`,
+            vendorSourceExpenseCount: sql<number>`coalesce(paperwork."vendorSourceCount", 0)`,
+            vendorSourceUnpricedExpenseCount: sql<number>`coalesce(paperwork."vendorSourceUnpricedCount", 0)`,
             settleableExpenseTotal: purchaseSettleableExpenseTotal,
             settleableUnpricedExpenseCount:
               purchaseSettleableUnpricedExpenseCount,
             awaitingOrderDetails: awaitingOrderDetailsSql(sql`${purchase.id}`),
           })
           .from(purchase)
-          .where(inArray(purchase.id, purchaseIds(ids)));
+          .leftJoin(
+            sql`(${paperwork}) paperwork`,
+            sql`paperwork."purchaseId" = ${purchase.id}`,
+          )
+          .where(inArray(purchase.id, pageIds));
         return new Map(rows.map((row) => [row.id, row]));
       });
       const aggregateOf = (
@@ -716,7 +723,11 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               expenseTotal: Number(value.vendorExpenseTotal),
               expenseCount: Number(value.vendorExpenseCount),
               unpricedExpenseCount: Number(value.vendorUnpricedExpenseCount),
+              grossExpenseTotal: value.vendorGrossExpenseTotal,
+              refundExpenseCount: value.vendorRefundExpenseCount,
+              chargeUsdNativeFeeTotal: value.vendorChargeUsdNativeFeeTotal,
               postedRefundTotal: financial.postedRefundTotal,
+              postedSettlementTotal: financial.postedTotal,
               sourceCurrency: row.sourceCurrency,
               sourceStatedTotalMinor:
                 row.sourceStatedTotalMinor == null
@@ -725,6 +736,8 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               sourceExpenseTotalMinor: Number(
                 value.vendorSourceExpenseTotalMinor,
               ),
+              sourceGrossExpenseTotalMinor:
+                value.vendorSourceGrossExpenseTotalMinor,
               sourceExpenseCount: Number(value.vendorSourceExpenseCount),
               sourceUnpricedExpenseCount: Number(
                 value.vendorSourceUnpricedExpenseCount,

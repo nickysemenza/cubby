@@ -5,13 +5,12 @@ import {
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
-import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents } from "@cubby/shared";
 import { and, eq, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
-import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
 import { emailLinkDecisionsForPurchasesSql } from "~/server/domains/email/repo/email-decision-sql";
@@ -19,6 +18,7 @@ import {
   outstandingSettlementSql,
   postedRefundPredicate,
   settlementReferencePredicate,
+  vendorExpenseAggregate,
 } from "~/server/domains/financial-transaction/repo/financial-reconciliation";
 import {
   purchaseMailMembersFromPartiesSql,
@@ -38,11 +38,10 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 7;
+const PURCHASE_QUALITY_RULES_VERSION = 8;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
-const vendorRole = expenseCreateInput.shape.economicRole.parse("vendor");
 const observed = qualityCheck.observed<PurchaseQualityRecord>;
 const when = qualityCheck.when<PurchaseQualityRecord>;
 /** Ledger checks wait while a notice's empty Purchase waits for its order details. */
@@ -130,24 +129,14 @@ async function loadPurchaseQualityRecords(
     SELECT "Purchase".id FROM "Purchase"
     WHERE ${notDeleted(purchase)} AND "Purchase".id = ANY(${uuidArrayParam(ids)})
   `);
-  const expenses = client.$with("quality_expenses", {}).as(sql`
-    SELECT qe."purchaseId",
-    count(*)::int AS "expenseCount",
-    count(*) FILTER (WHERE qe."costMinor" IS NULL AND ${sql.raw(actualExpenseSql("qe"))})::int AS "settleableUnpricedCount",
-    (coalesce(sum(qe."costMinor") FILTER (WHERE ${sql.raw(actualExpenseSql("qe"))}), 0) / 100.0)::double precision AS "settleableTotal",
-    (coalesce(sum(qe."costMinor") FILTER (WHERE qe."economicRole" = ${vendorRole}), 0) / 100.0)::double precision AS "vendorTotal",
-    (coalesce(sum(qe."costMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" > 0), 0) / 100.0)::double precision AS "vendorGrossTotal",
-    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" < 0)::int AS "vendorRefundCount",
-    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole})::int AS "vendorCount",
-    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."costMinor" IS NULL)::int AS "vendorUnpricedCount",
-    coalesce(sum(qe."sourceCostMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCostMinor" IS NOT NULL), 0)::double precision AS "vendorSourceTotalMinor",
-    coalesce(sum(qe."sourceCostMinor") FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCostMinor" > 0), 0)::double precision AS "vendorSourceGrossTotalMinor",
-    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCostMinor" IS NOT NULL)::int AS "vendorSourceCount",
-    count(*) FILTER (WHERE qe."economicRole" = ${vendorRole} AND qe."sourceCurrency" IS NOT NULL AND qe."sourceCostMinor" IS NULL)::int AS "vendorSourceUnpricedCount"
-    FROM "Expense" qe
-    WHERE ${notDeleted("qe")} AND qe."purchaseId" IN (SELECT id FROM ${requested})
-    GROUP BY qe."purchaseId"
-  `);
+  const expenses = client
+    .$with("quality_expenses", {})
+    .as(
+      vendorExpenseAggregate(
+        (purchaseId) => sql`${purchaseId} IN (SELECT id FROM ${requested})`,
+        true,
+      ),
+    );
   const acceptedOrders = client.$with("quality_order_evidence", {}).as(sql`
     SELECT orders."boundPurchaseId", orders."orderKey", orders."emailId", orders."ledgerPartyId"
     FROM ${acceptedOrdersBoundToSql((id) => sql`${id} IN (SELECT id FROM ${requested})`)} orders
@@ -293,6 +282,7 @@ async function loadPurchaseQualityRecords(
       settleableUnpricedCount: sql<number>`coalesce(quality_expenses."settleableUnpricedCount", 0)`,
       settleableTotal: sql<number>`coalesce(quality_expenses."settleableTotal", 0)`,
       vendorTotal: sql<number>`coalesce(quality_expenses."vendorTotal", 0)`,
+      vendorChargeUsdNativeFeeTotal: sql<number>`coalesce(quality_expenses."vendorChargeUsdNativeFeeTotal", 0)`,
       vendorGrossTotal: sql<number>`coalesce(quality_expenses."vendorGrossTotal", 0)`,
       vendorRefundCount: sql<number>`coalesce(quality_expenses."vendorRefundCount", 0)`,
       vendorCount: sql<number>`coalesce(quality_expenses."vendorCount", 0)`,
