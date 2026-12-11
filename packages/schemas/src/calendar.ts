@@ -33,6 +33,9 @@ import { displayImageSummary, displayImagesField } from "./display-images";
 import { expenseLineKindSchema } from "./expense-line-kind";
 import { storedDateRangeSchema } from "./date-range";
 import { z } from "zod";
+import { cents, dollars } from "@cubby/shared";
+import { epochDayOf } from "@cubby/shared/calendar-layout/days";
+import { MAX_CALENDAR_RANGE_DAYS } from "@cubby/shared/calendar-layout/period";
 import { dataQuality } from "./data-quality";
 import { money, moneyNullable } from "./money";
 import {
@@ -66,18 +69,11 @@ import {
   tradeSchema,
 } from "./project";
 
-const MAX_CALENDAR_RANGE_DAYS = 366;
-const MILLISECONDS_PER_DAY = 86_400_000;
-
 function calendarRangeDays(value: {
   startDate: string;
   endDateExclusive: string;
 }): number {
-  return (
-    (Date.parse(`${value.endDateExclusive}T00:00:00Z`) -
-      Date.parse(`${value.startDate}T00:00:00Z`)) /
-    MILLISECONDS_PER_DAY
-  );
+  return epochDayOf(value.endDateExclusive) - epochDayOf(value.startDate);
 }
 
 const calendarItemKind = z
@@ -380,6 +376,31 @@ const calendarItem = z.discriminatedUnion("kind", [
 ]);
 export type CalendarItem = z.infer<typeof calendarItem>;
 
+/**
+ * How many days an open commitment is past due on `today`, or null when it is
+ * not late. A Task is late once its last due day has passed and it is not
+ * done; a planned Expense is late once its date has passed and it is still
+ * planned (`future`), the same "unpaid planned" the cash-flow projection
+ * carries forward as overdue. Nothing else is ever late.
+ *
+ * The range read buckets late items on `rollForwardTo`; a client reading a
+ * window without today uses this to style them late on their own date.
+ */
+export function calendarItemLateDays(
+  item: CalendarItem,
+  today: string,
+): number | null {
+  const lastDay =
+    item.kind === "task" && item.status !== "done"
+      ? epochDayOf(item.endDateExclusive) - 1
+      : item.kind === "expense" && item.future
+        ? epochDayOf(item.startDate)
+        : null;
+  if (lastDay === null) return null;
+  const late = epochDayOf(today) - lastDay;
+  return late > 0 ? late : null;
+}
+
 /** Entity identity owns links/media; occurrence identity owns layout/selection. */
 export const calendarItemKey = (item: CalendarItem): string => {
   const base = `${item.kind}:${item.id}`;
@@ -544,6 +565,11 @@ export const calendarWindowInput = z
     endDateExclusive: plainDate,
     ...calendarKindFields,
     ...calendarMemberFields,
+    rollForwardTo: plainDate
+      .optional()
+      .describe(
+        "The household's today. When it falls inside the window, open Tasks and planned Expenses that are past due are bucketed on this day in `days`, and those dated before the window are also read. Each item keeps its true dates. Omit it to leave every item on its own date.",
+      ),
   })
   .strict()
   .refine((value) => value.startDate < value.endDateExclusive, {
@@ -567,15 +593,91 @@ const calendarDaySummary = z
     /** The day's meals' combined calories. */
     mealKcal: measureEstimate,
     taskCount: z.number().int(),
-    /** Every item (any kind, plantings included) whose span covers this day. */
+    /** Tasks counted in `taskCount` that are not done. */
+    openTaskCount: z.number().int(),
+    /** Every meal on the day, whatever its slot. */
+    mealCount: z.number().int(),
+    /** Meals typed dinner. A day with at least one has its dinner planned. */
+    dinnerCount: z.number().int(),
+    /** Meals with no meal type, which may or may not be the day's dinner. */
+    unslottedMealCount: z.number().int(),
+    /**
+     * Every item (any kind, plantings included) whose span covers this day.
+     * With `rollForwardTo`, a late item is listed on that day only.
+     */
     itemIds: z.array(z.string()),
   })
   .meta({ id: "CalendarDaySummary" });
 export type CalendarDaySummary = z.infer<typeof calendarDaySummary>;
 
+/**
+ * Totals over any run of days: a week's gutter, a dragged range, a month row.
+ * The server sends no week summary; clients sum the day summaries they hold.
+ */
+export function sumCalendarDays(days: readonly CalendarDaySummary[]) {
+  let actualCents = 0;
+  let plannedCents = 0;
+  const total = {
+    dayCount: days.length,
+    taskCount: 0,
+    openTaskCount: 0,
+    mealCount: 0,
+    /** Days with at least one dinner: the x in "Dinners x/7". */
+    dinnerDays: 0,
+    unslottedMealCount: 0,
+  };
+  for (const day of days) {
+    actualCents += cents(day.actualSpend);
+    plannedCents += cents(day.plannedSpend);
+    total.taskCount += day.taskCount;
+    total.openTaskCount += day.openTaskCount;
+    total.mealCount += day.mealCount;
+    total.dinnerDays += day.dinnerCount > 0 ? 1 : 0;
+    total.unslottedMealCount += day.unslottedMealCount;
+  }
+  return {
+    ...total,
+    actualSpend: dollars(actualCents),
+    plannedSpend: dollars(plannedCents),
+  };
+}
+
+/**
+ * A planting's time in the ground, so a season bar draws in months that hold
+ * none of its milestones. Not a calendar item: it is never in `days`.
+ */
+const calendarPlantingSeason = z
+  .object({
+    id: plantingShortcode,
+    title: z.string(),
+    locationName: z.string().nullable(),
+    /** The sow date, or the transplant date when it was never sown here. */
+    startDate: plainDate,
+    /** The day after the finish date; the window's end when `openEnded`. */
+    endDateExclusive: plainDate,
+    /** No finish date is recorded: the season runs on past the window. */
+    openEnded: z.boolean(),
+  })
+  .meta({ id: "CalendarPlantingSeason" });
+export type CalendarPlantingSeason = z.infer<typeof calendarPlantingSeason>;
+
+/** Present only when the read rolled late items forward. */
+const calendarRollForward = z
+  .object({
+    date: plainDate,
+    /** Keys of the late items bucketed on `date`, oldest first. */
+    itemIds: z.array(z.string()),
+    /** Late items dated before the window that the read left out. */
+    overflowCount: z.number().int().nonnegative(),
+  })
+  .meta({ id: "CalendarRollForward" });
+
 export const calendarRangeOut = z.object({
   items: z.array(calendarItem),
   days: z.record(plainDate, calendarDaySummary),
+  /** Every planting whose season overlaps the window, when plantings are read. */
+  plantingSeasons: z.array(calendarPlantingSeason).optional(),
+  rollForward: calendarRollForward.optional(),
 });
 export type CalendarRangeOut = z.infer<typeof calendarRangeOut>;
 

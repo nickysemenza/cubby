@@ -1,12 +1,24 @@
 import type {
   CalendarPlantingMilestone,
+  CalendarPlantingSeason,
   CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import type { RawCalendarItem as CalendarItem } from "@cubby/schemas/calendar-raw-read";
 import { matchesIncludeExclude } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { AnyColumn, SQL } from "drizzle-orm";
-import { and, asc, eq, gte, isNotNull, isNull, lte, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gte,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import { shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -161,3 +173,91 @@ export const mapPlantingItems = (
       ];
     }),
   );
+
+/** A season starts when the planting was sown, or transplanted if never sown here. */
+const seasonStart = sql<string>`coalesce(${planting.sowedOn}, ${planting.transplantedOn})`;
+
+/**
+ * Every planting whose season overlaps the queried range, milestone in range
+ * or not: it started on or before the last day and has not finished before the
+ * first. A planting with no finish date is still in the ground, so it overlaps
+ * every window after its start, unless its status already says finished, where
+ * the missing date means the end is unknown rather than open.
+ */
+export const loadCalendarPlantingSeasons = (
+  db: Database,
+  input: CalendarRangeInput,
+  endInclusive: string,
+  sourceCondition?: SQL,
+) =>
+  getDb(db)
+    .select({
+      shortcode: planting.shortcode,
+      plantName: plant.name,
+      gardenGuideKey: plant.gardenGuideKey,
+      locationName: location.name,
+      startDate: seasonStart,
+      finishedOn: planting.finishedOn,
+    })
+    .from(planting)
+    .innerJoin(plant, eq(planting.plantId, plant.id))
+    .leftJoin(location, eq(planting.locationId, location.id))
+    .where(
+      and(
+        notDeleted(planting),
+        lte(seasonStart, endInclusive),
+        or(
+          gte(planting.finishedOn, input.startDate),
+          and(isNull(planting.finishedOn), ne(planting.status, "finished")),
+        ),
+        sourceCondition,
+      ),
+    )
+    .orderBy(asc(seasonStart), asc(planting.id));
+
+/** Row shape `mapPlantingSeasons` maps from; structural, as `CalendarPlantingRow` is. */
+export interface CalendarPlantingSeasonRow {
+  shortcode: string;
+  plantName: string;
+  gardenGuideKey: string | null;
+  locationName: string | null;
+  startDate: string | null;
+  finishedOn: string | null;
+}
+
+/**
+ * Seasons keep their true dates; the client clips the bar to what it draws.
+ * With no finish date the season is `openEnded` and ends where the window
+ * does. A finish before the start is a data error and draws nothing.
+ */
+export const mapPlantingSeasons = (
+  rows: readonly CalendarPlantingSeasonRow[],
+  input: Pick<CalendarRangeInput, "startDate" | "endDateExclusive">,
+): CalendarPlantingSeason[] =>
+  rows.flatMap((row) => {
+    const { startDate, finishedOn } = row;
+    if (
+      !startDate ||
+      startDate >= input.endDateExclusive ||
+      (finishedOn !== null &&
+        (finishedOn < startDate || finishedOn < input.startDate))
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: parseShortcodeFor("planting", row.shortcode),
+        title: plantingDisplayName({
+          name: row.plantName,
+          gardenGuideKey: row.gardenGuideKey,
+        }),
+        locationName: row.locationName,
+        startDate,
+        endDateExclusive:
+          finishedOn === null
+            ? input.endDateExclusive
+            : shiftPlainDate(finishedOn, 1),
+        openEnded: finishedOn === null,
+      },
+    ];
+  });

@@ -22,9 +22,11 @@ import type {
 import {
   calendarSources,
   calendarItemKey,
+  calendarItemLateDays,
   calendarSourceMatches,
   matchesCalendarMembers,
 } from "@cubby/schemas/calendar";
+import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import type { RawCalendarItem } from "@cubby/schemas/calendar-raw-read";
 import { entityRefKey } from "@cubby/schemas/entity";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
@@ -51,12 +53,16 @@ import type { SQL } from "drizzle-orm";
 import {
   and,
   asc,
+  count,
+  desc,
   eq,
   gte,
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
+  ne,
   or,
   sql,
 } from "drizzle-orm";
@@ -65,7 +71,10 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { aggregateEstimates } from "~/lib/nutrition-estimates";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import type { Database } from "~/server/db";
-import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
+import {
+  expenseCostDollarsSql,
+  plannedExpense,
+} from "~/server/db/computed/expense-aggregate-sql";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -109,8 +118,10 @@ import type { NestedListScaffold } from "~/server/generic/list/repo/list";
 
 import {
   loadCalendarPlantings,
+  loadCalendarPlantingSeasons,
   loadSchedulePlantingIds,
   mapPlantingItems,
+  mapPlantingSeasons,
 } from "./calendar-plantings";
 import { loadCalendarShipmentItems } from "./calendar-shipments";
 
@@ -121,18 +132,12 @@ const emptyDaySummary = (): CalendarDaySummary => ({
   plannedSpend: 0,
   mealKcal: NO_MEALS,
   taskCount: 0,
+  openTaskCount: 0,
+  mealCount: 0,
+  dinnerCount: 0,
+  unslottedMealCount: 0,
   itemIds: [],
 });
-
-const itemOrder = {
-  project: 0,
-  task: 1,
-  planting: 2,
-  meal: 3,
-  shipment: 4,
-  expense: 5,
-  purchase: 5,
-} as const satisfies Record<CalendarItem["kind"], number>;
 
 /** How an unnamed meal names itself: its slot, or the generic fallback. */
 const mealTypeTitle = (mealType: MealType | null): string =>
@@ -532,12 +537,24 @@ const sortCalendarItems = (items: CalendarItem[]) =>
   items.sort(
     (a, b) =>
       a.startDate.localeCompare(b.startDate) ||
-      itemOrder[a.kind] - itemOrder[b.kind] ||
+      CALENDAR_KIND_SPECS[a.kind].sectionOrder -
+        CALENDAR_KIND_SPECS[b.kind].sectionOrder ||
       mealSlotDelta(a, b) ||
       a.title.localeCompare(b.title) ||
       // Source reads return rows in storage order; keep ties stable.
       calendarItemKey(a).localeCompare(calendarItemKey(b)),
   );
+
+/**
+ * The day late items roll forward to: `rollForwardTo` when the window holds
+ * it. Outside the window nothing rolls, and every item stays on its own date.
+ */
+const rollForwardDay = (input: CalendarRangeInput): string | null =>
+  input.rollForwardTo !== undefined &&
+  input.rollForwardTo >= input.startDate &&
+  input.rollForwardTo < input.endDateExclusive
+    ? input.rollForwardTo
+    : null;
 
 const summarizeCalendarDays = (
   input: CalendarRangeInput,
@@ -553,11 +570,20 @@ const summarizeCalendarDays = (
     days[day] = emptyDaySummary();
     mealKcalByDay[day] = [];
   }
+  const rollTo = rollForwardDay(input);
+  const rolled: string[] = [];
   for (const item of items) {
-    const firstDay =
-      item.startDate < input.startDate ? input.startDate : item.startDate;
-    const lastExclusive =
-      item.endDateExclusive > input.endDateExclusive
+    // A late item is the day's business on `rollTo` and nowhere else.
+    const late = rollTo !== null && calendarItemLateDays(item, rollTo) !== null;
+    if (late) rolled.push(calendarItemKey(item));
+    const firstDay = late
+      ? rollTo
+      : item.startDate < input.startDate
+        ? input.startDate
+        : item.startDate;
+    const lastExclusive = late
+      ? shiftPlainDate(rollTo, 1)
+      : item.endDateExclusive > input.endDateExclusive
         ? input.endDateExclusive
         : item.endDateExclusive;
     for (
@@ -568,9 +594,16 @@ const summarizeCalendarDays = (
       const summary = days[day];
       if (!summary) continue;
       summary.itemIds.push(calendarItemKey(item));
-      if (item.kind === "meal") mealKcalByDay[day]?.push(item.mealTotals.kcal);
-      else if (item.kind === "task") summary.taskCount += 1;
-      else if (item.kind === "expense") {
+      if (item.kind === "meal") {
+        mealKcalByDay[day]?.push(item.mealTotals.kcal);
+        const mealType = fieldValueOf(item.source.fields.mealType);
+        summary.mealCount += 1;
+        if (mealType === "dinner") summary.dinnerCount += 1;
+        else if (mealType === null) summary.unslottedMealCount += 1;
+      } else if (item.kind === "task") {
+        summary.taskCount += 1;
+        if (item.status !== "done") summary.openTaskCount += 1;
+      } else if (item.kind === "expense") {
         if (item.future) summary.plannedSpend += item.cost ?? 0;
         else summary.actualSpend += item.cost ?? 0;
       } else if (item.kind === "purchase")
@@ -581,7 +614,7 @@ const summarizeCalendarDays = (
     const summary = days[day];
     if (summary && kcal.length) summary.mealKcal = aggregateEstimates(kcal);
   }
-  return days;
+  return { days, rolled };
 };
 
 /** Lines, category allocations and beneficiary envelopes of the range's spending lines. */
@@ -1157,12 +1190,215 @@ export async function visitCalendarFeedItems(
   );
 }
 
+/** The most late items from before the window one read rolls forward. */
+const ROLL_FORWARD_LIMIT = 50;
+
+/**
+ * Open Tasks and planned Expenses that fell due before the window, which the
+ * window read cannot see: the newest `ROLL_FORWARD_LIMIT` across both kinds,
+ * and how many more there are. They honour the read's kind and source filters;
+ * the member filter applies when they are hydrated, so `overflowCount` counts
+ * before it.
+ *
+ * "Planned" is `plannedExpense()`, as in the cash-flow projection, which lands
+ * committed Expenses dated before the current month on it as overdue.
+ */
+const loadLateBeforeWindow = async (
+  db: Database,
+  input: CalendarRangeInput,
+) => {
+  const [taskCondition, expenseCondition] = await Promise.all([
+    calendarSourceMatches("task", input)
+      ? calendarSourceWhere(db, input, "task")
+      : null,
+    calendarSourceMatches("spending", input)
+      ? calendarSourceWhere(db, input, "spending")
+      : null,
+  ]);
+  const taskDue = sql<string>`${effectiveTaskDueDateSql()}`;
+  const lateTask = taskCondition
+    ? and(
+        taskCondition,
+        notDeleted(task),
+        ne(task.status, "done"),
+        or(isNotNull(task.dueDate), isNotNull(task.dueEndDate)),
+        lt(taskDue, input.startDate),
+      )
+    : null;
+  const expenseDate = expense[calendarSources.spending.dates[0]];
+  const lateExpense = expenseCondition
+    ? and(
+        expenseCondition,
+        notDeleted(expense),
+        plannedExpense(),
+        sql`NOT (coalesce(${expense.cost}, 0) = 0 AND coalesce(${expense.productQuantity}, 0) < 0)`,
+        isNotNull(expenseDate),
+        lt(expenseDate, input.startDate),
+      )
+    : null;
+  const q = getDb(db);
+  const [tasks, taskTotal, expenses, expenseTotal] = await Promise.all([
+    lateTask
+      ? q
+          .select({ code: task.shortcode, date: taskDue })
+          .from(task)
+          .where(lateTask)
+          .orderBy(desc(taskDue), desc(task.id))
+          .limit(ROLL_FORWARD_LIMIT)
+      : [],
+    lateTask ? q.select({ total: count() }).from(task).where(lateTask) : [],
+    lateExpense
+      ? q
+          .select({ code: expense.shortcode, date: expenseDate })
+          .from(expense)
+          .where(lateExpense)
+          .orderBy(desc(expenseDate), desc(expense.id))
+          .limit(ROLL_FORWARD_LIMIT)
+      : [],
+    lateExpense
+      ? q.select({ total: count() }).from(expense).where(lateExpense)
+      : [],
+  ]);
+  const newest = [
+    ...tasks.map((row) => ({ ...row, kind: "task" as const })),
+    ...expenses.flatMap((row) =>
+      row.date ? [{ ...row, date: row.date, kind: "expense" as const }] : [],
+    ),
+  ]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, ROLL_FORWARD_LIMIT);
+  return {
+    tasks: newest.filter((row) => row.kind === "task"),
+    expenses: newest.filter((row) => row.kind === "expense"),
+    overflowCount:
+      (taskTotal[0]?.total ?? 0) +
+      (expenseTotal[0]?.total ?? 0) -
+      newest.length,
+  };
+};
+
+/**
+ * Hydrates the late items from before the window through the ordinary item
+ * read, one kind at a time: an `ids` filter on one source leaves the other
+ * sources out of that read.
+ */
+const loadRolledForwardItems = async (
+  db: Database,
+  input: CalendarRangeInput,
+): Promise<{ items: CalendarItem[]; overflowCount: number }> => {
+  const late = await loadLateBeforeWindow(db, input);
+  const oldest = (rows: readonly { date: string }[]) =>
+    rows.reduce(
+      (first, row) => (row.date < first ? row.date : first),
+      shiftPlainDate(input.startDate, -1),
+    );
+  const before = {
+    endDateExclusive: input.startDate,
+    members: input.members,
+    membersExclude: input.membersExclude,
+  };
+  const [tasks, expenses] = await Promise.all([
+    late.tasks.length
+      ? getCalendarItems(db, {
+          ...before,
+          startDate: oldest(late.tasks),
+          kinds: ["task"],
+          filters: {
+            task: {
+              ...input.filters?.task,
+              ids: late.tasks.map((row) => parseShortcodeFor("task", row.code)),
+            },
+          },
+        })
+      : { items: [] },
+    late.expenses.length
+      ? getCalendarItems(db, {
+          ...before,
+          startDate: oldest(late.expenses),
+          kinds: ["spending"],
+          filters: {
+            spending: {
+              ...input.filters?.spending,
+              ids: late.expenses.map((row) =>
+                parseShortcodeFor("expense", row.code),
+              ),
+            },
+          },
+        })
+      : { items: [] },
+  ]);
+  return {
+    items: [
+      ...tasks.items.filter((item) => item.kind === "task"),
+      // The spending read also returns the Purchases those lines belong to.
+      ...expenses.items.filter(
+        (item) => item.kind === "expense" && item.future,
+      ),
+    ],
+    overflowCount: late.overflowCount,
+  };
+};
+
+/** Every planting in the ground during the window, for the season bars. */
+const loadPlantingSeasons = async (db: Database, input: CalendarRangeInput) => {
+  if (!calendarSourceMatches("planting", input)) return undefined;
+  const hasMemberFilter = Boolean(
+    input.members?.length || input.membersExclude?.length,
+  );
+  // A planting belongs to the household, never to one member.
+  if (
+    hasMemberFilter &&
+    !matchesCalendarMembers(
+      [],
+      await loadHouseholdMemberShortcodes(db),
+      input.members,
+      input.membersExclude,
+    )
+  )
+    return [];
+  return mapPlantingSeasons(
+    await loadCalendarPlantingSeasons(
+      db,
+      input,
+      shiftPlainDate(input.endDateExclusive, -1),
+      await calendarSourceWhere(db, input, "planting"),
+    ),
+    input,
+  );
+};
+
+/**
+ * The window's items and day summaries. This read, not `getCalendarItems`,
+ * owns roll-forward and planting seasons, so the ICS and CalDAV feeds and any
+ * caller that omits `rollForwardTo` keep every item on its own date.
+ */
 export async function getCalendarRange(
   db: Database,
   input: CalendarRangeInput,
 ): Promise<CalendarRangeOut> {
-  const { items } = await getCalendarItems(db, input);
-  return { items, days: summarizeCalendarDays(input, items) };
+  const rollTo = rollForwardDay(input);
+  const [window, late, plantingSeasons] = await Promise.all([
+    getCalendarItems(db, input),
+    rollTo === null ? null : loadRolledForwardItems(db, input),
+    loadPlantingSeasons(db, input),
+  ]);
+  const items = late?.items.length
+    ? sortCalendarItems([...late.items, ...window.items])
+    : window.items;
+  const { days, rolled } = summarizeCalendarDays(input, items);
+  return {
+    items,
+    days,
+    ...(plantingSeasons && { plantingSeasons }),
+    ...(rollTo !== null &&
+      late && {
+        rollForward: {
+          date: rollTo,
+          itemIds: rolled,
+          overflowCount: late.overflowCount,
+        },
+      }),
+  };
 }
 
 /** One read for the two-kind Schedule workbench. The window selects dated

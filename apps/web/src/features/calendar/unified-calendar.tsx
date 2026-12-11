@@ -1,6 +1,7 @@
 import {
   calendarItemKey,
   calendarSourceEntity,
+  sumCalendarDays,
   type CalendarDaySummary,
   type CalendarItem,
   type CalendarItemKind,
@@ -129,6 +130,10 @@ const EMPTY_DAY_SUMMARY: CalendarDaySummary = {
   plannedSpend: 0,
   mealKcal: { status: "unavailable", reason: "empty" },
   taskCount: 0,
+  openTaskCount: 0,
+  mealCount: 0,
+  dinnerCount: 0,
+  unslottedMealCount: 0,
   itemIds: [],
 };
 const GRID_PERIOD_OPTIONS = [
@@ -1078,14 +1083,15 @@ const periodSpendOf = (
 const sumSpend = (
   days: readonly string[],
   summaries: Record<string, CalendarDaySummary>,
-) =>
-  days.reduce(
-    (total, day) => ({
-      actual: total.actual + (summaries[day]?.actualSpend ?? 0),
-      planned: total.planned + (summaries[day]?.plannedSpend ?? 0),
+) => {
+  const total = sumCalendarDays(
+    days.flatMap((day) => {
+      const summary = summaries[day];
+      return summary ? [summary] : [];
     }),
-    { actual: 0, planned: 0 },
   );
+  return { actual: total.actualSpend, planned: total.plannedSpend };
+};
 
 /** The day's recorded spend, then planned spend in warning ink; nothing when both are zero. */
 function DaySpend({ summary }: { summary?: CalendarDaySummary }) {
