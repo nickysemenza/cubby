@@ -7,6 +7,7 @@ import {
   upsertNeedsYouQuestion,
 } from "~/server/domains/needs-you/repo/needs-you";
 import {
+  distinctRecordedModels,
   mergeProducts,
   previewMergeProducts,
 } from "~/server/domains/product/repo/merge";
@@ -116,6 +117,13 @@ export function chooseDuplicateKeeper<
     : { keep: purchaseProduct, lose: photoProduct };
 }
 
+/** Only high-confidence inferred matches and multi-rival proven ties open a review card. */
+export const isReviewQuestionPair = (pair: {
+  evaluation: { proofTier: string };
+}): boolean =>
+  pair.evaluation.proofTier === "proven" ||
+  pair.evaluation.proofTier === "inferred";
+
 /** The research-duplicate key one unordered Product pair is tracked by. */
 export const productPairDedupeKey = (a: string, b: string) =>
   researchDuplicateKey(`product:${a}`, `product:${b}`);
@@ -212,8 +220,19 @@ export async function convergePhotoPurchaseDuplicatesPage(
   const touched = new Set<string>();
   const actor = systemActor();
 
+  // Bound heavy `previewMergeProducts` calls per page so a sweep stays well
+  // within Worker subrequest/wall-clock limits even across blocked pairs.
+  const maxPreviews = Math.max(maxMerges + maxQuestions, 40);
+  let previews = 0;
+
   let index = 0;
-  for (; index < autoMerge.length && result.merged < maxMerges; index += 1) {
+  for (
+    ;
+    index < autoMerge.length &&
+    result.merged < maxMerges &&
+    previews < maxPreviews;
+    index += 1
+  ) {
     const pair = autoMerge[index]!;
     if (
       touched.has(pair.photoProduct.id) ||
@@ -225,11 +244,18 @@ export async function convergePhotoPurchaseDuplicatesPage(
       pair.photoProduct,
       pair.purchaseProduct,
     );
+    const distinctModels = distinctRecordedModels([keep.model, lose.model]);
+    if (distinctModels.length > 0) {
+      result.skippedBlocked += 1;
+      noteReason(`different recorded models (${distinctModels.join(", ")})`);
+      continue;
+    }
     const answer = await currentPairDecision(db, "product", keep.id, lose.id);
     if (answer?.kind === "distinct") {
       result.skippedDistinct += 1;
       continue;
     }
+    previews += 1;
     let blockers: string[];
     try {
       const preview = await previewMergeProducts(db, {
@@ -270,13 +296,16 @@ export async function convergePhotoPurchaseDuplicatesPage(
 
   const keyOf = (pair: DuplicatePair) =>
     productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
-  const unasked = await unaskedDedupeKeys(db, reviewQueue.map(keyOf));
-  const candidates = reviewQueue.filter((pair) => unasked.has(keyOf(pair)));
+  const reviewEligible = reviewQueue.filter(isReviewQuestionPair);
+  const unasked = await unaskedDedupeKeys(db, reviewEligible.map(keyOf));
+  const candidates = reviewEligible.filter((pair) => unasked.has(keyOf(pair)));
   const opened = new Set<string>();
   let reviewIndex = 0;
   for (
     ;
-    reviewIndex < candidates.length && result.questionsOpened < maxQuestions;
+    reviewIndex < candidates.length &&
+    result.questionsOpened < maxQuestions &&
+    previews < maxPreviews;
     reviewIndex += 1
   ) {
     const pair = candidates[reviewIndex]!;
@@ -292,6 +321,12 @@ export async function convergePhotoPurchaseDuplicatesPage(
       pair.photoProduct,
       pair.purchaseProduct,
     );
+    const distinctModels = distinctRecordedModels([keep.model, lose.model]);
+    if (distinctModels.length > 0) {
+      result.skippedBlocked += 1;
+      noteReason(`different recorded models (${distinctModels.join(", ")})`);
+      continue;
+    }
     const answer = await currentPairDecision(db, "product", keep.id, lose.id);
     if (answer?.kind === "distinct") {
       result.skippedDistinct += 1;
@@ -299,11 +334,22 @@ export async function convergePhotoPurchaseDuplicatesPage(
     }
     if (answer?.kind === "same") continue;
     // A card whose "Same" answer could never merge only adds noise.
-    const preview = await previewMergeProducts(db, {
-      keepId: keep.id,
-      mergeIds: [lose.id],
-    }).catch(() => null);
-    if (!preview || preview.blockers.length > 0) continue;
+    previews += 1;
+    let blockers: string[];
+    try {
+      const preview = await previewMergeProducts(db, {
+        keepId: keep.id,
+        mergeIds: [lose.id],
+      });
+      blockers = preview.blockers.map((item) => item.label);
+    } catch (error) {
+      blockers = [errorMessage(error)];
+    }
+    if (blockers.length > 0) {
+      result.skippedBlocked += 1;
+      blockers.forEach(noteReason);
+      continue;
+    }
     opened.add(dedupeKey);
     if (!dryRun)
       await upsertNeedsYouQuestion(db, {
