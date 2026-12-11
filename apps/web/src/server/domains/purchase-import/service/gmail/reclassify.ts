@@ -41,6 +41,7 @@ import {
   type EmailCandidateChoice,
 } from "./candidate-extraction";
 import { ingestGmailMessages } from "./ingest";
+import { isRetainedMoneyMail } from "./mail-relevance-rules";
 import {
   interpretMailRelevance,
   type MailRelevance,
@@ -213,7 +214,10 @@ export async function previewMailTriage(
     let relevance: MailTriagePreviewOut["relevance"] = null;
     let relevanceModel: string | null = null;
     let imageEvidence: MailImageEvidence | null = null;
-    if (decision.classification === "uncertain") {
+    if (
+      decision.classification === "uncertain" &&
+      !isRetainedMoneyMail(decision)
+    ) {
       const interpret =
         ports.relevance ??
         productionMailRelevance(

@@ -35,7 +35,11 @@ import {
 } from "~/server/generic/web-fetch/service/cookie-jar";
 import {
   detectJsShellOrChallenge,
+  extractHtmlStructuredMetadata,
+  hasStructuredProduct,
+  type HtmlStructuredMetadata,
   htmlToReadableMarkdown,
+  isChallengeShellText,
 } from "~/server/generic/web-fetch/service/readable-markdown";
 import {
   isUntokenizedUrl,
@@ -130,6 +134,8 @@ export type WebFetchDocument = {
   /** Readable text: Markdown converted from HTML, else the body itself. */
   markdown: string;
   title: string | null;
+  /** Canonical URL, Open Graph tags and JSON-LD products read from HTML; null otherwise. */
+  structured: HtmlStructuredMetadata | null;
   browserMsUsed: number | null;
 };
 
@@ -231,25 +237,39 @@ const formatOf = (contentType: string): WebFetchDocument["format"] =>
         : "html";
 
 function webFetchDocument(
-  input: Omit<WebFetchDocument, "markdown" | "title"> & {
+  input: Omit<WebFetchDocument, "markdown" | "title" | "structured"> & {
     title?: string | null;
   },
 ): WebFetchDocument {
   if (input.format === "html") {
+    // Structured metadata lives in the <script> and <meta> tags the readable
+    // pass strips, so it is read from the raw HTML first.
+    const structured = extractHtmlStructuredMetadata(
+      input.body,
+      input.finalUrl,
+    );
     const readable = htmlToReadableMarkdown(input.body);
     return {
       ...input,
       markdown: readable.markdown,
       title: input.title ?? readable.title,
+      structured,
     };
   }
-  return { ...input, markdown: input.body.trim(), title: input.title ?? null };
+  return {
+    ...input,
+    markdown: input.body.trim(),
+    title: input.title ?? null,
+    structured: null,
+  };
 }
 
 /**
  * The gateway's default semantic check: HTML must not be a JavaScript or
  * challenge shell, other text must not be empty, and an SPA portal's direct
- * HTML must carry JSON-LD to count as rendered.
+ * HTML must carry JSON-LD to count as rendered. A JS-hydrated product page
+ * whose direct HTML publishes a named JSON-LD Product is accepted without
+ * rendering: the structured data is the page's product evidence.
  */
 function defaultWebFetchAccept(
   document: WebFetchDocument,
@@ -272,7 +292,14 @@ function defaultWebFetchAccept(
       reason: "SPA portal served direct HTML without structured JSON-LD",
     };
   const shell = detectJsShellOrChallenge(document.markdown, document.body);
-  return shell ? { accepted: false, reason: shell } : { accepted: true };
+  if (!shell) return { accepted: true };
+  if (
+    document.tier === "direct_http" &&
+    hasStructuredProduct(document.structured) &&
+    !isChallengeShellText(document.markdown)
+  )
+    return { accepted: true };
+  return { accepted: false, reason: shell };
 }
 
 /** Wraps a fetch so redirect hops share one same-site cookie jar and are recorded. */

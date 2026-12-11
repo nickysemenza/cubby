@@ -426,7 +426,7 @@ export async function classifyIsolatedGmail(
   );
   if (rule)
     return {
-      decision: { classification: "unrelated", stage: "rule", reason: rule },
+      decision: { ...rule, stage: "rule" },
       literalOrderIds: [],
     };
   const evidence = uncertainMailEvidence(raw, original);

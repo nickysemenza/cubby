@@ -790,6 +790,34 @@ const productFetchPageMarkdownFailureReason = z.enum([
   "unsupported_content_type",
 ]);
 
+/** Structured product metadata a page publishes in tags its readable text drops. */
+const productPageStructuredMetadata = z.object({
+  canonicalUrl: z.string().nullable(),
+  ogTitle: z.string().nullable(),
+  ogImage: z.string().nullable(),
+  ogDescription: z.string().nullable(),
+  jsonLdProducts: z
+    .array(
+      z.object({
+        name: z.string().optional(),
+        brand: z.string().optional(),
+        sku: z.string().optional(),
+        mpn: z.string().optional(),
+        gtin: z.string().optional(),
+        price: z
+          .string()
+          .optional()
+          .describe("Offer price as published decimal text"),
+        currency: z.string().optional(),
+        availability: z.string().optional(),
+        images: z.array(z.string()).optional(),
+        url: z.string().optional(),
+      }),
+    )
+    .describe(
+      "schema.org Product entries from JSON-LD; a ProductGroup yields one per variant",
+    ),
+});
 export const productFetchPageMarkdownOut = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ok"),
@@ -801,6 +829,11 @@ export const productFetchPageMarkdownOut = z.discriminatedUnion("outcome", [
     source: z.enum(["fetch", "browser_run"]),
     status: z.number().int(),
     browserMsUsed: z.number().int().nullable(),
+    structured: productPageStructuredMetadata
+      .optional()
+      .describe(
+        "Canonical URL, Open Graph tags and JSON-LD products from the page's direct HTML, when it published any",
+      ),
   }),
   z.object({
     outcome: z.literal("unavailable"),

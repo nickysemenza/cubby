@@ -21,7 +21,10 @@ import {
   fetchWebResource,
   type WebFetchResult,
 } from "~/server/generic/web-fetch/service/gateway";
-import { CHALLENGE_SHELL_PATTERNS } from "~/server/generic/web-fetch/service/readable-markdown";
+import {
+  CHALLENGE_SHELL_PATTERNS,
+  hasStructuredMetadata,
+} from "~/server/generic/web-fetch/service/readable-markdown";
 import { htmlWasm } from "~/server/wasm-html";
 
 export type { BrowserRunBinding } from "~/server/generic/web-fetch/service/browser-run";
@@ -296,6 +299,11 @@ export const fetchPageMarkdownWithBrowserFallback = async (
     const document = result.document;
     const trimmed = document.markdown.trim();
     const truncated = trimmed.length > maxChars;
+    // Browser Run returns Markdown, so a rendered page keeps the structured
+    // metadata its direct HTML published.
+    const structured = [document.structured, result.direct.document?.structured]
+      .filter(hasStructuredMetadata)
+      .at(0);
     return {
       outcome: "ok",
       url: pageUrl,
@@ -306,6 +314,7 @@ export const fetchPageMarkdownWithBrowserFallback = async (
       status: document.status,
       truncated,
       browserMsUsed: document.browserMsUsed,
+      ...(structured ? { structured } : {}),
     };
   }
 

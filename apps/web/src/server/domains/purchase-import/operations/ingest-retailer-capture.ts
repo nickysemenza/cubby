@@ -20,11 +20,15 @@ import type {
   RetailerCaptureOrderInput,
 } from "@cubby/schemas/retailer-capture";
 import { moneyToMinor } from "@cubby/shared";
+import { createLogger } from "@cubby/worker-tracing";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sourceOrderObservation } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -45,6 +49,10 @@ import {
   jsonSnapshot,
   sha256CanonicalJson,
 } from "~/server/lib/canonical-json";
+
+import { attachRetailerCaptureLineThumbnails } from "./line-thumbnails";
+
+const log = createLogger("retailer-capture");
 
 type CaptureDecisionInput = {
   channel: "assignment";
@@ -193,6 +201,7 @@ export async function ingestRetailerCapture(
       decisions: CaptureDecisionInput[],
     ) => Promise<unknown>;
     wakeAfterCommit?: (tx: Database) => Promise<void>;
+    attachLineThumbnails?: typeof attachRetailerCaptureLineThumbnails;
   },
 ): Promise<IngestRetailerCaptureOut> {
   // Set-based ref resolution: at most one SELECT per distinct entity kind
@@ -556,6 +565,39 @@ export async function ingestRetailerCapture(
 
     if ((ingestedCount > 0 || decisions.length > 0) && deps?.wakeAfterCommit) {
       await deps.wakeAfterCommit(tx);
+    }
+
+    // A capture that already reached a Purchase (a targeted capture, or a
+    // replay of one the kernel converged) offers its line images as Product
+    // covers. They are fetched after commit and never fail the capture.
+    const thumbnailTasks = prepared.flatMap((item, index) => {
+      const purchaseId =
+        observations[index]!.purchaseId ?? item.targetPurchaseId;
+      const lines = item.raw.lines.flatMap((line) =>
+        line.imageUrl
+          ? [
+              {
+                title: line.title,
+                imageUrl: line.imageUrl,
+                productUrl: line.productUrl,
+              },
+            ]
+          : [],
+      );
+      return purchaseId && lines.length ? [{ purchaseId, lines }] : [];
+    });
+    if (thumbnailTasks.length) {
+      const attach =
+        deps?.attachLineThumbnails ?? attachRetailerCaptureLineThumbnails;
+      await runAfterCommit(tx, async (committedDb) => {
+        for (const task of thumbnailTasks)
+          await attach(committedDb, task).catch((error: unknown) => {
+            log.warn("Retailer capture line thumbnails skipped", {
+              purchaseId: task.purchaseId,
+              error,
+            });
+          });
+      });
     }
 
     return {

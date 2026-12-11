@@ -20,7 +20,7 @@ import {
 import { testShortcode, testUserId } from "@cubby/schemas/testing";
 import { fromAny } from "@total-typescript/shoehorn";
 import { getTableName } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Database } from "~/server/db";
 import {
@@ -654,5 +654,80 @@ describe("synthetic 1/10/50/100-order retailer capture-to-settlement benchmark",
     );
 
     console.info("[synthetic-benchmark]", JSON.stringify(results));
+  });
+
+  it("attaches targeted capture line images after commit without failing the capture", async () => {
+    const actor = buildActorContext(testUserId("bench-user"), "mcp");
+    const memberPartyId = parseEntityId(
+      "ledgerParty",
+      makeUuid(11, 1),
+    ) as LedgerPartyId;
+    const cohort = buildSyntheticCohort(1);
+    const instrumented = createInstrumentedDb(cohort.state);
+    const order = cohort.captureOrders[0]!;
+    const withImages = {
+      ...order,
+      lines: order.lines.map((line, index) =>
+        index === 0
+          ? {
+              ...line,
+              imageUrl:
+                "https://cdn.shopify.com/files/synthetic_compact_cropped.jpg",
+            }
+          : line,
+      ),
+    };
+    const committed: string[] = [];
+    const attachLineThumbnails = vi.fn(async () => {
+      committed.push("thumbnails");
+      throw new Error("image host down");
+    });
+
+    const result = await ingestRetailerCapture(
+      instrumented.db,
+      actor,
+      memberPartyId,
+      ingestRetailerCaptureInput.parse({ orders: [withImages] }),
+      {
+        appendOrderEvidence: async (_tx, entries) =>
+          entries.map((entry) => {
+            const obs = {
+              id: makeUuid(12, 1),
+              orderKey: entry.orderKey,
+              vendorId: entry.input.vendorId,
+              ledgerPartyId: entry.input.ledgerPartyId ?? null,
+              sourceKind: "vendor_export" as const,
+              sourceExternalKey: entry.input.source.externalKey,
+              orderScopeKey: null,
+              purchaseId: entry.input.targetPurchaseId ?? null,
+              extraction: entry.input.extraction,
+              productBindings: [],
+              payments: [],
+            };
+            return fromAny<
+              Awaited<ReturnType<typeof appendOrderEvidence>>[number],
+              typeof obs
+            >(obs);
+          }),
+        decide: async () => {
+          committed.push("decisions");
+        },
+        attachLineThumbnails,
+      },
+    );
+
+    expect(result.ingestedCount).toBe(1);
+    expect(committed).toEqual(["decisions", "thumbnails"]);
+    expect(attachLineThumbnails).toHaveBeenCalledWith(expect.anything(), {
+      purchaseId: cohort.state.purchases[0]!.id,
+      lines: [
+        {
+          title: order.lines[0]!.title,
+          imageUrl:
+            "https://cdn.shopify.com/files/synthetic_compact_cropped.jpg",
+          productUrl: undefined,
+        },
+      ],
+    });
   });
 });

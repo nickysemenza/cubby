@@ -426,7 +426,7 @@ export async function routeGmailMessage(
   );
   if (rule)
     return {
-      decision: { classification: "unrelated", stage: "rule", reason: rule },
+      decision: { ...rule, stage: "rule" },
       view: null,
     };
   const body = normalized.mail.bodyText || normalized.mail.bodyHtml;
