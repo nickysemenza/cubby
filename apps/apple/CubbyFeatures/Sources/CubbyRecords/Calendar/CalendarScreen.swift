@@ -122,8 +122,9 @@ private struct CalendarContent: View {
             CalendarHeader(
                 model: model, periods: periods, isRegular: isRegular,
                 showsCardToggle: usesCard, isCardShown: detail != nil,
-                onPeriod: { show(period: $0) }, onToggleCard: toggleCard)
-                .padding(.top, floatingTabBarClearance)
+                onPeriod: { show(period: $0) }, onToggleCard: toggleCard
+            )
+            .padding(.top, floatingTabBarClearance)
             Rectangle().fill(CubbyTokens.hairline).frame(height: 1)
             ZStack(alignment: cardAlignment) {
                 // Keyboard focus only where a hardware keyboard drives the grid (iPad, Mac).
