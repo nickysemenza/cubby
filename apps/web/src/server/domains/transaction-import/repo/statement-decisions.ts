@@ -23,6 +23,7 @@ import { updateBankTransactions } from "~/server/domains/financial-transaction/r
 import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
+  snapAllocatedForeignPurchasesAfterCommit,
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
@@ -484,6 +485,9 @@ export async function decideStatement(
     }
     if (Object.keys(values).length) {
       await updateBankTransactions(tx, [{ id: targetId, values }], actor);
+      if (values.status === "posted") {
+        await snapAllocatedForeignPurchasesAfterCommit(tx, targetId);
+      }
     }
 
     if (id !== targetId) {

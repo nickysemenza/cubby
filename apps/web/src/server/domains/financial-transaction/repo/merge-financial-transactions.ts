@@ -38,6 +38,7 @@ import {
 import {
   mergeTwinFinancialTransactions,
   runDownstreamConvergence,
+  snapAllocatedForeignPurchasesAfterCommit,
   validateTwinTransactionMerge,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { checkPurchaseMergeSet } from "~/server/domains/purchase-money/policy/order-identity";
@@ -685,12 +686,14 @@ export async function mergeFinancialTransactionsCore(
     }
 
     // Finish folding every twin before reconciliation can change allocations.
-    if (postedKeeperKind)
+    if (postedKeeperKind) {
       await runDownstreamConvergence(
         tx,
         { id: keepId, kind: postedKeeperKind },
         actor,
       );
+      await snapAllocatedForeignPurchasesAfterCommit(tx, keepId);
+    }
 
     return {
       keepEntityId: keepId,

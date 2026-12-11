@@ -136,15 +136,15 @@ export const vendorExpenseAggregate = (
       SELECT line."purchaseId", line.date, line."costMinor", line."sourceCostMinor",
         line."sourceCurrency", line."economicRole", line."lineKind", line.future,
         order_row.date AS "purchaseDate",
-        CASE WHEN order_row."sourceCurrency" IS NULL THEN order_row."statedTotalMinor"
+        CASE WHEN order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL THEN order_row."statedTotalMinor"
              ELSE order_row."sourceStatedTotalMinor" END AS "statedMinor",
         CASE WHEN line."sourceCurrency" = order_row."sourceCurrency"
              THEN line."sourceCostMinor" END AS "orderCurrencyCost",
-        CASE WHEN order_row."sourceCurrency" IS NULL THEN line."costMinor"
+        CASE WHEN order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL THEN line."costMinor"
              WHEN line."sourceCurrency" = order_row."sourceCurrency"
                   AND line."sourceCostMinor" IS NOT NULL THEN line."sourceCostMinor"
              ELSE line."costMinor" END AS amount,
-        order_row."sourceCurrency" IS NULL AS domestic,
+        (order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL) AS domestic,
         booking.kind AS "bookingKind",
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" allocation
@@ -197,7 +197,7 @@ export const vendorExpenseAggregate = (
           WHEN lines."resolvedSide" <> 'deferred_fee' THEN lines."resolvedSide"
           WHEN (lines."hasRefundAllocation" OR lines."hasRefundLine") AND (
             (${datedAfterPurchase} AND (lines."firstRefundDate" IS NULL OR lines.date >= lines."firstRefundDate"))
-            OR (lines."orderCurrencyCost" IS NOT NULL AND lines."chargeMinorBeforeFees" = lines."statedMinor")
+            OR (lines."receiptCost" IS NOT NULL AND lines."chargeMinorBeforeFees" = lines."statedMinor")
           ) THEN 'refund_side'
           ELSE 'charge'
         END AS side

@@ -2028,7 +2028,7 @@ export async function dismissOpenNeedsYou(
   pageCache?.openNeedsYouRecordIds.delete(recordId);
 }
 
-async function snapAllocatedForeignPurchasesAfterCommit(
+export async function snapAllocatedForeignPurchasesAfterCommit(
   tx: Database,
   transactionId: FinancialTransactionId,
 ): Promise<void> {
