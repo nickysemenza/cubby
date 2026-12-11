@@ -603,7 +603,14 @@ export const nativeCoverage = {
       { query: { view: "analytics" }, label: "Open expense analytics on web" },
       "Expense analytics are explored on web.",
     ),
-    ...implemented(["location.gallery", "meal.calendar"]),
+    ...implemented([
+      "location.gallery",
+      "meal.calendar",
+      "task.calendar",
+      "project.calendar",
+      "expense.calendar",
+      "planting.calendar",
+    ]),
     ...ownedElsewhere([
       "location.visualizations",
       "meal.nutrition",
@@ -611,10 +618,6 @@ export const nativeCoverage = {
       "project.schedule",
       "planting.schedule",
       "task.agenda",
-      "task.calendar",
-      "project.calendar",
-      "expense.calendar",
-      "planting.calendar",
     ]),
   },
 } as const satisfies {

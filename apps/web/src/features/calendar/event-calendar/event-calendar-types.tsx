@@ -1,6 +1,9 @@
 type EventCalendarEventId = string;
 type CalendarPeriod = "4-weeks" | "month" | "week" | "fortnight";
 
+/** A single-day record's height in its cell: a title and a detail line, or one line. */
+type EventCalendarDensity = "brief" | "line";
+
 interface EventCalendarDateRange {
   /** Inclusive instant. */
   start: Date;
@@ -47,6 +50,8 @@ interface EventCalendarSegment<TData = unknown> {
   rowIndex?: number;
   colStart?: number;
   colSpan?: number;
+  /** Columns the bar's label may cover: past `colSpan` it spills into free cells. */
+  labelSpan?: number;
 }
 
 interface EventCalendarDragState<TData = unknown> {
@@ -83,6 +88,7 @@ export type {
   CalendarEvent,
   CalendarPeriod,
   EventCalendarDateRange,
+  EventCalendarDensity,
   EventCalendarDragState,
   EventCalendarEventId,
   EventCalendarOccurrence,

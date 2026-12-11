@@ -33,6 +33,7 @@ import type {
   CalendarEvent,
   CalendarPeriod,
   EventCalendarDateRange,
+  EventCalendarDensity,
   EventCalendarDragState,
   EventCalendarOccurrence,
   EventCalendarProposedUpdate,
@@ -82,15 +83,25 @@ export type EventCalendarRenderEventRoot<TData> = (
 export interface EventCalendarRenderEventProps<TData = unknown> {
   occurrence: EventCalendarOccurrence<TData>;
   segment: EventCalendarSegment<TData>;
+  /** How many lines a single-day record takes in its cell; absent on bars. */
+  density?: EventCalendarDensity;
 }
 
 /** Day-grid extras a consumer draws beside the calendar's own content. */
 export interface EventCalendarMonthSlots {
-  /** End of each day's number row: the day's figures, always visible. */
-  renderDayMeta?: (day: Date) => ReactNode;
-  /** A trailing column per week row; `week` is the row's visible days. */
-  renderWeekRail?: (week: Date[]) => ReactNode;
+  /**
+   * A trailing column per week row; `week` is the row's visible days and
+   * `hiddenSpans` the spans past the row's lane cap.
+   */
+  renderWeekRail?: (
+    week: Date[],
+    row: { rowIndex: number; hiddenSpans: number },
+  ) => ReactNode;
   weekRailLabel?: string;
+  /** One line after a day's records that never folds away, or null. */
+  renderDayNote?: (day: Date) => ReactNode;
+  /** A last line for the day, drawn only while the cell has room, or null. */
+  renderDaySlot?: (day: Date) => ReactNode;
 }
 
 export interface UseEventCalendarStateOptions<

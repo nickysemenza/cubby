@@ -1,0 +1,159 @@
+import {
+  type CalendarDaySummary,
+  sumCalendarDays,
+} from "@cubby/schemas/calendar";
+import { countLabel } from "@cubby/shared/pluralize";
+import { XIcon } from "@phosphor-icons/react/dist/csr/X";
+import { useRef } from "react";
+import { createPortal } from "react-dom";
+
+import { formatCalendarDay } from "~/lib/date-format";
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
+import { shiftPlainDate } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
+import { Button } from "~/ui/primitives/button";
+
+import type { CalendarDayRange } from "./calendar-day-interaction";
+import { householdCalendarDate } from "./calendar-period";
+
+/** Every plain date from `start` to `end`, inclusive. */
+export function calendarRangeDays({ start, end }: CalendarDayRange): string[] {
+  const days: string[] = [];
+  for (let day = start; day <= end; day = shiftPlainDate(day, 1))
+    days.push(day);
+  return days;
+}
+
+/** The range as words: "Dec 3 – Dec 9", or one day alone. */
+export function calendarRangeLabel({ start, end }: CalendarDayRange): string {
+  const first = formatCalendarDay(householdCalendarDate(start), "monthDay");
+  if (start === end) return first;
+  return `${first} – ${formatCalendarDay(householdCalendarDate(end), "monthDay")}`;
+}
+
+/**
+ * The selected days' totals from the server's day summaries: how many days,
+ * what was spent, what was cooked (meals on days up to today) and how many
+ * tasks are done.
+ */
+export function calendarRangeSummary(
+  range: CalendarDayRange,
+  summaries: Readonly<Record<string, CalendarDaySummary>>,
+  today: string,
+): string {
+  const days = calendarRangeDays(range);
+  const held = (list: readonly string[]) =>
+    list.flatMap((day) => {
+      const summary = summaries[day];
+      return summary ? [summary] : [];
+    });
+  const total = sumCalendarDays(held(days));
+  const cooked = sumCalendarDays(held(days.filter((day) => day <= today)));
+  const parts = [countLabel(days.length, "day")];
+  if (total.actualSpend)
+    parts.push(`${formatCurrency(total.actualSpend)} spent`);
+  if (total.plannedSpend)
+    parts.push(`${formatCurrency(total.plannedSpend)} planned`);
+  parts.push(`${cooked.mealCount} cooked`);
+  parts.push(
+    `${countLabel(total.taskCount - total.openTaskCount, "task")} done`,
+  );
+  return parts.join(" · ");
+}
+
+/**
+ * The bar a range of days raises, floating at the bottom of the space the
+ * inspector leaves: the range, its totals, and what to do with it. Grids
+ * mount one per `CalendarDayInteractionProvider` range; Esc or × clears it.
+ */
+export function CalendarRangeBar({
+  range,
+  summaries,
+  today,
+  onPlanMeals,
+  onNewProject,
+  onOpenAsList,
+  openLabel = "Open as list",
+  onClear,
+}: {
+  range: CalendarDayRange;
+  summaries: Readonly<Record<string, CalendarDaySummary>>;
+  today: string;
+  onPlanMeals?: () => void;
+  onNewProject?: () => void;
+  onOpenAsList?: () => void;
+  /** What opening the range in the inspector is called on this surface. */
+  openLabel?: string;
+  onClear: () => void;
+}) {
+  const label = calendarRangeLabel(range);
+  const ref = useRef<HTMLElement>(null);
+  // Esc in the bar clears it; Esc in the grid is the cell's to take.
+  useScopedHotkeys(
+    (event) => {
+      if (event.key !== "Escape") return false;
+      onClear();
+      return true;
+    },
+    { scopeRef: ref },
+  );
+  return createPortal(
+    <section
+      ref={ref}
+      aria-label="Selected days"
+      data-calendar-range-bar=""
+      className="fixed bottom-4 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-sheet border border-hairline-strong bg-sheet py-1.5 ps-3.5 pe-1.5 text-sm text-foreground shadow-overlay transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-y-2 starting:opacity-0 motion-reduce:starting:translate-y-0 print:hidden"
+      style={{
+        left: "calc((100vw - var(--floating-inspector-toast-inset, 0px)) / 2)",
+      }}
+    >
+      <output aria-live="polite" className="flex min-w-0 items-baseline gap-2">
+        <span className="font-medium whitespace-nowrap text-foreground-strong">
+          {label}
+        </span>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {calendarRangeSummary(range, summaries, today)}
+        </span>
+      </output>
+      <span className="flex items-center gap-1">
+        {onPlanMeals ? (
+          <Button type="button" size="xs" onClick={onPlanMeals}>
+            Plan meals…
+          </Button>
+        ) : null}
+        {onNewProject ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={onNewProject}
+          >
+            New project…
+          </Button>
+        ) : null}
+        {onOpenAsList ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={onOpenAsList}
+          >
+            {openLabel}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Clear selected days"
+          aria-keyshortcuts="Escape"
+          title="Clear selection (Esc)"
+          onClick={onClear}
+        >
+          <XIcon />
+        </Button>
+      </span>
+    </section>,
+    document.body,
+  );
+}

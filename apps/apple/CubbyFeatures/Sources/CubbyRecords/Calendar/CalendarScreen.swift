@@ -1,0 +1,564 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// Where a calendar is shown, which decides how its day detail presents.
+package enum CalendarHost: Hashable {
+    /// Its own section (the Mac sidebar, an iPad sidebar tab). No stack encloses it, so in a
+    /// regular width the day card floats over the grid with a navigation stack of its own.
+    case section
+    /// Pushed on a stack (iPhone, a narrowed iPad window): the day is a non-modal sheet.
+    case pushed
+    /// An entity list's calendar slot (`meal.calendar`, …): kinds locked to the entity, narrowed
+    /// to the records the list's filters match.
+    case slot(EntityFilterState)
+}
+
+/// The household calendar: one screen across iPhone, iPad and Mac. Day buckets and totals come
+/// from the server's range read; this screen only places them.
+package struct CalendarScreen: View {
+    let request: CalendarRequest
+    let host: CalendarHost
+
+    @Environment(AppModel.self) private var appModel
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    @State private var model: CalendarModel?
+
+    package init(request: CalendarRequest = CalendarRequest(), host: CalendarHost) {
+        self.request = request
+        self.host = host
+    }
+
+    private struct ModelKey: Hashable {
+        let host: String
+        let calendar: CalendarHost
+    }
+
+    package var body: some View {
+        Group {
+            if let model {
+                CalendarContent(model: model, host: host, isRegular: isRegular)
+            } else {
+                LoadingIndicator.screen(label: "Loading calendar")
+            }
+        }
+        .task(id: ModelKey(host: appModel.host, calendar: host)) {
+            model = makeModel()
+        }
+    }
+
+    private var isRegular: Bool {
+        #if os(macOS)
+            true
+        #else
+            sizeClass == .regular
+        #endif
+    }
+
+    private func makeModel() -> CalendarModel {
+        let client = appModel.client
+        let locked = request.lockedKind
+        let period =
+            request.period ?? (locked != nil ? .month : isRegular ? .fourWeeks : .week)
+        var narrow: CalendarModel.Narrow?
+        if case .slot(let filters) = host, let locked, !filters.isEmpty {
+            narrow = { window in
+                let ids = try await client.listAllIDs(EntityCatalog[locked.entity], filters: filters)
+                return window.keeping(recordIDs: ids, of: locked)
+            }
+        }
+        let model = CalendarModel(
+            client: client, period: period, anchor: request.date.flatMap(CalendarDays.epochDay),
+            lockedKinds: locked.map { [$0] }, narrow: narrow)
+        if let day = request.date.flatMap(CalendarDays.epochDay) { model.selectedDay = day }
+        return model
+    }
+}
+
+/// The loaded calendar: header, the period's body, and the day card or sheet.
+private struct CalendarContent: View {
+    @Bindable var model: CalendarModel
+    let host: CalendarHost
+    let isRegular: Bool
+
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var detail: CalendarDetailSubject?
+    @State private var detailPath: [Route] = []
+    @State private var detent: PresentationDetent = .medium
+    @State private var shade: CalendarShade = .events
+    @State private var rangeSelection: DayRange?
+    @FocusState private var gridFocused: Bool
+
+    private static let peekDetent = PresentationDetent.height(168)
+    private static let cardWidth: CGFloat = 360
+
+    /// A floating card needs a regular width and no enclosing stack; everywhere else it is a sheet.
+    private var usesCard: Bool {
+        if case .section = host { return isRegular }
+        return false
+    }
+
+    /// iPad's floating tab bar reserves room only for a navigation bar, and the section calendar has
+    /// no enclosing stack (the card owns one), so its header steps below the bar itself.
+    @ScaledMetric(relativeTo: .body) private var tabBarHeight: CGFloat = 56
+    private var floatingTabBarClearance: CGFloat {
+        #if os(iOS)
+            if case .section = host, isRegular { return tabBarHeight }
+        #endif
+        return 0
+    }
+
+    private var periods: [CalendarViewPeriod] {
+        isRegular ? [.week, .fortnight, .fourWeeks, .month, .quarter, .year] : [.week, .month, .year]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CalendarHeader(
+                model: model, periods: periods, isRegular: isRegular,
+                showsCardToggle: usesCard, isCardShown: detail != nil,
+                onPeriod: { show(period: $0) }, onToggleCard: toggleCard
+            )
+            .padding(.top, floatingTabBarClearance)
+            Rectangle().fill(CubbyTokens.hairline).frame(height: 1)
+            ZStack(alignment: cardAlignment) {
+                // Keyboard focus only where a hardware keyboard drives the grid (iPad, Mac).
+                content
+                    .focusable(isRegular)
+                    .focusEffectDisabled()
+                    .focused($gridFocused)
+                    .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .escape]) {
+                        handleKey($0.key) ? .handled : .ignored
+                    }
+                if usesCard, let detail, let window = model.window {
+                    card(detail, window: window)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .move(edge: cardAlignment == .leading ? .leading : .trailing)
+                                    .combined(with: .opacity))
+                }
+            }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: detail)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cardAlignment)
+        }
+        .background(CubbyTokens.canvas)
+        .navigationTitle("Calendar")
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .sheet(isPresented: sheetPresented) { sheet }
+        .task(id: model.range.visible) { await model.load() }
+        .onChange(of: appModel.entityMutationRevision) { _, _ in
+            Task { await model.handleMutation(of: appModel.entityMutationKeys) }
+        }
+        .onChange(of: appModel.navigator.pendingCalendar, initial: true) { _, _ in
+            guard case .section = host, let request = appModel.navigator.takeCalendarRequest() else { return }
+            apply(request)
+        }
+        .onChange(of: isRegular) { _, regular in
+            // Periods a phone does not offer fall back to the nearest it does.
+            if !regular, !periods.contains(model.period) {
+                model.show(period: model.period.months == nil && model.period != .year ? .week : .month)
+            }
+        }
+        .onAppear { gridFocused = true }
+    }
+
+    // MARK: Period bodies
+
+    @ViewBuilder
+    private var content: some View {
+        if let window = model.window {
+            periodBody(window)
+                .overlay(alignment: .top) {
+                    if case .loading = model.phase { ProgressView().controlSize(.small).padding(.top, 6) }
+                }
+        } else if case .failed(let message) = model.phase {
+            ContentUnavailableView {
+                Label("Calendar unavailable", systemImage: "calendar.badge.exclamationmark")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Retry") { Task { await model.refresh() } }
+            }
+        } else {
+            LoadingIndicator.screen(label: "Loading calendar")
+        }
+    }
+
+    @ViewBuilder
+    private func periodBody(_ window: CalendarWindow) -> some View {
+        if model.period == .year {
+            VStack(spacing: 0) {
+                CalendarShadeBar(shade: $shade)
+                    .padding(.horizontal, CubbyTokens.Space.md)
+                    .padding(.vertical, CubbyTokens.Space.sm)
+                if isRegular && !typeSize.isAccessibilitySize {
+                    CalendarYearGrid(
+                        model: model, window: window, shade: shade, selection: $rangeSelection,
+                        onSelectDay: { select($0) },
+                        onSelectRange: { range in
+                            detailPath = []
+                            detail = .range(range)
+                        })
+                } else {
+                    // The year looks back: open on the selected (or current) month, not January.
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            CalendarMiniYear(model: model, window: window, shade: shade)
+                                .padding(CubbyTokens.Space.md)
+                        }
+                        .onAppear {
+                            let day = model.selectedDay ?? model.today
+                            proxy.scrollTo(CalendarDays.startOfMonth(day), anchor: .center)
+                        }
+                    }
+                }
+            }
+        } else if typeSize.isAccessibilitySize {
+            CalendarDayList(model: model, window: window, onSelectDay: { select($0) }, onOpen: open)
+        } else if !isRegular && model.period == .week {
+            CalendarAgenda(model: model, window: window, onSelectDay: { select($0) }, onOpen: open)
+        } else if !isRegular {
+            ScrollView {
+                CalendarMonthDots(model: model, window: window, onSelect: { select($0) })
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+            }
+        } else {
+            CalendarWeekGrid(model: model, window: window, onSelect: { select($0) })
+        }
+    }
+
+    // MARK: Day card (regular) and sheet (compact, pushed, slot)
+
+    /// The card sits on the side away from the selected day, so it never covers what it describes.
+    private var cardAlignment: Alignment {
+        guard let detail else { return .trailing }
+        let day: EpochDay
+        switch detail {
+        case .day(let selected): day = selected
+        case .range(let range): day = range.start
+        }
+        let start = CalendarDays.startOfWeek(model.range.visible.start)
+        let week = (CalendarDays.startOfWeek(day) - start) / 7
+        // A day before the visible range still lands in a column, never a negative one.
+        let col = ((week % weeksPerRow) + weeksPerRow) % weeksPerRow * 7 + CalendarDays.weekday(day)
+        return Double(col) / Double(weeksPerRow * 7) >= 0.5 ? .leading : .trailing
+    }
+
+    /// Year lays four weeks side by side; every other grid one week per row.
+    private var weeksPerRow: Int { model.period == .year ? 4 : 1 }
+
+    private func card(_ subject: CalendarDetailSubject, window: CalendarWindow) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+        return detailStack(subject, window: window)
+            .frame(width: Self.cardWidth)
+            .frame(maxHeight: .infinity)
+            .background(CubbyTokens.surface)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth) }
+            .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+            .padding(CubbyTokens.Space.md)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Day details")
+    }
+
+    private var sheetPresented: Binding<Bool> {
+        Binding(
+            get: { !usesCard && detail != nil },
+            set: { presented in
+                if !presented {
+                    detail = nil
+                    detailPath = []
+                }
+            })
+    }
+
+    @ViewBuilder
+    private var sheet: some View {
+        if let detail, let window = model.window {
+            detailStack(detail, window: window)
+                .presentationDetents([Self.peekDetent, .medium, .large], selection: $detent)
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationDragIndicator(.visible)
+                // A record drilled inside the sheet needs the room: rise to large on push.
+                .onChange(of: detailPath.count) { old, new in
+                    if new > old { detent = .large }
+                }
+                #if os(macOS)
+                    .frame(minWidth: 420, minHeight: 520)
+                #endif
+                .environment(appModel)
+        }
+    }
+
+    private func detailStack(_ subject: CalendarDetailSubject, window: CalendarWindow) -> some View {
+        CalendarDetailStack(
+            subject: subject, window: window, model: model, path: $detailPath,
+            onOpenFull: openFull, onOpenWeeks: openWeeks, onClose: closeDetail)
+    }
+
+    // MARK: Actions
+
+    /// Tapping a day selects it and shows it: the card retargets in place, the sheet follows.
+    private func select(_ day: EpochDay) {
+        model.jump(to: day)
+        rangeSelection = nil
+        detailPath = []
+        detail = .day(day)
+        if !usesCard && detent == .large { detent = .medium }
+    }
+
+    /// An item tapped in an agenda or list opens its record inside the day's own stack.
+    private func open(_ entry: CalendarEntry, on day: EpochDay) {
+        model.jump(to: day)
+        detail = .day(day)
+        detailPath = [entry.route]
+        if !usesCard { detent = .large }
+    }
+
+    private func closeDetail() {
+        detail = nil
+        detailPath = []
+        rangeSelection = nil
+        gridFocused = true
+    }
+
+    private func toggleCard() {
+        if detail != nil {
+            closeDetail()
+        } else {
+            select(model.selectedDay ?? model.today)
+        }
+    }
+
+    /// ↗: the record leaves the calendar for its full route.
+    private func openFull(_ record: RecordSelection) {
+        closeDetail()
+        if case .section = host {
+            appModel.navigator.open(.entity(record.key, id: record.id))
+        } else {
+            appModel.navigator.openRecord(record)
+        }
+    }
+
+    /// A dragged range on Year opens as the weeks it spans.
+    private func openWeeks(_ range: DayRange) {
+        closeDetail()
+        let period: CalendarViewPeriod =
+            switch range.count {
+            case ...7: .week
+            case ...14: .fortnight
+            case ...28: .fourWeeks
+            default: .quarter
+            }
+        model.show(period: period, at: period == .quarter ? range.end - 1 : range.start)
+    }
+
+    private func show(period: CalendarViewPeriod) {
+        rangeSelection = nil
+        if case .range = detail { closeDetail() }
+        model.show(period: period)
+    }
+
+    private func apply(_ request: CalendarRequest) {
+        let day = request.date.flatMap(CalendarDays.epochDay)
+        let period = request.period.flatMap { periods.contains($0) ? $0 : nil } ?? model.period
+        if let day {
+            model.show(period: period, at: day)
+            select(day)
+        } else if request.period != nil {
+            model.show(period: period)
+        }
+    }
+
+    /// ←→ move a day, ↑↓ a row (a week, or four in Year), Return opens the card then the day's first
+    /// record, Esc closes the record and then the card.
+    private func handleKey(_ key: KeyEquivalent) -> Bool {
+        switch key {
+        case .leftArrow, .rightArrow, .upArrow, .downArrow:
+            let row = 7 * weeksPerRow
+            let step = key == .leftArrow ? -1 : key == .rightArrow ? 1 : key == .upArrow ? -row : row
+            model.moveSelection(by: step)
+            if let day = model.selectedDay, detail != nil { select(day) }
+            return true
+        case .return:
+            guard let window = model.window else { return false }
+            let day = model.selectedDay ?? model.today
+            if detail == nil {
+                select(day)
+            } else if detailPath.isEmpty, let first = window.entries(on: day, where: model.isVisible).first {
+                detailPath = [first.route]
+            } else {
+                return false
+            }
+            return true
+        case .escape:
+            if !detailPath.isEmpty {
+                detailPath.removeLast()
+            } else if detail != nil {
+                closeDetail()
+            } else {
+                return false
+            }
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Title, totals, ‹ Today ›, the period control and the kinds filter.
+private struct CalendarHeader: View {
+    @Bindable var model: CalendarModel
+    let periods: [CalendarViewPeriod]
+    let isRegular: Bool
+    let showsCardToggle: Bool
+    let isCardShown: Bool
+    let onPeriod: (CalendarViewPeriod) -> Void
+    let onToggleCard: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: CubbyTokens.Space.md) {
+                titleBlock
+                Spacer(minLength: CubbyTokens.Space.sm)
+                stepper
+                periodPicker.fixedSize()
+                tools
+            }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    titleBlock
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    tools
+                }
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    periodPicker
+                    stepper
+                }
+            }
+        }
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.sm)
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(CalendarStyle.title(model.range, period: model.period))
+                .font(.cubbyHeadline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
+            if let window = model.window {
+                Text(totalsLine(window))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "$412 spent · $180 planned · Dinners 5/7 · 2 unslotted". Dinners are household-wide, so a
+    /// calendar with meals hidden or locked to one entity leaves them out.
+    private func totalsLine(_ window: CalendarWindow) -> String {
+        let range = model.range.active
+        let totals = window.totals(range)
+        var parts = ["\(CalendarStyle.money(totals.actualSpend)) spent"]
+        if totals.plannedSpend > 0 { parts.append("\(CalendarStyle.money(totals.plannedSpend)) planned") }
+        // Dinners x/n plans ahead (Week → Month); the long periods look back, so they count meals instead.
+        let looksBack = [.quarter, .halfYear, .year].contains(model.period)
+        if model.showsDinners && !looksBack {
+            parts.append("Dinners \(totals.dinnerDays)/\(range.count)")
+            if totals.unslottedMealCount > 0 { parts.append("\(totals.unslottedMealCount) unslotted") }
+        } else if model.showsDinners && totals.mealCount > 0 {
+            parts.append(totals.mealCount == 1 ? "1 meal" : "\(totals.mealCount) meals")
+        }
+        if totals.openTaskCount > 0 {
+            parts.append(totals.openTaskCount == 1 ? "1 open task" : "\(totals.openTaskCount) open tasks")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var stepper: some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            Button("Previous", systemImage: "chevron.left") { model.step(-1) }
+                .labelStyle(.iconOnly)
+                .help("Previous \(model.period.title.lowercased())")
+            Button("Today") { model.goToToday() }
+                .help("Go to today")
+            Button("Next", systemImage: "chevron.right") { model.step(1) }
+                .labelStyle(.iconOnly)
+                .help("Next \(model.period.title.lowercased())")
+        }
+        .buttonStyle(.bordered)
+        .frame(minHeight: CubbyTokens.touchTarget)
+    }
+
+    private var periodPicker: some View {
+        Picker(
+            "Period",
+            selection: Binding(get: { model.period }, set: { onPeriod($0) })
+        ) {
+            ForEach(periods, id: \.self) { period in
+                Text(isRegular ? period.shortLabel : period.title).tag(period)
+                    .accessibilityLabel(period.title)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    @ViewBuilder
+    private var tools: some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            if model.lockedKinds == nil {
+                Menu {
+                    ForEach(CalendarEntryKind.allCases, id: \.self) { kind in
+                        Toggle(
+                            isOn: Binding(
+                                get: { !model.hiddenKinds.contains(kind) },
+                                set: { shown in
+                                    if shown {
+                                        model.hiddenKinds.remove(kind)
+                                    } else {
+                                        model.hiddenKinds.insert(kind)
+                                    }
+                                })
+                        ) {
+                            Label(CalendarStyle.label(kind), systemImage: CalendarStyle.symbol(kind))
+                        }
+                    }
+                    if !model.hiddenKinds.isEmpty {
+                        Divider()
+                        Button("Show All") { model.hiddenKinds = [] }
+                    }
+                } label: {
+                    Label(
+                        "Kinds",
+                        systemImage: model.hiddenKinds.isEmpty
+                            ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .labelStyle(.iconOnly)
+                .help("Choose which kinds show")
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+            }
+            if showsCardToggle {
+                Button(
+                    isCardShown ? "Hide Day Details" : "Show Day Details",
+                    systemImage: "sidebar.right", action: onToggleCard
+                )
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("i", modifiers: .command)
+                .help("Show or hide day details (⌘I)")
+                .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+            }
+        }
+    }
+}

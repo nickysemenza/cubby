@@ -10,7 +10,8 @@ const INTERACTIVE = "a, button, [role=button], [role=tab], summary";
 /** A surface that holds the page's keyboard while it is open. */
 const MODAL = '[aria-modal="true"], [role=alertdialog]';
 
-const DIALOG = "[role=dialog], [role=alertdialog]";
+/** A native open <dialog> (the peek popover) counts, though it carries no role attribute. */
+const DIALOG = "[role=dialog], [role=alertdialog], dialog[open]";
 
 const isEditableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement &&

@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecords
 import SwiftUI
 
 /// The iPhone shell: four Liquid Glass tabs (Today · Library · Search · Work) with a live citron
@@ -17,7 +18,14 @@ struct RootTabsView: View {
         let navigator = model.navigator
         TabView(
             selection: Binding(
-                get: { navigator.phoneTab == .capture ? tabBehindCapture : navigator.phoneTab },
+                get: {
+                    let tab = navigator.phoneTab
+                    // A compact width hides the sidebar-only tabs; selecting one asserts in UIKit's
+                    // tab model before `onChange` below can turn it into a push, so keep the tab
+                    // behind it selected meanwhile.
+                    let hidden = horizontalSizeClass == .compact && (tab == .calendar || tab == .settings)
+                    return tab == .capture || hidden ? tabBehindCapture : tab
+                },
                 set: { tab in
                     // Re-tapping the active tab pops its stack to the root.
                     if tab == navigator.phoneTab {
@@ -49,15 +57,31 @@ struct RootTabsView: View {
             }
             .tabPlacement(.sidebarOnly)
             .hidden(horizontalSizeClass == .compact)
+            // No stack around it: the day card floats over the grid with a stack of its own.
+            Tab(PhoneTab.calendar.title, systemImage: PhoneTab.calendar.symbol, value: PhoneTab.calendar) {
+                CalendarScreen(host: .section)
+            }
+            .tabPlacement(.sidebarOnly)
+            .hidden(horizontalSizeClass == .compact)
         }
         .tabViewStyle(.sidebarAdaptable)
         // Citron is the attention colour: the Work badge is the live Needs You count.
         .tint(CubbyTokens.cta)
         .onChange(of: horizontalSizeClass, initial: true) { _, sizeClass in
-            if sizeClass == .compact { navigator.adaptSettingsToCompactNavigation() }
+            if sizeClass == .compact {
+                navigator.adaptSettingsToCompactNavigation()
+                navigator.adaptCalendarToCompactNavigation()
+            }
+        }
+        // A link or Today's week strip opens Calendar; a compact width has no tab for it.
+        .onChange(of: navigator.section) { previous, section in
+            if section == .calendar, horizontalSizeClass == .compact {
+                navigator.adaptCalendarToCompactNavigation(from: previous)
+            }
         }
         .onChange(of: navigator.phoneTab, initial: true) { _, tab in
-            if tab != .capture { tabBehindCapture = tab }
+            let hidden = horizontalSizeClass == .compact && (tab == .calendar || tab == .settings)
+            if tab != .capture && !hidden { tabBehindCapture = tab }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .modifier(BackgroundActivityAccessory())

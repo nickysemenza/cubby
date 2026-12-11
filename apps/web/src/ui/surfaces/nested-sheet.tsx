@@ -44,7 +44,7 @@ export function NestedSheet({
         variant="floating"
         showCloseButton={showCloseButton}
         data-nested-sheet=""
-        className="p-0 [&_[data-side-panel-resize]]:hidden"
+        className="p-0"
       >
         <SheetTitle className="sr-only">{title}</SheetTitle>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">

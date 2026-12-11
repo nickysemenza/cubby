@@ -422,7 +422,6 @@ export function WhyValue({
     const openDrill = () =>
       panelDrill.push({
         key: `why:${entity}:${id}:${field}`,
-        backLabel: "Back to record",
         title: `How ${label} is determined`,
         content: isUnassessedQuality ? (
           <UnassessedQualityExplanation entity={entity} id={id} />

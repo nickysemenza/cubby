@@ -1,4 +1,9 @@
-import { CALENDAR_SHARED_MEMBER } from "@cubby/schemas/calendar";
+import {
+  CALENDAR_SHARED_MEMBER,
+  calendarSourceEntity,
+  type CalendarSourceKind,
+} from "@cubby/schemas/calendar";
+import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
 import { UsersIcon } from "@phosphor-icons/react/dist/csr/Users";
 import { useMemo } from "react";
@@ -17,22 +22,38 @@ import {
   useCalendarFilterSpecs,
   calendarScheduleFilterSpecs,
 } from "./calendar-filter-specs";
-import { KIND_ICONS } from "./calendar-icons";
 import {
   CALENDAR_KINDS_FILTER,
   CALENDAR_MEMBERS_FILTER,
+  calendarKinds,
 } from "./calendar-search";
 
-/** Pill glyphs by Show option; Spending reads as money, like its items. */
-const KIND_PILL_ICONS = {
-  ...KIND_ICONS,
-  spending: KIND_ICONS.purchase,
-};
+/** Each Show pill's dot is its kind's colour, so the row doubles as the legend. */
+function KindDot({ kind }: { kind: string }) {
+  const source = calendarKinds.find((known) => known === kind);
+  if (!source) return null;
+  const token = CALENDAR_KIND_SPECS[calendarSourceEntity(source)].colorToken;
+  return (
+    <span
+      aria-hidden
+      className="size-2 shrink-0 rounded-full"
+      style={{ backgroundColor: `var(--brand-${token})` }}
+    />
+  );
+}
+
+/** How many records each shown kind holds in the period. */
+export type CalendarKindCounts = Partial<Record<CalendarSourceKind, number>>;
 
 interface CalendarFilterBarProps {
   search: Readonly<Record<string, string | undefined>>;
   onSearchChange: (params: Record<string, string | undefined>) => void;
   mode?: "calendar" | "schedule";
+  /**
+   * Counts for the kinds on screen. A hidden kind is never read (the server
+   * leaves it out), so its pill carries no figure.
+   */
+  kindCounts?: CalendarKindCounts;
 }
 
 /** Supplies the calendar's runtime picklists to the shared manifest bar. */
@@ -40,6 +61,7 @@ export function CalendarFilterBar({
   search,
   onSearchChange,
   mode = "calendar",
+  kindCounts,
 }: CalendarFilterBarProps) {
   const specs = useCalendarFilterSpecs();
   const householdMembers = useCachedHouseholdMembers();
@@ -94,7 +116,22 @@ export function CalendarFilterBar({
           spec={kindsSpec}
           search={search}
           onSearchChange={onSearchChange}
-          icons={KIND_PILL_ICONS}
+          renderPrefix={(value) => <KindDot kind={value} />}
+          renderSuffix={(value) => {
+            const source = calendarKinds.find((kind) => kind === value);
+            const count = source ? kindCounts?.[source] : undefined;
+            return count === undefined ? null : (
+              <span
+                className={
+                  count === 0
+                    ? "font-mono font-normal text-muted-foreground tabular-nums"
+                    : "font-mono font-normal tabular-nums"
+                }
+              >
+                {count}
+              </span>
+            );
+          }}
           label="Calendar kinds shown"
         />
       )}
@@ -104,6 +141,7 @@ export function CalendarFilterBar({
           search={search}
           onSearchChange={onSearchChange}
           label="Household members shown"
+          prefixOnly
           renderPrefix={(value) => {
             const member = memberByCode.get(value);
             if (!member)

@@ -1,17 +1,23 @@
 import { XIcon } from "@phosphor-icons/react/dist/csr/X";
-import { type ReactNode, type RefObject, useEffect, useRef } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+} from "react";
 
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
-  PanelBackBar,
+  PanelCrumbs,
   PanelDrillProvider,
   usePanelDrillState,
 } from "~/ui/surfaces/panel-drill";
 
-interface ContinuumKeys {
+export interface ContinuumKeys {
   onPrev?: () => void;
   onNext?: () => void;
   onClose?: () => void;
@@ -19,22 +25,26 @@ interface ContinuumKeys {
   onExpand?: () => void;
   /** ⌘/Ctrl+Enter: the full dossier route. */
   onOpenFull?: () => void;
+  /** M: tuck the surface away to a pill, and back. */
+  onMinimize?: () => void;
 }
 
 /**
- * The detail continuum's keyboard: J/K step the inspected row without
- * closing, Esc steps back, Enter expands, ⌘Enter opens the dossier. Every
- * 100+/day key acts at once (no transition). A dialog opened on top of the
- * surface owns its own keys; the surface's own sheet does not. A focused
- * link or button keeps its own Enter.
+ * The detail continuum's keyboard, and the floating inspector's: J/K step the
+ * inspected row without closing, Esc steps back, Enter expands, ⌘Enter opens
+ * the dossier, M minimises. Every 100+/day key acts at once (no transition).
+ * A dialog opened on top of the surface owns its own keys; the surface's own
+ * sheet does not. A focused link or button keeps its own Enter. `keys` may be
+ * a function, read when the key arrives.
  */
 export function useContinuumKeys(
   surface: RefObject<HTMLElement | null>,
   enabled: boolean,
-  keys: ContinuumKeys,
+  keysOrRead: ContinuumKeys | (() => ContinuumKeys),
 ) {
   useScopedHotkeys(
     (event) => {
+      const keys = typeof keysOrRead === "function" ? keysOrRead() : keysOrRead;
       const modified = event.metaKey || event.ctrlKey;
       const action =
         event.key === "Enter"
@@ -49,7 +59,9 @@ export function useContinuumKeys(
                 ? keys.onNext
                 : event.key === "k" || event.key === "K"
                   ? keys.onPrev
-                  : undefined;
+                  : event.key === "m" || event.key === "M"
+                    ? keys.onMinimize
+                    : undefined;
       if (!action) return false;
       action();
       return true;
@@ -112,7 +124,9 @@ export function PeekPopover({
   onPrev,
   onNext,
   onExpand,
+  expandLabel = "Expand sheet",
   onOpenFull,
+  style,
   children,
 }: {
   /** Accessible name of the card ("Product peek"). */
@@ -126,8 +140,12 @@ export function PeekPopover({
   onPrev?: () => void;
   onNext?: () => void;
   onExpand: () => void;
+  /** What Enter opens ("Expand sheet", "Open day"). */
+  expandLabel?: ReactNode;
   /** Absent when the record has no dossier route. */
   onOpenFull?: () => void;
+  /** Places the card beside its opener instead of the list's top-right edge. */
+  style?: CSSProperties;
   children?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -151,14 +169,21 @@ export function PeekPopover({
         tabIndex={-1}
         aria-label={label}
         data-peek-popover=""
+        style={style}
         className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-tray border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
       >
         {activeDrill ? (
           <>
             <div className="-mx-3.5 -mt-3.5">
-              <PanelBackBar
-                label={activeDrill.backLabel ?? "Back"}
-                onBack={drill.pop}
+              <PanelCrumbs
+                crumbs={[
+                  { key: "root", label: title, onSelect: drill.clear },
+                  ...drill.stack.map((entry, index) => ({
+                    key: entry.key,
+                    label: entry.title,
+                    onSelect: () => drill.popTo(index + 1),
+                  })),
+                ]}
                 trailing={
                   <Button
                     variant="ghost"
@@ -210,7 +235,7 @@ export function PeekPopover({
                 aria-keyshortcuts="Enter"
                 onClick={onExpand}
               >
-                Expand sheet <Kbd>↵</Kbd>
+                {expandLabel} <Kbd>↵</Kbd>
               </Button>
               {onOpenFull ? (
                 <Button

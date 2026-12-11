@@ -16,6 +16,16 @@ enum CubbyMetrics {
     static let space5: CGFloat = 20
     static let space6: CGFloat = 24
 
+    /// Calendar heat lenses: the share of a lens hue mixed into Sheet at each step, lightest first.
+    static let heatStepsLight: [Double] = [0.10, 0.22, 0.34, 0.46, 0.58]
+    static let heatStepsDark: [Double] = [0.12, 0.21, 0.30, 0.39, 0.48]
+
+    /// The mix for heat step 1 through the last; 0 outside them.
+    static func heatFraction(step: Int, colorScheme: ColorScheme) -> Double {
+        let steps = colorScheme == .dark ? heatStepsDark : heatStepsLight
+        return steps.indices.contains(step - 1) ? steps[step - 1] : 0
+    }
+
     static func domainColor(_ domain: String) -> Color? {
         switch domain {
         case "plan": Color("DomainPlan")

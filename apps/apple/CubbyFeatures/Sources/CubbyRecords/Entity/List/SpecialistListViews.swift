@@ -76,9 +76,21 @@ enum ListSlotRegistry {
         _ slot: ImplementedListSlotID, client: CubbyClient, filters: EntityFilterState
     ) -> AnyView {
         switch slot {
-        case .mealCalendar: AnyView(MealCalendarListView(client: client, filters: filters))
+        case .mealCalendar: calendar(.meal, filters: filters)
+        case .taskCalendar: calendar(.task, filters: filters)
+        case .projectCalendar: calendar(.project, filters: filters)
+        case .expenseCalendar: calendar(.expense, filters: filters)
+        case .plantingCalendar: calendar(.planting, filters: filters)
         case .locationGallery: AnyView(LocationGalleryListView(client: client, filters: filters))
         }
+    }
+
+    /// An entity's calendar is the household calendar locked to that entity's kind, narrowed to
+    /// the records the list's filters match. It opens on the month.
+    @MainActor
+    private static func calendar(_ kind: CalendarEntryKind, filters: EntityFilterState) -> AnyView {
+        AnyView(
+            CalendarScreen(request: CalendarRequest(period: .month, lockedKind: kind), host: .slot(filters)))
     }
 }
 
@@ -142,163 +154,6 @@ private func wire(_ value: some Encodable) -> JSONValue {
 private extension Array where Element: Hashable {
     func uniqued() -> [Element] {
         Array(Set(self)).sorted { String(describing: $0) < String(describing: $1) }
-    }
-}
-
-// MARK: - meal.calendar
-
-/// A month of meals. `dayItemIDs` is the server's `days[day].itemIds` (which items cover each
-/// day), narrowed to the filtered set — the client never compares spans itself.
-private struct MealCalendarData {
-    let items: [JSONValue]
-    let dayItemIDs: [String: [String]]
-
-    func meals(on day: String) -> [JSONValue] {
-        let ids = Set(dayItemIDs[day] ?? [])
-        return items.filter { $0["id"]?.stringValue.map(ids.contains) ?? false }
-    }
-}
-
-/// A month of meals on the household's calendar, opening on today's month with today selected.
-struct MealCalendarListView: View {
-    let client: CubbyClient
-    let filters: EntityFilterState
-    @State private var month = Self.monthStart(of: .now)
-    @State private var selectedDay = Self.calendar.component(.day, from: .now)
-
-    /// The household's calendar: a device in another zone still opens on the household's today,
-    /// and every day key matches the server's household days.
-    private static var calendar: Calendar {
-        var calendar = Calendar.current
-        calendar.timeZone = HouseholdDay.timeZone
-        return calendar
-    }
-
-    private static func monthStart(of date: Date) -> Date {
-        calendar.date(from: calendar.dateComponents([.year, .month], from: date)) ?? date
-    }
-
-    var body: some View {
-        let month = month
-        SpecialistLoadView(
-            loadingLabel: "Loading calendar", filters: filters, reloadKey: month, refreshKeys: [.meal],
-            fetch: { filters in try await Self.meals(client: client, month: month, filters: filters) }
-        ) { data, _ in
-            ScrollView {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                    monthGrid(data)
-                    SheetCard {
-                        Text("\(selectedDay) \(month.formatted(Self.monthName))")
-                            .font(.cubbyTitle)
-                        let meals = data.meals(on: dayKey(selectedDay))
-                        if meals.isEmpty {
-                            Text("No meals planned").foregroundStyle(.secondary)
-                        }
-                        ForEach(meals.indices, id: \.self) { index in
-                            let item = meals[index]
-                            if let id = item["id"]?.stringValue {
-                                NavigationLink(value: Route.entityDetail(.meal, id: id)) {
-                                    CompactEntityRow(
-                                        title: item["title"]?.stringValue ?? "Meal",
-                                        symbol: EntityCatalog[.meal].sfSymbol
-                                    ) {
-                                        EntityQualityFact(key: .meal, id: id, raw: item)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                .padding(CubbyTokens.Space.md)
-            }
-        }
-        // Today when the shown month holds it, else the first.
-        .onChange(of: month) { _, shown in
-            let calendar = Self.calendar
-            selectedDay =
-                calendar.isDate(shown, equalTo: .now, toGranularity: .month)
-                ? calendar.component(.day, from: .now) : 1
-        }
-    }
-
-    private static func meals(
-        client: CubbyClient, month: Date, filters: EntityFilterState
-    ) async throws -> MealCalendarData {
-        let end = calendar.date(byAdding: .month, value: 1, to: month) ?? month
-        let range = (from: HouseholdDay.string(for: month), to: HouseholdDay.string(for: end))
-        let response = wire(try await client.mealCalendar(from: range.from, to: range.to))
-        let items = response["items"]?.arrayValue ?? []
-        let days = (response["days"]?.objectValue ?? [:]).mapValues {
-            $0["itemIds"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        }
-        if filters.isEmpty { return MealCalendarData(items: items, dayItemIDs: days) }
-        let matched = try await client.listAllIDs(EntityCatalog[.meal], filters: filters)
-        return MealCalendarData(
-            items: items.filter { $0["id"]?.stringValue.map(matched.contains) ?? false },
-            dayItemIDs: days.mapValues { $0.filter(matched.contains) })
-    }
-
-    private func dayKey(_ day: Int) -> String {
-        HouseholdDay.string(for: Self.calendar.date(byAdding: .day, value: day - 1, to: month) ?? month)
-    }
-
-    private func monthGrid(_ data: MealCalendarData) -> some View {
-        let calendar = Self.calendar
-        let count = calendar.range(of: .day, in: .month, for: month)?.count ?? 30
-        let leading = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
-        let columns = Array(repeating: GridItem(.flexible()), count: 7)
-        return SheetCard {
-            HStack {
-                Button("Previous month", systemImage: "chevron.left") { shift(-1) }
-                    .labelStyle(.iconOnly)
-                Spacer()
-                Text(month.formatted(Self.monthName.year())).font(.cubbyTitle)
-                Spacer()
-                Button("Next month", systemImage: "chevron.right") { shift(1) }
-                    .labelStyle(.iconOnly)
-            }
-            LazyVGrid(columns: columns, spacing: CubbyTokens.Space.sm) {
-                ForEach(0..<7, id: \.self) { offset in
-                    Text(calendar.shortStandaloneWeekdaySymbols[(calendar.firstWeekday - 1 + offset) % 7])
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                ForEach(0..<(leading + count), id: \.self) { slot in
-                    if slot < leading {
-                        Color.clear.frame(height: 44)
-                    } else {
-                        let day = slot - leading + 1
-                        let number = data.meals(on: dayKey(day)).count
-                        Button {
-                            selectedDay = day
-                        } label: {
-                            VStack(spacing: 2) {
-                                Text("\(day)")
-                                Text(number > 0 ? "\(number)" : " ")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(
-                                day == selectedDay ? CubbyTokens.interaction.opacity(0.15) : .clear
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(day), \(number) meals")
-                    }
-                }
-            }
-        }
-    }
-
-    private static var monthName: Date.FormatStyle {
-        var style = Date.FormatStyle.dateTime.month(.wide)
-        style.timeZone = HouseholdDay.timeZone
-        return style
-    }
-
-    private func shift(_ months: Int) {
-        month = Self.calendar.date(byAdding: .month, value: months, to: month) ?? month
     }
 }
 

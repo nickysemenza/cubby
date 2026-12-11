@@ -46,6 +46,19 @@ struct CubbyLinkTests {
         #expect(link("cubby://ui?layer=bad%20space") == nil)
     }
 
+    @Test func calendarTakesAnOptionalPeriodAndDay() {
+        #expect(link("cubby://calendar") == .calendar(period: nil, date: nil))
+        #expect(
+            link("cubby://calendar?period=4-weeks&date=2026-12-10")
+                == .calendar(period: .fourWeeks, date: "2026-12-10"))
+        #expect(link("cubby://calendar?period=year") == .calendar(period: .year, date: nil))
+        #expect(link("cubby://calendar?period=decade") == nil)
+        #expect(link("cubby://calendar?date=2026-02-30") == nil)
+        #expect(link("cubby://calendar?date=2026-12-10&date=2026-12-11") == nil)
+        let calendar = CubbyLink.calendar(period: .month, date: "2026-12-10")
+        #expect(CubbyLink(url: calendar.url) == calendar)
+    }
+
     @Test func activityOpensTheListOrOneRun() {
         #expect(link("cubby://activity") == .activity(run: nil))
         #expect(link("cubby://activity/RUN-EXAMPLE") == .activity(run: "RUN-EXAMPLE"))

@@ -1,4 +1,7 @@
-import type { CalendarItem } from "@cubby/schemas/calendar";
+import {
+  type CalendarItem,
+  calendarItemLateDays,
+} from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { cn } from "cn";
@@ -8,6 +11,8 @@ import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { InheritedMarker } from "~/entity/fields/field-resolution";
+import { formatCalendarDay } from "~/lib/date-format";
+import { shiftPlainDate } from "~/lib/household-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 
 import {
@@ -15,7 +20,7 @@ import {
   calendarItemPresentation,
 } from "./calendar-kind-registry";
 
-type CalendarItemPresentationVariant = "card" | "row";
+type CalendarItemPresentationVariant = "card" | "row" | "line" | "brief";
 
 const MONEY_TONE = {
   default: "text-foreground",
@@ -165,6 +170,98 @@ const TENTATIVE_CARD_CLASS = {
   future: "rounded-sm border border-dashed border-border bg-transparent pe-1",
 } as const;
 
+/** The date a late record was due: a Task's last due day, an Expense's date. */
+const dueDay = (item: CalendarItem) =>
+  formatCalendarDay(
+    item.kind === "task"
+      ? shiftPlainDate(item.endDateExclusive, -1)
+      : item.startDate,
+    "monthDay",
+  );
+
+/**
+ * A grid record at a glance: its kind glyph tinted in the kind's colour, the
+ * title, and the figure that matters (money, or how late it is). `brief` adds
+ * one muted detail line. A late open Task or unpaid planned Expense reads in
+ * terracotta, wherever it is drawn: on Today, or on its own past day.
+ */
+function CalendarItemGlance({
+  item,
+  brief,
+}: {
+  item: CalendarItem;
+  brief: boolean;
+}) {
+  const today = useHouseholdToday();
+  const { card, event, metadata } = calendarItemPresentation(item, today);
+  const late = today ? calendarItemLateDays(item, today) : null;
+  const Mark = card.mark;
+  const done = item.kind === "task" && item.status === "done";
+  const MoneyIcon = card.money?.icon;
+  const trailing =
+    late !== null ? (
+      <span className="shrink-0 font-mono text-2xs whitespace-nowrap tabular-nums">
+        {late}d late
+      </span>
+    ) : card.money ? (
+      <span
+        className={cn(
+          "inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs whitespace-nowrap tabular-nums",
+          MONEY_TONE[card.money.tone],
+        )}
+      >
+        {MoneyIcon && <MoneyIcon className="size-2.5 shrink-0" aria-hidden />}
+        {card.money.text}
+      </span>
+    ) : null;
+  const detail =
+    late !== null
+      ? `Was due ${dueDay(item)}${
+          card.money && item.kind === "expense" ? ` · ${card.money.text}` : ""
+        }`
+      : metadata;
+  return (
+    <span
+      data-slot="calendar-item-glance"
+      data-late={late !== null || undefined}
+      className={cn(
+        "flex min-w-0 flex-1 flex-col justify-center rounded-sm px-1",
+        brief ? "min-h-9 py-0.5" : "h-5",
+        late !== null && "bg-urgency-surface text-urgency",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-1 text-xs leading-4">
+        <Mark
+          className="size-3 shrink-0"
+          style={{ color: late !== null ? undefined : event.color }}
+          aria-hidden={card.markLabel ? undefined : true}
+          aria-label={card.markLabel}
+          role={card.markLabel ? "img" : undefined}
+        />
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate",
+            done && "text-muted-foreground line-through",
+          )}
+        >
+          {item.title}
+        </span>
+        {trailing}
+      </span>
+      {brief && detail && (
+        <span
+          className={cn(
+            "truncate ps-4 text-2xs leading-4",
+            late === null && "text-muted-foreground",
+          )}
+        >
+          {detail}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /**
  * One calendar record. The card is up to three lines: mark and title; context
  * and money; then any record gap and detail, with the record's people. The row
@@ -180,6 +277,20 @@ function CalendarItemPresentation({
   item: CalendarItem;
   variant: CalendarItemPresentationVariant;
   edge?: boolean;
+}) {
+  if (variant === "line" || variant === "brief")
+    return <CalendarItemGlance item={item} brief={variant === "brief"} />;
+  return <CalendarItemCard item={item} variant={variant} edge={edge} />;
+}
+
+function CalendarItemCard({
+  item,
+  variant,
+  edge,
+}: {
+  item: CalendarItem;
+  variant: "card" | "row";
+  edge: boolean;
 }) {
   const today = useHouseholdToday();
   const resolvedImage = useEntityDisplayImage({
@@ -345,16 +456,4 @@ function CalendarItemPresentation({
   );
 }
 
-/** A phone agenda line: the card, a touch target tall. */
-const calendarItemTriggerClassName =
-  "flex min-h-11 w-full items-center border-b px-2 py-1.5 text-left outline-none last:border-b-0 hover:bg-well/50 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-0";
-
-/** A line in a day list: the record's row, a touch target tall on phones. */
-const calendarDayLineClassName =
-  "flex min-h-11 w-full min-w-0 items-center rounded-sm px-2 text-left text-xs outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-7";
-
-export {
-  calendarDayLineClassName,
-  CalendarItemPresentation,
-  calendarItemTriggerClassName,
-};
+export { CalendarItemPresentation };

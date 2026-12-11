@@ -185,6 +185,7 @@
     "./queue-messages": "./src/queue-messages.ts",
     "./telemetry": "./src/telemetry.ts",
     "./calendar": "./src/calendar.ts",
+    "./calendar-kind-spec": "./src/calendar-kind-spec.ts",
     "./calendar-kinds": "./src/calendar-kinds.ts",
     "./calendar-raw-read": "./src/calendar-raw-read.ts",
     "./dashboard": "./src/dashboard.ts",

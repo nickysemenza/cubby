@@ -55,6 +55,7 @@ struct NavigationTests {
         #expect(destinations.first { $0.route == "/" }?.nativeDestination == .section(.today))
         #expect(destinations.first { $0.route == "/work" }?.nativeDestination == .section(.activity))
         #expect(destinations.first { $0.route == "/graph" }?.nativeDestination == .section(.graph))
+        #expect(destinations.first { $0.route == "/calendar" }?.nativeDestination == .section(.calendar))
     }
 
     /// A sidebar entity opens natively only when the app can browse and list it; any other entity
@@ -281,6 +282,12 @@ struct NavigationTests {
         navigator.open(.today)
         #expect(navigator.section == .today)
         #expect(navigator.paths[.today] == [])
+
+        // A calendar link selects Calendar and leaves its period and day for the screen to take once.
+        navigator.open(.calendar(period: .month, date: "2026-03-14"))
+        #expect(navigator.section == .calendar)
+        #expect(navigator.takeCalendarRequest() == CalendarRequest(period: .month, date: "2026-03-14"))
+        #expect(navigator.takeCalendarRequest() == nil)
     }
 
     @Test func pendingValuesAreConsumedOnce() {
@@ -374,6 +381,27 @@ struct NavigationTests {
             #expect(navigator.paths[.browse] == [.photosLibrary])
             navigator.adaptSettingsToCompactNavigation()
             #expect(navigator.paths[.today] == [.activityList, .settings, .dev])
+        }
+
+        @Test func compactCalendarPushesOnTheTabItWasOpenedFrom() {
+            let navigator = Navigator()
+            navigator.paths[.today] = [.activityList]
+            navigator.openCalendar(CalendarRequest(period: .week, date: "2026-03-14"))
+
+            navigator.adaptCalendarToCompactNavigation(from: .today)
+
+            #expect(navigator.phoneTab == .today)
+            #expect(
+                navigator.paths[.today] == [
+                    .activityList, .calendar(CalendarRequest(period: .week, date: "2026-03-14")),
+                ])
+            #expect(navigator.pendingCalendar == nil)
+
+            // From a tab with no stack of its own, Library holds it.
+            navigator.openCalendar()
+            navigator.adaptCalendarToCompactNavigation(from: .settings)
+            #expect(navigator.phoneTab == .library)
+            #expect(navigator.paths[.browse] == [.calendar(CalendarRequest())])
         }
 
         @Test func phoneTabsKeepIndependentNavigationPaths() {

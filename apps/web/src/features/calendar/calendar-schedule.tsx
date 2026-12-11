@@ -1,7 +1,12 @@
 import type { EntityRef } from "@cubby/schemas/entity";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
+import { countLabel } from "@cubby/shared/pluralize";
+import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
+import { CircleIcon } from "@phosphor-icons/react/dist/csr/Circle";
+import { CircleHalfIcon } from "@phosphor-icons/react/dist/csr/CircleHalf";
+import { WarningIcon } from "@phosphor-icons/react/dist/csr/Warning";
 import { useNavigate } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityDetailLink } from "~/entity/entities";
@@ -16,7 +21,9 @@ import {
   type ScheduleWindow,
 } from "~/features/schedule/schedule-grid";
 import type { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
+import { householdLocalDate } from "~/lib/household-date";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
+import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 
 type CalendarScheduleOut = Awaited<ReturnType<typeof calendar.schedule.call>>;
@@ -106,6 +113,180 @@ function calendarScheduleRows(data: CalendarScheduleOut): ScheduleRow[] {
   ];
 }
 
+const TASK_COLOR = "var(--brand-domain-plan)";
+const GARDEN_COLOR = "var(--brand-domain-garden)";
+
+/**
+ * Packed lanes: one group per Project and per garden bed, its records packed
+ * side by side, and one last group for what has no date. A planting draws its
+ * season as a bar under its milestones; one with no finish date runs to the
+ * window's end.
+ */
+function calendarSchedulePackedRows(
+  data: CalendarScheduleOut,
+  windowEnd: string,
+  today: string,
+): ScheduleRow[] {
+  type Group = {
+    name: string;
+    rows: ScheduleRow[];
+    done: number;
+    late: number;
+  };
+  const projects = new Map<string, Group>();
+  const beds = new Map<string, Group>();
+  const undated: ScheduleRow[] = [];
+  const groupOf = (groups: Map<string, Group>, name: string) => {
+    const known = groups.get(name);
+    if (known) return known;
+    const group = { name, rows: [], done: 0, late: 0 };
+    groups.set(name, group);
+    return group;
+  };
+
+  for (const task of data.tasks) {
+    const first = task.due?.start ?? task.due?.end ?? null;
+    const last = effectiveTaskDueDate(task);
+    const done = task.status === "done";
+    const late = !done && last !== null && last < today;
+    const row: ScheduleRow = {
+      id: `task:${task.id}`,
+      name: task.name,
+      depth: 1,
+      meta: late ? "Overdue" : TASK_STATUS_LABELS[task.status],
+      mark: late ? (
+        <WarningIcon aria-hidden />
+      ) : done ? (
+        <CheckCircleIcon aria-hidden />
+      ) : task.status === "in_progress" ? (
+        <CircleHalfIcon aria-hidden />
+      ) : (
+        <CircleIcon aria-hidden />
+      ),
+      tone: late ? "late" : done ? "muted" : undefined,
+      segments:
+        first && last
+          ? [
+              {
+                id: `task:${task.id}:due`,
+                label: "Due",
+                startDate: first < last ? first : last,
+                endDate: first < last ? last : first,
+                variant: "range",
+                color: TASK_COLOR,
+              },
+            ]
+          : [],
+      noDateLabel: "No due date",
+    };
+    if (row.segments.length === 0) {
+      undated.push(row);
+      continue;
+    }
+    const group = groupOf(projects, task.projectName ?? "No project");
+    group.rows.push(row);
+    if (done) group.done += 1;
+    if (late) group.late += 1;
+  }
+
+  for (const planting of data.plantings) {
+    const seasonStart = planting.season?.start ?? planting.transplantedOn;
+    const milestones = milestoneFields.flatMap(([field, label]) => {
+      const date =
+        field === "season.start"
+          ? planting.season?.start
+          : field === "season.end"
+            ? planting.season?.end
+            : planting[field];
+      return date
+        ? [
+            {
+              id: `planting:${planting.id}:${field}`,
+              label,
+              startDate: date,
+              variant: "milestone" as const,
+              color: GARDEN_COLOR,
+            },
+          ]
+        : [];
+    });
+    const row: ScheduleRow = {
+      id: `planting:${planting.id}`,
+      name: planting.displayName,
+      depth: 1,
+      meta: planting.plannedWindow ?? undefined,
+      segments: seasonStart
+        ? [
+            {
+              id: `planting:${planting.id}:season`,
+              label: "In the ground",
+              startDate: seasonStart,
+              endDate: planting.season?.end ?? windowEnd,
+              variant: "range",
+              color: GARDEN_COLOR,
+            },
+            ...milestones,
+          ]
+        : milestones,
+      noDateLabel: "No milestone date",
+    };
+    if (row.segments.length === 0) undated.push(row);
+    else groupOf(beds, planting.locationName ?? "No bed").rows.push(row);
+  }
+
+  const byName = (a: Group, b: Group) => a.name.localeCompare(b.name);
+  const header = (id: string, name: string, meta: string): ScheduleRow => ({
+    id,
+    name,
+    depth: 0,
+    group: true,
+    meta,
+    segments: [],
+  });
+  return [
+    ...[...projects.values()]
+      .sort(byName)
+      .flatMap((group) => [
+        header(
+          `group:project:${group.name}`,
+          group.name,
+          [
+            `${group.done} of ${group.rows.length} done`,
+            group.late ? `${group.late} overdue` : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+        ...group.rows,
+      ]),
+    ...[...beds.values()]
+      .sort(byName)
+      .flatMap((group) => [
+        header(
+          `group:bed:${group.name}`,
+          group.name,
+          countLabel(group.rows.length, "planting"),
+        ),
+        ...group.rows,
+      ]),
+    ...(undated.length > 0
+      ? [
+          header(
+            "group:undated",
+            "No date",
+            countLabel(undated.length, "record"),
+          ),
+          ...undated,
+        ]
+      : []),
+  ];
+}
+
+const SCHEDULE_LAYOUT_OPTIONS = [
+  { value: "packed", label: "Packed lanes" },
+  { value: "rows", label: "One row per record" },
+] as const;
+
 interface CalendarScheduleProps {
   data: CalendarScheduleOut;
   window: ScheduleWindow;
@@ -113,7 +294,15 @@ interface CalendarScheduleProps {
 
 export function CalendarSchedule({ data, window }: CalendarScheduleProps) {
   const navigate = useNavigate();
-  const rows = useMemo(() => calendarScheduleRows(data), [data]);
+  const [layout, setLayout] = useState<"packed" | "rows">("packed");
+  const today = householdLocalDate();
+  const rows = useMemo(
+    () =>
+      layout === "packed"
+        ? calendarSchedulePackedRows(data, window.endDate, today)
+        : calendarScheduleRows(data),
+    [data, layout, today, window.endDate],
+  );
   const refs = useMemo<EntityRef[]>(
     () => [
       ...data.tasks.map((task) => ({
@@ -173,9 +362,20 @@ export function CalendarSchedule({ data, window }: CalendarScheduleProps) {
       {data.tasks.length === 0 && data.plantings.length === 0 && (
         <Description>No tasks or plantings in this schedule.</Description>
       )}
+      <Picker
+        mode="segmented"
+        label="Schedule rows"
+        className="max-md:hidden"
+        options={SCHEDULE_LAYOUT_OPTIONS}
+        value={layout}
+        onValueChange={(value) =>
+          setLayout(value === "rows" ? "rows" : "packed")
+        }
+      />
       <ScheduleGrid
         rows={rows}
         window={window}
+        layout={layout}
         ariaLabel="Tasks and plantings schedule"
         renderLabel={renderLabel}
         onRowActivate={onRowActivate}

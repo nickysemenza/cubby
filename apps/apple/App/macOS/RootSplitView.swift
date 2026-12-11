@@ -39,6 +39,9 @@ struct RootSplitView: View {
                     browserList
                 } else if model.navigator.section == .activity {
                     SectionView(section: .activity)
+                } else if model.navigator.section == .calendar {
+                    // No stack: the day card floats over the grid with a stack of its own.
+                    CalendarScreen(host: .section)
                 } else {
                     NavigationStack(path: model.navigator.path(for: model.navigator.section)) {
                         SectionView(section: model.navigator.section)

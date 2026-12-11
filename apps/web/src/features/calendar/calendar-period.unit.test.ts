@@ -21,14 +21,16 @@ describe("calendar period", () => {
     ).toBe("2028");
   });
 
-  it("starts 3-month and 6-month spans on the anchor month and navigates by the complete span", () => {
+  it("ends 3-month and 6-month spans with the anchor month and navigates by the complete span", () => {
     const anchor = new TZDate(2026, 10, 30, zone);
     const quarter = getCalendarPeriodRange(anchor, "quarter");
     const half = getCalendarPeriodRange(anchor, "half-year");
-    expect(formatPlainDate(quarter.activeStart)).toBe("2026-11-01");
-    expect(formatPlainDate(quarter.activeEnd)).toBe("2027-02-01");
-    expect(formatPlainDate(half.activeStart)).toBe("2026-11-01");
-    expect(formatPlainDate(half.activeEnd)).toBe("2027-05-01");
+    expect(formatPlainDate(quarter.activeStart)).toBe("2026-09-01");
+    expect(formatPlainDate(quarter.activeEnd)).toBe("2026-12-01");
+    expect(formatPlainDate(half.activeStart)).toBe("2026-06-01");
+    expect(formatPlainDate(half.activeEnd)).toBe("2026-12-01");
+    expect(quarter.visibleStart).toBe(quarter.activeStart);
+    expect(quarter.visibleEnd).toBe(quarter.activeEnd);
     expect(formatPlainDate(shiftCalendarPeriod(anchor, "quarter", 1))).toBe(
       "2027-02-01",
     );
@@ -40,7 +42,18 @@ describe("calendar period", () => {
     );
     expect(
       formatCalendarPeriodTitle(half.activeStart, "half-year", half.activeEnd),
-    ).toBe("Nov 2026–Apr 2027");
+    ).toBe("Jun–Nov 2026");
+    const acrossYears = getCalendarPeriodRange(
+      new TZDate(2027, 1, 14, zone),
+      "half-year",
+    );
+    expect(
+      formatCalendarPeriodTitle(
+        acrossYears.activeStart,
+        "half-year",
+        acrossYears.activeEnd,
+      ),
+    ).toBe("Sep 2026–Feb 2027");
   });
 
   it("snaps 4 weeks to the anchor week and spans twenty-eight days", () => {

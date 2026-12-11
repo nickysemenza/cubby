@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OPTION_GLYPH_NAMES } from "~/ui/domain/option-glyph";
 
-import { SIDE_PANEL_WIDTH_VAR, SidePanel } from "./side-panel";
+import {
+  FloatingInspectorLayout,
+  SIDE_PANEL_WIDTH_VAR,
+} from "./floating-inspector";
+import { usePanelDrill } from "./panel-drill";
+import { SidePanel } from "./side-panel";
 
 afterEach(() => {
   cleanup();
@@ -43,6 +48,82 @@ describe("SidePanel", () => {
       key: "j",
     });
     expect(keys.onNext).toHaveBeenCalledOnce();
+  });
+});
+
+function DrillButton() {
+  const drill = usePanelDrill();
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        drill?.push({
+          key: "related",
+          title: "Related record",
+          content: (
+            <SidePanel label="Project inspector" title="Holiday hosting">
+              <p>Related body</p>
+            </SidePanel>
+          ),
+        })
+      }
+    >
+      Open related
+    </button>
+  );
+}
+
+// Regression: each SidePanel bound its own Esc listener, so a drilled panel
+// closed the whole inspector (or both levels) on one press.
+describe("FloatingInspectorLayout", () => {
+  it("pops one level on Esc, then closes; J/K stay with the root", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((media: string) => ({
+        media,
+        matches: true,
+        addEventListener() {},
+        removeEventListener() {},
+      })),
+    );
+    const keys = { onPrev: vi.fn(), onNext: vi.fn(), onClose: vi.fn() };
+    render(
+      <FloatingInspectorLayout
+        title="Fix hall closet hinge"
+        onClose={keys.onClose}
+        panel={
+          <SidePanel
+            label="Task inspector"
+            title="Fix hall closet hinge"
+            code="TSK-TEST"
+            onClose={keys.onClose}
+            onPrev={keys.onPrev}
+            onNext={keys.onNext}
+          >
+            <DrillButton />
+          </SidePanel>
+        }
+      >
+        <p>Content</p>
+      </FloatingInspectorLayout>,
+    );
+    expect(
+      screen.getByRole("complementary", { name: "Task inspector" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open related" }));
+    expect(screen.getByText("Related body")).toBeVisible();
+    expect(
+      screen.getByRole("navigation", { name: "Panel path" }),
+    ).toHaveTextContent("Fix hall closet hingeRelated record");
+    fireEvent.keyDown(document.body, { key: "j" });
+    expect(keys.onNext).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(keys.onClose).not.toHaveBeenCalled();
+    expect(screen.queryByText("Related body")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "j" });
+    expect(keys.onNext).toHaveBeenCalledOnce();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(keys.onClose).toHaveBeenCalledOnce();
   });
 });
 

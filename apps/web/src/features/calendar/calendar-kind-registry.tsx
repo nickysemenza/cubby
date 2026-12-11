@@ -3,6 +3,7 @@ import {
   type CalendarItem,
   type CalendarItemKind,
 } from "@cubby/schemas/calendar";
+import { calendarItemEvent } from "@cubby/schemas/calendar-kind-spec";
 import { dataQuality } from "@cubby/schemas/data-quality-shape";
 import type { DisplayImageSummary } from "@cubby/schemas/display-images";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
@@ -97,10 +98,11 @@ type CalendarCardLines = {
   gap: string | null;
 };
 
-// This is intentionally a UI-layer registry. The shared entity manifest stays
-// pure data; calendar card lines, kind edges and dynamic meal-slot glyphs are
-// React presentation concerns. `satisfies` makes a newly-added CalendarItem
-// arm a compile-time registry decision rather than an accidental generic card.
+// This is intentionally a UI-layer registry: card lines and dynamic meal-slot
+// glyphs are React presentation concerns. A kind's colour, dash and priority
+// are data in `@cubby/schemas/calendar-kind-spec`, shared with the Apple
+// client. `satisfies` makes a newly-added CalendarItem arm a compile-time
+// registry decision rather than an accidental generic card.
 type CalendarKindSpec<K extends CalendarItemKind> = {
   // Optional: a kind with no calendar-originated creation flow (`planting`,
   // whose records only ever start from the generic plantings pages, not the
@@ -110,16 +112,6 @@ type CalendarKindSpec<K extends CalendarItemKind> = {
   // never called with one in practice.
   create?: (date?: string) => EntityEditDialogRequest;
   card: (item: ItemOf<K>, today: string) => CalendarCardLines;
-  event: (
-    item: ItemOf<K>,
-    today: string,
-  ) => {
-    /** The 2px kind edge and bar tint: the record's domain hue, or its planned-spend state. */
-    color: string;
-    /** Planned spend draws a dashed edge. */
-    dashed?: boolean;
-    priority: number;
-  };
 };
 
 const tradeLabel = (trade: Trade | null) =>
@@ -167,13 +159,6 @@ function spendingMoney(
     tone: amount < 0 ? "positive" : tone,
   };
 }
-
-// Largest spend first within a day, below the priority-10 sources so meals and
-// tasks keep their place in a combined calendar. Bounded to (9, 10).
-const spendingPriority = (cost: number | null) => {
-  const amount = Math.abs(cost ?? 0);
-  return 9 + amount / (amount + 1000);
-};
 
 /** How far off a dated commitment is, for the ones a member still acts on. */
 function dueText(date: string, today: string): string | null {
@@ -244,7 +229,6 @@ const calendarKindRegistry = {
         gap: qualityGap(item),
       };
     },
-    event: () => ({ color: "var(--brand-domain-cook)", priority: 10 }),
   },
   task: {
     create: (date) => taskCaptureRequest({ date }),
@@ -263,10 +247,6 @@ const calendarKindRegistry = {
         item.subjectProductName,
       ]),
       gap: null,
-    }),
-    event: (item) => ({
-      color: "var(--brand-domain-plan)",
-      priority: item.endDateExclusive > item.startDate ? 50 : 10,
     }),
   },
   expense: {
@@ -293,19 +273,6 @@ const calendarKindRegistry = {
               tradeLabel(fieldValueOf(item.source.fields.trade)),
             ]),
         gap: null,
-      };
-    },
-    event: (item, today) => {
-      const planned = plannedState(item, today);
-      return {
-        color:
-          planned === "overdue"
-            ? "var(--destructive)"
-            : planned
-              ? "var(--warning)"
-              : "var(--brand-domain-finance)",
-        dashed: planned !== null,
-        priority: spendingPriority(item.cost),
       };
     },
   },
@@ -352,10 +319,6 @@ const calendarKindRegistry = {
         gap: null,
       };
     },
-    event: (item) => ({
-      color: "var(--brand-domain-purchases)",
-      priority: spendingPriority(item.cost),
-    }),
   },
   project: {
     create: (date) => projectCaptureRequest({ date }),
@@ -373,7 +336,6 @@ const calendarKindRegistry = {
       detail: itemSpanLabel(item, today || undefined),
       gap: null,
     }),
-    event: () => ({ color: "var(--brand-domain-plan)", priority: 100 }),
   },
   planting: {
     // No `create`: a planting only ever starts from the Garden surface — see
@@ -389,7 +351,6 @@ const calendarKindRegistry = {
       detail: item.plannedWindow ? `Window ${item.plannedWindow}` : null,
       gap: null,
     }),
-    event: () => ({ color: "var(--brand-domain-garden)", priority: 10 }),
   },
   shipment: {
     card: (item, today) => {
@@ -437,11 +398,6 @@ const calendarKindRegistry = {
         gap: null,
       };
     },
-    event: (item) => ({
-      color: "var(--brand-domain-purchases)",
-      dashed: item.stage === "eta",
-      priority: 15,
-    }),
   },
 } satisfies {
   [K in CalendarItemKind]: CalendarKindSpec<K>;
@@ -453,13 +409,20 @@ function calendarItemPresentationFor<K extends CalendarItemKind>(
   today: string,
 ) {
   const card = spec.card(item, today);
+  const event = calendarItemEvent(item, today);
   return {
     // The kind and the entity are the same thing here.
     entity: item.kind,
     card,
     /** Line 2 and line 3 as one string, for headers that show a single line. */
     metadata: join([card.context, card.detail]) ?? "",
-    event: spec.event(item, today),
+    event: {
+      /** The kind edge and bar tint: the record's domain hue, or its planned-spend state. */
+      color: `var(--brand-${event.colorToken})`,
+      /** Planned spend and delivery estimates draw a dashed edge. */
+      dashed: event.dashed,
+      priority: event.priority,
+    },
   };
 }
 

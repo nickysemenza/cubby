@@ -17,11 +17,11 @@ import {
   useEventCalendarDrag,
   wasRecentDrag,
 } from "~/features/calendar/event-calendar/event-calendar-dnd";
-import {
-  isOngoingOccurrence,
-  toZoned,
-} from "~/features/calendar/event-calendar/event-calendar-lib";
-import type { EventCalendarSegment } from "~/features/calendar/event-calendar/event-calendar-types";
+import { toZoned } from "~/features/calendar/event-calendar/event-calendar-lib";
+import type {
+  EventCalendarDensity,
+  EventCalendarSegment,
+} from "~/features/calendar/event-calendar/event-calendar-types";
 
 /**
  * Standardized drag-ghost surface treatment, shared by Month and Week. One
@@ -50,6 +50,8 @@ interface EventCalendarEventProps<TData = unknown> extends Omit<
   "children"
 > {
   segment: EventCalendarSegment<TData>;
+  /** A single-day record's lines in its cell, handed to `renderEvent`. */
+  density?: EventCalendarDensity;
   /** Replaces the default chip CONTENT; the wrapper stays calendar-owned. */
   children?: ReactNode;
   /**
@@ -68,6 +70,7 @@ interface EventCalendarEventProps<TData = unknown> extends Omit<
  */
 function EventCalendarEvent<TData = unknown>({
   segment,
+  density,
   className,
   render,
   children,
@@ -101,10 +104,6 @@ function EventCalendarEvent<TData = unknown>({
     segment.continuesBefore ||
     segment.continuesAfter ||
     occurrence.end.getTime() - occurrence.start.getTime() > 25 * 3_600_000;
-  // An ongoing bar only marks where it starts or ends, so it reads as an
-  // outline rather than a filled span.
-  const ongoing =
-    spansDays && isOngoingOccurrence(occurrence, settings.timeZone);
   const moveDisabled =
     !interactive || !dragOn || event.readOnly || event.draggable === false;
   const defaultContent = (
@@ -112,7 +111,9 @@ function EventCalendarEvent<TData = unknown>({
   );
 
   const content =
-    children ?? renderEvent?.({ occurrence, segment }) ?? defaultContent;
+    children ??
+    renderEvent?.({ occurrence, segment, density }) ??
+    defaultContent;
 
   const timeLabel = settings.i18n.functions.formatEventTime(
     toZoned(occurrence.start, settings.timeZone),
@@ -182,13 +183,11 @@ function EventCalendarEvent<TData = unknown>({
       "outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1",
       preview && "pointer-events-none",
       "@container rounded-sm",
-      // Single-day cards are flat ledger rows; a bar crossing days keeps a
-      // tint so its extent stays visible, and an ongoing edge is an outline.
+      // A single-day record is a bare line in its cell; a bar crossing days
+      // keeps a tint so its extent stays visible.
       !spansDays
-        ? "items-stretch rounded-none border-b border-border/65 last:border-b-0 hover:rounded-sm hover:bg-well"
-        : ongoing
-          ? "items-center gap-1 border border-dashed border-(--ec-event-color)/50 px-1.5 text-muted-foreground hover:bg-well"
-          : "items-center gap-1 bg-(--ec-event-color)/14 px-1.5 inset-ring inset-ring-(--ec-event-color)/18 hover:bg-(--ec-event-color)/22",
+        ? "items-stretch hover:bg-well"
+        : "items-center gap-1 bg-(--ec-event-color)/14 px-1.5 inset-ring inset-ring-(--ec-event-color)/18 hover:bg-(--ec-event-color)/22",
       "transition-[background-color,box-shadow] duration-150",
       "data-dragging:opacity-40",
       "data-selected:bg-(--ec-event-color)/30 data-selected:inset-ring-(--ec-event-color)/40",

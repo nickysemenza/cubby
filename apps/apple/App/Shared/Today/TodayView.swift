@@ -461,6 +461,7 @@ struct TodayContent: View {
         private var iOSList: some View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+                    CalendarWeekGlance()
                     if let needsYou { needsYouGroup(needsYou) }
                     TodayGroup(section: .tasks) { taskContent }
                     TodayGroup(section: .meals) { mealContent }

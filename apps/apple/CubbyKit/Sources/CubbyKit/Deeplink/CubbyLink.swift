@@ -13,6 +13,8 @@ import Foundation
 ///   optionally on a location; Count with a location opens its guarded recount. A missing or
 ///   unknown mode, or a non-location scope, rejects the whole link.
 /// - `cubby://today` opens Today.
+/// - `cubby://calendar?period=<week|fortnight|4-weeks|month|quarter|year>&date=YYYY-MM-DD` opens the
+///   calendar on that period and day; both are optional, and a malformed one rejects the link.
 /// - `cubby://search` opens the Search tab (home-screen quick action).
 /// - `cubby://dev` opens the Dev screen.
 /// - `cubby://ui` opens the Design System kitchen sink (`cubby://ui?layer=<name>` jumps to a layer).
@@ -34,6 +36,7 @@ public enum CubbyLink: Sendable, Hashable {
     case audit(location: LocationCode?)
     case camera(mode: CameraMode, locationId: LocationCode?)
     case today
+    case calendar(period: CalendarViewPeriod?, date: String?)
     case photos
     case identify
     case search
@@ -84,6 +87,9 @@ public enum CubbyLink: Sendable, Hashable {
             self = .identify
         case ("today", 0):
             self = .today
+        case ("calendar", 0):
+            guard let request = Self.calendarRequest(components.queryItems) else { return nil }
+            self = .calendar(period: request.period, date: request.date)
         case ("search", 0):
             self = .search
         case ("dev", 0):
@@ -105,6 +111,29 @@ public enum CubbyLink: Sendable, Hashable {
         default:
             return nil
         }
+    }
+
+    /// At most one known period and one valid `YYYY-MM-DD` day; anything else rejects the link.
+    private static func calendarRequest(_ queryItems: [URLQueryItem]?) -> (
+        period: CalendarViewPeriod?, date: String?
+    )? {
+        let items = queryItems ?? []
+        let periods = items.filter { $0.name == "period" }
+        let dates = items.filter { $0.name == "date" }
+        guard periods.count <= 1, dates.count <= 1 else { return nil }
+        var period: CalendarViewPeriod?
+        if let raw = periods.first {
+            guard let value = raw.value.flatMap(CalendarViewPeriod.init(rawValue:)) else { return nil }
+            period = value
+        }
+        var date: String?
+        if let raw = dates.first {
+            guard let value = raw.value, let day = CalendarDays.epochDay(value),
+                CalendarDays.plainDate(day) == value
+            else { return nil }
+            date = value
+        }
+        return (period, date)
     }
 
     /// An Image job (`IPR-…`) or Run (`RUN-…`) shortcode, uppercased; the Activity link accepts
@@ -179,6 +208,12 @@ public enum CubbyLink: Sendable, Hashable {
             components.host = "identify"
         case .today:
             components.host = "today"
+        case .calendar(let period, let date):
+            components.host = "calendar"
+            let items =
+                (period.map { [URLQueryItem(name: "period", value: $0.rawValue)] } ?? [])
+                + (date.map { [URLQueryItem(name: "date", value: $0)] } ?? [])
+            components.queryItems = items.isEmpty ? nil : items
         case .search:
             components.host = "search"
         case .dev:

@@ -130,16 +130,17 @@ function EventCalendarRoot<TData = unknown>({
   );
 }
 
-/** Week, fortnight and month: one engine with one, two or four to six week rows. */
+/** Week (with the next week below), fortnight, 4 weeks and month: one engine of week rows. */
 function EventCalendarGrid<TData = unknown>({
-  renderDayMeta,
   renderWeekRail,
   weekRailLabel,
+  renderDayNote,
+  renderDaySlot,
   ...props
 }: EventCalendarGridProps<TData>) {
   const slots = useMemo(
-    () => ({ renderDayMeta, renderWeekRail, weekRailLabel }),
-    [renderDayMeta, renderWeekRail, weekRailLabel],
+    () => ({ renderWeekRail, weekRailLabel, renderDayNote, renderDaySlot }),
+    [renderWeekRail, weekRailLabel, renderDayNote, renderDaySlot],
   );
   return (
     <EventCalendarRoot {...props}>

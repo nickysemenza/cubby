@@ -77,7 +77,7 @@ type CallerOwnedProps<TItem extends RowData> = Pick<
   | "getRowClassName"
   | "inspectorToggle"
   | "currentRowId"
-  | "desktopInspector"
+  | "inspector"
   | "onRowClick"
   | "onRowHover"
   | "onRowHoverEnd"

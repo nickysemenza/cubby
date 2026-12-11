@@ -1,33 +1,29 @@
-import { TZDate } from "@date-fns/tz";
 import {
-  addDays,
-  addMonths,
-  addWeeks,
-  endOfMonth,
-  format,
-  isSameMonth,
-  isSameYear,
-  startOfMonth,
-  startOfWeek,
-} from "date-fns";
+  type EpochDay,
+  civilOfEpochDay,
+  epochDayOfCivil,
+} from "@cubby/shared/calendar-layout/days";
+import {
+  CALENDAR_PERIOD_MONTHS,
+  CALENDAR_PERIOD_WEEKS,
+  type CalendarViewPeriod,
+  calendarPeriodRange,
+  shiftCalendarPeriodAnchor,
+} from "@cubby/shared/calendar-layout/period";
+import { TZDate } from "@date-fns/tz";
+import { addDays, format, isSameMonth, isSameYear } from "date-fns";
 
 import type { CalendarPeriod } from "~/features/calendar/event-calendar/event-calendar-types";
 import { formatCalendarDay } from "~/lib/date-format";
 import { HOUSEHOLD_TIMEZONE } from "~/lib/household-date";
 import { parsePlainDate } from "~/lib/plain-date";
 
-export type CalendarViewPeriod =
-  | CalendarPeriod
-  | "quarter"
-  | "half-year"
-  | "year"
-  | "schedule";
+export type { CalendarViewPeriod };
 
+/** Quarter, 6 months and Year: the periods that look back. */
 export function isLongCalendarPeriod(period: CalendarViewPeriod) {
-  return period === "quarter" || period === "half-year" || period === "year";
+  return CALENDAR_PERIOD_MONTHS[period] !== undefined;
 }
-
-const LONG_PERIOD_MONTHS = { quarter: 3, "half-year": 6, year: 12 } as const;
 
 function householdCalendarDate(plainDate: string) {
   const parsed = parsePlainDate(plainDate);
@@ -43,59 +39,42 @@ function householdCalendarDate(plainDate: string) {
 export const DEFAULT_CALENDAR_PERIOD: CalendarPeriod = "4-weeks";
 
 /** Weeks a period covers when it is week-aligned; month and schedule are not. */
-export const WEEK_ALIGNED_SPAN = new Map<CalendarViewPeriod, number>([
-  ["week", 1],
-  ["fortnight", 2],
-  ["4-weeks", 4],
-]);
-
-/** Named calendar units stay calendar-aligned; counted spans start from the anchor. */
-function getCalendarPeriodRange(anchor: Date, period: CalendarViewPeriod) {
-  if (period === "year") {
-    const activeStart = addMonths(startOfMonth(anchor), -anchor.getMonth());
-    const activeEnd = addMonths(activeStart, LONG_PERIOD_MONTHS.year);
-    // Padding belongs to the renderer, not the query: a leap year already
-    // uses the full 366-day calendar range budget.
-    return {
-      activeStart,
-      activeEnd,
-      visibleStart: activeStart,
-      visibleEnd: activeEnd,
-    };
-  }
-  if (period === "quarter" || period === "half-year") {
-    const months = LONG_PERIOD_MONTHS[period];
-    const activeStart = startOfMonth(anchor);
-    const activeEnd = addMonths(activeStart, months);
-    return {
-      activeStart,
-      activeEnd,
-      visibleStart: activeStart,
-      visibleEnd: activeEnd,
-    };
-  }
-  const weeks = WEEK_ALIGNED_SPAN.get(period);
-  const activeStart = weeks
-    ? startOfWeek(anchor, { weekStartsOn: 0 })
-    : startOfMonth(anchor);
-  const activeEnd = weeks
-    ? addWeeks(activeStart, weeks)
-    : addDays(endOfMonth(anchor), 1);
-  if (weeks || period === "schedule") {
-    return {
-      activeStart,
-      activeEnd,
-      visibleStart: activeStart,
-      visibleEnd: activeEnd,
-    };
-  }
-  // Only the weeks the month touches: four to six rows, never a padding week.
-  const visibleStart = startOfWeek(activeStart, { weekStartsOn: 0 });
-  const visibleEnd = addWeeks(
-    startOfWeek(addDays(activeEnd, -1), { weekStartsOn: 0 }),
-    1,
+export const WEEK_ALIGNED_SPAN: ReadonlyMap<CalendarViewPeriod, number> =
+  new Map(
+    (["week", "fortnight", "4-weeks"] as const).flatMap((period) => {
+      const weeks = CALENDAR_PERIOD_WEEKS[period];
+      return weeks === undefined ? [] : [[period, weeks] as const];
+    }),
   );
-  return { activeStart, activeEnd, visibleStart, visibleEnd };
+
+// The period maths is `@cubby/shared/calendar-layout/period`, shared with the
+// Apple client. This module only converts between its day integers and the
+// household-zone dates the web calendar renders.
+const epochDayOfDate = (date: Date): EpochDay =>
+  epochDayOfCivil(date.getFullYear(), date.getMonth() + 1, date.getDate());
+
+/**
+ * Week-aligned periods start on the anchor's Sunday; Month is the anchor's
+ * month; Quarter and 6 months end with the anchor's month; Year is the
+ * anchor's calendar year. `visible` is the window to read.
+ */
+function getCalendarPeriodRange(anchor: Date, period: CalendarViewPeriod) {
+  const range = calendarPeriodRange(epochDayOfDate(anchor), period);
+  const dates = new Map<EpochDay, TZDate>();
+  const dateOf = (day: EpochDay) => {
+    const known = dates.get(day);
+    if (known) return known;
+    const { year, month, day: dayOfMonth } = civilOfEpochDay(day);
+    const date = new TZDate(year, month - 1, dayOfMonth, HOUSEHOLD_TIMEZONE);
+    dates.set(day, date);
+    return date;
+  };
+  return {
+    activeStart: dateOf(range.activeStart),
+    activeEnd: dateOf(range.activeEnd),
+    visibleStart: dateOf(range.visibleStart),
+    visibleEnd: dateOf(range.visibleEnd),
+  };
 }
 
 function shiftCalendarPeriod(
@@ -103,16 +82,10 @@ function shiftCalendarPeriod(
   period: CalendarViewPeriod,
   direction: -1 | 1,
 ) {
-  if (period === "quarter" || period === "half-year" || period === "year") {
-    return addMonths(
-      getCalendarPeriodRange(anchor, period).activeStart,
-      direction * LONG_PERIOD_MONTHS[period],
-    );
-  }
-  const weeks = WEEK_ALIGNED_SPAN.get(period);
-  return weeks
-    ? addWeeks(anchor, direction * weeks)
-    : addMonths(anchor, direction);
+  const { year, month, day } = civilOfEpochDay(
+    shiftCalendarPeriodAnchor(epochDayOfDate(anchor), period, direction),
+  );
+  return new Date(year, month - 1, day);
 }
 
 function formatCalendarPeriodTitle(

@@ -462,7 +462,7 @@ export function EntityRecordsTab({
         onRowHover={(row) => inspection.onRowHover(previewRow(row))}
         onRowHoverEnd={(row) => inspection.onRowHoverEnd(previewRow(row))}
         inspector={{
-          content: inspection.dockedInspector,
+          content: inspection.floatingInspector,
           title: "Record inspector",
           onClose: inspection.closePreview,
         }}

@@ -16,6 +16,8 @@ import { householdLocalDate } from "~/lib/household-date";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Description } from "~/ui/primitives/description";
 
+import { SchedulePackedLanes } from "./schedule-packed-lanes";
+
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- Pinned labels and independently scrolling dates require flex layout; native table layout cannot preserve those regions. */
 
 export interface ScheduleSegment {
@@ -40,6 +42,10 @@ export interface ScheduleRow {
   metaShort?: string;
   segments: ScheduleSegment[];
   noDateLabel?: string;
+  /** Packed lanes: the glyph before the record's name, such as a task's status. */
+  mark?: ReactNode;
+  /** Packed lanes: finished work steps back, late work reads as urgent. */
+  tone?: "muted" | "late";
 }
 
 export interface ScheduleWindow {
@@ -54,6 +60,11 @@ interface ScheduleGridProps {
   rows: readonly ScheduleRow[];
   window: ScheduleWindow;
   scale?: ScheduleScale;
+  /**
+   * `rows` (the default) draws one row per record. `packed` draws one tall
+   * row per group and packs its records into lanes.
+   */
+  layout?: "rows" | "packed";
   ariaLabel: string;
   renderLabel?: (row: ScheduleRow) => ReactNode;
   onToggle?: (id: string) => void;
@@ -208,6 +219,7 @@ export function ScheduleGrid({
   rows,
   window,
   scale,
+  layout = "rows",
   ariaLabel,
   renderLabel,
   onToggle,
@@ -480,7 +492,21 @@ export function ScheduleGrid({
                 ) : null;
               })()}
             </div>
-            {rows.map((row, index) => (
+            {layout === "packed" ? (
+              <SchedulePackedLanes
+                rows={rows}
+                startDay={startDay}
+                endDay={endDay}
+                dayWidth={dayWidth}
+                labelWidth={LABEL_WIDTH}
+                timelineWidth={timelineWidth}
+                dayIndex={scheduleDayIndex}
+                describe={segmentDescription}
+                rowLabel={rowLabel}
+                onRowActivate={onRowActivate}
+              />
+            ) : null}
+            {(layout === "packed" ? [] : rows).map((row, index) => (
               <div
                 key={row.id}
                 ref={(node) => {

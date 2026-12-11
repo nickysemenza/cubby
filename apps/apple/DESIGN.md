@@ -334,6 +334,20 @@ The Contents toolbar control opens grouped headings with indented, expanded subs
 
 Image diagnostics remain visible in continuous detail, but Vision comparison and stored-analysis reconciliation begin only from the explicit Run diagnostics action. Leaving or cancelling releases the loading state so the action can be requested again. A Contents jump is consumed after its header receives focus; reconstructing a lazy header never replays a completed jump.
 
+## Calendar
+
+The household calendar is one native screen (`CalendarScreen` in `CubbyRecords/Calendar`) on every platform. It reads one range at a time through `calendarRange`; the server owns day buckets, totals and late roll-forward, and the client only places them with the shared layout engine (`CalendarLayout`, held to the same golden vectors as web). A window that contains household today asks the server to roll late items forward onto today.
+
+- **Where it lives.** Mac: a sidebar destination (Plan › Calendar) and a Go-menu item; it is a single workspace, so the detail column stays collapsed. iPad: a sidebar-only tab in a regular width. iPhone and a narrowed iPad: a push from Library › Plan › Calendar or from Today's week strip, onto the tab it was opened from. `cubby://calendar?period=&date=` opens it at a period and day. An entity list's Calendar view (`meal`, `task`, `project`, `expense`, `planting`) is the same screen locked to that kind and narrowed to the list's filters.
+- **Periods.** iPhone offers Week, Month and Year. iPad and Mac offer Week, 2W, 4W, Month, Quarter and Year in one segmented control; 4W is the default, an entity calendar opens on Month. ‹ Today › steps by the period. Quarter ends at the anchor month.
+- **iPhone Week** is a week strip over an agenda. Days before today fold into one Earlier row ("Earlier · Dec 6 – Dec 9 · 3 done · $84"); today and later days each hold fixed Lunch and Dinner slots, an empty slot reading "Not planned" in a dashed outline. Late items sit on Today with "Nd late" in urgency. **Month** is a dot grid; **Year** is twelve mini-months.
+- **iPad and Mac grid.** Week rows with multi-day items as laned span bars (clipped ends show a chevron, planned items a dashed outline) and single-day chips; a day that cannot fit its chips shows "+N more". The trailing week gutter carries spend, planned spend, "Dinners x/7", unslotted meals and open tasks. **Year** aligns weeks four to a row and shades each day by a lens (Events, Spend, Cooking, Busyness) with a Less–More legend; dragging across days selects a range whose card reads its totals and offers Show as weeks.
+- **Dinners x/n** counts days with a dinner. Meals without a slot show separately as "N unslotted". Both hide when meals are filtered out or the calendar is locked to one kind.
+- **Day detail.** In a regular width the day is a floating card over the grid, never reflowing it, on the side away from the selected day. It has its own navigation stack: rows drill into the existing record detail in place, ↗ opens the full record route, and on Mac ⌘Return opens a record window. Keyboard: ←→ move a day, ↑↓ a week, Return opens the card and then the day's first record, Esc pops the record and then closes the card, ⌘I toggles the card. On iPhone (and wherever the calendar is pushed) the day is a non-modal sheet (peek, medium, large) whose background stays interactive through medium, so tapping another day retargets it.
+- **Marks.** Kinds are tinted SF Symbols from `CalendarKindSpec` colours, never coloured left borders; late items use the urgency mark. Every colour is a token or a generated asset.
+- **Accessibility.** At accessibility text sizes the grids become a day list (Year stays a column of mini-months). Day cells read their date, Today, item count and spend; chips and bars are not separate targets because the day carries them. Targets are at least 44pt. With Reduce Motion the card fades instead of sliding.
+- **Not on Apple.** Drag-to-move and creating from an empty slot stay on web.
+
 ## Compound calendar ranges
 
 Generic date-range fields edit Start and End with independent toggles and calendar-only

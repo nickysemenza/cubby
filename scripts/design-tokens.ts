@@ -262,9 +262,30 @@ function assertColorGroupsCoverAll(colors: Record<string, ColorRole>) {
   }
 }
 
+type HeatSteps = { light: readonly number[]; dark: readonly number[] };
+
+/** Heat steps count from 1: `--brand-heat-1` is the lightest mix. */
+const heatDeclarations = (steps: readonly number[]) =>
+  steps.map((percent, index) => `  --brand-heat-${index + 1}: ${percent}%;`);
+
+function assertHeatSteps(heat: HeatSteps) {
+  for (const scheme of ["light", "dark"] as const) {
+    const steps = heat[scheme];
+    const rising = steps.every(
+      (percent, index) => percent > (steps[index - 1] ?? 0) && percent < 100,
+    );
+    if (steps.length !== heat.light.length || !rising) {
+      throw new Error(
+        `Heat steps (${scheme}) must rise between 0 and 100, one per light step: ${steps.join(", ")}`,
+      );
+    }
+  }
+}
+
 export function renderBrandCss(
   roles: Record<string, ColorRole>,
   values: Record<string, string>,
+  heat: HeatSteps,
 ) {
   const lines = [
     "/* Generated from tokens.json. Edit the source and run pnpm generate. */",
@@ -281,6 +302,7 @@ export function renderBrandCss(
         ? `  --brand-${name}:\n${wrapList(`${value};`)}`
         : declaration;
     }),
+    ...heatDeclarations(heat.light),
     "  --brand-elevation-sheet: none;",
     "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);",
     "}",
@@ -290,6 +312,7 @@ export function renderBrandCss(
     ...Object.entries(roles).map(
       ([name, role]) => `  --brand-${name}: ${role.dark.toLowerCase()};`,
     ),
+    ...heatDeclarations(heat.dark),
     "  --brand-elevation-sheet: none;",
     "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35);",
     "}",
@@ -384,7 +407,12 @@ export function renderColorAsset(role: ColorRole) {
   )}\n`;
 }
 
-export function renderMetricsSwift(values: Record<string, string>) {
+export function renderMetricsSwift(
+  values: Record<string, string>,
+  heat: HeatSteps,
+) {
+  const heatFractions = (steps: readonly number[]) =>
+    steps.map((percent) => (percent / 100).toFixed(2)).join(", ");
   const names = [
     "radius-tray",
     "radius-sheet",
@@ -421,6 +449,16 @@ export function renderMetricsSwift(values: Record<string, string>) {
     "",
     "enum CubbyMetrics {",
     ...declarations,
+    "",
+    "    /// Calendar heat lenses: the share of a lens hue mixed into Sheet at each step, lightest first.",
+    `    static let heatStepsLight: [Double] = [${heatFractions(heat.light)}]`,
+    `    static let heatStepsDark: [Double] = [${heatFractions(heat.dark)}]`,
+    "",
+    "    /// The mix for heat step 1 through the last; 0 outside them.",
+    "    static func heatFraction(step: Int, colorScheme: ColorScheme) -> Double {",
+    "        let steps = colorScheme == .dark ? heatStepsDark : heatStepsLight",
+    "        return steps.indices.contains(step - 1) ? steps[step - 1] : 0",
+    "    }",
     "",
     "    static func domainColor(_ domain: String) -> Color? {",
     "        switch domain {",
@@ -670,13 +708,14 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
 }
 
 function main() {
-  const { colors, values } = tokens;
+  const { colors, values, heat } = tokens;
+  assertHeatSteps(heat);
   assertContrastFloors(colors);
   assertColorGroupsCoverAll(colors);
   const check = process.argv.includes("--check");
   sync(
     join(root, "packages/design-tokens/brand.css"),
-    renderBrandCss(colors, values),
+    renderBrandCss(colors, values, heat),
     check,
   );
   sync(
@@ -684,7 +723,7 @@ function main() {
       root,
       "apps/apple/CubbyFeatures/Sources/CubbyDesignSystem/Tokens/CubbyMetrics.swift",
     ),
-    renderMetricsSwift(values),
+    renderMetricsSwift(values, heat),
     check,
   );
   for (const [asset, role] of Object.entries(assetRoles)) {

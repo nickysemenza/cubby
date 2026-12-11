@@ -557,16 +557,7 @@ public actor CubbyClient {
             roots: try roots.map { try JSONValue(encoding: $0).decoded(LocationTreeNode.self) })
     }
 
-    // MARK: - Specialist list presentations
-
-    public func mealCalendar(from start: String, to end: String) async throws -> CalendarRangeOut {
-        return try await native_calendar_range(
-            body:
-                .init(
-                    startDate: .init(rawValue: start),
-                    endDateExclusive: .init(rawValue: end), kinds: [.meal])
-        )
-    }
+    // MARK: - Tasks
 
     public func reorderTask(_ id: String, rank: Double) async throws {
         try await reorderTasks([(id, rank)])

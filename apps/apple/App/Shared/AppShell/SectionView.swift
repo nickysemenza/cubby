@@ -26,6 +26,7 @@ struct SectionView: View {
             case .dev: DevView()
             case .settings: SettingsView(isSidebarRoot: true)
             case .graph: GraphWorkspaceView()
+            case .calendar: CalendarScreen(host: .section)
             }
         }
         #if os(iOS)
@@ -51,6 +52,7 @@ struct SectionView: View {
                 case .work: ActivityView()
                 case .capture: CameraView()
                 case .settings: SettingsView(isSidebarRoot: true)
+                case .calendar: CalendarScreen(host: .pushed)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -89,6 +91,7 @@ struct AppRouteDestinationView: View {
                 entityChromeEntries: KitchenSinkEntityChromeCatalog.entries
             )
         case .settings: SettingsView()
+        case .calendar(let request): CalendarScreen(request: request, host: .pushed)
         }
     }
 }

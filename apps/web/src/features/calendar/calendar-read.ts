@@ -5,6 +5,7 @@ import type {
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
+import { shiftPlainDate } from "~/lib/household-date";
 import { formatPlainDate } from "~/lib/plain-date";
 
 import type { CalendarFilters } from "./calendar-filters";
@@ -21,17 +22,21 @@ type CalendarRead = {
 };
 
 /**
- * Grids read the days they paint; Schedule reads the period's own days and only
- * its task and planting sources.
+ * Grids read the days they paint (Week paints the next week too); Schedule reads the period's own days and only
+ * its task and planting sources. A range that holds `today` asks the server to
+ * roll late open Tasks and unpaid planned Expenses forward onto it.
  */
 function calendarRead({
   period,
   anchorDate,
+  today,
   filters,
   lockedKinds,
 }: {
   period: CalendarViewPeriod;
   anchorDate: string;
+  /** The household's today, as a plain date. */
+  today: string;
   filters?: CalendarFilters;
   lockedKinds?: CalendarSourceKind[];
 }): CalendarRead {
@@ -65,11 +70,21 @@ function calendarRead({
       },
     };
   }
+  const startDate = formatPlainDate(range.visibleStart);
+  // Week draws the next week compact below it, so it reads both; its totals
+  // and actions stay on the one week.
+  const endDateExclusive =
+    period === "week"
+      ? shiftPlainDate(formatPlainDate(range.visibleEnd), 7)
+      : formatPlainDate(range.visibleEnd);
   return {
     kind: "range",
     input: {
-      startDate: formatPlainDate(range.visibleStart),
-      endDateExclusive: formatPlainDate(range.visibleEnd),
+      startDate,
+      endDateExclusive,
+      ...(startDate <= today && today < endDateExclusive
+        ? { rollForwardTo: today }
+        : {}),
       filters: filters?.filters,
       ...kinds,
       ...members,

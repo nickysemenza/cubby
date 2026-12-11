@@ -1,4 +1,6 @@
 import {
+  calendarItemKind,
+  type CalendarItemKind,
   calendarSourceKind,
   type CalendarSourceKind,
 } from "@cubby/schemas/calendar-kinds";
@@ -53,12 +55,43 @@ export const calendarMembersFilterCore = multiFilterSpec({
   kind: "multiselect",
 });
 
-/** Filter URL keys follow their source declarations. */
+/** The record open in the inspector, as `kind:id` (`meal:MEA-7K2P`). */
+export type CalendarRecordRef = { kind: CalendarItemKind; id: string };
+
+export const formatCalendarRecord = (record: CalendarRecordRef) =>
+  `${record.kind}:${record.id}`;
+
+/** A `record` param back to its kind and id; anything else is no record. */
+export function parseCalendarRecord(
+  value: string | undefined,
+): CalendarRecordRef | undefined {
+  if (!value) return undefined;
+  const split = value.indexOf(":");
+  const kind = calendarItemKind.safeParse(value.slice(0, split));
+  const id = value.slice(split + 1);
+  return split > 0 && kind.success && id ? { kind: kind.data, id } : undefined;
+}
+
+const calendarRecordParam = z
+  .string()
+  .refine((value) => parseCalendarRecord(value) !== undefined)
+  .optional()
+  .catch(undefined);
+
+/** How the long periods shade their days (`?shade=`); absent is Events. */
+const calendarShade = z.enum(["events", "spend", "cooking", "busyness"]);
+
+/**
+ * `day`, `record` and `shade` are declared here, never read as filters: the
+ * catchall below treats every undeclared key as a source filter.
+ */
 export const calendarSearchSchema = z
   .object({
     period: calendarViewPeriodParam,
     date: calendarDateParam,
     day: calendarDateParam,
+    record: calendarRecordParam,
+    shade: calendarShade.optional().catch(undefined),
   })
   .catchall(z.preprocess((value) => value, urlStringParam));
 export const calendarSearchDefaults = Object.fromEntries(
