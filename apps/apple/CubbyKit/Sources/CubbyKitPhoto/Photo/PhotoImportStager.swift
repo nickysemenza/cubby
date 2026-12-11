@@ -246,14 +246,13 @@ public actor PhotoImportTransaction {
             let destination: PhotoImportCommitInputImagesItemDestination
             if item.isUnattached {
                 destination = PhotoImportCommitInputImagesItemDestination.unattached(
-                    PhotoImportCommitInputImagesItemDestinationVariant3(kind: .unattached))
+                    PhotoImportCommitInputImagesItemDestinationVariant3())
             } else if let candidateID = item.candidateID {
                 destination = PhotoImportCommitInputImagesItemDestination.existing(
-                    PhotoImportCommitInputImagesItemDestinationVariant1(
-                        kind: .existing, candidateId: candidateID))
+                    PhotoImportCommitInputImagesItemDestinationVariant1(candidateId: candidateID))
             } else if let draftID = item.createDraftID {
                 destination = PhotoImportCommitInputImagesItemDestination.create(
-                    PhotoImportCommitInputImagesItemDestinationVariant2(kind: .create, draftId: draftID))
+                    PhotoImportCommitInputImagesItemDestinationVariant2(draftId: draftID))
             } else {
                 throw Failure.invalidStageResponse("missing destination:\(item.clientID)")
             }

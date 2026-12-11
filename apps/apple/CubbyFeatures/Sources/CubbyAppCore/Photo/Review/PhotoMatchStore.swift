@@ -300,10 +300,10 @@ package final class PhotoMatchStore {
             do {
                 let document = try await client.imageHashIndex()
                 guard generation == token, !Task.isCancelled else { return }
-                guard let checkedRevision = Int(exactly: document.algorithmRevision.rawValue) else {
+                guard let checkedRevision = Int(exactly: document.algorithmRevision) else {
                     throw UnsupportedNativeResponse(
                         context: "image hash algorithm revision",
-                        raw: .number(document.algorithmRevision.rawValue))
+                        raw: .number(document.algorithmRevision))
                 }
                 _ = try HashIndex(entries: [], algorithmRevision: checkedRevision)
                 let items = try document.items.map(ImageHashEntry.init)

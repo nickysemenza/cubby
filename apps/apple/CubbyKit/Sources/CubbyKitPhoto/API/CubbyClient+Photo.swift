@@ -21,7 +21,7 @@ extension CubbyClient {
         if let entity = request.entity {
             input.entityKind = EntityImage(rawValue: entity.rawValue.uppercased())
         }
-        input.algorithmRevision = .init(rawValue: Double(request.algorithmRevision))
+        input.algorithmRevision = Double(request.algorithmRevision)
         input.perceptualHash = request.perceptualHash.hex
         input.sourceFingerprint = .init(
             hash: request.sourceFingerprint.hash.hex,
@@ -37,8 +37,7 @@ extension CubbyClient {
     public func uploadDocument(filename: String, size: Int, folder: String? = nil) async throws
         -> ImageUpload
     {
-        let input = InitiateDocumentUpload(
-            filename: filename, size: size, contentType: .applicationPdf, folder: folder)
+        let input = InitiateDocumentUpload(filename: filename, size: size, folder: folder)
         let output = try await native_image_uploadDocument(body: input)
         return try ImageUpload(output)
     }
@@ -47,9 +46,9 @@ extension CubbyClient {
     /// with a different algorithm than this build carries.
     public func imageHashIndex() async throws -> ImageHashIndex {
         let result = try await native_image_hashIndex()
-        guard let revision = Int(exactly: result.algorithmRevision.rawValue) else {
+        guard let revision = Int(exactly: result.algorithmRevision) else {
             throw UnsupportedNativeResponse(
-                context: "image hash algorithm revision", raw: .number(result.algorithmRevision.rawValue))
+                context: "image hash algorithm revision", raw: .number(result.algorithmRevision))
         }
         guard revision == PerceptualHash64.algorithmRevision else {
             throw HashIndex.Failure.unsupportedRevision(revision)
@@ -61,7 +60,7 @@ extension CubbyClient {
         return try await native_image_setPerceptualHashes(
             body:
                 .init(
-                    algorithmRevision: .init(rawValue: Double(PerceptualHash64.algorithmRevision)),
+                    algorithmRevision: Double(PerceptualHash64.algorithmRevision),
                     items: items.map { .init(id: $0.id, perceptualHash: $0.perceptualHash.hex) })
         )
     }

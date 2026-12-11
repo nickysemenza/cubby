@@ -1,3 +1,4 @@
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import { dateTime } from "./codec";
 
@@ -25,26 +26,29 @@ const optionalText = z.string().trim().min(1).nullable().optional();
  * import commit always writes `"import"`, a library scan always
  * `"libraryMatch"`).
  */
-export const imageSightingReportFields = z.object({
-  assetKey: z.string().trim().min(1),
-  cloudIdentifier: optionalText,
-  localIdentifier: optionalText,
-  sourceType: imageSightingSourceType,
-  mediaSubtypes: z.array(z.string()).default([]),
-  originalFilename: optionalText,
-  pixelWidth: z.number().int().positive().nullable().optional(),
-  pixelHeight: z.number().int().positive().nullable().optional(),
-  hasAdjustments: z.boolean().default(false),
-  capturedAt: dateTime.nullable().optional(),
-  capturedAtOffsetMinutes: z.number().int().nullable().optional(),
-  addedAt: dateTime.nullable().optional(),
-  location: imageSightingLocation.nullable().optional(),
-  placeName: optionalText,
-  camera: imageSightingCamera.nullable().optional(),
-  hashDistance: z.number().int().nonnegative().nullable().optional(),
-  aspectGate: z.boolean().nullable().optional(),
-  observedAt: dateTime,
-});
+export const imageSightingReportFields = withNativeMeta(
+  z.object({
+    assetKey: z.string().trim().min(1),
+    cloudIdentifier: optionalText,
+    localIdentifier: optionalText,
+    sourceType: imageSightingSourceType,
+    mediaSubtypes: z.array(z.string()).default([]),
+    originalFilename: optionalText,
+    pixelWidth: z.number().int().positive().nullable().optional(),
+    pixelHeight: z.number().int().positive().nullable().optional(),
+    hasAdjustments: z.boolean().default(false),
+    capturedAt: dateTime.nullable().optional(),
+    capturedAtOffsetMinutes: z.number().int().nullable().optional(),
+    addedAt: dateTime.nullable().optional(),
+    location: imageSightingLocation.nullable().optional(),
+    placeName: optionalText,
+    camera: imageSightingCamera.nullable().optional(),
+    hashDistance: z.number().int().nonnegative().nullable().optional(),
+    aspectGate: z.boolean().nullable().optional(),
+    observedAt: dateTime,
+  }),
+  { nativeCodable: true },
+);
 export type ImageSightingReportFields = z.infer<
   typeof imageSightingReportFields
 >;

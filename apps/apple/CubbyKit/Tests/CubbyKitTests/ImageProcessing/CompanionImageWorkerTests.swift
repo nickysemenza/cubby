@@ -818,7 +818,7 @@ struct CompanionImageWorkerTests {
             attemptId: try CompanionImageCommandMetadata(command).attemptID, completedAt: .now,
             outcome: .failed(
                 .init(
-                    kind: .describeImage, status: .failed, retryable: true, reason: "Synthetic failure")))
+                    kind: .describeImage, retryable: true, reason: "Synthetic failure")))
     }
 
     private func describeCommand(

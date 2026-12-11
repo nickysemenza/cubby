@@ -40,7 +40,7 @@ public actor CubbyClient {
     /// barcode a product, a product label the product itself; an unreadable code is the server's
     /// validation error.
     public func findOrCreateProduct(raw: String) async throws -> ProductFindOrCreateByUPCOut {
-        return try await native_product_findOrCreateByCode(body: .scan(.init(kind: .scan, value: raw)))
+        return try await native_product_findOrCreateByCode(body: .scan(.init(value: raw)))
     }
 
     /// Spotlight indexes stocked products and all rows of its other exposed kinds.
@@ -430,7 +430,7 @@ public actor CubbyClient {
     public func scan(raw: String, at location: LocationCode) async throws -> ScanAtLocationOut {
         return try await native_inventory_scanAtLocation(
             body:
-                .init(locationId: location, code: .value1(.scan(.init(kind: .scan, value: raw))))
+                .init(locationId: location, code: .value1(.scan(.init(value: raw))))
         )
     }
 
@@ -479,7 +479,7 @@ public actor CubbyClient {
 
     public func todayBriefing() async throws -> EntityReportOut {
         try await entityReport(
-            slot: .taskBriefing, scope: .list(.init(kind: .list, entity: .task, filters: [:])))
+            slot: .taskBriefing, scope: .list(.init(entity: .task, filters: [:])))
     }
 
     /// Every location, by name, for the sweep's bin picker.
@@ -541,7 +541,7 @@ public actor CubbyClient {
     public func entityReport(slot: ReportSlot, id: String, cursor: String? = nil) async throws
         -> EntityReportOut
     {
-        try await entityReport(slot: slot, scope: .record(.init(kind: .record, id: id)), cursor: cursor)
+        try await entityReport(slot: slot, scope: .record(.init(id: id)), cursor: cursor)
     }
 
     /// The scope is validated by the chosen report, including its accepted filters.
@@ -592,7 +592,7 @@ public actor CubbyClient {
 
         var input = UsdaListInput(filters: typedFilters)
         input.pagination = .init(pageIndex: max(0, page - 1), pageSize: max(1, pageSize))
-        input.sort = try usdaFoodSort(sort)
+        input.sort = usdaFoodSort(sort)
         let result = try await native_usdaFood_list(body: input)
         return ListPage(
             items: try result.items.compactMap { descriptor.row(from: try usdaFoodJSON($0)) },
@@ -600,24 +600,15 @@ public actor CubbyClient {
         )
     }
 
-    /// The sort payload is a named operation contract around an anonymous item schema; decode
-    /// through it so handwritten code never depends on positional `InputSchemaNN` aliases.
-    private func usdaFoodSort(_ sort: String?) throws -> [UsdaListInputSortItem]? {
-        try decodedSort(sort, as: [UsdaListInputSortItem].self)
-    }
-
-    private func decodedSort<Sort: Decodable>(_ sort: String?, as _: Sort.Type) throws -> Sort? {
+    private func usdaFoodSort(_ sort: String?) -> [UsdaListInputSortItem]? {
         guard let sort, !sort.isEmpty else { return nil }
-        let values = sort.split(separator: ",").map { token -> JSONValue in
+        return sort.split(separator: ",").map { token in
             let descending = token.hasPrefix("-")
-            let field = descending ? token.dropFirst() : token[...]
-            return .object([
-                "orderBy": .string(String(field)),
-                "direction": .string(descending ? "desc" : "asc"),
-            ])
+            let field = String(descending ? token.dropFirst() : token[...])
+            return UsdaListInputSortItem(
+                orderBy: UsdaListInputSortItemOrderBy(rawValue: field),
+                direction: descending ? .desc : .asc)
         }
-        return try JSONDecoder.cubby().decode(
-            Sort.self, from: JSONEncoder.cubby().encode(JSONValue.array(values)))
     }
 
     private func usdaFoodJSON(_ food: some USDAFoodRow) throws -> JSONValue {

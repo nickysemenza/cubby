@@ -10,6 +10,7 @@ import {
 } from "./generated/entity-field-envelope-fields.product.gen";
 import { rawProductDetail } from "./product-raw-read";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
+import { withNativeMeta } from "@cubby/shared/native-schema-meta";
 import { z } from "zod";
 import {
   gtin,
@@ -892,19 +893,22 @@ export type PhotoRunReview = z.infer<typeof photoRunReviewResponse>;
 
 // Native upload side of a photo-inventory run. These live here rather than in
 // the web contract so generated client models keep their exported names.
-export const photoImportCreateRunInput = z.object({
-  ledgerPartyId: ledgerPartyShortcode.optional(),
-  notes: z.string().max(2_000).optional(),
-  defaults: photoRunDefaults.optional(),
-  processor: photoRunProcessor,
-  /**
-   * The first batch's durable client UUID. It is also the Run's idempotency
-   * key: resending the same id returns the Run already created.
-   */
-  clientBatchId: z.uuid(),
-  /** Photos the first batch plans to finalize (progress only). */
-  imageCount: z.int().positive(),
-});
+export const photoImportCreateRunInput = withNativeMeta(
+  z.object({
+    ledgerPartyId: ledgerPartyShortcode.optional(),
+    notes: z.string().max(2_000).optional(),
+    defaults: photoRunDefaults.optional(),
+    processor: photoRunProcessor,
+    /**
+     * The first batch's durable client UUID. It is also the Run's idempotency
+     * key: resending the same id returns the Run already created.
+     */
+    clientBatchId: z.uuid(),
+    /** Photos the first batch plans to finalize (progress only). */
+    imageCount: z.int().positive(),
+  }),
+  { nativeCodable: true },
+);
 export const photoImportCreateRunOutput = z.object({
   runId: runShortcode,
 });

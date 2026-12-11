@@ -629,6 +629,6 @@ private actor BackgroundExecutionFixture {
             outcome: .failed(
                 .init(
                     kind: .describeImage,
-                    status: .failed, retryable: true, reason: "Synthetic failure")))
+                    retryable: true, reason: "Synthetic failure")))
     }
 }

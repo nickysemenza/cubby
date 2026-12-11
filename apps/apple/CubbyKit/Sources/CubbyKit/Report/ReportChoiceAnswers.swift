@@ -234,13 +234,12 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
                 case .existing(let id):
                     .init(
                         stableOrderId: line.stableOrderID, stableLineId: line.stableLineID,
-                        resolution: .existing(.init(kind: .existing, productId: ProductCode(id))))
+                        resolution: .existing(.init(productId: ProductCode(id))))
                 case .new(let sources):
                     .init(
                         stableOrderId: line.stableOrderID, stableLineId: line.stableLineID,
                         resolution: .new(
                             .init(
-                                kind: .new,
                                 distinctFrom: sources.isEmpty
                                     ? nil
                                     : sources.map {
@@ -251,11 +250,11 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
                 case .unresolved(let reason):
                     .init(
                         stableOrderId: line.stableOrderID, stableLineId: line.stableLineID,
-                        resolution: .unresolved(.init(kind: .unresolved, reason: reason)))
+                        resolution: .unresolved(.init(reason: reason)))
                 case .expenseOnly:
                     .init(
                         stableOrderId: line.stableOrderID, stableLineId: line.stableLineID,
-                        resolution: .expenseOnly(.init(kind: .expenseOnly)))
+                        resolution: .expenseOnly(.init()))
                 }
             },
             runId: command.runID, operationId: operationID)

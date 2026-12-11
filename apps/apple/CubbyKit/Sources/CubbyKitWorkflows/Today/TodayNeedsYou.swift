@@ -5,7 +5,7 @@ extension CubbyClient {
     /// One representative open question per Needs you cluster, oldest first, with exact counts.
     /// `urgency` narrows the digest to alerts or missing facts; the band counts stay whole.
     public func todayNeedsYou(urgency: NeedsYouUrgency? = nil) async throws -> NeedsYouListResponse {
-        try await native_machinery_needsYou(body: .init(urgency: urgency, summary: .trueValue))
+        try await native_machinery_needsYou(body: .init(urgency: urgency, summary: true))
     }
 
     /// One cluster's open questions, oldest first, a page at a time.

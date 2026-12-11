@@ -71,8 +71,6 @@ extension ImageProcessingHello {
             let platform: ImageProcessingHelloPlatform = .ios
         #endif
         return ImageProcessingHello(
-            protocolVersion: ._1,
-            type: .hello,
             deviceId: deviceID.uuidString.lowercased(),
             platform: platform,
             appVersion: ClientIdentity.executableVersion,
@@ -87,7 +85,7 @@ extension ImageProcessingHello {
                 actualImageDescription: .init(
                     available: imageDescriptionAvailable,
                     revision: imageDescriptionAvailable ? 1 : nil),
-                jpegNormalization: .init(available: true, revision: ._1),
+                jpegNormalization: .init(available: true, revision: 1),
                 foreground: foreground),
             // The device owns this switch; the server mirrors it onto the
             // `DeviceInstall` row and refuses to assign work when it is off.
@@ -107,9 +105,9 @@ struct CompanionImageCommandMetadata: Sendable {
     init(_ command: ImageProcessingCommand) throws {
         switch command {
         case .describeImage(let value):
-            guard value.kind == .describeImage, value.promptRevision == ._1,
-                value.resultSchemaRevision == ._1,
-                value.analysisOutput.map({ $0.contentType == .imageJpeg }) ?? true
+            guard value.kind == "describe_image", value.promptRevision == 1,
+                value.resultSchemaRevision == 1,
+                value.analysisOutput.map({ $0.contentType == "image/jpeg" }) ?? true
             else {
                 throw UnsupportedNativeResponse(
                     context: "image-processing command revision or output",
@@ -124,7 +122,7 @@ struct CompanionImageCommandMetadata: Sendable {
                 value.analysisOutput == nil
                 ? "FoundationModels.SystemLanguageModel" : "ImageIO.JPEGNormalization"
         case .subjectLift(let value):
-            guard value.kind == .subjectLift, value.output.contentType == .imagePng else {
+            guard value.kind == "subject_lift", value.output.contentType == "image/png" else {
                 throw UnsupportedNativeResponse(
                     context: "image-processing command output", raw: try JSONValue(encoding: command))
             }

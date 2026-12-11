@@ -125,12 +125,12 @@ public enum RecountResolution: Sendable, Hashable {
     /// unexpected key fails validation.
     public func resolution(for id: InventoryEntryCode) -> InventorySessionResolution {
         switch self {
-        case .verify: .verify(.init(kind: .verify, inventoryEntryId: id))
+        case .verify: .verify(.init(inventoryEntryId: id))
         case .adjust(let amount):
-            .adjust(.init(kind: .adjust, inventoryEntryId: id, amount: PositiveAmount(amount)))
-        case .remove: .remove(.init(kind: .remove, inventoryEntryId: id))
+            .adjust(.init(inventoryEntryId: id, amount: PositiveAmount(amount)))
+        case .remove: .remove(.init(inventoryEntryId: id))
         case .relocate(let target, _):
-            .relocate(.init(kind: .relocate, inventoryEntryId: id, targetLocationId: target))
+            .relocate(.init(inventoryEntryId: id, targetLocationId: target))
         }
     }
 }

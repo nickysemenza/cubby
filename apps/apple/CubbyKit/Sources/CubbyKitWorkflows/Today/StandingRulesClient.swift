@@ -77,7 +77,7 @@ extension StandingRuleRecord {
                 parts.append("kind \(kind.rawValue.wireWords)")
             }
             if let disposition = outcome.disposition.valueIfPresent ?? nil {
-                parts.append(disposition.rawValue.wireWords)
+                parts.append(disposition.wireWords)
             }
             if let reason = outcome.dispositionReason.valueIfPresent ?? nil {
                 parts.append(reason.rawValue.wireWords)

@@ -259,12 +259,12 @@ extension CubbyClient: ReceivingService {
         let wire: InventoryReceiveExpenseInputAction
         switch action {
         case .move(let entry):
-            wire = .move(.init(kind: .move, entryId: entry))
+            wire = .move(.init(entryId: entry))
         case .add(let entry, let amount):
             wire = .add(
-                .init(kind: .add, entryId: entry, amount: .init(value: amount.value, unit: amount.unit)))
+                .init(entryId: entry, amount: .init(value: amount.value, unit: amount.unit)))
         case .create(let amount):
-            wire = .create(.init(kind: .create, amount: .init(value: amount.value, unit: amount.unit)))
+            wire = .create(.init(amount: .init(value: amount.value, unit: amount.unit)))
         }
         _ = try await receiveExpense(
             .init(expenseId: expenseID, expectedProductId: productID, locationId: locationID, action: wire))

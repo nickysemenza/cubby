@@ -335,7 +335,6 @@ struct RecountSessionTests {
                 case .adjust: "adjust"
                 case .remove: "remove"
                 case .relocate: "relocate"
-                case .unrecognized: "unsupported"
                 }
             } == ["verify", "remove"]
         )
