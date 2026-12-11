@@ -182,9 +182,6 @@ export async function importToastReceipt(
   const vendorCode = parseShortcodeFor("vendor", vendorRow.id);
   const statementLabel = `TST* ${receipt.restaurantName}`;
   const patch = {
-    ...(vendorRow.spendingProfile === "unspecified"
-      ? { spendingProfile: "restaurant" as const }
-      : {}),
     ...(!vendorRow.notes && receipt.streetAddress
       ? { notes: receipt.streetAddress }
       : {}),
@@ -196,6 +193,23 @@ export async function importToastReceipt(
   };
   if (Object.keys(patch).length)
     await updateVendor(db, vendorCode, patch, actor);
+  if (vendorRow.spendingProfile === "unspecified") {
+    try {
+      await updateVendor(
+        db,
+        vendorCode,
+        { spendingProfile: "restaurant" },
+        actor,
+      );
+    } catch (error) {
+      // SILENT: a Vendor with Expense history reclassifies only through member review; the receipt still books.
+      if (
+        !(error instanceof AppError) ||
+        error.reason !== "CONSTRAINT_VIOLATION"
+      )
+        throw error;
+    }
+  }
 
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
   const ledgerPartyId = parseEntityId(
