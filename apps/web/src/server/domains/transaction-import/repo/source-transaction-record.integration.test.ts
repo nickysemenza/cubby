@@ -1957,4 +1957,241 @@ describe("statement row ledger", () => {
       "synthetic-labelled-event": "ready",
     });
   });
+
+  it("exposes occurrence version and reviewState on read and reports current version on stale resolution", async () => {
+    await record([providerRow()]);
+    await record(
+      [
+        providerRow({
+          providerAmount: -99,
+          providerNotes: "Synthetic second fact",
+        }),
+      ],
+      {
+        fingerprint: "synthetic-version-read",
+        observedAt: "2026-01-20T00:00:00.000Z",
+      },
+    );
+    const listed = (await listSourceTransactionRecords(ctx.db, {})).data;
+    expect(listed).toHaveLength(2);
+    for (const row of listed) {
+      expect(row.reviewState).toBe("revision_order_unknown");
+      expect(row.version).toBe(2);
+    }
+    const child = listed.find((row) => row.id !== row.eventId);
+    if (!child) throw new Error("Synthetic child observation missing");
+    const kernel = buildKernelContext(ctx.db, ctx.actor.userId);
+    const fetched = await callMcpTool(
+      createMcpServer(),
+      "entity_read",
+      {
+        action: "get",
+        input: {
+          entity: "sourceTransactionRecord",
+          id: child.id,
+          fields: ["reviewState", "version"],
+        },
+      },
+      kernelRequestContext(kernel),
+      { entityKernel: kernel },
+    );
+    expect(fetched.isError ? fetched.content : false).toBe(false);
+    expect(fetched.structuredContent).toMatchObject({
+      item: {
+        reviewState: "revision_order_unknown",
+        version: 2,
+      },
+    });
+
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic reviewed account",
+    });
+    await expect(
+      updateThroughKernel(
+        ctx.db,
+        ctx.actor,
+        "sourceTransactionRecord",
+        child.id,
+        {
+          identityResolution: {
+            decision: "distinct",
+            expectedOccurrenceVersion: 1,
+            expectedFactFingerprint: child.factFingerprint,
+            expectedDisposition: child.disposition,
+            expectedAcceptedTransactionId: null,
+            historicalTransactionIds: [],
+            accountId: account.output.id,
+            note: "Synthetic stale version probe",
+            judgment: { disposition: "open" },
+          },
+        },
+      ),
+    ).rejects.toThrow("expected occurrence version 1, current is 2");
+  });
+
+  it("auto-orders a later posted provider observation over a pending one and ignores stale pending replays", async () => {
+    await record(
+      [
+        providerRow({
+          providerStatus: "pending",
+          providerAmount: -40,
+        }),
+      ],
+      {
+        fingerprint: "synthetic-pending-batch",
+        observedAt: "2026-01-15T00:00:00.000Z",
+      },
+    );
+    await record(
+      [
+        providerRow({
+          providerStatus: "posted",
+          providerAmount: -48,
+          rawDescription: "SYNTHETIC CAFE POSTED",
+        }),
+      ],
+      {
+        fingerprint: "synthetic-posted-batch",
+        observedAt: "2026-01-17T00:00:00.000Z",
+      },
+    );
+    // Replaying the known pending predecessor in a later collection must keep the posted head and version.
+    await record(
+      [
+        providerRow({
+          providerStatus: "pending",
+          providerAmount: -40,
+        }),
+      ],
+      {
+        fingerprint: "synthetic-pending-replay-batch",
+        observedAt: "2026-01-19T00:00:00.000Z",
+      },
+    );
+    const listed = (await listSourceTransactionRecords(ctx.db, {})).data;
+    expect(listed).toHaveLength(2);
+    const pending = listed.find((row) => row.providerStatus === "pending");
+    const posted = listed.find((row) => row.providerStatus === "posted");
+    expect(pending).toMatchObject({
+      current: false,
+      reviewState: "ready",
+      version: 2,
+    });
+    expect(posted).toMatchObject({
+      current: true,
+      reviewState: "ready",
+      version: 2,
+      amount: 48,
+    });
+
+    // Status-only pending->posted transition must also ignore a later stale pending replay.
+    const statusOnlyRow = (providerStatus: "pending" | "posted") =>
+      providerRow({
+        providerTransactionId: "synthetic-status-only",
+        providerStatus,
+        providerAmount: -25,
+        providerData: {
+          transaction: {
+            id: "synthetic-status-only",
+            account_id: "synthetic-account",
+          },
+          account: { id: "synthetic-account" },
+        },
+      });
+    await record([statusOnlyRow("pending")], {
+      fingerprint: "synthetic-status-only-pending",
+      observedAt: "2026-01-15T00:00:00.000Z",
+    });
+    await record([statusOnlyRow("posted")], {
+      fingerprint: "synthetic-status-only-posted",
+      observedAt: "2026-01-17T00:00:00.000Z",
+    });
+    await record([statusOnlyRow("pending")], {
+      fingerprint: "synthetic-status-only-replay",
+      observedAt: "2026-01-19T00:00:00.000Z",
+    });
+    const statusOnlyRows = (
+      await listSourceTransactionRecords(ctx.db, {})
+    ).data.filter(
+      (row) => row.providerTransactionId === "synthetic-status-only",
+    );
+    expect(statusOnlyRows).toHaveLength(2);
+    expect(
+      statusOnlyRows.find((row) => row.providerStatus === "pending"),
+    ).toMatchObject({
+      current: false,
+      reviewState: "ready",
+      version: 2,
+    });
+    expect(
+      statusOnlyRows.find((row) => row.providerStatus === "posted"),
+    ).toMatchObject({
+      current: true,
+      reviewState: "ready",
+      version: 2,
+    });
+
+    // If a pending occurrence is already accepted at 40, a posted revision at 48 must stay under review.
+    const acceptedAccount = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic accepted card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const acceptedTx = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: acceptedAccount.output.id,
+      kind: "purchase",
+      status: "pending",
+      amount: 40,
+      transactionDate: "2026-01-15",
+    });
+    const acceptedRow = (
+      providerStatus: "pending" | "posted",
+      providerAmount: number,
+    ) =>
+      providerRow({
+        providerTransactionId: "synthetic-accepted-tip",
+        providerStatus,
+        providerAmount,
+        providerData: {
+          transaction: {
+            id: "synthetic-accepted-tip",
+            account_id: "synthetic-account",
+          },
+          account: { id: "synthetic-account" },
+        },
+      });
+    await record([acceptedRow("pending", -40)], {
+      fingerprint: "synthetic-accepted-pending",
+      observedAt: "2026-01-15T00:00:00.000Z",
+    });
+    const [pendingAccepted] = (
+      await listSourceTransactionRecords(ctx.db, {})
+    ).data.filter(
+      (row) => row.providerTransactionId === "synthetic-accepted-tip",
+    );
+    if (!pendingAccepted) throw new Error("Synthetic accepted pending missing");
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({
+        accountId: acceptedAccount.entityId,
+        acceptedTransactionId: acceptedTx.entityId,
+      })
+      .where(eq(sourceTransactionRecord.shortcode, pendingAccepted.eventId));
+    await record([acceptedRow("posted", -48)], {
+      fingerprint: "synthetic-accepted-posted",
+      observedAt: "2026-01-17T00:00:00.000Z",
+    });
+    const acceptedRows = (
+      await listSourceTransactionRecords(ctx.db, {})
+    ).data.filter(
+      (row) => row.providerTransactionId === "synthetic-accepted-tip",
+    );
+    expect(acceptedRows).toHaveLength(2);
+    for (const row of acceptedRows) {
+      expect(row).toMatchObject({
+        current: false,
+        reviewState: "revision_order_unknown",
+        version: 2,
+      });
+    }
+  });
 });

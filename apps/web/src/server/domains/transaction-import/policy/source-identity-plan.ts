@@ -56,8 +56,11 @@ export function checkLockedIdentity(
   );
   if (!originalOwner)
     return constraintViolation("Every bank record must have a judgment owner.");
+  if (originalOwner.version !== input.expectedOccurrenceVersion)
+    return constraintViolation(
+      `Source ownership changed after review (expected occurrence version ${input.expectedOccurrenceVersion}, current is ${originalOwner.version}).`,
+    );
   if (
-    originalOwner.version !== input.expectedOccurrenceVersion ||
     owners.some(
       (owner) =>
         owner.acceptedTransactionId !==
@@ -90,6 +93,14 @@ export function selectIdentityOwner(
       : originalOwner;
   if (
     input.decision === "assign" &&
+    owner &&
+    owner.version !== input.expectedTargetVersion
+  )
+    return constraintViolation(
+      `The target occurrence changed before this resolution ran (expected target occurrence version ${input.expectedTargetVersion}, current is ${owner.version}). Reload its current state.`,
+    );
+  if (
+    input.decision === "assign" &&
     (owner?.id === originalOwner.id ||
       !owner ||
       owner.identityKind !== "provider" ||
@@ -102,7 +113,6 @@ export function selectIdentityOwner(
         originalOwner.reviewState,
       ) ||
       owner.source !== observation.source ||
-      owner.version !== input.expectedTargetVersion ||
       !["ready", "identity_conflict"].includes(owner.reviewState) ||
       owner.retiredAt ||
       owner.withdrawnAt ||

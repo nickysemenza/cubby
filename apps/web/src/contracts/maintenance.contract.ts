@@ -14,6 +14,8 @@ import {
   recoverMailTrackingOutSchema,
   convergeProductIdentityInputSchema,
   convergeProductIdentityOutSchema,
+  repairReferentialLivenessInputSchema,
+  repairReferentialLivenessOutSchema,
 } from "@cubby/schemas/maintenance";
 import { providerGateState } from "@cubby/schemas/provider-gate";
 import { z } from "zod";
@@ -89,6 +91,13 @@ export const maintenanceContract = defineContract(
       input: convergeProductIdentityInputSchema,
       output: convergeProductIdentityOutSchema,
       invalidates: ["maintenance", "productMerge", "purchase", "runOnly"],
+    }),
+    repairReferentialLiveness: mutation({
+      description:
+        "Retire live child rows left behind on already soft-deleted parents by running removeDeclaredChildren for every referential-liveness violation whose declared delete policy is soft-delete or hard-delete and whose owning entity has no custom delete hooks (for example live ExpenseAttribution rows on soft-deleted Expenses). Violations on block, detach, preserve, or custom-hook edges are counted as manualRequired and left untouched. dryRun (default true) only counts; rerun while remainingRepairable > 0.",
+      input: repairReferentialLivenessInputSchema,
+      output: repairReferentialLivenessOutSchema,
+      invalidates: ["maintenance", "problems"],
     }),
     doSqlRead: query({
       description:
