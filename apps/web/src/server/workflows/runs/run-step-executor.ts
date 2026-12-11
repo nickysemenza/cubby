@@ -68,7 +68,10 @@ import {
 import { queueRunSummary } from "~/server/domains/run/repo/run-summary-job";
 import { PASS_MEMBER_KEY } from "~/server/domains/run/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/server/domains/run/repo/work-progress";
-import { intakeShopOrder } from "~/server/domains/shop/operations/order-intake";
+import {
+  intakeShopOrder,
+  reintakeUnlinkedShopifyOrders,
+} from "~/server/domains/shop/operations/order-intake";
 import { mapShopOrder } from "~/server/domains/shop/policy/order";
 import {
   SHOP_PACING_DETAIL,
@@ -1356,6 +1359,17 @@ async function executeShopSyncStep(
             lines: mapped.candidate.lines,
           });
         }
+      }
+      if (completeRun && parsedInput.mode !== "tracking") {
+        thumbnailTasks.push(
+          ...(await reintakeUnlinkedShopifyOrders(
+            tx,
+            actor,
+            row.ledgerPartyId!,
+            row.id,
+            new Set(mappedRecords.map((mapped) => mapped.row.shopOrderId)),
+          )),
+        );
       }
 
       const q = getDb(tx);

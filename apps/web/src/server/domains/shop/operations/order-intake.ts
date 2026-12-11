@@ -14,6 +14,8 @@ import {
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
+import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { moneyToMinor } from "@cubby/shared";
 import { sha256Hex } from "@cubby/shared/sha256";
 import {
@@ -27,6 +29,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  notInArray,
   notExists,
   or,
   sql,
@@ -68,7 +71,9 @@ import {
 } from "~/server/domains/purchase-money/repo/order-aliases";
 import { vendorOrderIdsSql } from "~/server/domains/purchase-money/repo/order-identity";
 import { recordShipmentEvidence } from "~/server/domains/shipment/repo/evidence";
+import { vendorPair } from "~/server/domains/vendor/policy/vendor-identity";
 import { vendorIdentityMatches } from "~/server/domains/vendor/repo/vendor";
+import { readDistinctVendorPairs } from "~/server/domains/vendor/repo/vendor-name-match";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
@@ -76,7 +81,11 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
-import { type MappedShopOrder, shopPrintedOrderNumber } from "../policy/order";
+import {
+  mapShopOrder,
+  type MappedShopOrder,
+  shopPrintedOrderNumber,
+} from "../policy/order";
 import {
   shopShipmentCaptures,
   shopShipmentLineItems,
@@ -84,10 +93,59 @@ import {
 import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
 import { attachShopParcelItems } from "../repo/shop-parcel-items";
 
+type SellerVendor = {
+  id: string;
+  name: string;
+  aliases: readonly string[];
+};
+
+const normalizedSellerKey = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
+
+export function disambiguateShopSeller<Row extends SellerVendor>(
+  sellerName: string,
+  matches: readonly Row[],
+  vendorsWithPurchases: ReadonlySet<string>,
+  distinctPairs: ReadonlySet<string>,
+): Row | null {
+  const named = (keyFor: (value: string) => string) => {
+    const key = keyFor(sellerName);
+    return key
+      ? matches.filter((candidate) =>
+          [candidate.name, ...candidate.aliases].some(
+            (label) => keyFor(label) === key,
+          ),
+        )
+      : [];
+  };
+  const exact = named(statementMerchantKey);
+  const candidates = exact.length ? exact : named(normalizedSellerKey);
+  const [winner] = candidates;
+  if (!winner || candidates.length > 1) return null;
+  return matches.some(
+    (rival) =>
+      rival.id !== winner.id &&
+      vendorsWithPurchases.has(rival.id) &&
+      !distinctPairs.has(vendorPair(winner.id, rival.id).join("|")),
+  )
+    ? null
+    : winner;
+}
+
 async function orderVendor(
   db: Database,
-  row: MappedShopOrder["row"],
-  actor: ActorContext,
+  row: Pick<
+    MappedShopOrder["row"],
+    "shopifyShopId" | "myshopifyDomain" | "sellerDomain" | "sellerName"
+  > & { source: string },
+  {
+    actor,
+    matchedVendorId,
+  }: { actor?: ActorContext; matchedVendorId?: VendorId } = {},
 ) {
   const q = getDb(db);
   const ids = [
@@ -131,9 +189,11 @@ async function orderVendor(
         )
     : [];
   const owners = new Set(known.map((item) => item.id));
-  if (owners.size > 1)
+  if (owners.size > 1) {
+    if (!actor) return null;
     throw new Error("Shop seller identifiers belong to different vendors.");
-  let id = known[0]?.id;
+  }
+  let id = known[0]?.id ?? matchedVendorId;
   const domain = row.sellerDomain ?? row.myshopifyDomain;
   if (!id && (row.sellerName || domain)) {
     const website = domain ? "https://" + domain : null;
@@ -142,18 +202,48 @@ async function orderVendor(
       names: row.sellerName ? [row.sellerName] : [],
       ordinaryOnly: true,
     });
-    if (matches.length > 1) return null;
-    id =
-      matches[0]?.id ??
-      (row.source === "shopify" && row.sellerName
-        ? await resolveImportVendor(
-            db,
-            { name: row.sellerName, website, sender: null, evidence: null },
-            actor,
-          )
-        : undefined);
+    if (matches.length > 1) {
+      if (!row.sellerName) return null;
+      const used = await q
+        .select({ vendorId: purchase.vendorId, count: count() })
+        .from(purchase)
+        .where(
+          and(
+            notDeleted(purchase),
+            inArray(
+              purchase.vendorId,
+              matches.map((match) => match.id),
+            ),
+          ),
+        )
+        .groupBy(purchase.vendorId);
+      const vendorsWithPurchases = new Set(
+        used.flatMap(({ vendorId, count }) =>
+          vendorId && count > 0 ? [vendorId] : [],
+        ),
+      );
+      const distinct = used.length
+        ? await readDistinctVendorPairs(db)
+        : new Set<string>();
+      id = disambiguateShopSeller(
+        row.sellerName,
+        matches,
+        vendorsWithPurchases,
+        distinct,
+      )?.id;
+    } else {
+      id =
+        matches[0]?.id ??
+        (actor && row.source === "shopify" && row.sellerName
+          ? await resolveImportVendor(
+              db,
+              { name: row.sellerName, website, sender: null, evidence: null },
+              actor,
+            )
+          : undefined);
+    }
   }
-  if (!id) return null;
+  if (!id || !actor) return id ?? null;
   const missing = ids.filter(
     (item) =>
       !known.some(
@@ -661,6 +751,7 @@ export function intakeShopOrder(
   ledgerPartyId: LedgerPartyId,
   runId: RunId,
   mapped: MappedShopOrder,
+  matchedVendorId?: VendorId,
 ) {
   if (actor.runId && actor.runId !== runId)
     throw new Error("The Shop sync Run differs from the calling Run.");
@@ -677,7 +768,7 @@ export function intakeShopOrder(
           eq(shopOrder.ledgerPartyId, ledgerPartyId),
         ),
       );
-    const vendorId = await orderVendor(tx, row, actor);
+    const vendorId = await orderVendor(tx, row, { actor, matchedVendorId });
     const linkedPurchaseId =
       (row.source === "email"
         ? ((await emailPurchase(tx, row, vendorId, ledgerPartyId)) ??
@@ -925,6 +1016,81 @@ export function intakeShopOrder(
   });
 }
 
+const storedShopOrderPayload = z.record(z.string(), z.json());
+
+export async function reintakeUnlinkedShopifyOrders(
+  db: Database,
+  actor: ActorContext,
+  ledgerPartyId: LedgerPartyId,
+  runId: RunId,
+  excludeShopOrderIds?: ReadonlySet<string>,
+  limit = 25,
+) {
+  return withMoneyLock(db, async (tx) => {
+    const orders = await getDb(tx)
+      .select({
+        shopOrderId: shopOrder.shopOrderId,
+        vendorId: vendor.id,
+        rawPayload: shopOrder.rawPayload,
+      })
+      .from(shopOrder)
+      .leftJoin(
+        vendor,
+        and(eq(vendor.id, shopOrder.vendorId), notDeleted(vendor)),
+      )
+      .where(
+        and(
+          notDeleted(shopOrder),
+          eq(shopOrder.ledgerPartyId, ledgerPartyId),
+          eq(shopOrder.source, "shopify"),
+          isNull(shopOrder.linkedPurchaseId),
+          isNotNull(shopOrder.financialChecksum),
+          excludeShopOrderIds?.size
+            ? notInArray(shopOrder.shopOrderId, [...excludeShopOrderIds])
+            : undefined,
+        ),
+      )
+      // Rotate the page between Runs so retries reach beyond unresolved rows.
+      .orderBy(sql`md5(${shopOrder.id}::text || ${runId}::text)`)
+      .limit(limit);
+    const thumbnails: Array<{
+      purchaseId: PurchaseId;
+      lines: readonly ExtractedPurchaseLine[];
+    }> = [];
+    for (const order of orders) {
+      const payload = storedShopOrderPayload.safeParse(order.rawPayload);
+      if (!payload.success) continue;
+      const mapped = await mapShopOrder(payload.data).catch(
+        (error: unknown) => {
+          if (error instanceof z.ZodError) return null;
+          throw error;
+        },
+      );
+      if (
+        !mapped?.candidate ||
+        !mapped.row.financialChecksum ||
+        mapped.row.shopOrderId !== order.shopOrderId
+      )
+        continue;
+      const vendorId = await orderVendor(tx, mapped.row, {
+        matchedVendorId: order.vendorId ?? undefined,
+      });
+      if (!vendorId) continue;
+      const { purchaseId } = await intakeShopOrder(
+        tx,
+        actor,
+        ledgerPartyId,
+        runId,
+        mapped,
+        vendorId,
+      );
+      if (purchaseId && mapped.candidate.lines.some((line) => line.imageUrl))
+        thumbnails.push({ purchaseId, lines: mapped.candidate.lines });
+    }
+    return thumbnails;
+  });
+}
+
 async function resolveRelinkPurchaseForShopOrder(
   db: Database,
   order: {
@@ -1064,8 +1230,15 @@ export async function relinkUnlinkedShopOrdersPage(
           ]
         : []),
     ];
+    const vendorId =
+      order.vendorId ??
+      (order.source === "shipment" ? null : await orderVendor(db, order));
     const { purchaseId: matchedPurchaseId } =
-      await resolveRelinkPurchaseForShopOrder(db, order, candidateAliases);
+      await resolveRelinkPurchaseForShopOrder(
+        db,
+        { ...order, vendorId },
+        candidateAliases,
+      );
     if (!matchedPurchaseId) {
       lastProcessedId = order.id;
       continue;
@@ -1073,7 +1246,7 @@ export async function relinkUnlinkedShopOrdersPage(
     await withMoneyLock(db, async (tx) => {
       const q = getDb(tx);
       const [current] = await q
-        .select({ id: shopOrder.id })
+        .select()
         .from(shopOrder)
         .where(
           and(
@@ -1085,15 +1258,22 @@ export async function relinkUnlinkedShopOrdersPage(
         .limit(1);
       if (!current) return;
 
+      const vendorId =
+        current.vendorId ??
+        (current.source === "shipment" ? null : await orderVendor(tx, current));
       const { purchaseId: resolvedPurchaseId, retainAliases } =
-        await resolveRelinkPurchaseForShopOrder(tx, order, candidateAliases);
+        await resolveRelinkPurchaseForShopOrder(
+          tx,
+          { ...current, vendorId },
+          candidateAliases,
+        );
       if (!resolvedPurchaseId) return;
       if (retainAliases) {
         await retainOrderAliases(tx, resolvedPurchaseId, candidateAliases);
       }
       const updated = await q
         .update(shopOrder)
-        .set({ linkedPurchaseId: resolvedPurchaseId })
+        .set({ linkedPurchaseId: resolvedPurchaseId, vendorId })
         .where(
           and(eq(shopOrder.id, order.id), isNull(shopOrder.linkedPurchaseId)),
         )

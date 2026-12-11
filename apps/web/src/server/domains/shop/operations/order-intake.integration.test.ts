@@ -20,6 +20,7 @@ import {
   entityExternalId,
   vendorAccount,
   purchasePaymentEvidence,
+  vendor,
 } from "~/server/db/schema";
 import { deleteProducts } from "~/server/domains/product/repo/crud";
 import {
@@ -35,6 +36,7 @@ import { decideStatement } from "~/server/domains/transaction-import/repo/statem
 import { resolveVendorNames } from "~/server/domains/vendor/repo/vendor";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { createMcpServer } from "~/server/mcp/server";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -42,9 +44,72 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { startShopSync } from "../operations/sync";
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
-import { intakeShopOrder } from "./order-intake";
+import { intakeShopOrder, reintakeUnlinkedShopifyOrders } from "./order-intake";
 
 const ctx = withTestDb();
+
+it("retries a stored Shopify order once its seller can be distinguished from an unused brand", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor, {
+    vendor: { name: "Example parent company" },
+  });
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const q = getDb(ctx.db);
+  const raw = shopOrderFixture();
+  await insertWithShortcode(ctx.db, "vendor", {
+    name: "Example brand",
+    website: `https://${raw.seller.domain}/collections/example-brand`,
+  });
+
+  await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder(raw),
+  );
+  const [unlinked] = await q.select().from(shopOrder);
+  expect(unlinked).toMatchObject({ vendorId: null, linkedPurchaseId: null });
+  expect(
+    await reintakeUnlinkedShopifyOrders(ctx.db, ctx.actor, party.id, run),
+  ).toEqual([]);
+  expect(await q.select().from(shopOrder)).toEqual([unlinked]);
+
+  await q
+    .update(vendor)
+    .set({ name: raw.seller.name })
+    .where(eq(vendor.id, seller.id));
+  expect(
+    await reintakeUnlinkedShopifyOrders(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run,
+      new Set([raw.id]),
+    ),
+  ).toEqual([]);
+  expect(await q.select().from(shopOrder)).toEqual([unlinked]);
+
+  const [task] = await reintakeUnlinkedShopifyOrders(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+  );
+  const [booked] = await q.select().from(purchase);
+  expect(booked).toMatchObject({ vendorId: seller.id });
+  expect(task).toMatchObject({
+    purchaseId: booked!.id,
+    lines: expect.arrayContaining([
+      expect.objectContaining({
+        imageUrl: "https://cdn.shopify.com/synthetic.png",
+      }),
+    ]),
+  });
+  expect(await q.select().from(shopOrder)).toMatchObject([
+    { vendorId: seller.id, linkedPurchaseId: booked!.id },
+  ]);
+});
+
 it.each([1000, 1500])(
   "books a signed adjustment and leaves accepted money untouched on delivery refresh, total %i",
   async (total) => {
