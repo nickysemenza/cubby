@@ -65,6 +65,12 @@ export const { definition, readSchemas } = defineEntityModel(
           description:
             "Deleting a transaction keeps its source reservation; it cannot recreate money through replay.",
         },
+        onMerge: {
+          code: "repoint-accepted-source-reservation",
+          effect: "repoint",
+          description:
+            "Merging a duplicate transaction repoints its accepted source reservations onto the surviving transaction.",
+        },
       }),
       fkEdge({
         column: "FinancialEvidenceAlias.historicalTransactionId",
@@ -90,6 +96,12 @@ export const { definition, readSchemas } = defineEntityModel(
           effect: "soft-delete",
           description:
             "Deleting a transaction retires its reference bindings while preserving every alias row and provenance through tombstones. Proven source occurrence reservations remain independent.",
+        },
+        onMerge: {
+          code: "preserve-financial-source-provenance",
+          effect: "preserve",
+          description:
+            "Retained provenance aliases stay on the merged transaction tombstone as historical evidence.",
         },
       }),
       fkEdge({
@@ -127,6 +139,12 @@ export const { definition, readSchemas } = defineEntityModel(
               "~/server/domains/financial-transaction/repo/financial-transaction",
             export: "lockFinancialTransactionDeletion",
           },
+        },
+        onMerge: {
+          code: "move-dedupe-purchase-allocations",
+          effect: "move-dedupe",
+          description:
+            "Purchase allocations move onto the surviving transaction, deduping shared Purchases and folding duplicate Purchases when safe.",
         },
       }),
     ],
@@ -1709,7 +1727,7 @@ export const { definition, readSchemas } = defineEntityModel(
         },
       },
       delete: { mode: "soft", bulk: true },
-      merge: false,
+      merge: true,
       dataQuality: {
         inputs: [
           {

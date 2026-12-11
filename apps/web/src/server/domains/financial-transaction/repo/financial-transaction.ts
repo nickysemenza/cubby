@@ -10,6 +10,8 @@ import {
   financialTransactionAllocationIntegrity,
   financialTransactionKind,
   financialTransactionSettlementViolation,
+  mergeFinancialTransactionsInput,
+  mergeFinancialTransactionsOut,
 } from "@cubby/schemas/financial-transaction";
 import { descriptorProcessors } from "@cubby/schemas/financial-transaction-fields";
 import {
@@ -83,6 +85,10 @@ import {
   resolveAllocationInputs,
   writeAllocationSets,
 } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
+import {
+  mergeFinancialTransactionsCore,
+  previewFinancialTransactionMergeBlockers,
+} from "~/server/domains/financial-transaction/repo/merge-financial-transactions";
 import { financialTransactionSearch } from "~/server/domains/financial-transaction/repo/search-read-financial-transaction";
 import {
   findSettlementConflicts,
@@ -111,8 +117,11 @@ import {
 } from "~/server/entity-kernel/repo/repository";
 import { WriteLayer } from "~/server/entity-kernel/repo/write-layer";
 import { createAppError } from "~/server/errors/app-error";
-import { DECLARED_EDGE_DELETE_POLICIES } from "~/server/generated/declared-edges.gen";
-import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
+import {
+  DECLARED_EDGE_DELETE_HOOKS,
+  DECLARED_EDGE_DELETE_POLICIES,
+  DECLARED_EDGE_MERGE_POLICIES,
+} from "~/server/generated/declared-edges.gen";
 import {
   computeChanges,
   logAuditEntries,
@@ -1336,7 +1345,10 @@ export const financialTransactionRepository = defineRepository(
   "financialTransaction",
   {
     schemas: financialTransactionSchemaBindings,
-    lifecycle: { delete: DECLARED_EDGE_DELETE_POLICIES.financialTransaction },
+    lifecycle: {
+      delete: DECLARED_EDGE_DELETE_POLICIES.financialTransaction,
+      merge: DECLARED_EDGE_MERGE_POLICIES.financialTransaction,
+    },
     scaffold: financialTransactionScaffold,
     create: asActor(createFinancialTransaction),
     update: asActor(
@@ -1356,6 +1368,29 @@ export const financialTransactionRepository = defineRepository(
         ctx.actorContext,
       ),
     deleteHooks: DECLARED_EDGE_DELETE_HOOKS.financialTransaction,
+    merge: {
+      input: mergeFinancialTransactionsInput,
+      output: mergeFinancialTransactionsOut.extend({
+        financialTransaction: rawFinancialTransactionOut,
+      }),
+      item: (output) => output.financialTransaction,
+      summary: (output) => output.mergeSummary,
+      execute: async (ctx, input) => {
+        const { keepEntityId, mergeSummary } =
+          await mergeFinancialTransactionsCore(ctx.db, input, ctx.actorContext);
+        const financialTransaction = await getFinancialTransactionByID(
+          ctx.db,
+          keepEntityId,
+        );
+        return {
+          output: { financialTransaction, mergeSummary },
+          entityId: keepEntityId,
+          detachedImageKeys: [],
+        };
+      },
+      blockers: async (ctx, input) =>
+        previewFinancialTransactionMergeBlockers(ctx.db, input),
+    },
   },
 );
 

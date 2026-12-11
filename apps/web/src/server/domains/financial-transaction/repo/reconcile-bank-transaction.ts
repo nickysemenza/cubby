@@ -968,13 +968,37 @@ export type TwinMergeValidationInput = {
   loserAllocationCount: number;
 };
 
+export type TwinMergeValidationOptions = {
+  /**
+   * Member-confirmed merges reconcile both sides' allocations (same-Purchase
+   * dedupe or safe Purchase fold) in the same money-locked transaction before
+   * delegating to the twin merge core.
+   */
+  allowBothAllocated?: boolean;
+  /**
+   * Member-confirmed merges repoint compatible LedgerTransfer evidence from
+   * loser to keeper (or preserve keeper's transfer) in the same transaction,
+   * refusing only when keeper and loser evidence different transfers.
+   */
+  allowTransferEvidence?: boolean;
+  /**
+   * Used by the twin merge core after member-confirmed merge has already
+   * cleared/repointed the loser's transfer link onto the keeper.
+   */
+  allowKeeperTransferEvidence?: boolean;
+};
+
 /**
  * Pure validation for `#2655` direct twin FinancialTransaction merge.
  * Requires two distinct live transactions on the same account with identical
  * movement and kind, outside any LedgerTransfer, and at most one side holding
- * live spending allocations.
+ * live spending allocations (unless explicitly relaxed by a member-confirmed
+ * merge that reconciles those edges in the same money-locked transaction).
  */
-export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
+export function validateTwinTransactionMerge(
+  input: TwinMergeValidationInput,
+  options: TwinMergeValidationOptions = {},
+):
   | { ok: true }
   | {
       ok: false;
@@ -996,7 +1020,12 @@ export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
       message: "Both financial transactions must be live to merge.",
     };
   }
-  if (keeper.ledgerTransferId !== null || loser.ledgerTransferId !== null) {
+  const transferBlocked = options.allowTransferEvidence
+    ? false
+    : options.allowKeeperTransferEvidence
+      ? loser.ledgerTransferId !== null
+      : keeper.ledgerTransferId !== null || loser.ledgerTransferId !== null;
+  if (transferBlocked) {
     return {
       ok: false,
       code: "CONSTRAINT_VIOLATION",
@@ -1016,7 +1045,11 @@ export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
         "Twin transaction merge requires the same account, movement amount, and kind.",
     };
   }
-  if (input.keeperAllocationCount > 0 && input.loserAllocationCount > 0) {
+  if (
+    !options.allowBothAllocated &&
+    input.keeperAllocationCount > 0 &&
+    input.loserAllocationCount > 0
+  ) {
     return {
       ok: false,
       code: "CONSTRAINT_VIOLATION",
@@ -4926,6 +4959,7 @@ export async function mergeTwinFinancialTransactions(
   keepId: string,
   loserId: string,
   actor: ActorContext = systemActor(),
+  options: Pick<TwinMergeValidationOptions, "allowKeeperTransferEvidence"> = {},
 ): Promise<MergeTwinFinancialTransactionsResult> {
   const keepEntityId = parseEntityId("financialTransaction", keepId);
   const loserEntityId = parseEntityId("financialTransaction", loserId);
@@ -4972,12 +5006,15 @@ export async function mergeTwinFinancialTransactions(
       (a) => a.transactionId === loserEntityId,
     );
 
-    const validation = validateTwinTransactionMerge({
-      keeper,
-      loser,
-      keeperAllocationCount: keeperAllocs.length,
-      loserAllocationCount: loserAllocs.length,
-    });
+    const validation = validateTwinTransactionMerge(
+      {
+        keeper,
+        loser,
+        keeperAllocationCount: keeperAllocs.length,
+        loserAllocationCount: loserAllocs.length,
+      },
+      options,
+    );
     if (!validation.ok) {
       throw createAppError(validation.code, validation.message);
     }

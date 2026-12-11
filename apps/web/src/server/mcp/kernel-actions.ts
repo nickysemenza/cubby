@@ -1,4 +1,8 @@
 import { previewOperationSchema } from "@cubby/schemas/entity-integrity";
+import {
+  financialTransactionMergePreviewOut,
+  mergeFinancialTransactionsInput,
+} from "@cubby/schemas/financial-transaction";
 import { productShortcode, vendorShortcode } from "@cubby/schemas/identifiers";
 import {
   ingredientResolvableNamesInput,
@@ -23,6 +27,7 @@ import {
   projectEntityResult,
 } from "~/contracts/mcp-projections";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
+import { previewFinancialTransactionMerge } from "~/server/domains/financial-transaction/repo/merge-financial-transactions";
 import { resolveWithProductCandidatesWorkflow } from "~/server/domains/ingredient/operations.server";
 import { resolveOrCreatePlants } from "~/server/domains/plant/repo/plant";
 import { resolveProductNames } from "~/server/domains/product/repo/resolve-names";
@@ -371,6 +376,14 @@ const previewVendorMergeInput = z.strictObject({
   }),
 });
 
+const previewFinancialTransactionMergeInput = z.strictObject({
+  operation: z.strictObject({
+    action: z.literal("merge"),
+    entity: z.literal("financialTransaction"),
+    data: mergeFinancialTransactionsInput.strict(),
+  }),
+});
+
 const commandsInput = batchInputSchema({
   key: "commands",
   itemInput: batchCommandItemInput,
@@ -523,7 +536,7 @@ export const createKernelMcpActions = (
       },
     },
     /**
-     * A read-only preview of creation, relation changes, or a Vendor merge.
+     * A read-only preview of creation, relation changes, or a Vendor or FinancialTransaction merge.
      */
     preview: {
       input: z.union([
@@ -531,12 +544,14 @@ export const createKernelMcpActions = (
         previewBatchInput,
         previewOperationInput,
         previewVendorMergeInput,
+        previewFinancialTransactionMergeInput,
       ]),
       output: z.union([
         entityPreviewOutputSchema,
         batchOutputSchema(entityPreviewOutputSchema),
         previewOperationSchema,
         vendorMergePreviewOut,
+        financialTransactionMergePreviewOut,
       ]),
       run: async (raw, principal, name) => {
         const { context } = principal;
@@ -544,6 +559,14 @@ export const createKernelMcpActions = (
         if (vendorMerge.success) {
           const { db } = await selectOperationContext(context, "strong");
           return previewVendorMerge(db, vendorMerge.data.operation.data);
+        }
+        const ftxMerge = previewFinancialTransactionMergeInput.safeParse(raw);
+        if (ftxMerge.success) {
+          const { db } = await selectOperationContext(context, "strong");
+          return previewFinancialTransactionMerge(
+            db,
+            ftxMerge.data.operation.data,
+          );
         }
         const operation = previewOperationInput.safeParse(raw);
         if (operation.success)

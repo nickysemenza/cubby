@@ -1,0 +1,670 @@
+import {
+  type EntityId,
+  type FinancialTransactionShortcode,
+  type LedgerPartyId,
+  type PurchaseShortcode,
+  parseEntityId,
+  parseShortcodeFor,
+} from "@cubby/schemas/identifiers";
+import { moneyToMinor } from "@cubby/shared";
+import { and, eq, isNull } from "drizzle-orm";
+import { createRepoEntity } from "tooling/factories/repo";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vitest";
+
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  auditLog,
+  entityIdentity,
+  expense,
+  externalSource,
+  financialTransaction,
+  financialTransactionAllocation,
+  sourceTransactionRecord,
+} from "~/server/db/schema";
+import { seedBankTransaction } from "~/server/domains/financial-transaction/repo/bank.fixtures";
+import { createLedgerParty } from "~/server/domains/ledger-party/repo/ledger-party";
+import {
+  findOrCreateVendor,
+  readVendorById,
+} from "~/server/domains/vendor/repo/vendor";
+import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
+import { executeEntity } from "~/server/entity-kernel/execute";
+import { createMcpServer } from "~/server/mcp/server";
+import {
+  callMcpTool,
+  kernelRequestContext,
+} from "~/server/testing/mcp-test-utils";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+import { previewFinancialTransactionMerge } from "./merge-financial-transactions";
+
+describe("financialTransaction merge (entity.merge + entity_read.preview)", () => {
+  const ctx = withTestDb();
+
+  const kernelCtx = () =>
+    entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+
+  const mergeViaKernel = (
+    keepId: FinancialTransactionShortcode,
+    mergeIds: FinancialTransactionShortcode[],
+  ) =>
+    executeEntity(kernelCtx(), {
+      action: "merge",
+      entity: "financialTransaction",
+      data: { keepId, mergeIds },
+    });
+
+  const previewViaMcp = async (
+    keepId: FinancialTransactionShortcode,
+    mergeIds: FinancialTransactionShortcode[],
+  ) => {
+    const entityKernel = kernelCtx();
+    return callMcpTool(
+      createMcpServer(),
+      "entity_read",
+      {
+        action: "preview",
+        input: {
+          operation: {
+            action: "merge",
+            entity: "financialTransaction",
+            data: { keepId, mergeIds },
+          },
+        },
+      },
+      kernelRequestContext(entityKernel),
+      { entityKernel },
+    );
+  };
+
+  const mkAccount = async (name = "Synthetic Visa", ledgerPartyId?: string) =>
+    createRepoEntity(ctx, "financialAccount", {
+      name,
+      ledgerPartyId,
+      identity: { kind: "credit_card", network: "visa" },
+      cardNumbers: [
+        {
+          last4: "4242",
+          kind: "primary",
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
+    });
+
+  const mkVendor = async (name: string) => {
+    const vendorId = await findOrCreateVendor(ctx.db, name);
+    return readVendorById(ctx.db, vendorId);
+  };
+
+  const mkPurchase = async (
+    vendorName: string,
+    date = "2026-08-10",
+    orderId: string | null = null,
+  ) => {
+    const vendor = await mkVendor(vendorName);
+    return createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.id,
+      date,
+      orderId,
+    });
+  };
+
+  const mkTx = async (
+    accountId: string,
+    overrides: Partial<{
+      kind:
+        | "purchase"
+        | "refund"
+        | "account_transfer"
+        | "credit_card_payment"
+        | "fee"
+        | "interest"
+        | "income"
+        | "adjustment"
+        | "other";
+      status: "expected" | "observed" | "pending" | "posted" | "void";
+      transactionDate: string | null;
+      postedDate: string | null;
+      amount: number;
+      merchant: string | null;
+      allocations: Array<{
+        purchaseId: PurchaseShortcode;
+        amount: number;
+        confirmsMerchant?: boolean;
+      }>;
+    }> = {},
+  ) =>
+    createRepoEntity(ctx, "financialTransaction", {
+      accountId,
+      kind: overrides.kind ?? "purchase",
+      status: overrides.status ?? "posted",
+      transactionDate: overrides.transactionDate ?? "2026-08-10",
+      postedDate:
+        overrides.postedDate !== undefined
+          ? overrides.postedDate
+          : "2026-08-10",
+      amount: overrides.amount ?? 42.5,
+      merchant:
+        overrides.merchant !== undefined
+          ? overrides.merchant
+          : "Synthetic Coffee",
+      allocations: overrides.allocations ?? [],
+    });
+
+  it("merges an unallocated copy, repoints STR + sets redirect + audits", async () => {
+    const account = await mkAccount("Synthetic Card Unalloc");
+    const keeper = await mkTx(account.output.id, {
+      amount: 25,
+      transactionDate: "2026-08-10",
+      postedDate: "2026-08-10",
+      merchant: null,
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: 25,
+      transactionDate: "2026-08-12",
+      postedDate: "2026-08-12",
+      merchant: "Synthetic Bakery",
+    });
+
+    // Attach an accepted SourceTransactionRecord to the copy.
+    await unwrapDb(ctx.db)
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch" })
+      .onConflictDoNothing();
+    const txImport = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "Synthetic Import",
+      fingerprint: "syn-import-1",
+    });
+    const strId = parseEntityId(
+      "sourceTransactionRecord",
+      "00000000-0000-4000-8000-000000000002",
+    );
+    const str = await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+      id: strId,
+      eventId: strId,
+      source: "monarch",
+      batchId: txImport.id,
+      identityScope: "monarch:syn-1",
+      identityKind: "provider",
+      providerIdentity: "syn-tx-1",
+      accountId: account.entityId,
+      accountDescriptor: "Synthetic Card Unalloc",
+      statementDate: "2026-08-12",
+      amount: moneyToMinor(25),
+      providerAmount: moneyToMinor(25),
+      rawDescription: "Synthetic Bakery",
+      providerStatus: "posted",
+      factFingerprint: "syn-fp-unalloc-1",
+      acceptedTransactionId: copy.entityId,
+    });
+
+    const mcpPreview = await previewViaMcp(keeper.output.id, [copy.output.id]);
+    expect(mcpPreview.isError).not.toBe(true);
+    expect(mcpPreview.structuredContent).toMatchObject({
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+      canProceed: true,
+      blockers: [],
+      plannedPurchaseFolds: [],
+      repointedSourceRecords: 1,
+      repointedTransfers: 0,
+    });
+
+    const result = await mergeViaKernel(keeper.output.id, [copy.output.id]);
+    expect(result.mergeSummary).toMatchObject({
+      keepId: keeper.output.id,
+      deletedIds: [copy.output.id],
+      merged: 1,
+      foldedPurchases: [],
+      repointedAllocations: 0,
+      repointedSourceRecords: 1,
+      repointedTransfers: 0,
+    });
+
+    // Copy is soft-deleted and redirected to keeper.
+    const [copyRow] = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, copy.entityId));
+    expect(copyRow?.deletedAt).not.toBeNull();
+
+    const [identityRow] = await unwrapDb(ctx.db)
+      .select()
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, copy.entityId));
+    expect(identityRow?.mergedIntoId).toBe(keeper.entityId);
+
+    // STR repointed to keeper.
+    const [strRow] = await unwrapDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(eq(sourceTransactionRecord.id, str.id));
+    expect(strRow?.acceptedTransactionId).toBe(keeper.entityId);
+
+    // Keeper enriched with missing merchant from copy.
+    const [keeperRow] = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, keeper.entityId));
+    expect(keeperRow?.merchant).toBe("Synthetic Bakery");
+
+    // Audit entries recorded for keeper and loser.
+    const audits = await unwrapDb(ctx.db)
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entityId, copy.entityId));
+    expect(audits.length).toBeGreaterThan(0);
+  });
+
+  it("folds a copy's lump Purchase into the keeper's itemized Purchase so the itemized one survives funded once", async () => {
+    const account = await mkAccount("Synthetic Card Fold");
+    const itemizedPurchase = await mkPurchase(
+      "Synthetic Roasters",
+      "2026-08-10",
+      "ORD-SYN-100",
+    );
+    const lumpPurchase = await mkPurchase("Synthetic Roasters", "2026-08-10");
+
+    // Keeper has itemized lineBasis = "item_line" expenses totaling $30.
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: itemizedPurchase.entityId,
+      name: "Synthetic Espresso Beans",
+      date: "2026-08-10",
+      cost: moneyToMinor(18),
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: itemizedPurchase.entityId,
+      name: "Synthetic Oat Milk",
+      date: "2026-08-10",
+      cost: moneyToMinor(12),
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    const keeper = await mkTx(account.output.id, {
+      amount: 30,
+      allocations: [{ purchaseId: itemizedPurchase.output.id, amount: 30 }],
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: 30,
+      allocations: [{ purchaseId: lumpPurchase.output.id, amount: 30 }],
+    });
+
+    // Copy has a replaceable bank-lump Expense on lumpPurchase.
+    const lumpExpense = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: lumpPurchase.entityId,
+      name: "Synthetic Roasters",
+      date: "2026-08-10",
+      cost: moneyToMinor(30),
+      costType: "materials",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+      bookingTransactionCode: copy.output.id,
+    });
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+    });
+    expect(preview.canProceed).toBe(true);
+    expect(preview.plannedPurchaseFolds).toEqual([
+      {
+        keepId: itemizedPurchase.output.id,
+        mergeId: lumpPurchase.output.id,
+      },
+    ]);
+
+    const result = await mergeViaKernel(keeper.output.id, [copy.output.id]);
+    expect(result.mergeSummary).toMatchObject({
+      keepId: keeper.output.id,
+      deletedIds: [copy.output.id],
+      merged: 1,
+      foldedPurchases: [
+        {
+          keepId: itemizedPurchase.output.id,
+          deletedId: lumpPurchase.output.id,
+        },
+      ],
+    });
+
+    // Itemized Purchase survives with its 2 itemized lines; bank lump is retired.
+    const liveExpenses = await unwrapDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, itemizedPurchase.entityId),
+          notDeleted(expense),
+        ),
+      );
+    expect(liveExpenses).toHaveLength(2);
+    expect(liveExpenses.reduce((sum, e) => sum + (e.cost ?? 0n), 0n)).toBe(
+      moneyToMinor(30),
+    );
+
+    const [retiredLump] = await unwrapDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.id, lumpExpense.id));
+    expect(retiredLump?.deletedAt).not.toBeNull();
+
+    // Itemized Purchase is funded ONCE, at $30, by the keeper transaction.
+    const liveAllocs = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            financialTransactionAllocation.purchaseId,
+            itemizedPurchase.entityId,
+          ),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(liveAllocs).toHaveLength(1);
+    expect(liveAllocs[0]?.transactionId).toBe(keeper.entityId);
+    expect(liveAllocs[0]?.amountMinor).toBe(moneyToMinor(30));
+  });
+
+  it("refuses when both allocated Purchases are itemized", async () => {
+    const account = await mkAccount("Synthetic Card BothItemized");
+    const purchaseA = await mkPurchase("Synthetic Grocer", "2026-08-10");
+    const purchaseB = await mkPurchase("Synthetic Grocer", "2026-08-10");
+
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: purchaseA.entityId,
+      name: "Synthetic Apples",
+      date: "2026-08-10",
+      cost: moneyToMinor(20),
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+    await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: purchaseB.entityId,
+      name: "Synthetic Oranges",
+      date: "2026-08-10",
+      cost: moneyToMinor(20),
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    const keeper = await mkTx(account.output.id, {
+      amount: 20,
+      allocations: [{ purchaseId: purchaseA.output.id, amount: 20 }],
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: 20,
+      allocations: [{ purchaseId: purchaseB.output.id, amount: 20 }],
+    });
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+    });
+    expect(preview.canProceed).toBe(false);
+    expect(preview.blockers[0]).toContain(purchaseA.output.id);
+    expect(preview.blockers[0]).toContain(purchaseB.output.id);
+    expect(preview.blockers[0]).toMatch(/itemized/i);
+
+    await expect(
+      mergeViaKernel(keeper.output.id, [copy.output.id]),
+    ).rejects.toThrow(/itemized/i);
+  });
+
+  it("sum-dedupes when both transactions are allocated to the same Purchase", async () => {
+    const account = await mkAccount("Synthetic Card SamePurchase");
+    const sharedPurchase = await mkPurchase("Synthetic Market", "2026-08-10");
+
+    const keeper = await mkTx(account.output.id, {
+      amount: 19.99,
+      allocations: [
+        {
+          purchaseId: sharedPurchase.output.id,
+          amount: 19.99,
+          confirmsMerchant: false,
+        },
+      ],
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: 19.99,
+      allocations: [
+        {
+          purchaseId: sharedPurchase.output.id,
+          amount: 19.99,
+          confirmsMerchant: true,
+        },
+      ],
+    });
+
+    const result = await mergeViaKernel(keeper.output.id, [copy.output.id]);
+    expect(result.mergeSummary).toMatchObject({
+      keepId: keeper.output.id,
+      deletedIds: [copy.output.id],
+      merged: 1,
+      foldedPurchases: [],
+    });
+
+    const liveAllocs = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(
+            financialTransactionAllocation.purchaseId,
+            sharedPurchase.entityId,
+          ),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(liveAllocs).toHaveLength(1);
+    expect(liveAllocs[0]?.transactionId).toBe(keeper.entityId);
+    expect(liveAllocs[0]?.amountMinor).toBe(moneyToMinor(19.99));
+    // Carried merchant confirmation from copy onto keeper.
+    expect(liveAllocs[0]?.confirmsMerchant).toBe(true);
+  });
+
+  it("refuses when allocated Purchases belong to different Vendors (and leaves rows untouched)", async () => {
+    const account = await mkAccount("Synthetic Card DiffVendor");
+    const purchaseA = await mkPurchase("Synthetic Vendor Alpha", "2026-08-10");
+    const purchaseB = await mkPurchase("Synthetic Vendor Beta", "2026-08-10");
+
+    const keeper = await mkTx(account.output.id, {
+      amount: 50,
+      allocations: [{ purchaseId: purchaseA.output.id, amount: 50 }],
+    });
+    const copy = await mkTx(account.output.id, {
+      amount: 50,
+      allocations: [{ purchaseId: purchaseB.output.id, amount: 50 }],
+    });
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeper.output.id,
+      mergeIds: [copy.output.id],
+    });
+    expect(preview.canProceed).toBe(false);
+    expect(preview.blockers[0]).toContain(purchaseA.output.id);
+    expect(preview.blockers[0]).toContain(purchaseB.output.id);
+    expect(preview.blockers[0]).toMatch(/different vendors/i);
+
+    await expect(
+      mergeViaKernel(keeper.output.id, [copy.output.id]),
+    ).rejects.toThrow(/different vendors/i);
+
+    // Both transactions remain live.
+    const liveTxs = await unwrapDb(ctx.db)
+      .select({ id: financialTransaction.id })
+      .from(financialTransaction)
+      .where(
+        and(
+          eq(financialTransaction.id, copy.entityId),
+          isNull(financialTransaction.deletedAt),
+        ),
+      );
+    expect(liveTxs).toHaveLength(1);
+  });
+
+  it("refuses for different amount, different account, or date gap > 7 days", async () => {
+    const accountA = await mkAccount("Synthetic Card A");
+    const accountB = await mkAccount("Synthetic Card B");
+
+    const keeper = await mkTx(accountA.output.id, {
+      amount: 40,
+      transactionDate: "2026-08-10",
+      postedDate: "2026-08-10",
+    });
+    const diffAmount = await mkTx(accountA.output.id, {
+      amount: 41,
+      transactionDate: "2026-08-10",
+      postedDate: "2026-08-10",
+    });
+    const diffAccount = await mkTx(accountB.output.id, {
+      amount: 40,
+      transactionDate: "2026-08-10",
+      postedDate: "2026-08-10",
+    });
+    const tooFarApart = await mkTx(accountA.output.id, {
+      amount: 40,
+      transactionDate: "2026-08-20",
+      postedDate: "2026-08-20",
+    });
+
+    await expect(
+      mergeViaKernel(keeper.output.id, [diffAmount.output.id]),
+    ).rejects.toThrow(/same account, movement amount, and kind/i);
+
+    await expect(
+      mergeViaKernel(keeper.output.id, [diffAccount.output.id]),
+    ).rejects.toThrow(/same account, movement amount, and kind/i);
+
+    await expect(
+      mergeViaKernel(keeper.output.id, [tooFarApart.output.id]),
+    ).rejects.toThrow(/10 days apart/i);
+  });
+
+  it("repoints LedgerTransfer evidence from copy to keeper and refuses conflicting transfers", async () => {
+    const partyResA = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic Member A", kind: "member", notes: null },
+      ctx.actor,
+    );
+    const partyResB = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic Member B", kind: "member", notes: null },
+      ctx.actor,
+    );
+    const partyA = partyResA.entityId as LedgerPartyId;
+    const partyB = partyResB.entityId as LedgerPartyId;
+
+    const checkingA = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic Checking A",
+      identity: { kind: "cash" },
+      ledgerPartyId: partyA,
+    });
+    const transfer1 = await insertWithShortcode(ctx.db, "ledgerTransfer", {
+      fromPartyId: partyA,
+      toPartyId: partyB,
+      amount: moneyToMinor(100),
+      date: "2026-08-10",
+    });
+    const transfer2 = await insertWithShortcode(ctx.db, "ledgerTransfer", {
+      fromPartyId: partyA,
+      toPartyId: partyB,
+      amount: moneyToMinor(100),
+      date: "2026-08-11",
+    });
+
+    const keeperRow = await seedBankTransaction(ctx.db, {
+      accountId: checkingA.id,
+      kind: "account_transfer",
+      status: "posted",
+      amount: moneyToMinor(100),
+      transactionDate: "2026-08-10",
+      postedDate: "2026-08-10",
+      ledgerTransferId: null,
+    });
+    const copyWithTransfer1 = await seedBankTransaction(ctx.db, {
+      accountId: checkingA.id,
+      kind: "account_transfer",
+      status: "posted",
+      amount: moneyToMinor(100),
+      transactionDate: "2026-08-11",
+      postedDate: "2026-08-11",
+      ledgerTransferId: transfer1.id as EntityId<"ledgerTransfer">,
+    });
+
+    const keeperCode = parseShortcodeFor(
+      "financialTransaction",
+      keeperRow.shortcode,
+    );
+    const copyCode = parseShortcodeFor(
+      "financialTransaction",
+      copyWithTransfer1.shortcode,
+    );
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: keeperCode,
+      mergeIds: [copyCode],
+    });
+    expect(preview.canProceed).toBe(true);
+    expect(preview.repointedTransfers).toBe(1);
+
+    const result = await mergeViaKernel(keeperCode, [copyCode]);
+    expect(result.mergeSummary).toMatchObject({
+      keepId: keeperCode,
+      deletedIds: [copyCode],
+      merged: 1,
+      repointedTransfers: 1,
+    });
+
+    const [updatedKeeper] = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, keeperRow.id));
+    expect(updatedKeeper?.ledgerTransferId).toBe(transfer1.id);
+
+    const [deletedCopy] = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, copyWithTransfer1.id));
+    expect(deletedCopy?.deletedAt).not.toBeNull();
+    expect(deletedCopy?.ledgerTransferId).toBeNull();
+
+    // Now keeper evidences transfer1; merging another copy evidencing transfer2 must refuse.
+    const conflictingCopy = await seedBankTransaction(ctx.db, {
+      accountId: checkingA.id,
+      kind: "account_transfer",
+      status: "posted",
+      amount: moneyToMinor(100),
+      transactionDate: "2026-08-11",
+      postedDate: "2026-08-11",
+      ledgerTransferId: transfer2.id as EntityId<"ledgerTransfer">,
+    });
+    const conflictingCode = parseShortcodeFor(
+      "financialTransaction",
+      conflictingCopy.shortcode,
+    );
+
+    await expect(mergeViaKernel(keeperCode, [conflictingCode])).rejects.toThrow(
+      /different ledger transfers/i,
+    );
+  });
+});
