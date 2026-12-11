@@ -147,7 +147,7 @@ barcode, an exact variant identifier, or the same Brand with the same model,
 color and size. A later order that creates such a Product converges open
 groups the same way. Pre-binding never replaces a member-edited group, a
 rejected candidate (**Not this one**) or a member's own choice, and a
-pre-bound group whose proof no longer holds returns to **Create**. Grouping
+pre-bound group whose proof stops holding returns to **Create**. Grouping
 photos and the stock decision still wait for member approval.
 
 Choose a stock decision: catalog evidence, already counted, and historical or
