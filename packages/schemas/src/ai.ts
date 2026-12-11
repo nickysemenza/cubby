@@ -710,6 +710,45 @@ export type AiAnalysisRuntime = Record<
 >;
 
 /** Observed database invocations with an acquisition are a proxy for Neon wakes. */
+/** The last day's derived drain batches, from telemetry. */
+export const derivedDrainStats = z.object({
+  batches: z.number().int().nonnegative(),
+  rows: z.number().int().nonnegative(),
+  /** How long a batch's oldest write waited until its refresh published. */
+  lagMsP50: z.number().nonnegative(),
+  lagMsP95: z.number().nonnegative(),
+  lagMsMax: z.number().nonnegative(),
+  failures: z.number().int().nonnegative(),
+});
+export type DerivedDrainStats = z.infer<typeof derivedDrainStats>;
+
+/**
+ * Derived recompute now: captured writes and sweep requests still waiting,
+ * whether a drain is running, the last day's drain lag, and the health those
+ * imply. Values read stale while anything they read waits here.
+ */
+const derivedRecomputeStatus = z.object({
+  health: z.enum(["ok", "warning", "error"]),
+  summary: z.string(),
+  draining: z.boolean(),
+  pending: z.array(
+    z.object({
+      table: z.string(),
+      rows: z.number().int().nonnegative(),
+      oldestAgeMs: z.number().nonnegative(),
+    }),
+  ),
+  sweeps: z.array(
+    z.object({
+      target: z.string(),
+      requests: z.number().int().nonnegative(),
+      oldestAgeMs: z.number().nonnegative(),
+    }),
+  ),
+  drains: derivedDrainStats.nullable(),
+});
+export type DerivedRecomputeStatus = z.infer<typeof derivedRecomputeStatus>;
+
 export const executionMetrics = z.object({
   passes: z.array(
     z.object({
@@ -782,6 +821,7 @@ export const executionMetrics = z.object({
     )
     .default([]),
   fundingPausedRuns: z.number().int().nonnegative(),
+  derivedRecompute: derivedRecomputeStatus,
 });
 export type ExecutionMetrics = z.infer<typeof executionMetrics>;
 

@@ -1,4 +1,4 @@
-import { executionMetrics } from "@cubby/schemas/ai";
+import { derivedDrainStats, executionMetrics } from "@cubby/schemas/ai";
 import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_START,
@@ -70,6 +70,7 @@ export async function readExecutionMetrics(now = new Date()) {
     laneContention: [],
     quietWakes: [],
     queueWorkloads: [],
+    derivedDrains: null,
   };
   if (!getTelemetryDataset()) return empty;
   const startMs =
@@ -83,6 +84,7 @@ export async function readExecutionMetrics(now = new Date()) {
     quietNoProgressHours,
     quietWakes,
     queueWorkloads,
+    derivedDrains,
   ] = await Promise.all([
     queryAnalyticsEngineSql(
       `SELECT blob1 AS name,SUM(_sample_interval) AS pages,
@@ -160,6 +162,21 @@ export async function readExecutionMetrics(now = new Date()) {
         totalQueryMs: count,
       }),
     ),
+    queryAnalyticsEngineSql(
+      `SELECT SUM(_sample_interval) AS batches,SUM(double2*_sample_interval) AS rows,
+      quantileExactWeighted(0.5)(double1,_sample_interval) AS lagMsP50,
+      quantileExactWeighted(0.95)(double1,_sample_interval) AS lagMsP95,
+      MAX(double1) AS lagMsMax,
+      SUM(IF(blob1='error',_sample_interval,0)) AS failures ${lastDay("derivedDrain")}`,
+      derivedDrainStats.extend({
+        batches: count,
+        rows: count,
+        lagMsP50: count,
+        lagMsP95: count,
+        lagMsMax: count,
+        failures: count,
+      }),
+    ),
   ]);
   const observed = new Map(
     hours?.map((row) => [parseAnalyticsTimestamp(row.hour).getTime(), row]),
@@ -200,5 +217,6 @@ export async function readExecutionMetrics(now = new Date()) {
       routine: routineFlag === "routine",
     })),
     queueWorkloads: queueWorkloads ?? [],
+    derivedDrains: derivedDrains?.[0]?.batches ? derivedDrains[0] : null,
   };
 }

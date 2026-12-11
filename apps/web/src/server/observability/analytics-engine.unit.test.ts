@@ -139,7 +139,7 @@ describe("Analytics Engine telemetry", () => {
         }),
         () => readExecutionMetrics(new Date("2026-11-01T20:00:00Z")),
       );
-      expect(requests).toHaveBeenCalledTimes(8);
+      expect(requests).toHaveBeenCalledTimes(9);
       expect(rows.quietWakes).toEqual([
         {
           route: "queue:cubby-background",

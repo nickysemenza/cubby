@@ -621,6 +621,134 @@ function AskTiers({ asks }: { asks: ExecutionMetrics["asks"] }) {
   );
 }
 
+const RECOMPUTE_TONE = {
+  ok: "positive",
+  warning: "warning",
+  error: "destructive",
+} as const;
+
+const waited = (ms: number) => (ms > 0 ? formatDuration(ms) : "0ms");
+
+/**
+ * The derived-value queue: captured writes the drain has not reached, sweep requests waiting
+ * for their chain, and how long a write took to reach a recomputed value over the last day.
+ */
+function DerivedRecompute({
+  status,
+}: {
+  status: ExecutionMetrics["derivedRecompute"];
+}) {
+  const drains = status.drains;
+  return (
+    <Section
+      headingAs="h3"
+      compact
+      title="Derived recompute"
+      caption={status.summary}
+    >
+      <Stack gap="md">
+        <KeyNumbers
+          layout="strip"
+          label="Derived recompute summary"
+          items={[
+            {
+              id: "derived-health",
+              label: "Queue",
+              value:
+                status.health === "ok"
+                  ? "Caught up"
+                  : status.health === "warning"
+                    ? "Behind"
+                    : "Stuck",
+              tone: RECOMPUTE_TONE[status.health],
+              context: status.draining ? "Draining now" : "Idle",
+            },
+            {
+              id: "derived-lag-p50",
+              label: "Typical lag (24h)",
+              value: drains ? waited(drains.lagMsP50) : "—",
+              context: drains
+                ? `slow end ${waited(drains.lagMsP95)} · max ${waited(drains.lagMsMax)}`
+                : "No drain recorded",
+            },
+            {
+              id: "derived-batches",
+              label: "Drain batches (24h)",
+              value: formatCount(drains?.batches ?? 0),
+              context: `${formatCount(drains?.rows ?? 0)} captured writes`,
+            },
+            {
+              id: "derived-failures",
+              label: "Drain failures (24h)",
+              value: formatCount(drains?.failures ?? 0),
+              tone: drains?.failures ? "warning" : undefined,
+              context: "Retried by the queue",
+            },
+          ]}
+        />
+        <div className="grid gap-6 lg:grid-cols-2">
+          <StaticTable
+            rows={status.pending}
+            rowKey={(row) => row.table}
+            emptyMessage="No captured write is waiting."
+            columns={[
+              {
+                id: "table",
+                header: "Captured table",
+                rowHeader: true,
+                cellClassName: "font-mono",
+                cell: (row) => row.table,
+              },
+              {
+                id: "rows",
+                header: "Writes",
+                headClassName: NUM_HEAD,
+                cellClassName: NUM,
+                cell: (row) => formatCount(row.rows),
+              },
+              {
+                id: "oldest",
+                header: "Oldest",
+                headClassName: NUM_HEAD,
+                cellClassName: NUM,
+                cell: (row) => waited(row.oldestAgeMs),
+              },
+            ]}
+          />
+          <StaticTable
+            rows={status.sweeps}
+            rowKey={(row) => row.target}
+            emptyMessage="No full sweep is pending."
+            columns={[
+              {
+                id: "target",
+                header: "Sweep target",
+                rowHeader: true,
+                cellClassName: "font-mono",
+                cell: (row) => row.target,
+              },
+              {
+                id: "requests",
+                header: "Requests",
+                headClassName: NUM_HEAD,
+                cellClassName: NUM,
+                cell: (row) => formatCount(row.requests),
+              },
+              {
+                id: "oldest",
+                header: "Oldest",
+                headClassName: NUM_HEAD,
+                cellClassName: NUM,
+                cell: (row) => waited(row.oldestAgeMs),
+              },
+            ]}
+          />
+        </div>
+      </Stack>
+    </Section>
+  );
+}
+
 /** Funding-paused import Runs and the one action that resumes them. */
 function FundingPaused({ count }: { count: number }) {
   const redispatch = useActionMutation({
@@ -735,6 +863,7 @@ export function ExecutionMetricsSection() {
               },
             ]}
           />
+          <DerivedRecompute status={data.derivedRecompute} />
           <NeonTimeline timeline={data.neonTimeline} />
           <QuietWakes wakes={data.quietWakes} />
           <QueueWorkloads workloads={data.queueWorkloads} />

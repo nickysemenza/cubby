@@ -32,6 +32,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
+import { readPendingDerived } from "~/server/generic/derived/repo/read";
+import {
+  formatWait,
+  SWEEP_WARNING_MS,
+} from "~/server/generic/derived/repo/recompute-thresholds";
 import {
   egressCall,
   webFetchEgress,
@@ -476,51 +481,60 @@ export async function buildOperatorBaseline(
       },
     };
   const id = identity.id;
-  const [runs, audit, externals, absorbed, needs, [provenance], quality] =
-    await Promise.all([
-      readRecordRuns(db, id),
-      operatorRows(
-        db,
-        auditRow,
-        sql`SELECT a.id::text AS id, a.action, (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(coalesce(a.changes, '{}'::jsonb)) k) AS fields,
+  const [
+    runs,
+    audit,
+    externals,
+    absorbed,
+    needs,
+    [provenance],
+    quality,
+    pendingDerived,
+  ] = await Promise.all([
+    readRecordRuns(db, id),
+    operatorRows(
+      db,
+      auditRow,
+      sql`SELECT a.id::text AS id, a.action, (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(coalesce(a.changes, '{}'::jsonb)) k) AS fields,
         a.channel, a.provenance IS NOT NULL AS automatic, r.shortcode AS run, ${isoText(sql`a."createdAt"`)} AS at
         FROM "AuditLog" a LEFT JOIN "Run" r ON r.id = a."runId"
         WHERE a."entityId" = ${id}::uuid ORDER BY a."createdAt" DESC, a.id DESC LIMIT ${AUDIT_LIMIT}`,
-      ),
-      operatorRows(
-        db,
-        externalRow,
-        sql`SELECT x.id::text AS id, x.source, x.kind, x."externalId", x.url, x."isPrimary"
+    ),
+    operatorRows(
+      db,
+      externalRow,
+      sql`SELECT x.id::text AS id, x.source, x.kind, x."externalId", x.url, x."isPrimary"
         FROM "EntityExternalId" x WHERE x."entityId" = ${id}::uuid AND ${notDeleted("x")}
         ORDER BY x."isPrimary" DESC NULLS LAST, x.source, x.kind, x."externalId" LIMIT 40`,
-      ),
-      operatorRows(
-        db,
-        absorbedRow,
-        sql`SELECT e.shortcode, e.kind FROM "Entity" e WHERE e."mergedIntoId" = ${id}::uuid AND e.shortcode IS NOT NULL ORDER BY e."createdAt" LIMIT 20`,
-      ),
-      operatorRows(
-        db,
-        needRow,
-        sql`SELECT q.id::text AS id, q.kind, q.prompt,
+    ),
+    operatorRows(
+      db,
+      absorbedRow,
+      sql`SELECT e.shortcode, e.kind FROM "Entity" e WHERE e."mergedIntoId" = ${id}::uuid AND e.shortcode IS NOT NULL ORDER BY e."createdAt" LIMIT 20`,
+    ),
+    operatorRows(
+      db,
+      needRow,
+      sql`SELECT q.id::text AS id, q.kind, q.prompt,
           CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryEntity" ELSE q."primaryEntity" END AS "otherEntity",
           CASE WHEN q."primaryEntityId" = ${id}::uuid THEN q."secondaryShortcode" ELSE q."primaryShortcode" END AS "otherCode",
           ${isoText(sql`q."createdAt"`)} AS at
         FROM "NeedsYouQuestion" q
         WHERE q.status = ${needsYouQuestionStatus.enum.open} AND (q."primaryEntityId" = ${id}::uuid OR q."secondaryEntityId" = ${id}::uuid)
         ORDER BY q."createdAt" DESC LIMIT 10`,
-      ),
-      operatorRows(
-        db,
-        provenanceRow,
-        sql`SELECT (SELECT count(*) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`})::int AS decisions,
+    ),
+    operatorRows(
+      db,
+      provenanceRow,
+      sql`SELECT (SELECT count(*) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`})::int AS decisions,
           (SELECT count(DISTINCT d.field) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`} AND d.field IS NOT NULL)::int AS "decidedFields",
           (SELECT count(*) FROM "Decision" d WHERE d.subject = ${`${entity}:${id}`} AND d."actorKind" = ${decisionActorKind.enum.member})::int AS "memberDecisions",
           (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid)::int AS changes,
           (SELECT count(*) FROM "AuditLog" a WHERE a."entityId" = ${id}::uuid AND (a.provenance IS NOT NULL OR a."runId" IS NOT NULL))::int AS "automaticChanges"`,
-      ),
-      qualityBlock(db, entity, id),
-    ]);
+    ),
+    qualityBlock(db, entity, id),
+    readPendingDerived(db, entity),
+  ]);
   // Web fetches are attributed by public shortcode, never the private UUID.
   const fetches = await readRecordFetches(entity, code);
 
@@ -536,6 +550,16 @@ export async function buildOperatorBaseline(
   }
   health = worseOperatorHealth(health, quality.health);
   if (quality.line) lines.push(quality.line);
+  // Captured writes not yet drained: these values on records of this kind may still be stale.
+  const slowDerived = pendingDerived.filter(
+    (pending) => pending.oldestAgeMs >= SWEEP_WARNING_MS,
+  );
+  if (slowDerived.length) {
+    health = worseOperatorHealth(health, "warning");
+    lines.push(
+      `${countLabel(slowDerived.length, "derived value")} waiting over ${formatWait(SWEEP_WARNING_MS)} to recompute`,
+    );
+  }
   if (!lines.length)
     lines.push(
       fromRuns
@@ -568,6 +592,25 @@ export async function buildOperatorBaseline(
       })),
     });
   if (quality.block) blocks.push(quality.block);
+  if (pendingDerived.length)
+    blocks.push({
+      kind: "records",
+      key: "operator:derived",
+      title: "Derived values waiting to recompute",
+      empty: "Every derived value is current.",
+      rows: pendingDerived.map((pending): ReportRecordRow => ({
+        entity: null,
+        id: null,
+        key: `derived:${pending.key}`,
+        title: pending.key,
+        trailing: `waiting ${formatWait(pending.oldestAgeMs)}`,
+        state:
+          pending.oldestAgeMs >= SWEEP_WARNING_MS
+            ? { kind: "warning", label: "Slow" }
+            : { kind: "running", label: "Pending" },
+        badges: [],
+      })),
+    });
   blocks.push({
     kind: "records",
     key: "operator:runs",

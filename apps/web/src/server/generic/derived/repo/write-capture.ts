@@ -130,6 +130,7 @@ const capturedRow = z.object({
   ids: z.array(z.string()).nullable(),
   columns: z.array(z.string()).nullable(),
   previous: z.record(z.string(), z.array(z.string())).nullable(),
+  createdAt: z.coerce.date(),
 });
 export type CapturedWrite = z.infer<typeof capturedRow>;
 
@@ -139,9 +140,63 @@ export async function readCapturedWrites(
   limit: number,
 ): Promise<CapturedWrite[]> {
   const { rows } = await getDb(db).execute<Record<string, unknown>>(sql`
-    SELECT seq, "table", op, ids::text[] AS ids, columns, previous
+    SELECT seq, "table", op, ids::text[] AS ids, columns, previous, "createdAt"
     FROM "DerivedWrite" WHERE op <> ${SWEEP} ORDER BY seq LIMIT ${limit}`);
   return z.array(capturedRow).parse(rows);
+}
+
+const queueRow = z.object({
+  table: z.string(),
+  sweep: z.boolean(),
+  rows: z.coerce.number(),
+  oldestAgeMs: z.coerce.number(),
+});
+
+/** What waits on the derived drain now: captured writes by table, sweeps by target, and whether a drain holds the lease. */
+export async function readDerivedQueue(db: Database): Promise<{
+  pending: { table: string; rows: number; oldestAgeMs: number }[];
+  sweeps: { target: string; requests: number; oldestAgeMs: number }[];
+  draining: boolean;
+}> {
+  const [{ rows: queued }, { rows: lease }] = await Promise.all([
+    getDb(db).execute<Record<string, unknown>>(sql`
+      SELECT "table", op = ${SWEEP} AS sweep, count(*) AS rows,
+        floor(extract(epoch FROM now() - min("createdAt")) * 1000) AS "oldestAgeMs"
+      FROM "DerivedWrite" GROUP BY 1, 2 ORDER BY 4 DESC`),
+    getDb(db).execute<{ draining: boolean }>(sql`
+      SELECT holder IS NOT NULL AND "leasedUntil" > now() AS draining FROM "DerivedDrain"`),
+  ]);
+  const rows = z.array(queueRow).parse(queued);
+  const marker = sweepMarker("");
+  return {
+    pending: rows
+      .filter((row) => !row.sweep)
+      .map(({ table, rows: count, oldestAgeMs }) => ({
+        table,
+        rows: count,
+        oldestAgeMs,
+      })),
+    sweeps: rows
+      .filter((row) => row.sweep)
+      .map(({ table, rows: count, oldestAgeMs }) => ({
+        target: table.slice(marker.length),
+        requests: count,
+        oldestAgeMs,
+      })),
+    draining: Boolean(lease[0]?.draining),
+  };
+}
+
+/** Targets whose oldest sweep request has waited longer than `olderThanMs`. */
+export async function overdueSweepTargets(
+  db: Database,
+  olderThanMs: number,
+): Promise<string[]> {
+  const marker = sweepMarker("");
+  const { rows } = await getDb(db).execute<{ table: string }>(sql`
+    SELECT "table" FROM "DerivedWrite" WHERE op = ${SWEEP}
+    GROUP BY "table" HAVING min("createdAt") < now() - make_interval(secs => ${olderThanMs / 1000})`);
+  return rows.map((row) => row.table.slice(marker.length));
 }
 
 /** The drain's lease lapsed and another drain may hold it: stop without publishing. */

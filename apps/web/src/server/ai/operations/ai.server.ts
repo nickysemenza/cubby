@@ -29,6 +29,7 @@ import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 import { applyFinanceCategorySuggestion } from "~/server/domains/financial-transaction/repo/finance-suggestion-context";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
+import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { streamCoordinator } from "~/server/lib/bulk-stream";
 import { readDbMetrics } from "~/server/observability/db-metrics";
@@ -84,11 +85,18 @@ export const inferFieldSuggestions = async (
 
 export const aiHandlers = implementOperationDomain(aiContract, {
   executionMetrics: async (context) => {
-    const [metrics, funding] = await Promise.all([
+    const [{ derivedDrains, ...metrics }, funding] = await Promise.all([
       readExecutionMetrics(),
       readFundingWaits(context.db),
     ]);
-    return { ...metrics, fundingPausedRuns: funding.runs };
+    return {
+      ...metrics,
+      fundingPausedRuns: funding.runs,
+      derivedRecompute: await readDerivedRecomputeStatus(
+        context.db,
+        derivedDrains,
+      ),
+    };
   },
   dbMetrics: () => readDbMetrics(),
   describeLocation: async (context, input) => {
