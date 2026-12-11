@@ -13,7 +13,7 @@ const usage = `Usage:
   cubby cdp [args...]
   cubby --help
 
-Call options: --url (CUBBY_URL or https://cubby.nicky.dev), --token (CUBBY_TOKEN).
+Call options: --url (CUBBY_URL or https://cubby.nickysemenza.com), --token (CUBBY_TOKEN).
 OAuth bearer tokens are required by Cubby's public MCP route. CUBBY_API_KEY
 sends x-api-key for endpoints configured to accept it.
 Batch input: one {"tool":"...","action":"...","input":{},"id":"optional"}
@@ -203,7 +203,7 @@ async function main([command, ...args]) {
   });
   const endpoint = new URL(
     "/api/mcp",
-    values.url ?? process.env.CUBBY_URL ?? "https://cubby.nicky.dev",
+    values.url ?? process.env.CUBBY_URL ?? "https://cubby.nickysemenza.com",
   );
   const token = values.token ?? process.env.CUBBY_TOKEN;
   const apiKey = process.env.CUBBY_API_KEY;
