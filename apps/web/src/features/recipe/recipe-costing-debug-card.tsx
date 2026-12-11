@@ -32,10 +32,22 @@ import { rowWarningLabels } from "./row-warning-labels";
 // value/error string, which must wrap rather than widen the row.
 const CELL_CLASS = "py-1 pr-2 pl-0 align-top whitespace-normal";
 
-const sourceLabel = (s: RowDiagnosticOut["plan"]["cost"]): string =>
+const sourceLabel = (
+  s: RowDiagnosticOut["plan"]["cost"],
+  usage?: RowDiagnosticOut["usage"],
+): string =>
   match(s)
     .with({ kind: "own-full" }, () => "own amount")
-    .with({ kind: "own-fraction" }, (s) => `own ×${s.fraction}`)
+    .with({ kind: "own-fraction" }, (s) => {
+      const pct = `${Math.round(s.fraction * 1000) / 10}%`;
+      if (usage === "marinade" && Math.abs(s.fraction - 0.15) < 1e-6) {
+        return `own ×${s.fraction} (${pct} marinade default)`;
+      }
+      if (usage === "dredging" && Math.abs(s.fraction - 0.2) < 1e-6) {
+        return `own ×${s.fraction} (${pct} dredge default)`;
+      }
+      return `own ×${s.fraction} (${pct} retained)`;
+    })
     .with(
       { kind: "basis-fraction" },
       (s) => `${Math.round(s.fraction * 100)}% of basis`,
@@ -147,7 +159,7 @@ const DIAGNOSTIC_COLUMNS: StaticTableColumn<RowDiagnosticOut>[] = [
       cell: (d) => (
         <>
           <span className="block text-2xs text-muted-foreground">
-            {sourceLabel(d.plan[plan])}
+            {sourceLabel(d.plan[plan], d.usage)}
             {plan === "nutrients" &&
               d.nutritionSource &&
               ` · ${d.nutritionSource}`}

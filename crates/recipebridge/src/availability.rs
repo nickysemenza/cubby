@@ -397,10 +397,12 @@ fn is_better_candidate(
     false
 }
 
-/// Rounding slack on a package count: 5.03 cans is five cans, not six. Four
-/// 800 g cans and a 28 oz can are five of the same can, and the labels differ
-/// by less than this.
-const PACKAGE_COUNT_SLACK: f64 = 0.05;
+/// Floating-point precision epsilon for whole-package counting (matches
+/// `LADDER_SLACK`): absorbs 6-sig-fig unit conversion noise (e.g. `4.000001`
+/// cans -> `4`) while enforcing a strict no-silent-underbuy policy so real
+/// shortfalls like `5.03` cans or `1.04` bottles always round up and
+/// `checkout_cost >= estimated_cost` holds universally.
+const PACKAGE_COUNT_EPSILON: f64 = 1e-5;
 
 /// Two labels are the same package when their sizes sit this close (800 g and
 /// 28 oz, 500 ml and 16.9 fl oz), and separate sizes beyond it (15 oz, 15.5 oz).
@@ -431,7 +433,7 @@ pub fn package_count_for(shortfall: f64, basis_per_package: f64) -> f64 {
     if !countable {
         return 0.0;
     }
-    (shortfall / basis_per_package - PACKAGE_COUNT_SLACK)
+    (shortfall / basis_per_package - PACKAGE_COUNT_EPSILON)
         .ceil()
         .max(1.0)
 }
@@ -1528,14 +1530,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case(5.03, 5.0)] // four 800 g cans and a 28 oz can are five cans
-    #[case(5.06, 6.0)]
+    #[case(5.000001, 5.0)] // float-precision conversion noise stays 5
+    #[case(5.03, 6.0)] // real 3% shortfall rounds up (no silent underbuy)
+    #[case(1.04, 2.0)] // real 4% shortfall on a single package rounds up
     #[case(3.6, 4.0)]
     #[case(0.2, 1.0)] // any shortfall buys at least one
     #[case(0.0, 0.0)]
     #[case(-1.0, 0.0)]
     #[case(f64::NAN, 0.0)]
-    fn package_count_rounds_up_past_the_slack(#[case] packages: f64, #[case] expected: f64) {
+    fn package_count_rounds_up_past_epsilon(#[case] packages: f64, #[case] expected: f64) {
         assert_eq!(package_count_for(packages * 400.0, 400.0), expected);
         assert_eq!(package_count_for(packages, 0.0), 0.0);
     }
@@ -1590,7 +1593,8 @@ mod tests {
     }
 
     /// Four 800 g cans and one 28 oz can in the recipes; 28 oz and 800 g cans
-    /// on the shelf. They are one size, and 5.03 of it is five cans.
+    /// on the shelf. They cluster as one size, and 5.0313 of a 28 oz can rounds
+    /// up to six cans under the no-silent-underbuy policy (`checkout >= used`).
     #[test]
     fn tomatoes_cluster_near_sizes_and_buy_whole_cans() {
         let needs = || {
@@ -1632,11 +1636,12 @@ mod tests {
         assert_eq!(can.package_price, Some(2.5));
         assert_eq!(can.other_sizes, vec![amt(14.5, "oz")]);
         assert!((can.basis_per_package - 793.786).abs() < 1e-3);
-        assert_eq!(packages_to_buy(&g), 5.0);
+        assert_eq!(packages_to_buy(&g), 6.0);
 
-        // Consumption is 5.03 cans' worth; the till charges five cans.
+        // Consumption is 5.0313 cans' worth; whole-package till charges six cans
+        // so checkout never silently underbuys or drops below used cost.
         assert!(close(g.estimated_cost, 5.0313 * 2.5));
-        assert_eq!(g.checkout_cost, Some(12.5));
+        assert_eq!(g.checkout_cost, Some(15.0));
 
         let shown_in = presentation(&g);
         assert_eq!(shown_in.family, WQuantityFamily::Weight);
@@ -1647,13 +1652,14 @@ mod tests {
             "4 kg"
         );
 
-        // Two cans in the pantry: the shortfall is three cans, not 3.03.
+        // Two cans in the pantry: the shortfall is 3.0313 cans -> buy 4 cans
+        // under the explicit no-silent-underbuy policy.
         let mut stocked = products();
         stocked[2].on_hand = vec![amt(2.0, "each")];
         let g = eval(group("tomatoes", false, needs(), stocked));
         assert_eq!(g.status, WAvailabilityStatus::Short);
-        assert_eq!(packages_to_buy(&g), 3.0);
-        assert_eq!(g.checkout_cost, Some(7.5));
+        assert_eq!(packages_to_buy(&g), 4.0);
+        assert_eq!(g.checkout_cost, Some(10.0));
     }
 
     /// 3.6 cans of chickpeas is four cans at the till. The title says nothing

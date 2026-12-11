@@ -21,6 +21,21 @@ export const rowWarningLabels = {
     explanation:
       "The sub-recipe's declared yield unit can't convert to the unit written on this line.",
   },
+  subrecipe_raw_weight_fallback: {
+    label: "Raw input weight fallback",
+    explanation:
+      "The sub-recipe has no declared cooked weight yield, so weight sums raw inputs before reduction or evaporation.",
+  },
+  drained_weight_mismatch: {
+    label: "Drained weight unadjusted",
+    explanation:
+      "This line specifies a drained canned or jarred weight without a retained fraction; nutrition may include discarded liquid.",
+  },
+  salt_density_mismatch: {
+    label: "Salt grind density mismatch",
+    explanation:
+      "This volume-measured salt names a different crystal grind than the linked salt ingredient.",
+  },
   suspicious_unit_conversion: {
     label: "Suspicious unit conversion",
     explanation:

@@ -22,7 +22,9 @@ import {
   buildShoppingRows,
   findSubRecipeDecisionNodesForContribution,
   groupShoppingDecisionNodes,
+  isAssumedTapWater,
   isDecisionNodeOptionActive,
+  partitionShoppingRows,
   shoppingRowsToText,
   siblingSubRecipeLinePaths,
 } from "./shopping-model";
@@ -583,5 +585,43 @@ describe("shopping decision helpers", () => {
     ]);
     expect(match?.via.recipeId).toBe(gmId);
     expect(match?.nodes.map((n) => n.linePath)).toEqual(["sauce/gm"]);
+  });
+});
+
+describe("isAssumedTapWater", () => {
+  it("treats tap water as assumed on hand while keeping solid ice on the buy list", () => {
+    const rows = buildShoppingRows(
+      [
+        item({
+          ingredientId: "ING-WTR1",
+          name: "water",
+          haveValue: null,
+          shortfall: 2000,
+          status: "missing",
+          covered: false,
+          availabilitySource: null,
+          membership: "buy",
+        }),
+        item({
+          ingredientId: "ING-ICE1",
+          name: "ice",
+          haveValue: null,
+          shortfall: 3000,
+          status: "missing",
+          covered: false,
+          availabilitySource: null,
+          membership: "buy",
+        }),
+      ],
+      NONE,
+    );
+    const waterRow = rows.find((r) => r.item.name === "water")!;
+    const iceRow = rows.find((r) => r.item.name === "ice")!;
+    expect(isAssumedTapWater(waterRow)).toBe(true);
+    expect(isAssumedTapWater(iceRow)).toBe(false);
+
+    const partitioned = partitionShoppingRows(rows);
+    expect(partitioned.buyRows.map((r) => r.item.name)).toEqual(["ice"]);
+    expect(partitioned.onHandRows.map((r) => r.item.name)).toEqual(["water"]);
   });
 });

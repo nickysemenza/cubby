@@ -32,6 +32,7 @@ use tsify_next::Tsify;
 use wasm_bindgen::prelude::*;
 
 use crate::WAmount;
+use crate::quantity::effective_w_amounts_for_quantity;
 
 /// Non-failing metadata about *how* a line parsed (mirrors `ParseNotes`):
 /// parse fidelity, not costability. Booleans are always emitted (no skip) so the
@@ -155,7 +156,7 @@ impl WIngredient {
 
 impl From<Ingredient> for WIngredient {
     fn from(i: Ingredient) -> Self {
-        let effective_amounts = i.effective_measures().iter().map(WAmount::from).collect();
+        let effective_amounts = effective_w_amounts_for_quantity(Some(&i.quantity), &[]);
         // Exhaustive destructure so upstream field additions fail compilation.
         let Ingredient {
             parser_version,

@@ -63,6 +63,7 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
     serving: food.brandedFoodInfo?.serving ?? null,
     nutrients_per_100,
     ...(food_state ? { food_state } : {}),
+    ...(food.foodInfo.data_type ? { data_type: food.foodInfo.data_type } : {}),
   };
 };
 

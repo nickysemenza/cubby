@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use ingredient::unit::{Measure, MeasureKind};
+use ingredient::unit::Measure;
 use ingredient::{DensityQualifier, IngredientUsage, classify_usage, yield_ratio};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
@@ -28,6 +28,7 @@ use crate::decisions::{
     PrimaryLine, WDecisionSource, WLineOption, WRecipeDecisions, WSubRecipeDecisionMode,
     has_scoped_decisions, join_path, option_amounts_or_primary, resolve_line,
 };
+use crate::quantity::{canonical_w_amount, effective_w_amounts_for_quantity, resolve_quantity};
 use ingredient::Quantity;
 
 /// One flattened section-ingredient row. Sections carry no meaning here, so the
@@ -324,16 +325,10 @@ fn usable_yield(recipe_yield: &WAmount) -> bool {
 /// This is the single implementation of yield scaling. The tree UI reaches it
 /// through the [`recipe_yield_fraction`] export rather than approximating it.
 /// Resolve effective `WAmount`s for a row or yield-fraction input: structured
-/// v2 `quantity` (summing additive terms & multiplying `count * per_unit`) when
-/// measured, else flat `amounts`.
+/// v2 `quantity` (summing additive terms, multiplying `count * per_unit`, and
+/// folding compatible quantified `plus_extra`) when measured, else flat `amounts`.
 fn resolve_row_amounts(quantity: Option<&Quantity>, amounts: &[WAmount]) -> Vec<WAmount> {
-    if let Some(q) = quantity {
-        let eff = q.effective_measures();
-        if !eff.is_empty() {
-            return eff.iter().map(WAmount::from).collect();
-        }
-    }
-    amounts.to_vec()
+    effective_w_amounts_for_quantity(quantity, amounts)
 }
 
 #[cfg(test)]
@@ -466,16 +461,6 @@ fn scale_decision_options(
         .collect()
 }
 
-/// Pick the mass-first canonical amount, matching `ingredient::unit::canonical_amount`
-/// while preserving the authored `WAmount` unit spelling.
-fn canonical_w_amount(amounts: &[WAmount]) -> Option<WAmount> {
-    amounts
-        .iter()
-        .find(|amount| matches!(amount.to_measure().kind(), MeasureKind::Weight))
-        .or_else(|| amounts.first())
-        .cloned()
-}
-
 fn prepend(hop: &WNeedsVia, rest: Vec<WNeedsVia>) -> Vec<WNeedsVia> {
     let mut via = Vec::with_capacity(rest.len() + 1);
     via.push(hop.clone());
@@ -577,7 +562,11 @@ impl<'a> Expander<'a> {
                 decisions.get(&full_path).and_then(|d| d.excluded) == Some(false);
             let effective_optional = row.optional && !explicitly_included;
             let primary_amounts = resolve_row_amounts(row.quantity.as_ref(), &row.amounts);
-            let resolved_amounts = resolved.effective_w_amounts();
+            let resolved_qty = resolve_quantity(resolved.quantity.as_ref(), &resolved.amounts);
+            let resolved_amounts: Vec<WAmount> =
+                resolved_qty.primary.iter().map(WAmount::from).collect();
+            let resolved_extra_amounts: Vec<WAmount> =
+                resolved_qty.extra.iter().map(WAmount::from).collect();
 
             let should_emit_node = !row.options.is_empty()
                 || row.optional
@@ -727,8 +716,8 @@ impl<'a> Expander<'a> {
                         }
                     }
                     out.needs.push(PartialNeed {
-                        ingredient_id: resolved.target_id,
-                        name: resolved.name,
+                        ingredient_id: resolved.target_id.clone(),
+                        name: resolved.name.clone(),
                         amount: need_amount,
                         line_path: row.id.clone(),
                         active_option_index: resolved.active_option_index.unwrap_or(0),
@@ -736,8 +725,25 @@ impl<'a> Expander<'a> {
                         optional: effective_optional,
                         usage: Some(effective_usage),
                         density_qualifier: resolved.density_qualifier,
-                        alternate_options,
+                        alternate_options: alternate_options.clone(),
                     });
+                    // Cross-dimension quantified `plus_extra` (e.g. `"200 g flour, plus 2 tbsp"`):
+                    // emit an additional contribution so availability converts both through the
+                    // ingredient's density graph and sums them without double-counting.
+                    for extra_amt in &resolved_extra_amounts {
+                        out.needs.push(PartialNeed {
+                            ingredient_id: resolved.target_id.clone(),
+                            name: resolved.name.clone(),
+                            amount: Some(extra_amt.clone()),
+                            line_path: row.id.clone(),
+                            active_option_index: resolved.active_option_index.unwrap_or(0),
+                            via: Vec::new(),
+                            optional: effective_optional,
+                            usage: Some(effective_usage),
+                            density_qualifier: resolved.density_qualifier,
+                            alternate_options: alternate_options.clone(),
+                        });
+                    }
                 }
                 WRowKind::Recipe => {
                     if resolved.sub_recipe_mode == WSubRecipeDecisionMode::OnHand {

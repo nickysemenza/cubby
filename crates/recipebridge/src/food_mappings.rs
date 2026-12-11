@@ -101,6 +101,12 @@ pub struct WFoodInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "WFoodState | null"))]
     pub food_state: Option<WFoodState>,
+    /// USDA FDC dataset (`"sr_legacy_food"`, `"foundation_food"`,
+    /// `"survey_fndds_food"`, `"branded_food"`, …) used to rank canonical
+    /// nutrition sources across sibling products of an ingredient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
+    pub data_type: Option<String>,
 }
 
 /// A product as mapping synthesis sees it: stored mapping rows plus the data
@@ -315,41 +321,92 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
 /// `whole ↔ g` edge, and the graph keeps only the last one written. So
 /// `package` edges stay per-product for price and physical conversion, while
 /// `shared` edges are ingredient-level and always merged.
+/// Precedence rank for a product's canonical nutrition source across sibling
+/// products of the same ingredient:
+/// explicit package label (5) > USDA SR Legacy (4) > Foundation (3) >
+/// Survey FNDDS (2) > unlabelled non-branded reference food (1) > Branded (0).
+pub(crate) fn usda_food_rank(food: &WFoodInput) -> u8 {
+    match food.data_type.as_deref().map(str::trim) {
+        Some("sr_legacy_food") => 4,
+        Some("foundation_food") => 3,
+        Some("survey_fndds_food") => 2,
+        Some("branded_food") => 0,
+        _ => u8::from(food.serving.is_none()),
+    }
+}
+
 pub(crate) struct ProductPairs {
     /// Stored rows that mention a bare count (`each`/`whole`): the product's
     /// own package. Never food-derived — a USDA `1 whole = 50 g` portion
     /// describes the ingredient, and `serving_mapping` relabels bare counts —
     /// so the cross-product `large → whole` egg bridge stays in `shared`.
     pub package: Vec<(Measure, Measure)>,
-    /// Everything else: density, `cup = 120 g`, stored money edges, food
-    /// portions, and nutrition.
+    /// Physical unit/density/portion/serving/money edges (plus any manual
+    /// non-label, non-USDA nutrient rows): always merged across products.
     pub shared: Vec<(Measure, Measure)>,
+    /// Measured nutrition edges from this product's package label or USDA food.
+    /// Kept separate from `shared` so `ProductGraphs` selects ONE canonical
+    /// nutrition product per ingredient instead of last-write-wins blending.
+    pub nutrition: Vec<(Measure, Measure)>,
+    /// Label-inferred zero nutrition edges from this product's package label.
     pub inferred: Vec<(Measure, Measure)>,
+    /// Richness tier of `nutrition` / `inferred`: 4 = label nutrition,
+    /// 3 = SR Legacy, 2 = Foundation, 1 = Survey, 0 = Branded / unknown.
+    pub nutrition_tier: u8,
 }
 
 fn mentions_package_unit(pair: &(Measure, Measure)) -> bool {
     pair.0.unit().normalize() == Unit::Each || pair.1.unit().normalize() == Unit::Each
 }
 
+fn is_label_nutrition_mapping(mapping: &WUnitMapping) -> bool {
+    mapping.source.as_deref() == Some("label nutrition")
+}
+
 pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> ProductPairs {
-    let (inferred, measured): (Vec<_>, Vec<_>) =
-        product.unit_mappings.iter().partition(|mapping| {
-            matches!(
-                mapping.source_metadata,
-                Some(WSourceMetadata::Product {
-                    inferred_zero: true,
-                    ..
-                })
-            )
-        });
-    let inferred = inferred.into_iter().map(WUnitMapping::to_pair).collect();
-    let (package, mut shared): (Vec<_>, Vec<_>) = measured
-        .into_iter()
-        .map(WUnitMapping::to_pair)
-        .partition(mentions_package_unit);
-    if let Some(food) = product.food.as_ref() {
-        shared.extend(mappings_from_food(food).iter().map(WUnitMapping::to_pair));
+    let mut inferred = Vec::new();
+    let mut label_nutrition = Vec::new();
+    let mut package = Vec::new();
+    let mut shared = Vec::new();
+
+    for mapping in &product.unit_mappings {
+        if matches!(
+            mapping.source_metadata,
+            Some(WSourceMetadata::Product {
+                inferred_zero: true,
+                ..
+            })
+        ) {
+            inferred.push(mapping.to_pair());
+            continue;
+        }
+        if is_label_nutrition_mapping(mapping) {
+            label_nutrition.push(mapping.to_pair());
+            continue;
+        }
+        let pair = mapping.to_pair();
+        if mentions_package_unit(&pair) {
+            package.push(pair);
+        } else {
+            shared.push(pair);
+        }
     }
+
+    let mut usda_nutrition = Vec::new();
+    if let Some(food) = product.food.as_ref() {
+        for p in &food.portions {
+            shared.push(portion_mapping(p, food.fdc_id).to_pair());
+        }
+        if let Some(serving) = food
+            .serving
+            .as_ref()
+            .and_then(|s| serving_mapping(food.fdc_id, s))
+        {
+            shared.push(serving.to_pair());
+        }
+        usda_nutrition.extend(nutrition_mappings(food).map(|m| m.to_pair()));
+    }
+
     // Meal food calculation adds the package label's explicit serving weight
     // to `unit_mappings`. USDA serving synthesis happens above, after ordinary
     // stored rows, so repeat this specifically-marked edge last: label serving
@@ -361,10 +418,23 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             .filter(|mapping| mapping.source.as_deref() == Some("label serving"))
             .map(WUnitMapping::to_pair),
     );
+
+    let has_label = !label_nutrition.is_empty() || !inferred.is_empty();
+    let (nutrition, nutrition_tier) = if has_label {
+        (label_nutrition, 5)
+    } else if !usda_nutrition.is_empty() {
+        let tier = product.food.as_ref().map_or(0, usda_food_rank);
+        (usda_nutrition, tier)
+    } else {
+        (Vec::new(), 0)
+    };
+
     ProductPairs {
         package,
         shared,
+        nutrition,
         inferred,
+        nutrition_tier,
     }
 }
 
@@ -605,6 +675,7 @@ mod tests {
                 }),
                 nutrients_per_100: vec![],
                 food_state: None,
+                data_type: None,
             }),
         }
     }
@@ -714,6 +785,7 @@ mod tests {
                 amount: 5.42,
             }],
             food_state: None,
+            data_type: None,
         }
     }
 
@@ -830,6 +902,7 @@ mod tests {
                     },
                 ],
                 food_state: None,
+                data_type: None,
             }),
         };
         let mappings = product_mappings(&product);
@@ -869,6 +942,7 @@ mod tests {
             serving: None,
             nutrients_per_100: vec![],
             food_state: None,
+            data_type: None,
         }
     }
 

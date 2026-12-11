@@ -31,6 +31,10 @@ import {
 } from "~/server/ai/policy/features";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
+  areIncompatibleIngredientForms,
+  isSafeIngredientAlias,
+} from "~/server/domains/ingredient/repo/alias-guard";
+import {
   appendIngredientAliasIfSafe,
   findOrCreateIngredient,
 } from "~/server/domains/ingredient/repo/crud";
@@ -814,6 +818,12 @@ async function resolveStage2HybridMerge(
     const seen = new Set<string>();
     for (const candidate of lexicalByQuery.get(spec.creationName) ?? []) {
       if (seen.has(candidate.id)) continue;
+      if (
+        areIncompatibleIngredientForms(spec.surfaceName, candidate.name) ||
+        areIncompatibleIngredientForms(spec.creationName, candidate.name)
+      ) {
+        continue;
+      }
       seen.add(candidate.id);
       merged.push(candidate);
       if (merged.length >= MAX_MERGE_CANDIDATES) break;
@@ -823,6 +833,12 @@ async function resolveStage2HybridMerge(
       if (seen.has(id)) continue;
       const candidate = hydratedSemantic.get(id);
       if (!candidate) continue;
+      if (
+        areIncompatibleIngredientForms(spec.surfaceName, candidate.name) ||
+        areIncompatibleIngredientForms(spec.creationName, candidate.name)
+      ) {
+        continue;
+      }
       seen.add(id);
       merged.push(candidate);
     }
@@ -877,7 +893,8 @@ async function resolveStage2HybridMerge(
     if (
       spec.surfaceName.length > 0 &&
       !alreadyKnown &&
-      !isPipeTableMetadata(spec.surfaceName)
+      !isPipeTableMetadata(spec.surfaceName) &&
+      isSafeIngredientAlias(spec.surfaceName, chosen.name)
     ) {
       aliasesToAppend.push({
         ingredientId: chosen.id,

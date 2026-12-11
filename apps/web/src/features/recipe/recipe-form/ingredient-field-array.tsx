@@ -11,6 +11,7 @@ import { PickerField } from "~/entity/forms/picker-field";
 import { Picker } from "~/entity/picker/picker";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
+import { NumberInput } from "~/ui/forms/number-input";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { Button } from "~/ui/primitives/button";
@@ -420,11 +421,17 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
     name: `sections.${sectionIndex}.ingredients`,
   });
 
-  // Rows whose "to" (upper-bound) input the user revealed this session, keyed by
-  // the stable field id. A row also shows it whenever a range value is present.
+  // Rows whose "to" (upper-bound) or retained-% inputs the user revealed this
+  // session, keyed by the stable field id. A row also shows them whenever a
+  // value is already set.
   const [revealedUpper, setRevealedUpper] = useState<Set<string>>(new Set());
   const revealUpper = (id: string) =>
     setRevealedUpper((prev) => new Set(prev).add(id));
+  const [revealedRetention, setRevealedRetention] = useState<Set<string>>(
+    new Set(),
+  );
+  const revealRetention = (id: string) =>
+    setRevealedRetention((prev) => new Set(prev).add(id));
 
   const appendRow = () => append(newRow("ingredient"));
 
@@ -448,6 +455,8 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
             // the grid drops the upper column.
             const showUpper =
               row.amounts[0]?.upperValue != null || revealedUpper.has(field.id);
+            const showRetention =
+              row.retainedFraction != null || revealedRetention.has(field.id);
 
             return (
               <div key={field.id} className="py-2">
@@ -591,6 +600,13 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           Add upper amount (range)
                         </DropdownMenuItem>
                       )}
+                      {!showRetention && (
+                        <DropdownMenuItem
+                          onClick={() => revealRetention(field.id)}
+                        >
+                          Set retained % (eaten share)
+                        </DropdownMenuItem>
+                      )}
                       {linked?.id && (
                         <DropdownMenuItem
                           onClick={() =>
@@ -652,6 +668,61 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                     </div>
                   );
                 })}
+
+                {showRetention && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <label
+                      htmlFor={`retained-pct-${field.id}`}
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Retained</span>
+                    </label>
+                    <NumberInput
+                      id={`retained-pct-${field.id}`}
+                      size="xs"
+                      min={1}
+                      max={100}
+                      step={1}
+                      endAdornment="%"
+                      aria-label="Retained percent (eaten share)"
+                      placeholder="60"
+                      className="w-20"
+                      value={
+                        row.retainedFraction != null
+                          ? Math.round(row.retainedFraction * 1000) / 10
+                          : null
+                      }
+                      onValueChange={(pct) => {
+                        if (pct == null) {
+                          form.setValue(`${path}.retainedFraction`, null);
+                          return;
+                        }
+                        if (Number.isFinite(pct) && pct > 0 && pct <= 100) {
+                          form.setValue(
+                            `${path}.retainedFraction`,
+                            Math.round(pct * 100) / 10000,
+                          );
+                        }
+                      }}
+                    />
+                    <span>eaten (shopping &amp; cost stay 100%)</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        form.setValue(`${path}.retainedFraction`, null);
+                        setRevealedRetention((prev) => {
+                          const next = new Set(prev);
+                          next.delete(field.id);
+                          return next;
+                        });
+                      }}
+                    >
+                      Clear
+                    </Button>
+                  </div>
+                )}
 
                 {row.optional && (
                   <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">

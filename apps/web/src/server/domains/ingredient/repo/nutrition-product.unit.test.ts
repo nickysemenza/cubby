@@ -110,6 +110,54 @@ describe("selectNutritionProduct", () => {
 
     expect(selected?.id).toBe(labelWithPrice.id);
   });
+
+  it("prefers USDA SR Legacy over Branded regardless of product order (matches Rust ProductGraphs)", () => {
+    const branded = mock(rawProductWithMappingsAndFood, {
+      seed: 10,
+      overrides: {
+        id: testShortcode("product", "PRD-BRND"),
+        price: 4.74,
+        externalIds: [],
+        food: mock(foodSummary, {
+          seed: 11,
+          overrides: {
+            foodInfo: {
+              description: "Organic White Rice",
+              data_type: "branded_food",
+            },
+            nutritionInfo: {
+              nutrientSummary: [],
+              nutrientsPer100: { "208": 356 },
+            },
+          },
+        }),
+      },
+    });
+    const srLegacy = mock(rawProductWithMappingsAndFood, {
+      seed: 12,
+      overrides: {
+        id: testShortcode("product", "PRD-SRLG"),
+        price: 5.14,
+        externalIds: [],
+        food: mock(foodSummary, {
+          seed: 13,
+          overrides: {
+            foodInfo: {
+              description: "Rice, white, long-grain, raw",
+              data_type: "sr_legacy_food",
+            },
+            nutritionInfo: {
+              nutrientSummary: [],
+              nutrientsPer100: { "208": 365 },
+            },
+          },
+        }),
+      },
+    });
+
+    expect(selectNutritionProduct([branded, srLegacy])?.id).toBe(srLegacy.id);
+    expect(selectNutritionProduct([srLegacy, branded])?.id).toBe(srLegacy.id);
+  });
 });
 
 describe("buildIngredientNutritionProduct", () => {
