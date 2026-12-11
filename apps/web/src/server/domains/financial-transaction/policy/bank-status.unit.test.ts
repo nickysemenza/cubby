@@ -1,7 +1,7 @@
 import type { FinancialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { describe, expect, it } from "vitest";
 
-import { fillBankPostedDate, promoteBankStatus } from "./bank-status";
+import { promoteBankStatus, resolveBankPostedDate } from "./bank-status";
 
 describe("promoteBankStatus", () => {
   const progression = ["expected", "observed", "pending", "posted"] as const;
@@ -39,17 +39,85 @@ describe("promoteBankStatus", () => {
   );
 });
 
-describe("fillBankPostedDate", () => {
-  const date = "2026-03-10";
+describe("resolveBankPostedDate", () => {
+  const pendingDate = "2026-03-10";
+  const postedDate = "2026-03-12";
 
-  it("fills a missing posted date only when the transaction is posted", () => {
-    expect(fillBankPostedDate("posted", null, date)).toBe(date);
-    expect(fillBankPostedDate("pending", null, date)).toBeNull();
-    expect(fillBankPostedDate("void", null, date)).toBeNull();
+  it("replaces a stale pending-era postedDate when promoting to posted", () => {
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "pending",
+        incomingStatus: "posted",
+        currentPostedDate: pendingDate,
+        incomingPostedDate: postedDate,
+      }),
+    ).toBe(postedDate);
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "pending",
+        incomingStatus: "posted",
+        currentPostedDate: pendingDate,
+        incomingPostedDate: postedDate,
+        preferCurrentOnEqual: true,
+      }),
+    ).toBe(postedDate);
   });
 
-  it("keeps an existing date and leaves missing evidence alone", () => {
-    expect(fillBankPostedDate("posted", date, "2026-03-11")).toBe(date);
-    expect(fillBankPostedDate("posted", null, null)).toBeNull();
+  it("never lets a pending or null-status observation overwrite a posted date", () => {
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "posted",
+        incomingStatus: "pending",
+        currentPostedDate: postedDate,
+        incomingPostedDate: pendingDate,
+      }),
+    ).toBe(postedDate);
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "posted",
+        incomingStatus: null,
+        currentPostedDate: postedDate,
+        incomingPostedDate: pendingDate,
+      }),
+    ).toBe(postedDate);
+  });
+
+  it("accepts a bank-corrected postedDate on refresh, while keeping keeper date on equal merge", () => {
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "posted",
+        incomingStatus: "posted",
+        currentPostedDate: pendingDate,
+        incomingPostedDate: postedDate,
+      }),
+    ).toBe(postedDate);
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "posted",
+        incomingStatus: "posted",
+        currentPostedDate: pendingDate,
+        incomingPostedDate: postedDate,
+        preferCurrentOnEqual: true,
+      }),
+    ).toBe(pendingDate);
+  });
+
+  it("records a statement postedDate on non-posted observations and preserves void", () => {
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "observed",
+        incomingStatus: null,
+        currentPostedDate: null,
+        incomingPostedDate: postedDate,
+      }),
+    ).toBe(postedDate);
+    expect(
+      resolveBankPostedDate({
+        currentStatus: "void",
+        incomingStatus: "posted",
+        currentPostedDate: null,
+        incomingPostedDate: postedDate,
+      }),
+    ).toBeNull();
   });
 });

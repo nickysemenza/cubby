@@ -83,8 +83,8 @@ import {
   needsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
 import {
-  fillBankPostedDate,
   promoteBankStatus,
+  resolveBankPostedDate,
 } from "~/server/domains/financial-transaction/policy/bank-status";
 import {
   computeBipartiteCopyMatches,
@@ -2231,11 +2231,12 @@ async function refreshAcceptedBankTransaction(
     acceptedTx.status,
     record.providerStatus,
   );
-  const nextPostedDate = fillBankPostedDate(
-    nextStatus,
-    acceptedTx.postedDate,
-    dateKind === "posted" ? record.statementDate : null,
-  );
+  const nextPostedDate = resolveBankPostedDate({
+    currentStatus: acceptedTx.status,
+    incomingStatus: record.providerStatus,
+    currentPostedDate: acceptedTx.postedDate,
+    incomingPostedDate: dateKind === "posted" ? record.statementDate : null,
+  });
   const nextTransactionDate =
     dateKind === "transaction"
       ? record.statementDate
@@ -2973,7 +2974,7 @@ async function upgradeAttachedBooking(
     actor: ActorContext;
     observationDescription?: string;
   } & AttachUpgrade,
-): Promise<void> {
+): Promise<{ promotedToPosted: boolean }> {
   const { record, targetTxId } = input;
   const q = repositoryQueries(tx);
   const [target] = await q
@@ -2998,13 +2999,15 @@ async function upgradeAttachedBooking(
       ),
     )
     .limit(1);
-  if (!target) return;
+  if (!target) return { promotedToPosted: false };
   const status = promoteBankStatus(target.status, record.providerStatus);
-  const postedDate = fillBankPostedDate(
-    status,
-    target.postedDate,
-    input.dateKind === "posted" ? record.statementDate : null,
-  );
+  const postedDate = resolveBankPostedDate({
+    currentStatus: target.status,
+    incomingStatus: record.providerStatus,
+    currentPostedDate: target.postedDate,
+    incomingPostedDate:
+      input.dateKind === "posted" ? record.statementDate : null,
+  });
   const patch: Partial<
     Pick<
       FinancialTransactionRow,
@@ -3054,7 +3057,7 @@ async function upgradeAttachedBooking(
     "rawDescription",
     "sourceCategory",
   ]);
-  if (!changes) return;
+  if (!changes) return { promotedToPosted: false };
   const [updated] = await q
     .update(financialTransaction)
     .set({ ...patch, updatedAt: new Date() })
@@ -3076,9 +3079,9 @@ async function upgradeAttachedBooking(
       updated,
     );
   }
-  if (target.status !== "posted" && status === "posted") {
-    await snapAllocatedForeignPurchasesAfterCommit(tx, targetTxId);
-  }
+  return {
+    promotedToPosted: target.status !== "posted" && status === "posted",
+  };
 }
 
 /** Links the record to an existing transaction and converges it downstream. */
@@ -3142,7 +3145,7 @@ async function attachBankRecord(
       ? [dismissOpenNeedsYou(tx, owner.id, pageCache)]
       : []),
   ]);
-  await upgradeAttachedBooking(tx, {
+  const { promotedToPosted } = await upgradeAttachedBooking(tx, {
     record,
     owner,
     resolvedAccount,
@@ -3188,6 +3191,9 @@ async function attachBankRecord(
     .limit(1);
   if (attachedTx) {
     await runDownstreamConvergence(tx, attachedTx, actor, input.skipDownstream);
+  }
+  if (promotedToPosted) {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, targetTxId);
   }
 
   return {
@@ -5171,11 +5177,13 @@ export async function mergeTwinFinancialTransactions(
     const enrichedKeeper = {
       status,
       transactionDate: keeper.transactionDate ?? loser.transactionDate,
-      postedDate: fillBankPostedDate(
-        status,
-        keeper.postedDate,
-        loser.postedDate,
-      ),
+      postedDate: resolveBankPostedDate({
+        currentStatus: keeper.status,
+        incomingStatus: loser.status,
+        currentPostedDate: keeper.postedDate,
+        incomingPostedDate: loser.postedDate,
+        preferCurrentOnEqual: true,
+      }),
       merchant: keeper.merchant ?? loser.merchant,
       rawDescription: keeper.rawDescription ?? loser.rawDescription,
       sourceCategory: keeper.sourceCategory ?? loser.sourceCategory,
@@ -5277,8 +5285,8 @@ export async function mergeTwinFinancialTransactions(
     ]);
 
     const promotedToPosted = keeper.status !== "posted" && status === "posted";
-    if (promotedToPosted) {
-      await runDownstreamConvergence(tx, keeper, actor, options.skipDownstream);
+    if (promotedToPosted && !options.skipDownstream) {
+      await runDownstreamConvergence(tx, keeper, actor, false);
       await snapForeignPurchasesFxAfterCommit(
         tx,
         [...keeperAllocs, ...loserAllocs].map(

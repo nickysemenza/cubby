@@ -18,10 +18,30 @@ export function promoteBankStatus(
     : current;
 }
 
-export function fillBankPostedDate(
-  status: FinancialTransactionStatus,
-  current: string | null,
-  incoming: string | null,
-): string | null {
-  return status === "posted" ? (current ?? incoming) : current;
+export function resolveBankPostedDate(input: {
+  currentStatus: FinancialTransactionStatus;
+  incomingStatus: FinancialTransactionStatus | null | undefined;
+  currentPostedDate: string | null;
+  incomingPostedDate: string | null;
+  preferCurrentOnEqual?: boolean;
+}): string | null {
+  const {
+    currentStatus,
+    incomingStatus,
+    currentPostedDate,
+    incomingPostedDate,
+    preferCurrentOnEqual = false,
+  } = input;
+  if (incomingPostedDate === null || currentStatus === "void")
+    return currentPostedDate;
+  if (currentStatus === "posted") {
+    if (incomingStatus !== "posted") return currentPostedDate;
+    return preferCurrentOnEqual
+      ? (currentPostedDate ?? incomingPostedDate)
+      : incomingPostedDate;
+  }
+  if (incomingStatus === "posted") return incomingPostedDate;
+  return preferCurrentOnEqual
+    ? (currentPostedDate ?? incomingPostedDate)
+    : incomingPostedDate;
 }
