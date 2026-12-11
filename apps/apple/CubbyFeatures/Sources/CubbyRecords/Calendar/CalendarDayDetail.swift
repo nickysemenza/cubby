@@ -64,23 +64,15 @@ struct CalendarDayContent: View {
         #endif
     }
 
+    /// The bar already names the day, so the header is its facts: "Today · 310 kcal · 7 open tasks".
+    @ViewBuilder
     private func header(summary: CalendarDay, today: EpochDay) -> some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Text(CalendarStyle.longDay(day))
-                .font(.cubbyHeadline)
-                .foregroundStyle(CubbyTokens.foreground)
-                .accessibilityAddTraits(.isHeader)
-            if day == today {
-                Text("Today").font(.subheadline).foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-            let facts = dayFacts(summary)
-            if !facts.isEmpty {
-                Text(facts.joined(separator: " · "))
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
+        let facts = (day == today ? ["Today"] : []) + dayFacts(summary)
+        if !facts.isEmpty {
+            Text(facts.joined(separator: " · "))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
-        .accessibilityElement(children: .combine)
     }
 
     private func dayFacts(_ summary: CalendarDay) -> [String] {
