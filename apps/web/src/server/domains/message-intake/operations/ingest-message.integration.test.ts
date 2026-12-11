@@ -499,6 +499,66 @@ describe("imports.ingestMessage", () => {
     expect(booked.map((row) => row.id)).toEqual([charge.id]);
   });
 
+  it("logs one Meal for a receipt link texted on two days", async () => {
+    const who = await member();
+    const link = "https://www.toasttab.com/receipts/synthetic-token-4/again";
+    // The restaurant re-sends the receipt the next day, worded differently.
+    for (const [content, receivedAt] of [
+      [`Receipt: ${link}`, "2026-07-15T16:00:00-07:00"],
+      [
+        `Your tip was added. Updated receipt: ${link}`,
+        "2026-07-16T09:00:00-07:00",
+      ],
+    ] as const) {
+      const result = await ingestMessage(
+        ctx.db,
+        who,
+        message(content, { receivedAt }),
+        deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+      );
+      expect(result.status).toBe("recorded");
+    }
+    expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
+    expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
+  });
+
+  it("asks the model when the page reading does not add up", async () => {
+    const who = await member();
+    const page = TOAST_PAGE.replaceAll("$38.26", "$39.26");
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message("Receipt: https://www.toasttab.com/receipts/synthetic-token-5"),
+      deps({
+        fetchPage: fetchPage(page),
+        extractors: {
+          toast: async () => ({
+            restaurantName: "Synthetic Noodle House",
+            streetAddress: null,
+            orderDate: "2026-07-15",
+            orderTime: "12:15",
+            checkNumber: "42",
+            diningOption: "dine_in",
+            lines: [
+              { title: "Synthetic Dumplings", amount: 14, quantity: 2 },
+              { title: "Synthetic Noodle Bowl", amount: 16.5, quantity: null },
+            ],
+            tax: 2.76,
+            tip: 6,
+            fees: [],
+            discounts: [],
+            grandTotal: 39.26,
+            payments: [],
+            cardSlip: null,
+          }),
+        },
+      }),
+    );
+    expect(result.status).toBe("recorded");
+    const [row] = await receipts();
+    expect(row?.parserStage).toBe("llm");
+  });
+
   it("fails a Toast receipt whose totals do not conserve cents", async () => {
     const who = await member();
     const result = await ingestMessage(
