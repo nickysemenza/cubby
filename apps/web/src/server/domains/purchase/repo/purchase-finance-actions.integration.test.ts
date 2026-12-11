@@ -9,7 +9,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE } from "~/server/ai/policy/features";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense } from "~/server/db/schema";
+import { expense, expenseAttribution } from "~/server/db/schema";
 import { expenseLineRoleClassifier } from "~/server/domains/expense/service/expense-line-role";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import {
@@ -515,6 +515,21 @@ describe("split and attach checks against the ledger", () => {
       if (!decided.split) throw new Error("expected a split body");
       const result = await splitExpense(ctx.db, decided.split, ctx.actor);
       expect(result.items).toHaveLength(2);
+      // The parts inherit live copies; the original's own share goes with it.
+      const shares = await unwrapDb(ctx.db)
+        .select({
+          expenseId: expenseAttribution.expenseId,
+          deletedAt: expenseAttribution.deletedAt,
+        })
+        .from(expenseAttribution);
+      expect(shares.filter((share) => share.expenseId === source.id)).toEqual([
+        { expenseId: source.id, deletedAt: expect.any(Date) },
+      ]);
+      expect(
+        shares.filter(
+          (share) => share.expenseId !== source.id && share.deletedAt === null,
+        ),
+      ).toHaveLength(2);
     });
   });
 });

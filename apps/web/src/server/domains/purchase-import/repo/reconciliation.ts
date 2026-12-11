@@ -67,6 +67,7 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
+import { removeExpenseChildren } from "~/server/domains/expense/repo/remove-children";
 import { allocationDollars } from "~/server/domains/financial-transaction/repo/allocation-money";
 import {
   createPurchaseEventRecord,
@@ -1788,6 +1789,7 @@ async function applySourceOrderReconciliation(
       .update(expense)
       .set({ deletedAt: removalNow, updatedAt: removalNow })
       .where(inArray(expense.id, parsedRemoved));
+    await removeExpenseChildren(tx, parsedRemoved);
     for (const removedId of parsedRemoved) {
       await logAuditEntry(tx, actor, {
         entityKind: "expense",

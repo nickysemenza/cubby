@@ -64,6 +64,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { readExactOrderLinkCandidates } from "~/server/domains/email/repo/email-purchase-links";
 import { reconcileEmail } from "~/server/domains/email/repo/reconcile-email";
+import { removeExpenseChildren } from "~/server/domains/expense/repo/remove-children";
 import {
   financialAccountPurchaser,
   soleCardAccess,
@@ -2139,6 +2140,9 @@ async function softDeleteEntityRows(
 ): Promise<void> {
   if (ids.length === 0) return;
   const q = repositoryQueries(tx);
+  if (entityKind === "expense")
+    // SAFETY: every "expense" caller passes Expense row ids.
+    await removeExpenseChildren(tx, ids as readonly ExpenseId[]);
   if (mergedIntoId) {
     await q
       .update(entityIdentity)

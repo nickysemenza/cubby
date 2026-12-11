@@ -168,6 +168,27 @@ const removeRows = async (
     );
 };
 
+/**
+ * Remove the rows each child edge holds for `ids`, in the given order. Leaves
+ * the parents, their audit entries and image reaping to the caller.
+ */
+export const removeChildRows = async (
+  tx: DrizzleTransaction,
+  children: readonly ChildCascade[],
+  ids: readonly string[],
+  at: Date,
+): Promise<void> => {
+  for (const child of children) {
+    const parent = parentMatches(child.parentColumns, ids);
+    const where = (child.where && and(parent, child.where)) ?? parent;
+    if (child.mode === "hard") {
+      await removeRows(tx, { table: child.table, where, mode: "hard" }, at);
+    } else {
+      await removeRows(tx, { table: child.table, where, mode: "soft" }, at);
+    }
+  }
+};
+
 const cascadingImageRowsSchema = z.array(
   z.object({ imageId: imageIdSchema.nullable() }),
 );
@@ -301,15 +322,7 @@ export const removeEntity = async <E extends RemovableEntity>(
     const cascadingImageIds = await collectCascadingImageIds(tx, children, ids);
 
     const now = new Date();
-    for (const child of children) {
-      const parent = parentMatches(child.parentColumns, ids);
-      const where = (child.where && and(parent, child.where)) ?? parent;
-      if (child.mode === "hard") {
-        await removeRows(tx, { table: child.table, where, mode: "hard" }, now);
-      } else {
-        await removeRows(tx, { table: child.table, where, mode: "soft" }, now);
-      }
-    }
+    await removeChildRows(tx, children, ids, now);
 
     const table: ShortcodeTable = SHORTCODE_TABLE[entity];
     const where = inArray(table.id, [...ids]);

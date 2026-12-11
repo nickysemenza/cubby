@@ -443,8 +443,14 @@ export async function decideStatement(
             .limit(1)
         : [];
     const values: Partial<typeof financialTransaction.$inferInsert> = {};
+    // Re-attaching a revision to the transaction its occurrence already
+    // accepted makes `source` the target itself; the amount to copy is then
+    // the revised observation's, not the stale one already stored.
     if (source && fields.includes("amount"))
-      values.amount = attachedExisting ? observation.amount : source.amount;
+      values.amount =
+        attachedExisting || id === targetId
+          ? observation.amount
+          : source.amount;
     if (source && fields.includes("status")) {
       const currentStatus = target?.status ?? source.status;
       const incomingStatus = attachedExisting

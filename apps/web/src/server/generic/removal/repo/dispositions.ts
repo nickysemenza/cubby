@@ -66,6 +66,7 @@ import {
 import type { RemovableEntity } from "~/server/generic/removal/repo/core";
 import {
   type ChildCascade,
+  removeChildRows,
   removeEntity,
 } from "~/server/generic/removal/repo/entity";
 import {
@@ -272,6 +273,60 @@ const detach = async (
     );
 };
 
+/** The child removal a `soft-delete` or `hard-delete` edge declares. */
+const childCascade = (edge: EdgePhysical): ChildCascade => {
+  const hard = edge.disposition.effect === "hard-delete" || !edge.softDeletable;
+  const link = parseLinkEdgeKey(edge.key);
+  return hard
+    ? {
+        table: edge.table,
+        parentColumns: [edge.column],
+        mode: "hard",
+        where: edge.scope,
+      }
+    : {
+        // SAFETY: `softDeletable` checked the `deletedAt` column.
+        table: edge.table as PgTable & { deletedAt: PgColumn },
+        parentColumns: [edge.column],
+        where: edge.scope,
+        auditKey:
+          edge.table === entityAttachment
+            ? "cascadedImages"
+            : link
+              ? `cascaded${upperFirst(link.kind)}Links`
+              : `cascaded${edge.key.split(".")[0]}`,
+      };
+};
+
+/**
+ * Remove the child rows an entity's declared `soft-delete` and `hard-delete`
+ * edges own, for parents a domain path soft-deletes itself instead of going
+ * through {@link deleteByPolicy} (a split, a lump merge, a reconcile rewrite).
+ * Without it those children outlive their parent: an `ExpenseAttribution` on
+ * a deleted Expense is a referential liveness violation. Blocks, detaches and
+ * the root row stay the caller's; joins the caller's transaction.
+ */
+export const removeDeclaredChildren = async <E extends RemovableEntity>(
+  db: Database | Tx,
+  args: { entity: E; policy: Policy; ids: readonly EntityId<E>[] },
+): Promise<void> => {
+  const { entity, policy, ids } = args;
+  if (ids.length === 0) return;
+  const own: ShortcodeTable = SHORTCODE_TABLE[entity];
+  const children = physicalEdges(entity, policy)
+    .filter(
+      (edge) =>
+        (edge.disposition.effect === "soft-delete" ||
+          edge.disposition.effect === "hard-delete") &&
+        edge.table !== own,
+    )
+    .map(childCascade);
+  if (children.length === 0) return;
+  await withTransactionOn(db, (tx) =>
+    removeChildRows(tx, children, ids, new Date()),
+  );
+};
+
 /**
  * Apply every non-root disposition: blocks, then detaches and overrides.
  * Returns the child removals, in policy order, for `removeEntity`.
@@ -315,30 +370,7 @@ const applyDispositions = async <E extends RemovableEntity>(
       case "hard-delete": {
         // A self-edge's rows are the removal set itself (`expand`).
         if (edge.table === own) break;
-        const hard =
-          edge.disposition.effect === "hard-delete" || !edge.softDeletable;
-        const link = parseLinkEdgeKey(edge.key);
-        children.push(
-          hard
-            ? {
-                table: edge.table,
-                parentColumns: [edge.column],
-                mode: "hard",
-                where: edge.scope,
-              }
-            : {
-                // SAFETY: `softDeletable` checked the `deletedAt` column.
-                table: edge.table as PgTable & { deletedAt: PgColumn },
-                parentColumns: [edge.column],
-                where: edge.scope,
-                auditKey:
-                  edge.table === entityAttachment
-                    ? "cascadedImages"
-                    : link
-                      ? `cascaded${upperFirst(link.kind)}Links`
-                      : `cascaded${edge.key.split(".")[0]}`,
-              },
-        );
+        children.push(childCascade(edge));
         break;
       }
       case "block":
