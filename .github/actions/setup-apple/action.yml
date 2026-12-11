@@ -99,19 +99,28 @@ runs:
     # rustup reads rust-toolchain.toml. Keep the real compiler installed before
     # fingerprinting, but defer target libraries and Cargo build caches to a miss.
     - name: Prepare Apple Rust compiler
+      id: rust-compiler
       shell: bash
       run: |
         rustup toolchain install --profile minimal --no-self-update
         rustc -vV
+        echo "hash=$(rustc -vV | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
+    # Hash committed FFI inputs plus Xcode and Rust toolchains directly so a
+    # warm FFI hit avoids running `cargo metadata` over the network (~13s).
+    # Cargo.lock pins every external crate and git dep revision; on a miss,
+    # ensure.ts still writes the full Cargo metadata `.fingerprint` marker.
     - name: Compute Apple FFI cache key
       id: fingerprint
       shell: bash
+      env:
+        TOOLCHAIN_HASH: ${{ steps.toolchain.outputs.hash }}
+        RUSTC_HASH: ${{ steps.rust-compiler.outputs.hash }}
+        FILES_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/**', 'crates/cubby-ffi/**', 'crates/cubby-media/**', 'crates/recipebridge/**', 'apps/apple/scripts/build-rust.sh', 'scripts/apple-ffi.ts', 'scripts/ensure.ts', 'scripts/rust-fingerprint.ts', 'scripts/lib/tree-digest.ts') }}
       run: |
         set -euo pipefail
-        fingerprint="$(node scripts/ensure.ts apple-ffi --fingerprint)"
-        echo "key=apple-ffi-output-v1-${RUNNER_OS}-${CUBBY_FFI_TARGETS//,/-}-${CUBBY_FFI_PROFILE}-${fingerprint}" >> "$GITHUB_OUTPUT"
-        echo "CUBBY_FFI_SETUP_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
+        digest="$(printf '%s\0%s\0%s\0%s\0%s' "$TOOLCHAIN_HASH" "$RUSTC_HASH" "$FILES_HASH" "$CUBBY_FFI_TARGETS" "$CUBBY_FFI_PROFILE" | shasum -a 256 | cut -d' ' -f1)"
+        echo "key=apple-ffi-output-v2-${RUNNER_OS}-${RUNNER_ARCH}-${CUBBY_FFI_TARGETS//,/-}-${CUBBY_FFI_PROFILE}-${digest}" >> "$GITHUB_OUTPUT"
 
     - name: Restore target-specific Apple FFI output
       id: ffi-cache
@@ -121,8 +130,8 @@ runs:
           # The target/profile fingerprint marker lives inside this directory.
           apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework
           apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
-        # Exact keys only: the marker inside the XCFramework must agree with
-        # the Rust, Xcode, target, and profile fingerprint before reuse.
+        # Exact keys only: the restored XCFramework carries the exact toolchain
+        # and source inputs hashed above.
         key: ${{ steps.fingerprint.outputs.key }}
 
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -172,10 +181,6 @@ runs:
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        if [[ "$(node scripts/ensure.ts apple-ffi --fingerprint)" != "$CUBBY_FFI_SETUP_FINGERPRINT" ]]; then
-          echo "::error::Rust setup changed the Apple FFI build fingerprint"
-          exit 1
-        fi
         if node --input-type=module -e 'import.meta.resolve("nx/bin/nx.js")' >/dev/null 2>&1; then
           node scripts/ensure.ts apple-ffi
         else
@@ -324,7 +329,7 @@ runs:
         path: ${{ steps.paths.outputs.value }}
         # Both host tests and simulator builds share this content-addressed CAS.
         # Only successful compiler cache entries cross runners.
-        key: xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple.ts') }}
+        key: xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-${{ hashFiles('apps/apple/project.yml', 'apps/apple/App/**', 'apps/apple/CubbyFeatures/**', '!apps/apple/CubbyFeatures/.build/**', 'apps/apple/CubbyKit/**', '!apps/apple/CubbyKit/.build/**') }}-${{ hashFiles('apps/apple/tooling/apple-check.sh', 'apps/apple/tooling/apple-build-check.ts', 'apps/apple/tooling/apple.ts') }}
         # Keep incomplete entries from earlier generations out of the restore.
         restore-keys: |
           xcode-apple-v9-${{ runner.os }}-${{ steps.toolchain.outputs.hash }}-${{ steps.packages.outputs.hash }}-
