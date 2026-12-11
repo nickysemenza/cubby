@@ -184,10 +184,16 @@ export const productCreateRequest = (input?: {
 export const projectCaptureRequest = (input?: {
   parentProjectId?: ProjectShortcode | null;
   date?: string;
+  /** The last day, for a project drawn across a range of days. */
+  endDate?: string;
 }): DialogRequest<"project"> => {
   const seed: MutableDraft<"project"> = {};
   if (input?.parentProjectId) seed.parentProjectId = input.parentProjectId;
-  if (input?.date) seed.dates = { start: input.date, end: null };
+  if (input?.date)
+    seed.dates = {
+      start: input.date,
+      end: input.endDate && input.endDate !== input.date ? input.endDate : null,
+    };
   return {
     entity: "project",
     operation: "create",

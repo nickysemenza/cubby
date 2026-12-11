@@ -18,7 +18,7 @@ const shiftDays = (date: string, days: number) => {
  * `weekStart`. Copies are plans appended to what is already there: eaters'
  * portions come across as planned, and nothing is logged or recounted.
  */
-export function CopyLastWeekButton({ weekStart }: { weekStart: string }) {
+export function useCopyLastWeek() {
   const copy = useActionMutation({
     mutationFn: () => meal.copyRange.mutationOptions(),
     success: ({ copied }) =>
@@ -27,24 +27,15 @@ export function CopyLastWeekButton({ weekStart }: { weekStart: string }) {
         : `Copied ${countLabel(copied, "meal")} from last week`,
     error: (error) => getErrorMessage(error) || "Failed to copy last week",
   });
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={copy.isPending}
-      onClick={() =>
-        copy.mutate({
-          from: shiftDays(weekStart, -7),
-          to: shiftDays(weekStart, -1),
-          targetFrom: weekStart,
-        })
-      }
-    >
-      <CopyIcon />
-      Copy last week
-    </Button>
-  );
+  return {
+    pending: copy.isPending,
+    copy: (weekStart: string) =>
+      copy.mutate({
+        from: shiftDays(weekStart, -7),
+        to: shiftDays(weekStart, -1),
+        targetFrom: weekStart,
+      }),
+  };
 }
 
 /** Copies one meal as a new plan on the same day. */
