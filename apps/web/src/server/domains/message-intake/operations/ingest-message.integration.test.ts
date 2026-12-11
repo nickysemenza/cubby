@@ -221,6 +221,61 @@ describe("imports.ingestMessage", () => {
     ).rejects.toThrow(/interactive shipment captures/u);
   });
 
+  it("attaches a trackingless text to the Shipment whose own evidence names its shipper", async () => {
+    const who = await member();
+    const tracked = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "sms_message",
+          externalKey: "synthetic-customs",
+          sender: "12345",
+          sentAt: { kind: "instant", value: "2026-07-14T21:00:00Z" },
+          capturedAt: "2026-07-14T21:00:00Z",
+          content: `UPS: ${TRACKING} from SYNTHETIC BROKER cleared customs and is on the way.`,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            ...incoming("customs"),
+            trackingNumber: TRACKING,
+            observations: [
+              {
+                ...incoming("customs").observations[0]!,
+                kind: "in_transit",
+                rawStatus: `UPS: ${TRACKING} from SYNTHETIC BROKER cleared customs and is on the way.`,
+                trackingNumber: TRACKING,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const code = tracked.shipmentIds[0]!;
+
+    const named = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: On the Way. Expect your SYNTHETIC BROKER package on 07/16/2026 between 10:15 AM and 12:15 PM. Reply STOP to cancel msgs",
+      ),
+      deps(),
+    );
+    expect(named.status).toBe("recorded");
+    expect(named.entityRefs).toContainEqual({ entity: "shipment", id: code });
+
+    const other = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: On the Way. Expect your SYNTHETIC BROK package on 07/16/2026 between 10:15 AM and 12:15 PM. Reply STOP to cancel msgs",
+      ),
+      deps(),
+    );
+    expect(other).toMatchObject({ status: "unmatched", candidates: [] });
+  });
+
   it("attaches a trackingless text only to its one matching Shipment", async () => {
     const who = await member();
     const seed = async (key: string, orderId: string) => {

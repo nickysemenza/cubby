@@ -1,0 +1,99 @@
+import { EventEmitter } from "node:events";
+
+import { fromPartial } from "@total-typescript/shoehorn";
+import type pg from "pg";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { tracePool } from "~/server/db/db-pg-tracing";
+import { derivedCaptureTables } from "~/server/db/derived-capture";
+import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
+
+const queryResult = (): pg.QueryResult => ({
+  command: "OK",
+  rowCount: 1,
+  oid: 0,
+  fields: [],
+  rows: [],
+});
+
+describe("derived capture", () => {
+  let queue: ReturnType<typeof captureBackgroundQueue>;
+
+  beforeEach(() => {
+    queue = captureBackgroundQueue();
+  });
+
+  afterEach(() => {
+    queue.restore();
+  });
+
+  it("wakes the drain for a write after a rollback restores capture", async () => {
+    let txStatus: "I" | "T" | "E" = "I";
+    const emitter = new EventEmitter();
+    const client = Object.assign(
+      emitter,
+      fromPartial<pg.PoolClient>({
+        getTransactionStatus: () => txStatus,
+        release: vi.fn(),
+        query: vi.fn(async (sqlText: string | pg.QueryConfig) => {
+          const text = typeof sqlText === "string" ? sqlText : sqlText.text;
+          if (/^\s*BEGIN\b/iu.test(text)) txStatus = "T";
+          else if (/^\s*(?:COMMIT|ROLLBACK(?!\s+TO))\b/iu.test(text))
+            txStatus = "I";
+          return queryResult();
+        }),
+      }),
+    );
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(async () => queryResult()),
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+    );
+
+    const conn = await pool.connect();
+    await conn.query("BEGIN");
+    await conn.query("SAVEPOINT sp1");
+    await conn.query("SELECT set_config('cubby.derived_capture', 'off', true)");
+    // Publish throws inside savepoint -> savepoint rolls back Postgres GUC to 'on'
+    await conn.query("ROLLBACK TO SAVEPOINT sp1");
+    // Subsequent write in the same outer transaction (proxy/Hyperdrive drops NOTICE)
+    await conn.query(`UPDATE "Project" SET name = 'after' WHERE id = $1`, [
+      "00000000-0000-0000-0000-000000000001",
+    ]);
+    await conn.query("COMMIT");
+
+    // A committed write to captured table "Project" must enqueue derived_drain.
+    expect(queue.messages).toContainEqual(
+      expect.objectContaining({ kind: "derived_drain" }),
+    );
+  });
+
+  it("watches the columns that pick a narrow input's rows", () => {
+    const tables = derivedCaptureTables();
+    expect(tables.get("MealFoodEntry")?.watched).toEqual(
+      expect.arrayContaining(["deletedAt", "mealId", "productId"]),
+    );
+    expect(tables.get("PhotoGroupProposal")?.watched).toEqual(
+      expect.arrayContaining(["productId", "state"]),
+    );
+  });
+
+  it("keeps link-table and path traversals on dependsOn", () => {
+    const byTarget = new Map(
+      entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+    );
+    expect(byTarget.get("product.price")?.dependsOn).toEqual([
+      expect.objectContaining({
+        through: expect.objectContaining({ table: "EntityLink" }),
+      }),
+    ]);
+    expect(
+      byTarget
+        .get("recipe.totals")
+        ?.dependsOn.every((dependency) => dependency.path?.length),
+    ).toBe(true);
+  });
+});

@@ -13,7 +13,6 @@ import { parseShortcodeFor, type ShortcodeFor } from "@cubby/shared";
 import {
   and,
   getTableColumns,
-  getTableName,
   inArray,
   type AnyColumn,
   type InferSelectModel,
@@ -45,7 +44,6 @@ import {
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 type PatchTable = PgTable & {
@@ -145,17 +143,6 @@ export async function patchEntityRows<T extends PatchTable>(
           changes: audit ?? undefined,
         })),
     );
-    if (writesColumns)
-      await requestDerivedForWrite(databaseForTransaction(tx), {
-        table: getTableName(table),
-        entity: definition.entity,
-        ids: [...written],
-        columns: Object.keys(values),
-        before: changes
-          .filter(({ row }) => written.has(row.id))
-          .map(({ row }) => row),
-        after: rows,
-      });
     if (fieldsPlan) {
       const database = databaseForTransaction(tx);
       for (const { row, audit } of changes)
@@ -269,13 +256,6 @@ export async function bulkPatchEntities<
       (key): key is Extract<keyof BulkRow<T>, string> =>
         Object.hasOwn(authored, key),
     );
-    if (fields.length)
-      await requestDerivedForWrite(database, {
-        table: getTableName(table),
-        entity: spec.entity,
-        ids,
-        columns: fields,
-      });
     for (const row of before)
       await settleFieldEdits(
         database,

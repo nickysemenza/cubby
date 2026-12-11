@@ -104,9 +104,9 @@ describe("entity kernel search projections", () => {
     expect(
       await getSearchDocumentEmbeddingText(ctx.db, "ingredient", entityId),
     ).toBeNull();
-    // Projection is the derived catch-up's work, scheduled after the write commits.
+    // Projection is the derived drain's work, woken after the write commits.
     expect(published).toContainEqual(
-      expect.objectContaining({ kind: "derived_catch_up" }),
+      expect.objectContaining({ kind: "derived_drain" }),
     );
     await drainDerivedRefreshFrontier(ctx.db);
     const first = await getSearchDocumentEmbeddingText(
@@ -124,14 +124,7 @@ describe("entity kernel search projections", () => {
       data: { name: "Projected turmeric" },
     });
     expect(published).toContainEqual(
-      expect.objectContaining({
-        kind: "derived_catch_up",
-        cursor: expect.objectContaining({
-          dirtySearchRefs: expect.arrayContaining([
-            { entityKind: "ingredient", entityId },
-          ]),
-        }),
-      }),
+      expect.objectContaining({ kind: "derived_drain" }),
     );
     await drainDerivedRefreshFrontier(ctx.db);
     const second = await getSearchDocumentEmbeddingText(

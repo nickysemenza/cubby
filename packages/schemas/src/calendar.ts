@@ -349,6 +349,7 @@ export const calendarShipmentItem = z.object({
   purchaser: calendarParty.nullable(),
   productNames: z.array(z.string()),
   statusLabel: z.string().nullable(),
+  etaWindow: z.string().nullable(),
   ...calendarItemBase,
   interaction: z.literal("read-only"),
 });

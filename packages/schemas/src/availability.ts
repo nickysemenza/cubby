@@ -182,7 +182,13 @@ export const aggregatedNeedOut = z.object({
   sources: z.array(
     z.object({
       lineIndex: z.number().int(),
-      /** Null for amount-less or incompatible-unit recipe contributions. */
+      /**
+       * What this contribution takes on its own. Co-product parts of one
+       * source (lime zest and lime juice) overlap, so these can sum past the
+       * item's `needValue`.
+       *
+       * Null for amount-less or incompatible-unit recipe contributions.
+       */
       needValue: z.number().nullable(),
       /** The authored quantity, retained even when it cannot be summed. */
       amount: amount.nullable(),

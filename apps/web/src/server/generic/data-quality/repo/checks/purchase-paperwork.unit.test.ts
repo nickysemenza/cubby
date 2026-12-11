@@ -33,6 +33,36 @@ describe("paperworkReconciles", () => {
     expect(paperworkReconciles(refunded)).toBe(true);
   });
 
+  it("includes a domestic receipt discount in the refunded order gross", () => {
+    // $50 item, -$7.50 receipt discount, and -$42.50 refund.
+    expect(
+      paperworkReconciles({
+        ...refunded,
+        vendorCount: 3,
+        vendorRefundCount: 1,
+      }),
+    ).toBe(true);
+    expect(
+      paperworkReconciles({
+        ...refunded,
+        vendorCount: 3,
+        vendorGrossTotal: 50,
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects a duplicate domestic discount with no refund", () => {
+    expect(
+      paperworkReconciles({
+        ...refunded,
+        vendorCount: 3,
+        vendorTotal: 35,
+        vendorGrossTotal: 35,
+        vendorRefundCount: 0,
+      }),
+    ).toBe(false);
+  });
+
   it("accepts a fully refunded order whose charge and refund both posted", () => {
     // The posted refund equals the delta, so the refund branch already covers it.
     expect(
@@ -136,5 +166,91 @@ describe("paperworkReconciles in a foreign source currency", () => {
         vendorSourceCount: 0,
       }),
     ).toBe(true);
+  });
+});
+
+describe("paperworkReconciles with foreign refunds", () => {
+  const order: PurchasePaperworkTotals = {
+    statedTotal: 110,
+    vendorCount: 3,
+    vendorTotal: 70.5,
+    vendorGrossTotal: 114.5,
+    vendorRefundCount: 1,
+    vendorUnpricedCount: 0,
+    vendorChargeUsdNativeFeeTotal: 4.5,
+    postedChargeTotal: 114.5,
+    postedRefundTotal: -44,
+    sourceCurrency: "EUR",
+    sourceStatedTotalMinor: 10_000,
+    vendorSourceTotalMinor: 6_000,
+    vendorSourceGrossTotalMinor: 10_000,
+    vendorSourceCount: 2,
+  };
+
+  it("accounts for a USD-native transfer fee beside a posted refund", () => {
+    expect(paperworkReconciles(order)).toBe(true);
+    expect(paperworkReconciles({ ...order, postedRefundTotal: -39.5 })).toBe(
+      false,
+    );
+  });
+
+  it("retains a USD-native refund-side kiosk fee in the posted refund comparison", () => {
+    const refund = {
+      ...order,
+      vendorCount: 4,
+      vendorTotal: 10.5,
+      vendorSourceTotalMinor: 0,
+      postedRefundTotal: -104,
+    };
+    expect(paperworkReconciles(refund)).toBe(true);
+    expect(paperworkReconciles({ ...refund, postedRefundTotal: -110 })).toBe(
+      false,
+    );
+  });
+
+  it("accepts a full refund of a discounted foreign receipt on paper", () => {
+    // €120 item, -€20 receipt discount, and -€100 refund. Nothing posted.
+    const refund = {
+      ...order,
+      vendorCount: 4,
+      vendorTotal: 4.5,
+      vendorSourceCount: 3,
+      vendorSourceTotalMinor: 0,
+      postedChargeTotal: 0,
+      postedRefundTotal: 0,
+    };
+    expect(paperworkReconciles(refund)).toBe(true);
+    expect(
+      paperworkReconciles({ ...refund, vendorSourceGrossTotalMinor: 12_000 }),
+    ).toBe(false);
+  });
+
+  it("requires posted evidence for the residual left by a refund-side foreign fee", () => {
+    // €100 charge, -€100 return, €6 kiosk fee. Gross €100, net €6.
+    const netRefund = {
+      ...order,
+      vendorCount: 4,
+      vendorTotal: 11.1,
+      vendorSourceCount: 3,
+      vendorSourceTotalMinor: 600,
+      postedRefundTotal: -103.4,
+    };
+    expect(paperworkReconciles(netRefund)).toBe(true);
+    expect(
+      paperworkReconciles({
+        ...netRefund,
+        postedChargeTotal: 0,
+        postedRefundTotal: 0,
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects a refund comparison with unpriced lines", () => {
+    expect(paperworkReconciles({ ...order, vendorUnpricedCount: 1 })).toBe(
+      false,
+    );
+    expect(
+      paperworkReconciles({ ...order, vendorSourceUnpricedCount: 1 }),
+    ).toBe(false);
   });
 });

@@ -58,13 +58,13 @@ const ASSUMED_TAP_WATER_NAMES = new Set([
   "hot water",
   "boiling water",
   "ice water",
-  "ice",
 ]);
 
 /**
- * Tap water / ice without tracked stock is assumed available rather than
- * surfaced as a grocery item. Shared across Shopping List views and Meal detail
- * inline Matrix so counts, pricing, and rows never disagree.
+ * Tap water without tracked stock is assumed available rather than surfaced as
+ * a grocery item. Solid ice / ice cubes stay on the buy list because cocktail
+ * and party ice cannot be drawn from the tap. Shared across Shopping List views
+ * and Meal detail inline Matrix so counts, pricing, and rows never disagree.
  */
 export const isAssumedTapWater = (row: ShoppingRow): boolean =>
   row.item.membership === "buy" &&

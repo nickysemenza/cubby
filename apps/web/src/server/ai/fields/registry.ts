@@ -207,8 +207,19 @@ const locationAncestorPath = (
     ? candidate.ancestors.map((a) => a.name).join(" > ")
     : null;
 
-const renderProjectOption = (candidate: ProjectOptionsOut): string =>
-  candidate.name;
+/** The project's effective date window, when it has one: `projectNameOptions`
+ * carries no kind or status. */
+const projectOptionDetail = (candidate: ProjectOptionsOut): string | null =>
+  candidate.effectiveStart
+    ? `${candidate.effectiveStart} – ${candidate.effectiveEnd ?? "ongoing"}`
+    : candidate.effectiveEnd
+      ? `until ${candidate.effectiveEnd}`
+      : null;
+
+const renderProjectOption = (candidate: ProjectOptionsOut): string => {
+  const window = projectOptionDetail(candidate);
+  return window ? `${candidate.name} (${window})` : candidate.name;
+};
 
 /** A project option plus its per-trade expense history. */
 interface ExpenseProjectOption extends ProjectOptionsOut {
@@ -252,13 +263,6 @@ const renderExpenseProjectOption = (candidate: ExpenseProjectOption): string =>
         .sort((a, b) => b.count - a.count || a.trade.localeCompare(b.trade))
         .map(({ trade, count }) => `${TRADE_LABELS[trade]} ${count}`)
         .join(", ")}`;
-
-/** The project's effective date window, when it has one: `projectNameOptions`
- * carries no kind or status. */
-const projectOptionDetail = (candidate: ProjectOptionsOut): string | null =>
-  candidate.effectiveStart
-    ? `${candidate.effectiveStart} – ${candidate.effectiveEnd ?? "ongoing"}`
-    : null;
 
 /** A text basis shorter than this is too little signal to search on. */
 const MIN_SEARCH_TEXT_LENGTH = 3;

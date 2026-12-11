@@ -5,12 +5,13 @@ use std::collections::HashSet;
 
 use ingredient::DensityQualifier;
 use ingredient::unit::{
-    ConversionStep, Measure, MeasureGraph, MeasureKind, Unit, canonical_amount,
+    ConversionStep, Measure, MeasureGraph, MeasureKind, Unit,
     convert_measure_with_qualifier_explained, make_graph,
 };
 use std::str::FromStr;
 
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
+use crate::quantity::canonical_measure;
 
 #[derive(Clone)]
 pub(crate) struct ResolvedConversion {
@@ -65,7 +66,7 @@ fn resolve_with_fallback(
     amounts: &[Measure],
     mut convert: impl FnMut(&Measure) -> Option<ResolvedConversion>,
 ) -> Option<ResolvedConversion> {
-    canonical_amount(amounts)
+    canonical_measure(amounts)
         .and_then(&mut convert)
         .or_else(|| amounts.iter().find_map(convert))
 }
@@ -125,29 +126,83 @@ fn nutrient_units(pair: &(Measure, Measure)) -> impl Iterator<Item = String> + '
 impl ProductGraphs {
     pub fn new<'a>(products: impl IntoIterator<Item = &'a WProductInput>) -> Self {
         let mut shared_pairs = Vec::new();
-        let mut inferred_pairs = Vec::new();
+        // Select ONE canonical nutrition source across sibling products using a
+        // deterministic richness ladder (`label > SR Legacy > Foundation > Survey
+        // > Branded`, tie-breaking by measured count, non-zero count, and product
+        // id ascending). Never last-write-wins blend sparse Branded zeros over
+        // complete SR Legacy macros.
+        struct NutritionCandidate<'a> {
+            tier: u8,
+            measured_count: usize,
+            nonzero_count: usize,
+            id: &'a str,
+            nutrition: Vec<(Measure, Measure)>,
+            inferred: Vec<(Measure, Measure)>,
+        }
+        let mut best_nutrition: Option<NutritionCandidate<'a>> = None;
+
         let products = products
             .into_iter()
             .map(|product| {
                 let ProductPairs {
                     package,
                     shared,
+                    nutrition,
                     inferred,
+                    nutrition_tier,
                 } = product_non_price_mapping_pairs(product);
                 shared_pairs.extend(shared);
-                inferred_pairs.extend(inferred);
+                if !nutrition.is_empty() || !inferred.is_empty() {
+                    let measured_count = nutrition.len();
+                    let nonzero_count = nutrition
+                        .iter()
+                        .filter(|(_, target)| target.value() > 0.0)
+                        .count();
+                    let cand = NutritionCandidate {
+                        tier: nutrition_tier,
+                        measured_count,
+                        nonzero_count,
+                        id: product.id.as_str(),
+                        nutrition,
+                        inferred,
+                    };
+                    let replaces = match &best_nutrition {
+                        None => true,
+                        Some(curr) => {
+                            (cand.tier, cand.measured_count, cand.nonzero_count)
+                                > (curr.tier, curr.measured_count, curr.nonzero_count)
+                                || ((cand.tier, cand.measured_count, cand.nonzero_count)
+                                    == (curr.tier, curr.measured_count, curr.nonzero_count)
+                                    && cand.id < curr.id)
+                        }
+                    };
+                    if replaces {
+                        best_nutrition = Some(cand);
+                    }
+                }
                 PackageGraph {
                     pairs: package,
                     graph: OnceCell::new(),
                 }
             })
             .collect();
-        let measured_units: HashSet<String> =
-            shared_pairs.iter().flat_map(nutrient_units).collect();
-        inferred_pairs
-            .retain(|pair| !nutrient_units(pair).any(|unit| measured_units.contains(&unit)));
-        let inferred_units = inferred_pairs.iter().flat_map(nutrient_units).collect();
-        shared_pairs.splice(0..0, inferred_pairs);
+
+        let mut inferred_units = HashSet::new();
+        if let Some(chosen) = best_nutrition {
+            let mut chosen_inferred = chosen.inferred;
+            let measured_units: HashSet<String> = chosen
+                .nutrition
+                .iter()
+                .chain(shared_pairs.iter())
+                .flat_map(nutrient_units)
+                .collect();
+            chosen_inferred
+                .retain(|pair| !nutrient_units(pair).any(|unit| measured_units.contains(&unit)));
+            inferred_units = chosen_inferred.iter().flat_map(nutrient_units).collect();
+            shared_pairs.extend(chosen.nutrition);
+            shared_pairs.splice(0..0, chosen_inferred);
+        }
+
         Self {
             shared_pairs,
             shared_graph: OnceCell::new(),

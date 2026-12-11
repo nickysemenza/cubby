@@ -67,9 +67,15 @@ export function independentBankEvents(
     b.providerStatus === "pending"
   )
     return false;
+  const legacyVsPositioned =
+    (left.event.identityKind === "legacy" &&
+      right.event.identityKind === "positioned") ||
+    (left.event.identityKind === "positioned" &&
+      right.event.identityKind === "legacy");
   return (
     independentBankOccurrences(left.event, right.event) ||
-    (left.event.id !== right.event.id &&
+    (!legacyVsPositioned &&
+      left.event.id !== right.event.id &&
       left.event.source === right.event.source &&
       a.batchId === b.batchId &&
       a.accountDescriptor.trim().length > 0 &&

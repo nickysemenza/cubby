@@ -179,6 +179,30 @@ describe("reconcilePurchase", () => {
     ).toBe("mismatch");
   });
 
+  it("accepts an unposted full domestic refund of the discounted total", () => {
+    // $120 item, -$20 receipt discount, and -$100 refund.
+    const order = {
+      statedTotal: 100,
+      expenseTotal: 0,
+      grossExpenseTotal: 100,
+      refundExpenseCount: 1,
+      postedSettlementTotal: 0,
+    };
+    expect(reconcilePurchase(order)).toBe("refund_adjusted");
+    expect(reconcilePurchase({ ...order, grossExpenseTotal: 120 })).toBe(
+      "mismatch",
+    );
+    expect(reconcilePurchase({ ...order, postedSettlementTotal: 100 })).toBe(
+      "mismatch",
+    );
+    expect(reconcilePurchase({ ...order, unpricedExpenseCount: 1 })).toBe(
+      "mismatch",
+    );
+    expect(
+      reconcilePurchase({ ...order, expenseTotal: 80, refundExpenseCount: 0 }),
+    ).toBe("mismatch");
+  });
+
   it("absorbs sub-penny float drift and flags anything past the tolerance", () => {
     // Why the tolerance exists at all: summing float line costs rarely lands
     // exactly on the vendor's stated total.
@@ -376,5 +400,94 @@ describe("reconcilePurchase in a foreign source currency", () => {
         postedRefundTotal: -55.18,
       }),
     ).toBe("refund_adjusted");
+  });
+});
+
+describe("reconcilePurchase with foreign refunds and discounts", () => {
+  const order = {
+    statedTotal: 110,
+    expenseTotal: 70.5,
+    chargeUsdNativeFeeTotal: 4.5,
+    postedRefundTotal: -44,
+    sourceCurrency: "EUR",
+    sourceStatedTotalMinor: 10_000,
+    sourceExpenseTotalMinor: 6_000,
+    sourceGrossExpenseTotalMinor: 10_000,
+    sourceExpenseCount: 2,
+    refundExpenseCount: 1,
+  };
+
+  it("subtracts the USD-native transfer fee from the USD refund comparison", () => {
+    expect(reconcilePurchase(order)).toBe("refund_adjusted");
+    expect(reconcilePurchase({ ...order, postedRefundTotal: -39.5 })).toBe(
+      "mismatch",
+    );
+  });
+
+  it("keeps a USD-native refund fee in the net USD refund comparison", () => {
+    // $110 principal, -$110 refund, $6 USD refund fee, $4.50 USD transfer fee.
+    const refund = {
+      ...order,
+      sourceExpenseTotalMinor: 0,
+      expenseTotal: 10.5,
+      postedRefundTotal: -104,
+    };
+    expect(reconcilePurchase(refund)).toBe("refund_adjusted");
+    expect(reconcilePurchase({ ...refund, postedRefundTotal: -110 })).toBe(
+      "mismatch",
+    );
+  });
+
+  it("accepts a posted refund net of a source-currency kiosk fee", () => {
+    // €100 charge, -€100 return, €6 refund fee. The provider posts -$103.40.
+    const refund = {
+      ...order,
+      sourceExpenseTotalMinor: 600,
+      sourceExpenseCount: 3,
+      expenseTotal: 11.1,
+      postedRefundTotal: -103.4,
+    };
+    expect(reconcilePurchase(refund)).toBe("refund_adjusted");
+    expect(
+      reconcilePurchase({
+        ...refund,
+        postedRefundTotal: 0,
+        postedSettlementTotal: 0,
+      }),
+    ).toBe("mismatch");
+  });
+
+  it("accepts an unposted full refund after a source-currency receipt discount", () => {
+    // €120 item, -€20 receipt discount, -€100 refund.
+    expect(
+      reconcilePurchase({
+        ...order,
+        sourceExpenseTotalMinor: 0,
+        sourceExpenseCount: 3,
+        expenseTotal: 4.5,
+        postedRefundTotal: 0,
+        postedSettlementTotal: 0,
+      }),
+    ).toBe("refund_adjusted");
+  });
+
+  it("rejects an unpriced line and a double-applied receipt discount", () => {
+    expect(reconcilePurchase({ ...order, unpricedExpenseCount: 1 })).toBe(
+      "mismatch",
+    );
+    expect(reconcilePurchase({ ...order, sourceUnpricedExpenseCount: 1 })).toBe(
+      "mismatch",
+    );
+    expect(
+      reconcilePurchase({
+        ...order,
+        sourceExpenseTotalMinor: 8_000,
+        sourceGrossExpenseTotalMinor: 8_000,
+        expenseTotal: 92.5,
+        postedRefundTotal: 0,
+        postedSettlementTotal: 0,
+        refundExpenseCount: 0,
+      }),
+    ).toBe("mismatch");
   });
 });

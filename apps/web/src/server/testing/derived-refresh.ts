@@ -18,6 +18,7 @@ import {
   isDerivedSink,
 } from "~/server/generic/derived/repo/compute";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
+import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { derivedComputes } from "~/server/workflows/derived-computes";
@@ -106,8 +107,12 @@ export async function drainStoredDerived(
   await requestDerivedRebuild(db, { force: false });
   for (let page = 0; page < maxPages; page++) {
     if (signal?.aborted) return;
-    if (!(await runSnapshotPage(db, computes, { force: page === 0, signal })))
-      return;
+    if (!(await runSnapshotPage(db, computes, { force: page === 0, signal }))) {
+      // Settle the captured writes too, as the daily rebuild's drain does.
+      for (let drain = 0; drain < maxPages; drain++)
+        if (!(await drainDerivedWrites(db, computes)).more) return;
+      throw new Error(`Captured derived writes exceeded ${maxPages} drains`);
+    }
   }
   throw new Error(`Deterministic fixture rebuild exceeded ${maxPages} pages`);
 }

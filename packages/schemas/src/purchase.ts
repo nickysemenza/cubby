@@ -345,90 +345,88 @@ export const RECONCILIATION_TOLERANCE = 0.01;
 export const sourceReconciliationToleranceMinor = (currency: string): number =>
   currencyMinorDigits(currency) === 0 ? 0 : 1;
 
-/**
- * Whether a foreign-currency purchase's posted refunds explain its USD gap,
- * the same refund rule the USD verdict applies.
- */
-const usdRefundExplainsGap = (p: {
-  statedTotal: number | null;
-  expenseTotal: number;
-  unpricedExpenseCount?: number;
-  sourceUnpricedExpenseCount?: number;
-  postedRefundTotal?: number;
-  financialReconciliation?: { postedRefundTotal: number };
-}): boolean => {
-  if (p.statedTotal === null) return false;
-  const toleranceInCents = cents(RECONCILIATION_TOLERANCE);
-  const deltaInCents = cents(p.expenseTotal) - cents(p.statedTotal);
-  const postedRefundInCents = Math.round(
-    (p.postedRefundTotal ?? p.financialReconciliation?.postedRefundTotal ?? 0) *
-      100,
-  );
-  return (
-    (p.unpricedExpenseCount ?? 0) === 0 &&
-    (p.sourceUnpricedExpenseCount ?? 0) === 0 &&
-    deltaInCents < -toleranceInCents &&
-    postedRefundInCents === deltaInCents
-  );
-};
-
 export const reconcilePurchase = (p: {
   statedTotal: number | null;
   expenseTotal: number;
   expenseCount?: number;
   unpricedExpenseCount?: number;
   postedRefundTotal?: number;
+  /** Net posted settlement, including refunds. */
+  postedSettlementTotal?: number;
   financialReconciliation?: { postedRefundTotal: number };
+  /** Charge-side vendor lines, including receipt discounts. */
+  grossExpenseTotal?: number;
+  /** Number of negative refund-side vendor lines. */
+  refundExpenseCount?: number;
   /**
    * A foreign-currency purchase reconciles its paperwork in the currency it
    * was stated in: the source-priced lines against the source stated total.
-   * USD-native lines (a transfer fee added after the invoice) carry no source
-   * cost and stay out of that comparison.
    */
   sourceCurrency?: string | null;
   sourceStatedTotalMinor?: number | null;
   /** Sum of the vendor lines' `sourceCostMinor`, priced lines only. */
   sourceExpenseTotalMinor?: number | null;
+  /** Charge-side source-priced vendor lines, including receipt discounts. */
+  sourceGrossExpenseTotalMinor?: number;
   /** Vendor lines carrying a `sourceCostMinor`. */
   sourceExpenseCount?: number;
   /** Vendor lines stated in a foreign currency with no source cost yet. */
   sourceUnpricedExpenseCount?: number;
+  /** USD value of charge-side USD-native fees excluded from the FX principal. */
+  chargeUsdNativeFeeTotal?: number;
 }): PurchaseReconciliation => {
-  if (p.sourceCurrency != null && p.sourceStatedTotalMinor != null) {
-    const toleranceMinor = sourceReconciliationToleranceMinor(p.sourceCurrency);
-    const deltaMinor =
-      (p.sourceExpenseTotalMinor ?? 0) - p.sourceStatedTotalMinor;
-    if (Math.abs(deltaMinor) <= toleranceMinor) return "match";
-    if (p.sourceExpenseCount === 0) return "unknown";
-    if (usdRefundExplainsGap(p)) return "refund_adjusted";
-    return "mismatch";
-  }
-  if (p.statedTotal === null) return "unknown";
-  const toleranceInCents = cents(RECONCILIATION_TOLERANCE);
-  const deltaInCents = cents(p.expenseTotal) - cents(p.statedTotal);
-  if (Math.abs(deltaInCents) <= toleranceInCents) return "match";
+  const sourceCurrency = p.sourceCurrency;
+  const sourceStated = p.sourceStatedTotalMinor;
+  const isForeign = sourceCurrency != null && sourceStated != null;
+  const stated = isForeign ? sourceStated : p.statedTotal;
+  if (stated === null) return "unknown";
 
-  // A purchase with no expense lines at all has nothing to reconcile: the whole
-  // stated total reads as a gap, so `mismatch` fired on every freshly created
-  // Purchase and — being the only `defect`-kind purchase check — made it report
-  // `dataQuality.status: "defect"` before anyone had a chance to book a line.
-  // `empty_expenses` already describes that state, and describes it correctly.
-  // Callers that cannot count expenses omit `expenseCount` and keep the old
-  // behaviour.
-  if (p.expenseCount === 0) return "unknown";
+  const usdTolerance = cents(RECONCILIATION_TOLERANCE);
+  const tolerance = isForeign
+    ? sourceReconciliationToleranceMinor(sourceCurrency)
+    : usdTolerance;
+  const net = isForeign
+    ? (p.sourceExpenseTotalMinor ?? 0)
+    : cents(p.expenseTotal);
+  const statedMinor = isForeign ? stated : cents(stated);
+  if (Math.abs(net - statedMinor) <= tolerance) return "match";
+  if ((isForeign ? p.sourceExpenseCount : p.expenseCount) === 0)
+    return "unknown";
 
-  const postedRefundInCents = Math.round(
-    (p.postedRefundTotal ?? p.financialReconciliation?.postedRefundTotal ?? 0) *
-      100,
-  );
   if (
-    (p.unpricedExpenseCount ?? 0) === 0 &&
-    deltaInCents < -toleranceInCents &&
-    postedRefundInCents === deltaInCents
-  ) {
-    return "refund_adjusted";
+    (p.unpricedExpenseCount ?? 0) > 0 ||
+    (isForeign && (p.sourceUnpricedExpenseCount ?? 0) > 0)
+  )
+    return "mismatch";
+
+  if (p.statedTotal !== null) {
+    // FX pricing nets the refund-side USD fee into the posted refund. Only a
+    // charge-side USD fee needs removing from the expense total.
+    const usdDelta =
+      cents(p.expenseTotal) -
+      cents(p.statedTotal) -
+      (isForeign ? cents(p.chargeUsdNativeFeeTotal ?? 0) : 0);
+    const postedRefund = cents(
+      p.postedRefundTotal ?? p.financialReconciliation?.postedRefundTotal ?? 0,
+    );
+    if (usdDelta < -usdTolerance && postedRefund === usdDelta)
+      return "refund_adjusted";
   }
 
+  const gross = isForeign
+    ? p.sourceGrossExpenseTotalMinor
+    : p.grossExpenseTotal == null
+      ? undefined
+      : cents(p.grossExpenseTotal);
+  if (
+    (p.refundExpenseCount ?? 0) > 0 &&
+    Math.abs(net) <= tolerance &&
+    gross !== undefined &&
+    Math.abs(gross - statedMinor) <= tolerance &&
+    p.postedSettlementTotal !== undefined &&
+    cents(p.postedSettlementTotal) === 0
+  )
+    return "refund_adjusted";
   return "mismatch";
 };
 

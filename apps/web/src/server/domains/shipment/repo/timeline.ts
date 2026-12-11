@@ -9,7 +9,7 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { and, eq, inArray } from "drizzle-orm";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { HOUSEHOLD_TIMEZONE, householdLocalDate } from "~/lib/household-date";
 import { roundTo } from "~/lib/round-to";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -56,6 +56,98 @@ export async function canonicalShipment(
   return row;
 }
 
+let householdTimestampFormat: Intl.DateTimeFormat | undefined;
+
+function householdLocalClock(date: Date): string {
+  householdTimestampFormat ??= new Intl.DateTimeFormat("en-GB", {
+    timeZone: HOUSEHOLD_TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  return householdTimestampFormat.format(date);
+}
+
+const ISO_LOCAL_SORT =
+  /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2}))?)?$/u;
+
+type TimelineSortKey = {
+  dated: boolean;
+  day: string;
+  hasClock: boolean;
+  clock: string;
+  estimate: boolean;
+  instantMs: number | null;
+};
+
+function timelineSortKey(event: ShipmentObservationInput): TimelineSortKey {
+  const estimate = event.timeBasis === "estimate";
+  const time = event.time;
+  if (time.kind === "instant") {
+    const ms = Date.parse(time.value);
+    if (Number.isFinite(ms)) {
+      const date = new Date(ms);
+      return {
+        dated: true,
+        day: householdLocalDate(date),
+        hasClock: true,
+        clock: householdLocalClock(date),
+        estimate,
+        instantMs: ms,
+      };
+    }
+  } else if (time.kind === "date") {
+    return {
+      dated: true,
+      day: time.value,
+      hasClock: false,
+      clock: "",
+      estimate,
+      instantMs: null,
+    };
+  } else if (time.kind === "local") {
+    const match = ISO_LOCAL_SORT.exec(time.value.trim());
+    if (match) {
+      return {
+        dated: true,
+        day: match[1]!,
+        hasClock: Boolean(match[2]),
+        clock: match[2] ? `${match[2]}:${match[3] ?? "00"}` : "",
+        estimate,
+        instantMs: null,
+      };
+    }
+  }
+  return {
+    dated: false,
+    day: "",
+    hasClock: false,
+    clock: "",
+    estimate,
+    instantMs: null,
+  };
+}
+
+function compareTimelineSortKeys(
+  a: TimelineSortKey,
+  b: TimelineSortKey,
+): number {
+  if (a.dated !== b.dated) return a.dated ? -1 : 1;
+  if (!a.dated) return 0;
+  const byDay = a.day.localeCompare(b.day);
+  if (byDay !== 0) return byDay;
+  if (a.hasClock !== b.hasClock) return a.hasClock ? 1 : -1;
+  if (a.hasClock) {
+    const byClock = a.clock.localeCompare(b.clock);
+    if (byClock !== 0) return byClock;
+  }
+  if (a.estimate !== b.estimate) return a.estimate ? 1 : -1;
+  if (a.instantMs !== null && b.instantMs !== null)
+    return a.instantMs - b.instantMs;
+  return 0;
+}
+
 export function reconcileShipmentTimeline(
   events: readonly {
     id: string;
@@ -93,11 +185,9 @@ export function reconcileShipmentTimeline(
     if (prior) prior.observationIds.push(observation.id);
     else groups.set(key, { event, observationIds: [observation.id] });
   }
-  return [...groups.values()].sort((a, b) => {
-    const time = (event: ShipmentObservationInput) =>
-      event.time.kind === "instant" ? Date.parse(event.time.value) : Infinity;
-    return time(a.event) - time(b.event);
-  });
+  return [...groups.values()].sort((a, b) =>
+    compareTimelineSortKeys(timelineSortKey(a.event), timelineSortKey(b.event)),
+  );
 }
 
 /** Summary endpoints preserve date precision; capture/observation times never fill gaps. */

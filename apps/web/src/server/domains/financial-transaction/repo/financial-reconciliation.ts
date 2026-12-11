@@ -1,4 +1,5 @@
 import type { DataCheck } from "@cubby/schemas/data-quality";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type { FinancialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
 import {
   financialTransactionStatus,
@@ -11,19 +12,11 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents, round2 } from "@cubby/shared";
-import {
-  and,
-  eq,
-  isNotNull,
-  isNull,
-  sql,
-  type SQL,
-  type SQLWrapper,
-} from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { related } from "~/server/db/helpers/related";
 import {
   expense,
@@ -108,57 +101,125 @@ export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
     .where((e) => isNull(e.cost))
     .count();
 
-/** Vendor paperwork excludes household reimbursements; spend and settlement
- * continue to include every incurred Expense, including those credits. */
-const vendorExpenses = (purchaseId: SQL) =>
-  related(expense, (e) => eq(e.purchaseId, purchaseId)).where(
-    (e) =>
-      sql`${e.economicRole} = ${sqlEnumConstant(expenseCreateInput.shape.economicRole.unwrap(), VENDOR_ROLE)}`,
-  );
-
+/** Vendor-only net total for sorting by the size of a reconciliation gap. */
 export const vendorExpenseTotal = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId).sum((e) => vendorExpenseCost(e.cost));
-
-export const vendorExpenseCount = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId).count();
-
-export const vendorUnpricedExpenseCount = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId)
-    .where((e) => isNull(e.cost))
-    .count();
-
-/** Source-currency minor units across the vendor lines that carry one. */
-export const vendorSourceExpenseTotalMinor = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId)
-    .where((e) => isNotNull(e.sourceCostMinor))
-    .sum((e) => sql`${e.sourceCostMinor}`);
-
-export const vendorSourceExpenseCount = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId)
-    .where((e) => isNotNull(e.sourceCostMinor))
-    .count();
-
-/** Vendor lines stated in a foreign currency whose source cost is unknown. */
-export const vendorSourceUnpricedExpenseCount = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId)
-    .where((e) => and(isNotNull(e.sourceCurrency), isNull(e.sourceCostMinor)))
-    .count();
+  related(expense, (line) => eq(line.purchaseId, purchaseId))
+    .where((line) => eq(line.economicRole, VENDOR_ROLE))
+    .sum((line) => vendorExpenseCost(line.cost));
 
 /**
- * One scan when a verdict needs the total and both line counts together, plus
- * the source-currency total and counts a foreign purchase reconciles by.
+ * Classify charge and refund lines as in partitionExpensesBySide in
+ * fx-snap-policy.ts. Each window is scoped to one requested purchase.
  */
-export const vendorExpenseAggregate = (purchaseId: SQL) =>
-  vendorExpenses(purchaseId).aggregate(
-    (
-      e,
-    ) => sql`COALESCE(sum(${vendorExpenseCost(e.cost)}), 0)::double precision AS total,
-    count(*)::int AS "expenseCount",
-    count(*) FILTER (WHERE ${e.cost} IS NULL)::int AS "unpricedCount",
-    COALESCE(sum(${e.sourceCostMinor}) FILTER (WHERE ${e.sourceCostMinor} IS NOT NULL), 0)::bigint AS "sourceTotalMinor",
-    count(*) FILTER (WHERE ${e.sourceCostMinor} IS NOT NULL)::int AS "sourceExpenseCount",
-    count(*) FILTER (WHERE ${e.sourceCurrency} IS NOT NULL AND ${e.sourceCostMinor} IS NULL)::int AS "sourceUnpricedCount"`,
-  );
+export const vendorExpenseAggregate = (
+  requested: (purchaseId: SQL) => SQL,
+  grouped = false,
+) => {
+  const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
+  const chargeKinds = sqlEnumList(financialTransactionKind, [
+    "purchase",
+    "adjustment",
+    "fee",
+  ]);
+  const voidStatus = sqlEnumConstant(financialTransactionStatus, "void");
+  const discountLine = sqlEnumConstant(expenseLineKindSchema, "discount");
+  const feeLine = sqlEnumConstant(expenseLineKindSchema, "fee");
+  const covered = sql`lines."initialChargeMinor" = lines."statedMinor"`;
+  const datedAfterPurchase = sql`lines.date > lines."purchaseDate"`;
+  const vendor = sql`lines."economicRole" = ${VENDOR_ROLE}`;
+  const charge = sql`lines.side = 'charge'`;
+  const sumDollars = (condition: SQL) =>
+    sql`(coalesce(sum(lines."costMinor") FILTER (WHERE ${condition}), 0) / 100.0)::double precision`;
+
+  return sql`
+    WITH expense_lines AS (
+      SELECT line."purchaseId", line.date, line."costMinor", line."sourceCostMinor",
+        line."sourceCurrency", line."economicRole", line."lineKind", line.future,
+        order_row.date AS "purchaseDate",
+        CASE WHEN order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL THEN order_row."statedTotalMinor"
+             ELSE order_row."sourceStatedTotalMinor" END AS "statedMinor",
+        CASE WHEN line."sourceCurrency" = order_row."sourceCurrency"
+             THEN line."sourceCostMinor" END AS "orderCurrencyCost",
+        CASE WHEN order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL THEN line."costMinor"
+             WHEN line."sourceCurrency" = order_row."sourceCurrency"
+                  AND line."sourceCostMinor" IS NOT NULL THEN line."sourceCostMinor"
+             ELSE line."costMinor" END AS amount,
+        (order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL) AS domestic,
+        booking.kind AS "bookingKind",
+        EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" allocation
+          JOIN "FinancialTransaction" refund ON refund.id = allocation."transactionId"
+            AND ${notDeleted("refund")} AND refund.kind = ${refundKind} AND refund.status <> ${voidStatus}
+          WHERE allocation."purchaseId" = order_row.id AND ${notDeleted("allocation")}
+        ) AS "hasRefundAllocation"
+      FROM "Expense" line
+      JOIN "Purchase" order_row ON order_row.id = line."purchaseId" AND ${notDeleted("order_row")}
+      LEFT JOIN "FinancialTransaction" booking ON booking.shortcode = line."bookingTransactionCode"
+        AND ${notDeleted("booking")} AND booking.status <> ${voidStatus}
+      WHERE ${notDeleted("line")} AND ${requested(sql`line."purchaseId"`)}
+    ), initial_sides AS (
+      SELECT lines.*, CASE
+        WHEN NOT (${vendor}) THEN 'out_of_scope'
+        WHEN lines."bookingKind" = ${refundKind} THEN 'refund_side'
+        WHEN lines."bookingKind" IN (${chargeKinds}) THEN 'charge'
+        WHEN lines."bookingKind" IS NOT NULL THEN 'out_of_scope'
+        WHEN lines.amount < 0 AND lines."lineKind" <> ${discountLine} THEN 'deferred_negative'
+        WHEN lines.amount > 0 AND lines."lineKind" = ${discountLine} THEN 'refund_side'
+        WHEN lines.amount > 0 AND lines."lineKind" = ${feeLine} THEN 'deferred_fee'
+        ELSE 'charge'
+      END AS side,
+      CASE WHEN lines.domestic THEN lines.amount ELSE lines."orderCurrencyCost" END AS "receiptCost"
+      FROM expense_lines lines
+    ), initial_totals AS (
+      SELECT lines.*, coalesce(sum(lines."receiptCost") FILTER (WHERE ${charge})
+        OVER (PARTITION BY lines."purchaseId"), 0) AS "initialChargeMinor"
+      FROM initial_sides lines
+    ), refund_sides AS (
+      SELECT lines.*, CASE
+        WHEN lines.side <> 'deferred_negative' THEN lines.side
+        WHEN lines."hasRefundAllocation" OR ${datedAfterPurchase}
+          OR (lines."receiptCost" IS NOT NULL AND ${covered}) THEN 'refund_side'
+        ELSE 'charge'
+      END AS "resolvedSide"
+      FROM initial_totals lines
+    ), refund_totals AS (
+      SELECT lines.*,
+        bool_or(lines."resolvedSide" = 'refund_side') OVER by_purchase AS "hasRefundLine",
+        min(lines.date) FILTER (WHERE lines."resolvedSide" = 'refund_side') OVER by_purchase AS "firstRefundDate",
+        coalesce(sum(lines."receiptCost") FILTER (WHERE lines."resolvedSide" = 'charge')
+          OVER by_purchase, 0) AS "chargeMinorBeforeFees"
+      FROM refund_sides lines
+      WINDOW by_purchase AS (PARTITION BY lines."purchaseId")
+    ), classified AS (
+      SELECT lines."purchaseId", lines."costMinor", lines."sourceCostMinor",
+        lines."sourceCurrency", lines."economicRole", lines."lineKind", lines.future,
+        lines.amount, CASE
+          WHEN lines."resolvedSide" <> 'deferred_fee' THEN lines."resolvedSide"
+          WHEN (lines."hasRefundAllocation" OR lines."hasRefundLine") AND (
+            (${datedAfterPurchase} AND (lines."firstRefundDate" IS NULL OR lines.date >= lines."firstRefundDate"))
+            OR (lines."receiptCost" IS NOT NULL AND lines."chargeMinorBeforeFees" = lines."statedMinor")
+          ) THEN 'refund_side'
+          ELSE 'charge'
+        END AS side
+      FROM refund_totals lines
+    )
+    SELECT ${grouped ? sql`lines."purchaseId",` : sql.empty()}
+      count(*)::int AS "expenseCount",
+      count(*) FILTER (WHERE lines."costMinor" IS NULL AND ${sql.raw(actualExpenseSql("lines"))})::int AS "settleableUnpricedCount",
+      ${sumDollars(sql.raw(actualExpenseSql("lines")))} AS "settleableTotal",
+      ${sumDollars(vendor)} AS "vendorTotal",
+      ${sumDollars(charge)} AS "vendorGrossTotal",
+      ${sumDollars(sql`${charge} AND lines."lineKind" = ${feeLine} AND lines."sourceCostMinor" IS NULL`)} AS "vendorChargeUsdNativeFeeTotal",
+      count(*) FILTER (WHERE lines.side = 'refund_side' AND lines.amount < 0)::int AS "vendorRefundCount",
+      count(*) FILTER (WHERE ${vendor})::int AS "vendorCount",
+      count(*) FILTER (WHERE ${vendor} AND lines."costMinor" IS NULL)::int AS "vendorUnpricedCount",
+      coalesce(sum(lines."sourceCostMinor") FILTER (WHERE ${vendor}), 0)::double precision AS "vendorSourceTotalMinor",
+      coalesce(sum(lines."sourceCostMinor") FILTER (WHERE ${charge}), 0)::double precision AS "vendorSourceGrossTotalMinor",
+      count(*) FILTER (WHERE ${vendor} AND lines."sourceCostMinor" IS NOT NULL)::int AS "vendorSourceCount",
+      count(*) FILTER (WHERE ${vendor} AND lines."sourceCurrency" IS NOT NULL AND lines."sourceCostMinor" IS NULL)::int AS "vendorSourceUnpricedCount"
+    FROM classified lines
+    ${grouped ? sql`GROUP BY lines."purchaseId"` : sql.empty()}`;
+};
 
 const status = financialTransactionStatus.enum;
 

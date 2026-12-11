@@ -189,7 +189,7 @@ function partitionBackgroundMessages(
 }
 
 // Routine scheduled/bulk sweeps held back during quiet hours. Write-triggered
-// immediate lanes (`derived_refresh`, `derived_catch_up`) intentionally stay
+// immediate lanes (`derived_drain`, `derived_catch_up`) intentionally stay
 // outside this set: the write already woke Neon, and `derived_catch_up` is the
 // only drain for stale `MealRecipe.decisionTotals` and newly written search
 // documents.
@@ -247,6 +247,8 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   }
   if (job.kind === "derived_target_sweep" && job.cursor == null)
     return `${job.kind}:${job.target}`;
+  // One drain per batch: a drain rechecks for captured writes when it ends.
+  if (job.kind === "derived_drain") return job.kind;
   if (
     job.kind === "scheduled_job" &&
     (job.jobKey === "purchase-discovery" || job.jobKey === "retention") &&

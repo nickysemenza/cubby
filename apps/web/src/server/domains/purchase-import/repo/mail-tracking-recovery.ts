@@ -29,7 +29,7 @@ import { updateShipmentWhere } from "~/server/domains/shipment/repo/shipment-mut
 import { shopShipmentLineItems } from "~/server/domains/shop/policy/shipments";
 import { attachShopParcelItems } from "~/server/domains/shop/repo/shop-parcel-items";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
+import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
 
 import { mailReadContent } from "./gmail/read-content";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
@@ -351,13 +351,7 @@ export async function refreshStaleShipmentSnapshots(
     )
     .map((row) => row.id);
   if (input.dryRun || !ids.length) return step(ids.length, 0, total);
-  await requestDerivedForWrite(db, {
-    table: "Shipment",
-    entity: "shipment",
-    ids,
-    columns: ["deletedAt"],
-    created: true,
-  });
+  await requestDerivedRefresh(db, { table: "Shipment", ids });
   return step(ids.length, ids.length, total);
 }
 

@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e46a7bd0-d941-47af-943d-34257741c8c6",
+  "prevIds": [
+    "4ea62f76-e26d-43f3-b584-12012d5ed931"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Ingredient",
+        "derivedPart"
+      ],
+      "writes": [
+        "s|col|public.Ingredient.derivedPart",
+        "n|col|public.Ingredient.derivedPart",
+        "e|col|public.Ingredient.derivedPart"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Ingredient"
+      ],
+      "writes": [
+        "s|ck|public.Ingredient.Ingredient_derived_transform_check"
+      ],
+      "reads": [
+        "n|tbl|public.Ingredient",
+        "n|sch|public",
+        "n|col|public.Ingredient.derivedFromIngredientId",
+        "n|col|public.Ingredient.yieldFactor",
+        "n|col|public.Ingredient.nutritionMode",
+        "n|col|public.Ingredient.derivedPart",
+        "n|col|public.Ingredient.id",
+        "n|col|public.Ingredient.recipeId",
+        "e|col|public.Ingredient.derivedFromIngredientId",
+        "e|col|public.Ingredient.yieldFactor",
+        "e|col|public.Ingredient.nutritionMode",
+        "e|col|public.Ingredient.id",
+        "e|col|public.Ingredient.recipeId"
+      ],
+      "sqlHash": "3478014a964302b3"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Ingredient",
+        "name": "derivedPart",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Ingredient\",\"Ingredient_derived_transform_check\"]",
+      "set": {
+        "value": "(\"derivedFromIngredientId\" IS NULL AND \"yieldFactor\" IS NULL AND \"nutritionMode\" IS NULL AND \"derivedPart\" IS NULL) OR (\"derivedFromIngredientId\" IS NOT NULL AND \"derivedFromIngredientId\" <> \"id\" AND \"recipeId\" IS NULL AND \"yieldFactor\" IS NOT NULL AND \"yieldFactor\" > 0 AND \"yieldFactor\" < 'Infinity'::double precision AND \"nutritionMode\" IN ('conserved', 'override') AND (\"derivedPart\" IS NULL OR \"derivedPart\" IN ('whole', 'zest', 'juice', 'flesh', 'peel', 'yolk', 'white', 'seed', 'leaf', 'stem', 'skin', 'bone')))"
+      }
+    }
+  ]
+}

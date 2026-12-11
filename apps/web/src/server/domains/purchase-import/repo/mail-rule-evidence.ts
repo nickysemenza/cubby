@@ -14,7 +14,7 @@ import {
   SHIPMENT_TRACKING_GRAMMAR,
   USPS_ROUTING_PREFIX_PATTERN,
 } from "@cubby/schemas/shipment-fields";
-import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { householdLocalDate } from "~/lib/household-date";
@@ -26,11 +26,17 @@ import {
   email as emailTable,
   expense,
   product,
+  orderMail,
   orderMailAttachment,
   purchase,
   vendorAccount,
 } from "~/server/db/schema";
-import type { RetainedMail } from "~/server/domains/mail/repo/retained-mail";
+import {
+  RETAINED_MAIL_PROVIDERS,
+  readRetainedMail,
+  retainedMailJoin,
+  type RetainedMail,
+} from "~/server/domains/mail/repo/retained-mail";
 import { amazonAsin } from "~/server/domains/product/repo/amazon-asin";
 import {
   externalIdKey,
@@ -376,6 +382,50 @@ export async function readEmailStructuredSignals(
   const evidence = (await readMailEvidenceForMails(db, [mail])).get(mail.id);
   if (!evidence) throw new Error("Mail structured signals were not read");
   return evidence.structuredSignals;
+}
+
+const MAIL_KEYS_REFRESH_PAGE = 50;
+
+/**
+ * Recompute one page of stored keys that went stale while the Email's original
+ * is still retained: keyed once, then invalidated (`mailKeysChecksum` no longer
+ * the Email's checksum). A change to the key extractor ships a migration that
+ * clears `mailKeysChecksum` on the keys it would change; the maintenance pass
+ * then rewrites them here instead of waiting for each Email to be read again.
+ * Never-keyed Emails stay lazy, and a disposed original keeps its last keys.
+ */
+export async function refreshStaleMailKeysPage(
+  db: Database,
+  afterId: string | null,
+): Promise<{ refreshed: number; nextAfterId: string | null }> {
+  const rows = await getDb(db)
+    .select({ id: orderMail.id, ledgerPartyId: orderMail.ledgerPartyId })
+    .from(emailTable)
+    .innerJoin(orderMail, retainedMailJoin)
+    .where(
+      and(
+        notDeleted(emailTable),
+        inArray(emailTable.provider, [...RETAINED_MAIL_PROVIDERS]),
+        isNotNull(emailTable.orderKeys),
+        sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
+        isNotNull(orderMail.contentObjectKey),
+        eq(orderMail.rawChecksum, emailTable.checksum),
+        afterId ? gt(orderMail.id, afterId) : undefined,
+      ),
+    )
+    .orderBy(asc(orderMail.id))
+    .limit(MAIL_KEYS_REFRESH_PAGE);
+  if (!rows.length) return { refreshed: 0, nextAfterId: null };
+  const mails = await readRetainedMail(db, {
+    ledgerPartyIds: [...new Set(rows.map((row) => row.ledgerPartyId))],
+    orderMailIds: rows.map((row) => row.id),
+  });
+  await readMailEvidenceForMails(db, mails);
+  return {
+    refreshed: mails.length,
+    nextAfterId:
+      rows.length === MAIL_KEYS_REFRESH_PAGE ? rows.at(-1)!.id : null,
+  };
 }
 
 /** `readEmailMailKeys` for a page of originals in one stored-key read. */

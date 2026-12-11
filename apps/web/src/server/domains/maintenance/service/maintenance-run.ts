@@ -31,6 +31,7 @@ import {
   disposeUnrelatedOriginalsPage,
   disposeExpiredSearchOriginalsPage,
 } from "~/server/domains/purchase-import/repo/gmail/persistence";
+import { refreshStaleMailKeysPage } from "~/server/domains/purchase-import/repo/mail-rule-evidence";
 import type { StepDriversFor } from "~/server/domains/run/service/run-step-registry";
 import {
   pageRetryRefs,
@@ -811,6 +812,21 @@ export function maintenanceStepDrivers(
       return { done: retired?.retired ?? 0 };
     }),
     runs: runsStep(),
+    "mail-keys": {
+      page: async ({ db, step }) => {
+        const afterId = z
+          .uuid()
+          .nullable()
+          .parse(step.cursor ?? null);
+        const page = await refreshStaleMailKeysPage(db, afterId);
+        return {
+          kind: "progress",
+          delta: { done: page.refreshed },
+          cursor: page.nextAfterId,
+          done: page.nextAfterId === null,
+        };
+      },
+    },
     "original-disposal": originalDisposalStep(),
     // Derived values rebuild through their own hourly pass (ADR 0025);
     // this step owns the search artifacts no mark reaches: documents of

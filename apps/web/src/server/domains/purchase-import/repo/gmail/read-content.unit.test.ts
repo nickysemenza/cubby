@@ -5,6 +5,7 @@
  * overflows the purchase agent's output cap, which then cuts it again.
  */
 import {
+  MAIL_READ_LINKS_MAX_BYTES,
   MAIL_READ_RESPONSE_MAX_BYTES,
   mailReadAgentText,
 } from "@cubby/schemas/mailbox-research";
@@ -189,16 +190,34 @@ describe("mailReadContent default read size", () => {
     {},
   );
 
-  it("keeps the vendor link and stays small", () => {
-    expect(read.links.map(({ href }) => href)).toContain(
+  it("keeps the vendor link and discards overlong trackers without reporting omissions", () => {
+    expect(read.links.map(({ href }) => href)).toEqual([
       "https://vendor.example/p/widget",
-    );
-    expect(read.linksOmitted).toBeGreaterThan(0);
-    // Redirect trackers tokenize at ~1 token per byte and can never become a
-    // line's product URL (that must be on the Vendor's own site).
-    expect(read.links.every(({ href }) => href.length <= 512)).toBe(true);
+    ]);
+    expect(read.linksOmitted).toBe(0);
     expect(serialized(read)).toBeLessThan(4_000);
   });
+
+  it.each([
+    { budget: "count", pathLength: 0 },
+    { budget: "byte", pathLength: 300 },
+  ])(
+    "reports eligible links dropped by the $budget budget",
+    ({ pathLength }) => {
+      const links = Array.from(
+        { length: 60 },
+        (_, index) =>
+          `<a href="https://vendor.example/p/${index}/${"x".repeat(pathLength)}">Item ${index}</a>`,
+      );
+      const read = mailReadContent(mail(`${links.join(" ")} ${anchors}`), {});
+      expect(read.linksOmitted).toBeGreaterThan(0);
+      expect(read.links.length + read.linksOmitted).toBe(links.length);
+      expect(read.links.length).toBeLessThanOrEqual(40);
+      expect(serialized(read.links)).toBeLessThanOrEqual(
+        MAIL_READ_LINKS_MAX_BYTES,
+      );
+    },
+  );
 
   it("keeps addressing, identity and forwarding headers only", () => {
     const forwarded = mailReadContent(

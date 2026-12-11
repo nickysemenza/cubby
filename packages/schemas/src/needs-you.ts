@@ -135,7 +135,8 @@ export const needsYouQuestionWireSchema = z.discriminatedUnion("kind", [
     kind: z.literal("duplicate_or_conflict"),
     secondaryRef: needsYouEntityRefSchema.nullable(),
     candidateRefs: z.array(needsYouEntityRefSchema).optional(),
-    actions: z.array(needsYouActionWireSchema).min(2),
+    // A comparison can offer only Keep distinct when a merge is blocked.
+    actions: z.array(needsYouActionWireSchema).min(1),
   }),
   z.strictObject({
     ...questionBase,

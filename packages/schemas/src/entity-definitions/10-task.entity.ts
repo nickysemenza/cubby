@@ -447,7 +447,7 @@ export const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "project" },
-        control: entitySelect({ suggest: { basis: ["name"] } }),
+        control: entitySelect({ suggest: { basis: ["name", "due"] } }),
         display: {
           columnGroup: "Assignment",
           width: "md",

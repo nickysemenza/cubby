@@ -122,6 +122,7 @@ import {
 import { publishHeldOrderReview } from "~/server/domains/purchase-import/repo/reconciliation-publication";
 import { recordImportedShipmentEvidence } from "~/server/domains/purchase-import/repo/shipment-intake";
 import { resolvePreparedImportProducts } from "~/server/domains/purchase-import/repo/writer";
+import { receiptPhotoTargetField } from "~/server/domains/purchase-money/policy/order-identity";
 import {
   acceptedOrders,
   acceptedOrdersForEmailSql,
@@ -1077,6 +1078,7 @@ const orderObservation = z.object({
   /** The Vendors the order's research showed are other sellers. */
   vendorDistinctFrom: z.array(z.string()).default([]),
   distinctFromPurchases: z.array(z.string()).default([]),
+  memberSelectedTarget: z.boolean().default(false),
 });
 const ORDER_OBSERVATIONS = "orderObservations";
 const PRIVATE_PREPARATION_KEYS = new Set<string>([
@@ -1640,6 +1642,7 @@ async function prepareInRun(
                   ({ vendorId }) => vendorId,
                 ),
                 distinctFromPurchases: order.distinctFromPurchases ?? [],
+                memberSelectedTarget: order.targetPurchaseId != null,
               };
             }),
           }),
@@ -2098,6 +2101,7 @@ async function commitInRun(
           string,
           Awaited<ReturnType<typeof reviewOrderTarget>>["targetPurchaseId"]
         >();
+        const receiptTargetOrders = new Set<string>();
         const retainedProductReviews = new Set<string>();
         const acceptedReplayObservations = new Set<string>();
         const createdProductIds = new Set<ProductId>();
@@ -2125,17 +2129,14 @@ async function commitInRun(
               throw new Error(
                 "The prepared order's Vendor was deleted or merged; prepare it again.",
               );
-            if (
-              observedOrders.find(
-                (row) => row.stableOrderId === order.stableOrderId,
-              )?.createdVendor
-            )
+            const reviewed = observedOrders.find(
+              (row) => row.stableOrderId === order.stableOrderId,
+            );
+            if (reviewed?.createdVendor)
               await assertCreatedVendorIdentity(
                 database,
                 vendorId,
-                observedOrders.find(
-                  (row) => row.stableOrderId === order.stableOrderId,
-                )?.vendorDistinctFrom ?? [],
+                reviewed.vendorDistinctFrom,
               );
             if (
               scope.purpose === "mail_import" &&
@@ -2172,6 +2173,7 @@ async function commitInRun(
               retained: retainedOrder,
               original: retainedOriginal,
               targetPurchaseId,
+              receiptTargetId,
               orderKey,
             } = await reviewOrderTarget(database, {
               phase: "commit",
@@ -2181,18 +2183,17 @@ async function commitInRun(
               sourceExternalKey: source.externalKey,
               candidate: extraction.candidate,
               targetPurchaseId: order.targetPurchaseId,
+              memberSelectedTarget: reviewed?.memberSelectedTarget,
               targetFingerprint: order.targetFingerprint,
               mail,
-              distinctFrom:
-                observedOrders.find(
-                  (row) => row.stableOrderId === order.stableOrderId,
-                )?.distinctFromPurchases ?? [],
+              distinctFrom: reviewed?.distinctFromPurchases ?? [],
               batch: batchReceipts,
               stableOrderId: order.stableOrderId,
               promoteObservation: async (tx, sourceOrderId) =>
                 promoteHistoricalAcceptedObservation(tx, sourceOrderId),
             });
             orderTargets.set(order.id, targetPurchaseId);
+            if (receiptTargetId) receiptTargetOrders.add(order.id);
             // The same bytes this member's accepted source already holds,
             // with its canonical Purchase live, only verify: no new binding
             // or attribution write, so no fresh purchaser proof.
@@ -2215,9 +2216,6 @@ async function commitInRun(
               : [];
             // Mail binds only the member its evidence proves bought the
             // order; a Run-supplied account must be that member's.
-            const purchaser = observedOrders.find(
-              (row) => row.stableOrderId === order.stableOrderId,
-            );
             const proof =
               mail && !exactReplay
                 ? await readPurchaserProof(database, {
@@ -2226,13 +2224,13 @@ async function commitInRun(
                     mail,
                     htmlText: purchaserHtml.get(mail.id) ?? null,
                     owner: ownerContext,
-                    judgment: purchaser?.judgment ?? null,
+                    judgment: reviewed?.judgment ?? null,
                     session:
-                      purchaser?.authenticated && !actor.runId
+                      reviewed?.authenticated && !actor.runId
                         ? {
                             partyId: scope.ledgerPartyId,
-                            url: purchaser.authenticated.url,
-                            quote: purchaser.authenticated.quote,
+                            url: reviewed.authenticated.url,
+                            quote: reviewed.authenticated.quote,
                           }
                         : null,
                     orderId: extraction.candidate.orderId,
@@ -2283,7 +2281,7 @@ async function commitInRun(
                 ? exactReplay.vendorAccountId
                   ? parseEntityId("vendorAccount", exactReplay.vendorAccountId)
                   : null
-                : scope.vendorAccountId
+                : !receiptTargetId && scope.vendorAccountId
                   ? await runVendorAccountFor(database, {
                       accountId: scope.vendorAccountId,
                       vendorId,
@@ -2550,6 +2548,7 @@ async function commitInRun(
               observationId: observation.id,
               lineIds: lines.map((row) => row.stableLineId),
               targetPurchaseId: orderTargets.get(order.id) ?? null,
+              explicitReceiptTarget: receiptTargetOrders.has(order.id),
               vendorAccountId: evidence[index]?.input.vendorAccountId ?? null,
             };
           }),
@@ -2588,18 +2587,34 @@ async function commitInRun(
             const event = orderEventKey(observation);
             const subject = `purchaseEvent:${event}`;
             if (
-              prepared.targetPurchaseId &&
-              !boundBefore.some(
+              prepared.explicitReceiptTarget &&
+              boundBefore.some(
                 (row) =>
                   row.id === observation.id &&
-                  row.purchaseId === prepared.targetPurchaseId,
+                  row.purchaseId !== null &&
+                  row.purchaseId !== prepared.targetPurchaseId,
               )
+            )
+              throw createAppError(
+                "ORDER_IDENTITY_CANDIDATE",
+                "This source already belongs to a different Purchase.",
+              );
+            if (
+              prepared.targetPurchaseId &&
+              (prepared.explicitReceiptTarget ||
+                !boundBefore.some(
+                  (row) =>
+                    row.id === observation.id &&
+                    row.purchaseId === prepared.targetPurchaseId,
+                ))
             )
               decisions.push({
                 channel: "assignment" as const,
                 kind: "set" as const,
-                subject: event,
-                field: "purchaseId",
+                subject: prepared.explicitReceiptTarget ? subject : event,
+                field: prepared.explicitReceiptTarget
+                  ? receiptPhotoTargetField(observation.id)
+                  : "purchaseId",
                 value: prepared.targetPurchaseId,
               });
             for (const [field, value] of Object.entries({
@@ -2678,6 +2693,10 @@ async function commitInRun(
           decisions,
           acceptedReplayObservations,
           reimportProofs: reimports.proofs,
+          explicitReceiptObservationIds: preparation.acceptedOrders.flatMap(
+            (order) =>
+              order.explicitReceiptTarget ? [order.observationId] : [],
+          ),
           applyDefaultTrade: input.defaultTrade === undefined,
         });
         const { auditIds } = settlement;

@@ -205,9 +205,16 @@ function CalendarDayCardSecondaryLine({
     item.carrierName &&
     !item.title.toLowerCase().includes(item.carrierName.toLowerCase()),
   );
-  if (!item.trackingNumber && !showLogo && !showCarrierText) return null;
+  if (!detail && !item.trackingNumber && !showLogo && !showCarrierText)
+    return null;
   return (
     <span className="flex min-w-0 items-center gap-1.5 pl-7 text-xs leading-4 text-muted-foreground">
+      {detail ? (
+        <span className="shrink-0 font-medium text-foreground">{detail}</span>
+      ) : null}
+      {detail && (showLogo || showCarrierText || item.trackingNumber) ? (
+        <span aria-hidden>·</span>
+      ) : null}
       {showLogo && item.carrierImage && (
         <span
           className="inline-flex shrink-0 items-center"

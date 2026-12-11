@@ -23,14 +23,18 @@ grouping, ownership, and location rules.
 2. Prefetch exact-ID and title matches per page via
    `product_enrichment_read.bulk_product_candidates`, then call
    `run_read.product_candidates` when purchase, photo, or stock evidence is
-   needed. Compare the physical variant to returned Products. Prefer a match
-   with no own photo or prior photo import, regardless of vendor import. Read
-   labels in context: fit text and size markers can differ. Select an existing
-   Product when the exact variant is proved; record competing variants in
-   evidence. Use the Run's receive intent and location for owned items while
-   keeping explicit reference, historical, and counted exceptions. Without a
-   destination, propose receive without inventory so the member picks once on
-   web instead of downgrading to reference.
+   needed (inspect `proofTier` and `provenBasis`). Compare the physical variant
+   to returned Products. Prefer a match with no own photo or prior photo
+   import, regardless of vendor import. Read labels in context: fit text and
+   size markers can differ. Populate legible structured fields (`brandId`,
+   `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`) and
+   verified `gtin_14` `externalIds` on `create` drafts so server pre-binding
+   and later order convergence can prove exact variants deterministically.
+   Select an existing Product when the exact variant is proved; record
+   competing variants in evidence. Use the Run's receive intent and location
+   for owned items while keeping explicit reference, historical, and counted
+   exceptions. Without a destination, propose receive without inventory so the
+   member picks once on web instead of downgrading to reference.
 3. Cover every pending image once with `run.propose_groups` (`resultDetail: "compact"`).
    In external sessions include `_runExecution: { run: "{{runId}}", operationId }`
    and structured `review` decisions. Read `run_read.proposals` (`resultDetail: "compact"`)

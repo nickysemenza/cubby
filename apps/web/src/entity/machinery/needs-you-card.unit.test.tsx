@@ -1,4 +1,7 @@
-import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import {
+  needsYouQuestionWireSchema,
+  type NeedsYouQuestionWire,
+} from "@cubby/schemas/needs-you";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -152,6 +155,43 @@ const missingFact: NeedsYouQuestionWire = {
 };
 
 describe("NeedsYouCard", () => {
+  it("shows a duplicate charge when its allocations prevent a merge", () => {
+    const onAnswer = vi.fn();
+    const item = needsYouQuestionWireSchema.parse({
+      ...base,
+      kind: "duplicate_or_conflict",
+      prompt: "Both charges already pay for a purchase.",
+      primaryRef: { entity: "financialTransaction", id: "FTX-AAA2" },
+      secondaryRef: { entity: "financialTransaction", id: "FTX-AAA3" },
+      actions: [
+        {
+          id: "distinct",
+          kind: "keep_distinct",
+          label: "Separate charges",
+          standing: false,
+        },
+      ],
+    });
+
+    render(
+      <NeedsYouCard
+        item={item}
+        showClusterReview={false}
+        onAnswer={onAnswer}
+      />,
+      {
+        wrapper: harness.wrapper,
+      },
+    );
+
+    expect(screen.getByText(item.prompt)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /merge them/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Separate charges" }));
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "distinct" }),
+    );
+  });
+
   it("shows up to three candidates and a +N more count when secondaryRef is null", () => {
     render(
       <NeedsYouCard

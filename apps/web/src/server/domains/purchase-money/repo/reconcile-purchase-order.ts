@@ -99,6 +99,7 @@ import {
   checkPurchaseMergeSet,
   normalizeOrderKey,
   ORDER_ID_REUSE_DAYS,
+  receiptPhotoTargetField,
 } from "~/server/domains/purchase-money/policy/order-identity";
 import {
   canRefineOrderPrincipals,
@@ -430,7 +431,7 @@ export function isReplaceableBankLumpPurchase(
   if (!lump) return false;
   return (
     lump.lineBasis === "allocation" &&
-    lump.economicRole === "vendor" &&
+    (lump.economicRole === "vendor" || lump.economicRole === "reimbursement") &&
     lump.lineKind === "principal" &&
     lump.productId === null &&
     lump.projectId === null &&
@@ -2180,6 +2181,7 @@ type OrderLineDecisionChoice = {
 type OrderScopeDecisions = {
   explicitPurchaseId: PurchaseId | null;
   explicitPurchaseNone: boolean;
+  hasExplicitReceiptTarget: boolean;
   headerVendorAccountId: EntityId<"vendorAccount"> | null;
   headerDefaultTrade: (typeof purchase.$inferSelect)["defaultTrade"];
   headerDefaultProjectId: EntityId<"project"> | null;
@@ -2510,7 +2512,22 @@ async function loadOrderScopeDecisions(
 
   let explicitPurchaseId: PurchaseId | null = null;
   let explicitPurchaseNone = false;
-  const purchaseChoice = latestAssignment.get("purchaseId");
+  const receiptChoice =
+    observation.sourceKind === "receipt_photo"
+      ? latestAssignment.get(receiptPhotoTargetField(observation.id))
+      : undefined;
+  const eventPurchaseChoice = latestAssignment.get("purchaseId");
+  const eventChoiceIsNewer =
+    eventPurchaseChoice !== undefined &&
+    receiptChoice !== undefined &&
+    rows.indexOf(eventPurchaseChoice) < rows.indexOf(receiptChoice);
+  const hasExplicitReceiptTarget =
+    !eventChoiceIsNewer &&
+    receiptChoice?.kind === "set" &&
+    typeof receiptChoice.value === "string";
+  const purchaseChoice = hasExplicitReceiptTarget
+    ? receiptChoice
+    : eventPurchaseChoice;
   if (purchaseChoice?.kind === "none") {
     explicitPurchaseNone = true;
   } else if (
@@ -2592,6 +2609,7 @@ async function loadOrderScopeDecisions(
   return {
     explicitPurchaseId,
     explicitPurchaseNone,
+    hasExplicitReceiptTarget,
     headerVendorAccountId,
     headerDefaultTrade,
     headerDefaultProjectId,
@@ -6778,6 +6796,45 @@ function outsideBankTriggerScope(
   );
 }
 
+export function matchOrderObservation(
+  input: OrderMatchInput,
+  candidates: readonly OrderPurchaseMatchCandidate[],
+  windowDays: number,
+  ownership: {
+    purchaserId: LedgerPartyId | null;
+    purchaserOverrideId: LedgerPartyId | null;
+    vendorAccountId: EntityId<"vendorAccount"> | null;
+  },
+  hasExplicitReceiptTarget: boolean,
+) {
+  if (hasExplicitReceiptTarget) {
+    // An explicitly attached receipt can describe this Purchase and its
+    // payments. It supplies neither new ownership nor a second Purchase.
+    const target = candidates.find(
+      (row) =>
+        row.id === input.linkedPurchaseId &&
+        row.vendorId === input.vendorId &&
+        !input.distinctPurchaseIds.has(row.id),
+    );
+    if (!target) return null;
+    const match = { kind: "existing_order", purchase: target } as const;
+    return {
+      match,
+      rawMatch: match,
+      purchaserId: target.purchaserId
+        ? parseEntityId("ledgerParty", target.purchaserId)
+        : null,
+      purchaserOverrideId: null,
+      vendorAccountId: null,
+    };
+  }
+  const rawMatch = matchOrderToExistingPurchases(input, candidates, windowDays);
+  // Ties never hold the order for review: the best Purchase wins now and
+  // later evidence can move the link.
+  const match = resolveOrderMatchTie(input, rawMatch, candidates, windowDays);
+  return { match, rawMatch, ...ownership };
+}
+
 async function reconcileOrderObservationTarget(
   tx: Database,
   observationId: string,
@@ -6843,13 +6900,15 @@ async function reconcileOrderObservationTarget(
   if (bookingBlock) return bookingBlock;
 
   const canonOrderId = canonicalOrderId(candidate.orderId);
-  const vendorAccountId = vaRow?.id ?? null;
-  const purchaserId =
-    scopeDecisions.headerPurchaserId ??
-    vaRow?.ledgerPartyId ??
-    observation.ledgerPartyId ??
-    null;
-  const purchaserOverrideId = scopeDecisions.headerPurchaserId;
+  const sourceOwnership = {
+    vendorAccountId: vaRow?.id ?? null,
+    purchaserId:
+      scopeDecisions.headerPurchaserId ??
+      vaRow?.ledgerPartyId ??
+      observation.ledgerPartyId ??
+      null,
+    purchaserOverrideId: scopeDecisions.headerPurchaserId,
+  };
 
   if (reimportPriorPurchaseId !== null) {
     if (bankTrigger)
@@ -6860,9 +6919,7 @@ async function reconcileOrderObservationTarget(
       vendorRow,
       eventKey,
       scopeDecisions,
-      vendorAccountId,
-      purchaserId,
-      purchaserOverrideId,
+      ...sourceOwnership,
       canonOrderId,
       initialBooking,
       candidate,
@@ -6881,28 +6938,32 @@ async function reconcileOrderObservationTarget(
     windowDays,
   });
 
-  const orderMatchInput: OrderMatchInput = {
-    vendorId: effectiveVendorId,
-    canonicalOrderId: canonOrderId,
-    date: initialBooking.date,
-    totalMinor: initialBooking.totalMinor,
-    purchaserId,
-    linkedPurchaseId,
-    distinctPurchaseIds: graph.distinctPurchaseIds,
-  };
-  const rawMatch = matchOrderToExistingPurchases(
-    orderMatchInput,
+  const matched = matchOrderObservation(
+    {
+      vendorId: effectiveVendorId,
+      canonicalOrderId: canonOrderId,
+      date: initialBooking.date,
+      totalMinor: initialBooking.totalMinor,
+      purchaserId: sourceOwnership.purchaserId,
+      linkedPurchaseId,
+      distinctPurchaseIds: graph.distinctPurchaseIds,
+    },
     graph.matchCandidates,
     windowDays,
+    sourceOwnership,
+    scopeDecisions.hasExplicitReceiptTarget,
   );
-  // Ties never hold the order for review: the best Purchase wins now and
-  // later evidence can move the link.
-  const match = resolveOrderMatchTie(
-    orderMatchInput,
-    rawMatch,
-    graph.matchCandidates,
-    windowDays,
-  );
+  if (!matched) {
+    const reason = "The selected receipt Purchase is unavailable or distinct.";
+    return {
+      kind: "conflict",
+      reason,
+      observationId: observation.id,
+      gaps: [makeGap("decision", reason, "purchaseEvent.order.receipt-target")],
+    };
+  }
+  const { match, rawMatch, purchaserId, purchaserOverrideId, vendorAccountId } =
+    matched;
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.
@@ -7095,6 +7156,15 @@ export async function reconcilePurchaseOrder(
   });
 }
 
+type RetireBankLumpOptions = {
+  allowUnitemizedSurvivor?: boolean;
+  /**
+   * Also retire the lump when its total equals this amount: the money of a
+   * duplicated charge the keeper already counts.
+   */
+  matchTotalMinor?: bigint;
+};
+
 /**
  * Soft-deletes a matching un-edited bank-lump `allocation` Expense on `loserId`
  * before folding `loserId` into an itemized `keeperId` so merging a bank lump
@@ -7105,6 +7175,7 @@ export async function retireMatchingBankLumpBeforeFold(
   keeperId: PurchaseId,
   loserId: PurchaseId,
   actor: ActorContext,
+  options: RetireBankLumpOptions = {},
 ): Promise<void> {
   const q = repositoryQueries(tx);
   const liveExpenses = await q
@@ -7123,6 +7194,7 @@ export async function retireMatchingBankLumpBeforeFold(
     keeperExpenses,
     loserExpenses,
     actor,
+    options,
   );
 }
 
@@ -7131,11 +7203,16 @@ async function retireMatchingBankLumpFromLoaded(
   keeperExpenses: readonly (typeof expense.$inferSelect)[],
   loserExpenses: readonly (typeof expense.$inferSelect)[],
   actor: ActorContext,
+  options: RetireBankLumpOptions = {},
 ): Promise<void> {
   const keeperIsItemized = keeperExpenses.some(
     (e) => e.lineBasis === "item_line",
   );
-  if (!keeperIsItemized || loserExpenses.length === 0) return;
+  if (
+    (!keeperIsItemized && !options.allowUnitemizedSurvivor) ||
+    loserExpenses.length === 0
+  )
+    return;
 
   const memberEditedIds = await loadMemberEditedExpenseIds(
     tx,
@@ -7156,17 +7233,19 @@ async function retireMatchingBankLumpFromLoaded(
   );
   if (!loserIsLump) return;
 
+  const loserRole = loserExpenses[0]!.economicRole;
   const keeperTotal = sumMinor(
     keeperExpenses
       .filter(
-        (e) => !e.future && e.economicRole === "vendor" && e.cost !== null,
+        (e) => !e.future && e.economicRole === loserRole && e.cost !== null,
       )
       .map((e) => e.cost!),
   );
   const loserTotal = sumMinor(
     loserExpenses.filter((e) => e.cost !== null).map((e) => e.cost!),
   );
-  if (keeperTotal !== loserTotal) return;
+  if (keeperTotal !== loserTotal && loserTotal !== options.matchTotalMinor)
+    return;
 
   const q = repositoryQueries(tx);
   const now = new Date();

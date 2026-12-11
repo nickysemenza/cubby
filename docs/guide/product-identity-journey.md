@@ -150,8 +150,11 @@ proven 1:1 pairs, skips any pair a member kept distinct or a merge blocker
 refuses, and opens one quiet **Needs you** card for an unproven or contested
 pair whose merge could succeed. Operators can run the same passes on demand
 with `maintenance.convergeProductIdentity` (a dry run by default; opt-in
-backfill of empty Brand, model, color and size from agreeing order lines,
-never over a member's cleared or chosen value). The duplicate-Product Problem
+backfill of empty Brand, model, color and size from explicitly extracted
+agreeing order-line fields only, never scraping unstructured titles or
+overwriting a member's cleared or chosen value). Each Product's
+`product.operator` report surfaces open duplicate-review questions and open
+pre-bound photo proposals. The duplicate-Product Problem
 lists live Products that share a brand and exact model; the member merges them
 through the Product merge preview, which says why a merge is blocked.
 

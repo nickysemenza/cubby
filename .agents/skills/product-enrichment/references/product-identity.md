@@ -36,6 +36,15 @@ A Product's identity can be established by a photo import, a purchase import,
 or manual entry, in any order; whichever side arrives second must recognize
 the first rather than fork a second record.
 
+**Deterministic `proven` bar** — automatic pre-binding, unbound-line
+reconsideration, and unattended merges require a unique live Product with zero
+brand, category, model, color-shade/order, size, size-system, or fit conflicts
+on: verified `gtin_14` (valid GTIN in `line.sku` persists `gtin_14`; OCR stays
+`inferred`), exact variant ID (`asin`, `manufacturer_part`, or title-matched
+issuer `retailer_sku`), or unique exact `brandId + model + color + size`
+(explicit fields only; title regex never writes columns). Title, visual, and
+partial matches stay for review.
+
 **Exact-variant identifier match** — the purchase line carries an identifier
 that names exactly one variant (a GTIN/UPC, an ASIN, a retailer SKU for one
 size and color, or an exact manufacturer part number) and it matches an
@@ -120,13 +129,12 @@ pair, citing both Products and the evidence in their `notes`.
 For Purchase and Expense duplicates, follow the
 [duplicate bookkeeping rules](../../purchase-import/references/duplicates.md).
 
-Prefer the vendor/purchase Product as `keepId` when it carries stronger
-identity evidence (a paid, itemized order) plus whatever the photo
-contributed. The photo Product's descriptive name folds into `aliases`, and
-its images merge into the kept Product's gallery. Merge fills only the
-keeper's empty scalar fields, so after merging check the kept name and
-Brand reference: rename to the `Brand Model — Color, Size` convention when the
-vendor title is worse.
+Prefer the purchase Product as `keepId` when it carries paid itemized evidence.
+The photo name folds into `aliases`, and its images merge into the gallery.
+Merge carries empty scalar/apparel fields (`color`, `size`, `sizeSystem`, `fit`,
+`materialComposition`) respecting keeper `kind: "none"` clears, refuses distinct
+canonical models (`A-1234` == `A1234`), and converges `sourceExpenseId` links.
+Rename to `Brand Model — Color, Size` if the vendor title is worse.
 
 Never receive a purchase line whose item is already inventoried from photos;
 a merge or later purchase evidence is never another receipt of counted stock.

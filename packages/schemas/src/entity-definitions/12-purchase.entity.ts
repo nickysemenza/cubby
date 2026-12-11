@@ -116,15 +116,10 @@ export const { definition, readSchemas } = defineEntityModel({
       },
       order: 5,
       onDelete: {
-        code: "clear-live-fk-with-audit",
-        effect: "detach",
+        code: "block-live-expenses",
+        effect: "block",
         description:
-          "Deleting a purchase nulls its expenses' purchaseId rather than deleting them — an expense is the money, and deleting a purchase must never delete spend. Each detach is logged to the audit trail.",
-        before: {
-          module: "~/server/domains/purchase/repo/purchase",
-          export: "purchaseDeleteEdgeHandlers",
-          member: "preserveItemAttribution",
-        },
+          "A purchase with live expenses cannot be deleted — delete or reassign its expenses first.",
       },
       onMerge: {
         code: "repoint-live-fk-with-audit",
@@ -1107,7 +1102,7 @@ export const { definition, readSchemas } = defineEntityModel({
         control: entitySelect({
           width: "half",
           suggest: {
-            basis: ["displayLabel", "vendorId", "notes"],
+            basis: ["displayLabel", "vendorId", "date", "notes"],
             fillOnly: true,
           },
         }),

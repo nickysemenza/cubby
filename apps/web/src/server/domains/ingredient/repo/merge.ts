@@ -262,6 +262,7 @@ export const mergeIngredients = async (
               derivedFromIngredientId: null,
               yieldFactor: null,
               nutritionMode: null,
+              derivedPart: null,
             })
             .where(
               and(
@@ -301,6 +302,7 @@ export const mergeIngredients = async (
                 derivedFromIngredientId: null,
                 yieldFactor: null,
                 nutritionMode: null,
+                derivedPart: null,
               })
               .where(
                 inArray(ingredient.derivedFromIngredientId, [...loserIds]),

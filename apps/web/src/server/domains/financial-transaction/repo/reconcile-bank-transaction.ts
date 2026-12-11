@@ -83,6 +83,10 @@ import {
   needsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
 import {
+  promoteBankStatus,
+  resolveBankPostedDate,
+} from "~/server/domains/financial-transaction/policy/bank-status";
+import {
   computeBipartiteCopyMatches,
   isZeroAmountStatementRow,
 } from "~/server/domains/financial-transaction/policy/bipartite-dedup";
@@ -123,6 +127,7 @@ import {
   type RenamedCopy,
   type StatementCopy,
 } from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
+import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { matchTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import {
@@ -315,6 +320,7 @@ export type MergeTwinFinancialTransactionsResult = {
   loserShortcode: string;
   repointedAllocations: number;
   repointedSourceRecords: number;
+  promotedToPosted: boolean;
   repointedExpenses: number;
 };
 
@@ -509,6 +515,7 @@ export function resolveDeterministicBankAccount<
 /** A live statement event that already books a candidate transaction. */
 type BankDedupOwner = {
   source: string;
+  identityKind?: string | null;
   /** The import of its current observation; null when that head is gone. */
   batchId: string | null;
   physicalImportId: string | null;
@@ -539,6 +546,7 @@ export type BankDedupPeer = {
   merchant: string | null;
   accountDescriptor: string | null;
   batchId: string;
+  physicalImportId?: string | null;
   transactionId: string | null;
   onSameAccount: boolean;
   deferredToProviderId: string | null;
@@ -617,23 +625,47 @@ function asStatementCopy(
 
 type ExportOf = {
   source: string;
+  identityKind?: string | null;
   batchId: string | null;
   physicalImportId: string | null;
 };
 
 /**
  * Two rows of one source that one import (or one physical file) may list as
- * separate charges. An unknown import counts as the same one.
+ * separate charges. An unknown import counts as the same one. A `legacy` row
+ * (no position) and a `positioned` row are never from the same export even
+ * when they share a `physicalImportId`, so the positioned re-import links to
+ * the legacy transaction instead of minting a duplicate.
  */
 function sameExport(left: ExportOf, right: ExportOf): boolean {
+  if (left.source !== right.source) return false;
+  const legacyVsPositioned =
+    (left.identityKind === "legacy" && right.identityKind === "positioned") ||
+    (left.identityKind === "positioned" && right.identityKind === "legacy");
+  if (legacyVsPositioned) return false;
+  if (left.batchId === null || right.batchId === null) return true;
+  if (left.batchId === right.batchId) return true;
   return (
-    left.source === right.source &&
-    (left.batchId === null ||
-      right.batchId === null ||
-      left.batchId === right.batchId ||
-      (left.physicalImportId !== null &&
-        left.physicalImportId === right.physicalImportId))
+    left.identityKind !== "legacy" &&
+    left.physicalImportId !== null &&
+    left.physicalImportId === right.physicalImportId
   );
+}
+
+/**
+ * Export grouping key for bipartite n-to-n matching of identical same-day
+ * charges. Live `provider` feeds group by source; `positioned` file exports
+ * group by physical import (or batch) so overlapping exports of the same
+ * source pair 1:1 while rows at different positions in one file stay separate;
+ * `legacy` rows group separately from `positioned` rows so a positioned
+ * re-import of the same file links to its legacy transactions.
+ */
+function bipartiteExportKeyOf(row: ExportOf): string {
+  if (row.identityKind === "provider") return row.source;
+  if (row.identityKind === "legacy") {
+    return `${row.source}:legacy:${row.batchId ?? row.source}`;
+  }
+  return `${row.source}:positioned:${row.physicalImportId ?? row.batchId ?? row.source}`;
 }
 
 /**
@@ -656,7 +688,11 @@ function soleStatementCopyRule(
   }
   const partner = input.legacyProviderPartner;
   if (partner?.transactionId && partner.transactionId !== row.id) return null;
-  const self = { ...observation, source: owner.source };
+  const self = {
+    ...observation,
+    source: owner.source,
+    identityKind: owner.identityKind,
+  };
   if (
     row.owners.some(
       (booked, index) =>
@@ -804,10 +840,16 @@ export function evaluateBankDedup(
 
   // 2b. n-to-n identical charges (same account, day and amount) that every
   // export lists equally often pair 1:1 instead of asking n² questions.
+  const selfExport: ExportOf = {
+    source: owner.source,
+    identityKind: owner.identityKind,
+    batchId: observation.batchId,
+    physicalImportId: observation.physicalImportId,
+  };
   const bipartite = computeBipartiteCopyMatches(
     {
       occurrenceId: owner.id,
-      source: owner.source,
+      source: bipartiteExportKeyOf(selfExport),
       statementDate: observation.statementDate,
       providerAmount: observation.providerAmount,
       transactionId: null,
@@ -817,7 +859,12 @@ export function evaluateBankDedup(
         ? [
             {
               occurrenceId: p.occurrenceId,
-              source: p.source,
+              source: bipartiteExportKeyOf({
+                source: p.source,
+                identityKind: p.identityKind,
+                batchId: p.batchId,
+                physicalImportId: p.physicalImportId ?? null,
+              }),
               statementDate: p.statementDate,
               providerAmount: p.providerAmount,
               transactionId: p.transactionId,
@@ -831,7 +878,7 @@ export function evaluateBankDedup(
       ? open.find(
           (row) =>
             row.id === bipartite.transactionId &&
-            !input.sameSourceTargetIds.has(row.id) &&
+            !row.owners.some((booked) => sameExport(booked, selfExport)) &&
             matchesCopyDateAndDescriptor(observation, row),
         )
       : undefined;
@@ -968,13 +1015,37 @@ export type TwinMergeValidationInput = {
   loserAllocationCount: number;
 };
 
+export type TwinMergeValidationOptions = {
+  /**
+   * Member-confirmed merges reconcile both sides' allocations (same-Purchase
+   * dedupe or safe Purchase fold) in the same money-locked transaction before
+   * delegating to the twin merge core.
+   */
+  allowBothAllocated?: boolean;
+  /**
+   * Member-confirmed merges repoint compatible LedgerTransfer evidence from
+   * loser to keeper (or preserve keeper's transfer) in the same transaction,
+   * refusing only when keeper and loser evidence different transfers.
+   */
+  allowTransferEvidence?: boolean;
+  /**
+   * Used by the twin merge core after member-confirmed merge has already
+   * cleared/repointed the loser's transfer link onto the keeper.
+   */
+  allowKeeperTransferEvidence?: boolean;
+};
+
 /**
  * Pure validation for `#2655` direct twin FinancialTransaction merge.
  * Requires two distinct live transactions on the same account with identical
  * movement and kind, outside any LedgerTransfer, and at most one side holding
- * live spending allocations.
+ * live spending allocations (unless explicitly relaxed by a member-confirmed
+ * merge that reconciles those edges in the same money-locked transaction).
  */
-export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
+export function validateTwinTransactionMerge(
+  input: TwinMergeValidationInput,
+  options: TwinMergeValidationOptions = {},
+):
   | { ok: true }
   | {
       ok: false;
@@ -996,7 +1067,12 @@ export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
       message: "Both financial transactions must be live to merge.",
     };
   }
-  if (keeper.ledgerTransferId !== null || loser.ledgerTransferId !== null) {
+  const transferBlocked = options.allowTransferEvidence
+    ? false
+    : options.allowKeeperTransferEvidence
+      ? loser.ledgerTransferId !== null
+      : keeper.ledgerTransferId !== null || loser.ledgerTransferId !== null;
+  if (transferBlocked) {
     return {
       ok: false,
       code: "CONSTRAINT_VIOLATION",
@@ -1016,7 +1092,11 @@ export function validateTwinTransactionMerge(input: TwinMergeValidationInput):
         "Twin transaction merge requires the same account, movement amount, and kind.",
     };
   }
-  if (input.keeperAllocationCount > 0 && input.loserAllocationCount > 0) {
+  if (
+    !options.allowBothAllocated &&
+    input.keeperAllocationCount > 0 &&
+    input.loserAllocationCount > 0
+  ) {
     return {
       ok: false,
       code: "CONSTRAINT_VIOLATION",
@@ -1906,7 +1986,7 @@ export function syncPageCacheCreated(
 /** Mirrors an accepted transaction the page just refreshed in place. */
 function syncPageCacheRefreshed(
   cache: BankReconcilePageCache,
-  before: FinancialTransactionRow,
+  before: Pick<FinancialTransactionRow, "id" | "merchant">,
   after: FinancialTransactionRow,
 ): void {
   for (const [key, rows] of cache.candidatesByAccountAmount) {
@@ -1948,7 +2028,28 @@ export async function dismissOpenNeedsYou(
   pageCache?.openNeedsYouRecordIds.delete(recordId);
 }
 
-async function runDownstreamConvergence(
+export async function snapAllocatedForeignPurchasesAfterCommit(
+  tx: Database,
+  transactionId: FinancialTransactionId,
+): Promise<void> {
+  const allocations = await repositoryQueries(tx)
+    .select({ purchaseId: financialTransactionAllocation.purchaseId })
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, transactionId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  if (allocations.length > 0) {
+    await snapForeignPurchasesFxAfterCommit(
+      tx,
+      allocations.map((allocation) => allocation.purchaseId),
+    );
+  }
+}
+
+export async function runDownstreamConvergence(
   tx: Database,
   ft: { id: FinancialTransactionId; kind: FinancialTransactionKind },
   actor: ActorContext,
@@ -2126,9 +2227,16 @@ async function refreshAcceptedBankTransaction(
   const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
-  const nextStatus = record.providerStatus ?? acceptedTx.status;
-  const nextPostedDate =
-    dateKind === "posted" ? record.statementDate : acceptedTx.postedDate;
+  const nextStatus = promoteBankStatus(
+    acceptedTx.status,
+    record.providerStatus,
+  );
+  const nextPostedDate = resolveBankPostedDate({
+    currentStatus: acceptedTx.status,
+    incomingStatus: record.providerStatus,
+    currentPostedDate: acceptedTx.postedDate,
+    incomingPostedDate: dateKind === "posted" ? record.statementDate : null,
+  });
   const nextTransactionDate =
     dateKind === "transaction"
       ? record.statementDate
@@ -2196,6 +2304,9 @@ async function refreshAcceptedBankTransaction(
     actor,
     skipDownstream,
   );
+  if (acceptedTx.status !== "posted" && nextStatus === "posted") {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, acceptedTx.id);
+  }
   return {
     kind: "updated",
     sourceRecordId: record.id,
@@ -2512,6 +2623,7 @@ async function loadBankDedupContext(
       const booked = ownersByTxId.get(accOwner.acceptedTransactionId) ?? [];
       booked.push({
         source: accOwner.source,
+        identityKind: accOwner.identityKind,
         batchId: head?.batchId ?? null,
         physicalImportId: head?.physicalImportId ?? null,
       });
@@ -2570,6 +2682,7 @@ async function loadBankDedupContext(
       merchant: peerObs.merchant,
       accountDescriptor: peerObs.accountDescriptor,
       batchId: peerObs.batchId,
+      physicalImportId: peerObs.physicalImportId,
       transactionId: peerOwner.acceptedTransactionId,
       onSameAccount,
       deferredToProviderId: null,
@@ -2839,26 +2952,15 @@ const reconcilableQuestion = sql`nq.kind <> ${"world_anomaly"}
   AND nq.urgency IS DISTINCT FROM ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}
   AND NOT coalesce(nq.metadata ? 'missingFact', false)`;
 
-/** The descriptive fields a more authoritative attached source may replace. */
-const ATTACH_UPGRADE_FIELDS = [
-  "merchant",
-  "rawDescription",
-  "sourceCategory",
-] as const;
-
 /** An automated upgrade a newly attached statement record brings its target. */
 type AttachUpgrade = {
   isLiveSync?: boolean;
 };
 
 /**
- * Self-correction on attach: when the incoming record is a strictly more
- * authoritative source than every other one booked onto the target (an
- * issuer-native export or a live sync attaching to an aggregator CSV
- * booking), its merchant, descriptor and category replace the target's. Only through
- * {@link canSupersedeAutomatedBooking}; a `member_pinned` booking, one with a
- * member kind or merchant Decision, and a payment-app booking's merchant are
- * never touched. Logs the change; null when nothing changed.
+ * Apply settlement evidence on attach. Descriptive fields may also improve
+ * when the incoming source is more authoritative and the member has not
+ * pinned the booking or decided its kind or merchant.
  */
 async function upgradeAttachedBooking(
   tx: Database,
@@ -2867,15 +2969,18 @@ async function upgradeAttachedBooking(
     owner: SourceRecordRow;
     resolvedAccount: EnrichedAccount;
     targetTxId: FinancialTransactionId;
+    dateKind: ImportDateKind;
+    pageCache: BankReconcilePageCache | undefined;
     actor: ActorContext;
     observationDescription?: string;
   } & AttachUpgrade,
-): Promise<Record<string, { from: unknown; to: unknown }> | null> {
+): Promise<{ promotedToPosted: boolean }> {
   const { record, targetTxId } = input;
   const q = repositoryQueries(tx);
   const [target] = await q
     .select({
-      kind: financialTransaction.kind,
+      status: financialTransaction.status,
+      postedDate: financialTransaction.postedDate,
       proofTier: financialTransaction.proofTier,
       merchant: financialTransaction.merchant,
       rawDescription: financialTransaction.rawDescription,
@@ -2894,60 +2999,70 @@ async function upgradeAttachedBooking(
       ),
     )
     .limit(1);
-  if (!target || target.proofTier === "member_pinned" || target.memberDecided)
-    return null;
-  const incomingSourceTier = sourceAuthorityTier({
-    source: record.source,
-    isLiveSync: input.isLiveSync === true,
+  if (!target) return { promotedToPosted: false };
+  const status = promoteBankStatus(target.status, record.providerStatus);
+  const postedDate = resolveBankPostedDate({
+    currentStatus: target.status,
+    incomingStatus: record.providerStatus,
+    currentPostedDate: target.postedDate,
+    incomingPostedDate:
+      input.dateKind === "posted" ? record.statementDate : null,
   });
-  const existingSourceTier = await bookedSourceTier(
-    tx,
-    targetTxId,
-    input.owner.id,
-  );
-  const patch: Partial<Record<(typeof ATTACH_UPGRADE_FIELDS)[number], string>> =
-    {};
-  if (
-    canSupersedeAutomatedBooking({
-      existingProofTier: target.proofTier,
-      incomingProofTier: target.proofTier,
-      existingSourceTier,
-      incomingSourceTier,
-    })
-  ) {
-    const names = accountNames(input.resolvedAccount);
-    const paymentApp = isStoredValueP2pAccount({
-      kind: input.resolvedAccount.identity.kind,
-      names,
+  const patch: Partial<
+    Pick<
+      FinancialTransactionRow,
+      "status" | "postedDate" | "merchant" | "rawDescription" | "sourceCategory"
+    >
+  > = {};
+  if (status !== target.status) patch.status = status;
+  if (postedDate !== target.postedDate) patch.postedDate = postedDate;
+  if (target.proofTier !== "member_pinned" && !target.memberDecided) {
+    const incomingSourceTier = sourceAuthorityTier({
+      source: record.source,
+      isLiveSync: input.isLiveSync === true,
     });
-    const description = input.observationDescription || record.rawDescription;
-    if (!paymentApp && record.merchant && record.merchant !== target.merchant)
-      patch.merchant = record.merchant;
-    if (description && description !== target.rawDescription)
-      patch.rawDescription = description;
+    const existingSourceTier = await bookedSourceTier(
+      tx,
+      targetTxId,
+      input.owner.id,
+    );
     if (
-      record.sourceCategory &&
-      record.sourceCategory !== target.sourceCategory
-    )
-      patch.sourceCategory = record.sourceCategory;
+      canSupersedeAutomatedBooking({
+        existingProofTier: target.proofTier,
+        incomingProofTier: target.proofTier,
+        existingSourceTier,
+        incomingSourceTier,
+      })
+    ) {
+      const paymentApp = isStoredValueP2pAccount({
+        kind: input.resolvedAccount.identity.kind,
+        names: accountNames(input.resolvedAccount),
+      });
+      const description = input.observationDescription || record.rawDescription;
+      if (!paymentApp && record.merchant && record.merchant !== target.merchant)
+        patch.merchant = record.merchant;
+      if (description && description !== target.rawDescription)
+        patch.rawDescription = description;
+      if (
+        record.sourceCategory &&
+        record.sourceCategory !== target.sourceCategory
+      )
+        patch.sourceCategory = record.sourceCategory;
+    }
   }
-  const fields = ATTACH_UPGRADE_FIELDS.filter(
-    (field) => patch[field] !== undefined,
-  );
-  if (fields.length === 0) return null;
-  await q
+  const changes = computeChanges(target, { ...target, ...patch }, [
+    "status",
+    "postedDate",
+    "merchant",
+    "rawDescription",
+    "sourceCategory",
+  ]);
+  if (!changes) return { promotedToPosted: false };
+  const [updated] = await q
     .update(financialTransaction)
     .set({ ...patch, updatedAt: new Date() })
-    .where(eq(financialTransaction.id, targetTxId));
-  const changes = Object.fromEntries(
-    fields.map((field) => [
-      field,
-      {
-        from: target[field] ?? null,
-        to: patch[field] ?? null,
-      },
-    ]),
-  );
+    .where(eq(financialTransaction.id, targetTxId))
+    .returning();
   await logAuditEntry(tx, input.actor, {
     entityKind: "financialTransaction",
     entityId: targetTxId,
@@ -2957,7 +3072,16 @@ async function upgradeAttachedBooking(
       upgradedBy: { from: null, to: record.id },
     },
   });
-  return changes;
+  if (input.pageCache && updated) {
+    syncPageCacheRefreshed(
+      input.pageCache,
+      { id: targetTxId, merchant: target.merchant },
+      updated,
+    );
+  }
+  return {
+    promotedToPosted: target.status !== "posted" && status === "posted",
+  };
 }
 
 /** Links the record to an existing transaction and converges it downstream. */
@@ -2969,6 +3093,7 @@ async function attachBankRecord(
     resolvedAccount: EnrichedAccount;
     candidate: Pick<BankDedupCandidate, "id" | "shortcode">;
     rule: BankAttachmentRule;
+    dateKind: ImportDateKind;
     actor: ActorContext;
     skipDownstream?: boolean;
     pageCache: BankReconcilePageCache | undefined;
@@ -3020,11 +3145,13 @@ async function attachBankRecord(
       ? [dismissOpenNeedsYou(tx, owner.id, pageCache)]
       : []),
   ]);
-  await upgradeAttachedBooking(tx, {
+  const { promotedToPosted } = await upgradeAttachedBooking(tx, {
     record,
     owner,
     resolvedAccount,
     targetTxId,
+    dateKind: input.dateKind,
+    pageCache,
     actor,
     ...(input.observationDescription !== undefined
       ? { observationDescription: input.observationDescription }
@@ -3064,6 +3191,9 @@ async function attachBankRecord(
     .limit(1);
   if (attachedTx) {
     await runDownstreamConvergence(tx, attachedTx, actor, input.skipDownstream);
+  }
+  if (promotedToPosted) {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, targetTxId);
   }
 
   return {
@@ -3473,17 +3603,25 @@ export async function openBookingSignals(
   for (const signal of signals) await upsertNeedsYouQuestion(tx, signal);
 }
 
-/** A statement row's snapshot: its physical import, else its batch, else its source. */
+/**
+ * A statement row's snapshot: `source:legacy:<batchId>` for unpositioned
+ * legacy rows, else `source:<physicalImportId ?? batchId ?? source>`.
+ */
 const snapshotKeyOf = (row: {
+  source: string;
+  identityKind?: string | null;
   physicalImportId: string | null;
   batchId: string | null;
-  source: string;
-}) => row.physicalImportId ?? row.batchId ?? row.source;
+}) =>
+  row.identityKind === "legacy"
+    ? `${row.source}:legacy:${row.batchId ?? row.physicalImportId ?? row.source}`
+    : `${row.source}:${row.physicalImportId ?? row.batchId ?? row.source}`;
 
 /** The statement row a Tier 1 fungible match reads. */
 export type FungibleDuplicateRow = {
   id: string;
   source: string;
+  identityKind?: string | null;
   batchId: string;
   physicalImportId: string | null;
   statementDate: string;
@@ -3529,6 +3667,7 @@ export function settleFungibleDuplicate(input: {
       bookedBySources: candidate.owners.map((owner) => owner.source),
     });
   }
+  const rowSnapshot = snapshotKeyOf(row);
   const sameSnapshotPeerCount = input.peers.filter(
     (peer) =>
       peer.occurrenceId !== input.ownerId &&
@@ -3536,8 +3675,12 @@ export function settleFungibleDuplicate(input: {
       peer.disposition === "open" &&
       peer.reviewState === "ready" &&
       peer.onSameAccount &&
-      peer.source === row.source &&
-      peer.batchId === row.batchId &&
+      snapshotKeyOf({
+        source: peer.source,
+        identityKind: peer.identityKind,
+        batchId: peer.batchId,
+        physicalImportId: peer.physicalImportId ?? null,
+      }) === rowSnapshot &&
       peer.providerAmount === row.providerAmount &&
       fungibleMerchantKey(peer.merchant, peer.rawDescription) === merchantKey,
   ).length;
@@ -4254,7 +4397,11 @@ async function routeAttachOrCreate(
   let ambiguous = dedup.kind === "ambiguous" ? dedup.candidates : null;
   if (ambiguous) {
     const fungible = settleFungibleDuplicate({
-      row: { ...record, rawDescription: input.observationDescription },
+      row: {
+        ...record,
+        identityKind: owner.identityKind,
+        rawDescription: input.observationDescription,
+      },
       ownerId: owner.id,
       candidates: ambiguous,
       peers: dedupContext.peers,
@@ -4305,6 +4452,7 @@ async function attachOrCreateBankTransaction(
       resolvedAccount,
       candidate,
       rule: attachmentRule,
+      dateKind: input.dateKind,
       actor,
       skipDownstream: options?.skipDownstream,
       pageCache,
@@ -4926,6 +5074,9 @@ export async function mergeTwinFinancialTransactions(
   keepId: string,
   loserId: string,
   actor: ActorContext = systemActor(),
+  options: Pick<TwinMergeValidationOptions, "allowKeeperTransferEvidence"> & {
+    skipDownstream?: boolean;
+  } = {},
 ): Promise<MergeTwinFinancialTransactionsResult> {
   const keepEntityId = parseEntityId("financialTransaction", keepId);
   const loserEntityId = parseEntityId("financialTransaction", loserId);
@@ -4972,12 +5123,15 @@ export async function mergeTwinFinancialTransactions(
       (a) => a.transactionId === loserEntityId,
     );
 
-    const validation = validateTwinTransactionMerge({
-      keeper,
-      loser,
-      keeperAllocationCount: keeperAllocs.length,
-      loserAllocationCount: loserAllocs.length,
-    });
+    const validation = validateTwinTransactionMerge(
+      {
+        keeper,
+        loser,
+        keeperAllocationCount: keeperAllocs.length,
+        loserAllocationCount: loserAllocs.length,
+      },
+      options,
+    );
     if (!validation.ok) {
       throw createAppError(validation.code, validation.message);
     }
@@ -5018,15 +5172,24 @@ export async function mergeTwinFinancialTransactions(
       .where(eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId))
       .returning({ id: sourceTransactionRecord.id });
 
-    // 4. Fill missing non-destructive metadata on keeper from loser.
+    // 4. Carry forward settlement evidence and fill missing keeper metadata.
+    const status = promoteBankStatus(keeper.status, loser.status);
     const enrichedKeeper = {
+      status,
       transactionDate: keeper.transactionDate ?? loser.transactionDate,
-      postedDate: keeper.postedDate ?? loser.postedDate,
+      postedDate: resolveBankPostedDate({
+        currentStatus: keeper.status,
+        incomingStatus: loser.status,
+        currentPostedDate: keeper.postedDate,
+        incomingPostedDate: loser.postedDate,
+        preferCurrentOnEqual: true,
+      }),
       merchant: keeper.merchant ?? loser.merchant,
       rawDescription: keeper.rawDescription ?? loser.rawDescription,
       sourceCategory: keeper.sourceCategory ?? loser.sourceCategory,
     };
     const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
+      "status",
       "transactionDate",
       "postedDate",
       "merchant",
@@ -5121,6 +5284,17 @@ export async function mergeTwinFinancialTransactions(
       ),
     ]);
 
+    const promotedToPosted = keeper.status !== "posted" && status === "posted";
+    if (promotedToPosted && !options.skipDownstream) {
+      await runDownstreamConvergence(tx, keeper, actor, false);
+      await snapForeignPurchasesFxAfterCommit(
+        tx,
+        [...keeperAllocs, ...loserAllocs].map(
+          (allocation) => allocation.purchaseId,
+        ),
+      );
+    }
+
     return {
       merged: true,
       keepId: keepEntityId,
@@ -5130,6 +5304,7 @@ export async function mergeTwinFinancialTransactions(
       repointedAllocations: movedAllocs.length,
       repointedSourceRecords: movedSources.length,
       repointedExpenses: movedExpenses.length,
+      promotedToPosted,
     };
   });
 }

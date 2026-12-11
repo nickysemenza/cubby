@@ -394,7 +394,7 @@ const calendarKindRegistry = {
               }
             : null,
         tentative,
-        detail: null,
+        detail: isEta ? item.etaWindow : null,
         gap: null,
       };
     },

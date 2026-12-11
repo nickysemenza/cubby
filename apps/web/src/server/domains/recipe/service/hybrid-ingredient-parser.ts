@@ -276,12 +276,18 @@ const convertUnitValue = (
 };
 
 /**
- * Resolve `effective_amounts` from structured v2 `equivalents`, matching Rust's
- * `effective_measures()`: multiplies container counts by `per_unit` and sums
- * additive terms within each equivalent expression.
+ * Resolve `effective_amounts` from structured v2 `equivalents` (and optional
+ * quantified `plus_extra`), matching Rust's `quantity::resolve_quantity()`:
+ * multiplies container counts by `per_unit`, sums additive terms within each
+ * equivalent expression, and folds compatible quantified `plus_extra` into
+ * each matching equivalent without inventing quantities for unquantified
+ * phrases like `"plus more for dusting"`.
  */
 export function computeEffectiveAmounts(
   equivalents: readonly AmountExpr[],
+  plusExtra?: {
+    amount?: { terms: readonly AmountExpr["terms"][number][] };
+  },
 ): WAmount[] {
   const resolved: WAmount[] = [];
   for (const expr of equivalents) {
@@ -338,6 +344,41 @@ export function computeEffectiveAmounts(
       resolved.push(...termAmounts);
     }
   }
+
+  if (plusExtra?.amount && plusExtra.amount.terms.length > 0) {
+    const extraAmounts = computeEffectiveAmounts([
+      { terms: [...plusExtra.amount.terms] },
+    ]);
+    for (const extra of extraAmounts) {
+      for (let i = 0; i < resolved.length; i += 1) {
+        const base = resolved[i]!;
+        const convertedLow = convertUnitValue(
+          extra.value,
+          extra.unit,
+          base.unit,
+        );
+        if (convertedLow === null) continue;
+        const nextValue = base.value + convertedLow;
+        const convertedHigh =
+          extra.upper_value !== undefined
+            ? convertUnitValue(extra.upper_value, extra.unit, base.unit)
+            : null;
+        const hasRange =
+          base.upper_value !== undefined || convertedHigh !== null;
+        const nextUpper =
+          (base.upper_value ?? base.value) + (convertedHigh ?? convertedLow);
+        const combined = sanitizeAmount({
+          unit: base.unit,
+          value: nextValue,
+          ...(hasRange && nextUpper > nextValue
+            ? { upper_value: nextUpper }
+            : {}),
+        });
+        if (combined) resolved[i] = combined;
+      }
+    }
+  }
+
   return resolved;
 }
 
@@ -436,7 +477,10 @@ function mergeRepairedLine(
           },
         };
 
-  const effectiveAmounts = computeEffectiveAmounts(cleanEquivalents);
+  const effectiveAmounts = computeEffectiveAmounts(
+    cleanEquivalents,
+    quantity.kind === "measured" ? quantity.value.plus_extra : undefined,
+  );
   const modifier = repaired.modifier?.trim() || undefined;
   const compoundSum = cleanEquivalents.some((expr) => expr.terms.length > 1);
   const containerSize = cleanEquivalents.some((expr) =>

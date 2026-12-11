@@ -772,6 +772,7 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
                     optional: false,
                     usage: None,
                     density_qualifier: None,
+                    co_product_part: None,
                 }],
                 products: vec![],
                 alternates: vec![WAvailabilityAlternate {
@@ -795,6 +796,7 @@ fn quantified_or_alternatives_across_costing_needs_and_availability() {
                         optional: false,
                         usage: None,
                         density_qualifier: None,
+                        co_product_part: None,
                     }]),
                 }],
             }],

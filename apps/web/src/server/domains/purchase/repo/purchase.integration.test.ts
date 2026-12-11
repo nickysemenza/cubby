@@ -857,7 +857,7 @@ describe("purchase repository — deletion cascades", () => {
     expect(auditRows).toEqual([{ action: "delete" }]);
   });
 
-  it("NULLS expense.purchaseId (never deletes spend) and soft-deletes its documents", async () => {
+  it("blocks deleting a Purchase while live expenses remain attached", async () => {
     const { output: line } = await createRepoEntity(
       ctx,
       "expense",
@@ -884,7 +884,11 @@ describe("purchase repository — deletion cascades", () => {
       imageId: img.id,
     });
 
-    await deletePurchases(ctx.db, [chargeId], ctx.actor);
+    await expect(
+      deletePurchases(ctx.db, [chargeId], ctx.actor),
+    ).rejects.toMatchObject({ reason: "ENTITY_DELETE_BLOCKED" });
+
+    // Neither the purchase, its expense, nor its attachment was modified.
     expect(
       (
         await getDb(ctx.db)
@@ -892,24 +896,15 @@ describe("purchase repository — deletion cascades", () => {
           .from(purchase)
           .where(eq(purchase.id, chargeUuid))
       )[0]?.deletedAt,
-    ).toBeInstanceOf(Date);
-
-    // An expense IS the money — deleting a charge must never delete spend. The
-    // line survives at full cost and falls back to reading as "no vendor
-    // recorded", which is exactly what it is once the charge is gone.
+    ).toBeNull();
     const after = await expenseByShortcode(ctx.db, line.id);
     expect(after.cost).toBe(250);
-    expect(after.purchaseId).toBeNull();
-    expect(after.vendorId).toBeNull();
-    expect(after.vendor).toBeNull();
-    expect(after.orderId).toBeNull();
-
-    // Removal-path invariant: the join rows go in the SAME transaction.
+    expect(after.purchaseId).toBe(chargeId);
     const [joinRow] = await getDb(ctx.db)
       .select({ deletedAt: entityAttachment.deletedAt })
       .from(entityAttachment)
       .where(eq(entityAttachment.id, join.id));
-    expect(joinRow?.deletedAt).not.toBeNull();
+    expect(joinRow?.deletedAt).toBeNull();
   });
 });
 

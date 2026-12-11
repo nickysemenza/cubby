@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 
 use ingredient::DensityQualifier;
-use ingredient::unit::Measure;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -22,6 +21,7 @@ use ingredient::Quantity;
 
 use crate::WAmount;
 use crate::costing::WRowKind;
+use crate::quantity::{ResolvedQuantity, resolve_quantity};
 
 #[cfg(feature = "wasm")]
 #[wasm_bindgen(typescript_custom_section)]
@@ -164,26 +164,10 @@ pub struct ResolvedLine {
 }
 
 impl ResolvedLine {
-    /// Effective `Measure`s from structured v2 `quantity` (when measured) else flat `amounts`.
-    pub(crate) fn effective_measures(&self) -> Vec<Measure> {
-        if let Some(quantity) = &self.quantity {
-            let eff = quantity.effective_measures();
-            if !eff.is_empty() {
-                return eff;
-            }
-        }
-        self.amounts.iter().map(WAmount::to_measure).collect()
-    }
-
-    /// Effective `WAmount`s from structured v2 `quantity` (when measured) else flat `amounts`.
-    pub(crate) fn effective_w_amounts(&self) -> Vec<WAmount> {
-        if let Some(quantity) = &self.quantity {
-            let eff = quantity.effective_measures();
-            if !eff.is_empty() {
-                return eff.iter().map(WAmount::from).collect();
-            }
-        }
-        self.amounts.clone()
+    /// Structured quantity resolution (equivalents + compatible quantified
+    /// `plus_extra`, plus any cross-dimension residual extras).
+    pub(crate) fn effective_quantity(&self) -> ResolvedQuantity {
+        resolve_quantity(self.quantity.as_ref(), &self.amounts)
     }
 
     /// Volume-to-weight density qualifier: persisted qualifier first, else scan modifier words.

@@ -18,10 +18,12 @@ import {
   transactionImport,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { promoteBankStatus } from "~/server/domains/financial-transaction/policy/bank-status";
 import { updateBankTransactions } from "~/server/domains/financial-transaction/repo/bank-mutations";
 import {
   mergeTwinFinancialTransactions,
   reconcileBankTransaction,
+  snapAllocatedForeignPurchasesAfterCommit,
   type ReconcileBankTransactionResult,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
@@ -432,13 +434,25 @@ export async function decideStatement(
     if (fields.length && !source)
       throw new Error("The bank event has no financial transaction");
 
+    const [target] =
+      fields.includes("status") && targetId !== id
+        ? await q
+            .select({ status: financialTransaction.status })
+            .from(financialTransaction)
+            .where(eq(financialTransaction.id, targetId))
+            .limit(1)
+        : [];
     const values: Partial<typeof financialTransaction.$inferInsert> = {};
     if (source && fields.includes("amount"))
       values.amount = attachedExisting ? observation.amount : source.amount;
-    if (source && fields.includes("status"))
-      values.status = attachedExisting
+    if (source && fields.includes("status")) {
+      const currentStatus = target?.status ?? source.status;
+      const incomingStatus = attachedExisting
         ? (observation.providerStatus ?? source.status)
         : source.status;
+      const nextStatus = promoteBankStatus(currentStatus, incomingStatus);
+      if (nextStatus !== currentStatus) values.status = nextStatus;
+    }
     if (fields.includes("postedDate")) {
       const [batch] = await q
         .select({ dateKind: transactionImport.dateKind })
@@ -471,6 +485,9 @@ export async function decideStatement(
     }
     if (Object.keys(values).length) {
       await updateBankTransactions(tx, [{ id: targetId, values }], actor);
+      if (values.status === "posted") {
+        await snapAllocatedForeignPurchasesAfterCommit(tx, targetId);
+      }
     }
 
     if (id !== targetId) {

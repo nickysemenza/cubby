@@ -127,6 +127,9 @@ async function snapForeignPurchasesFx(
             cost: expense.cost,
             lineKind: expense.lineKind,
             lineBasis: expense.lineBasis,
+            economicRole: expense.economicRole,
+            date: expense.date,
+            bookingTransactionKind: financialTransaction.kind,
             hasSourceClaim: sql<boolean>`${exists(
               tx
                 .select({ id: ledgerSourceClaim.id })
@@ -152,6 +155,17 @@ async function snapForeignPurchasesFx(
             )}`,
           })
           .from(expense)
+          .leftJoin(
+            financialTransaction,
+            and(
+              eq(
+                financialTransaction.shortcode,
+                expense.bookingTransactionCode,
+              ),
+              notDeleted(financialTransaction),
+              ne(financialTransaction.status, "void"),
+            ),
+          )
           .where(and(inArray(expense.purchaseId, live), notDeleted(expense)))
           .orderBy(expense.id);
         const allocations = await tx
@@ -178,6 +192,7 @@ async function snapForeignPurchasesFx(
         const plans = purchases.flatMap((row) => {
           const plan = planForeignPurchaseFxSnap({
             purchase: {
+              date: row.date,
               sourceCurrency: row.sourceCurrency,
               sourceStatedTotalMinor: row.sourceStatedTotalMinor,
               statedTotalMinor: row.statedTotal,
@@ -194,6 +209,9 @@ async function snapForeignPurchasesFx(
                 costMinor: line.cost,
                 lineKind: line.lineKind,
                 lineBasis: line.lineBasis,
+                economicRole: line.economicRole,
+                date: line.date,
+                bookingTransactionKind: line.bookingTransactionKind,
                 productId: line.productId,
                 canRetireLump:
                   line.lineBasis === "allocation" &&

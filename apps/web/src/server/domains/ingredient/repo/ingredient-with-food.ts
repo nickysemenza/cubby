@@ -1,4 +1,4 @@
-import type { DerivedNutritionMode } from "@cubby/schemas/codec";
+import type { DerivedNutritionMode, DerivedPart } from "@cubby/schemas/codec";
 import {
   type IngredientId,
   type IngredientShortcode,
@@ -130,6 +130,7 @@ export type AvailabilityIngredient = {
   derivedFromIngredientInternalId: IngredientId | null;
   yieldFactor: number | null;
   nutritionMode: DerivedNutritionMode | null;
+  derivedPart: DerivedPart | null;
   product: AvailabilityProduct[];
 };
 
@@ -383,6 +384,7 @@ export const getIngredientAvailabilityInputs = async (
             derivedFromIngredientId: ingredient.derivedFromIngredientId,
             yieldFactor: ingredient.yieldFactor,
             nutritionMode: ingredient.nutritionMode,
+            derivedPart: ingredient.derivedPart,
           })
           .from(ingredient)
           .where(and(inArray(ingredient.id, [...ids]), notDeleted(ingredient))),
@@ -401,6 +403,7 @@ export const getIngredientAvailabilityInputs = async (
                 derivedFromIngredientInternalId: row.derivedFromIngredientId,
                 yieldFactor: row.yieldFactor,
                 nutritionMode: row.nutritionMode,
+                derivedPart: row.derivedPart,
                 product: productsById.get(id) ?? [],
               },
             ]

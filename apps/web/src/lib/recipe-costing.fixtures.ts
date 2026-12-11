@@ -153,6 +153,7 @@ export const ingredientWith = (
   derivedFromIngredientId: null,
   yieldFactor: null,
   nutritionMode: null,
+  derivedPart: null,
   dataQuality: testCompleteDataQuality(),
   ...dates,
   product,

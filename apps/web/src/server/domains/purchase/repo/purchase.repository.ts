@@ -35,14 +35,14 @@ export const purchaseRepository = defineRepository("purchase", {
   update: (ctx, id, data) => updatePurchase(ctx.db, id, data, ctx.actorContext),
   updateRead: (ctx, id, data, fields) =>
     updatePurchase.read(fields, ctx.db, id, data, ctx.actorContext),
-  // The detached expenses and transactions re-project without the purchase.
+  // Detached transactions re-project without the purchase.
   delete: async (ctx, ids) => {
-    const detached = await deletePurchases(ctx.db, ids, ctx.actorContext);
+    const deleted = await deletePurchases(ctx.db, ids, ctx.actorContext);
     await recordChange(ctx.db, {
       kind: "source",
-      categories: ["expense", "financialTransaction"],
+      categories: ["financialTransaction"],
     });
-    return detached;
+    return deleted;
   },
   merge: {
     input: mergePurchasesInput,

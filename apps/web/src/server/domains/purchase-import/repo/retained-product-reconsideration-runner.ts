@@ -1,14 +1,8 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { dataCheck } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
-import {
-  costTypeSchema,
-  expenseEconomicRoleSchema,
-} from "@cubby/schemas/expense-fields";
-import {
-  expenseLineBasisSchema,
-  expenseLineKindSchema,
-} from "@cubby/schemas/expense-line-kind";
+import { costTypeSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import {
   parseShortcodeFor,
@@ -46,10 +40,7 @@ import {
   type ProvenIdentityFields,
   type ProvenProductMatch,
 } from "~/server/domains/product/repo/proven-identity";
-import {
-  acceptedOrderLinesBoundToSql,
-  acceptedOrderLinesForObservationsSql,
-} from "~/server/domains/purchase-money/repo/accepted-order-read";
+import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
@@ -125,11 +116,12 @@ const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
  * active member hold on the Expense's `productId`. A member's own `unresolved`
  * is never revisited.
  *
- * Pre-filters `acceptedOrderLinesBoundToSql` with a single MATERIALIZED CTE of
- * cheap indexed `Expense` columns (avoiding running `expenseProductExpectedSql`
- * four times inside `acceptedOrdersBoundToSql`); `expenseProductExpectedSql`
- * runs once on the outer `Expense` join. When `keys` are given (the in-lock
- * re-read), restricts directly by `SourceOrderObservation.id` instead.
+ * Drives from the tiny set of `Decision` subjects that actually have a
+ * system/agent `unresolved` line decision (resolving `purchaseEvent:<key>` via
+ * the GIN-indexed `SourceOrderObservation.factKeys` and `purchase:<uuid>` via
+ * `purchaseId`/`Entity.mergedIntoId`/reimports) instead of scanning every
+ * unlinked Expense Purchase in the household. When `keys` are given (the
+ * in-lock re-read), restricts directly by `SourceOrderObservation.id`.
  */
 function eligibleUnboundLinesQuery(
   window: { after: LineKey | null } | { keys: readonly LineKey[] },
@@ -139,22 +131,56 @@ function eligibleUnboundLinesQuery(
     ? acceptedOrderLinesForObservationsSql(
         sql`observation.id = ANY(${uuidArrayParam([...new Set(window.keys.map((key) => key.sourceOrderId))])})`,
       )
-    : acceptedOrderLinesBoundToSql(
-        (purchaseId) =>
-          sql`${purchaseId} IN (SELECT "purchaseId" FROM unbound_purchases)`,
+    : acceptedOrderLinesForObservationsSql(
+        sql`observation.id IN (SELECT id FROM candidate_observations)`,
       );
+  const unresolvedKind: z.infer<typeof preparedProductResolution>["kind"] =
+    "unresolved";
   const cte = isKeyed
     ? sql``
-    : sql`WITH unbound_purchases AS MATERIALIZED (
-      SELECT DISTINCT e."purchaseId"
-      FROM "Expense" e
-      WHERE e."purchaseId" IS NOT NULL
-        AND e."productId" IS NULL
-        AND ${notDeleted("e")}
-        AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-        AND e."lineKind" = ${expenseLineKindSchema.enum.principal}
-        AND e."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
-        AND (e."costType" IS NULL OR e."costType" <> ${costTypeSchema.enum.services})
+    : sql`WITH unresolved_subjects AS MATERIALIZED (
+      SELECT DISTINCT d.subject
+      FROM "Decision" d
+      WHERE d.channel = ${"assignment"}
+        AND d."actorKind" IN (${"system"}, ${"agent"})
+        AND d.kind = ${"set"}
+        AND d.field LIKE 'line:%'
+        AND d.value->>'kind' = ${unresolvedKind}
+    ),
+    unresolved_purchases AS MATERIALIZED (
+      SELECT substr(s.subject, 10)::uuid AS id
+      FROM unresolved_subjects s
+      WHERE s.subject ~ '^purchase:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    ),
+    candidate_observations AS MATERIALIZED (
+      SELECT o.id
+      FROM "SourceOrderObservation" o
+      WHERE o."factKeys" && ARRAY(
+        SELECT substr(s.subject, 15)
+        FROM unresolved_subjects s
+        WHERE starts_with(s.subject, 'purchaseEvent:')
+      )
+      UNION
+      SELECT o.id
+      FROM "SourceOrderObservation" o
+      WHERE o."purchaseId" IN (SELECT id FROM unresolved_purchases)
+      UNION
+      SELECT o.id
+      FROM "SourceOrderObservation" o
+      JOIN "Entity" owner ON owner.id = o."purchaseId"
+      WHERE owner."mergedIntoId" IN (SELECT id FROM unresolved_purchases)
+      UNION
+      SELECT (reimport.value->>'observationId')::uuid
+      FROM "Decision" reimport
+      LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+      WHERE reimport.channel = ${"assignment"}
+        AND reimport.field = 'reimport-purchase'
+        AND reimport.kind = ${"set"}
+        AND reimport.value->>'observationId' IS NOT NULL
+        AND (
+          (reimport.value->>'purchaseId')::uuid IN (SELECT id FROM unresolved_purchases)
+          OR owner."mergedIntoId" IN (SELECT id FROM unresolved_purchases)
+        )
     ) `;
   const extra = isKeyed ? amongKeys(window.keys) : afterKey(window.after);
   return {

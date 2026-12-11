@@ -36,10 +36,10 @@ describe("SMS shipment parser", () => {
     ]);
   });
 
-  it("records a delivery window as an estimate at its start", () => {
+  it("records a delivery window as an estimate at its start and strips opt-out boilerplate", () => {
     for (const content of [
       `UPS: Your package ${TRACKING} is scheduled for delivery tomorrow 10:45 AM - 2:45 PM.`,
-      `UPS: ${TRACKING} delivering tomorrow 10:45 AM - 2:45 PM.`,
+      `UPS: ${TRACKING} delivering tomorrow 10:45 AM - 2:45 PM. Change Delivery: ups.com/su/Synth00. Reply STOP to cancel msgs`,
     ]) {
       const parsed = parseSmsShipment({ content, receivedAt });
       expect(parsed?.observations).toEqual([
@@ -53,6 +53,9 @@ describe("SMS shipment parser", () => {
           },
         }),
       ]);
+      expect(parsed?.observations[0]?.rawStatus).not.toMatch(
+        /change delivery|reply stop/iu,
+      );
     }
   });
 

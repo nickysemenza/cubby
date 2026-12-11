@@ -35,9 +35,8 @@ export function repositoryRecordInput(entity: Entity, input: unknown) {
 }
 
 /**
- * Write a record's emoji. A `fields` scope owns the emoji of an entity whose
- * manifest lets Cubby fill it: there the write is the actor's decision, which
- * the scope applies in this transaction (and audits).
+ * Write a record's emoji. Where Cubby may also fill it, the write is recorded
+ * as the actor's Decision too, so the async fill job leaves it alone.
  */
 export async function writeRecordEmoji(
   db: Database,
@@ -52,8 +51,12 @@ export async function writeRecordEmoji(
   const data = z.record(z.string(), z.unknown()).parse(input);
   if (!Object.hasOwn(data, field)) return;
   const value = recordEmojiInput.parse(data[field]);
+  const table = SHORTCODE_TABLE[entity];
+  await unwrapDb(db).execute(
+    sql`UPDATE ${table} SET ${sql.identifier(field)} = ${value} WHERE ${table.id} = ${id} AND ${notDeleted(table)}`,
+  );
   const plan = fieldsPlanOf(entity);
-  if (plan?.writes.includes(field)) {
+  if (plan?.writes.includes(field))
     await settleFieldEdits(
       db,
       actor,
@@ -62,12 +65,6 @@ export async function writeRecordEmoji(
       { [field]: previous },
       { [field]: value },
     );
-    return;
-  }
-  const table = SHORTCODE_TABLE[entity];
-  await unwrapDb(db).execute(
-    sql`UPDATE ${table} SET ${sql.identifier(field)} = ${value} WHERE ${table.id} = ${id} AND ${notDeleted(table)}`,
-  );
 }
 
 /**
@@ -151,8 +148,6 @@ export async function auditRecordEmoji(
 ) {
   const field = entityInspectorMetadata[entity].recordEmojiField;
   if (!field || previous === undefined) return;
-  // The `fields` scope audits its own write of an emoji it owns.
-  if (fieldsPlanOf(entity)?.writes.includes(field)) return;
   const value = recordEmojiInput.parse(
     z.record(z.string(), z.unknown()).parse(input)[field],
   );

@@ -417,6 +417,9 @@ describe("financial repositories — critical invariants", () => {
       { keepId: p1.id, mergeIds: [p2.id] },
       ctx.actor,
     );
+    await deleteThroughKernel(ctx.db, ctx.actor, "expense", [
+      expense.output.id,
+    ]);
     await deletePurchases(ctx.db, [p1.id], ctx.actor);
     const txs = await (
       await import("./financial-transaction")

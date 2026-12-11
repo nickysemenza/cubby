@@ -1,4 +1,4 @@
-import type { DerivedNutritionMode } from "@cubby/schemas/codec";
+import type { DerivedNutritionMode, DerivedPart } from "@cubby/schemas/codec";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   type IngredientId,
@@ -34,6 +34,7 @@ import {
 } from "~/server/generic/search/repo/search-lexical";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import { isSafeIngredientAlias } from "./alias-guard";
 import { buildIngredientWhere } from "./internal-types";
 import { ingredientScaffold } from "./search";
 
@@ -45,6 +46,8 @@ type DerivedIngredientTriple = {
   derivedFromIngredientId: IngredientId | null;
   yieldFactor: number | null;
   nutritionMode: DerivedNutritionMode | null;
+  /** Optional qualifier of the triple; only a derived ingredient has one. */
+  derivedPart: DerivedPart | null;
 };
 
 async function validateDerivedIngredientTriple(
@@ -52,7 +55,14 @@ async function validateDerivedIngredientTriple(
   selfId: IngredientId | null,
   triple: DerivedIngredientTriple,
 ): Promise<void> {
-  const { derivedFromIngredientId, yieldFactor, nutritionMode } = triple;
+  const { derivedFromIngredientId, yieldFactor, nutritionMode, derivedPart } =
+    triple;
+  if (derivedFromIngredientId === null && derivedPart !== null) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "derivedPart can only be set on a derived ingredient (set derivedFromIngredientId, yieldFactor, and nutritionMode too).",
+    );
+  }
   const allNull =
     derivedFromIngredientId === null &&
     yieldFactor === null &&
@@ -164,6 +174,7 @@ export const createIngredient = ingredientCrud.createWriter(
       derivedFromIngredientId: values.derivedFromIngredientId ?? null,
       yieldFactor: values.yieldFactor ?? null,
       nutritionMode: values.nutritionMode ?? null,
+      derivedPart: values.derivedPart ?? null,
     });
     return values;
   },
@@ -186,7 +197,8 @@ export const updateIngredient = ingredientCrud.updateWriter(
     const touchesDerived =
       nextData.derivedFromIngredientId !== undefined ||
       nextData.yieldFactor !== undefined ||
-      nextData.nutritionMode !== undefined;
+      nextData.nutritionMode !== undefined ||
+      nextData.derivedPart !== undefined;
     if (touchesDerived) {
       const [existing] = await tx
         .select({
@@ -194,6 +206,7 @@ export const updateIngredient = ingredientCrud.updateWriter(
           derivedFromIngredientId: ingredient.derivedFromIngredientId,
           yieldFactor: ingredient.yieldFactor,
           nutritionMode: ingredient.nutritionMode,
+          derivedPart: ingredient.derivedPart,
         })
         .from(ingredient)
         .where(and(eq(ingredient.id, prepared.id), notDeleted(ingredient)))
@@ -204,11 +217,13 @@ export const updateIngredient = ingredientCrud.updateWriter(
           `Ingredient ${prepared.id} not found`,
         );
       }
-      // Clearing derivedFromIngredientId to null also clears yieldFactor and
-      // nutritionMode unless explicitly provided, keeping the triple atomic.
+      // Clearing derivedFromIngredientId to null also clears yieldFactor,
+      // nutritionMode, and derivedPart unless explicitly provided, keeping the
+      // derivation atomic.
       if (nextData.derivedFromIngredientId === null) {
         if (nextData.yieldFactor === undefined) nextData.yieldFactor = null;
         if (nextData.nutritionMode === undefined) nextData.nutritionMode = null;
+        if (nextData.derivedPart === undefined) nextData.derivedPart = null;
       }
       const nextTriple: DerivedIngredientTriple = {
         derivedFromIngredientId:
@@ -223,6 +238,10 @@ export const updateIngredient = ingredientCrud.updateWriter(
           nextData.nutritionMode !== undefined
             ? nextData.nutritionMode
             : existing.nutritionMode,
+        derivedPart:
+          nextData.derivedPart !== undefined
+            ? nextData.derivedPart
+            : existing.derivedPart,
       };
       if (
         existing.recipeId !== null &&
@@ -300,7 +319,13 @@ export const appendIngredientAliasIfSafe = async (
   alias: string,
 ): Promise<boolean> => {
   const trimmed = alias.trim();
-  if (trimmed.length === 0 || isPipeTableMetadata(trimmed)) return false;
+  if (
+    trimmed.length === 0 ||
+    isPipeTableMetadata(trimmed) ||
+    !isSafeIngredientAlias(trimmed)
+  ) {
+    return false;
+  }
   const trimmedLower = trimmed.toLowerCase();
 
   const [target] = await unwrapDb(db)
@@ -320,6 +345,7 @@ export const appendIngredientAliasIfSafe = async (
     .limit(1);
 
   if (!target) return false;
+  if (!isSafeIngredientAlias(trimmed, target.name)) return false;
   if (
     target.name.trim().toLowerCase() === trimmedLower ||
     target.aliases.some(
