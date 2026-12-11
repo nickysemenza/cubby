@@ -170,6 +170,7 @@ export const purchaseHandlers = implementOperationDomain(purchaseContract, {
     return checkSettlementAllocationDraft(
       input.allocations,
       transaction.amount,
+      transaction.kind,
     );
   },
   suggestSettlementMatch: async (context, input) => {

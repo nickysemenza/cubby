@@ -338,6 +338,57 @@ describe("settlement allocations — write path", () => {
     );
   });
 
+  it("accepts net income splits and removes slices that cancel when purchases are merged", async () => {
+    const account = await mkAccount();
+    const proceeds = await mkPurchase();
+    const offset = await mkPurchase();
+    const charge = await mkPurchase();
+    const allocations = [
+      { purchaseId: proceeds.id, amount: -30 },
+      { purchaseId: offset.id, amount: -5 },
+      { purchaseId: charge.id, amount: 5 },
+    ];
+    expect(
+      financialTransactionCreateInput.safeParse({
+        accountId: account.id,
+        kind: "income",
+        status: "posted",
+        postedDate: "2026-08-10",
+        amount: -30,
+        allocations: [allocations[0], { purchaseId: offset.id, amount: 0 }],
+      }).success,
+    ).toBe(false);
+    const created = await mkTransaction(account.id, {
+      kind: "income",
+      amount: -30,
+      allocations,
+    });
+    const updated = await mkTransaction(account.id, {
+      kind: "income",
+      amount: -30,
+    });
+    await update(updated.id, { allocations });
+    for (const kind of ["refund", "adjustment"] as const)
+      await expect(update(updated.id, { kind })).rejects.toThrow(/same sign/);
+    expect((await allocationsOf(updated.id))?.kind).toBe("income");
+    expect(await defects()).toEqual([]);
+
+    await mergePurchases(
+      ctx.db,
+      { keepId: offset.id, mergeIds: [charge.id] },
+      ctx.actor,
+    );
+
+    for (const txn of [created, updated]) {
+      const after = await allocationsOf(txn.id);
+      expect(after?.purchaseId).toBe(proceeds.id);
+      expect(after?.allocations).toMatchObject([
+        { purchaseId: proceeds.id, amount: -30 },
+      ]);
+    }
+    expect(await defects()).toEqual([]);
+  });
+
   it("SUMS both slices when merging two purchases that share one transaction", async () => {
     // The regression this test exists for: copying the images/product-links
     // `onConflictDoNothing` onto this edge would silently drop one slice, losing

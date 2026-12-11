@@ -93,10 +93,10 @@ Pass the complete allocation graph just read as `priorAllocations`; the example
 starts with an unallocated transaction. Preserve every unrelated existing edge
 in the proposed graph. A stale graph refuses without replacing newer links.
 
-Allocations must sum to the transaction's amount to the cent and share its sign;
-the write path refuses anything else. Mixed signs are unsupported by design — a
-charge and a credit are two settlement events, and the statement will show them
-as two rows.
+Allocations must sum to the transaction's amount to the cent. An income
+deposit can include a positive allocation for a selling cost withheld from
+that deposit. For other transaction kinds, each allocation shares the
+statement amount's sign.
 
 `FinancialTransaction.purchaseId` is a derived mirror: non-null only when there
 is exactly one allocation, NULL for a split. NULL there means "not exactly one
@@ -240,9 +240,8 @@ correct an obsolete note when touching that record.
 A label bought against an already-open payout is deducted from a _different_
 payout than the one carrying its order. Where eBay charged that leg to the bank
 separately it is its own transaction and allocates cleanly. Where it was netted
-inside the payout, the truthful split needs an opposite-signed allocation, which
-the same-sign rule forbids — leave that payout unallocated rather than putting the
-whole amount on one order, which over-settles it and under-settles the other.
+inside the payout, allocate the withheld cost as a positive slice on the
+original sale. Use the marketplace's itemized payout to prove each slice.
 
 An older allocation may truthfully record bank movement while differing from
 final earnings because a label settled elsewhere. Preserve evidence-backed

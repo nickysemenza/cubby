@@ -2272,26 +2272,30 @@ const moveChargeAllocations = async (
   for (const moving of movingAllocations) {
     const collision = survivorByTransaction.get(moving.transactionId);
     if (collision) {
-      // Retire the moving slice first, so the survivor's summed slice is
-      // checked against the transaction amount with no double count.
+      const amountMinor = collision.amountMinor + moving.amountMinor;
+      // A net income payout can have two slices that cancel when folded.
       await rejectPurchaseEventWhere(
         tx,
         "FinancialTransactionAllocation",
-        eq(financialTransactionAllocation.id, moving.id),
+        inArray(
+          financialTransactionAllocation.id,
+          amountMinor === 0n ? [moving.id, collision.id] : [moving.id],
+        ),
         actor,
       );
-      await updatePurchaseEventWhere(
-        tx,
-        "FinancialTransactionAllocation",
-        {
-          amountMinor: collision.amountMinor + moving.amountMinor,
-          confirmsMerchant:
-            collision.confirmsMerchant || moving.confirmsMerchant,
-          updatedAt: new Date(),
-        },
-        eq(financialTransactionAllocation.id, collision.id),
-        actor,
-      );
+      if (amountMinor !== 0n)
+        await updatePurchaseEventWhere(
+          tx,
+          "FinancialTransactionAllocation",
+          {
+            amountMinor,
+            confirmsMerchant:
+              collision.confirmsMerchant || moving.confirmsMerchant,
+            updatedAt: new Date(),
+          },
+          eq(financialTransactionAllocation.id, collision.id),
+          actor,
+        );
     } else {
       await updatePurchaseEventWhere(
         tx,

@@ -36,7 +36,8 @@ import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-res
  *
  * The invariant every path here upholds: a live transaction has EITHER zero live
  * allocations (unlinked evidence) OR live allocations that sum to its own amount
- * to the cent and share its sign. It is enforced in this module rather than by a
+ * to the cent. Only income can include offsetting allocations. This is enforced
+ * here rather than by a
  * constraint because a row-level CHECK cannot see sibling rows, and because
  * `drizzle-kit push` cannot diff a CHECK edit anyway.
  * The bank reconciler publishes a Work gap for a stored split with a defect.

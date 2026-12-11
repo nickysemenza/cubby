@@ -749,13 +749,17 @@ const applyUpdatedAllocations = async (
       tx,
       nexts.flatMap((next) => next?.map((row) => row.purchaseId) ?? []),
     );
-  for (const [index, next] of nexts.entries())
-    if (next !== null)
+  for (const [index, { id, state, priorCharge }] of updates.entries()) {
+    const next =
+      nexts[index] ??
+      (state.nextKind !== priorCharge.kind ? before.get(id) : undefined);
+    if (next)
       assertAllocationSetValid({
-        transactionAmount: updates[index]!.state.nextAmount,
-        kind: financialTransactionKind.parse(updates[index]!.state.nextKind),
+        transactionAmount: state.nextAmount,
+        kind: financialTransactionKind.parse(state.nextKind),
         next,
       });
+  }
   await writeAllocationSets(
     tx,
     updates.flatMap(({ id }, index) => {

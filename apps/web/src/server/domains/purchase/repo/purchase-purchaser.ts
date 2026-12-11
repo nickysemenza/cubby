@@ -1,3 +1,4 @@
+import { financialTransactionKind } from "@cubby/schemas/financial-transaction";
 import type {
   LedgerPartyShortcode,
   PurchaseId,
@@ -41,6 +42,7 @@ export const purchasePurchasersSql = (purchases: SQL) => sql`
   mail AS MATERIALIZED (${purchaseMailMembersSql(sql`SELECT * FROM purchase`)}),
   settled AS (
     SELECT allocation."purchaseId", (${minorToDollarsSql(sql`allocation."amountMinor"`, "numeric")}) AS amount, purchase.date,
+      ft.kind,
       coalesce(ft."transactionDate", ft."postedDate") AS charge_date,
       account."deletedAt" AS account_deleted_at,
       account."authorizedUsers",
@@ -57,6 +59,7 @@ export const purchasePurchasersSql = (purchases: SQL) => sql`
     LEFT JOIN "LedgerParty" holder ON holder.id = ${effectiveFieldSql("financialAccount", "primaryCardholderId", "account")}
       AND ${notDeleted("holder")} AND holder.kind = ${ledgerPartyKind.enum.member}
   ), paying AS (
+    -- A selling cost withheld from an income deposit was not paid with a card.
     -- A paying card is a live account with a positive allocation; its holder
     -- alone uses it when no authorized user's period covers either date.
     -- Shared charge-date access cannot identify a shopper from an earlier sole-use order date.
@@ -65,6 +68,7 @@ export const purchasePurchasersSql = (purchases: SQL) => sql`
       ${soleCardAccessSql(sql`settled."authorizedUsers"`, sql`settled.charge_date`)} AS sole
     FROM settled
     WHERE settled.amount > 0 AND settled.account_deleted_at IS NULL
+      AND settled.kind <> ${financialTransactionKind.enum.income}
   ), cards AS (
     SELECT "purchaseId",
       bool_and(sole) AS sole,

@@ -89,7 +89,8 @@ export const purchaseContract = defineContract(
     }),
     /**
      * Whether typed allocation rows can be saved against a statement entry, and why not. The
-     * allocation form's one rule (whole cents, same sign, one row per Purchase, sums to the entry),
+     * allocation form's rules (whole cents, one row per Purchase, sums to the entry,
+     * and no offsetting allocations except on income),
      * so no client restates it; the write still validates on its own.
      */
     checkSettlementAllocation: query({

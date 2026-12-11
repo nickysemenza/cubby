@@ -1,4 +1,9 @@
 import {
+  financialTransactionSettlementViolation,
+  purchaseSettlementAllowsMixedAllocations,
+  type FinancialTransactionKind,
+} from "@cubby/schemas/financial-transaction";
+import {
   type PurchaseShortcode,
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
@@ -100,6 +105,7 @@ const rowLabel = (index: number) => `Row ${index + 1}`;
 export function checkSettlementAllocationDraft(
   rows: readonly SettlementAllocationDraft[],
   transactionAmount: number,
+  kind: FinancialTransactionKind,
 ): SettlementAllocationCheck {
   const totalCents = cents(transactionAmount);
   const parsed: { purchaseId: PurchaseShortcode; cents: number }[] = [];
@@ -132,7 +138,10 @@ export function checkSettlementAllocationDraft(
       refuse(`${rowLabel(index)}: amounts are whole cents.`);
       return;
     }
-    if (Math.sign(amountCents) !== Math.sign(totalCents)) {
+    if (
+      !purchaseSettlementAllowsMixedAllocations(kind) &&
+      Math.sign(amountCents) !== Math.sign(totalCents)
+    ) {
       refuse(
         `${rowLabel(index)}: the amount must have the same sign as the ${formatCurrency(transactionAmount)} statement entry.`,
       );
@@ -149,6 +158,13 @@ export function checkSettlementAllocationDraft(
 
   if (reason === null && allocatedCents !== totalCents)
     reason = `Allocations total ${formatCurrency(dollars(allocatedCents))}, not ${formatCurrency(transactionAmount)}.`;
+
+  reason ??=
+    financialTransactionSettlementViolation({
+      linked: true,
+      kind,
+      amount: transactionAmount,
+    })?.message ?? null;
 
   return {
     allocations:
