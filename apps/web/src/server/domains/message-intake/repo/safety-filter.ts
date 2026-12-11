@@ -3,6 +3,8 @@ import type {
   MessageIntakeRulesOut,
 } from "@cubby/schemas/message-intake";
 
+import { trackingNumbersInText } from "./sms-shipment-parser";
+
 /**
  * Delivery codes a carrier or locker prints for the household to use. They are
  * removed before the verification-code test so "Your pickup code is 4821" is
@@ -141,7 +143,8 @@ export function classifyMessage(
   if (hint === "receipt") return { kind: "none" };
   if (
     hint === "auto" &&
-    UNTRACKABLE_DELIVERY.some((pattern) => pattern.test(content))
+    UNTRACKABLE_DELIVERY.some((pattern) => pattern.test(content)) &&
+    trackingNumbersInText(content).length === 0
   )
     return { kind: "none" };
   const domains = messageCueDomains(content);

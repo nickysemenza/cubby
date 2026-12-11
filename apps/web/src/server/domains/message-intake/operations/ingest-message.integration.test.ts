@@ -416,6 +416,194 @@ describe("imports.ingestMessage", () => {
     }
   });
 
+  it("does not match by seller when orderId disagrees with a Purchase or Shipment", async () => {
+    const who = await member();
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Outfitters",
+    });
+
+    // Purchase with a different non-null orderId must not match by seller name.
+    await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-10",
+      orderId: "SYN-OLD-11111",
+    });
+    const wrongPurchase = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: A package from Synthetic Outfitters was delivered. Order #SYN-NEW-99999",
+      ),
+      deps(),
+    );
+    expect(wrongPurchase).toMatchObject({
+      status: "unmatched",
+      candidates: [],
+    });
+
+    // Shipment whose Purchase has a different non-null orderId must not match by seller name.
+    const purchaseWithOldOrder = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-11",
+      orderId: "SYN-OLD-22222",
+    });
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/package",
+          externalKey: "old-purchase-order",
+          capturedAt: "2026-07-14T09:00:00Z",
+          content: "Synthetic tracking evidence old-purchase-order",
+        },
+        purchaseId: purchaseWithOldOrder.shortcode,
+        shipments: [
+          {
+            ...incoming("old-purchase-order"),
+            trackingNumber: "SYNTHETIC-OLD-PUR",
+          },
+        ],
+      },
+      ctx.actor,
+    );
+
+    // Shipment with its own different non-null orderId (on a Purchase with null orderId) must not match either.
+    const purchaseNullOrder = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-12",
+      orderId: null,
+    });
+    const createdShip = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/package",
+          externalKey: "old-shipment-order",
+          capturedAt: "2026-07-14T09:00:00Z",
+          content: "Synthetic tracking evidence old-shipment-order",
+        },
+        purchaseId: purchaseNullOrder.shortcode,
+        shipments: [
+          {
+            ...incoming("old-shipment-order"),
+            trackingNumber: "SYNTHETIC-OLD-SHP",
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    await updateShipmentWhere(
+      ctx.db,
+      { orderId: "SYN-OLD-33333" },
+      eq(shipment.shortcode, createdShip.shipmentIds[0]!),
+    );
+
+    const wrongShipment = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: A package from Synthetic Outfitters is out for delivery. Order #SYN-NEW-99999",
+        { receivedAt: "2026-07-15T16:05:00-07:00" },
+      ),
+      deps(),
+    );
+    expect(wrongShipment).toMatchObject({
+      status: "unmatched",
+      candidates: [],
+    });
+
+    // A Purchase with a null orderId may still match by seller when the text carries an orderId.
+    const openPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-13",
+      orderId: null,
+    });
+    const matchedNullOrder = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: A package from Synthetic Outfitters was delivered today. Order #SYN-NEW-99999",
+        { receivedAt: "2026-07-15T16:10:00-07:00" },
+      ),
+      deps(),
+    );
+    expect(matchedNullOrder.status).toBe("recorded");
+    const createdRef = matchedNullOrder.entityRefs.find(
+      (ref) => ref.entity === "shipment",
+    );
+    expect(createdRef).toBeDefined();
+    const [linked] = await getDb(ctx.db)
+      .select({ purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(eq(shipment.shortcode, createdRef!.id));
+    expect(linked?.purchaseId).toBe(openPurchase.id);
+  });
+
+  it("serializes concurrent trackingless ingests so one Purchase gets one Shipment", async () => {
+    const who = await member();
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Goods",
+    });
+    const ordered = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-10",
+    });
+
+    const [first, second] = await Promise.all([
+      ingestMessage(
+        ctx.db,
+        who,
+        message(
+          "UPS: On the Way. Expect your SYNTHETIC GOODS package on 07/17/2026 between 10:30 AM and 1:30 PM.",
+          { receivedAt: "2026-07-15T16:00:00-07:00" },
+        ),
+        deps(),
+      ),
+      ingestMessage(
+        ctx.db,
+        who,
+        message(
+          "UPS: Out for delivery today. Expect your SYNTHETIC GOODS package.",
+          { receivedAt: "2026-07-15T16:01:00-07:00" },
+        ),
+        deps(),
+      ),
+    ]);
+
+    expect(first.status).toBe("recorded");
+    expect(second.status).toBe("recorded");
+    const shipments = await getDb(ctx.db)
+      .select({ id: shipment.id, shortcode: shipment.shortcode })
+      .from(shipment)
+      .where(eq(shipment.purchaseId, ordered.id));
+    expect(shipments).toHaveLength(1);
+    expect(first.entityRefs).toContainEqual({
+      entity: "shipment",
+      id: shipments[0]!.shortcode,
+    });
+    expect(second.entityRefs).toContainEqual({
+      entity: "shipment",
+      id: shipments[0]!.shortcode,
+    });
+
+    const third = await ingestMessage(
+      ctx.db,
+      who,
+      message(
+        "UPS: Delivered your SYNTHETIC GOODS package on 07/17/2026 at 11:05 AM.",
+        { receivedAt: "2026-07-17T11:10:00-07:00" },
+      ),
+      deps(),
+    );
+    expect(third.status).toBe("recorded");
+    expect(third.entityRefs).toContainEqual({
+      entity: "shipment",
+      id: shipments[0]!.shortcode,
+    });
+  });
+
   it("books a Toast receipt as a Vendor, Purchase and Meal", async () => {
     const who = await member();
     const result = await ingestMessage(
