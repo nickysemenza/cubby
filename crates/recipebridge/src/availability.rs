@@ -1106,7 +1106,10 @@ fn combine_co_products(needs: &[&WAvailabilityNeed], sources: &[WAvailabilitySou
             }
         }
     }
-    let parts_max = part_sums.iter().map(|(_, sum)| *sum).fold(0.0_f64, f64::max);
+    let parts_max = part_sums
+        .iter()
+        .map(|(_, sum)| *sum)
+        .fold(0.0_f64, f64::max);
     whole_sum + parts_max
 }
 
@@ -1265,19 +1268,45 @@ fn evaluate_against(
     }
 }
 
+fn is_required_need(n: &WAvailabilityNeed) -> bool {
+    if n.optional {
+        return false;
+    }
+    if n.usage == Some(IngredientUsage::Seasoning)
+        && !(n.amount.value.is_finite() && n.amount.value > 0.0)
+    {
+        return false;
+    }
+    true
+}
+
 fn filter_required_needs(needs: &[WAvailabilityNeed]) -> Vec<&WAvailabilityNeed> {
-    needs
+    needs.iter().filter(|n| is_required_need(n)).collect()
+}
+
+/// Align `evaluated_sources` (one per required need in `source_needs`) back to
+/// `source_needs` 1:1 so filtered-out optional or zero-seasoning needs keep a
+/// `None` entry at their exact original index instead of shifting later
+/// required needs.
+fn align_sources_to_needs(
+    source_needs: &[WAvailabilityNeed],
+    evaluated_sources: Vec<WAvailabilitySource>,
+) -> Vec<WAvailabilitySource> {
+    let mut iter = evaluated_sources.into_iter();
+    source_needs
         .iter()
-        .filter(|n| {
-            if n.optional {
-                return false;
+        .map(|n| {
+            if is_required_need(n) {
+                iter.next().unwrap_or(WAvailabilitySource {
+                    line_index: n.line_index,
+                    need_value: None,
+                })
+            } else {
+                WAvailabilitySource {
+                    line_index: n.line_index,
+                    need_value: None,
+                }
             }
-            if n.usage == Some(IngredientUsage::Seasoning)
-                && !(n.amount.value.is_finite() && n.amount.value > 0.0)
-            {
-                return false;
-            }
-            true
         })
         .collect()
 }
@@ -1301,7 +1330,14 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
             estimated_cost: None,
             checkout_cost: None,
             presentation: None,
-            sources: Vec::new(),
+            sources: group
+                .needs
+                .iter()
+                .map(|n| WAvailabilitySource {
+                    line_index: n.line_index,
+                    need_value: None,
+                })
+                .collect(),
             satisfied_by_alternate_id: None,
             satisfied_by_option_index: None,
         };
@@ -1315,15 +1351,17 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
         None,
         None,
     );
+    best.sources = align_sources_to_needs(&group.needs, best.sources);
 
     if best.status != WAvailabilityStatus::Ok {
         for alt in &group.alternates {
             let alt_filtered = alt.needs.as_deref().map(filter_required_needs);
-            let alt_needs = match alt_filtered.as_deref() {
-                Some(needs) if !needs.is_empty() => needs,
-                _ => &required_needs,
-            };
-            let candidate = evaluate_against(
+            let (alt_source_needs, alt_needs) =
+                match (alt.needs.as_deref(), alt_filtered.as_deref()) {
+                    (Some(raw), Some(filtered)) if !filtered.is_empty() => (raw, filtered),
+                    _ => (group.needs.as_slice(), required_needs.as_slice()),
+                };
+            let mut candidate = evaluate_against(
                 &group.key,
                 alt_needs,
                 &alt.products,
@@ -1331,6 +1369,7 @@ fn evaluate_group(group: &WAvailabilityGroup) -> WAvailabilityGroupResult {
                 Some(alt.ingredient_id.clone()),
                 Some(alt.option_index),
             );
+            candidate.sources = align_sources_to_needs(alt_source_needs, candidate.sources);
             if is_better_candidate(&candidate, &best) {
                 best = candidate;
                 if best.status == WAvailabilityStatus::Ok {
@@ -2416,6 +2455,43 @@ mod tests {
             vec![limes(vec![])],
         ));
         assert_eq!(optional.need_value, Some(200.0));
+        // Sources stay 1:1 with input needs even when optional needs are skipped.
+        assert_eq!(optional.sources.len(), 2);
+        assert_eq!(optional.sources[0].need_value, Some(200.0));
+        assert_eq!(optional.sources[1].need_value, None);
+    }
+
+    #[test]
+    fn optional_need_before_required_need_preserves_source_alignment() {
+        let mut opt = need(50.0, "g", 0);
+        opt.optional = true;
+        let req = need(100.0, "g", 1);
+        let g = eval(group(
+            "ing",
+            false,
+            vec![opt, req],
+            vec![product("p", vec![], vec![])],
+        ));
+        assert_eq!(g.need_value, Some(100.0));
+        assert_eq!(g.sources.len(), 2);
+        assert_eq!(g.sources[0].line_index, 0);
+        assert_eq!(g.sources[0].need_value, None);
+        assert_eq!(g.sources[1].line_index, 1);
+        assert_eq!(g.sources[1].need_value, Some(100.0));
+
+        // All-optional group still aligns 1:1 with input needs.
+        let mut only_opt = need(30.0, "g", 2);
+        only_opt.optional = true;
+        let g_opt = eval(group(
+            "ing",
+            false,
+            vec![only_opt],
+            vec![product("p", vec![], vec![])],
+        ));
+        assert_eq!(g_opt.need_value, Some(0.0));
+        assert_eq!(g_opt.sources.len(), 1);
+        assert_eq!(g_opt.sources[0].line_index, 2);
+        assert_eq!(g_opt.sources[0].need_value, None);
     }
 
     #[test]
