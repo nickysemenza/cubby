@@ -7105,6 +7105,7 @@ export async function retireMatchingBankLumpBeforeFold(
   keeperId: PurchaseId,
   loserId: PurchaseId,
   actor: ActorContext,
+  options: { allowUnitemizedSurvivor?: boolean } = {},
 ): Promise<void> {
   const q = repositoryQueries(tx);
   const liveExpenses = await q
@@ -7123,6 +7124,7 @@ export async function retireMatchingBankLumpBeforeFold(
     keeperExpenses,
     loserExpenses,
     actor,
+    options,
   );
 }
 
@@ -7131,11 +7133,16 @@ async function retireMatchingBankLumpFromLoaded(
   keeperExpenses: readonly (typeof expense.$inferSelect)[],
   loserExpenses: readonly (typeof expense.$inferSelect)[],
   actor: ActorContext,
+  options: { allowUnitemizedSurvivor?: boolean } = {},
 ): Promise<void> {
   const keeperIsItemized = keeperExpenses.some(
     (e) => e.lineBasis === "item_line",
   );
-  if (!keeperIsItemized || loserExpenses.length === 0) return;
+  if (
+    (!keeperIsItemized && !options.allowUnitemizedSurvivor) ||
+    loserExpenses.length === 0
+  )
+    return;
 
   const memberEditedIds = await loadMemberEditedExpenseIds(
     tx,

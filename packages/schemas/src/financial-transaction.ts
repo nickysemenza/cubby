@@ -11,7 +11,10 @@ import {
 import { cents, moneyToMinor } from "@cubby/shared";
 import { z } from "zod";
 import { financialTransactionFilterFields as financialTransactionBaseFilterFields } from "@cubby/schemas/entities/financialTransaction";
-import { purchaseShortcode } from "./identifiers";
+import {
+  financialTransactionShortcode,
+  purchaseShortcode,
+} from "./identifiers";
 import { entityFilterList, oneOrMany, presenceFilter } from "./pagination";
 import { generatedFinancialTransactionFieldSchemas } from "./generated/entity-field-schemas.financialTransaction.gen";
 import {
@@ -302,3 +305,55 @@ export const financialTransactionOut = withFieldEnvelopes(
   financialTransactionFieldEnvelopeFields,
   financialTransactionPublicReadFields,
 );
+
+export const mergeFinancialTransactionsInput = z.object({
+  keepId: financialTransactionShortcode,
+  mergeIds: z.array(financialTransactionShortcode).min(1),
+});
+export type MergeFinancialTransactionsInput = z.infer<
+  typeof mergeFinancialTransactionsInput
+>;
+
+export const mergeFinancialTransactionsOut = z.object({
+  financialTransaction: financialTransactionOut,
+  mergeSummary: z.object({
+    keepId: financialTransactionShortcode,
+    /** Merged-away financial transaction rows, now soft-deleted tombstones. */
+    deletedIds: z.array(financialTransactionShortcode),
+    merged: z.number().int().nonnegative(),
+    /** Purchases folded during the merge, with their surviving Purchase shortcode. */
+    foldedPurchases: z.array(
+      z.object({
+        keepId: purchaseShortcode,
+        deletedId: purchaseShortcode,
+      }),
+    ),
+    repointedAllocations: z.number().int().nonnegative(),
+    repointedSourceRecords: z.number().int().nonnegative(),
+    repointedExpenses: z.number().int().nonnegative(),
+    repointedTransfers: z.number().int().nonnegative(),
+  }),
+});
+export type MergeFinancialTransactionsOut = z.infer<
+  typeof mergeFinancialTransactionsOut
+>;
+
+export const financialTransactionMergePreviewOut = z.object({
+  keepId: financialTransactionShortcode,
+  mergeIds: z.array(financialTransactionShortcode),
+  canProceed: z.boolean(),
+  blockers: z.array(z.string()),
+  plannedPurchaseFolds: z.array(
+    z.object({
+      keepId: purchaseShortcode,
+      mergeId: purchaseShortcode,
+    }),
+  ),
+  repointedAllocations: z.number().int().nonnegative(),
+  repointedSourceRecords: z.number().int().nonnegative(),
+  repointedExpenses: z.number().int().nonnegative(),
+  repointedTransfers: z.number().int().nonnegative(),
+});
+export type FinancialTransactionMergePreviewOut = z.infer<
+  typeof financialTransactionMergePreviewOut
+>;
