@@ -15,6 +15,7 @@ import {
   useRef,
 } from "react";
 
+import { useCalendarDayCell } from "~/features/calendar/calendar-day-interaction";
 import {
   useEventCalendar,
   useEventCalendarDay,
@@ -50,6 +51,7 @@ import type {
   EventCalendarDateRange,
   EventCalendarDragState,
 } from "~/features/calendar/event-calendar/event-calendar-types";
+import { formatPlainDate } from "~/lib/plain-date";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 // Layout-effect on the client (restore focus before paint), plain effect on
@@ -442,6 +444,8 @@ function EventCalendarMonthCell({
   const { segments, isToday, isOutside } = useEventCalendarDay(day);
   const period = useEventCalendarSelector((state) => state.period);
   const loading = useEventCalendarSelector((state) => state.loading);
+  // The calendar shell's selection, keys, peek and range drag, when mounted.
+  const dayCell = useCalendarDayCell(formatPlainDate(day));
 
   const dayStart = zonedStartOfDay(day, settings.timeZone);
   const dayEnd = addDays(toZoned(dayStart, settings.timeZone), 1);
@@ -510,8 +514,9 @@ function EventCalendarMonthCell({
   });
 
   return (
-    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/interactive-supports-focus -- Clicking empty cell space is a pointer shortcut; the cell's labelled Add button is the keyboard path to the same action.
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events jsx-a11y/interactive-supports-focus -- Clicking empty cell space is a pointer shortcut; the cell's labelled Add button (or, in the calendar shell, the focusable cell's Enter) is the keyboard path to the same action.
     <div
+      {...dayCell}
       ref={registerCell}
       role="gridcell"
       data-slot="event-calendar-month-cell"
@@ -531,7 +536,8 @@ function EventCalendarMonthCell({
       )}
       onClick={(e) => {
         if (wasRecentDrag() || wasRecentChipPress()) return;
-        settings.onSlotClick?.({ date: day, allDay: true, period }, e);
+        if (dayCell) dayCell.onClick(e);
+        else settings.onSlotClick?.({ date: day, allDay: true, period }, e);
       }}
     >
       <div
