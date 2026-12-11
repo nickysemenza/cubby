@@ -41,6 +41,7 @@ import {
   sourceObservationsForPage,
   sourceObservationField,
 } from "~/server/domains/transaction-import/repo/source-observation-state";
+import { executeEntity } from "~/server/entity-kernel/execute";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { createMcpServer } from "~/server/mcp/server";
 import {
@@ -1989,7 +1990,7 @@ describe("statement row ledger", () => {
         input: {
           entity: "sourceTransactionRecord",
           id: child.id,
-          fields: ["reviewState", "version"],
+          fields: ["fields.reviewState", "version"],
         },
       },
       kernelRequestContext(kernel),
@@ -1998,10 +1999,41 @@ describe("statement row ledger", () => {
     expect(fetched.isError ? fetched.content : false).toBe(false);
     expect(fetched.structuredContent).toMatchObject({
       item: {
-        reviewState: "revision_order_unknown",
         version: 2,
+        fields: {
+          reviewState: {
+            result: {
+              decision: {
+                outcome: {
+                  kind: "value",
+                  value: "revision_order_unknown",
+                },
+              },
+            },
+          },
+        },
       },
     });
+
+    const grouped = await executeEntity(kernel, {
+      action: "list",
+      entity: "sourceTransactionRecord",
+      filters: {},
+      groupBy: [{ key: "reviewState" }],
+    });
+    if (grouped.action !== "list") throw new Error("Expected list response");
+    expect(grouped.meta.groups).toEqual([
+      expect.objectContaining({
+        path: ["revision_order_unknown"],
+        count: 2,
+      }),
+    ]);
+    expect(grouped.meta.memberships).toEqual(
+      expect.arrayContaining([
+        { id: child.id, path: ["revision_order_unknown"] },
+        { id: child.eventId, path: ["revision_order_unknown"] },
+      ]),
+    );
 
     const account = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic reviewed account",

@@ -1358,6 +1358,8 @@ const buildMetadataSchemas = () => {
         .optional(),
       /** A contextual SQL value whose membership needs this published result. */
       requiresResult: derivedKey.optional(),
+      /** Group list views by this derived SQL value even when a physical column shares the key. */
+      groupFromDerived: z.boolean().optional(),
     }),
     z.strictObject({
       predicate: z.enum([

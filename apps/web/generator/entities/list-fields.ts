@@ -1551,6 +1551,40 @@ const compileGroupChoice = (
   // A predicate, or a value with no single section key (a date span).
   if (bound !== undefined && bound.group !== null)
     return choice(null, bound.group);
+  const derivedGroupValue = (useFieldLabels: boolean) => {
+    if (
+      bound?.shape !== "value" ||
+      !["enum", "text", "boolean", "date"].includes(bound.type)
+    )
+      return null;
+    const labels =
+      descriptors.find((candidate) => candidate.derived === key)?.options ??
+      (useFieldLabels && field !== undefined
+        ? enumOptions(field, labelFilter)
+        : null);
+    return choice(
+      {
+        kind: "derived",
+        options:
+          bound.options?.map((value) => ({
+            value,
+            label:
+              labels?.find((option) => option.value === value)?.label ??
+              value[0]!.toUpperCase() + value.slice(1),
+          })) ?? null,
+      },
+      null,
+    );
+  };
+  const rawDerived = entity.fieldModel.derived[key];
+  if (
+    rawDerived !== undefined &&
+    "groupFromDerived" in rawDerived &&
+    rawDerived.groupFromDerived === true
+  ) {
+    const derivedChoice = derivedGroupValue(true);
+    if (derivedChoice !== null) return derivedChoice;
+  }
   if (stored !== undefined && field !== undefined) {
     if (field.reference !== null) {
       const relation = entity.relations.find((candidate) => {
@@ -1591,28 +1625,8 @@ const compileGroupChoice = (
         null,
       );
   }
-  if (
-    bound?.shape === "value" &&
-    ["enum", "text", "boolean", "date"].includes(bound.type)
-  ) {
-    // A section reads the label its value filter shows for the same value.
-    const labels = descriptors.find(
-      (candidate) => candidate.derived === key,
-    )?.options;
-    return choice(
-      {
-        kind: "derived",
-        options:
-          bound.options?.map((value) => ({
-            value,
-            label:
-              labels?.find((option) => option.value === value)?.label ??
-              value[0]!.toUpperCase() + value.slice(1),
-          })) ?? null,
-      },
-      null,
-    );
-  }
+  const derivedChoice = derivedGroupValue(false);
+  if (derivedChoice !== null) return derivedChoice;
   throw new EntityDeclarationError(
     `${where} is not an enum, text, reference or groupable related field.`,
   );
