@@ -1,12 +1,12 @@
 import type { ScheduledJob } from "@cubby/schemas/scheduled-jobs";
 
 const SCHEDULE_LABELS = {
-  hourly: "Hourly 07:00–22:00 PT",
+  everyTwoHours: "Every 2h 07:00–21:00 PT",
   twiceDaily: "07:00 & 19:00 PT",
   daily: "Daily 07:00 PT",
   daily15: "Daily 07:15 PT",
   daily30: "Daily 07:30 PT",
-  daily45: "Daily 07:45 PT",
+  weekly45: "Sundays 07:45 PT",
   onDemand: "On demand",
 } as const;
 
@@ -42,10 +42,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       key: "mailbox-discovery",
       label: "Gmail discovery",
       description:
-        "Scans each connected Gmail mailbox for new order mail every daytime hour, skipping Run creation when there are no new messages.",
-      cadence: "hourly",
+        "Scans each connected Gmail mailbox for new order mail every two daytime hours, skipping Run creation when there are no new messages.",
+      cadence: "every_two_hours",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.hourly,
+      schedule: SCHEDULE_LABELS.everyTwoHours,
       quietHoursGated: true,
       passName: "purchase.mailbox-discovery",
       staggerMinutes: 0,
@@ -54,10 +54,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       key: "parcel-sync",
       label: "Parcel tracking sync",
       description:
-        "Pulls recent deliveries from every connected Parcel account into Shipment tracking every daytime hour and registers new parcels; a delivery out or due today adds 15-minute bursts.",
-      cadence: "hourly",
+        "Pulls recent deliveries from every connected Parcel account into Shipment tracking every two daytime hours and registers new parcels; a delivery out or due today adds 15-minute bursts.",
+      cadence: "every_two_hours",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.hourly,
+      schedule: SCHEDULE_LABELS.everyTwoHours,
       quietHoursGated: true,
       passName: "shipment.parcel-sync",
       staggerMinutes: 0,
@@ -168,10 +168,10 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS: readonly ScheduledJobDescriptor[] =
       key: "derived-rebuild",
       label: "Derived rebuild",
       description:
-        "Requests a fresh cycle of derived snapshots such as quality scores and gap views.",
-      cadence: "daily_upkeep",
+        "Runs the full weekly backstop sweep of derived snapshots such as quality scores and gap views; write-time refreshes and daily catch-up cover incremental changes.",
+      cadence: "weekly_upkeep",
       carrier: "pass",
-      schedule: SCHEDULE_LABELS.daily45,
+      schedule: SCHEDULE_LABELS.weekly45,
       quietHoursGated: true,
       passName: "derived.snapshot",
       staggerMinutes: 45,

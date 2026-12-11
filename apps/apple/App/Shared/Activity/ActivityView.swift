@@ -9,6 +9,7 @@ import SwiftUI
 /// source is web's `/work`.
 struct ActivityView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var inProgress: GenericEntityListModel?
     @State private var attention: GenericEntityListModel?
@@ -20,8 +21,11 @@ struct ActivityView: View {
             || !appModel.backgroundActivity.visibleActivities.isEmpty
     }
 
-    private var refreshInterval: Duration {
-        hasLocalWork || !(inProgress?.rows.isEmpty ?? true) ? .seconds(15) : .seconds(120)
+    /// Poll only while work is actively running and the scene is active; idle
+    /// views never poll so an open window cannot keep a scale-to-zero database awake.
+    private var activePollInterval: Duration? {
+        guard scenePhase == .active else { return nil }
+        return hasLocalWork || !(inProgress?.rows.isEmpty ?? true) ? .seconds(15) : nil
     }
 
     var body: some View {
@@ -62,10 +66,19 @@ struct ActivityView: View {
             StandingRulesView(client: appModel.client)
         }
         .refreshControl { await load() }
-        .task(id: hasLocalWork) { await load() }
-        .task(id: refreshInterval) {
+        .task(id: "\(appModel.host)-\(scenePhase == .active)-\(hasLocalWork)") {
+            guard scenePhase == .active else { return }
+            await load()
+        }
+        .onChange(of: appModel.host) { _, _ in
+            needsYou = nil
+            inProgress = nil
+            attention = nil
+        }
+        .task(id: activePollInterval) {
+            guard let interval = activePollInterval else { return }
             while !Task.isCancelled {
-                do { try await Task.sleep(for: refreshInterval) } catch { return }
+                do { try await Task.sleep(for: interval) } catch { return }
                 await load()
             }
         }
@@ -123,6 +136,7 @@ struct ActivityView: View {
         guard appModel.phase == .signedIn else { return }
         if needsYou == nil { needsYou = TodayNeedsYouModel(client: appModel.client) }
         await needsYou?.refresh()
+        if let count = needsYou?.badgeCount { appModel.needsYouCount = count }
         guard !Task.isCancelled else { return }
         if inProgress == nil { inProgress = Self.runs(phase: "active", client: appModel.client) }
         if attention == nil { attention = Self.runs(phase: "needs", client: appModel.client) }

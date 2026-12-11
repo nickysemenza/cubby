@@ -70,6 +70,11 @@ export const entityIdentity = pgTable(
     // The composite target of kind-checked references (`DataException`,
     // `AuditLog`, search projections): the row must name the right kind.
     unique("Entity_id_kind_key").on(table.id, table.kind),
+    // Keyset sweeps (`enumerateSnapshotPage`) walk live entities of one kind
+    // in id order without scanning every historical Entity row.
+    index("Entity_live_kind_id_idx")
+      .on(table.kind, table.id)
+      .where(sql`${table.deletedAt} IS NULL`),
     index("Entity_mergedIntoId_idx").on(table.mergedIntoId),
     check("Entity_kind_check", entityKindCheck(table.kind)),
     check(

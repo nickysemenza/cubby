@@ -28,7 +28,8 @@ import { decision as decisionTable } from "~/server/db/tables/field-provenance";
 import {
   emailLinkDecisionHistoryReadForDecision,
   emailLinkDecisionsReadForDecision,
-  emailReviewsRead,
+  emailReviewsReadForField,
+  emailReviewsReadForFieldPrefix,
   type EmailReviewRow,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { emailLinkSubject } from "~/server/domains/email/repo/email-link-decision";
@@ -221,15 +222,12 @@ async function applicationReceipt(
   handle: MailDecisionHandle,
   operationId: string,
 ) {
+  const op = applicationOperation(operationId);
+  const reviews = emailReviewsReadForField(sql`${`review:${handle.id}:${op}`}`);
   const [receipt] = await getDb(db)
     .select()
-    .from(emailReviewsRead)
-    .where(
-      and(
-        eq(emailReviewsRead.subjectId, handle.id),
-        eq(emailReviewsRead.operationId, applicationOperation(operationId)),
-      ),
-    )
+    .from(reviews)
+    .where(and(eq(reviews.subjectId, handle.id), eq(reviews.operationId, op)))
     .limit(1);
   return receipt;
 }
@@ -330,13 +328,16 @@ async function applyReview(
         actorId: context.actorContext.agentId ?? context.actorContext.userId,
       });
   } else {
+    const reviews = emailReviewsReadForFieldPrefix(
+      sql`${`review:${handle.id}:command-application:%`}`,
+    );
     const [resolved] = await getDb(db)
-      .select({ id: emailReviewsRead.id })
-      .from(emailReviewsRead)
+      .select({ id: reviews.id })
+      .from(reviews)
       .where(
         and(
-          eq(emailReviewsRead.subjectId, handle.id),
-          like(emailReviewsRead.operationId, "command-application:%"),
+          eq(reviews.subjectId, handle.id),
+          like(reviews.operationId, "command-application:%"),
         ),
       )
       .limit(1);

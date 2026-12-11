@@ -37,6 +37,7 @@ import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
 import {
   expense,
@@ -49,7 +50,7 @@ import {
   orderMail,
 } from "~/server/db/schema";
 import { emailFinancialAssociationsForEmailSql } from "~/server/domains/email/repo/email-decision-sql";
-import { emailReviewsRead } from "~/server/domains/email/repo/email-decision-sql";
+import { emailReviewsReadForEmails } from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/server/domains/email/repo/email-financial-associations";
 import { readEmailPurchaseAssociations } from "~/server/domains/email/repo/email-purchase-associations";
 import {
@@ -399,41 +400,43 @@ const emailRead: ListReadOptions<EmailRow> = {
               ),
         rows.length === 0
           ? []
-          : unwrapDb(db)
-              .select({
-                emailId: emailTable.id,
-                classification: emailReviewsRead.classification,
-                reason: emailReviewsRead.reason,
-              })
-              .from(emailTable)
-              .innerJoin(
-                ledgerParty,
-                eq(ledgerParty.id, emailTable.ledgerPartyId),
-              )
-              .innerJoin(
-                emailReviewsRead,
-                and(
-                  eq(emailReviewsRead.emailId, emailTable.id),
-                  eq(emailReviewsRead.checksum, emailTable.checksum),
-                  eq(emailReviewsRead.authority, "member"),
-                  eq(emailReviewsRead.actorUserId, ledgerParty.userId),
-                  isNotNull(emailReviewsRead.classification),
-                ),
-              )
-              .where(
-                and(
-                  inArray(
-                    emailTable.id,
-                    rows.map((row) => row.id),
+          : (() => {
+              const pageReviews = emailReviewsReadForEmails(
+                uuidArrayParam(rows.map((row) => row.id)),
+              );
+              return unwrapDb(db)
+                .select({
+                  emailId: emailTable.id,
+                  classification: pageReviews.classification,
+                  reason: pageReviews.reason,
+                })
+                .from(emailTable)
+                .innerJoin(
+                  ledgerParty,
+                  eq(ledgerParty.id, emailTable.ledgerPartyId),
+                )
+                .innerJoin(
+                  pageReviews,
+                  and(
+                    eq(pageReviews.emailId, emailTable.id),
+                    eq(pageReviews.checksum, emailTable.checksum),
+                    eq(pageReviews.authority, "member"),
+                    eq(pageReviews.actorUserId, ledgerParty.userId),
+                    isNotNull(pageReviews.classification),
                   ),
-                  notDeleted(emailTable),
-                  notDeleted(ledgerParty),
-                ),
-              )
-              .orderBy(
-                desc(emailReviewsRead.createdAt),
-                desc(emailReviewsRead.id),
-              ),
+                )
+                .where(
+                  and(
+                    inArray(
+                      emailTable.id,
+                      rows.map((row) => row.id),
+                    ),
+                    notDeleted(emailTable),
+                    notDeleted(ledgerParty),
+                  ),
+                )
+                .orderBy(desc(pageReviews.createdAt), desc(pageReviews.id));
+            })(),
         readCachedEmailPurchaseLinks(db, rows, scope, idPage.stored),
         viewer === null || rows.length === 0
           ? []

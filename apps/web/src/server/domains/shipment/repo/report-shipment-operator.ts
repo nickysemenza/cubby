@@ -46,8 +46,8 @@ import { externalAccountStub } from "~/server/generic/external-account/client";
 
 /** No new scan this long on an undelivered, unclosed parcel reads as stalled. */
 const QUIET_DAYS = 7;
-/** A due tracking-page check this late means the poller is not running. */
-const POLL_OVERDUE_MS = 2 * 60 * 60_000;
+/** A due tracking-page check this late means the poller is not running (mailbox-discovery runs every 2h). */
+const POLL_OVERDUE_MS = 3 * 60 * 60_000;
 
 export const trackingLinkSchema = z.object({
   url: z.string(),

@@ -117,6 +117,9 @@ export const shipmentSourceCapture = pgTable(
       foreignColumns: [shopOrder.id],
     }),
     index("ShipmentSourceCapture_shopOrder_idx").on(table.shopOrderId),
+    index("ShipmentSourceCapture_email_idx")
+      .on(table.emailId)
+      .where(sql`${table.emailId} IS NOT NULL`),
     foreignKey({
       name: [
         "ShipmentSourceCapture",
@@ -244,6 +247,9 @@ export const shipmentObservation = pgTable(
       foreignColumns: [shipmentObservation.id],
     }),
     index("ShipmentObservation_shipment_idx").on(table.shipmentId),
+    index("ShipmentObservation_sourceCapture_live_idx")
+      .on(table.sourceCaptureId)
+      .where(sql`${table.supersededById} IS NULL`),
   ],
 );
 

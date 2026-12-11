@@ -53,12 +53,15 @@ describe("CronGateDurableObjectImpl", () => {
     expect(result.dueJobs).toEqual([]);
   });
 
-  it("dispatches hourly, twice-daily, and daily jobs idempotently across daytime ticks", async () => {
+  it("dispatches 2-hour, twice-daily, daily, and weekly jobs idempotently across daytime ticks", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const sevenAm = householdDateTime("2026-12-08", 7 * 60).getTime();
     const sevenTen = householdDateTime("2026-12-08", 7 * 60 + 10).getTime();
     const eightAm = householdDateTime("2026-12-08", 8 * 60).getTime();
+    const nineAm = householdDateTime("2026-12-08", 9 * 60).getTime();
     const sevenPm = householdDateTime("2026-12-08", 19 * 60).getTime();
+    const nextDay = householdDateTime("2026-12-09", 7 * 60).getTime();
+    const nextSunday = householdDateTime("2026-12-13", 7 * 60).getTime();
 
     const first = await gate.tick(sevenAm);
     expect(first.skipped).toBeNull();
@@ -66,12 +69,17 @@ describe("CronGateDurableObjectImpl", () => {
     expect(first.dueJobs).toContain("parcel-sync");
     expect(first.dueJobs).toContain("shop-sync");
     expect(first.dueJobs).toContain("daily-maintenance");
+    expect(first.dueJobs).toContain("derived-rebuild");
 
     const duplicate = await gate.tick(sevenTen);
     expect(duplicate.dueJobs).toEqual([]);
 
-    const nextHour = await gate.tick(eightAm);
-    expect(nextHour.dueJobs).toEqual(["mailbox-discovery", "parcel-sync"]);
+    // Same 2-hour bucket (07:00-08:59 PT) does not re-dispatch.
+    const sameBucket = await gate.tick(eightAm);
+    expect(sameBucket.dueJobs).toEqual([]);
+
+    const nextBucket = await gate.tick(nineAm);
+    expect(nextBucket.dueJobs).toEqual(["mailbox-discovery", "parcel-sync"]);
 
     const evening = await gate.tick(sevenPm);
     expect(evening.dueJobs).toEqual([
@@ -81,6 +89,15 @@ describe("CronGateDurableObjectImpl", () => {
       "oauth-client-prune",
       "product-cover-lookup",
     ]);
+
+    // Next day in the same week runs daily jobs, not weekly derived-rebuild.
+    const wednesday = await gate.tick(nextDay);
+    expect(wednesday.dueJobs).toContain("daily-maintenance");
+    expect(wednesday.dueJobs).not.toContain("derived-rebuild");
+
+    // Next Sunday starts a new week slot and runs derived-rebuild again.
+    const sunday = await gate.tick(nextSunday);
+    expect(sunday.dueJobs).toContain("derived-rebuild");
   });
 
   it("enforces provider rate-limit backoff and resets on ok outcome", async () => {

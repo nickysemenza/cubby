@@ -73,11 +73,12 @@ export async function rebuildSnapshotPage(
   };
   // Persist before preparation so an isolate death still shrinks its next page.
   await recordSnapshotCursor(db, claim, attempted);
-  // Keep the sweep moving while serving edited records with published gaps.
+  // Keep the sweep moving while serving edited records with published gaps;
+  // checking every 100 pages avoids repeatedly scanning tables without updatedAt indexes.
   const research =
     normal.rebuildPhase === "quality" &&
     cursor.pages > 0 &&
-    cursor.pages % 20 === 0
+    cursor.pages % 100 === 0
       ? await enumerateEditedResearch(db, declarations, 25, attempted.startedAt)
       : null;
   const declaration = research?.declaration ?? (missingWorkInputs || normal);

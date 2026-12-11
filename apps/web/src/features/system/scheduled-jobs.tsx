@@ -46,16 +46,18 @@ export const scheduledJobsQueryOptions = () =>
 const RUNNING_REFRESH_MS = 15_000;
 
 const CADENCE_ORDER: readonly ScheduledJobCadence[] = [
-  "hourly",
+  "every_two_hours",
   "twice_daily",
   "daily_upkeep",
+  "weekly_upkeep",
   "event_driven",
 ];
 
 const CADENCE_TITLE = {
-  hourly: "Hourly",
+  every_two_hours: "Every 2 hours",
   twice_daily: "Twice daily",
   daily_upkeep: "Daily upkeep",
+  weekly_upkeep: "Weekly upkeep",
   event_driven: "Event-driven",
 } as const satisfies Record<ScheduledJobCadence, string>;
 
