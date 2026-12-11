@@ -24,7 +24,7 @@ import {
   createEntityDisplayColumns,
   entityListHiddenColumns,
 } from "~/entity/display/entity-display";
-import { entities } from "~/entity/entities";
+import { entities, entityLabel } from "~/entity/entities";
 import type { StandardEntity } from "~/entity/entity-contracts";
 import { useRememberRecordSequence } from "~/entity/entity-detail/record-sequence";
 import { entityListFor } from "~/entity/entity-list";
@@ -82,6 +82,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { EntityShelf } from "./entity-shelf";
@@ -142,6 +143,13 @@ const EntityTimeline = lazy(() =>
 /* -------------------------------------------------------------------------- */
 
 const NO_OVERRIDE: AnyEntityListOverride = { use: () => ({}) };
+/** The inspected card or tile, so the inspector can jump off it. */
+const currentCardBox = () =>
+  document
+    .querySelector(
+      '[data-testid="entity-card-grid"] [aria-current="true"], [data-testid="entity-contact-sheet"] [aria-current="true"]',
+    )
+    ?.getBoundingClientRect() ?? null;
 const ignoreStatusTarget = () => {};
 const EMBEDDED_CONTEXT = { search: {}, navigate: () => {} };
 /** Top-level lists inspect through the Peek → Nested Sheet → Dossier continuum. */
@@ -676,10 +684,14 @@ function ServerListBody({
     inspectRow,
     PreviewSheet,
     preview,
-    dockedInspector,
+    floatingInspector,
+    closePreview,
     rowOverlay,
     inspectorToggle,
   } = list.inspection;
+  const inspectorTitle = preview
+    ? (preview.name ?? `${entityLabel(preview.entityKind)} ${preview.id}`)
+    : `${entities[entity].label} inspector`;
   // Bulk actions only exist in List. Do not leave a hidden selection behind
   // when Cards or Compact becomes the active presentation.
   useEffect(() => {
@@ -780,7 +792,11 @@ function ServerListBody({
               onRowHover={onRowHover}
               onRowHoverEnd={onRowHoverEnd}
               currentRowId={preview?.rowKey ?? preview?.id}
-              desktopInspector={dockedInspector}
+              inspector={{
+                content: floatingInspector,
+                title: inspectorTitle,
+                onClose: closePreview,
+              }}
               rowOverlay={rowOverlay}
               inspectorToggle={inspectorToggle}
               {...workbenchProps}
@@ -792,12 +808,12 @@ function ServerListBody({
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") && (
             <>
-              <div
-                className={
-                  dockedInspector
-                    ? "grid min-w-0 grid-cols-[minmax(0,1fr)_var(--side-panel-width)]"
-                    : "min-w-0"
-                }
+              <FloatingInspectorLayout
+                panel={floatingInspector}
+                title={inspectorTitle}
+                onClose={closePreview}
+                selection={currentCardBox}
+                className="pe-(--floating-inspector-inset)"
               >
                 <div className="min-w-0">
                   <EntityShelf
@@ -839,12 +855,7 @@ function ServerListBody({
                     currentRowId={preview?.rowKey ?? preview?.id}
                   />
                 </div>
-                {dockedInspector && (
-                  <aside className="max-h-[calc(100dvh-10rem)] overflow-y-auto border-l border-border transition-[opacity,translate] duration-(--brand-motion-standard) ease-cozy starting:translate-x-4 starting:opacity-0">
-                    {dockedInspector}
-                  </aside>
-                )}
-              </div>
+              </FloatingInspectorLayout>
             </>
           )}
           {(renderedView === "shelf" || renderedView === "contact-sheet") &&

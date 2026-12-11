@@ -1,6 +1,7 @@
 
 import * as React from "react";
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
+import { useSyncExternalStore } from "react";
 
 import { cn } from "cn";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
@@ -100,6 +101,209 @@ function SheetContent({
   );
 }
 
+export type SheetDetent = "short" | "medium" | "full";
+
+const DETENTS: readonly SheetDetent[] = ["short", "medium", "full"];
+const DETENT_LABELS: Record<SheetDetent, string> = {
+  short: "Short",
+  medium: "Medium",
+  full: "Full",
+};
+/** The short detent shows a header and the first few rows. */
+const SHORT_DETENT_PX = 240;
+/** Room the full detent leaves above it, so the page still shows behind. */
+const FULL_DETENT_GAP_PX = 16;
+/** A flick this fast (px/ms) moves one detent whatever the distance. */
+const FLICK_VELOCITY = 0.11;
+const DRAG_SLOP_PX = 4;
+
+function viewportHeight() {
+  return globalThis.window?.visualViewport?.height ?? globalThis.window?.innerHeight ?? 800;
+}
+function subscribeViewport(onChange: () => void) {
+  const target = globalThis.window?.visualViewport ?? globalThis.window;
+  target?.addEventListener("resize", onChange);
+  return () => target?.removeEventListener("resize", onChange);
+}
+
+/** The visible height of each detent at the current viewport height. */
+export function useSheetDetentHeights(): Record<SheetDetent, number> {
+  const viewport = useSyncExternalStore(subscribeViewport, viewportHeight, () => 800);
+  const full = Math.round(viewport - FULL_DETENT_GAP_PX);
+  return {
+    short: Math.min(SHORT_DETENT_PX, Math.round(viewport * 0.4)),
+    medium: Math.round(viewport * 0.55),
+    full,
+  };
+}
+
+/**
+ * A non-modal bottom sheet with three detents for an inspector on a phone.
+ * Short and medium leave the page behind it live (tap another row and the
+ * sheet retargets); full lays a scrim over the page, and a tap on the scrim
+ * returns to medium. Drag the grabber, or focus it and use the arrow keys;
+ * a downward flick from short dismisses. Pair with `<Sheet modal={false}
+ * disablePointerDismissal>`; the sheet never takes focus on open.
+ */
+function SheetDetentContent({
+  className,
+  children,
+  detent,
+  onDetentChange,
+  onDismiss,
+  style,
+  ...props
+}: Omit<SheetPrimitive.Popup.Props, "style"> & {
+  detent: SheetDetent;
+  onDetentChange: (detent: SheetDetent) => void;
+  /** A drag or flick below the short detent. */
+  onDismiss: () => void;
+  style?: React.CSSProperties;
+}) {
+  const heights = useSheetDetentHeights();
+  const [dragY, setDragY] = React.useState<number | null>(null);
+  const drag = React.useRef<{
+    y: number;
+    time: number;
+    moved: boolean;
+  } | null>(null);
+  const height = heights[detent];
+  // Dragging past the full detent meets increasing resistance.
+  const visible = (dy: number) => {
+    const raw = height - dy;
+    return raw > heights.full ? heights.full + (raw - heights.full) * 0.2 : raw;
+  };
+  const shown = dragY === null ? height : visible(dragY);
+  const index = DETENTS.indexOf(detent);
+  const step = (direction: -1 | 1) => {
+    const next = DETENTS[index + direction];
+    if (next) onDetentChange(next);
+  };
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (drag.current || event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { y: event.clientY, time: event.timeStamp, moved: false };
+  };
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    if (!start) return;
+    const dy = event.clientY - start.y;
+    if (!start.moved && Math.abs(dy) < DRAG_SLOP_PX) return;
+    start.moved = true;
+    setDragY(dy);
+  };
+  const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = drag.current;
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    setDragY(null);
+    if (!start) return;
+    if (!start.moved) {
+      // A tap cycles up through the detents, then back to short.
+      onDetentChange(DETENTS[(index + 1) % DETENTS.length] ?? "medium");
+      return;
+    }
+    const dy = event.clientY - start.y;
+    const velocity = dy / Math.max(1, event.timeStamp - start.time);
+    const landed = visible(dy);
+    if (velocity > FLICK_VELOCITY) {
+      if (index === 0) onDismiss();
+      else step(-1);
+      return;
+    }
+    if (velocity < -FLICK_VELOCITY) {
+      step(1);
+      return;
+    }
+    if (landed < heights.short * 0.6) {
+      onDismiss();
+      return;
+    }
+    const nearest = DETENTS.reduce((best, candidate) =>
+      Math.abs(heights[candidate] - landed) < Math.abs(heights[best] - landed)
+        ? candidate
+        : best,
+    );
+    onDetentChange(nearest);
+  };
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const direction =
+      event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
+    if (event.key === "Home") onDetentChange("short");
+    else if (event.key === "End") onDetentChange("full");
+    else if (direction !== 0) step(direction);
+    else return;
+    event.preventDefault();
+  };
+  return (
+    <CellSurfaceProvider value="inline">
+      <Unfolded value={false}>
+        <SheetPortal>
+          {detent === "full" ? (
+            // A pointer-only scrim: the grabber and the sheet's own controls
+            // are the keyboard path back to medium.
+            <div
+              aria-hidden
+              data-slot="sheet-detent-scrim"
+              onClick={() => onDetentChange("medium")}
+              className="fixed inset-0 z-50 bg-foreground/20 backdrop-blur-[2px] transition-opacity duration-(--brand-motion-fast) ease-cozy starting:opacity-0 print:hidden"
+            />
+          ) : null}
+          <SheetPrimitive.Popup
+            data-slot="sheet-content"
+            data-side="bottom"
+            data-detent={detent}
+            data-dragging={dragY === null ? undefined : ""}
+            initialFocus={false}
+            finalFocus={false}
+            className={cn(
+              popoverElevationClassName,
+              "sheet-detent bg-sheet text-foreground fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-tray border-t border-hairline-strong text-sm outline-none print:hidden",
+              className,
+            )}
+            style={{
+              ...style,
+              height: heights.full,
+              translate: `0 ${Math.round(heights.full - shown)}px`,
+            }}
+            {...props}
+          >
+            <div
+              className="flex min-h-0 flex-col"
+              style={{ height: dragY === null ? height : heights.full }}
+            >
+              <div
+                role="slider"
+                tabIndex={0}
+                aria-label="Sheet height"
+                aria-orientation="vertical"
+                aria-valuemin={0}
+                aria-valuemax={DETENTS.length - 1}
+                aria-valuenow={index}
+                aria-valuetext={DETENT_LABELS[detent]}
+                data-slot="sheet-grabber"
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
+                onKeyDown={onKeyDown}
+                className="flex h-6 shrink-0 cursor-grab touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
+              >
+                <span
+                  aria-hidden
+                  className="h-1 w-9 rounded-full bg-hairline-strong"
+                />
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+            </div>
+          </SheetPrimitive.Popup>
+        </SheetPortal>
+      </Unfolded>
+    </CellSurfaceProvider>
+  );
+}
+
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
@@ -126,6 +330,7 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
 export {
   Sheet,
   SheetContent,
+  SheetDetentContent,
   SheetHeader,
   SheetTitle,
 };

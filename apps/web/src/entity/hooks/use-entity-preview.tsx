@@ -32,6 +32,7 @@ import {
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
+import { INSPECTOR_FLOAT_QUERY } from "~/ui/surfaces/floating-inspector";
 import { NestedSheet } from "~/ui/surfaces/nested-sheet";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 
@@ -83,11 +84,9 @@ interface PreviewIntent {
 }
 
 const PREVIEW_INTENT_DELAY_MS = 200;
-const DOCK_MEDIA_QUERY = "(min-width: 768px)";
-// Responsive lists dock from tablet up; the Sheet stays for Sheet-only callers.
-const SHEET_MEDIA_QUERY = "not all";
 
-export type PreviewPresentation = "dock" | "sheet" | "mobile";
+/** The floating inspector's card (tablet and up) or a phone. */
+export type PreviewPresentation = "float" | "mobile";
 
 export interface EntityPreviewBrowserOperations {
   navigateToDetail: (
@@ -106,19 +105,12 @@ interface PreviewPresentationPort {
 
 const previewPresentation = (): PreviewPresentation => {
   if (!globalThis.window) return "mobile";
-  if (matchesMediaQuery(DOCK_MEDIA_QUERY)) return "dock";
-  if (matchesMediaQuery(SHEET_MEDIA_QUERY)) return "sheet";
-  return "mobile";
+  return matchesMediaQuery(INSPECTOR_FLOAT_QUERY) ? "float" : "mobile";
 };
 
 const subscribePreviewPresentation = (onStoreChange: () => void) => {
   if (!globalThis.window) return () => undefined;
-  const unsubDock = subscribeMediaQuery(DOCK_MEDIA_QUERY, onStoreChange);
-  const unsubSheet = subscribeMediaQuery(SHEET_MEDIA_QUERY, onStoreChange);
-  return () => {
-    unsubDock();
-    unsubSheet();
-  };
+  return subscribeMediaQuery(INSPECTOR_FLOAT_QUERY, onStoreChange);
 };
 
 const getServerPreviewPresentation = (): PreviewPresentation => "mobile";
@@ -141,8 +133,9 @@ export interface UseEntityPreviewOptions {
   /** Field to use as ID (default: "id") */
   idField?: PreviewIdField;
   /**
-   * Opt into the workbench presentation: dock at desktop, Sheet at tablet,
-   * and canonical navigation-only cards at mobile widths.
+   * Opt into the workbench presentation: the floating inspector from tablet
+   * up, and canonical navigation-only cards at phone widths. The host renders
+   * `floatingInspector` in a `FloatingInspectorLayout` (an RTable `inspector`).
    *
    * Callers that only render PreviewSheet (the search page) stay Sheet-only at
    * every viewport so selecting a row never becomes invisible.
@@ -151,7 +144,7 @@ export interface UseEntityPreviewOptions {
   /**
    * Responsive inspectors normally preserve the canonical phone-detail
    * contract. Specialist workbenches without a complete detail destination
-   * may opt into rendering their custom inspector in the same Sheet on phones.
+   * may opt into the floating inspector's phone sheet instead.
    */
   mobileBehavior?: "navigate" | "sheet";
   /**
@@ -165,8 +158,8 @@ export interface UseEntityPreviewOptions {
   /** Viewport seam; production reads matchMedia, tests use a memory store. */
   presentationPort?: PreviewPresentationPort;
   /**
-   * The Sunroom detail continuum in place of the docked panel, from tablet
-   * up: a click or Space peeks (Level 1), Enter or a double-click expands to
+   * The Sunroom detail continuum in place of the floating inspector, from
+   * tablet up: a click or Space peeks (Level 1), Enter or a double-click expands to
    * the Nested Sheet (Level 2), ⌘Enter opens the dossier route (Level 3).
    * Phones keep the canonical detail route (or `mobileBehavior: "sheet"`).
    */
@@ -321,7 +314,7 @@ export function useEntityPreview(
     (options?.continuum ?? false) &&
     options?.renderInspector === undefined &&
     responsiveInspector &&
-    presentation === "dock";
+    presentation === "float";
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const router = useRouter();
@@ -629,34 +622,21 @@ export function useEntityPreview(
   const PreviewSheet = useCallback(
     () => (
       <PreviewSheetView
-        preview={
-          (!responsiveInspector ||
-            presentation === "sheet" ||
-            (presentation === "mobile" && mobileBehavior === "sheet")) &&
-          isInspectorOpen
-            ? preview
-            : null
-        }
+        preview={!responsiveInspector && isInspectorOpen ? preview : null}
         inspector={inspector}
         onClose={closePreview}
       />
     ),
-    [
-      responsiveInspector,
-      mobileBehavior,
-      presentation,
-      isInspectorOpen,
-      preview,
-      inspector,
-      closePreview,
-    ],
+    [responsiveInspector, isInspectorOpen, preview, inspector, closePreview],
   );
 
-  const dockedInspector =
+  // The record in the floating inspector: its card from tablet up, its phone
+  // sheet where the host opted in. Continuum lists peek instead.
+  const floatingInspector =
     !continuum &&
     responsiveInspector &&
-    presentation === "dock" &&
-    isInspectorOpen
+    isInspectorOpen &&
+    (presentation === "float" || mobileBehavior === "sheet")
       ? inspector
       : null;
 
@@ -723,7 +703,7 @@ export function useEntityPreview(
     onRowHover,
     onRowHoverEnd,
     PreviewSheet,
-    dockedInspector,
+    floatingInspector,
     inspectorToggle,
     preview,
     setPreview,

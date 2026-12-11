@@ -631,6 +631,84 @@
     box-shadow: var(--shadow-overlay) !important;
   }
 
+  /* Floating inspector (ui/surfaces/floating-inspector.tsx). Opens from the
+     opener's side (transform-origin is set inline), closes faster, and edge
+     jumps on translate. Retargets and J/K change content in place: no motion. */
+  .floating-inspector {
+    transition:
+      opacity var(--brand-motion-standard) var(--brand-ease-cozy),
+      scale var(--brand-motion-standard) var(--brand-ease-cozy),
+      translate var(--brand-motion-slow) var(--brand-ease-cozy);
+  }
+  .floating-inspector[data-closing] {
+    opacity: 0;
+    scale: 0.99;
+    transition-duration: var(--brand-motion-exit);
+  }
+  /* A drilled level slides 16px from the side it came from. */
+  .inspector-level {
+    transition:
+      opacity var(--brand-motion-standard) var(--brand-ease-cozy),
+      translate var(--brand-motion-standard) var(--brand-ease-cozy);
+  }
+  /* The phone inspector sheet: detents move on translate, enter and exit on
+     transform, and a drag follows the finger with no transition. */
+  .sheet-detent {
+    transition:
+      translate var(--brand-motion-slow) var(--brand-ease-cozy),
+      transform var(--brand-motion-standard) var(--brand-ease-cozy),
+      opacity var(--brand-motion-standard) var(--brand-ease-cozy);
+  }
+  .sheet-detent[data-starting-style],
+  .sheet-detent[data-ending-style] {
+    transform: translateY(100%);
+  }
+  .sheet-detent[data-ending-style] {
+    transition-duration: var(--brand-motion-exit);
+  }
+  .sheet-detent[data-dragging] {
+    transition: none;
+  }
+  @starting-style {
+    .floating-inspector {
+      opacity: 0;
+      scale: 0.98;
+    }
+    .inspector-level {
+      opacity: 0;
+      translate: 16px 0;
+    }
+    .inspector-level[data-direction="back"] {
+      translate: -16px 0;
+    }
+  }
+  /* Reduced motion keeps the fades and drops every scale and slide. */
+  @media (prefers-reduced-motion: reduce) {
+    .floating-inspector,
+    .floating-inspector[data-closing] {
+      scale: 1;
+    }
+    .sheet-detent[data-starting-style],
+    .sheet-detent[data-ending-style] {
+      transform: none;
+      opacity: 0;
+    }
+    @starting-style {
+      .floating-inspector {
+        scale: 1;
+      }
+      .inspector-level,
+      .inspector-level[data-direction="back"] {
+        translate: 0 0;
+      }
+    }
+  }
+  @media print {
+    [data-floating-inspector-host] {
+      --floating-inspector-inset: 0px !important;
+    }
+  }
+
   /* Quiet 1px tinted border + subtle fill reserved for unconfirmed proposals. */
   .iridescent-proposal-frame {
     position: relative;

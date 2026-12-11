@@ -6,12 +6,12 @@ import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
-  PanelBackBar,
+  PanelCrumbs,
   PanelDrillProvider,
   usePanelDrillState,
 } from "~/ui/surfaces/panel-drill";
 
-interface ContinuumKeys {
+export interface ContinuumKeys {
   onPrev?: () => void;
   onNext?: () => void;
   onClose?: () => void;
@@ -19,22 +19,26 @@ interface ContinuumKeys {
   onExpand?: () => void;
   /** ⌘/Ctrl+Enter: the full dossier route. */
   onOpenFull?: () => void;
+  /** M: tuck the surface away to a pill, and back. */
+  onMinimize?: () => void;
 }
 
 /**
- * The detail continuum's keyboard: J/K step the inspected row without
- * closing, Esc steps back, Enter expands, ⌘Enter opens the dossier. Every
- * 100+/day key acts at once (no transition). A dialog opened on top of the
- * surface owns its own keys; the surface's own sheet does not. A focused
- * link or button keeps its own Enter.
+ * The detail continuum's keyboard, and the floating inspector's: J/K step the
+ * inspected row without closing, Esc steps back, Enter expands, ⌘Enter opens
+ * the dossier, M minimises. Every 100+/day key acts at once (no transition).
+ * A dialog opened on top of the surface owns its own keys; the surface's own
+ * sheet does not. A focused link or button keeps its own Enter. `keys` may be
+ * a function, read when the key arrives.
  */
 export function useContinuumKeys(
   surface: RefObject<HTMLElement | null>,
   enabled: boolean,
-  keys: ContinuumKeys,
+  keysOrRead: ContinuumKeys | (() => ContinuumKeys),
 ) {
   useScopedHotkeys(
     (event) => {
+      const keys = typeof keysOrRead === "function" ? keysOrRead() : keysOrRead;
       const modified = event.metaKey || event.ctrlKey;
       const action =
         event.key === "Enter"
@@ -49,7 +53,9 @@ export function useContinuumKeys(
                 ? keys.onNext
                 : event.key === "k" || event.key === "K"
                   ? keys.onPrev
-                  : undefined;
+                  : event.key === "m" || event.key === "M"
+                    ? keys.onMinimize
+                    : undefined;
       if (!action) return false;
       action();
       return true;
@@ -156,9 +162,15 @@ export function PeekPopover({
         {activeDrill ? (
           <>
             <div className="-mx-3.5 -mt-3.5">
-              <PanelBackBar
-                label={activeDrill.backLabel ?? "Back"}
-                onBack={drill.pop}
+              <PanelCrumbs
+                crumbs={[
+                  { key: "root", label: title, onSelect: drill.clear },
+                  ...drill.stack.map((entry, index) => ({
+                    key: entry.key,
+                    label: entry.title,
+                    onSelect: () => drill.popTo(index + 1),
+                  })),
+                ]}
                 trailing={
                   <Button
                     variant="ghost"

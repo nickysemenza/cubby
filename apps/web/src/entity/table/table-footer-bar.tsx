@@ -88,7 +88,7 @@ function TableFooterBarImpl<TItem extends RowData>({
   return (
     <div
       data-table-footer=""
-      className="flex min-h-(--table-row-height) shrink-0 [scrollbar-width:none] items-center gap-x-3.5 overflow-x-auto border-t border-border bg-well px-3 py-1.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className="flex min-h-(--table-row-height) shrink-0 [scrollbar-width:none] items-center gap-x-3.5 overflow-x-auto border-t border-border bg-well py-1.5 ps-3 pe-[calc(0.75rem+var(--floating-inspector-inset,0px))] text-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
       <div
         data-table-pending={pending || loading || failed ? "" : undefined}
