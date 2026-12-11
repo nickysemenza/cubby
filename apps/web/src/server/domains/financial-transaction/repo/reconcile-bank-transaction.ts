@@ -83,6 +83,10 @@ import {
   needsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
 import {
+  fillBankPostedDate,
+  promoteBankStatus,
+} from "~/server/domains/financial-transaction/policy/bank-status";
+import {
   computeBipartiteCopyMatches,
   isZeroAmountStatementRow,
 } from "~/server/domains/financial-transaction/policy/bipartite-dedup";
@@ -123,6 +127,7 @@ import {
   type RenamedCopy,
   type StatementCopy,
 } from "~/server/domains/financial-transaction/repo/keyed-historical-attachment";
+import { snapForeignPurchasesFxAfterCommit } from "~/server/domains/fx/repo/fx-snap";
 import { isTransferPairKind } from "~/server/domains/ledger-transfer/policy/transfer-kind";
 import { matchTransferPair } from "~/server/domains/ledger-transfer/repo/match-transfer-pair";
 import {
@@ -315,6 +320,7 @@ export type MergeTwinFinancialTransactionsResult = {
   loserShortcode: string;
   repointedAllocations: number;
   repointedSourceRecords: number;
+  promotedToPosted: boolean;
   repointedExpenses: number;
 };
 
@@ -1980,7 +1986,7 @@ export function syncPageCacheCreated(
 /** Mirrors an accepted transaction the page just refreshed in place. */
 function syncPageCacheRefreshed(
   cache: BankReconcilePageCache,
-  before: FinancialTransactionRow,
+  before: Pick<FinancialTransactionRow, "id" | "merchant">,
   after: FinancialTransactionRow,
 ): void {
   for (const [key, rows] of cache.candidatesByAccountAmount) {
@@ -2022,7 +2028,28 @@ export async function dismissOpenNeedsYou(
   pageCache?.openNeedsYouRecordIds.delete(recordId);
 }
 
-async function runDownstreamConvergence(
+export async function snapAllocatedForeignPurchasesAfterCommit(
+  tx: Database,
+  transactionId: FinancialTransactionId,
+): Promise<void> {
+  const allocations = await repositoryQueries(tx)
+    .select({ purchaseId: financialTransactionAllocation.purchaseId })
+    .from(financialTransactionAllocation)
+    .where(
+      and(
+        eq(financialTransactionAllocation.transactionId, transactionId),
+        notDeleted(financialTransactionAllocation),
+      ),
+    );
+  if (allocations.length > 0) {
+    await snapForeignPurchasesFxAfterCommit(
+      tx,
+      allocations.map((allocation) => allocation.purchaseId),
+    );
+  }
+}
+
+export async function runDownstreamConvergence(
   tx: Database,
   ft: { id: FinancialTransactionId; kind: FinancialTransactionKind },
   actor: ActorContext,
@@ -2200,9 +2227,15 @@ async function refreshAcceptedBankTransaction(
   const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
-  const nextStatus = record.providerStatus ?? acceptedTx.status;
-  const nextPostedDate =
-    dateKind === "posted" ? record.statementDate : acceptedTx.postedDate;
+  const nextStatus = promoteBankStatus(
+    acceptedTx.status,
+    record.providerStatus,
+  );
+  const nextPostedDate = fillBankPostedDate(
+    nextStatus,
+    acceptedTx.postedDate,
+    dateKind === "posted" ? record.statementDate : null,
+  );
   const nextTransactionDate =
     dateKind === "transaction"
       ? record.statementDate
@@ -2270,6 +2303,9 @@ async function refreshAcceptedBankTransaction(
     actor,
     skipDownstream,
   );
+  if (acceptedTx.status !== "posted" && nextStatus === "posted") {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, acceptedTx.id);
+  }
   return {
     kind: "updated",
     sourceRecordId: record.id,
@@ -2915,26 +2951,15 @@ const reconcilableQuestion = sql`nq.kind <> ${"world_anomaly"}
   AND nq.urgency IS DISTINCT FROM ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}
   AND NOT coalesce(nq.metadata ? 'missingFact', false)`;
 
-/** The descriptive fields a more authoritative attached source may replace. */
-const ATTACH_UPGRADE_FIELDS = [
-  "merchant",
-  "rawDescription",
-  "sourceCategory",
-] as const;
-
 /** An automated upgrade a newly attached statement record brings its target. */
 type AttachUpgrade = {
   isLiveSync?: boolean;
 };
 
 /**
- * Self-correction on attach: when the incoming record is a strictly more
- * authoritative source than every other one booked onto the target (an
- * issuer-native export or a live sync attaching to an aggregator CSV
- * booking), its merchant, descriptor and category replace the target's. Only through
- * {@link canSupersedeAutomatedBooking}; a `member_pinned` booking, one with a
- * member kind or merchant Decision, and a payment-app booking's merchant are
- * never touched. Logs the change; null when nothing changed.
+ * Apply settlement evidence on attach. Descriptive fields may also improve
+ * when the incoming source is more authoritative and the member has not
+ * pinned the booking or decided its kind or merchant.
  */
 async function upgradeAttachedBooking(
   tx: Database,
@@ -2943,15 +2968,18 @@ async function upgradeAttachedBooking(
     owner: SourceRecordRow;
     resolvedAccount: EnrichedAccount;
     targetTxId: FinancialTransactionId;
+    dateKind: ImportDateKind;
+    pageCache: BankReconcilePageCache | undefined;
     actor: ActorContext;
     observationDescription?: string;
   } & AttachUpgrade,
-): Promise<Record<string, { from: unknown; to: unknown }> | null> {
+): Promise<void> {
   const { record, targetTxId } = input;
   const q = repositoryQueries(tx);
   const [target] = await q
     .select({
-      kind: financialTransaction.kind,
+      status: financialTransaction.status,
+      postedDate: financialTransaction.postedDate,
       proofTier: financialTransaction.proofTier,
       merchant: financialTransaction.merchant,
       rawDescription: financialTransaction.rawDescription,
@@ -2970,60 +2998,68 @@ async function upgradeAttachedBooking(
       ),
     )
     .limit(1);
-  if (!target || target.proofTier === "member_pinned" || target.memberDecided)
-    return null;
-  const incomingSourceTier = sourceAuthorityTier({
-    source: record.source,
-    isLiveSync: input.isLiveSync === true,
-  });
-  const existingSourceTier = await bookedSourceTier(
-    tx,
-    targetTxId,
-    input.owner.id,
+  if (!target) return;
+  const status = promoteBankStatus(target.status, record.providerStatus);
+  const postedDate = fillBankPostedDate(
+    status,
+    target.postedDate,
+    input.dateKind === "posted" ? record.statementDate : null,
   );
-  const patch: Partial<Record<(typeof ATTACH_UPGRADE_FIELDS)[number], string>> =
-    {};
-  if (
-    canSupersedeAutomatedBooking({
-      existingProofTier: target.proofTier,
-      incomingProofTier: target.proofTier,
-      existingSourceTier,
-      incomingSourceTier,
-    })
-  ) {
-    const names = accountNames(input.resolvedAccount);
-    const paymentApp = isStoredValueP2pAccount({
-      kind: input.resolvedAccount.identity.kind,
-      names,
+  const patch: Partial<
+    Pick<
+      FinancialTransactionRow,
+      "status" | "postedDate" | "merchant" | "rawDescription" | "sourceCategory"
+    >
+  > = {};
+  if (status !== target.status) patch.status = status;
+  if (postedDate !== target.postedDate) patch.postedDate = postedDate;
+  if (target.proofTier !== "member_pinned" && !target.memberDecided) {
+    const incomingSourceTier = sourceAuthorityTier({
+      source: record.source,
+      isLiveSync: input.isLiveSync === true,
     });
-    const description = input.observationDescription || record.rawDescription;
-    if (!paymentApp && record.merchant && record.merchant !== target.merchant)
-      patch.merchant = record.merchant;
-    if (description && description !== target.rawDescription)
-      patch.rawDescription = description;
+    const existingSourceTier = await bookedSourceTier(
+      tx,
+      targetTxId,
+      input.owner.id,
+    );
     if (
-      record.sourceCategory &&
-      record.sourceCategory !== target.sourceCategory
-    )
-      patch.sourceCategory = record.sourceCategory;
+      canSupersedeAutomatedBooking({
+        existingProofTier: target.proofTier,
+        incomingProofTier: target.proofTier,
+        existingSourceTier,
+        incomingSourceTier,
+      })
+    ) {
+      const paymentApp = isStoredValueP2pAccount({
+        kind: input.resolvedAccount.identity.kind,
+        names: accountNames(input.resolvedAccount),
+      });
+      const description = input.observationDescription || record.rawDescription;
+      if (!paymentApp && record.merchant && record.merchant !== target.merchant)
+        patch.merchant = record.merchant;
+      if (description && description !== target.rawDescription)
+        patch.rawDescription = description;
+      if (
+        record.sourceCategory &&
+        record.sourceCategory !== target.sourceCategory
+      )
+        patch.sourceCategory = record.sourceCategory;
+    }
   }
-  const fields = ATTACH_UPGRADE_FIELDS.filter(
-    (field) => patch[field] !== undefined,
-  );
-  if (fields.length === 0) return null;
-  await q
+  const changes = computeChanges(target, { ...target, ...patch }, [
+    "status",
+    "postedDate",
+    "merchant",
+    "rawDescription",
+    "sourceCategory",
+  ]);
+  if (!changes) return;
+  const [updated] = await q
     .update(financialTransaction)
     .set({ ...patch, updatedAt: new Date() })
-    .where(eq(financialTransaction.id, targetTxId));
-  const changes = Object.fromEntries(
-    fields.map((field) => [
-      field,
-      {
-        from: target[field] ?? null,
-        to: patch[field] ?? null,
-      },
-    ]),
-  );
+    .where(eq(financialTransaction.id, targetTxId))
+    .returning();
   await logAuditEntry(tx, input.actor, {
     entityKind: "financialTransaction",
     entityId: targetTxId,
@@ -3033,7 +3069,16 @@ async function upgradeAttachedBooking(
       upgradedBy: { from: null, to: record.id },
     },
   });
-  return changes;
+  if (input.pageCache && updated) {
+    syncPageCacheRefreshed(
+      input.pageCache,
+      { id: targetTxId, merchant: target.merchant },
+      updated,
+    );
+  }
+  if (target.status !== "posted" && status === "posted") {
+    await snapAllocatedForeignPurchasesAfterCommit(tx, targetTxId);
+  }
 }
 
 /** Links the record to an existing transaction and converges it downstream. */
@@ -3045,6 +3090,7 @@ async function attachBankRecord(
     resolvedAccount: EnrichedAccount;
     candidate: Pick<BankDedupCandidate, "id" | "shortcode">;
     rule: BankAttachmentRule;
+    dateKind: ImportDateKind;
     actor: ActorContext;
     skipDownstream?: boolean;
     pageCache: BankReconcilePageCache | undefined;
@@ -3101,6 +3147,8 @@ async function attachBankRecord(
     owner,
     resolvedAccount,
     targetTxId,
+    dateKind: input.dateKind,
+    pageCache,
     actor,
     ...(input.observationDescription !== undefined
       ? { observationDescription: input.observationDescription }
@@ -4398,6 +4446,7 @@ async function attachOrCreateBankTransaction(
       resolvedAccount,
       candidate,
       rule: attachmentRule,
+      dateKind: input.dateKind,
       actor,
       skipDownstream: options?.skipDownstream,
       pageCache,
@@ -5019,7 +5068,9 @@ export async function mergeTwinFinancialTransactions(
   keepId: string,
   loserId: string,
   actor: ActorContext = systemActor(),
-  options: Pick<TwinMergeValidationOptions, "allowKeeperTransferEvidence"> = {},
+  options: Pick<TwinMergeValidationOptions, "allowKeeperTransferEvidence"> & {
+    skipDownstream?: boolean;
+  } = {},
 ): Promise<MergeTwinFinancialTransactionsResult> {
   const keepEntityId = parseEntityId("financialTransaction", keepId);
   const loserEntityId = parseEntityId("financialTransaction", loserId);
@@ -5115,15 +5166,22 @@ export async function mergeTwinFinancialTransactions(
       .where(eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId))
       .returning({ id: sourceTransactionRecord.id });
 
-    // 4. Fill missing non-destructive metadata on keeper from loser.
+    // 4. Carry forward settlement evidence and fill missing keeper metadata.
+    const status = promoteBankStatus(keeper.status, loser.status);
     const enrichedKeeper = {
+      status,
       transactionDate: keeper.transactionDate ?? loser.transactionDate,
-      postedDate: keeper.postedDate ?? loser.postedDate,
+      postedDate: fillBankPostedDate(
+        status,
+        keeper.postedDate,
+        loser.postedDate,
+      ),
       merchant: keeper.merchant ?? loser.merchant,
       rawDescription: keeper.rawDescription ?? loser.rawDescription,
       sourceCategory: keeper.sourceCategory ?? loser.sourceCategory,
     };
     const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
+      "status",
       "transactionDate",
       "postedDate",
       "merchant",
@@ -5218,6 +5276,17 @@ export async function mergeTwinFinancialTransactions(
       ),
     ]);
 
+    const promotedToPosted = keeper.status !== "posted" && status === "posted";
+    if (promotedToPosted) {
+      await runDownstreamConvergence(tx, keeper, actor, options.skipDownstream);
+      await snapForeignPurchasesFxAfterCommit(
+        tx,
+        [...keeperAllocs, ...loserAllocs].map(
+          (allocation) => allocation.purchaseId,
+        ),
+      );
+    }
+
     return {
       merged: true,
       keepId: keepEntityId,
@@ -5227,6 +5296,7 @@ export async function mergeTwinFinancialTransactions(
       repointedAllocations: movedAllocs.length,
       repointedSourceRecords: movedSources.length,
       repointedExpenses: movedExpenses.length,
+      promotedToPosted,
     };
   });
 }

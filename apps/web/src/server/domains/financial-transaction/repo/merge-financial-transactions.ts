@@ -37,6 +37,8 @@ import {
 } from "~/server/domains/financial-transaction/repo/financial-transaction-allocations";
 import {
   mergeTwinFinancialTransactions,
+  runDownstreamConvergence,
+  snapAllocatedForeignPurchasesAfterCommit,
   validateTwinTransactionMerge,
 } from "~/server/domains/financial-transaction/repo/reconcile-bank-transaction";
 import { checkPurchaseMergeSet } from "~/server/domains/purchase-money/policy/order-identity";
@@ -458,6 +460,7 @@ export async function mergeFinancialTransactionsCore(
     let repointedSourceRecords = 0;
     let repointedExpenses = 0;
     let repointedTransfers = 0;
+    let postedKeeperKind: TransactionRow["kind"] | undefined;
 
     for (const loserId of loserIds) {
       // Re-read keeper each iteration so multi-loser merges see updated
@@ -666,8 +669,9 @@ export async function mergeFinancialTransactionsCore(
         keepId,
         loserId,
         actor,
-        { allowKeeperTransferEvidence: true },
+        { allowKeeperTransferEvidence: true, skipDownstream: true },
       );
+      if (twinResult.promotedToPosted) postedKeeperKind = keeper.kind;
 
       if (movedPurchaseIdsToTouch.length > 0) {
         await touchUpdatedAt(tx, purchase, movedPurchaseIdsToTouch);
@@ -679,6 +683,16 @@ export async function mergeFinancialTransactionsCore(
       repointedAllocations += twinResult.repointedAllocations;
       repointedSourceRecords += twinResult.repointedSourceRecords;
       repointedExpenses += twinResult.repointedExpenses;
+    }
+
+    // Finish folding every twin before reconciliation can change allocations.
+    if (postedKeeperKind) {
+      await runDownstreamConvergence(
+        tx,
+        { id: keepId, kind: postedKeeperKind },
+        actor,
+      );
+      await snapAllocatedForeignPurchasesAfterCommit(tx, keepId);
     }
 
     return {

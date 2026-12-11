@@ -7,6 +7,7 @@ import {
   checkLumpReplacementConservation,
   isReplaceableBankLumpPurchase,
   matchBankTransactionToPurchases,
+  matchOrderObservation,
   matchOrderToExistingPurchases,
   pickBestPurchaseCandidate,
   planAdjustmentRefinement,
@@ -403,6 +404,31 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and Souv
     linkedPurchaseId: null,
     distinctPurchaseIds: new Set<string>(),
   };
+
+  it("uses an explicitly targeted receipt's Purchase owner for payment without writing ownership", () => {
+    const target = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006003",
+      "PUR-BNK03",
+      { purchaserId: MEMBER_B, vendorAccountId: VENDOR_ACCOUNT_B },
+    );
+    const result = matchOrderObservation(
+      { ...baseOrder, linkedPurchaseId: target.id },
+      [target],
+      3,
+      {
+        purchaserId: MEMBER_A,
+        purchaserOverrideId: MEMBER_A,
+        vendorAccountId: VENDOR_ACCOUNT_A,
+      },
+      true,
+    );
+    expect(result).toMatchObject({
+      match: { kind: "existing_order", purchase: target },
+      purchaserId: MEMBER_B,
+      purchaserOverrideId: null,
+      vendorAccountId: null,
+    });
+  });
 
   it("creates a new Purchase when no existing candidate matches (order-first)", () => {
     expect(matchOrderToExistingPurchases(baseOrder, [])).toEqual({
