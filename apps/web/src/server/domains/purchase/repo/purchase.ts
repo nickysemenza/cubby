@@ -195,6 +195,7 @@ import {
   loadShipmentsByPurchaseIds,
 } from "~/server/domains/purchase/repo/purchase-product-pills";
 import {
+  loadPurchasePurchasers,
   purchasePurchaserSetSql,
   purchasePurchaserSql,
 } from "~/server/domains/purchase/repo/purchase-purchaser";
@@ -488,7 +489,6 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
     },
     // Keys outside the read schema are helper columns the bindings read.
     columns: {
-      purchaserId: purchasePurchaserSql,
       purchaserOverrideId: sql<
         string | null
       >`(SELECT shortcode FROM "LedgerParty" WHERE id = "Purchase"."purchaserOverrideId")`,
@@ -579,6 +579,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       );
       const delivery = bind.ids(({ db, ids }) =>
         loadPurchaseEffectiveDeliveryStatuses(db, purchaseIds(ids)),
+      );
+      const purchasers = bind.ids(({ db, ids }) =>
+        loadPurchasePurchasers(db, purchaseIds(ids)),
       );
       const images = bind.ids(async ({ db, ids }) => {
         const byId = await Promise.all(
@@ -702,6 +705,12 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
           rawPurchaseOut.pick({ effectiveDeliveryStatus: true }),
           (row, loaded) => ({
             effectiveDeliveryStatus: loaded.get(row.id) ?? null,
+          }),
+        ),
+        purchasers.fields(
+          rawPurchaseOut.pick({ purchaserId: true }),
+          (row, loaded) => ({
+            purchaserId: loaded.get(row.id) ?? null,
           }),
         ),
         financials.fields(

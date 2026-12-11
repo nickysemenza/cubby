@@ -16,7 +16,7 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
-import { purchasePurchasersSql } from "~/server/domains/purchase/repo/purchase-purchaser";
+import { loadPurchasePurchasers } from "~/server/domains/purchase/repo/purchase-purchaser";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type ObservationVisibility,
@@ -32,19 +32,8 @@ export async function loadPurchasersForPurchaseIds(
   const result = new Map<string, PurchaserResolution>();
   if (purchaseIds.length === 0) return result;
   const client = unwrapDb(db);
-  const purchaseSelection = sql`
-    SELECT p.id, p."vendorAccountId", p."purchaserOverrideId", p.date, p."deletedAt"
-    FROM "Purchase" p
-    WHERE p.id = ANY(ARRAY[${sql.join(
-      purchaseIds.map((id) => sql`${id}::uuid`),
-      sql`, `,
-    )}])
-      AND ${notDeleted("p")}
-  `;
-  const [resolvedRows, purchaseRows] = await Promise.all([
-    client.execute<{ id: string; value: string | null }>(
-      purchasePurchasersSql(purchaseSelection),
-    ),
+  const [resolvedByPurchase, purchaseRows] = await Promise.all([
+    loadPurchasePurchasers(db, purchaseIds),
     client
       .select({
         id: purchase.id,
@@ -73,10 +62,8 @@ export async function loadPurchasersForPurchaseIds(
   ]);
 
   const resolvedShortcodes = new Set<string>();
-  const resolvedByPurchase = new Map<string, string | null>();
-  for (const row of resolvedRows.rows) {
-    resolvedByPurchase.set(row.id, row.value);
-    if (row.value) resolvedShortcodes.add(row.value);
+  for (const value of resolvedByPurchase.values()) {
+    if (value) resolvedShortcodes.add(value);
   }
   const partyByCode = new Map<string, string>();
   if (resolvedShortcodes.size > 0) {

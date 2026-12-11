@@ -34,7 +34,7 @@ import {
   ledgerSourceClaim,
   purchase,
 } from "~/server/db/retained-tables";
-import { purchasePurchaserSql } from "~/server/domains/purchase/repo/purchase-purchaser";
+import { loadPurchasePurchasers } from "~/server/domains/purchase/repo/purchase-purchaser";
 import {
   buildPurchaseSpendingEvents,
   type PurchaseSpendingEvent,
@@ -109,7 +109,7 @@ const claimOccurredOnSql = sql<
  * settlement date, so a Purchase is a candidate when any of those falls
  * inside; the events are dated afterwards and clipped to the window.
  */
-const candidatePurchases = (
+const candidatePurchases = async (
   db: RepositoryQueryInput,
   input: LoadPurchaseSpendingInput,
 ) => {
@@ -163,7 +163,7 @@ const candidatePurchases = (
       )
     : undefined;
 
-  return client
+  const rows = await client
     .select({
       uuid: purchase.id,
       shortcode: purchase.shortcode,
@@ -177,7 +177,6 @@ const candidatePurchases = (
       vendorName: sql<
         string | null
       >`CASE WHEN ${vendor.deletedAt} IS NULL THEN ${vendor.name} END`,
-      purchaserId: purchasePurchaserSql,
       purchaserInherited: sql<boolean>`${purchase.purchaserOverrideId} IS NULL`,
     })
     .from(purchase)
@@ -185,6 +184,15 @@ const candidatePurchases = (
     .where(
       and(notDeleted(purchase), inArray(purchase.id, candidateIds), membership),
     );
+  if (rows.length === 0) return [];
+  const purchasersById = await loadPurchasePurchasers(
+    db,
+    rows.map((row) => row.uuid),
+  );
+  return rows.map((row) => ({
+    ...row,
+    purchaserId: purchasersById.get(row.uuid) ?? null,
+  }));
 };
 
 const loadLines = async (
