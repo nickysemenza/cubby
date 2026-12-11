@@ -11,11 +11,16 @@ import {
   sourceTransactionRecordRepositoryReadSchema,
   sourceTransactionRecordSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
+import {
+  transactionImportRepositoryReadSchema,
+  transactionImportSchemaBindings,
+} from "~/entity/generated/entity-schema-bindings.transactionImport.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
 import { unwrapDb, withTransactionOn } from "~/server/db/helpers/core";
-import { sourceTransactionRecord } from "~/server/db/schema";
+import { sourceTransactionRecord, transactionImport } from "~/server/db/schema";
 import { sourceTransactionRecordSearch } from "~/server/domains/transaction-import/repo/search-read-source-transaction-record";
+import { transactionImportSearch } from "~/server/domains/transaction-import/repo/search-read-transaction-import";
 import { resolveSourceIdentity } from "~/server/domains/transaction-import/repo/source-identity-resolution";
 import {
   sourceObservationMatchStates,
@@ -375,5 +380,16 @@ export const sourceTransactionRecordRepository = defineRepository(
       retireDeletedLegacyOwners(ctx.db, ids, ctx.actorContext),
     scaffold: sourceTransactionRecordScaffold,
     update: asActor(updateSource),
+  },
+);
+
+export const transactionImportRepository = defineRepository(
+  "transactionImport",
+  {
+    schemas: transactionImportSchemaBindings,
+    scaffold: listScaffold("transactionImport", transactionImport, {
+      readSchema: transactionImportRepositoryReadSchema,
+      read: { media: true, search: transactionImportSearch },
+    }),
   },
 );

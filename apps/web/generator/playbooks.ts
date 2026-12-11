@@ -2,8 +2,7 @@ import { existsSync } from "node:fs";
 import { glob, readFile } from "node:fs/promises";
 import { posix, resolve } from "node:path";
 
-import { tsModule } from "./artifacts.ts";
-import type { EntityArtifacts } from "./entities/declarations.ts";
+import { type EntityArtifacts, tsModule } from "./artifacts.ts";
 
 import { PLAYBOOK_SKILLS, SKILLS_ROOT } from "./playbook-skills.ts";
 

@@ -59,7 +59,7 @@ import { expense } from "~/integrations/tanstack-query/generated/domains/expense
 import { AllocationShareNote } from "./allocation-share-note";
 import { ExpenseSummaryStrip } from "./expense-summary-strip";
 
-const route = getRouteApi("/_authenticated/finance/expenses/");
+const route = getRouteApi("/_authenticated/(generated)/finance/expenses/");
 
 // The analytics route itself is lazy from the Ledger route, and Analyze is a
 // second, table-heavy chunk inside it. That keeps the default charts useful

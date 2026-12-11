@@ -535,31 +535,6 @@ export const renderFieldEnvelopeArtifacts = (
     ...artifacts,
     {
       relativePath:
-        "packages/schemas/src/generated/entity-image-attachment.gen.ts",
-      source: tsModule({
-        imports: [
-          { from: "../image-raw-read", names: ["rawImageOutput"] },
-          {
-            from: "./entity-field-envelope-fields.image.gen",
-            names: ["imageFieldEnvelopeFields", "imagePublicReadFields"],
-          },
-          { from: "../field-envelope", names: ["withFieldEnvelopes"] },
-        ],
-        bindings: [
-          {
-            name: "imageAttachmentReadSchema",
-            factory: "withFieldEnvelopes",
-            args: [
-              tsReference("rawImageOutput"),
-              tsReference("imageFieldEnvelopeFields"),
-              tsReference("imagePublicReadFields"),
-            ],
-          },
-        ],
-      }),
-    },
-    {
-      relativePath:
         "apps/web/src/server/generated/entity-field-envelope-projectors.gen.ts",
       source: tsModule({
         imports: [

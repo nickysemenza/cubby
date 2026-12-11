@@ -5,7 +5,7 @@ import {
   ENTITY_LINK_KINDS,
   entityLinkEdgeKey,
   type EntityLinkKind,
-} from "../entity-link-catalog.gen";
+} from "../entity-link-catalog";
 
 import {
   relationshipQueryDefinition,

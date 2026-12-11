@@ -45,9 +45,8 @@
  * in `entity-edges.ts`.
  */
 
-import { ENTITY_EDGES } from "~/server/generated/entity-edges.gen";
-
 import type { EntityEdge } from "./entity-edge-types";
+import { ENTITY_EDGES } from "./entity-edges";
 
 /** Project one entity's edge map down to its stable-semantics fields only. */
 function projectSemantics<T extends Record<string, EntityEdge>>(

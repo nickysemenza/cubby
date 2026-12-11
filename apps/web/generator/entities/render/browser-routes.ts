@@ -1,6 +1,6 @@
 import { rawSource } from "../../artifacts.ts";
 import { pascalCase } from "@cubby/shared/text-case";
-import { generatedHeader, yamlGeneratedHeader } from "../../artifacts.ts";
+import { generatedHeader } from "../../artifacts.ts";
 import type {
   CompiledEntity,
   EntityArtifacts,
@@ -94,7 +94,7 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
       ? `const ${page}Loader = entityListLoader(${JSON.stringify(entity.key)}${entity.route.listReadProjection ? `, ${entity.route.listReadProjection.export}` : ""});\n`
       : "") +
     "\n" +
-    `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/`)})({\n` +
+    `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/`)})({\n` +
     `  beforeLoad: ({ context }) => ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}).then(() => undefined),\n` +
     `  validateSearch: entitySearch.${entity.key}.validate,\n` +
     `  search: { middlewares: [stripSearchParams(entitySearch.${entity.key}.defaults)] },\n` +
@@ -119,7 +119,7 @@ const renderNewRoute = (entity: RoutedEntity): string => {
   return (
     generatedHeader +
     'import { createFileRoute, redirect } from "@tanstack/react-router";\n\n' +
-    `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/new`)})({\n` +
+    `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/new`)})({\n` +
     "  beforeLoad: ({ location }) => {\n" +
     `    throw redirect({ to: ${JSON.stringify(`/${basePath}`)}, search: { ...location.search, create: true }, hash: location.hash || undefined, replace: true });\n` +
     "  },\n" +
@@ -154,7 +154,7 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
     `  render: (record, ${detailParam}) => <${GENERIC_DETAIL.export} key={${detailParam}} entity=${JSON.stringify(entity.key)} record={record} />,\n` +
     "});\n\n" +
     `const ${name}NotFound = notFoundPage(${JSON.stringify(entity.key)});\n\n` +
-    `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/${basePath}/$${detailParam}`)})({\n` +
+    `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/$${detailParam}`)})({\n` +
     "  loader: async ({ params, context, location }) => {\n" +
     "    await Promise.all([\n" +
     `      ensureDetailRecord(context.queryClient, ${query(`params.${detailParam}`)}, {\n` +
@@ -178,10 +178,9 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
 
 /**
  * The boilerplate list, detail and `/new` redirect route modules, one per
- * `route.list` / `route.detail` / dialog `route.create` declaration. They live beside the hand-written routes
- * (TanStack's file router needs physical files, and a `__virtual.ts` would
- * take over the whole directory), carrying the generated header so the
- * extraneous-file cleanup covers them.
+ * `route.list` / `route.detail` / dialog `route.create` declaration. They live
+ * in the pathless `_authenticated/(generated)/` group so URL paths stay
+ * identical while generated files stay cleanly separated from hand-written routes.
  */
 export const renderBrowserRouteArtifacts = (
   entities: readonly CompiledEntity[],
@@ -189,8 +188,8 @@ export const renderBrowserRouteArtifacts = (
   const listed = new Set(
     entityProjectionMaps(entities).list.map((entity) => entity.key),
   );
-  const directory = "apps/web/src/routes/_authenticated";
-  const modules = entities
+  const directory = "apps/web/src/routes/_authenticated/(generated)";
+  return entities
     .filter(
       (entity): entity is RoutedEntity =>
         entity.route !== null && entity.descriptor.browserRoutes !== false,
@@ -226,22 +225,4 @@ export const renderBrowserRouteArtifacts = (
           : []),
       ];
     });
-  // The modules sit beside hand-written routes, so the directory's own
-  // ignore file (itself generated, and ignoring itself) keeps them out of git.
-  return [
-    ...modules,
-    {
-      relativePath: `${directory}/.gitignore`,
-      source:
-        yamlGeneratedHeader +
-        [
-          ".gitignore",
-          ...modules.map(({ relativePath }) =>
-            relativePath.slice(directory.length + 1),
-          ),
-        ]
-          .map((name) => `/${name}\n`)
-          .join(""),
-    },
-  ];
 };

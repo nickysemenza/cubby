@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { withFieldEnvelopes } from "./field-envelope";
-import { imageAttachmentReadSchema } from "./generated/entity-image-attachment.gen";
+import { imageAttachmentReadSchema } from "./entity-image-attachment";
 import { createEntityReadMedia } from "./entity-read-media-factory";
 const media: ReturnType<
   typeof createEntityReadMedia<typeof imageAttachmentReadSchema.shape>

@@ -10,11 +10,14 @@ import {
   writeArtifacts,
 } from "./artifacts.ts";
 
-/** Files inside `CubbyKit/Generated/` owned by the separate `gen-apple.ts` stage. */
-const GEN_APPLE_SHARED_DIR_FILES = new Set([
+import { CONTENT_GENERATED_FILES } from "./gen-content.ts";
+
+/** Files inside shared generated directories owned by separate Nx stages. */
+const SEPARATE_STAGE_GENERATED_FILES = new Set([
   "apps/apple/CubbyKit/Sources/CubbyKit/Generated/NativeOperations.swift",
   "apps/apple/CubbyKit/Sources/CubbyKit/Generated/OperationCatalog.swift",
   "apps/apple/CubbyKit/Sources/CubbyKit/Generated/WorkflowCommands.swift",
+  ...CONTENT_GENERATED_FILES,
 ]);
 import { EntityDeclarationError } from "./entities/source.ts";
 
@@ -105,8 +108,6 @@ const main = async () => {
   // Raw schema constructors consume shortcode schemas. Bootstrap their registry
   // before loading any compiler or renderer that can reach those constructors.
   await settle(await renderShortcodeRegistryArtifacts());
-  const { renderLinkCatalog } =
-    await import("./entities/render/link-catalog.ts");
   const { renderDeclaredEdges } =
     await import("./entities/render/declared-edges.ts");
   const { renderChildEdgesArtifact, renderEntityTableRelationsArtifact } =
@@ -114,7 +115,6 @@ const main = async () => {
   const { validateEntityTables } = await import("./entities/table-storage.ts");
   const { declaredLinkEdges } =
     await import("@cubby/schemas/entity-definitions/link-edges");
-  await settle([renderLinkCatalog(declaredLinkEdges)]);
   const {
     collectEdgeDeclarations,
     validateEdgeDeclarations,
@@ -127,13 +127,11 @@ const main = async () => {
     await import("./entities/declarations.ts");
   const { renderOverrideComparisonArtifact } =
     await import("./entities/override-comparisons.ts");
-  const { renderAgentPromptArtifact } = await import("./agent-prompts.ts");
-  const { renderPlaybookArtifact } = await import("./playbooks.ts");
   const { renderBrowserRouteArtifacts } =
     await import("./entities/render/browser-routes.ts");
   const { renderFilterArtifacts } =
     await import("./entities/render/filters.ts");
-  const { entityOutputsFor, kernelHttpActionsFor, renderEntityArtifacts } =
+  const { kernelHttpActionsFor, renderEntityArtifacts } =
     await import("./entities/render/index.ts");
   const { renderKernelBindingsArtifacts } =
     await import("./entities/render/kernel-bindings.ts");
@@ -152,10 +150,6 @@ const main = async () => {
     ...collectEdgeDeclarations(declarations),
     ...declaredLinkEdges,
   ];
-  await settle([
-    await renderAgentPromptArtifact(ROOT),
-    await renderPlaybookArtifact(ROOT),
-  ]);
   await settle([
     ...renderEntityArtifacts(entities),
     renderOverrideComparisonArtifact(declarations, entities),
@@ -213,7 +207,6 @@ const main = async () => {
     await renderDirectNativeArtifacts(
       kernelHttpActionsFor(entities),
       operations.operationIds,
-      entityOutputsFor(entities),
       entities,
     ),
   );
@@ -223,8 +216,12 @@ const main = async () => {
   const removed = await removeExtraArtifactsInScope(
     ROOT,
     written,
-    ["apps/web/src/**/*.gen.ts"],
-    GEN_APPLE_SHARED_DIR_FILES,
+    [
+      "apps/web/src/**/*.gen.ts",
+      "apps/web/src/routes/_authenticated/*.tsx",
+      "packages/schemas/src/*.gen.ts",
+    ],
+    SEPARATE_STAGE_GENERATED_FILES,
   );
   await writeFile(
     resolve(ROOT, ARTIFACT_MANIFEST),

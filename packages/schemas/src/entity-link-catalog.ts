@@ -1,4 +1,5 @@
 import type { Entity } from "./entity-core";
+import { declaredLinkEdges } from "./entity-definitions/link-edges";
 import type { EdgeLiveness, EdgeRole } from "./entity-integrity";
 
 /**
@@ -25,7 +26,7 @@ interface LinkEndSemantics {
   readonly onMergeCollision: LinkMergeCollision;
 }
 
-export interface EntityLinkKindDeclaration {
+interface EntityLinkKindDeclaration {
   readonly from: Entity;
   readonly to: Entity;
   /** A positive integer quantity is required on every link of this kind. */
@@ -40,26 +41,50 @@ export interface EntityLinkKindDeclaration {
 
 export type EntityLinkEnd = "from" | "to";
 
-export type EntityLinkKindOf<Catalog> = keyof Catalog & string;
+type LinkCatalogFromEdges<
+  Edges extends readonly (typeof declaredLinkEdges)[number][],
+> = {
+  readonly [
+    E in Edges[number] as E["storage"]["linkKind"]
+  ]: EntityLinkKindDeclaration & {
+    readonly from: E["from"];
+    readonly to: E["to"];
+  };
+};
+
+// SAFETY: `Object.fromEntries` widens keys to `string`; each entry comes directly
+// from `declaredLinkEdges` with exact literal `linkKind`, `from`, and `to`.
+export const ENTITY_LINK_KINDS = Object.fromEntries(
+  declaredLinkEdges.map((edge) => [
+    edge.storage.linkKind,
+    {
+      from: edge.from,
+      to: edge.to,
+      quantity: edge.storage.quantity,
+      forbidSelfLink: edge.storage.forbidSelfLink,
+      acyclic: edge.storage.acyclic,
+      fromEnd: {
+        ...edge.fromEnd,
+        onMergeCollision: edge.storage.onMergeCollision.from,
+      },
+      toEnd: {
+        ...edge.toEnd,
+        onMergeCollision: edge.storage.onMergeCollision.to,
+      },
+    },
+  ]),
+) as unknown as LinkCatalogFromEdges<typeof declaredLinkEdges>;
+
+export type EntityLinkKind = keyof typeof ENTITY_LINK_KINDS & string;
+
+// SAFETY: `Object.keys` on `ENTITY_LINK_KINDS` yields exactly its declared keys.
+export const entityLinkKinds = Object.keys(
+  ENTITY_LINK_KINDS,
+) as readonly EntityLinkKind[];
 
 /** The stable edge key naming one end of a link kind, e.g. `EntityLink[productComponent].from`. */
-export type EntityLinkEdgeKeyOf<Kind extends string> =
-  `EntityLink[${Kind}].${EntityLinkEnd}`;
-
-export function linkKindKeys<const Catalog extends Record<string, unknown>>(
-  catalog: Catalog,
-): readonly (keyof Catalog & string)[] {
-  // SAFETY: Object.keys of a const catalog returns exactly its declared keys.
-  return Object.keys(catalog) as (keyof Catalog & string)[];
-}
-
-export function buildEntityLinkEdgeKey<
-  const Catalog extends Record<string, unknown>,
->(
-  _catalog: Catalog,
-): (
-  kind: keyof Catalog & string,
+export const entityLinkEdgeKey = (
+  kind: EntityLinkKind,
   end: EntityLinkEnd,
-) => EntityLinkEdgeKeyOf<keyof Catalog & string> {
-  return (kind, end) => `EntityLink[${kind}].${end}`;
-}
+): `EntityLink[${EntityLinkKind}].${EntityLinkEnd}` =>
+  `EntityLink[${kind}].${end}`;

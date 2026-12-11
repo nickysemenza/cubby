@@ -13,7 +13,7 @@ import { imageAssociationStorage } from "./entity-definitions/image-association-
 import { parseShortcode } from "@cubby/shared";
 import { IMAGE_FIELD_KEYS } from "./image-field-keys";
 import { productImagePurpose } from "./image-summary";
-import { imageAttachmentReadSchema as imageOut } from "./generated/entity-image-attachment.gen";
+import { imageAttachmentReadSchema as imageOut } from "./entity-image-attachment";
 import { z } from "zod";
 import {
   ALLOWED_IMAGE_TYPES,

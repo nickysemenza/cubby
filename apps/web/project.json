@@ -37,6 +37,10 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
+        },
+        {
+          "projects": ["cubby-checks"],
+          "target": "gen-content"
         }
       ],
       "inputs": ["webGate"],
@@ -48,6 +52,10 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
+        },
+        {
+          "projects": ["cubby-checks"],
+          "target": "gen-content"
         }
       ],
       "options": {
@@ -73,6 +81,10 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
+        },
+        {
+          "projects": ["cubby-checks"],
+          "target": "gen-content"
         }
       ],
       "inputs": ["webGate", { "env": "CUBBY_VITEST_SHARD" }],
@@ -100,6 +112,10 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
+        },
+        {
+          "projects": ["cubby-checks"],
+          "target": "gen-content"
         }
       ],
       "inputs": [
@@ -113,10 +129,13 @@
         "{workspaceRoot}/.npmrc",
         "{workspaceRoot}/docs/guide/**/*.md",
         "{workspaceRoot}/.agents/skills/{purchase-import,photo-inventory-import,product-enrichment}/**/*.md",
-        // The playbooks bundle skills and the Markdown they link to; their
-        // generated module is Git-ignored, so key on that output's bytes.
+        // The playbooks and purchase-import prompts bundle skills and linked
+        // Markdown; their generated modules are Git-ignored, so key on their bytes.
         {
           "dependentTasksOutputFiles": "apps/web/src/server/generated/playbooks.gen.ts"
+        },
+        {
+          "dependentTasksOutputFiles": "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts"
         },
         { "env": "CUBBY_DEV_PREVIEW_BUILD" },
         // Defines import.meta.env.CUBBY_LOCAL_TELEMETRY (vite.config.ts).
@@ -149,6 +168,10 @@
           "projects": ["cubby-checks"],
           "target": "generate"
         },
+        {
+          "projects": ["cubby-checks"],
+          "target": "gen-content"
+        },
         "build-cf"
       ],
       "inputs": ["webGate", { "env": "CUBBY_E2E_SHARD" }],
@@ -172,6 +195,10 @@
         {
           "projects": ["cubby-checks"],
           "target": "generate"
+        },
+        {
+          "projects": ["cubby-checks"],
+          "target": "gen-content"
         },
         "build-cf"
       ],

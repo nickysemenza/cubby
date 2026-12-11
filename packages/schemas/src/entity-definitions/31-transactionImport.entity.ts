@@ -376,18 +376,13 @@ export const { definition, readSchemas } = defineEntityModel({
   },
   extensions: {
     ports: {
+      repository: {
+        module: "~/server/domains/transaction-import/repo/entity-repositories",
+        export: "transactionImportRepository",
+      },
       reports: {
         module: "~/server/domains/transaction-import/repo/report-bindings",
         export: "reportBindings",
-      },
-      // Preserve statement source/fingerprint search presentation without a repository wrapper.
-      search: {
-        read: {
-          module:
-            "~/server/domains/transaction-import/repo/search-read-transaction-import",
-          export: "transactionImportSearch",
-        },
-        projection: null,
       },
     },
   },

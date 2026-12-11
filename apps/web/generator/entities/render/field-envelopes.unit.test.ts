@@ -15,7 +15,7 @@ import {
 } from "./field-envelopes.ts";
 
 describe("recursive field projections", () => {
-  it("builds a stored source declaration without a repository port and refuses unsupported ordinary writes", async () => {
+  it("derives default edit intents and reference filters, and requires a repository port", async () => {
     const { declarations } = await loadEntityDeclarationBundle();
     const source = z
       .looseObject({
@@ -100,37 +100,9 @@ describe("recursive field projections", () => {
       create: ["create"],
       update: [],
     });
-    renderKernelBindingsArtifacts([compiled]);
-    expect(() =>
-      renderKernelBindingsArtifacts([
-        {
-          ...compiled,
-          fieldModel: {
-            ...compiled.fieldModel,
-            create: [...compiled.fieldModel.create, "unsupportedProjection"],
-          },
-        },
-      ]),
-    ).toThrow("cannot prepare all declared stored fields");
-    expect(() =>
-      renderKernelBindingsArtifacts([
-        {
-          ...compiled,
-          readFields: [...compiled.readFields, "domainProjection"],
-        },
-      ]),
-    ).toThrow("cannot read undeclared stored projections (domainProjection)");
-    expect(() =>
-      renderKernelBindingsArtifacts([
-        {
-          ...compiled,
-          listScopes: {
-            scope: [],
-            scopes: { domain: { via: "domain", filters: "ledgerParty" } },
-          },
-        },
-      ]),
-    ).toThrow("requires domain list bindings (domain)");
+    expect(() => renderKernelBindingsArtifacts([compiled])).toThrow(
+      "kernel entity must declare extensions.ports.repository",
+    );
   });
   it("rejects stored-result projections whose path or scalar type cannot exist", async () => {
     const { declarations } = await loadEntityDeclarationBundle();
@@ -278,13 +250,6 @@ describe("recursive field projections", () => {
     const artifacts = renderFieldEnvelopeArtifacts(
       await loadEntityDeclarations(),
     );
-    const leaf = artifacts.find((artifact) =>
-      artifact.relativePath.endsWith("entity-image-attachment.gen.ts"),
-    );
-    expect(leaf?.source).toContain(
-      "withFieldEnvelopes(rawImageOutput, imageFieldEnvelopeFields, imagePublicReadFields)",
-    );
-    expect(leaf?.source).not.toContain("entity-read-media");
     const product = artifacts.find((artifact) =>
       artifact.relativePath.endsWith("entity-field-envelopes.product.gen.ts"),
     );

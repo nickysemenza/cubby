@@ -756,41 +756,6 @@ export const renderEntityMetadataArtifacts = (
         },
       ],
     }),
-    artifact("packages/schemas/src/generated/entity-field-schema-maps.gen.ts", {
-      imports: entities
-        .filter(
-          ({ fieldModel }) =>
-            fieldModel.create.length +
-              fieldModel.update.length +
-              fieldModel.output.length >
-            0,
-        )
-        .map(({ key, inspector }) => ({
-          from: `./entity-field-schemas.${key}.gen`,
-          names: [
-            `generated${inspector.singular.replaceAll(" ", "")}FieldSchemas as fields_${key.replaceAll("-", "_")}`,
-          ],
-        })),
-      consts: [
-        {
-          name: "entityFieldSchemaMaps",
-          value: Object.fromEntries(
-            entities
-              .filter(
-                ({ fieldModel }) =>
-                  fieldModel.create.length +
-                    fieldModel.update.length +
-                    fieldModel.output.length >
-                  0,
-              )
-              .map(({ key }) => [
-                key,
-                tsReference(`fields_${key.replaceAll("-", "_")}`),
-              ]),
-          ),
-        },
-      ],
-    }),
     artifact("packages/schemas/src/generated/entity-stored-derived.gen.ts", {
       consts: [
         {
