@@ -1,4 +1,5 @@
 import type { ProductIdentification } from "@cubby/schemas/ai";
+import { PRODUCT_PACKAGE_FORM_LABELS } from "@cubby/schemas/product-fields";
 import { useCallback, useMemo } from "react";
 
 import { VerbButton } from "~/entity/actions/action-verb-ui";
@@ -17,7 +18,7 @@ import type { PendingImage } from "../../entity/entity-media/pending-image-uploa
 import { useProductBrandIngress } from "./use-product-brand-ingress";
 
 type ProductIdentityUpdate = {
-  field: "name" | "brandId" | "model";
+  field: "name" | "brandId" | "model" | "packageForm";
   value: string;
 };
 
@@ -43,8 +44,12 @@ const IDENTITY_FIELDS = [
   { id: "name", label: "Name" },
   { id: "manufacturer", label: "Brand" },
   { id: "model", label: "Model" },
+  { id: "packageForm", label: "Package form" },
 ] as const satisfies readonly {
-  id: keyof Pick<ProductIdentification, "name" | "manufacturer" | "model">;
+  id: keyof Pick<
+    ProductIdentification,
+    "name" | "manufacturer" | "model" | "packageForm"
+  >;
   label: string;
 }[];
 
@@ -83,7 +88,13 @@ export function IdentifyProductButton({
   const identification = proposal?.result ?? null;
 
   const rows: AiProposalRow[] = identification
-    ? IDENTITY_FIELDS.flatMap(({ id, label }) => {
+    ? IDENTITY_FIELDS.flatMap<AiProposalRow>(({ id, label }) => {
+        if (id === "packageForm") {
+          const pkgForm = identification.packageForm;
+          return pkgForm
+            ? [{ id, title: PRODUCT_PACKAGE_FORM_LABELS[pkgForm], meta: label }]
+            : [];
+        }
         const value = identification[id];
         return value ? [{ id, title: value, meta: label }] : [];
       })
@@ -98,7 +109,7 @@ export function IdentifyProductButton({
           if (value) form.setValue({ field: "brandId", value });
         })
         .catch(showErrorToast);
-    } else if (id === "name" || id === "model") {
+    } else if (id === "name" || id === "model" || id === "packageForm") {
       const value = identification[id];
       if (value) form.setValue({ field: id, value });
     }

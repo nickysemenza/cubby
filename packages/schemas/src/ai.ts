@@ -9,6 +9,7 @@ import type {
 import { supportedDecisionModelSchema } from "@cubby/shared/ai/models";
 import { z } from "zod";
 import { dateTime } from "./codec";
+import { productPackageFormSchema } from "./product-fields";
 
 import {
   productFieldEnvelopeFields,
@@ -203,6 +204,7 @@ export const productIdentificationSchema = z.object({
   name: z.string(),
   manufacturer: z.string(),
   model: z.string().nullable(),
+  packageForm: productPackageFormSchema.nullable(),
   confidence,
   reasoning: z.string(),
 });

@@ -5,7 +5,12 @@ import {
 import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { recipeShortcode, type RecipeId } from "@cubby/schemas/identifiers";
 
-import { formatCurrencyRange } from "~/lib/number-format";
+import { formatCurrency, formatCurrencyRange } from "~/lib/number-format";
+import {
+  computeDualCost,
+  resolvePackageBuy,
+  resolveQuantityDisplay,
+} from "~/lib/quantity-presentation-core";
 import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 import {
   suggestionFor,
@@ -78,40 +83,82 @@ export async function recipeAvailabilityReport(
       availability.ingredients,
       availability.unexpandedSubRecipes,
     );
-  const row = (entry: IngredientAvailability): Records["rows"][number] => ({
-    entity: entry.ingredientId ? "ingredient" : null,
-    id: entry.ingredientId,
-    title: entry.name,
-    lines: [
-      {
-        text:
-          entry.needValue == null
-            ? "Quantity unresolved"
-            : [
-                `Required ${formatAmount({ value: entry.needValue, unit: entry.basisUnit || "whole" })}`,
-                ...(entry.haveValue == null
-                  ? []
-                  : [
-                      `Recorded ${formatAmount({ value: entry.haveValue, unit: entry.basisUnit || "whole" })}`,
-                    ]),
-              ].join(" · "),
-        tone: "muted",
-      },
-    ],
-    trailing: null,
-    badges: [
-      ...(entry.availabilitySource === "assumed"
-        ? [{ label: "Assumed on hand", tone: "positive" as const }]
-        : []),
-      {
-        label:
-          entry.availabilitySource === "assumed"
-            ? `Recorded: ${AVAILABILITY_STATUS_LABELS[entry.status]}`
-            : AVAILABILITY_STATUS_LABELS[entry.status],
-        tone: STATUS_TONE[entry.status],
-      },
-    ],
-  });
+  const formatQuantity = (
+    value: number,
+    entry: IngredientAvailability,
+  ): string => {
+    if (!entry.presentation) {
+      return formatAmount({ value, unit: entry.basisUnit || "whole" });
+    }
+    const resolved = resolveQuantityDisplay(
+      value,
+      entry.basisUnit,
+      entry.presentation,
+      "auto",
+    );
+    return resolved.secondary
+      ? `${resolved.primary} (${resolved.secondary})`
+      : resolved.primary;
+  };
+  const shortfallDualCost = computeDualCost(
+    shortfalls.map((entry) => ({
+      estimatedCost: entry.estimatedCost,
+      checkoutCost: entry.checkoutCost,
+      shortfall:
+        entry.needValue != null
+          ? Math.max(0, entry.needValue - (entry.haveValue ?? 0))
+          : null,
+      presentation: entry.presentation,
+    })),
+  );
+  const row = (entry: IngredientAvailability): Records["rows"][number] => {
+    const shortfall =
+      !entry.covered && entry.needValue != null
+        ? Math.max(0, entry.needValue - (entry.haveValue ?? 0))
+        : 0;
+    const buy =
+      shortfall > 0 && entry.presentation?.package
+        ? resolvePackageBuy(
+            shortfall,
+            entry.basisUnit,
+            entry.presentation,
+            "auto",
+          )
+        : null;
+    return {
+      entity: entry.ingredientId ? "ingredient" : null,
+      id: entry.ingredientId,
+      title: entry.name,
+      lines: [
+        {
+          text:
+            entry.needValue == null
+              ? "Quantity unresolved"
+              : [
+                  ...(buy?.hasPackage ? [`Buy ${buy.plainText}`] : []),
+                  `Need ${formatQuantity(entry.needValue, entry)}`,
+                  ...(entry.haveValue != null && entry.haveValue > 0
+                    ? [`Recorded ${formatQuantity(entry.haveValue, entry)}`]
+                    : []),
+                ].join(" · "),
+          tone: "muted",
+        },
+      ],
+      trailing: null,
+      badges: [
+        ...(entry.availabilitySource === "assumed"
+          ? [{ label: "Assumed on hand", tone: "positive" as const }]
+          : []),
+        {
+          label:
+            entry.availabilitySource === "assumed"
+              ? `Recorded: ${AVAILABILITY_STATUS_LABELS[entry.status]}`
+              : AVAILABILITY_STATUS_LABELS[entry.status],
+          tone: STATUS_TONE[entry.status],
+        },
+      ],
+    };
+  };
   return [
     {
       kind: "stats",
@@ -123,6 +170,19 @@ export async function recipeAvailabilityReport(
           text: `${availability.availableIngredients} of ${availability.totalIngredients} covered`,
           tone: ready ? "positive" : "warning",
         },
+        ...(shortfallDualCost.pricedCount > 0
+          ? [
+              {
+                label: "Est. to buy",
+                value: shortfallDualCost.checkoutTotal,
+                format: "text" as const,
+                text: shortfallDualCost.hasOverages
+                  ? `~${formatCurrency(shortfallDualCost.checkoutTotal)} to buy · ~${formatCurrency(shortfallDualCost.usedTotal)} used`
+                  : `~${formatCurrency(shortfallDualCost.usedTotal)} est.`,
+                tone: "muted" as const,
+              },
+            ]
+          : []),
         ...(availability.unexpandedSubRecipes > 0
           ? [
               {
