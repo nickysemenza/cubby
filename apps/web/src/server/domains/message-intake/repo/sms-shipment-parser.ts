@@ -333,8 +333,10 @@ export function parseSmsShipment(input: {
   });
 
   if (status.estimate) {
-    if (!day) return null;
-    const time = at(day, clock);
+    // A window with no day ("Almost There… between 10:45 AM and 1:45 PM") is today's.
+    const etaDay = day ?? (clock ? notificationDay : null);
+    if (!etaDay) return null;
+    const time = at(etaDay, clock);
     observations.push({
       sourceEventKey: `sms:estimate:${time.value}`,
       kind: "delivered",

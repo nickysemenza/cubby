@@ -122,6 +122,22 @@ describe("SMS shipment parser", () => {
     ]);
   });
 
+  it("reads a window with no day as today's estimate", () => {
+    const parsed = parseSmsShipment({
+      content:
+        "UPS: Almost There. ups.com/su/Synth02 Expect your SYNTHETIC CO package between 10:45 AM and 1:45 PM. Reply STOP to cancel msgs",
+      receivedAt,
+    });
+    expect(parsed?.vendorName).toBe("SYNTHETIC CO");
+    expect(parsed?.observations).toEqual([
+      expect.objectContaining({
+        kind: "delivered",
+        timeBasis: "estimate",
+        time: expect.objectContaining({ value: "2026-07-15T10:45" }),
+      }),
+    ]);
+  });
+
   it("keeps a trackingless notice's seller and order number", () => {
     const parsed = parseSmsShipment({
       content:
