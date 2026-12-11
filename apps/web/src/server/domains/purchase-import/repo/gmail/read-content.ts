@@ -78,23 +78,24 @@ function jsonPage(text: string, offset: number, maxBytes: number) {
 }
 
 /**
- * The compactor's cue-first links that fit MAIL_READ_LINKS_MAX_BYTES. A href
- * over MAIL_READ_LINK_HREF_MAX_BYTES is a click-tracking redirect: it cannot
- * become a line's product URL (that must be on the Vendor's own site) and
- * costs about a token per byte, so it is counted in `linksOmitted` instead.
+ * The compactor's cue-first links that fit the count and byte budgets.
+ * Drop click-tracking redirects over MAIL_READ_LINK_HREF_MAX_BYTES silently,
+ * as with tracking images, so they do not mark ordinary receipts incomplete.
  */
 function boundedLinks(links: readonly { href: string; text: string }[]) {
+  const candidates = links.filter(
+    ({ href }) => encoder.encode(href).length <= MAIL_READ_LINK_HREF_MAX_BYTES,
+  );
   const kept: { href: string; text: string }[] = [];
   let bytes = 0;
-  for (const { href, text } of links) {
+  for (const link of candidates) {
     if (kept.length === MAIL_READ_MAX_LINKS) break;
-    if (encoder.encode(href).length > MAIL_READ_LINK_HREF_MAX_BYTES) continue;
-    const size = encoder.encode(JSON.stringify({ href, text })).length;
+    const size = encoder.encode(JSON.stringify(link)).length;
     if (bytes + size > MAIL_READ_LINKS_MAX_BYTES) continue;
-    kept.push({ href, text });
+    kept.push(link);
     bytes += size;
   }
-  return { links: kept, linksOmitted: links.length - kept.length };
+  return { links: kept, linksOmitted: candidates.length - kept.length };
 }
 
 /** Whole items, in order, while their serialized size fits `maxBytes`. */

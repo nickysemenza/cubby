@@ -96,6 +96,7 @@ import { workflowForRun } from "./import-run-workflows";
 import {
   CURRENT_MAIL_SOURCE_KEY,
   isMailExtractionCall,
+  type MailAttemptEvidence,
   mailAttempts,
 } from "./mail-attempts";
 import { readPiModelUsage } from "./model-usage";
@@ -491,6 +492,31 @@ export class PurchaseImportRunAgent
             write: (key, value) => this.writeState(key, value),
           })
         : undefined;
+    const mailRequestKey = ({
+      mailboxId,
+      messageId,
+      checksum,
+    }: MailAttemptEvidence) =>
+      `mail-source-requests:${mailboxId}:${messageId}:${checksum}`;
+    const settleMailSource = async (
+      source: MailAttemptEvidence,
+      generation: string,
+    ) => {
+      const key = mailRequestKey(source);
+      // Malformed-call accounting and tool admission can flag the same source.
+      // Reuse a confirmed settlement when the next request consumes that flag.
+      const settlement =
+        this.readState(key) === "settled"
+          ? { kind: "settled" as const }
+          : await settleMailAttemptLimit({ invoke, runId, source, generation });
+      if (settlement.kind === "settled") {
+        const current = attempts?.source();
+        if (current && mailRequestKey(current) === key)
+          this.writeState(CURRENT_MAIL_SOURCE_KEY, "");
+        this.writeState(key, "settled");
+      }
+      return settlement;
+    };
     const escalation = coordinatorEscalation({
       models,
       store: {
@@ -628,12 +654,7 @@ export class PurchaseImportRunAgent
         return;
       }
 
-      const settlement = await settleMailAttemptLimit({
-        invoke,
-        runId,
-        source,
-        generation,
-      });
+      const settlement = await settleMailSource(source, generation);
       if (settlement.kind === "refused")
         return {
           block: `Attempt exhaustion settlement was refused: ${settlement.diagnostic}. Re-claim the current evidence and resolve the supported gap through mail_resolve; do not retry extraction for this unchanged source.`,
@@ -828,6 +849,7 @@ export class PurchaseImportRunAgent
                 z.object({ generation: z.string() }).parse(memo).generation,
               );
               let settlementRefusal: string | undefined;
+              let attemptLimitSettled = false;
               const exhausted = this.readState("mail-attempt-limit-pending");
               if (attempts && exhausted) {
                 const source = z
@@ -838,40 +860,31 @@ export class PurchaseImportRunAgent
                     evidenceVersion: z.string().optional(),
                   })
                   .parse(JSON.parse(exhausted));
-                const settlement = await settleMailAttemptLimit({
-                  invoke,
-                  runId,
-                  source,
-                  generation,
-                });
+                const settlement = await settleMailSource(source, generation);
                 if (settlement.kind === "refused")
                   settlementRefusal = settlement.diagnostic;
+                else attemptLimitSettled = true;
                 this.writeState("mail-attempt-limit-pending", "");
               }
               let requestLimitSettled = false;
               const current = attempts?.source();
-              if (current) {
+              if (current && !settlementRefusal) {
                 // Attempt budgets only count writer submissions; a model that
                 // keeps re-claiming or retrying blocked calls never spends one.
-                const key = `mail-source-requests:${current.mailboxId}:${current.messageId}:${current.checksum}`;
+                const key = mailRequestKey(current);
                 const recorded = this.readState(key);
                 const requests =
                   recorded === "settled" ? 0 : Number(recorded ?? 0) + 1;
                 if (recorded !== "settled")
                   this.writeState(key, String(requests));
                 if (requests > MAX_REQUESTS_PER_MAIL_SOURCE) {
-                  const settlement = await settleMailAttemptLimit({
-                    invoke,
-                    runId,
-                    source: current,
+                  const settlement = await settleMailSource(
+                    current,
                     generation,
-                  });
+                  );
                   if (settlement.kind === "refused")
                     settlementRefusal = settlement.diagnostic;
-                  else {
-                    this.writeState(key, "settled");
-                    requestLimitSettled = true;
-                  }
+                  else requestLimitSettled = true;
                 }
               }
               this.requestStartedAt = Date.now();
@@ -881,26 +894,27 @@ export class PurchaseImportRunAgent
                 manifest.workItemContext === "current"
                   ? currentWorkItemMessages(request.messages)
                   : currentPhotoWorkItemMessages(request.messages);
+              const settlementNotices: string[] = [];
+              if (attemptLimitSettled)
+                settlementNotices.push(
+                  "This Email reached its durable extraction attempt limit and was settled unresolved for review. Claim the next Email; do not work on this source again.",
+                );
               if (settlementRefusal)
-                return {
-                  messages: [
-                    ...messages,
-                    {
-                      role: "user" as const,
-                      timestamp: Date.now(),
-                      content: `Automatic exhaustion settlement was refused: ${settlementRefusal}. Re-claim the current evidence and resolve the supported gap through mail_resolve; do not retry extraction for this unchanged source.`,
-                    },
-                  ],
-                };
+                settlementNotices.push(
+                  `Automatic exhaustion settlement was refused: ${settlementRefusal}. Re-claim the current evidence and resolve the supported gap through mail_resolve; do not retry extraction for this unchanged source.`,
+                );
               if (requestLimitSettled)
+                settlementNotices.push(
+                  "This Email reached its per-Email request limit and was settled unresolved for review. Claim the next Email; do not work on this source again.",
+                );
+              if (settlementNotices.length)
                 return {
                   messages: [
                     ...messages,
                     {
                       role: "user" as const,
                       timestamp: Date.now(),
-                      content:
-                        "This Email reached its per-Email request limit and was settled unresolved for review. Claim the next Email; do not work on this source again.",
+                      content: settlementNotices.join("\n"),
                     },
                   ],
                 };

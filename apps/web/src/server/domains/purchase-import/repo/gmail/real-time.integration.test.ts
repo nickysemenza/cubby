@@ -143,13 +143,13 @@ describe("exact owned transient Gmail original", () => {
     );
   });
   // Failure: a member's transient read of an unretained Email skips the
-  // response fitting, so long tracking links overflow the agent cap.
+  // response fitting, so a large body and many product links overflow the agent cap.
   it("fits a link-heavy transient read under the response cap", async () => {
     const { getMessage } = await fixture();
     const links = Array.from(
       { length: 60 },
       (_, index) =>
-        `<a href="https://click.shop.example/t/${index}/${"q".repeat(3_000)}">Track ${index}</a>`,
+        `<a href="https://vendor.example/p/${index}/${"q".repeat(300)}">Item ${index}</a>`,
     );
     const items = Array.from(
       { length: 3_000 },
