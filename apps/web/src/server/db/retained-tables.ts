@@ -4,6 +4,7 @@ export {
   shopSyncWindowReceipt,
   qualitySnapshotCohort,
 } from "./observability-schema";
+export { derivedDrain, derivedWrite } from "./derived-write-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export { answer, decision } from "./tables/field-provenance";
 export { needsYouQuestion } from "./tables/needs-you";

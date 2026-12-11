@@ -58,7 +58,6 @@ import {
 } from "~/server/errors/app-error";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { finalizeMerge, mergeNotes } from "~/server/generic/merge/repo/core";
 
 import {
@@ -507,13 +506,6 @@ export async function editShipmentObservation(
       .update(shipmentObservation)
       .set({ supersededById: revision.id })
       .where(eq(shipmentObservation.id, original.id));
-    await requestDerivedForWrite(tdb, {
-      table: "ShipmentObservation",
-      entity: "shipment",
-      ids: [revision.id, original.id],
-      columns: ["event", "shipmentId", "supersededById"],
-      created: true,
-    });
     const memberships = await database
       .select()
       .from(shipmentObservationCapture)
@@ -721,18 +713,10 @@ export async function mergeShipment(
       eq(shipment.id, target.id),
       actor,
     );
-    const moved = await getDb(tdb)
+    await getDb(tdb)
       .update(shipmentObservation)
       .set({ shipmentId: target.id })
-      .where(eq(shipmentObservation.shipmentId, source.id))
-      .returning({ id: shipmentObservation.id });
-    await requestDerivedForWrite(tdb, {
-      table: "ShipmentObservation",
-      entity: "shipment",
-      ids: moved.map((row) => row.id),
-      columns: ["shipmentId"],
-      before: moved.map((row) => ({ id: row.id, shipmentId: source.id })),
-    });
+      .where(eq(shipmentObservation.shipmentId, source.id));
     await getDb(tdb)
       .update(shipmentSourcePackage)
       .set({ shipmentId: target.id })
@@ -803,22 +787,10 @@ export async function reassignShipmentEvidence(
       .update(shipmentSourcePackage)
       .set({ shipmentId: target.id })
       .where(eq(shipmentSourcePackage.id, binding.id));
-    const reassigned = await getDb(tdb)
+    await getDb(tdb)
       .update(shipmentObservation)
       .set({ shipmentId: target.id })
-      .where(eq(shipmentObservation.sourcePackageId, binding.id))
-      .returning({ id: shipmentObservation.id });
-    // Both the target and the Shipment the evidence left re-derive.
-    await requestDerivedForWrite(tdb, {
-      table: "ShipmentObservation",
-      entity: "shipment",
-      ids: reassigned.map((row) => row.id),
-      columns: ["shipmentId"],
-      before: reassigned.map((row) => ({
-        id: row.id,
-        shipmentId: binding.shipmentId,
-      })),
-    });
+      .where(eq(shipmentObservation.sourcePackageId, binding.id));
     const [remaining] = await getDb(tdb)
       .select({ id: shipmentObservation.id })
       .from(shipmentObservation)

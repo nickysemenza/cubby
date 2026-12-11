@@ -56,6 +56,9 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
   // Household creation and accepted-mail identity changes can introduce a new
   // fallback without an existing cached relationship. Expand conservatively
   // outside member saves; ordinary relationship edits use the paths above.
+  // Mail ingest writes the mail tables continuously and every write would
+  // sweep all Expenses, so those reach beneficiaries through the daily
+  // rebuild instead of write capture.
   {
     table: "LedgerParty",
     match: { id: "id" },
@@ -71,24 +74,28 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
   {
     table: "OrderMail",
     match: { id: "id" },
+    capture: false,
     targetWhere: { deletedAt: null },
     columns: ["ledgerPartyId"],
   },
   {
     table: "OrderMailAttachment",
     match: { id: "id" },
+    capture: false,
     targetWhere: { deletedAt: null },
     columns: ["orderMailId", "providerAttachmentId"],
   },
   {
     table: "OrderMailEvent",
     match: { id: "id" },
+    capture: false,
     targetWhere: { deletedAt: null },
     columns: ["orderMailId", "supersededAt"],
   },
   {
     table: "Email",
     match: { id: "id" },
+    capture: false,
     columns: [
       "ledgerPartyId",
       "provider",

@@ -30,7 +30,6 @@ import {
 } from "~/server/db/repository-access.boundary";
 import type { RecipeCostingService } from "~/server/domains/recipe/repo/recipe-costing";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 
 type Db = RepositoryQueryInput;
 
@@ -232,15 +231,7 @@ export const commitMealRecipeDecisionTotals = async (
       AND r."totalsPublishedAt"::text IS NOT DISTINCT FROM input."recipeTotalsPublishedAt"
     RETURNING mr.id`);
   const ids = result.rows.map((row) => row.id);
-  if (ids.length > 0) {
+  if (ids.length > 0)
     await recordChange(db, { kind: "projection", categories: ["meal"] });
-    // Meal quality and search read MealRecipe rows; refresh their records.
-    await requestDerivedForWrite(db, {
-      table: "MealRecipe",
-      entity: "mealRecipe",
-      ids,
-      columns: ["decisionTotals", "decisionTotalsComputedAt"],
-    });
-  }
   return ids.length;
 };

@@ -96,7 +96,6 @@ import {
   constraintViolation,
 } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { admitShipmentMilestoneAlerts } from "~/server/generic/push/repo/admission";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -1969,8 +1968,6 @@ async function writePacketObservations(
   const { capture, sourceKey, observedAt, deliveryCodes } = context;
   const { identified, row, sourcePackage } = input;
   const database = getDb(tdb);
-  // Observations whose event, Shipment or supersession this packet changed.
-  const touched = new Set<string>();
   for (const {
     observation,
     fingerprint,
@@ -2054,9 +2051,8 @@ async function writePacketObservations(
         })
         .returning();
       if (!created) throw new Error("Shipment observation was not retained.");
-      touched.add(created.id);
       if (canSupersede)
-        for (const superseded of await database
+        await database
           .update(shipmentObservation)
           .set({ supersededById: created.id })
           .where(
@@ -2066,9 +2062,7 @@ async function writePacketObservations(
               isNull(shipmentObservation.supersededById),
               ne(shipmentObservation.id, created.id),
             ),
-          )
-          .returning({ id: shipmentObservation.id }))
-          touched.add(superseded.id);
+          );
       retainedId = created.id;
     }
     await database
@@ -2092,14 +2086,6 @@ async function writePacketObservations(
     if (isRepeat) state.repeatedObservations++;
     else state.insertedObservations++;
   }
-  // The Shipment's event summary and quality read these observations.
-  await requestDerivedForWrite(tdb, {
-    table: "ShipmentObservation",
-    entity: "shipment",
-    ids: [...touched],
-    columns: ["event", "shipmentId", "supersededById"],
-    created: true,
-  });
 }
 
 async function readEmailOrderKeysForCapture(

@@ -59,9 +59,11 @@ describe("assignment and stored projection precedence", () => {
     )
       .get(first.entityId)
       ?.get("price");
+    // The edit during recomputation is still captured, so the stored value
+    // reads stale until the drain repairs it.
     expect(stored).toMatchObject({
       value: 15,
-      stale: false,
+      stale: true,
       decision: { provenance: { kind: "own" } },
     });
     const detail = entityFieldEnvelopeSchemas.product.detail.parse(
@@ -264,7 +266,7 @@ describe("assignment and stored projection precedence", () => {
     );
     expect(detail.fields.price.result).toMatchObject({
       kind: "cached",
-      freshness: "fresh",
+      freshness: "stale",
     });
     expect(fieldValueOf(detail.fields.price)).toBe(13);
     expect(fieldValueOf(detail.fields.cost)).toEqual({

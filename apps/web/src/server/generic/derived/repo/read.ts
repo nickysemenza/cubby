@@ -14,10 +14,13 @@ import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
   storedDerived,
 } from "~/server/db/derived-declarations";
 import { storedSourceSql } from "~/server/db/derived-source-sql";
+import { sweepMarker } from "~/server/db/derived-write-schema";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
@@ -191,6 +194,32 @@ export function projectStoredValue(
   };
 }
 
+/**
+ * Every captured table a stored declaration reads, directly or through the
+ * values it depends on, and their pending sweeps: a `DerivedWrite` row under
+ * any of these names can change it.
+ */
+function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
+  // A view computes the value as it is read, so it is never behind a write.
+  if (declaration.snapshotSource?.view) return [];
+  const byTarget = new Map(
+    entityStoredDerivedDeclarations().map((entry) => [entry.target, entry]),
+  );
+  const tables = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (entry: EntityStoredDerivedDeclaration | undefined) => {
+    if (!entry || seen.has(entry.target)) return;
+    seen.add(entry.target);
+    tables.add(sweepMarker(entry.target));
+    for (const input of entry.inputs)
+      if (input.capture !== false) tables.add(input.table);
+    for (const dependency of entry.dependsOn)
+      visit(byTarget.get(`${dependency.entity}.${dependency.key}`));
+  };
+  visit(declaration);
+  return [...tables].sort();
+}
+
 const decisionSchema = fieldDecision(z.unknown());
 const valueRow = z.object({
   entityId: z.string(),
@@ -215,22 +244,25 @@ export async function loadStoredDerived(
   const declarations = keys.map((key) => requireStored(entity, key));
   const out = new Map<string, Map<string, StoredDerivedRead>>();
   if (ids.length === 0 || declarations.length === 0) return out;
-  // Reconciler-backed snapshots read staleness directly from the kernel's
-  // ScopeDirty table; coarse snapshot tables (QualitySnapshot, *ReadSnapshot)
-  // suppress no-op computedAt writes via IS DISTINCT FROM and belong to the
-  // periodic rebuild pass rather than source.updatedAt comparisons.
+  // A value is stale while a captured write to a table it reads waits for the
+  // drain. `computedAt` is when the value last changed, not when it was last
+  // checked: publication skips writes that leave it unchanged.
   const result = await unwrapDb(db).execute(
     sql`
-    WITH keys AS (SELECT * FROM (VALUES ${sql.join(
-      declarations.map(
-        ({ key, reconciler }) =>
-          sql`(${key}::text, ${reconciler ?? null}::text)`,
-      ),
-      sql`, `,
-    )}) AS declared(key, reconciler))
+    WITH keys AS (
+      SELECT declared.key, EXISTS (
+        SELECT 1 FROM "DerivedWrite" w WHERE w."table" = ANY(declared.tables)
+      ) AS stale
+      FROM (VALUES ${sql.join(
+        declarations.map(
+          (declaration) =>
+            sql`(${declaration.key}::text, ${textArrayParam(readTables(declaration))})`,
+        ),
+        sql`, `,
+      )}) AS declared(key, tables))
     SELECT i.id AS "entityId", k.key, v.value,
            ${options.includeEvidence ? sql`v."decidedBy"` : sql`v."decidedBy" - ${storedFieldDecision.keyof().enum.evidence}`} AS "decidedBy", v."computedAt",
-           false AS stale
+           k.stale
       FROM unnest(${uuidArrayParam(ids)}) AS i(id)
      CROSS JOIN keys k
       LEFT JOIN LATERAL (

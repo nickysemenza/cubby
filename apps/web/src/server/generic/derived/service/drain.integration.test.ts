@@ -1,0 +1,189 @@
+import { sql } from "drizzle-orm";
+import pg from "pg";
+import { withTestDb } from "tooling/test/test-setup";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { tracePool } from "~/server/db/db-pg-tracing";
+import { unwrapDb } from "~/server/db/helpers/core";
+import { loadStoredDerived } from "~/server/generic/derived/repo/read";
+import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
+import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
+import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import { derivedComputes } from "~/server/workflows/derived-computes";
+
+describe("derived write drain", () => {
+  const ctx = withTestDb("mcp");
+  let queue: ReturnType<typeof captureBackgroundQueue>;
+  beforeEach(() => {
+    queue = captureBackgroundQueue();
+  });
+  afterEach(() => queue.restore());
+
+  const project = (suffix: string) =>
+    insertFieldsFixture(ctx.db, "project", {
+      name: "Synthetic " + suffix,
+      costEstimate: 100,
+    });
+  const drainAll = async () => {
+    await queue.drain(ctx.db, { maxTasks: 1000 });
+    queue.messages.length = 0;
+  };
+  const read = async (id: string) => {
+    const publication = (
+      await loadStoredDerived(ctx.db, "project", [id], ["rollups"])
+    )
+      .get(id)
+      ?.get("rollups");
+    const { rows } = await unwrapDb(ctx.db).execute<{
+      estimate: number | null;
+    }>(
+      sql`SELECT (rollups #>> '{rollup,subtree,costEstimate}')::int AS estimate
+        FROM "ProjectReadSnapshot" WHERE "entityId" = ${id}::uuid`,
+    );
+    return { estimate: rows[0]?.estimate ?? null, stale: publication?.stale };
+  };
+  const drainWakes = () =>
+    queue.messages.filter(
+      (message) => "kind" in message && message.kind === "derived_drain",
+    ).length;
+  const change = (id: string, estimate: number) =>
+    unwrapDb(ctx.db).execute(
+      sql`UPDATE "Project" SET "costEstimate" = ${estimate} WHERE id = ${id}::uuid`,
+    );
+
+  it("keeps the wake for a write before ROLLBACK WORK TO SAVEPOINT", async () => {
+    const item = await project("savepoint");
+    await drainAll();
+    expect(await read(item.id)).toEqual({ estimate: 100, stale: false });
+    const db = unwrapDb(ctx.db);
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`UPDATE "Project" SET "costEstimate" = 200 WHERE id = ${item.id}::uuid`,
+      );
+      await tx.execute(sql`SAVEPOINT later`);
+      await tx.execute(sql`ROLLBACK WORK TO SAVEPOINT later`);
+    });
+    const result = {
+      captured: (await readCapturedWrites(ctx.db, 100)).filter(
+        (row) => row.table === "Project",
+      ).length,
+      wakes: drainWakes(),
+      ...(await read(item.id)),
+    };
+    expect(result).toEqual({
+      captured: 1,
+      wakes: 1,
+      estimate: 100,
+      stale: true,
+    });
+  });
+
+  it("does not wake for a simple query that rolls back its own write", async () => {
+    const item = await project("rollback batch");
+    await drainAll();
+    const pool = tracePool(
+      new pg.Pool({ connectionString: ctx.databaseUrl }),
+      "strong",
+    );
+    try {
+      const client = await pool.connect();
+      try {
+        await client.query(
+          `BEGIN; UPDATE "Project" SET "costEstimate" = 200 WHERE id = '${item.id}'::uuid; ROLLBACK`,
+        );
+      } finally {
+        client.release();
+      }
+      const result = {
+        captured: (await readCapturedWrites(ctx.db, 100)).length,
+        wakes: drainWakes(),
+        ...(await read(item.id)),
+      };
+      expect(result).toEqual({
+        captured: 0,
+        wakes: 0,
+        estimate: 100,
+        stale: false,
+      });
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("keeps a broad update stale while the queued sweep has not run", async () => {
+    const item = await project("broad target");
+    await insertManyWithShortcode(
+      ctx.db,
+      "project",
+      Array.from({ length: 250 }, (_, index) => ({
+        name: "Synthetic broad " + index,
+        costEstimate: 100,
+      })),
+    );
+    await drainAll();
+    expect(await read(item.id)).toEqual({ estimate: 100, stale: false });
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "Project" SET "costEstimate" = 200`,
+    );
+    expect(await read(item.id)).toEqual({ estimate: 100, stale: true });
+    await queue.drain(ctx.db, { maxTasks: 1 });
+    const result = {
+      sweepPending: queue.messages.some(
+        (message) =>
+          "kind" in message &&
+          message.kind === "derived_target_sweep" &&
+          "target" in message &&
+          message.target === "project.rollups",
+      ),
+      ...(await read(item.id)),
+    };
+    await drainAll();
+    expect(result).toEqual({ sweepPending: true, estimate: 100, stale: true });
+  }, 60000);
+
+  it("does not let an expired drain overwrite the replacement drain's result", async () => {
+    const item = await project("lease expiry");
+    await drainAll();
+    const compute = derivedComputes["project.rollups"];
+    if (typeof compute !== "function")
+      throw new Error("Expected the project rollup compute");
+    const prepared = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    await change(item.id, 200);
+    const older = drainDerivedWrites(ctx.db, {
+      ...derivedComputes,
+      "project.rollups": async (db, ids) => {
+        const result = await compute(db, ids);
+        prepared.resolve();
+        await resume.promise;
+        return result;
+      },
+    });
+    let intermediate: Awaited<ReturnType<typeof read>>;
+    try {
+      await Promise.race([
+        prepared.promise,
+        older.then(() => {
+          throw new Error("No project rollup preparation");
+        }),
+      ]);
+      await unwrapDb(ctx.db).execute(
+        sql`UPDATE "DerivedDrain" SET "leasedUntil" = now() - interval '1 second'`,
+      );
+      await change(item.id, 300);
+      await drainDerivedWrites(ctx.db, derivedComputes);
+      intermediate = await read(item.id);
+    } finally {
+      resume.resolve();
+      await older;
+    }
+    expect(intermediate).toEqual({ estimate: 300, stale: false });
+    const result = {
+      captured: (await readCapturedWrites(ctx.db, 100)).length,
+      ...(await read(item.id)),
+    };
+    expect(result).toEqual({ captured: 0, estimate: 300, stale: false });
+  });
+});

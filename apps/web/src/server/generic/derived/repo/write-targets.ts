@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { previousKey, readColumns } from "~/server/db/derived-capture";
 import type {
   EntityStoredDerivedDeclaration,
   StoredInput,
@@ -26,8 +27,8 @@ export type DerivedWrite = {
 
 /**
  * Whether a write to `input.table` can change what `input` reads: a created
- * row always does; otherwise a written column in `columns`, or any written
- * column outside `except`. A `capture: false` input never captures new writes.
+ * row always does; otherwise a written column it reads (`readColumns`), or
+ * any written column outside `except`. A `capture: false` input never captures new writes.
  */
 export function inputReadsWrite(
   input: StoredInput,
@@ -38,7 +39,7 @@ export function inputReadsWrite(
   const relevant = write.columns.filter(
     (column) => !input.except?.includes(column),
   );
-  const declared = input.columns;
+  const declared = readColumns(input);
   return declared
     ? relevant.some((column) => declared.includes(column))
     : relevant.length > 0;
@@ -158,6 +159,83 @@ export class BroadDerivedWrite extends Error {
   override name = "BroadDerivedWrite";
 }
 
+type DerivedDependency = EntityStoredDerivedDeclaration["dependsOn"][number];
+
+/**
+ * The live records of `declaration` that read `sourceIds` of `source` through
+ * one `dependsOn` entry: its link table (`through`), its path steps, or its
+ * match (dependency-record column → this record's column, `{ id: "id" }` when
+ * omitted). A self-dependency such as `{ parentProjectId: "id" }` walks to the
+ * fixpoint, so every ancestor of a refreshed record follows it. Throws
+ * {@link BroadDerivedWrite} past `limit`.
+ */
+export async function resolveDependentTargets(
+  db: Database,
+  declaration: EntityStoredDerivedDeclaration,
+  source: EntityStoredDerivedDeclaration,
+  dependency: DerivedDependency,
+  sourceIds: readonly string[],
+  limit: number,
+): Promise<string[]> {
+  const pairs = Object.entries(dependency.match ?? { id: "id" });
+  if (pairs.length !== 1) throw new BroadDerivedWrite(declaration.target);
+  const [sourceColumn, targetColumn] = pairs[0]!;
+  const { through } = dependency;
+  const steps: StoredPathStep[] | null = through
+    ? [
+        {
+          table: through.table,
+          from: through.source,
+          to: through.dependent,
+          ...(through.where ? { where: through.where } : {}),
+        },
+      ]
+    : (dependency.path ?? null);
+  const live = (ids: readonly string[]) =>
+    distinctValues(
+      db,
+      sql`SELECT target.id::text AS value FROM ${sql.identifier(declaration.table)} target
+        JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
+        WHERE target.id = ANY(${columnArrayParam(ids)})
+          AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL`,
+    );
+  const walk = async (ids: readonly string[]) => {
+    let values = ids;
+    for (const step of steps ?? []) {
+      if (!values.length) return [];
+      values = await hop(db, step, values);
+      if (values.length > limit)
+        throw new BroadDerivedWrite(declaration.target);
+    }
+    return values.length ? live(values) : [];
+  };
+  const reach = async (ids: readonly string[]) =>
+    steps
+      ? walk(ids)
+      : sourceColumn === "id" && targetColumn === "id"
+        ? [...ids]
+        : distinctValues(
+            db,
+            sql`SELECT target.id::text AS value FROM ${sql.identifier(declaration.table)} target
+            JOIN "Entity" identity ON identity.id = target.id AND identity.kind = ${declaration.entity}
+            WHERE ${column("target", targetColumn)} IN (
+              SELECT ${column("dependency", sourceColumn)} FROM ${sql.identifier(source.table)} dependency
+              WHERE dependency.id = ANY(${columnArrayParam(ids)})
+            ) AND ${notDeleted("identity")} AND identity."mergedIntoId" IS NULL
+            LIMIT ${limit + 1}`,
+          );
+  const recursive = source.target === declaration.target;
+  const reached = new Set<string>(recursive ? sourceIds : []);
+  let frontier: readonly string[] = sourceIds;
+  while (frontier.length) {
+    const next = (await reach(frontier)).filter((id) => !reached.has(id));
+    for (const id of next) reached.add(id);
+    if (reached.size > limit) throw new BroadDerivedWrite(declaration.target);
+    frontier = recursive ? next : [];
+  }
+  return [...reached];
+}
+
 /**
  * The live record IDs of `declaration` one input of `write` reaches: the
  * written rows' match column (or JSON key), through each path step, matched
@@ -203,7 +281,11 @@ export async function resolveInputTargets(
   const seeds = [
     ...new Set([
       ...(direct ?? (await seedValues(db, input, sourceColumn, write.ids))),
-      ...(write.previous?.[sourceColumn] ?? []),
+      ...(input.json
+        ? canonicalUuids(
+            write.previous?.[previousKey(input, sourceColumn)] ?? [],
+          )
+        : (write.previous?.[sourceColumn] ?? [])),
     ]),
   ];
   const reached = new Set<string>();

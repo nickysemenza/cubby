@@ -2,6 +2,7 @@ import { createLogger } from "@cubby/worker-tracing";
 import pg from "pg";
 
 import { databaseStatementForTrace } from "~/server/db/db-query-telemetry";
+import { derivedCaptureTables } from "~/server/db/derived-capture";
 import { interactiveStatementTimeoutMs } from "~/server/db/interactive-read-budget";
 import { createAppError } from "~/server/errors/app-error";
 import {
@@ -11,6 +12,10 @@ import {
   isTransientConnectionError,
   observeDatabaseWriteStatement,
 } from "~/server/errors/db-errors";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import {
   databaseTraceCaller,
@@ -605,6 +610,88 @@ const createPoolConnectAdapter =
   };
 
 const transactionState = new WeakMap<pg.ClientBase, boolean>();
+
+/** The notice `derived_capture` raises when it records a statement. */
+const DERIVED_WRITE_NOTICE = "cubby.derived_write";
+const WRITE_TARGET =
+  /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+(?:only\s+)?(?:"?public"?\.)?"([A-Za-z_][\w$]*)"/giu;
+const CAPTURE_OFF = /set_config\('cubby\.derived_capture', 'off'/u;
+const CAPTURE_ON = /set_config\('cubby\.derived_capture', 'on'/u;
+const SESSION_END = /^\s*(?:commit|end|rollback|abort)\b/iu;
+const COMMIT = /^\s*(?:commit|end)\b/iu;
+const ROLLBACK_TO = /^\s*rollback(?:\s+(?:work|transaction))?\s+to\b/iu;
+
+let captureTables: ReadonlySet<string> | undefined;
+
+/** Whether `statement` writes a table the derived capture trigger watches. */
+const writesCapturedTable = (statement: string) => {
+  captureTables ??= new Set([...derivedCaptureTables().keys(), "Entity"]);
+  for (const match of statement.matchAll(WRITE_TARGET))
+    if (captureTables.has(match[1]!)) return true;
+  return false;
+};
+
+/**
+ * Wake the derived drain once a connection commits a write the capture
+ * trigger recorded: the trigger's notice marks the client, and a write naming
+ * a captured table marks it too in case a proxy drops notices. The wake goes
+ * out when the client is back outside a transaction (a COMMIT or an
+ * autocommit statement), never for a rollback, and before the caller sees
+ * the commit, so a Worker cannot finish first. A failed wake is logged; the
+ * captured row stays pending (and reads stale) until the next drain.
+ */
+const wakeDerivedDrainAfterCommit = (
+  client: pg.PoolClient,
+  query: QueryBridge,
+): QueryBridge => {
+  const state = { owed: false, suppressed: false };
+  // Test doubles may not track transaction status; treat them as autocommit.
+  const status = () =>
+    typeof client.getTransactionStatus === "function"
+      ? client.getTransactionStatus()
+      : "I";
+  if (typeof client.on === "function")
+    client.on("notice", (notice: { message?: string }) => {
+      if (notice.message === DERIVED_WRITE_NOTICE) state.owed = true;
+    });
+  const implementation: PgQueryImplementation = (...args) => {
+    if (isCallbackQuery(args)) return query(...args);
+    if (isStreamQuery(args)) return query(...args);
+    const statement = observableStatement(args[0]) ?? "";
+    // A batch's last command decides how it leaves the transaction.
+    const last =
+      statement
+        .split(";")
+        .map((command) => command.trim())
+        .filter(Boolean)
+        .at(-1) ?? "";
+    const ends = SESSION_END.test(last) && !ROLLBACK_TO.test(last);
+    // A COMMIT of a failed transaction rolls back.
+    const discards = ends && (!COMMIT.test(last) || status() === "E");
+    // Rolling back to a savepoint can restore capture a publish turned off.
+    if (ROLLBACK_TO.test(last)) state.suppressed = false;
+    if (CAPTURE_OFF.test(statement)) state.suppressed = true;
+    if (CAPTURE_ON.test(statement)) state.suppressed = false;
+    if (!state.suppressed && writesCapturedTable(statement)) state.owed = true;
+    return query(...args).then(async (result) => {
+      if (discards) state.owed = false;
+      if (status() === "I") state.suppressed = false;
+      if (state.owed && status() === "I") {
+        state.owed = false;
+        await enqueueBackgroundJob({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "derived_drain",
+        }).catch((error: unknown) =>
+          log.warn("Derived drain wake failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+      return result;
+    });
+  };
+  return queryBridge(implementation);
+};
 const tracedClients = new WeakSet<pg.ClientBase>();
 const poolAcquirers = new WeakMap<
   pg.Pool,
@@ -633,18 +720,21 @@ const traceClient = <T extends pg.PoolClient>(
   }
   const rawQuery = queryBridge(client.query.bind(client));
   // Serialize outside the span so it times execution, not the wait.
-  client.query = serializeQueries(
-    budgetClientQuery(
-      client,
-      traceQuery(
+  client.query = wakeDerivedDrainAfterCommit(
+    client,
+    serializeQueries(
+      budgetClientQuery(
         client,
-        rawQuery,
-        () => transactionState.get(client) ?? false,
-        role,
+        traceQuery(
+          client,
+          rawQuery,
+          () => transactionState.get(client) ?? false,
+          role,
+        ),
+        originStatementTimeoutMs,
       ),
-      originStatementTimeoutMs,
+      role,
     ),
-    role,
   );
   tracedClients.add(client);
   return client;
