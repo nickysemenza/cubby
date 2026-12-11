@@ -68,15 +68,19 @@ function verifiedSmsShipment(
 
   const notificationDay = householdLocalDate(new Date(input.receivedAt));
   const rawStatus = (extraction.statusText || input.content).slice(0, 4000);
+  // An estimate printing only a time window is for the day the text arrived.
+  const eventDate =
+    extraction.eventDate ??
+    (extraction.isEstimate && extraction.eventTime ? notificationDay : null);
   const time =
-    extraction.eventDate && extraction.eventTime
+    eventDate && extraction.eventTime
       ? {
           kind: "local" as const,
-          value: `${extraction.eventDate}T${extraction.eventTime}`,
+          value: `${eventDate}T${extraction.eventTime}`,
           timezone: HOUSEHOLD_TIMEZONE,
         }
-      : extraction.eventDate
-        ? { kind: "date" as const, value: extraction.eventDate }
+      : eventDate
+        ? { kind: "date" as const, value: eventDate }
         : null;
   const observations: SmsShipmentObservation[] = [];
   if (extraction.isEstimate) {
@@ -94,7 +98,7 @@ function verifiedSmsShipment(
     });
   } else if (
     time &&
-    extraction.eventDate! <= notificationDay &&
+    eventDate! <= notificationDay &&
     extraction.status !== "unknown"
   ) {
     observations.push({
