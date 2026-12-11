@@ -189,6 +189,13 @@ describe("checkSettlementAllocationDraft", () => {
     expect(
       checkSettlementAllocationDraft(rows, -15, "refund").allocations,
     ).toBeNull();
+    expect(
+      checkSettlementAllocationDraft(
+        [{ purchaseId: "PUR-2345", amount: "15.00" }],
+        15,
+        "income",
+      ).reason,
+    ).toMatch(/must be negative/);
   });
 
   it("refuses a zero row, a fractional cent, a blank amount and a repeated Purchase", () => {

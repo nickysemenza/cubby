@@ -348,6 +348,16 @@ describe("settlement allocations — write path", () => {
       { purchaseId: offset.id, amount: -5 },
       { purchaseId: charge.id, amount: 5 },
     ];
+    expect(
+      financialTransactionCreateInput.safeParse({
+        accountId: account.id,
+        kind: "income",
+        status: "posted",
+        postedDate: "2026-08-10",
+        amount: -30,
+        allocations: [allocations[0], { purchaseId: offset.id, amount: 0 }],
+      }).success,
+    ).toBe(false);
     const created = await mkTransaction(account.id, {
       kind: "income",
       amount: -30,
@@ -358,6 +368,9 @@ describe("settlement allocations — write path", () => {
       amount: -30,
     });
     await update(updated.id, { allocations });
+    for (const kind of ["refund", "adjustment"] as const)
+      await expect(update(updated.id, { kind })).rejects.toThrow(/same sign/);
+    expect((await allocationsOf(updated.id))?.kind).toBe("income");
     expect(await defects()).toEqual([]);
 
     await mergePurchases(
