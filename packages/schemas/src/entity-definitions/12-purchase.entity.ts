@@ -1107,7 +1107,7 @@ export const { definition, readSchemas } = defineEntityModel({
         control: entitySelect({
           width: "half",
           suggest: {
-            basis: ["displayLabel", "vendorId", "notes"],
+            basis: ["displayLabel", "vendorId", "date", "notes"],
             fillOnly: true,
           },
         }),
