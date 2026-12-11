@@ -21,7 +21,7 @@ const VIEWS = [
   { value: "scorecard", label: "Scorecard" },
   { value: "external-ids", label: "External IDs" },
   { value: "lineage", label: "Lineage" },
-  { value: "integrity", label: "Integrity graph" },
+  { value: "integrity", label: "Integrity" },
 ] as const satisfies readonly { value: QualityView; label: string }[];
 
 function Pane({ view, data }: { view: QualityView; data: QualityData }) {
