@@ -6,6 +6,8 @@ import {
 } from "@cubby/shared/external-fetch";
 import { describe, expect, it, vi } from "vitest";
 
+import { extractHtmlStructuredMetadata } from "~/server/generic/web-fetch/service/readable-markdown";
+
 import {
   type BrowserRunBinding,
   fetchPageMarkdownWithBrowserFallback,
@@ -575,5 +577,172 @@ describe("fetchPageMarkdownWithBrowserFallback", () => {
 
     expect(fetchResponse).not.toHaveBeenCalled();
     expect(browser.quickAction).not.toHaveBeenCalled();
+  });
+});
+
+const SYNTHETIC_HYDRATED_PRODUCT_HTML = `<!doctype html>
+<html>
+  <head>
+    <title>Synthetic Trail Mug</title>
+    <link rel="canonical" href="/products/trail-mug" />
+    <meta property="og:title" content="Synthetic Trail Mug &amp; Lid" />
+    <meta property="og:image" content="https://cdn.example.test/mug.jpg" />
+    <meta name="og:description" content="A synthetic enamel mug." />
+    <script type="application/ld+json">{ this is not json</script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "BreadcrumbList", "itemListElement": [] },
+          {
+            "@type": "ProductGroup",
+            "name": "Synthetic Trail Mug",
+            "brand": { "@type": "Brand", "name": "Example Outfitters" },
+            "productGroupID": "SYN-MUG",
+            "image": ["/img/mug-main.jpg"],
+            "hasVariant": [
+              {
+                "@type": "Product",
+                "name": "Synthetic Trail Mug - Blue",
+                "sku": "SYN-MUG-BLU",
+                "gtin13": "0000000000017",
+                "image": { "@type": "ImageObject", "url": "https://cdn.example.test/mug-blue.jpg" },
+                "offers": {
+                  "@type": "Offer",
+                  "price": "18.50",
+                  "priceCurrency": "USD",
+                  "availability": "https://schema.org/InStock",
+                  "url": "https://shop.example.test/products/trail-mug?variant=1"
+                }
+              },
+              {
+                "@type": "Product",
+                "sku": "SYN-MUG-RED",
+                "offers": [{ "@type": "Offer", "price": 19, "priceCurrency": "USD" }]
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <script type="application/ld+json">
+      [{ "@type": "WebPage", "mainEntity": { "@type": "Product", "name": "Synthetic Spare Lid", "mpn": "LID-2", "offers": { "@type": "AggregateOffer", "lowPrice": "4.00", "priceCurrency": "USD" } } }]
+    </script>
+    <script src="/app.js"></script>
+  </head>
+  <body><div id="root"></div></body>
+</html>`;
+
+describe("extractHtmlStructuredMetadata", () => {
+  it("reads canonical, Open Graph and JSON-LD products before scripts are stripped", () => {
+    const metadata = extractHtmlStructuredMetadata(
+      SYNTHETIC_HYDRATED_PRODUCT_HTML,
+      "https://shop.example.test/p/mug",
+    );
+
+    expect(metadata).toEqual({
+      canonicalUrl: "https://shop.example.test/products/trail-mug",
+      ogTitle: "Synthetic Trail Mug & Lid",
+      ogImage: "https://cdn.example.test/mug.jpg",
+      ogDescription: "A synthetic enamel mug.",
+      jsonLdProducts: [
+        {
+          name: "Synthetic Trail Mug - Blue",
+          brand: "Example Outfitters",
+          sku: "SYN-MUG-BLU",
+          gtin: "0000000000017",
+          price: "18.50",
+          currency: "USD",
+          availability: "InStock",
+          images: ["https://cdn.example.test/mug-blue.jpg"],
+          url: "https://shop.example.test/products/trail-mug?variant=1",
+        },
+        {
+          name: "Synthetic Trail Mug",
+          brand: "Example Outfitters",
+          sku: "SYN-MUG-RED",
+          price: "19",
+          currency: "USD",
+          images: ["https://shop.example.test/img/mug-main.jpg"],
+        },
+        {
+          name: "Synthetic Spare Lid",
+          mpn: "LID-2",
+          price: "4.00",
+          currency: "USD",
+        },
+      ],
+    });
+  });
+
+  it("never throws on malformed or missing metadata", () => {
+    expect(
+      extractHtmlStructuredMetadata(
+        `<html><head><script type="application/ld+json">{"@type":"Product",</script><link rel="canonical" href="javascript:alert(1)"></head></html>`,
+      ),
+    ).toEqual({
+      canonicalUrl: null,
+      ogTitle: null,
+      ogImage: null,
+      ogDescription: null,
+      jsonLdProducts: [],
+    });
+  });
+});
+
+describe("fetchPageMarkdownWithBrowserFallback structured metadata", () => {
+  it("accepts a JS-hydrated product page by its JSON-LD without spending Browser Run", async () => {
+    const fetchResponse = vi.fn(async () =>
+      htmlResponse(SYNTHETIC_HYDRATED_PRODUCT_HTML),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({ success: true, result: "# Browser" }),
+    );
+
+    const result = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/products/trail-mug",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(browser.quickAction).not.toHaveBeenCalled();
+    expect(result.outcome).toBe("ok");
+    if (result.outcome !== "ok") return;
+    expect(result.source).toBe("fetch");
+    expect(result.structured?.canonicalUrl).toBe(
+      "https://shop.example.test/products/trail-mug",
+    );
+    expect(result.structured?.jsonLdProducts[0]).toMatchObject({
+      sku: "SYN-MUG-BLU",
+      price: "18.50",
+    });
+  });
+
+  it("still escalates a challenge shell and keeps its direct Open Graph metadata", async () => {
+    const fetchResponse = vi.fn(async () =>
+      htmlResponse(
+        `<html><head><title>Just a moment...</title><meta property="og:image" content="https://cdn.example.test/kettle.jpg"><script src="/c.js"></script></head><body><p>Please enable JavaScript to continue.</p></body></html>`,
+      ),
+    );
+    const browser = createBrowserMock(() =>
+      browserJsonResponse({
+        success: true,
+        result: "# Synthetic Kettle\n\nModel: KET-1",
+        meta: { status: 200, title: "Synthetic Kettle" },
+      }),
+    );
+
+    const result = await fetchPageMarkdownWithBrowserFallback(
+      "https://shop.example.test/kettle",
+      { fetchResponse, browser: browser.binding },
+    );
+
+    expect(browser.quickAction).toHaveBeenCalledTimes(1);
+    expect(result.outcome).toBe("ok");
+    if (result.outcome !== "ok") return;
+    expect(result.source).toBe("browser_run");
+    expect(result.structured).toMatchObject({
+      ogImage: "https://cdn.example.test/kettle.jpg",
+      jsonLdProducts: [],
+    });
   });
 });

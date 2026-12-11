@@ -708,15 +708,15 @@ describe("MCP protocol smoke", () => {
       async (_context, command, detail) => {
         if (command.action !== "create" || command.entity !== "product")
           throw new Error("Unexpected command");
-        if (detail !== undefined)
-          throw new Error("Mutation requested a hidden expanded read");
         return {
           action: "create",
           entity: "product",
           item:
-            command.data.name === "Missing receipt identity"
-              ? { name: command.data.name }
-              : { id: full.id, name: command.data.name },
+            detail === "reference"
+              ? { id: full.id }
+              : command.data.name === "Missing receipt identity"
+                ? { name: command.data.name }
+                : { id: full.id, name: command.data.name },
           appliedFields: ["name"],
           sideEffects: { derivedRefresh: { mode: "background" } },
         };
@@ -736,6 +736,14 @@ describe("MCP protocol smoke", () => {
       nullKernel,
     );
     expect(summary.isError).not.toBe(true);
+    expect(runEntity).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ...command,
+        data: expect.objectContaining(command.data),
+      }),
+      "reference",
+    );
     expect(summary.structuredContent).toEqual({
       summary: { requested: 1, succeeded: 1, failed: 0 },
       results: [{ index: 0, status: "succeeded", reference: full.id }],
@@ -751,6 +759,14 @@ describe("MCP protocol smoke", () => {
       nullKernel,
     );
     expect(detail.isError).not.toBe(true);
+    expect(runEntity).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        ...command,
+        data: expect.objectContaining(command.data),
+      }),
+      undefined,
+    );
     expect(detail.structuredContent).toMatchObject({
       summary: { succeeded: 1, failed: 0 },
       results: [{ item: { item: { id: full.id, name: command.data.name } } }],

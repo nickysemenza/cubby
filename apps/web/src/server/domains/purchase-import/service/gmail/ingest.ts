@@ -113,7 +113,7 @@ import {
   extractEmailCandidatePreview,
   type EmailCandidateChoice,
 } from "./candidate-extraction";
-import { mailRelevanceRule } from "./mail-relevance-rules";
+import { isRetainedMoneyMail, mailRelevanceRule } from "./mail-relevance-rules";
 import { interpretMailRelevance, type MailRelevance } from "./relevance";
 import {
   gmailOriginalComplete,
@@ -280,7 +280,13 @@ async function classifyMessage(
           "Unchanged since its last classification",
       }
     : await route();
-  if (decision.classification !== "uncertain" || !relevance) return decision;
+  // Retained money mail is settled by rule; a relevance model would discard it.
+  if (
+    decision.classification !== "uncertain" ||
+    !relevance ||
+    isRetainedMoneyMail(decision)
+  )
+    return decision;
   const settled = await relevance();
   if (!settled) return decision;
   return {
@@ -1144,9 +1150,9 @@ async function acquireEligible(
       : null;
   const pending = deferred
     ? ({
-        classification: acquisitionRule ? "unrelated" : "uncertain",
+        classification: acquisitionRule?.classification ?? "uncertain",
         stage: "rule",
-        reason: acquisitionRule ?? BROAD_MAIL_DEFERRED_REASON,
+        reason: acquisitionRule?.reason ?? BROAD_MAIL_DEFERRED_REASON,
       } as const)
     : null;
   const selected = session?.decision ?? pending;
@@ -1546,10 +1552,9 @@ async function ingestHistoryAcquisitionBatches(
         gmailOriginalComplete(message, normalized) &&
           normalized.attachments.length === 0,
       );
-      const classification: "unrelated" | "uncertain" = acquisitionRule
-        ? "unrelated"
-        : "uncertain";
-      const reason = acquisitionRule ?? BROAD_MAIL_DEFERRED_REASON;
+      const classification: "unrelated" | "uncertain" =
+        acquisitionRule?.classification ?? "uncertain";
+      const reason = acquisitionRule?.reason ?? BROAD_MAIL_DEFERRED_REASON;
       const originalCapture = await captureGmailOriginal({
         ledgerPartyId: ownerPartyId,
         mailboxId: identity.mailboxId,

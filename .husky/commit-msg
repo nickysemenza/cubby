@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+set -e
+[ "${HUSKY-}" = "0" ] && exit 0
+
+exec node scripts/check-public-shortcodes.mjs --file "$1"

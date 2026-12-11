@@ -3,10 +3,32 @@ import { htmlWasm } from "~/server/wasm-html";
 
 /**
  * Deterministic relevance verdicts for mail that is never household purchase
- * evidence. They run before any model call and only ever decide `unrelated`.
- * Only a definitive sender settles unconditionally; subject-shaped rules defer
- * to the models whenever the subject or body shows purchase-outcome evidence.
+ * evidence. They run before any model call. Most decide `unrelated`; money
+ * mail (person-to-person payments, payouts, seller statements and seller
+ * postage) records money that moved without a purchase, so it is retained as
+ * `uncertain`: its original is kept for money review, it never enters Mail
+ * import, and no model re-decides it. Only a definitive sender settles
+ * unconditionally; subject-shaped rules defer to the models whenever the
+ * subject or body shows purchase-outcome evidence.
  */
+
+/** Every retained money-mail reason starts with this. */
+const RETAINED_MONEY_MAIL = "Money evidence, not a purchase:";
+
+export type MailRelevanceVerdict = {
+  classification: "unrelated" | "uncertain";
+  reason: string;
+};
+
+/** A rule-stage verdict that retained money mail; models must not re-decide it. */
+export const isRetainedMoneyMail = (decision: {
+  classification: string;
+  stage: string;
+  reason: string | null;
+}) =>
+  decision.classification === "uncertain" &&
+  decision.stage === "rule" &&
+  Boolean(decision.reason?.startsWith(RETAINED_MONEY_MAIL));
 
 /** Exact marketing-only addresses with no purchase history in the mailbox.
  * Merchants that send receipts from the same address (for example CB2's
@@ -71,6 +93,8 @@ const within = (domain: string, suffix: string) =>
 
 type RelevanceRule = {
   reason: string;
+  /** Money mail is retained for money review instead of discarded. */
+  retainMoney?: true;
   senderDomains?: readonly string[];
   senderAddresses?: readonly string[];
   subjectAny?: readonly RegExp[];
@@ -141,7 +165,8 @@ const RULES: readonly RelevanceRule[] = [
     excludeOutcome: true,
   },
   {
-    reason: "Person-to-person payments are not purchase evidence",
+    reason: `${RETAINED_MONEY_MAIL} person-to-person payments are kept for money review`,
+    retainMoney: true,
     senderDomains: ["venmo.com", "cash.app"],
     senderAddresses: ["cash@square.com"],
   },
@@ -169,19 +194,21 @@ const RULES: readonly RelevanceRule[] = [
     excludeOutcome: true,
   },
   {
-    reason: "Payouts and seller statements record sales, not purchases",
+    reason: `${RETAINED_MONEY_MAIL} payouts and seller statements record sales and are kept for money review`,
+    retainMoney: true,
     subjectAny: [PAYOUT],
     excludeOutcome: true,
   },
   {
-    reason: "Payouts and seller statements record sales, not purchases",
+    reason: `${RETAINED_MONEY_MAIL} payouts and seller statements record sales and are kept for money review`,
+    retainMoney: true,
     senderDomains: ["ebay.com"],
     subjectAny: [/\bstatement summary\b/iu],
     excludeOutcome: true,
   },
   {
-    reason:
-      "Seller shipping-label notices cover postage for a sale, not a purchase",
+    reason: `${RETAINED_MONEY_MAIL} seller shipping-label notices record postage for a sale and are kept for money review`,
+    retainMoney: true,
     senderDomains: ["ebay.com"],
     subjectAny: [SELLER_LABEL],
     // A buyer's return label belongs to a purchase's return.
@@ -215,7 +242,7 @@ function matchesRule(rule: RelevanceRule, mail: Sender) {
   );
 }
 
-/** The rule reason for mail that is never purchase evidence, or null. */
+/** The rule verdict for mail that is never purchase evidence, or null. */
 export function mailRelevanceRule(
   mail: {
     headers: Readonly<Record<string, string>>;
@@ -223,7 +250,7 @@ export function mailRelevanceRule(
     bodyHtml: string | null;
   },
   completeBodyWithoutAttachments: boolean,
-): string | null {
+): MailRelevanceVerdict | null {
   const from = mail.headers.from ?? "";
   // The mailbox is the last angle-bracketed address; a quoted display name
   // may contain another one.
@@ -253,5 +280,10 @@ export function mailRelevanceRule(
     outcome:
       OUTCOME_EVIDENCE.test(readable(subject)) || OUTCOME_EVIDENCE.test(body),
   };
-  return RULES.find((rule) => matchesRule(rule, sender))?.reason ?? null;
+  const rule = RULES.find((candidate) => matchesRule(candidate, sender));
+  if (!rule) return null;
+  return {
+    classification: rule.retainMoney ? "uncertain" : "unrelated",
+    reason: rule.reason,
+  };
 }

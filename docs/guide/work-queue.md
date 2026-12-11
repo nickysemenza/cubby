@@ -90,7 +90,7 @@ backlogs (such as unused Ingredients or unpriced Products). Deletions follow
 ```mermaid
 flowchart TD
   Records["Records, gaps and actions"] --> Choice["Actionable member choice"] --> NeedsYou["Needs you"] --> Answer["Answer"]
-  Records --> Research["Accessible research action"] --> Gaps["machinery_read.gaps"]
+  Records --> Research["Accessible research action"] --> Gaps["entity_read.list (research-queue)"]
   Records --> Wait["Evidence wait"] --> Gaps
   Gaps -->|Research selected by member| Session["Member session"]
   Gaps -->|Evidence changes| Producer["Owning producer revisits the wait"]
@@ -99,7 +99,7 @@ flowchart TD
 
 Use [open work](#open-work) and [session authority](#session-authority).
 Optional Product and Vendor catalog research lives on the owning records and
-in `machinery_read.gaps`. Member research sessions work the records the member
+in each entity's `research-queue` saved view (`entity_read.list`). Member research sessions work the records the member
 selects. Background Work tracks operational work and its dependencies.
 
 Email relevance is classified by Mail import. Retained originals awaiting a
@@ -119,8 +119,8 @@ Follow its Run link to choose Products and approve the batch. Stocking waits on
 eligible Product lines. Use the order and settlement rules before writing.
 
 MCP reads offered answers with `machinery_read.needs_you`, research gaps and
-waits with `machinery_read.gaps`, and full record machinery with
-`machinery_read.read`. Member MCP edits work directly without a lease or
+waits via each entity's `research-queue` saved view (`entity_read.list`), and
+background queue diagnostics with `machinery_read.background_work`. Member MCP edits work directly without a lease or
 session. To group a batch for provenance, optionally start a lightweight
 non-execution Member session Run (`execution: false`) with
 `run.member_session_start` and mark records done with
@@ -136,7 +136,7 @@ a domain search while independent logo research stays eligible. A known receipt
 sender can support discovery. Record a research wait when public sources have
 been checked or the record could not be identified. Include the evidence read
 time. Completion verifies the saved outcome and checks that
-no other eligible work remains. The owning record and `machinery_read.gaps`
+no other eligible work remains. The owning record and its `research-queue` view
 show the research wait and its reopening condition. New evidence from outside the Run that parked a check can reopen it.
 A possible duplicate belongs in Needs you, where a member can review a merge
 or keep the records separate. A dependent action still needs its own evidence.

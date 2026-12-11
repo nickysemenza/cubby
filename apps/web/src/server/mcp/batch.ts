@@ -5,6 +5,7 @@ import { z } from "zod";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { afterResponse } from "~/server/cf-env";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
+import { isMoneyEntity } from "~/server/db/money-lock";
 import { checkPiWriteScope } from "~/server/db/pi-write-context";
 import { assertPiControl } from "~/server/domains/run/repo/agent-capabilities";
 import {
@@ -60,6 +61,7 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
   resultDetail?: BatchResultDetail;
   uniqueIds?: boolean;
   mutation: boolean;
+  allowConcurrentMutations?: boolean;
   /** The operation an item runs as, for delegated write scope; defaults to `name`. */
   operation?: (item: z.output<TItemInput>) => string;
   telemetryEntity?: (items: Array<z.output<TItemInput>>) => string | undefined;
@@ -171,6 +173,30 @@ function sessionItem(principal: Principal, index: number) {
   const headers = new Headers(principal.context.headers);
   headers.set("idempotency-key", `${key}/${index}`);
   return { ...principal, context: { ...principal.context, headers } };
+}
+
+const batchUpdateTarget = z.object({
+  action: z.literal("update"),
+  entity: z.string(),
+  id: z.string(),
+});
+
+function hasIndependentUpdateTargets(items: readonly unknown[]): boolean {
+  const ids = new Set<string>();
+  for (const item of items) {
+    // Creates assign their ids inside the write and can contend on identity.
+    const target = batchUpdateTarget.safeParse(item).data;
+    if (
+      !target ||
+      isMoneyEntity(target.entity) ||
+      target.entity === "financialAccount" ||
+      target.entity === "vendor" ||
+      ids.has(target.id)
+    )
+      return false;
+    ids.add(target.id);
+  }
+  return true;
 }
 
 export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
@@ -302,11 +328,16 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
       }
     }, true);
   };
-  // Mutations run in request order, one at a time. Reads share the Worker's
-  // two database sockets, as `/api/operations/batch` does. Each item settles
-  // itself, so results stay positional.
+  const concurrency = config.mutation
+    ? config.allowConcurrentMutations &&
+      !trusted &&
+      hasIndependentUpdateTargets(input.items)
+      ? 4
+      : 1
+    : 2;
+  // Each item settles itself, so results stay positional.
   const results = await withAfterCommitScope(
-    () => mapConcurrently(input.items, config.mutation ? 1 : 2, runItem),
+    () => mapConcurrently(input.items, concurrency, runItem),
     afterResponse,
   );
   const count = (status: BatchResult<TItemOutput>["status"]) =>
