@@ -107,6 +107,7 @@ import {
 } from "./calendar-day-panel";
 import type { CalendarKindCounts } from "./calendar-filter-bar";
 import type { CalendarFilters } from "./calendar-filters";
+import type { CalendarShade } from "./calendar-heat";
 import {
   CalendarDayInspector,
   type CalendarInspectorRoot,
@@ -121,6 +122,12 @@ import {
   calendarItemPresentation,
 } from "./calendar-kind-registry";
 import {
+  CalendarLongPeriod,
+  type CalendarLongPeriodKind,
+  CalendarLongPeriodPlaceholder,
+  CalendarShadeControl,
+} from "./calendar-long-period";
+import {
   formatCalendarPeriodTitle,
   getCalendarPeriodRange,
   householdCalendarDate,
@@ -128,10 +135,6 @@ import {
   shiftCalendarPeriod,
   type CalendarViewPeriod,
 } from "./calendar-period";
-import {
-  CalendarPlanner,
-  CalendarPlannerPlaceholder,
-} from "./calendar-planner";
 import { CalendarRangeBar, calendarRangeDays } from "./calendar-range-bar";
 import {
   calendarRead,
@@ -237,8 +240,16 @@ interface UnifiedCalendarProps {
   lockedKinds?: CalendarSourceKind[];
   /** Clears the Show filter; offered when it hides every kind. */
   onShowAllKinds?: () => void;
+  /** How the long periods shade their days; the host keeps it (the URL). */
+  shade?: CalendarShade;
+  onShadeChange?: (shade: CalendarShade) => void;
   onPeriodChange: (period: CalendarViewPeriod) => void;
   onDateChange: (date?: string) => void;
+  /**
+   * Period and anchor in one step, for a host whose two changes would race
+   * (two navigations). Absent, the two callbacks above run in turn.
+   */
+  onPeriodDateChange?: (period: CalendarViewPeriod, date: string) => void;
   /** The ⋯ menu's surface-specific actions for the period being shown. */
   menuItems?: (range: {
     startDate: string;
@@ -390,7 +401,7 @@ type ActivePeriod = {
 type CalendarSurface =
   | { kind: "grid"; period: CalendarPeriod }
   | { kind: "agenda"; period: CalendarPeriod }
-  | { kind: "planner" }
+  | { kind: "long"; period: CalendarLongPeriodKind }
   | { kind: "schedule" };
 
 function calendarSurface(
@@ -399,7 +410,7 @@ function calendarSurface(
 ): CalendarSurface {
   if (period === "schedule") return { kind: "schedule" };
   if (period === "quarter" || period === "half-year" || period === "year")
-    return { kind: "planner" };
+    return { kind: "long", period };
   return isMobile ? { kind: "agenda", period } : { kind: "grid", period };
 }
 
@@ -483,8 +494,11 @@ export function UnifiedCalendar({
   filterBar,
   lockedKinds,
   onShowAllKinds,
+  shade: hostShade,
+  onShadeChange,
   onPeriodChange,
   onDateChange,
+  onPeriodDateChange,
   menuItems,
 }: UnifiedCalendarProps) {
   const isMobile = useIsMobile();
@@ -607,9 +621,21 @@ export function UnifiedCalendar({
     [selection.day],
   );
 
-  // The day panel belongs to the date grids and the phone agenda; long
-  // periods keep their own day popover and open records directly.
-  const daysInPanel = surface.kind === "grid" || surface.kind === "agenda";
+  // Every surface with days opens them in the inspector; Schedule has none.
+  const daysInPanel = surface.kind !== "schedule";
+  const [ownShade, setOwnShade] = useState<CalendarShade>("events");
+  const shade = onShadeChange ? (hostShade ?? "events") : ownShade;
+  const changeShade = onShadeChange ?? setOwnShade;
+  /** The range's own weeks, with its card left open over them. */
+  const showRangeAsWeeks = (range: CalendarDayRange) => {
+    const length = calendarRangeDays(range).length;
+    const weeks = length <= 7 ? "week" : length <= 14 ? "fortnight" : "4-weeks";
+    if (onPeriodDateChange) onPeriodDateChange(weeks, range.start);
+    else {
+      onPeriodChange(weeks);
+      onDateChange(range.start);
+    }
+  };
   const inspectorRoot: CalendarInspectorRoot | null = openRange
     ? { kind: "range", range: openRange }
     : selection.day && daysInPanel
@@ -654,6 +680,11 @@ export function UnifiedCalendar({
         onRecordChange={onRecordChange}
         onInspect={inspectInPanel}
         onClose={closeInspector}
+        onShowAsWeeks={
+          surface.kind === "long"
+            ? () => showRangeAsWeeks(inspectorRoot.range)
+            : undefined
+        }
       />
     ) : (
       <CalendarRecordInspector
@@ -749,9 +780,12 @@ export function UnifiedCalendar({
           />
           <CalendarMoreMenu items={menu} />
         </Row>
-        {filterControls ? (
+        {filterControls || surface.kind === "long" ? (
           <Row align="center" wrap gap="xs">
             {filterControls}
+            {surface.kind === "long" ? (
+              <CalendarShadeControl shade={shade} onShadeChange={changeShade} />
+            ) : null}
           </Row>
         ) : null}
 
@@ -807,15 +841,21 @@ export function UnifiedCalendar({
                     today={today}
                     shownKinds={shownKinds}
                     dinnersMetric={!lockedKinds && shownKinds.includes("meal")}
+                    shade={shade}
                     selectedDay={selection.day}
                     onSelectDay={selectDay}
                     onInspect={inspectOnDay}
-                    onInspectRecord={(item) =>
+                    onOpenSeason={(season) => {
+                      setOpenRange(null);
                       changeSelection({
                         day: undefined,
-                        record: remember(item),
-                      })
-                    }
+                        record: remember({
+                          kind: "planting",
+                          id: season.id,
+                          title: season.title,
+                        }),
+                      });
+                    }}
                     onCreate={setCreateRequest}
                     onOpenRange={(range) => {
                       changeSelection({ day: undefined, record: undefined });
@@ -870,9 +910,10 @@ function CalendarPeriodPlaceholder({
           />
         </div>
       );
-    case "planner":
+    case "long":
       return (
-        <CalendarPlannerPlaceholder
+        <CalendarLongPeriodPlaceholder
+          period={surface.period}
           start={activePeriod.startDate}
           end={activePeriod.endDateExclusive}
         />
@@ -990,10 +1031,11 @@ function CalendarRangeRead({
   today,
   shownKinds,
   dinnersMetric,
+  shade,
   selectedDay,
   onSelectDay,
   onInspect,
-  onInspectRecord,
+  onOpenSeason,
   onCreate,
   onOpenRange,
   defaultCreate,
@@ -1007,12 +1049,13 @@ function CalendarRangeRead({
   shownKinds: readonly CalendarSourceKind[];
   /** The week gutter's Dinners x/7: off when meals are hidden or kinds are pinned. */
   dinnersMetric: boolean;
+  shade: CalendarShade;
   selectedDay?: string;
   onSelectDay: (day?: string) => void;
   /** A record opened on the day it was clicked on. */
   onInspect: (item: CalendarInspectTarget, day: string | undefined) => void;
-  /** A record opened alone (the long periods have no day panel). */
-  onInspectRecord: (item: CalendarItem) => void;
+  /** A planting opened from its season bar, which belongs to no one day. */
+  onOpenSeason: (season: CalendarPlantingSeason) => void;
   onCreate: (request: EntityEditDialogRequest) => void;
   onOpenRange: (range: CalendarDayRange) => void;
   /** The kind an empty agenda's "Add something" creates. */
@@ -1314,16 +1357,32 @@ function CalendarRangeRead({
             </Description>
           }
         />
-      ) : surface.kind === "planner" ? (
-        <CalendarPlanner
+      ) : surface.kind === "long" ? (
+        <CalendarLongPeriod
+          period={surface.period}
           start={activePeriod.startDate}
           end={activePeriod.endDateExclusive}
           items={items}
           summaries={summaries}
+          plantingSeasons={plantingSeasons}
+          rolled={rolled}
           today={today}
+          shade={shade}
+          showsMeals={showsMeals}
           selectedDay={selectedDay}
-          onDayChange={onSelectDay}
-          onInspect={onInspectRecord}
+          onSelectDay={onSelectDay}
+          onInspect={onInspect}
+          onOpenSeason={onOpenSeason}
+          renderPeek={renderPeek}
+          onNewProject={(selected) =>
+            onCreate(
+              projectCaptureRequest({
+                date: selected.start,
+                endDate: selected.end,
+              }),
+            )
+          }
+          onOpenRange={onOpenRange}
         />
       ) : (
         <CalendarDayInteractionProvider

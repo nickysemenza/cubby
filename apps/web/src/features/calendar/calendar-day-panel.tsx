@@ -7,7 +7,13 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { CircleDashedIcon } from "@phosphor-icons/react/dist/csr/CircleDashed";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { cn } from "cn";
-import { type CSSProperties, type RefObject, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useRef,
+  useState,
+} from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
@@ -640,11 +646,14 @@ export function CalendarRangePanel({
   days,
   today,
   status = { kind: "ready" },
+  headerRow,
   onClose,
   onInspect,
 }: {
   title: string;
   summaryLine?: string;
+  /** The range's own actions, under its title. */
+  headerRow?: ReactNode;
   days: readonly { day: string; items: readonly CalendarItem[] }[];
   today: string;
   status?: CalendarPanelStatus;
@@ -657,6 +666,7 @@ export function CalendarRangePanel({
       label={`${title} list`}
       eyebrow={status.kind === "ready" ? summaryLine : undefined}
       title={title}
+      headerRow={headerRow}
       onClose={onClose}
       closeLabel="Close range"
     >

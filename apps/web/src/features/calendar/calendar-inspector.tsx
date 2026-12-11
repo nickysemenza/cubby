@@ -20,6 +20,7 @@ import { calendar } from "~/integrations/tanstack-query/generated/domains/calend
 import { formatCalendarDay } from "~/lib/date-format";
 import { shiftPlainDate } from "~/lib/household-date";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
+import { Button } from "~/ui/primitives/button";
 import { useInspectorLevel } from "~/ui/surfaces/floating-inspector";
 import type { PanelDrillEntry } from "~/ui/surfaces/panel-drill";
 
@@ -325,11 +326,14 @@ export function CalendarRangeInspector({
   onRecordChange,
   onInspect,
   onClose,
+  onShowAsWeeks,
 }: CalendarPanelSelection & {
   range: CalendarDayRange;
   input: CalendarRangeInput;
   today: string;
   onClose: () => void;
+  /** Long periods: step into the range's own weeks, keeping this card open. */
+  onShowAsWeeks?: () => void;
 }) {
   const { data, status } = usePanelRead(
     input,
@@ -361,6 +365,18 @@ export function CalendarRangeInspector({
         days={days}
         today={today}
         status={status}
+        headerRow={
+          onShowAsWeeks ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onShowAsWeeks}
+            >
+              Show as weeks
+            </Button>
+          ) : undefined
+        }
         onClose={onClose}
         onInspect={onInspect}
       />

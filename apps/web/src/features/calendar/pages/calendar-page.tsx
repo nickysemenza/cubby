@@ -103,6 +103,28 @@ function ReadyCalendarBody() {
         date={search.date}
         selection={selection}
         onSelectionChange={onSelectionChange}
+        shade={search.shade}
+        onShadeChange={(shade) =>
+          void navigate({
+            search: (previous) => ({
+              ...previous,
+              shade: shade === "events" ? undefined : shade,
+            }),
+            replace: true,
+            resetScroll: false,
+          })
+        }
+        onPeriodDateChange={(period, date) =>
+          void navigate({
+            search: (previous) => ({
+              ...previous,
+              period: period === DEFAULT_CALENDAR_PERIOD ? undefined : period,
+              date,
+            }),
+            replace: true,
+            resetScroll: false,
+          })
+        }
         filters={filters}
         onShowAllKinds={() =>
           onSearchChange({

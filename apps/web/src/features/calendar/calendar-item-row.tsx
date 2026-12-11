@@ -456,8 +456,4 @@ function CalendarItemCard({
   );
 }
 
-/** A line in a day list: the record's row, a touch target tall on phones. */
-const calendarDayLineClassName =
-  "flex min-h-11 w-full min-w-0 items-center rounded-sm px-2 text-left text-xs outline-none hover:bg-well focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset md:min-h-7";
-
-export { calendarDayLineClassName, CalendarItemPresentation };
+export { CalendarItemPresentation };

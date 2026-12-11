@@ -73,6 +73,7 @@ export function CalendarRangeBar({
   onPlanMeals,
   onNewProject,
   onOpenAsList,
+  openLabel = "Open as list",
   onClear,
 }: {
   range: CalendarDayRange;
@@ -81,6 +82,8 @@ export function CalendarRangeBar({
   onPlanMeals?: () => void;
   onNewProject?: () => void;
   onOpenAsList?: () => void;
+  /** What opening the range in the inspector is called on this surface. */
+  openLabel?: string;
   onClear: () => void;
 }) {
   const label = calendarRangeLabel(range);
@@ -135,7 +138,7 @@ export function CalendarRangeBar({
             variant="outline"
             onClick={onOpenAsList}
           >
-            Open as list
+            {openLabel}
           </Button>
         ) : null}
         <Button
