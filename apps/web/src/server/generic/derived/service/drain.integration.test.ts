@@ -5,10 +5,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { tracePool } from "~/server/db/db-pg-tracing";
+import { derivedWriteOpSchema } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
+import {
+  readDerivedRecomputeStatus,
+  recoverStrandedSweeps,
+} from "~/server/generic/derived/service/recompute-status";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { derivedComputes } from "~/server/workflows/derived-computes";
@@ -185,5 +190,45 @@ describe("derived write drain", () => {
       ...(await read(item.id)),
     };
     expect(result).toEqual({ captured: 0, estimate: 300, stale: false });
+  });
+
+  it("re-requests only overdue sweeps no chain is running and reports their age", async () => {
+    const request = (target: string, minutesAgo: number) =>
+      unwrapDb(ctx.db).execute(
+        sql`INSERT INTO "DerivedWrite" ("table", op, "createdAt")
+          VALUES (${`sweep:${target}`}, ${derivedWriteOpSchema.enum.sweep}, now() - make_interval(mins => ${minutesAgo}))`,
+      );
+    await request("synthetic.stranded", 45);
+    await request("synthetic.running", 45);
+    await request("synthetic.fresh", 1);
+    queue.messages.length = 0;
+    const recovered = await recoverStrandedSweeps(ctx.db, async (target) =>
+      Promise.resolve(target === "synthetic.running"),
+    );
+    const status = await readDerivedRecomputeStatus(ctx.db, null);
+    expect({
+      recovered: recovered.filter((target) => target.startsWith("synthetic.")),
+      enqueued: queue.messages.flatMap((message) =>
+        "kind" in message &&
+        message.kind === "derived_target_sweep" &&
+        "target" in message
+          ? [message.target]
+          : [],
+      ),
+      sweeps: status.sweeps
+        .filter((sweep) => sweep.target.startsWith("synthetic."))
+        .map((sweep) => [sweep.target, Math.round(sweep.oldestAgeMs / 60_000)])
+        .toSorted(),
+      health: status.health,
+    }).toEqual({
+      recovered: ["synthetic.stranded"],
+      enqueued: ["synthetic.stranded"],
+      sweeps: [
+        ["synthetic.fresh", 1],
+        ["synthetic.running", 45],
+        ["synthetic.stranded", 45],
+      ],
+      health: "warning",
+    });
   });
 });

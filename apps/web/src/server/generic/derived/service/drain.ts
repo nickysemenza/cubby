@@ -38,8 +38,19 @@ export type DerivedDrainOutcome = {
   broad: string[];
   /** Captured writes remain, so another drain should follow. */
   more: boolean;
+  /** How long the batch's oldest write waited until its refresh published. */
+  lagMs: number | null;
   /** The batch's refresh failed; its targets went to sweeps instead. */
   failure?: unknown;
+};
+
+const SKIPPED: DerivedDrainOutcome = {
+  skipped: true,
+  drained: 0,
+  refreshed: 0,
+  broad: [],
+  more: false,
+  lagMs: null,
 };
 
 /**
@@ -61,12 +72,14 @@ export async function drainDerivedWrites(
   } = {},
 ): Promise<DerivedDrainOutcome> {
   const holder = crypto.randomUUID();
-  if (!(await acquireDrainLease(db, holder, DRAIN_LEASE_MS)))
-    return { skipped: true, drained: 0, refreshed: 0, broad: [], more: false };
+  if (!(await acquireDrainLease(db, holder, DRAIN_LEASE_MS))) return SKIPPED;
   const fence = (tx: Database) => renewDrainLease(tx, holder, DRAIN_LEASE_MS);
-  let outcome: Omit<DerivedDrainOutcome, "more">;
+  let outcome: Omit<DerivedDrainOutcome, "more" | "lagMs">;
+  let oldest: number | null = null;
   try {
     const rows = await readCapturedWrites(db, DRAIN_ROWS);
+    if (rows.length)
+      oldest = Math.min(...rows.map((row) => row.createdAt.getTime()));
     const { writes, broadTables } = mergeCapturedWrites(rows);
     try {
       const refresh = await refreshDerivedForWrite(db, computes, writes, {
@@ -112,9 +125,13 @@ export async function drainDerivedWrites(
   } catch (error) {
     if (!(error instanceof DrainLeaseLost)) throw error;
     log.warn("derived drain outlived its lease; leaving its rows");
-    return { skipped: true, drained: 0, refreshed: 0, broad: [], more: false };
+    return SKIPPED;
   } finally {
     await releaseDrainLease(db, holder);
   }
-  return { ...outcome, more: await capturedWritesPending(db) };
+  return {
+    ...outcome,
+    more: await capturedWritesPending(db),
+    lagMs: oldest === null ? null : Math.max(0, Date.now() - oldest),
+  };
 }

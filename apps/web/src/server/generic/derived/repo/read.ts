@@ -220,6 +220,41 @@ function readTables(declaration: EntityStoredDerivedDeclaration): string[] {
   return [...tables].sort();
 }
 
+/**
+ * The stored values of `entity` that read something still waiting on the
+ * derived drain or a sweep, with how long the oldest of it has waited.
+ * Pending writes are not traced to records, so this is per value, not per
+ * record: the same coarse signal that marks a read stale.
+ */
+export async function readPendingDerived(
+  db: RepositoryQueryInput,
+  entity: Entity,
+): Promise<{ key: string; oldestAgeMs: number }[]> {
+  const reads = entityStoredDerivedDeclarations()
+    .filter((declaration) => declaration.entity === entity)
+    .map((declaration) => ({
+      key: declaration.key,
+      tables: readTables(declaration),
+    }))
+    .filter((entry) => entry.tables.length);
+  if (!reads.length) return [];
+  const { rows } = await unwrapDb(db).execute<{
+    table: string;
+    oldestAgeMs: string;
+  }>(sql`
+    SELECT "table", floor(extract(epoch FROM now() - min("createdAt")) * 1000)::text AS "oldestAgeMs"
+    FROM "DerivedWrite" WHERE "table" = ANY(${textArrayParam([...new Set(reads.flatMap((entry) => entry.tables))])})
+    GROUP BY 1`);
+  const age = new Map(rows.map((row) => [row.table, Number(row.oldestAgeMs)]));
+  return reads.flatMap(({ key, tables }) => {
+    const ages = tables.flatMap((table) => {
+      const waited = age.get(table);
+      return waited === undefined ? [] : [waited];
+    });
+    return ages.length ? [{ key, oldestAgeMs: Math.max(...ages) }] : [];
+  });
+}
+
 const decisionSchema = fieldDecision(z.unknown());
 const valueRow = z.object({
   entityId: z.string(),

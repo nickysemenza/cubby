@@ -447,7 +447,7 @@ describe("Worker event composition", () => {
     expect(permitRetry).not.toHaveBeenCalled();
   });
 
-  it("runs a targeted derived refresh during quiet hours while dropping a target sweep", async () => {
+  it("forwards derived drains and target sweeps during quiet hours", async () => {
     // 08:00 UTC is midnight Pacific (quiet hours).
     vi.useFakeTimers({
       toFake: ["Date"],
@@ -455,11 +455,18 @@ describe("Worker event composition", () => {
     });
     const fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       const forwardId = new Headers(init?.headers).get(FORWARD_ID_HEADER);
+      const { messages } = JSON.parse(String(init?.body)) as {
+        messages: { id: string }[];
+      };
       return Promise.resolve(
         Response.json(
           {
             forwardId,
-            outcomes: [{ action: "ack", id: "refresh-1", settled: "explicit" }],
+            outcomes: messages.map(({ id }) => ({
+              action: "ack",
+              id,
+              settled: "explicit",
+            })),
           },
           { headers: forwardId ? { [FORWARD_ID_HEADER]: forwardId } : {} },
         ),
@@ -477,34 +484,31 @@ describe("Worker event composition", () => {
       retry: vi.fn(),
     });
 
-    const sweep = message("sweep-1", {
-      version: 4,
-      kind: "derived_target_sweep",
-      target: "shipment.eventSummary",
-    });
-    await handleQueueInvocation(
-      { queue: "cubby-background", messages: [sweep] },
-      env,
-      context,
-    );
-    expect(fetch).not.toHaveBeenCalled();
-    expect(sweep.ack).toHaveBeenCalledTimes(1);
-
-    const refresh = message("refresh-1", {
-      version: 4,
-      kind: "derived_drain",
-    });
-    await handleQueueInvocation(
-      { queue: "cubby-background", messages: [refresh] },
-      env,
-      context,
-    );
-    expect(fetch).toHaveBeenCalledTimes(1);
+    for (const [id, body] of [
+      [
+        "sweep-1",
+        {
+          version: 4,
+          kind: "derived_target_sweep",
+          target: "shipment.eventSummary",
+        },
+      ],
+      ["refresh-1", { version: 4, kind: "derived_drain" }],
+    ] as const) {
+      const queued = message(id, body);
+      await handleQueueInvocation(
+        { queue: "cubby-background", messages: [queued] },
+        env,
+        context,
+      );
+      expect(queued.ack).toHaveBeenCalledTimes(1);
+      expect(queued.retry).not.toHaveBeenCalled();
+    }
     expect(
-      JSON.parse(String(fetch.mock.calls[0]![1]?.body)).messages,
-    ).toMatchObject([{ id: "refresh-1", body: { kind: "derived_drain" } }]);
-    expect(refresh.ack).toHaveBeenCalledTimes(1);
-    expect(refresh.retry).not.toHaveBeenCalled();
+      fetch.mock.calls.map(
+        ([, init]) => JSON.parse(String(init?.body)).messages[0].body.kind,
+      ),
+    ).toEqual(["derived_target_sweep", "derived_drain"]);
   });
 
   it("correlates caller and placed callee receipts end-to-end with echoed forward ID and per-message IDs", async () => {

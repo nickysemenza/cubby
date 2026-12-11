@@ -52,6 +52,7 @@ import { latestSweepMarker } from "~/server/generic/derived/repo/write-capture";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
+import { recoverStrandedSweeps } from "~/server/generic/derived/service/recompute-status";
 import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
 import { syncEmbeddings } from "~/server/generic/embedding/service/embedding-sync";
 import { syncPhotoEmbeddings } from "~/server/generic/embedding/service/photo-embedding-sync";
@@ -64,7 +65,10 @@ import {
   releaseCronGateSlot,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
-import { recordPassPageMetric } from "~/server/observability/analytics-engine";
+import {
+  recordDerivedDrainMetric,
+  recordPassPageMetric,
+} from "~/server/observability/analytics-engine";
 import {
   enqueueBackgroundJob,
   type BackgroundJobMessage,
@@ -584,8 +588,25 @@ async function runBackgroundJobV4(
           },
         }),
       );
+      if (outcome.lagMs !== null)
+        recordDerivedDrainMetric({
+          outcome: outcome.failure ? "error" : "ok",
+          lagMs: outcome.lagMs,
+          rows: outcome.drained,
+          refreshed: outcome.refreshed,
+        });
       if (outcome.more)
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
+      else if (!outcome.skipped) {
+        const gate = getCronGateStub();
+        await recoverStrandedSweeps(db, async (target) =>
+          gate
+            ? (await gate
+                .activeSlotCount(`derived_target:${target}`)
+                .catch(() => 1)) > 0
+            : false,
+        );
+      }
       if (outcome.failure) throw outcome.failure;
       return;
     }

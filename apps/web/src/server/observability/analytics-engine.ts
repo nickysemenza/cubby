@@ -58,6 +58,12 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `double8`:  clientQueueActiveWallMs
  *    - `double9`:  queryMaxConcurrency
  *    - `double10`: statusCode (numeric HTTP status, `0` for non-HTTP)
+ *
+ * 3. `index1 = "derived_drain"` — one derived drain batch:
+ *    - `blob1`:   outcome (`"ok"` | `"error"`)
+ *    - `double1`: lagMs (the batch's oldest captured write → its refresh published)
+ *    - `double2`: rows (captured statements in the batch)
+ *    - `double3`: refreshed (record values recomputed)
  */
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
@@ -66,6 +72,7 @@ export const TELEMETRY_EVENT_INDEX = {
   askCall: "ask_call",
   wake: "wake",
   gateContention: "gate_contention",
+  derivedDrain: "derived_drain",
 } as const;
 
 export interface AnalyticsEngineWriter {
@@ -124,7 +131,12 @@ export function recordMcpToolCall(
   }
 }
 
-type ExecutionEvent = "passPage" | "askCall" | "wake" | "gateContention";
+type ExecutionEvent =
+  | "passPage"
+  | "askCall"
+  | "wake"
+  | "gateContention"
+  | "derivedDrain";
 function writeExecutionMetric(
   kind: ExecutionEvent,
   blobs: string[],
@@ -184,6 +196,22 @@ export function recordWakeMetric(
     "wake",
     [input.source],
     [Number(input.cronFallback)],
+    dataset,
+  );
+}
+export function recordDerivedDrainMetric(
+  input: {
+    outcome: "ok" | "error";
+    lagMs: number;
+    rows: number;
+    refreshed: number;
+  },
+  dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
+) {
+  writeExecutionMetric(
+    "derivedDrain",
+    [input.outcome],
+    [input.lagMs, input.rows, input.refreshed],
     dataset,
   );
 }
