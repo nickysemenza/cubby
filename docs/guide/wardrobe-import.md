@@ -140,8 +140,15 @@ reconciliation remains a separate reviewed operation in the
 [product identity journey](product-identity-journey.md).
 
 Existing-Product duplicate candidates for a photo group are computed when the
-member opens that group in the review, never refreshed in the background as the
-Run's proposals change.
+member opens that group in the review; **Refresh** recomputes them on demand.
+While a Run is open, Cubby also pre-binds an unapproved group to an existing
+Product when its observed identity _proves_ that Product: a shared verified
+barcode, an exact variant identifier, or the same Brand with the same model,
+color and size. A later order that creates such a Product converges open
+groups the same way. Pre-binding never replaces a member-edited group, a
+rejected candidate (**Not this one**) or a member's own choice, and a
+pre-bound group whose proof stops holding returns to **Create**. Grouping
+photos and the stock decision still wait for member approval.
 
 Choose a stock decision: catalog evidence, already counted, and historical or
 sold all attach without changing Inventory. **Receive newly counted stock**
@@ -159,9 +166,14 @@ Retries recover committed receipts instead of repeating stock or field changes.
 ## 5. Afterwards
 
 - **Link orders.** Import the matching store orders with the purchase import
-  workflow without receiving Inventory for garments already photographed, then
-  merge each photographed Product into its ordered Product. Photos never
-  create purchases or prices on their own.
+  workflow without receiving Inventory for garments already photographed.
+  Photos and orders converge in either arrival order: an order line binds to
+  a photographed Product, and a photographed Product merges with an ordered
+  one, only on a verified barcode, an exact variant identifier, or the exact
+  same Brand + model + color + size. A likelier but unproven pair opens one
+  quiet **Needs you** card (**Same, merge them** or **Different products**);
+  a member's answer is final. Photos never create purchases or prices on
+  their own.
 
 See [One product, however its evidence arrives](product-identity-journey.md)
 for how photos, orders and research converge on one Product.

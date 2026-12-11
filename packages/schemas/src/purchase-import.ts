@@ -1,4 +1,8 @@
-import { externalIdSource } from "./external-id";
+import {
+  externalIdSource,
+  productIdentityProofTier,
+  productIdentityProvenBasis,
+} from "./external-id";
 import { entityIdSchema } from "./identifier-fields";
 import type { RunTargetState } from "./activity-fields";
 import {
@@ -125,6 +129,10 @@ const LINE_COST_TYPE =
   "The line's accounting role: materials for consumed or installed goods, tools for equipment that outlives the job, services for labor, travel, delivery, taxes, fees, and other non-material charges. Event tickets, airfare and other travel, lodging, rides, labor and prepared food are services.";
 const LINE_AMOUNT =
   "The line's printed amount. Null only when the source prints the item without a price, under the `unpriced_itemization` review reason; never zero for an unknown price.";
+const LINE_BRAND =
+  "The item's marketed brand exactly as the source prints it for this line. Omit (null) when the line names no brand; never invent one or copy the selling retailer's name onto another brand's item.";
+const LINE_MODEL =
+  "The item's model or style identifier exactly as the source prints it (e.g. a style number). Omit (null) when the source prints none; never derive one from the title's descriptive words.";
 export const extractedPurchaseLine = z.object({
   title: z.string().trim().min(1).max(500),
   amount: money.nullable().describe(LINE_AMOUNT),
@@ -136,6 +144,22 @@ export const extractedPurchaseLine = z.object({
   itemNumber: z.string().trim().min(1).max(200).optional(),
   sku: z.string().trim().min(1).max(200).optional(),
   seller: z.string().trim().min(1).max(300).optional(),
+  brand: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .nullable()
+    .optional()
+    .describe(LINE_BRAND),
+  model: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .nullable()
+    .optional()
+    .describe(LINE_MODEL),
   size: z.string().trim().min(1).max(100).nullable().optional(),
   sizeSystem: z.string().trim().min(1).max(100).nullable().optional(),
   color: z.string().trim().min(1).max(200).nullable().optional(),
@@ -380,6 +404,8 @@ const extractedPurchaseLineModelOutput = z.object({
   imageUrl: z.url().nullable(),
   sku: z.string().trim().min(1).max(200).nullable(),
   seller: z.string().trim().min(1).max(300).nullable(),
+  brand: z.string().trim().min(1).max(200).nullable().describe(LINE_BRAND),
+  model: z.string().trim().min(1).max(200).nullable().describe(LINE_MODEL),
 });
 
 const extractedPaymentEvidenceModelOutput = z.object({
@@ -439,6 +465,8 @@ export function normalizeImportExtractionModelOutput(
           if (line.imageUrl !== null) normalized.imageUrl = line.imageUrl;
           if (line.sku !== null) normalized.sku = line.sku;
           if (line.seller !== null) normalized.seller = line.seller;
+          if (line.brand !== null) normalized.brand = line.brand;
+          if (line.model !== null) normalized.model = line.model;
           return normalized;
         }),
         payments: output.candidate.payments.map((payment) => {
@@ -1025,6 +1053,10 @@ export const preparedProductCandidate = z.object({
   convergenceTier: z
     .enum(["auto_merge", "review_queue", "distinct_variant"])
     .optional(),
+  /** Deterministic proof strength; absent on snapshots prepared before proof tiers. */
+  proofTier: productIdentityProofTier.optional(),
+  /** The evidence that proved the match when `proofTier` is `proven`. */
+  provenBasis: productIdentityProvenBasis.nullable().optional(),
 });
 
 /** An existing Vendor an order's named seller might be (see `vendor.distinctFrom`). */

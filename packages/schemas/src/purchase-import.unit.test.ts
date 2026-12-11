@@ -206,6 +206,8 @@ describe("purchase import contracts", () => {
             imageUrl: null,
             sku: null,
             seller: null,
+            brand: null,
+            model: null,
           },
         ],
         payments: [

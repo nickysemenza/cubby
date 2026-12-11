@@ -3,7 +3,7 @@ import { commitAcceptedSourceOrderReconciliation } from "~/server/domains/purcha
 import { registerRetainedProductReconsiderationCommit } from "./retained-product-reconsideration-runner";
 
 export {
-  hasConflictingApparelVariant,
+  reconsiderAllUnboundOrderLines,
   reconsiderRetainedImportProductsForProducts,
   reconsiderRetainedImportProductsForProductsAfterCommit,
 } from "./retained-product-reconsideration-runner";

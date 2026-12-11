@@ -65,6 +65,7 @@ import {
   checksOf,
   currentQualityException,
   openResearchDuplicateSql,
+  PHOTO_PURCHASE_DUPLICATE_CLUSTER,
   RESEARCH_DUPLICATE_CLUSTER,
 } from "./sql";
 import {
@@ -76,7 +77,7 @@ import {
 const recordSubject = (entity: string, id: string) => `${entity}:${id}`;
 
 /** One open question per unordered Product or Vendor pair. */
-const researchDuplicateKey = (subject: string, other: string) =>
+export const researchDuplicateKey = (subject: string, other: string) =>
   `${RESEARCH_DUPLICATE_CLUSTER}:${[subject, other].sort().join("|")}`;
 
 const researchRunId = async (db: Database, actor: ActorContext, run?: string) =>
@@ -494,7 +495,11 @@ export async function reportResearchDuplicate(
   });
 }
 
-async function currentPairDecision(
+/**
+ * The newest identity Decision between two Products or two Vendors, following
+ * merged aliases on both sides (`same`, `distinct` or `release`), or undefined.
+ */
+export async function currentPairDecision(
   tx: Database,
   kind: "product" | "vendor",
   id: string,
@@ -703,7 +708,8 @@ async function removeResearchDuplicates(
   const query = repositoryQueries(tx);
   const owned = await query.execute<{ ids: string[] }>(sql`
     UPDATE "NeedsYouQuestion" SET status = ${"dismissed"}, "updatedAt" = now()
-    WHERE "clusterKey" = ${RESEARCH_DUPLICATE_CLUSTER} AND "primaryEntity" = ${kind}
+    WHERE "clusterKey" IN (${RESEARCH_DUPLICATE_CLUSTER}, ${PHOTO_PURCHASE_DUPLICATE_CLUSTER})
+      AND "primaryEntity" = ${kind}
       AND status = ${"open"} AND ${match}
     RETURNING ARRAY["primaryEntityId"::text, "secondaryEntityId"::text] AS ids`);
   const ids = [...new Set(owned.rows.flatMap((row) => row.ids))];

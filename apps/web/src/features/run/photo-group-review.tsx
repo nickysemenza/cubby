@@ -1554,6 +1554,44 @@ function PhotoBrandControl({
   );
 }
 
+const PROVEN_BASIS_LABEL = {
+  gtin: "Barcode (GTIN)",
+  exact_variant_id: "Exact identifier",
+  brand_model_color_size: "Brand + Model + Color + Size",
+} as const;
+
+function ProvenBadge({
+  basis,
+}: {
+  basis: keyof typeof PROVEN_BASIS_LABEL | null | undefined;
+}) {
+  return (
+    <Badge variant="positive">
+      {basis ? `Proven · ${PROVEN_BASIS_LABEL[basis]}` : "Proven"}
+    </Badge>
+  );
+}
+
+/** A new-Product draft that keeps everything the photos showed before a proven pre-bind. */
+function observedCreateDraft(
+  proposal: PhotoGroupProposal,
+): Extract<ProductChoice, { kind: "create" }> {
+  const observed = proposal.review?.observedIdentity;
+  return {
+    kind: "create",
+    create: {
+      ...observed,
+      name:
+        observed?.name ??
+        proposal.review?.observedName ??
+        (proposal.product.kind === "existing"
+          ? proposal.product.existing?.name
+          : undefined) ??
+        proposalName(proposal),
+    },
+  };
+}
+
 function ProductChoiceControl({
   proposal,
   saveProduct,
@@ -1577,15 +1615,7 @@ function ProductChoiceControl({
         ]}
         onValueChange={(kind) => {
           if (kind === "create" && product.kind !== "create")
-            void saveProduct({
-              kind: "create",
-              create: {
-                name:
-                  proposal.review?.observedName ??
-                  product.existing?.name ??
-                  "New product",
-              },
-            });
+            void saveProduct(observedCreateDraft(proposal));
         }}
       />
       <EntityReferencePicker
@@ -1711,12 +1741,7 @@ function ProductPanel({
       input: Parameters<typeof photoImport.rejectCandidate.call>[0],
     ) => photoImport.rejectCandidate.call(input),
     onSuccess: async () => {
-      await saveProduct({
-        kind: "create",
-        create: {
-          name: proposal.review?.observedName ?? proposalName(proposal),
-        },
-      });
+      await saveProduct(observedCreateDraft(proposal));
       void invalidateOperationTags(queryClient, ripple.runOnly);
       void invalidateOperationTags(queryClient, ripple.recommendations);
     },
@@ -1818,6 +1843,17 @@ function ProductPanel({
         </>
       ) : (
         <>
+          {proposal.review?.provenMatch &&
+          proposal.review.provenMatch.productId === product.existing?.id ? (
+            <Row gap="xs" align="center" wrap>
+              <ProvenBadge basis={proposal.review.provenMatch.basis} />
+              {proposal.review.provenMatch.matchedIdentifier ? (
+                <Description size="xs">
+                  {proposal.review.provenMatch.matchedIdentifier}
+                </Description>
+              ) : null}
+            </Row>
+          ) : null}
           <FieldCrossChecks
             checks={checks}
             product={currentProduct.data}
@@ -1868,6 +1904,14 @@ function ProductPanel({
               }}
             >
               Not this one…
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={batch.isFetching}
+              onClick={() => void batch.refetch(proposal.groupKey)}
+            >
+              {batch.isFetching ? "Refreshing…" : "Refresh"}
             </Button>
           </Row>
           <ExistingProductChanges
@@ -1984,6 +2028,17 @@ function PhotoProductSuggestions({
         <EmptyState size="inline">No matching existing Products.</EmptyState>
       )}
       {open ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="self-start text-xs"
+          disabled={suggestions.isFetching}
+          onClick={() => void suggestions.refetch(proposal.groupKey)}
+        >
+          {suggestions.isFetching ? "Refreshing…" : "Refresh"}
+        </Button>
+      ) : null}
+      {open ? (
         <RecordList>
           {group?.candidates.map((candidate) => (
             <RecordRow
@@ -1995,8 +2050,10 @@ function PhotoProductSuggestions({
                 />
               }
               trailing={
-                candidate.match.matchedIdentifiers?.length ? (
-                  <Badge variant="positive">Exact identifier</Badge>
+                candidate.proofTier === "proven" ? (
+                  <ProvenBadge basis={candidate.provenBasis} />
+                ) : candidate.match.matchedIdentifiers?.length ? (
+                  <Badge variant="secondary">Identifier match</Badge>
                 ) : null
               }
               actions={

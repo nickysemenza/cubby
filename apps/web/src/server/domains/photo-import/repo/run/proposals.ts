@@ -1,4 +1,4 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type ImageId,
@@ -94,10 +94,14 @@ import {
   photoGroupSteps,
 } from "~/server/domains/photo-import/repo/photo-correctness";
 import {
-  photoBrandEvidence,
-  photoBrandCreateInputFingerprint,
-  photoProductSuggestions,
-} from "~/server/domains/photo-import/repo/run/photo-review-evidence";
+  loadPhotoProductVetoes,
+  preBindProvenPhotoGroup,
+  recordPhotoProductVetoes,
+  stageExistingProductReview,
+  storedPhotoGroupReview,
+  vetoedProductIdsFor,
+} from "~/server/domains/photo-import/repo/run/converge-open-proposals";
+import { photoBrandEvidence } from "~/server/domains/photo-import/repo/run/photo-review-evidence";
 import {
   loadPhotoRun as loadRun,
   loadRunImages,
@@ -115,8 +119,10 @@ import {
 import { getProductCoverImageUrlsByProductIds } from "~/server/domains/product/repo/crud";
 import type { KernelServicesFor } from "~/server/entity-kernel/adapter";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { canonicalJson } from "~/server/lib/canonical-json";
+import {
+  resolveLiveShortcode,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 function normalizeReview(review: PhotoGroupReview | null | undefined) {
   if (!review) return undefined;
@@ -1109,51 +1115,15 @@ async function upsertProposal(
           eq(photoGroupProposal.groupKey, group.groupKey),
         ),
       );
-    const retained =
-      previous?.productId === entry.productId ? previous.review : null;
-    group.review.brandCreateInputFingerprint = group.review.productChanges
-      ?.brandCreate
-      ? retained?.brandCreateInputFingerprint &&
-        retained.productChanges?.brandCreate &&
-        canonicalJson(retained.productChanges.brandCreate) ===
-          canonicalJson(group.review.productChanges.brandCreate)
-        ? retained.brandCreateInputFingerprint
-        : await photoBrandCreateInputFingerprint(
-            txDb,
-            group.product.existingId,
-            group.images.map((image) => image.id),
-          )
-      : undefined;
-    group.review.fieldDecisionRevisions = Object.fromEntries(
-      Object.entries(group.review.productChanges ?? {}).flatMap(
-        ([field, value]) => {
-          if (
-            value === undefined ||
-            field === "brandCreate" ||
-            field === "externalIds"
-          )
-            return [];
-          const same = retained?.fieldSuggestions?.some(
-            (candidate) =>
-              candidate.field === field &&
-              canonicalJson(candidate.value) === canonicalJson(value),
-          );
-          const revision = same
-            ? retained?.fieldDecisionRevisions?.[field]
-            : origin === "member"
-              ? crypto.randomUUID()
-              : undefined;
-          return revision ? [[field, revision]] : [];
-        },
-      ),
-    );
-    group.review.fieldSuggestions = await photoProductSuggestions(txDb, {
+    await stageExistingProductReview(txDb, {
       runId,
       groupKey: group.groupKey,
-      productId: group.product.existingId,
+      productCode: group.product.existingId,
       review: group.review,
-      imageIds: group.images.map((image) => image.id),
-      retained: retained?.fieldSuggestions,
+      imageCodes: group.images.map((image) => image.id),
+      retained:
+        previous?.productId === entry.productId ? previous.review : null,
+      origin,
     });
   }
   const values = {
@@ -1181,28 +1151,13 @@ async function upsertProposal(
         }
       : null,
     inventoryOwnerPartyId: entry.ownerPartyId,
-    review: group.review
-      ? {
-          ...group.review,
-          confirmation: null,
-          productChanges:
-            group.review.productChanges &&
-            "categoryId" in group.review.productChanges
-              ? { ...group.review.productChanges, categoryId: null }
-              : normalizeReview(group.review)?.productChanges,
-        }
-      : null,
+    review: group.review ? storedPhotoGroupReview(group.review) : null,
     evidence: group.evidence ?? null,
     origin,
     conflictProductIds: null,
     lastError: null,
     updatedAt: new Date(),
   };
-  if (
-    values.review?.productChanges &&
-    "brandId" in values.review.productChanges
-  )
-    values.review.productChanges.brandId = null;
   await getDb(txDb)
     .insert(photoGroupProposal)
     .values({ runId, groupKey: group.groupKey, ...values })
@@ -1367,6 +1322,43 @@ async function prefillPhotoGroupBrand(
       brandId: brand,
     };
   }
+}
+
+/**
+ * A member moving a server pre-bound group off its proven Product vetoes that
+ * Product for the group's photo lineage (the same Decision shape as
+ * `rejectPhotoProductCandidate`), so convergence never re-binds it.
+ */
+async function releaseProvenMatch(
+  txDb: Database,
+  run: LoadedRun,
+  group: PhotoGroupProposalGroup,
+  previous: ProposalRow | undefined,
+  lineageImageIds: readonly ImageId[],
+  actor: ActorContext | undefined,
+) {
+  const chosen =
+    group.product.kind === "existing" ? group.product.existingId : null;
+  const previousProven =
+    previous?.state === "proposed" ? previous.review?.provenMatch : null;
+  if (previousProven && chosen !== previousProven.productId) {
+    const productId =
+      previous?.productKind === "existing" && previous.productId
+        ? previous.productId
+        : await resolveLiveShortcode(txDb, previousProven.productId, "product");
+    if (productId && lineageImageIds.length)
+      await recordPhotoProductVetoes(txDb, actor ?? systemActor(), {
+        runId: run.id,
+        imageIds: lineageImageIds,
+        productId,
+        proposalHash: `photo-proven-release:${run.id}:${group.groupKey}:${previousProven.matchedAt}`,
+      });
+  }
+  if (!group.review) return;
+  if (group.review.provenMatch && chosen !== group.review.provenMatch.productId)
+    group.review.provenMatch = null;
+  if (group.product.kind === "create")
+    group.review.observedIdentity = undefined;
 }
 
 /** Called inside the proposal transaction while its Run row is locked. */
@@ -1561,6 +1553,7 @@ export async function proposePhotoGroups(
       ),
     );
     const resolved: ResolvedGroup[] = [];
+    let vetoes: Awaited<ReturnType<typeof loadPhotoProductVetoes>> | undefined;
     for (const group of writable) {
       const rosterCodes = new Set(
         [...group.images, ...(group.skip ?? [])].map((entry) => entry.id),
@@ -1640,8 +1633,30 @@ export async function proposePhotoGroups(
           quantity: 1,
           mode: "create",
         };
-      if (origin !== "member")
+      const lineageImageIds = [...lineage].flatMap(
+        (code) => runImages.byCode.get(code)?.imageId ?? [],
+      );
+      if (origin === "member") {
+        await releaseProvenMatch(
+          txDb,
+          run,
+          group,
+          existingByKey.get(group.groupKey),
+          lineageImageIds,
+          actor,
+        );
+      } else {
         await prefillPhotoGroupBrand(txDb, group, brandEvidence);
+        // Zero-LLM: only a unique proven catalog match pre-binds a new group.
+        if (group.product.kind === "create") {
+          vetoes ??= await loadPhotoProductVetoes(txDb, run.id);
+          await preBindProvenPhotoGroup(
+            txDb,
+            group,
+            vetoedProductIdsFor(vetoes, lineageImageIds),
+          );
+        }
+      }
       resolved.push(await resolveGroup(txDb, run, group, runImages.byCode));
     }
 
@@ -1752,6 +1767,8 @@ export async function chooseExistingProductForPhotoGroup(
   db: Database,
   servicesFor: KernelServicesFor,
   input: { runId: string; groupKey: string; productId: string },
+  /** The member; moving off a proven Product records their veto. */
+  actor?: ActorContext,
 ) {
   const review = await listPhotoGroupProposals(db, input.runId);
   const group = review.proposals.find(
@@ -1812,6 +1829,8 @@ export async function chooseExistingProductForPhotoGroup(
       ],
     },
     "member",
+    undefined,
+    actor,
   );
 }
 
@@ -1833,6 +1852,8 @@ export async function updatePhotoGroupProductDraft(
     materialComposition?: string | null;
     notes?: string | null;
   },
+  /** The member; moving off a proven Product records their veto. */
+  actor?: ActorContext,
 ) {
   const review = await listPhotoGroupProposals(db, input.runId);
   const group = review.proposals.find(
@@ -1909,6 +1930,8 @@ export async function updatePhotoGroupProductDraft(
       ],
     },
     "member",
+    undefined,
+    actor,
   );
 }
 

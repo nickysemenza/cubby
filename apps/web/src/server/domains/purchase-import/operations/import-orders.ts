@@ -114,6 +114,7 @@ import {
   mailSourceTransferReceipt,
 } from "~/server/domains/purchase-import/repo/mail-run-membership";
 import { settleMailRunInReview } from "~/server/domains/purchase-import/repo/mail-run-settlement";
+import { proveOrderLine } from "~/server/domains/purchase-import/repo/order-line-proof";
 import {
   promoteHistoricalAcceptedObservation,
   acceptedSourceExtraction,
@@ -360,11 +361,19 @@ export async function prepareProductCandidates(
   const reviews = await findProductIdentityReviewCandidatesByName(db, titles);
   const database = getDb(db);
   const [sellerVendor] = await database
-    .select({ name: vendor.name })
+    .select({ id: vendor.id, name: vendor.name, aliases: vendor.aliases })
     .from(vendor)
     .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
     .limit(1);
   const sellerVendorName = sellerVendor?.name ?? null;
+  // Zero-LLM proof over the whole live catalog: a proven Product joins the
+  // pool however far the brand pool or the ranked list would truncate it.
+  const seller = sellerVendor
+    ? { ...sellerVendor, issuerSource: source || null }
+    : null;
+  const proofs = new Map<ExtractedPurchaseLine, OrderLineProof>();
+  for (const line of principal)
+    proofs.set(line, await proveOrderLine(db, line, seller));
   const modelTitle = sql<string>`model_group.title`;
   const modelMatches = database
     .select({
@@ -465,6 +474,9 @@ export async function prepareProductCandidates(
         ),
         ...[...reviews.values()].flat().map((hit) => hit.id),
         ...[...modelsByTitle.values()].flat().map((hit) => hit.id),
+        ...[...proofs.values()].flatMap(({ lookup }) =>
+          lookup.matches.map((match) => match.productId),
+        ),
       ].filter((id) => !identityById.has(id)),
     ),
   ];
@@ -506,10 +518,79 @@ export async function prepareProductCandidates(
           sharedModel: modelsByTitle.get(line.title) ?? [],
           brandPool,
           identityById,
+          proof: proofs.get(line)!,
         }),
       ];
     }),
   );
+}
+
+type OrderLineProof = Awaited<ReturnType<typeof proveOrderLine>>;
+
+/** The order line as a convergence identity, with its structured proof inputs. */
+function orderLineConvergenceIdentity(
+  line: ExtractedPurchaseLine,
+  identity: OrderLineProof["identity"],
+  vendorId: VendorId,
+  sellerVendorName: string | null,
+): ProductIdentityInput {
+  return {
+    name: line.title,
+    brandId: identity.brandId,
+    brandName: identity.brandName,
+    sellerVendorId: vendorId,
+    sellerVendorName,
+    model: identity.model,
+    size: identity.size,
+    sizeSystem: identity.sizeSystem,
+    color: identity.color,
+    fit: line.fit,
+    materialComposition: line.materialComposition,
+    verifiedIdentifiers: {
+      gtins: identity.gtins,
+      asins: identity.asins,
+      manufacturerParts: identity.manufacturerParts,
+      issuerSkus: identity.issuerSkus,
+    },
+  };
+}
+
+/** A pooled catalog candidate as a convergence identity. */
+function candidateConvergenceIdentity(candidate: {
+  id: ProductId;
+  shortcode: string;
+  name: string;
+  brandName: string | null;
+  model: string | null;
+  identity: CandidateIdentityRow | undefined;
+}): ProductIdentityInput {
+  const row = candidate.identity;
+  return {
+    id: candidate.id,
+    shortcode: candidate.shortcode,
+    name: row?.name ?? candidate.name,
+    aliases: row?.aliases ?? [],
+    brandId: row?.brandId ?? null,
+    brandName: row?.brandName ?? candidate.brandName,
+    categoryId: row?.categoryId ?? null,
+    model: row?.model ?? candidate.model,
+    size: row?.size ?? null,
+    sizeSystem: row?.sizeSystem ?? null,
+    color: row?.color ?? null,
+    fit: row?.fit ?? null,
+  };
+}
+
+function candidateMatchReason(
+  evaluation: ProductConvergenceEvaluation,
+  modelRanked: boolean,
+  reviewMatch: boolean,
+) {
+  if (evaluation.proofTier === "proven") return CONVERGENCE_AUTO_MATCH_REASON;
+  if (modelRanked) return MODEL_STYLE_MATCH_REASON;
+  if (evaluation.tier === "review_queue")
+    return CONVERGENCE_REVIEW_MATCH_REASON;
+  return reviewMatch ? PRODUCT_IDENTITY_REVIEW_REASON : undefined;
 }
 
 type NameCandidate = NonNullable<
@@ -528,6 +609,7 @@ function rankProductCandidates({
   sharedModel,
   brandPool,
   identityById,
+  proof,
 }: {
   line: ExtractedPurchaseLine;
   vendorId: VendorId;
@@ -540,6 +622,7 @@ function rankProductCandidates({
   sharedModel: readonly Omit<NameCandidate, "brandCode">[];
   brandPool: readonly CandidateIdentityRow[];
   identityById: ReadonlyMap<ProductId, CandidateIdentityRow>;
+  proof: OrderLineProof;
 }) {
   const exact = [
     ...new Map(
@@ -558,16 +641,16 @@ function rankProductCandidates({
   );
   const modelRankedIds = new Set(modelRanked.map(({ id }) => id));
 
-  const incomingIdentity: ProductIdentityInput = {
-    name: line.title,
-    sellerVendorId: vendorId,
+  const { identity, lookup } = proof;
+  const provenById = new Map(
+    lookup.matches.map((match) => [match.productId, match]),
+  );
+  const incomingIdentity = orderLineConvergenceIdentity(
+    line,
+    identity,
+    vendorId,
     sellerVendorName,
-    size: line.size,
-    sizeSystem: line.sizeSystem,
-    color: line.color,
-    fit: line.fit,
-    materialComposition: line.materialComposition,
-  };
+  );
 
   type PoolCandidate = {
     id: ProductId;
@@ -592,6 +675,16 @@ function rankProductCandidates({
       });
     }
   };
+  for (const match of lookup.matches) {
+    const row = identityById.get(match.productId);
+    addToPool({
+      id: match.productId,
+      shortcode: match.shortcode,
+      name: match.name,
+      brandName: row?.brandName ?? null,
+      model: row?.model ?? null,
+    });
+  }
   for (const hit of exact) addToPool(hit);
   for (const hit of modelRanked) addToPool(hit);
   for (const hit of review) addToPool(hit);
@@ -612,26 +705,17 @@ function rankProductCandidates({
     const exactName = exactNameIds.has(candidate.id);
     const isModelRanked = modelRankedIds.has(candidate.id);
     const isReview = reviewIds.has(candidate.id);
-    const identity = candidate.identity;
+    const candidateIdentity = candidate.identity;
+    const proven = provenById.get(candidate.id);
     const evaluation = evaluateProductIdentityConvergence(
       incomingIdentity,
+      candidateConvergenceIdentity(candidate),
       {
-        id: candidate.id,
-        shortcode: candidate.shortcode,
-        name: identity?.name ?? candidate.name,
-        aliases: identity?.aliases ?? [],
-        brandId: identity?.brandId ?? null,
-        brandName: identity?.brandName ?? candidate.brandName,
-        categoryId: identity?.categoryId ?? null,
-        model: identity?.model ?? candidate.model,
-        size: identity?.size ?? null,
-        sizeSystem: identity?.sizeSystem ?? null,
-        color: identity?.color ?? null,
-        fit: identity?.fit ?? null,
-      },
-      {
+        // A shared identifier token only ranks; proof comes from `proven`.
         exactIdentifierMatch: exactIdentifier,
         exactNameMatch: exactName,
+        provenBasis: proven?.basis ?? null,
+        provenIdentifier: proven?.matchedIdentifier ?? null,
       },
     );
     const legacyOverlap =
@@ -649,17 +733,18 @@ function rankProductCandidates({
             line.title.toLowerCase().includes(candidate.brandName.toLowerCase())
               ? candidate.brandName
               : null,
-          brandId: identity?.brandId === vendorId ? vendorId : null,
+          brandId: candidateIdentity?.brandId === vendorId ? vendorId : null,
         },
         {
           name: candidate.name,
           brandName: candidate.brandName,
-          brandId: identity?.brandId ?? null,
+          brandId: candidateIdentity?.brandId ?? null,
           model: candidate.model,
-          aliases: identity?.aliases,
+          aliases: candidateIdentity?.aliases,
         },
       ).relevant;
     const include =
+      Boolean(proven) ||
       exactIdentifier ||
       exactName ||
       isModelRanked ||
@@ -679,6 +764,7 @@ function rankProductCandidates({
   }
 
   const tierPriority = (entry: (typeof scored)[number]) => {
+    if (entry.evaluation.proofTier === "proven") return 6;
     if (entry.exactIdentifier) return 5;
     if (entry.evaluation.tier === "auto_merge") return 4;
     if (entry.exactName) return 3;
@@ -687,42 +773,50 @@ function rankProductCandidates({
     return 0;
   };
 
-  return scored
-    .sort(
-      (a, b) =>
-        tierPriority(b) - tierPriority(a) ||
-        b.evaluation.score - a.evaluation.score ||
-        a.candidate.shortcode.localeCompare(b.candidate.shortcode),
-    )
-    .slice(0, 20)
-    .map(
-      ({
-        candidate,
-        evaluation,
-        exactIdentifier,
-        exactName,
-        modelRanked: isModelRanked,
-        reviewMatch,
-      }) => ({
-        productId: candidate.shortcode,
-        name: candidate.name,
-        brandName: candidate.brandName,
-        model: candidate.model,
-        exactIdentifierMatch: exactIdentifier,
-        exactNameMatch: exactName,
-        matchReason: isModelRanked
-          ? MODEL_STYLE_MATCH_REASON
-          : evaluation.tier === "auto_merge" && !exactIdentifier && !exactName
-            ? CONVERGENCE_AUTO_MATCH_REASON
-            : evaluation.tier === "review_queue"
-              ? CONVERGENCE_REVIEW_MATCH_REASON
-              : reviewMatch
-                ? PRODUCT_IDENTITY_REVIEW_REASON
-                : undefined,
-        convergenceTier:
-          evaluation.tier !== "none" ? evaluation.tier : undefined,
-      }),
-    );
+  return (
+    scored
+      .sort(
+        (a, b) =>
+          tierPriority(b) - tierPriority(a) ||
+          b.evaluation.score - a.evaluation.score ||
+          a.candidate.shortcode.localeCompare(b.candidate.shortcode),
+      )
+      // Proven candidates sort first and are never truncated.
+      .slice(
+        0,
+        Math.max(
+          20,
+          scored.filter(({ evaluation }) => evaluation.proofTier === "proven")
+            .length,
+        ),
+      )
+      .map(
+        ({
+          candidate,
+          evaluation,
+          exactIdentifier,
+          exactName,
+          modelRanked: isModelRanked,
+          reviewMatch,
+        }) => ({
+          productId: candidate.shortcode,
+          name: candidate.name,
+          brandName: candidate.brandName,
+          model: candidate.model,
+          exactIdentifierMatch: exactIdentifier,
+          exactNameMatch: exactName,
+          matchReason: candidateMatchReason(
+            evaluation,
+            isModelRanked,
+            reviewMatch,
+          ),
+          convergenceTier:
+            evaluation.tier !== "none" ? evaluation.tier : undefined,
+          proofTier: evaluation.proofTier,
+          provenBasis: evaluation.provenBasis,
+        }),
+      )
+  );
 }
 
 type PreparedLineChoice = CommitPurchaseImportInput["resolutions"][number];
@@ -737,13 +831,43 @@ function stableMerchandiseIdentity(line: ExtractedPurchaseLine) {
   return lineExternalIdentity(line, "");
 }
 
+/** A goods line without a stable merchandise key: it binds only on unique proof. */
+function provableMerchandiseLine(line: ExtractedPurchaseLine) {
+  return (
+    line.lineKind === "principal" &&
+    (line.amount === null || line.amount >= 0) &&
+    (line.costType === "materials" ||
+      line.costType === "tools" ||
+      (line.costType === undefined &&
+        Boolean(line.sku || line.productUrl || line.imageUrl)))
+  );
+}
+
+/**
+ * The resolution Cubby may take without a member. Only a unique `proven`
+ * candidate binds (weaker inferred/candidate rivals do not block it). A
+ * keyed line mints `new` only when nothing proven or reviewable exists; a
+ * SKU-less line never mints, so an unproven line waits for review.
+ */
 function automaticProductChoice(
   line: ExtractedPurchaseLine,
   candidates: ReturnType<typeof rankProductCandidates>,
   lines: readonly ExtractedPurchaseLine[],
 ): PreparedLineChoice["resolution"] | null {
+  const proven = candidates.filter(
+    (candidate) =>
+      candidate.proofTier === "proven" &&
+      candidate.convergenceTier !== "distinct_variant",
+  );
+  const provenChoice =
+    proven.length === 1
+      ? {
+          kind: "existing" as const,
+          productId: parseShortcodeFor("product", proven[0]!.productId),
+        }
+      : null;
   const identity = stableMerchandiseIdentity(line);
-  if (!identity) return null;
+  if (!identity) return provableMerchandiseLine(line) ? provenChoice : null;
   const title = line.title.toLowerCase();
   // Repeated lines can share a binding only when both their item key and
   // their description agree. Same title with different keys needs review.
@@ -760,32 +884,18 @@ function automaticProductChoice(
     })
   )
     return null;
-  if (!candidates.length) return { kind: "new" };
-  const autoBindCandidates = candidates.filter(
-    (candidate) =>
-      candidate.convergenceTier !== "distinct_variant" &&
-      ((candidate.exactIdentifierMatch && candidate.exactNameMatch) ||
-        candidate.convergenceTier === "auto_merge"),
-  );
+  if (provenChoice) return provenChoice;
+  if (proven.length > 1) return null;
   const reviewCandidates = candidates.filter(
     (candidate) =>
-      !autoBindCandidates.includes(candidate) &&
-      (candidate.convergenceTier === "review_queue" ||
-        candidate.exactIdentifierMatch ||
-        candidate.exactNameMatch ||
-        Boolean(candidate.matchReason) ||
-        candidate.convergenceTier === undefined),
+      candidate.convergenceTier === "review_queue" ||
+      candidate.proofTier === "inferred" ||
+      candidate.exactIdentifierMatch ||
+      candidate.exactNameMatch ||
+      Boolean(candidate.matchReason) ||
+      candidate.convergenceTier === undefined,
   );
-  if (autoBindCandidates.length === 1 && reviewCandidates.length === 0) {
-    return {
-      kind: "existing",
-      productId: parseShortcodeFor("product", autoBindCandidates[0]!.productId),
-    };
-  }
-  if (autoBindCandidates.length === 0 && reviewCandidates.length === 0) {
-    return { kind: "new" };
-  }
-  return null;
+  return reviewCandidates.length === 0 ? { kind: "new" } : null;
 }
 
 async function priorOrderCaptures(
@@ -1133,30 +1243,27 @@ export async function bookConnectedOrder(
   const resolutions = lines.flatMap((line, index) => {
     if (order.extraction.candidate?.lines[index]?.lineKind !== "principal")
       return [];
-    const exact = line.candidates.filter((hit) => hit.exactIdentifierMatch);
-    const autoMerge = line.candidates.filter(
-      (hit) => hit.convergenceTier === "auto_merge",
-    );
-    const strong = line.candidates.filter(
+    // Only a unique proven match binds; a bare shared identifier or a fuzzy
+    // match is review evidence, and a keyed line mints only with no rival.
+    const proven = line.candidates.filter((hit) => hit.proofTier === "proven");
+    const rivals = line.candidates.filter(
       (hit) =>
-        hit.exactNameMatch ||
-        hit.convergenceTier === "review_queue" ||
-        (Boolean(hit.matchReason) && hit.convergenceTier !== "auto_merge"),
+        hit.proofTier !== "proven" &&
+        (hit.exactIdentifierMatch ||
+          hit.exactNameMatch ||
+          hit.convergenceTier === "review_queue" ||
+          hit.proofTier === "inferred" ||
+          Boolean(hit.matchReason)),
     );
     const resolution =
-      exact.length === 1
-        ? { kind: "existing" as const, productId: exact[0]!.productId }
-        : exact.length === 0 && autoMerge.length === 1 && strong.length === 0
-          ? { kind: "existing" as const, productId: autoMerge[0]!.productId }
-          : exact.length > 1 ||
-              autoMerge.length > 1 ||
-              strong.length > 0 ||
-              !line.identifiers.sku
-            ? {
-                kind: "unresolved" as const,
-                reason: "Shop did not establish a unique catalog match.",
-              }
-            : { kind: "new" as const };
+      proven.length === 1
+        ? { kind: "existing" as const, productId: proven[0]!.productId }
+        : proven.length > 1 || rivals.length > 0 || !line.identifiers.sku
+          ? {
+              kind: "unresolved" as const,
+              reason: "Shop did not establish a unique proven catalog match.",
+            }
+          : { kind: "new" as const };
     return [
       {
         stableOrderId: order.stableOrderId,
@@ -1428,7 +1535,8 @@ async function prepareInRun(
             orderId: candidate.orderId,
           });
           const previous = preparedCandidateLines.some(
-            stableMerchandiseIdentity,
+            (line) =>
+              stableMerchandiseIdentity(line) || provableMerchandiseLine(line),
           )
             ? await priorOrderCaptures(transactionDb, scope.ledgerPartyId, [
                 orderKey,
@@ -2340,7 +2448,10 @@ async function commitInRun(
                     productVendorId,
                     omitted.flatMap(({ line }) => {
                       const key = stableMerchandiseIdentity(line);
-                      return key && !reviewedKeys.has(key) ? [line] : [];
+                      // A SKU-less goods line resolves only on unique live proof.
+                      if (!key)
+                        return provableMerchandiseLine(line) ? [line] : [];
+                      return reviewedKeys.has(key) ? [] : [line];
                     }),
                   )
                 : new Map<

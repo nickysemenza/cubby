@@ -3,6 +3,7 @@ import { testEntityId } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vitest";
 
 import {
+  distinctRecordedModels,
   findMergeComponentCycle,
   planProductComponentMerge,
   planUnitMappingFold,
@@ -311,5 +312,19 @@ describe("planUnitMappingFold", () => {
     expect(plan.absorbed).toHaveLength(1);
     expect(plan.absorbed[0]?.row.id).toBe("second");
     expect(plan.absorbed[0]?.redundant).toBe(false);
+  });
+});
+
+describe("distinctRecordedModels", () => {
+  it("treats punctuation and case variants as one model", () => {
+    expect(distinctRecordedModels(["A-1234", "a1234", null, "A 1234"])).toEqual(
+      [],
+    );
+  });
+
+  it("reports genuinely different models with their first spelling", () => {
+    expect(
+      distinctRecordedModels(["RIDGE-AR", "ridge ar", "RIDGE-LT"]),
+    ).toEqual(["RIDGE-AR", "RIDGE-LT"]);
   });
 });

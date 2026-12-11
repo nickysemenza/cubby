@@ -1,12 +1,18 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ProductId,
+  type VendorShortcode,
+} from "@cubby/schemas/identifiers";
 import {
   type ExtractedPurchaseLine,
   type ImportWriterInput,
   type CommitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, or, sql, desc } from "drizzle-orm";
+import { and, eq, ne, or, sql, desc } from "drizzle-orm";
 
+import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { expenseCostDollarsSql } from "~/server/db/computed/expense-aggregate-sql";
 import {
@@ -25,7 +31,9 @@ import {
   ledgerSourceClaim,
   product,
   sourceOrderObservation,
+  vendor,
 } from "~/server/db/schema";
+import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import {
   createProvenProduct,
   updateProduct,
@@ -47,6 +55,11 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/server/domains/product/repo/product-identifier-source";
+import {
+  extractOrderLineStructuredIdentity,
+  type OrderLineStructuredIdentity,
+  type SellerVendorRef,
+} from "~/server/domains/product/repo/proven-identity";
 import { planLineMatch } from "~/server/domains/purchase-money/policy/accepted-source";
 import { type ExistingExpenseSnapshot } from "~/server/domains/purchase-money/policy/import-lines";
 import { importLineWritePolicy } from "~/server/domains/purchase-money/policy/import-plan";
@@ -67,6 +80,7 @@ import {
   learnPurchaseProductExternalId,
   PurchaseProductExternalIdCollisionError,
 } from "./external-id-learning";
+import { loadSellerVendor, proveOrderLine } from "./order-line-proof";
 import { reconsiderRetainedImportProductsAfterCommit } from "./retained-product-reconsideration-runner";
 
 export async function existingExpenses(
@@ -285,6 +299,124 @@ export function missingApparelFieldsPatch(
   return patch;
 }
 
+const IDENTITY_FIELD_KEYS = [
+  "brandId",
+  "model",
+  ...APPAREL_FIELD_KEYS,
+] as const;
+type IdentityFieldKey = (typeof IDENTITY_FIELD_KEYS)[number];
+type ProductIdentityFields = Partial<Record<IdentityFieldKey, string | null>>;
+type ProductIdentityPatch = Partial<Record<IdentityFieldKey, string>>;
+
+const ALPHA_SIZES = new Set([
+  "xxs",
+  "xs",
+  "s",
+  "m",
+  "l",
+  "xl",
+  "xxl",
+  "xxxl",
+  "os",
+]);
+const titleCaseWords = (value: string) =>
+  value.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
+/** A title-derived size reads as a size: `M`, `XL`, `9.5`, `32x30`. */
+const formatTitleSize = (size: string) =>
+  ALPHA_SIZES.has(size) ? size.toUpperCase() : size;
+/** A title-derived size system reads as a label: `US`, `EU`, `Alpha`. */
+const formatTitleSizeSystem = (system: string) =>
+  system.length <= 2 ? system.toUpperCase() : titleCaseWords(system);
+
+/**
+ * The Product fields an order line states: explicit line fields verbatim;
+ * title-derived color and size only when the line reads as a variant (it
+ * carries a model or an explicit apparel field), formatted for display.
+ */
+export function orderLineProductFields(
+  line: ExtractedPurchaseLine,
+  identity: OrderLineStructuredIdentity,
+): ProductIdentityPatch {
+  const explicit = extractApparelFields(line);
+  const variantLine =
+    Boolean(identity.model) || Object.keys(explicit).length > 0;
+  const fields: ProductIdentityPatch = { ...explicit };
+  if (identity.brandId) fields.brandId = identity.brandId;
+  const model = identity.model?.trim();
+  if (model) fields.model = model;
+  if (variantLine && !fields.color && identity.color)
+    fields.color = titleCaseWords(identity.color);
+  if (variantLine && !fields.size && identity.size) {
+    fields.size = formatTitleSize(identity.size);
+    if (!fields.sizeSystem && identity.sizeSystem)
+      fields.sizeSystem = formatTitleSizeSystem(identity.sizeSystem);
+  }
+  return fields;
+}
+
+/** Only the identity fields the Product lacks; recorded values always win. */
+function missingIdentityFieldsPatch(
+  existing: ProductIdentityFields,
+  incoming: ProductIdentityPatch,
+): ProductIdentityPatch {
+  const patch: ProductIdentityPatch = {};
+  for (const key of IDENTITY_FIELD_KEYS) {
+    const next = incoming[key]?.trim();
+    if (!existing[key]?.trim() && next) patch[key] = next;
+  }
+  return patch;
+}
+
+/**
+ * The Brand reference a Product named `name` may take: null when the Vendor
+ * is gone or another live Product already holds `(name, brandId)`, which
+ * would violate `Product_name_brandId_key` and abort the money commit.
+ */
+async function writableBrand(
+  tx: DrizzleTransaction,
+  name: string,
+  brandId: string,
+  exceptProductId?: ProductId,
+): Promise<VendorShortcode | null> {
+  const id = parseEntityId("vendor", brandId);
+  const [brand] = await tx
+    .select({ shortcode: vendor.shortcode })
+    .from(vendor)
+    .where(and(eq(vendor.id, id), notDeleted(vendor)))
+    .limit(1);
+  if (!brand) return null;
+  const [peer] = await tx
+    .select({ id: product.id })
+    .from(product)
+    .where(
+      and(
+        notDeleted(product),
+        eq(product.name, name),
+        eq(product.brandId, id),
+        exceptProductId ? ne(product.id, exceptProductId) : undefined,
+      ),
+    )
+    .limit(1);
+  return peer ? null : parseShortcodeFor("vendor", brand.shortcode);
+}
+
+const identityColumns = {
+  shortcode: product.shortcode,
+  name: product.name,
+  brandId: product.brandId,
+  model: product.model,
+  size: product.size,
+  sizeSystem: product.sizeSystem,
+  color: product.color,
+  fit: product.fit,
+  materialComposition: product.materialComposition,
+};
+
+/** A resolver decision; `provenMatch` says live proof already bound this line. */
+export type ResolverDecision = LineIdentityDecision & {
+  provenMatch?: boolean;
+};
+
 /**
  * Resolves each line's Product in line order, as a per-line resolve would,
  * from reads batched across the lines in `requests`. A line whose SKU an
@@ -299,9 +431,13 @@ export function lineProductResolver(
   vendorId: string,
   requests: readonly {
     line: ExtractedPurchaseLine;
-    decision: LineIdentityDecision;
+    decision: ResolverDecision;
   }[],
-  options: { actor: ActorContext },
+  options: {
+    actor: ActorContext;
+    /** False when the commit only observes: bound Products stay untouched. */
+    backfillIdentity?: boolean;
+  },
 ) {
   const resolving = requests.filter(
     ({ decision }) =>
@@ -315,7 +451,11 @@ export function lineProductResolver(
   const sources = new Map<ExtractedPurchaseLine, string>();
   const guards = new Map<ExtractedPurchaseLine, IdentityGuardFacts>();
   let liveReviewed = new Map<string, string>();
-  const liveApparel = new Map<string, ProductApparelFields>();
+  const liveIdentity = new Map<
+    string,
+    ProductIdentityFields & { name: string }
+  >();
+  let seller: Promise<SellerVendorRef | null> | null = null;
   let started = false;
   let registered = false;
   const byIdentity = new Map<string, string>();
@@ -355,15 +495,7 @@ export function lineProductResolver(
     });
     if (reviewed.length) {
       const rows = await tx
-        .select({
-          id: product.id,
-          shortcode: product.shortcode,
-          size: product.size,
-          sizeSystem: product.sizeSystem,
-          color: product.color,
-          fit: product.fit,
-          materialComposition: product.materialComposition,
-        })
+        .select({ ...identityColumns, id: product.id })
         .from(product)
         .where(
           and(
@@ -372,15 +504,8 @@ export function lineProductResolver(
           ),
         );
       liveReviewed = new Map(rows.map((row) => [row.id, row.shortcode]));
-      for (const row of rows) {
-        liveApparel.set(row.id, {
-          size: row.size,
-          sizeSystem: row.sizeSystem,
-          color: row.color,
-          fit: row.fit,
-          materialComposition: row.materialComposition,
-        });
-      }
+      for (const { id, shortcode: _shortcode, ...fields } of rows)
+        liveIdentity.set(id, fields);
     }
     const plain = creating.filter((line) => !lineIdentifiers(line).length);
     for (const [line, facts] of await loadOrderProductProof(
@@ -390,38 +515,83 @@ export function lineProductResolver(
       guards.set(line, facts);
   };
 
-  const fillMissingApparel = async (
+  const sellerFor = async (source: string): Promise<SellerVendorRef | null> => {
+    seller ??= loadSellerVendor(databaseForTransaction(tx), vendorId);
+    const loaded = await seller;
+    return loaded ? { ...loaded, issuerSource: source || null } : null;
+  };
+  const identityOf = async (line: ExtractedPurchaseLine, source: string) =>
+    extractOrderLineStructuredIdentity(
+      databaseForTransaction(tx),
+      line,
+      await sellerFor(source),
+    );
+
+  /** Live proof (zero LLM) that this line is exactly `productId`. */
+  const provenBinds = async (
     productId: ProductId,
     line: ExtractedPurchaseLine,
+    source: string,
   ) => {
-    const incoming = extractApparelFields(line);
+    const { lookup } = await proveOrderLine(
+      databaseForTransaction(tx),
+      line,
+      await sellerFor(source),
+    );
+    return lookup.status === "unique" && lookup.winner?.productId === productId;
+  };
+
+  /**
+   * Backfill only the identity fields the bound Product lacks. A field a
+   * person set or cleared stays theirs, and a Brand another live Product
+   * already pairs with this name is skipped rather than aborting the commit.
+   */
+  const fillMissingIdentityFields = async (
+    productId: ProductId,
+    line: ExtractedPurchaseLine,
+    source: string,
+  ) => {
+    if (options.backfillIdentity === false) return;
+    const incoming = orderLineProductFields(
+      line,
+      await identityOf(line, source),
+    );
     if (!Object.keys(incoming).length) return;
-    let current = liveApparel.get(productId);
+    let current = liveIdentity.get(productId);
     if (!current) {
       const [row] = await tx
-        .select({
-          size: product.size,
-          sizeSystem: product.sizeSystem,
-          color: product.color,
-          fit: product.fit,
-          materialComposition: product.materialComposition,
-        })
+        .select(identityColumns)
         .from(product)
         .where(and(eq(product.id, productId), notDeleted(product)));
       if (!row) return;
-      current = row;
-      liveApparel.set(productId, current);
+      const { shortcode: _shortcode, ...fields } = row;
+      current = fields;
+      liveIdentity.set(productId, current);
     }
-    const patch = missingApparelFieldsPatch(current, incoming);
+    const patch = missingIdentityFieldsPatch(current, incoming);
+    const keys = IDENTITY_FIELD_KEYS.filter((key) => key in patch);
+    if (!keys.length) return;
+    const held = await assignmentsInForce(
+      databaseForTransaction(tx),
+      "product",
+      productId,
+      keys,
+    );
+    for (const key of keys) if (held.has(key)) delete patch[key];
+    const { brandId: patchBrandId, ...columns } = patch;
+    const brand = patchBrandId
+      ? await writableBrand(tx, current.name, patchBrandId, productId)
+      : null;
+    if (!brand) delete patch.brandId;
     if (!Object.keys(patch).length) return;
     await updateProduct(
       databaseForTransaction(tx),
       productId,
-      patch,
+      { ...columns, ...(brand ? { brandId: brand } : {}) },
       options.actor,
       (_tx, row) => Promise.resolve(row),
     );
-    liveApparel.set(productId, { ...current, ...patch });
+    liveIdentity.set(productId, { ...current, ...patch });
   };
 
   // The issuer registers at the first line that needs it; the rest read the
@@ -493,6 +663,7 @@ export function lineProductResolver(
     source: string,
     automatic: boolean,
     reviewedExisting?: LineIdentityDecision["reviewedExisting"],
+    provenMatch?: boolean,
   ) => {
     const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
@@ -508,6 +679,9 @@ export function lineProductResolver(
       productId,
     );
     const identified = await checkExactOwners(productId, line, source);
+    // A reviewed binding teaches an unclaimed identifier only when evidence
+    // backs it: a retained match, an owned identifier, the exact name, or a
+    // live proven brand + model + color + size (or GTIN) match.
     if (
       reviewedExisting &&
       !reviewedExisting.retainedMatch &&
@@ -515,7 +689,8 @@ export function lineProductResolver(
       identifiers.some((identifier) => !owners.has(learnedKey(identifier))) &&
       !(await findExactProductNameMatchesByName(tx, [line.title]))
         .get(line.title)
-        ?.some((match) => match.id === productId)
+        ?.some((match) => match.id === productId) &&
+      !(provenMatch ?? (await provenBinds(productId, line, source)))
     )
       return;
     for (const identifier of identifiers) {
@@ -555,7 +730,7 @@ export function lineProductResolver(
   return {
     async resolve(
       line: ExtractedPurchaseLine,
-      decision: LineIdentityDecision,
+      decision: ResolverDecision,
       onCreated?: (productId: ProductId) => void,
     ): Promise<ProductId | null> {
       // A line decided to carry no Product (expense-only, or coarse-only)
@@ -575,7 +750,7 @@ export function lineProductResolver(
       if (!decision.productId && resolvedEarlier) {
         const id = parseEntityId("product", resolvedEarlier);
         await checkExactOwners(id, line, source, guards.get(line)?.owners);
-        await fillMissingApparel(id, line);
+        await fillMissingIdentityFields(id, line, source);
         return id;
       }
       if (decision.productId) {
@@ -583,25 +758,13 @@ export function lineProductResolver(
         let shortcode = liveReviewed.get(reviewedId);
         if (!shortcode) {
           const [row] = await tx
-            .select({
-              shortcode: product.shortcode,
-              size: product.size,
-              sizeSystem: product.sizeSystem,
-              color: product.color,
-              fit: product.fit,
-              materialComposition: product.materialComposition,
-            })
+            .select(identityColumns)
             .from(product)
             .where(and(eq(product.id, reviewedId), notDeleted(product)));
           shortcode = row?.shortcode;
           if (row) {
-            liveApparel.set(reviewedId, {
-              size: row.size,
-              sizeSystem: row.sizeSystem,
-              color: row.color,
-              fit: row.fit,
-              materialComposition: row.materialComposition,
-            });
+            const { shortcode: _shortcode, ...fields } = row;
+            liveIdentity.set(reviewedId, fields);
           }
         }
         if (!shortcode)
@@ -618,8 +781,9 @@ export function lineProductResolver(
           source,
           decision.automatic ?? false,
           decision.reviewedExisting,
+          decision.provenMatch,
         );
-        await fillMissingApparel(reviewedId, line);
+        await fillMissingIdentityFields(reviewedId, line, source);
         if (externalIdentity) byIdentity.set(externalIdentity, reviewedId);
         return reviewedId;
       }
@@ -629,7 +793,7 @@ export function lineProductResolver(
       if (createdEarlier) {
         const id = parseEntityId("product", createdEarlier);
         await checkExactOwners(id, line, source, guards.get(line)?.owners);
-        await fillMissingApparel(id, line);
+        await fillMissingIdentityFields(id, line, source);
         return id;
       }
       let facts = guards.get(line);
@@ -646,14 +810,20 @@ export function lineProductResolver(
         seenSlots.add(slot);
         return { ...identifier, isPrimary, url: line.productUrl };
       });
-      const apparelFields = extractApparelFields(line);
+      const { brandId: lineBrandId, ...identityFields }: ProductIdentityPatch =
+        orderLineProductFields(line, await identityOf(line, source));
+      // A peer already holding (name, Brand) keeps this Product unbranded
+      // rather than aborting the money commit on Product_name_brandId_key.
+      const brand = lineBrandId
+        ? await writableBrand(tx, line.title, lineBrandId)
+        : null;
       const created = await createProvenProduct(
         tx,
         {
           name: line.title,
-          brandId: null,
+          brandId: brand,
           externalIds,
-          ...apparelFields,
+          ...identityFields,
           notes:
             decision.distinctFrom
               ?.map(({ url, quote }) => [quote, url].filter(Boolean).join("\n"))
@@ -668,7 +838,11 @@ export function lineProductResolver(
         },
         options.actor,
       );
-      liveApparel.set(created.id, apparelFields);
+      liveIdentity.set(created.id, {
+        ...identityFields,
+        brandId: created.brandId,
+        name: line.title,
+      });
       onCreated?.(created.id);
       shortcodes.set(created.id, created.shortcode);
       for (const identifier of externalIds) {
@@ -742,6 +916,18 @@ export function lineProductResolver(
           if (row.automatic) throw error;
         }
       }
+      const learnedProducts = [
+        ...new Set(
+          rows
+            .filter((row) => written.has(learnedKey(row)))
+            .map(({ productId }) => productId),
+        ),
+      ];
+      if (learnedProducts.length)
+        await convergeOpenPhotoProposalsForProductsAfterCommit(
+          tx,
+          learnedProducts,
+        );
       const skus = rows
         .filter(
           (row) => row.kind === "retailer_sku" && written.has(learnedKey(row)),
@@ -952,7 +1138,11 @@ export async function resolvePreparedImportProducts(
         },
       });
     }
-    const resolver = lineProductResolver(tx, vendorId, requests, { actor });
+    // A conflicting capture is only observed, so it backfills nothing.
+    const resolver = lineProductResolver(tx, vendorId, requests, {
+      actor,
+      backfillIdentity: createAllowed,
+    });
     const products = new Map<number, ProductId>();
     const createdProductIds: ProductId[] = [];
     for (const request of requests) {

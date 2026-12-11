@@ -150,6 +150,7 @@ import {
   loadLocationAncestorsWithIds,
   locationBreadcrumb,
 } from "~/server/domains/location/repo/tree";
+import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import { categoryFeatureInSql } from "~/server/domains/product-category/repo/category-feature";
 import {
   resolveProductCategory,
@@ -1691,10 +1692,12 @@ export async function createProvenProduct(
       newProduct.color ||
       newProduct.brandId,
     );
-  if (hasIdentitySignal)
+  if (hasIdentitySignal) {
     await reconsiderRetainedImportProductsForProductsAfterCommit(tx, actor, [
       newProduct.id,
     ]);
+    await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [newProduct.id]);
+  }
 
   if (pendingImageIds && pendingImageIds.length > 0) {
     // `pendingImageIds` are public `IMG-` codes; both the join-table write
@@ -2170,6 +2173,17 @@ export async function updateProduct<TOutput>(
             [updated.id],
           );
       }
+      // Open photo proposals pre-bound to this Product stage only the fields
+      // it lacks, so any identity or missing-only field change re-stages them.
+      if (
+        identifiersRequested ||
+        changedIdentityFields ||
+        data.materialComposition !== undefined ||
+        data.categoryId !== undefined
+      )
+        await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [
+          updated.id,
+        ]);
       await recordChange(tx, { kind: "source", categories: ["product"] });
 
       if (readOutput) return readOutput(tx, updated);

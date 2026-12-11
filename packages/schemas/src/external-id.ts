@@ -169,6 +169,34 @@ export const comparableModel = (model: string | null | undefined) => {
   return key.length >= 3 && /\d/u.test(key) ? key : null;
 };
 
+/**
+ * How strongly a Product match is proven. Only `proven` may bind or merge
+ * without a member: `inferred` is a strong fuzzy/visual/partial-variant match,
+ * `candidate` a plausible review suggestion, `none` no plausible match.
+ */
+export const productIdentityProofTier = z.enum([
+  "proven",
+  "inferred",
+  "candidate",
+  "none",
+]);
+export type ProductIdentityProofTier = z.infer<typeof productIdentityProofTier>;
+
+/**
+ * The deterministic evidence that proved a Product match: a shared verified
+ * GTIN-14, a shared exact variant identifier (ASIN, manufacturer part, or a
+ * corroborated issuer SKU), or the same Brand with the same normalized model,
+ * color and size on both sides.
+ */
+export const productIdentityProvenBasis = z.enum([
+  "gtin",
+  "exact_variant_id",
+  "brand_model_color_size",
+]);
+export type ProductIdentityProvenBasis = z.infer<
+  typeof productIdentityProvenBasis
+>;
+
 export const GTIN_SOURCE = "gtin";
 
 export const GTIN_KIND = "gtin_14" satisfies ExternalIdKind;

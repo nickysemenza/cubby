@@ -2,18 +2,21 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vitest";
 
 import {
+  CONVERGENCE_INFERRED_MATCH_REASON,
   CONVERGENCE_VISUAL_AUTO_THRESHOLD,
-  compareNormalizedColor,
-  compareNormalizedSize,
   decideProductConvergence,
   evaluateProductIdentityConvergence,
-  extractColorFromText,
-  extractSizeFromText,
   findDuplicatePairsFromCatalog,
-  normalizeColorValue,
-  normalizeSizeValue,
   type CatalogConvergenceProduct,
 } from "./product-identity-convergence";
+import {
+  compareNormalizedColor,
+  compareNormalizedSize,
+  extractColorFromText,
+  extractSizeFromText,
+  normalizeColorValue,
+  normalizeSizeValue,
+} from "./proven-identity";
 
 const BRAND_RUNNER = parseEntityId(
   "vendor",
@@ -125,8 +128,11 @@ describe("product identity color & size normalization", () => {
   });
 });
 
+// Synthetic check-digit-valid barcode (GTIN-14 of UPC 036000291452).
+const GTIN_A = "00036000291452";
+
 describe("symmetric ProductIdentity convergence", () => {
-  it("auto-merges reordered collaboration titles symmetrically across photo-first and purchase-second", () => {
+  it("ranks reordered collaboration titles as inferred review candidates symmetrically", () => {
     const photoProduct = {
       name: "VeloSport x Maison Atelier Lunar Shoe",
       brandId: BRAND_RUNNER,
@@ -149,8 +155,10 @@ describe("symmetric ProductIdentity convergence", () => {
       photoProduct,
     );
 
-    expect(forward.tier).toBe("auto_merge");
-    expect(reverse.tier).toBe("auto_merge");
+    expect(forward.tier).toBe("review_queue");
+    expect(reverse.tier).toBe("review_queue");
+    expect(forward.proofTier).toBe("inferred");
+    expect(forward.provenBasis).toBeNull();
     expect(forward.brandMatch).toBe(true);
     expect(forward.categoryMatch).toBe(true);
     expect(forward.distinctiveJaccard).toBe(1);
@@ -158,7 +166,7 @@ describe("symmetric ProductIdentity convergence", () => {
     expect(forward.score).toBe(reverse.score);
   });
 
-  it("converges photo-first Product with a purchase line bought from a multi-brand retailer when brand appears in title", () => {
+  it("reviews (never auto-binds) a multi-brand retailer line whose title names the photo Product's brand", () => {
     const photoProduct = makeCatalogProduct({
       shortcode: "PRD-A1B2",
       name: "VeloSport x Maison Atelier Lunar Shoe",
@@ -181,12 +189,15 @@ describe("symmetric ProductIdentity convergence", () => {
       { candidate: photoProduct },
     ]);
 
-    expect(decision.decision).toBe("auto_bind");
-    if (decision.decision !== "auto_bind")
-      throw new Error("Expected auto_bind");
-    expect(decision.target.candidate.shortcode).toBe("PRD-A1B2");
-    expect(decision.target.evaluation.brandMentionMatch).toBe(true);
-    expect(decision.target.evaluation.categoryCompatible).toBe(true);
+    expect(decision.decision).toBe("review_queue");
+    if (decision.decision !== "review_queue")
+      throw new Error("Expected review_queue");
+    expect(decision.reason).toBe(CONVERGENCE_INFERRED_MATCH_REASON);
+    const [top] = decision.candidates;
+    expect(top?.candidate.shortcode).toBe("PRD-A1B2");
+    expect(top?.evaluation.proofTier).toBe("inferred");
+    expect(top?.evaluation.brandMentionMatch).toBe(true);
+    expect(top?.evaluation.categoryCompatible).toBe(true);
   });
 
   it("enforces the variant conflict guard: never auto-merges or auto-binds conflicting colors or sizes", () => {
@@ -244,7 +255,7 @@ describe("symmetric ProductIdentity convergence", () => {
     expect(colorDecision.decision).toBe("new");
   });
 
-  it("auto-binds on high-confidence visual ANN similarity when brand/category align and variants do not conflict", () => {
+  it("never auto-binds on visual ANN similarity alone, however high", () => {
     const existing = makeCatalogProduct({
       shortcode: "PRD-VIS1",
       name: "VeloSport x Maison Atelier Lunar Shoe",
@@ -268,10 +279,77 @@ describe("symmetric ProductIdentity convergence", () => {
         visualSimilarity: CONVERGENCE_VISUAL_AUTO_THRESHOLD + 0.03,
       },
     ]);
+    expect(decision.decision).toBe("review_queue");
+    expect(decision.candidates[0]?.candidate.shortcode).toBe("PRD-VIS1");
+    expect(decision.candidates[0]?.evaluation.proofTier).toBe("inferred");
+  });
+
+  it("auto-binds only on brand + model + color + size proof", () => {
+    const existing = makeCatalogProduct({
+      shortcode: "PRD-PRV1",
+      name: "VeloSport Lunar Trail Shoe",
+      brandId: BRAND_RUNNER,
+      brandName: "VeloSport",
+      categoryId: CAT_SHOES,
+      model: "LT-2041",
+      color: "Black",
+      size: "9",
+      sizeSystem: "US",
+      hasOwnPhoto: true,
+    });
+    const incoming = {
+      name: "Lunar Trail Running Shoe",
+      brandId: BRAND_RUNNER,
+      brandName: "VeloSport",
+      model: "lt2041",
+      color: "Midnight Black",
+      size: "US 9",
+    };
+
+    const decision = decideProductConvergence(incoming, [
+      { candidate: existing },
+    ]);
     expect(decision.decision).toBe("auto_bind");
     if (decision.decision !== "auto_bind")
       throw new Error("Expected auto_bind");
-    expect(decision.target.candidate.shortcode).toBe("PRD-VIS1");
+    expect(decision.target.evaluation.proofTier).toBe("proven");
+    expect(decision.target.evaluation.provenBasis).toBe(
+      "brand_model_color_size",
+    );
+
+    // Missing size on one side is a partial variant: inferred, not proven.
+    const partial = evaluateProductIdentityConvergence(
+      { ...incoming, size: null },
+      existing,
+    );
+    expect(partial.tier).toBe("review_queue");
+    expect(partial.proofTier).toBe("inferred");
+    expect(partial.provenBasis).toBeNull();
+  });
+
+  it("proves a shared verified GTIN but treats a bare identifier flag as inferred", () => {
+    const left = {
+      name: "VeloSport Trail Sock",
+      brandId: BRAND_RUNNER,
+      verifiedIdentifiers: { gtins: [GTIN_A] },
+    };
+    const right = {
+      name: "Trail Running Sock",
+      brandId: BRAND_RUNNER,
+      verifiedIdentifiers: { gtins: ["036000291452"] },
+    };
+    const proven = evaluateProductIdentityConvergence(left, right);
+    expect(proven.tier).toBe("auto_merge");
+    expect(proven.proofTier).toBe("proven");
+    expect(proven.provenBasis).toBe("gtin");
+
+    const flagged = evaluateProductIdentityConvergence(
+      { name: left.name, brandId: BRAND_RUNNER },
+      { name: right.name, brandId: BRAND_RUNNER },
+      { exactIdentifierMatch: true },
+    );
+    expect(flagged.tier).toBe("review_queue");
+    expect(flagged.proofTier).toBe("inferred");
   });
 
   it("never auto-binds across conflicting categories or conflicting explicit brands", () => {
@@ -358,17 +436,19 @@ describe("symmetric ProductIdentity convergence", () => {
       brandName: "VeloSport",
       categoryId: CAT_SHOES,
       color: "Black",
+      verifiedIdentifiers: { gtins: [GTIN_A] },
       hasOwnPhoto: true,
       hasPhotoImport: true,
     });
     const purchaseMoon = makeCatalogProduct({
       shortcode: "PRD-PUR1",
-      name: "Maison Atelier x VeloSport Lunar Shoe",
+      name: "Lunar Shoe",
       brandId: BRAND_RUNNER,
       brandName: "VeloSport",
       categoryId: CAT_SHOES,
       size: "9",
       sizeSystem: "US",
+      verifiedIdentifiers: { gtins: [GTIN_A] },
       hasPurchase: true,
     });
     const purchaseMoonCream = makeCatalogProduct({
@@ -411,6 +491,7 @@ describe("symmetric ProductIdentity convergence", () => {
     expect(result.autoMerge).toHaveLength(1);
     expect(result.autoMerge[0]?.photoProduct.shortcode).toBe("PRD-PHO1");
     expect(result.autoMerge[0]?.purchaseProduct.shortcode).toBe("PRD-PUR1");
+    expect(result.autoMerge[0]?.evaluation.provenBasis).toBe("gtin");
 
     // Cream variant is excluded from both autoMerge and reviewQueue against Black photoMoon.
     expect(
@@ -432,28 +513,31 @@ describe("symmetric ProductIdentity convergence", () => {
   });
 
   it("demotes many-to-one autoMerge collisions to reviewQueue in catalog scans", () => {
-    const photo = makeCatalogProduct({
-      shortcode: "PRD-PHO9",
-      name: "VeloSport x Maison Atelier Lunar Shoe",
+    const variant = {
       brandId: BRAND_RUNNER,
       brandName: "VeloSport",
       categoryId: CAT_SHOES,
+      model: "LS-77",
+      color: "Black",
+      size: "9",
+      sizeSystem: "US",
+    };
+    const photo = makeCatalogProduct({
+      ...variant,
+      shortcode: "PRD-PHO9",
+      name: "VeloSport x Maison Atelier Lunar Shoe",
       hasOwnPhoto: true,
     });
     const purchaseA = makeCatalogProduct({
+      ...variant,
       shortcode: "PRD-PURA",
       name: "Maison Atelier x VeloSport Lunar Shoe",
-      brandId: BRAND_RUNNER,
-      brandName: "VeloSport",
-      categoryId: CAT_SHOES,
       hasPurchase: true,
     });
     const purchaseB = makeCatalogProduct({
+      ...variant,
       shortcode: "PRD-PURB",
-      name: "VeloSport x Maison Atelier Lunar Shoe",
-      brandId: BRAND_RUNNER,
-      brandName: "VeloSport",
-      categoryId: CAT_SHOES,
+      name: "Lunar Shoe LS77",
       hasPurchase: true,
     });
 
@@ -484,12 +568,13 @@ const pantryItem = (name: string) => ({
 });
 
 describe("non-apparel quantity and flavor convergence guards", () => {
-  it("auto-merges reworded consumable titles that agree on quantity and flavor", () => {
+  it("ranks reworded consumable titles that agree on quantity and flavor as inferred", () => {
     const evaluation = evaluateProductIdentityConvergence(
       pantryItem("Harborline Kibble Adult Dry Dog Food, Chicken Recipe 15 lb"),
       pantryItem("harborline adult dry dog food kibble chicken recipe - 15 LB"),
     );
-    expect(evaluation.tier).toBe("auto_merge");
+    expect(evaluation.tier).toBe("review_queue");
+    expect(evaluation.proofTier).toBe("inferred");
     expect(evaluation.quantityRelation).toBe("same");
     expect(evaluation.flavorRelation).toBe("same");
   });
@@ -523,13 +608,14 @@ describe("non-apparel quantity and flavor convergence guards", () => {
     ["Creamy Peanut Spread Jar 16 oz", "Creamy Peanut Spread Jar 1 lb"],
     ["Cold Pressed Olive Oil Tin 1000 ml", "Cold Pressed Olive Oil Tin 1 L"],
     ["Cold Pressed Olive Oil Tin 1 L", "Cold Pressed Olive Oil Tin"],
-  ])("still merges equivalent or omitted quantity %s vs %s", (left, right) => {
+  ])("still pairs equivalent or omitted quantity %s vs %s", (left, right) => {
     const evaluation = evaluateProductIdentityConvergence(
       pantryItem(left),
       pantryItem(right),
     );
     expect(evaluation.quantityRelation).not.toBe("different");
-    expect(evaluation.tier).toBe("auto_merge");
+    expect(evaluation.tier).toBe("review_queue");
+    expect(evaluation.proofTier).toBe("inferred");
   });
 
   it("compares structured consumable sizes by normalized quantity", () => {
@@ -581,18 +667,24 @@ describe("non-apparel quantity and flavor convergence guards", () => {
     ).toBe("new");
   });
 
-  it("lets a shared exact identifier outrank title-derived quantity and flavor readings", () => {
+  it("lets a shared verified GTIN outrank title-derived quantity and flavor readings", () => {
     const evaluation = evaluateProductIdentityConvergence(
-      pantryItem("Daily Dental Chews Original 36 ct"),
-      pantryItem("Daily Dental Chews Blueberry 30 ct"),
-      { exactIdentifierMatch: true },
+      {
+        ...pantryItem("Daily Dental Chews Original 36 ct"),
+        verifiedIdentifiers: { gtins: [GTIN_A] },
+      },
+      {
+        ...pantryItem("Daily Dental Chews Blueberry 30 ct"),
+        verifiedIdentifiers: { gtins: [GTIN_A] },
+      },
     );
     expect(evaluation.flavorRelation).toBe("different");
     expect(evaluation.quantityRelation).toBe("different");
     expect(evaluation.tier).toBe("auto_merge");
+    expect(evaluation.provenBasis).toBe("gtin");
   });
 
-  it("ignores flavor vocabulary for apparel and keeps visual apparel convergence", () => {
+  it("ignores flavor vocabulary for apparel and keeps visual apparel candidates in review", () => {
     const evaluation = evaluateProductIdentityConvergence(
       {
         name: "Trailhead Fleece Hoodie Original Fit",
@@ -614,7 +706,8 @@ describe("non-apparel quantity and flavor convergence guards", () => {
     );
     expect(evaluation.flavorRelation).toBe("unknown");
     expect(evaluation.hasVariantConflict).toBe(false);
-    expect(evaluation.tier).toBe("auto_merge");
+    expect(evaluation.tier).toBe("review_queue");
+    expect(evaluation.proofTier).toBe("inferred");
   });
 
   it("excludes pack-size splits from catalog duplicate scans while pairing equivalent units", () => {
@@ -650,8 +743,9 @@ describe("non-apparel quantity and flavor convergence guards", () => {
         `${pair.photoProduct.shortcode}:${pair.purchaseProduct.shortcode}`,
     );
     expect(pairs).not.toContain("PRD-GRN1:PRD-GRN2");
+    expect(result.autoMerge).toHaveLength(0);
     expect(
-      result.autoMerge.map(
+      result.reviewQueue.map(
         (pair) =>
           `${pair.photoProduct.shortcode}:${pair.purchaseProduct.shortcode}`,
       ),

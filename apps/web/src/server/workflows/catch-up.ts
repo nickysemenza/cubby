@@ -13,6 +13,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import { convergeFinanceDuplicatesPage } from "~/server/domains/financial-transaction/operations/converge-finance-duplicates";
+import { convergeOpenPhotoProposalsPage } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { expireStaleRunsPage } from "~/server/domains/purchase-import/operations/run-review";
 import { gmailOAuthConfigured } from "~/server/domains/purchase-import/repo/gmail/provider";
@@ -126,17 +127,19 @@ const discoveryPhase = z.enum([
   "shipments",
   "shop_orders",
   "shipment_emails",
+  "photo_proposals",
   "photo_duplicates",
   "finance_duplicates",
 ]);
 
 /**
  * `phase` names the running pass, `after` is that pass's record cursor, and
- * the mail fields resume Mail import admission. A legacy or empty cursor
- * starts at mail admission.
+ * the mail fields resume Mail import admission. A legacy or empty cursor, or
+ * one naming a phase this build does not know (a rolling deploy), starts at
+ * mail admission.
  */
 const discoveryCursor = z.object({
-  phase: discoveryPhase.default("pending_emails"),
+  phase: discoveryPhase.catch("pending_emails"),
   after: z.uuid().nullable().default(null),
   pending: pendingAdmissionCursor.nullable().default(null),
   emailAfter: z.uuid().nullable().default(null),
@@ -272,12 +275,28 @@ export async function discoverPurchases(
             ...startPhase("shipment_emails", cursor.deferredMail),
             after,
           });
+        cursor = startPhase("photo_proposals", cursor.deferredMail);
+        break;
+      }
+      case "photo_proposals": {
+        const after = await convergeOpenPhotoProposalsPage(
+          db,
+          cursor.after ? parseEntityId("run", cursor.after) : null,
+        );
+        if (after)
+          return page({
+            ...startPhase("photo_proposals", cursor.deferredMail),
+            after,
+          });
         cursor = startPhase("photo_duplicates", cursor.deferredMail);
         break;
       }
       case "photo_duplicates": {
         const converged = await convergePhotoPurchaseDuplicatesPage(db);
-        if (converged.merged > 0 && converged.remaining > 0)
+        if (
+          (converged.merged > 0 || converged.questionsOpened > 0) &&
+          converged.remaining > 0
+        )
           return page(startPhase("photo_duplicates", cursor.deferredMail));
         cursor = startPhase("finance_duplicates", cursor.deferredMail);
         break;

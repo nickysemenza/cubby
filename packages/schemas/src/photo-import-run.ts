@@ -11,7 +11,13 @@ import {
 import { rawProductDetail } from "./product-raw-read";
 import { APPLE_APP_IDENTITIES } from "@cubby/shared/apple-app-identity";
 import { z } from "zod";
-import { gtin, GTIN_KIND, GTIN_SOURCE } from "./external-id";
+import {
+  gtin,
+  GTIN_KIND,
+  GTIN_SOURCE,
+  productIdentityProofTier,
+  productIdentityProvenBasis,
+} from "./external-id";
 import { suggestionChildHandle } from "./suggestion-reference";
 import { productSummaryWithCover } from "./product-fields";
 
@@ -172,6 +178,25 @@ export const photoGroupReview = z.object({
     .optional(),
   /** Server-maintained photo lineage carries candidate rejections through regrouping. */
   candidateScopeImageIds: z.array(imageShortcode).optional(),
+  /**
+   * The proposal's observed `create` identity, kept when a proven match
+   * pre-binds the group to an existing Product so a later re-verification can
+   * restore `create` without losing what the photos showed.
+   */
+  observedIdentity: photoGroupProductFields
+    .partial()
+    .refine(onePhotoBrandChoice, photoBrandChoiceError)
+    .optional(),
+  /** The deterministic proof behind a pre-bound existing Product, when the server bound one. */
+  provenMatch: z
+    .object({
+      productId: productShortcode,
+      basis: productIdentityProvenBasis,
+      matchedAt: z.iso.datetime(),
+      matchedIdentifier: z.string().max(200).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
   resolvedConcerns: z
     .array(
       z.object({
@@ -680,6 +705,10 @@ export const photoProductCandidate = z.object({
     matchedIdentifiers: z.array(z.string()).optional(),
   }),
   duplicateStrength: z.enum(["strong", "weak"]).optional(),
+  /** Deterministic proof strength of this catalog match. */
+  proofTier: productIdentityProofTier.optional(),
+  /** The evidence that proved the match when `proofTier` is `proven`. */
+  provenBasis: productIdentityProvenBasis.nullable().optional(),
   crossCheck: z.array(photoFieldCrossCheck).optional(),
   hasOwnPhoto: z.boolean(),
   hasPhotoImport: z.boolean(),

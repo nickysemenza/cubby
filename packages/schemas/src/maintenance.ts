@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { runShortcode } from "./identifier-fields";
+import { productShortcode, runShortcode } from "./identifier-fields";
 import { runStatus, runTrigger } from "./run-fields";
 import { runStepState } from "./run-step";
 
@@ -278,4 +278,76 @@ export type RecoverMailTrackingInput = z.infer<
 >;
 export type RecoverMailTrackingOut = z.infer<
   typeof recoverMailTrackingOutSchema
+>;
+
+/**
+ * Operator convergence of duplicate Product identity: backfill structured
+ * brand/model/color/size from retained order lines, pre-bind open photo
+ * proposals and unbound order lines to a uniquely proven Product, and merge
+ * proven duplicate Products. Only deterministic proof (shared GTIN, exact
+ * variant identifier, or Brand + model + color + size) acts; everything else
+ * is counted or opened as a question. A dry run (the default) only counts.
+ */
+export const convergeProductIdentityInputSchema = z.object({
+  dryRun: z.boolean().default(true),
+  /** Fill missing Product brand/model/color/size from proven order-line evidence. */
+  backfillStructuredIdentity: z.boolean().default(false),
+  /** Pre-bind open photo proposals whose observed identity proves one existing Product. */
+  convergeOpenPhotoProposals: z.boolean().default(true),
+  /** Bind retained order lines without a Product to a uniquely proven Product. */
+  reconsiderUnboundOrderLines: z.boolean().default(true),
+  /** Merge proven duplicate Products; inferred pairs open a question instead. */
+  convergeDuplicateProducts: z.boolean().default(true),
+  /** Rows each step handles per call; rerun while any step reports `remaining`. */
+  batchSize: z.number().int().positive().max(200).default(50),
+  /** Keyset cursor for `backfillStructuredIdentity`: resume after this Product. */
+  afterProductId: productShortcode.optional(),
+});
+const convergeStepCounts = {
+  scanned: z.number().int().nonnegative(),
+  remaining: z.number().int().nonnegative(),
+};
+export const convergeProductIdentityOutSchema = z.object({
+  dryRun: z.boolean(),
+  backfillStructuredIdentity: z.object({
+    ...convergeStepCounts,
+    updated: z.number().int().nonnegative(),
+    /** Fills that would make two live Products share one proven identity. */
+    skippedCollisions: z.number().int().nonnegative(),
+    /** Fields a member cleared or chose, which backfill never overwrites. */
+    skippedMemberCleared: z.number().int().nonnegative(),
+    /** Pass as `afterProductId` to resume backfill; null when every candidate has been scanned. */
+    nextAfterProductId: productShortcode.nullable(),
+  }),
+  openPhotoProposals: z.object({
+    ...convergeStepCounts,
+    preBound: z.number().int().nonnegative(),
+    /** Pre-bound proposals whose proof no longer holds, restored to `create`. */
+    restaged: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+  }),
+  unboundOrderLines: z.object({
+    ...convergeStepCounts,
+    bound: z.number().int().nonnegative(),
+    /** Lines bound by copying a proven sibling line's Product. */
+    linkedCopies: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+  }),
+  duplicateProducts: z.object({
+    ...convergeStepCounts,
+    merged: z.number().int().nonnegative(),
+    questionsOpened: z.number().int().nonnegative(),
+    /** Proven pairs a merge blocker or member decision refused. */
+    skippedBlocked: z.number().int().nonnegative(),
+    /** Pairs a member already marked distinct. */
+    skippedDistinct: z.number().int().nonnegative(),
+    /** Distinct skip reasons, without entity identifiers. */
+    skipReasons: z.array(z.string()),
+  }),
+});
+export type ConvergeProductIdentityInput = z.infer<
+  typeof convergeProductIdentityInputSchema
+>;
+export type ConvergeProductIdentityOut = z.infer<
+  typeof convergeProductIdentityOutSchema
 >;

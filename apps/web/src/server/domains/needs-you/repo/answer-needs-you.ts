@@ -48,6 +48,7 @@ import {
   dismissNeedsYouForRecord,
   markNeedsYouAnswered,
 } from "~/server/domains/needs-you/repo/needs-you";
+import { mergeProducts } from "~/server/domains/product/repo/merge";
 import {
   preparePurchasePairMerge,
   reconcilePurchaseOrder,
@@ -558,6 +559,30 @@ async function applyKeepDistinctAction(
   return `Kept ${row.primaryShortcode} and ${kept} separate.`;
 }
 
+/**
+ * Whether a `merge_same` answer merges two Products itself. A research card's
+ * "Review merge" (`researchMerge` payload) only records the answer, since its
+ * merge is reviewed in the merge dialog.
+ */
+export function mergesProductsDirectly(
+  row: Pick<
+    NeedsYouQuestionRow,
+    "primaryEntity" | "secondaryEntity" | "secondaryShortcode"
+  >,
+  payload: unknown,
+): boolean {
+  return (
+    row.primaryEntity === "product" &&
+    row.secondaryEntity === "product" &&
+    Boolean(row.secondaryShortcode) &&
+    !(
+      typeof payload === "object" &&
+      payload !== null &&
+      "researchMerge" in payload
+    )
+  );
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -603,6 +628,18 @@ async function applyPairAction(
     kind: "same",
     other: other!,
   });
+
+  if (mergesProductsDirectly(row, action.payload)) {
+    await mergeProducts(
+      tx,
+      {
+        keepId: parseShortcodeFor("product", row.primaryShortcode),
+        mergeIds: [parseShortcodeFor("product", row.secondaryShortcode!)],
+      },
+      actor,
+    );
+    return `Merged duplicate product ${row.secondaryShortcode} into ${row.primaryShortcode}.`;
+  }
 
   // For email <-> purchase links, record an explicit link assignment and reconcile email.
   if (

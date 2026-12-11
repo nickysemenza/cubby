@@ -1,4 +1,8 @@
-import { comparableModel } from "@cubby/schemas/external-id";
+import {
+  comparableModel,
+  type ProductIdentityProofTier,
+  type ProductIdentityProvenBasis,
+} from "@cubby/schemas/external-id";
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import type { ProductVariantComparison } from "@cubby/schemas/product-variant-comparison";
@@ -22,6 +26,21 @@ import {
   isNetQuantityText,
   type NetQuantities,
 } from "./product-identity-variant-guards";
+import {
+  compareNormalizedColor,
+  compareNormalizedSize,
+  evaluateProvenIdentityMatch,
+  extractColorFromText,
+  loadVerifiedIdentifiers,
+  provenStructuredKey,
+  extractSizeFromText,
+  normalizeColorValue,
+  normalizeSizeSystem,
+  normalizeSizeValue,
+  stripBrandFromText,
+  type VariantRelation,
+  type VerifiedProductIdentifiers,
+} from "./proven-identity";
 
 /** High-confidence visual ANN similarity threshold for automatic convergence when brand/category align. */
 export const CONVERGENCE_VISUAL_AUTO_THRESHOLD = 0.88;
@@ -35,11 +54,12 @@ const CONVERGENCE_TITLE_AUTO_JACCARD = 0.75;
 const CONVERGENCE_TITLE_REVIEW_JACCARD = 0.4;
 
 export const CONVERGENCE_AUTO_MATCH_REASON =
-  "High-confidence brand, category, and title/model match with compatible variant";
+  "Proven match: shared GTIN, exact variant identifier, or the same brand, model, color and size";
+export const CONVERGENCE_INFERRED_MATCH_REASON =
+  "Strong but unproven match (title, visual, or partial variant); review before binding";
 export const CONVERGENCE_REVIEW_MATCH_REASON =
   "Review plausible same-brand/category catalog match before creating a duplicate Product";
 
-export type VariantRelation = "same" | "different" | "unknown";
 export type ConvergenceTier =
   | "auto_merge"
   | "review_queue"
@@ -66,8 +86,10 @@ export type ProductIdentityInput = {
   materialComposition?: string | null;
   /** Supplementary text (e.g. OCR label text) used only as fallback when structured fields are absent. */
   evidenceTexts?: readonly string[];
-  /** Canonical external identifiers (GTIN-14, ASIN, issuer SKU, etc.). */
+  /** Canonical external identifier tokens (ranking signal only; never proof). */
   externalIds?: readonly string[];
+  /** Verified identifiers typed by kind; the only identifiers that can prove a match. */
+  verifiedIdentifiers?: VerifiedProductIdentifiers;
 };
 
 type NormalizedProductIdentity = {
@@ -99,6 +121,12 @@ type NormalizedProductIdentity = {
 
 export type ProductConvergenceEvaluation = {
   tier: ConvergenceTier;
+  /** `proven` iff `tier === "auto_merge"`; fuzzy/visual/partial-variant strength is `inferred`. */
+  proofTier: ProductIdentityProofTier;
+  /** Non-null only when `proofTier === "proven"`. */
+  provenBasis: ProductIdentityProvenBasis | null;
+  /** The identifier (or `model / color / size`) that proved the match. */
+  provenIdentifier: string | null;
   score: number;
   exactIdentifierMatch: boolean;
   exactNameMatch: boolean;
@@ -123,427 +151,6 @@ export type ProductConvergenceEvaluation = {
   visualSimilarity: number | null;
   reasons: string[];
 };
-
-const KNOWN_COLOR_WORDS = new Set([
-  "black",
-  "white",
-  "gray",
-  "grey",
-  "charcoal",
-  "silver",
-  "navy",
-  "blue",
-  "indigo",
-  "cobalt",
-  "teal",
-  "turquoise",
-  "cyan",
-  "red",
-  "crimson",
-  "burgundy",
-  "maroon",
-  "wine",
-  "pink",
-  "rose",
-  "coral",
-  "peach",
-  "orange",
-  "rust",
-  "terracotta",
-  "yellow",
-  "mustard",
-  "gold",
-  "green",
-  "olive",
-  "sage",
-  "emerald",
-  "forest",
-  "mint",
-  "khaki",
-  "brown",
-  "tan",
-  "camel",
-  "taupe",
-  "beige",
-  "sand",
-  "cream",
-  "ivory",
-  "ecru",
-  "bone",
-  "offwhite",
-  "purple",
-  "violet",
-  "lavender",
-  "plum",
-  "slate",
-]);
-
-const COLOR_MODIFIERS = new Set([
-  "dark",
-  "light",
-  "heather",
-  "heathered",
-  "washed",
-  "vintage",
-  "faded",
-  "deep",
-  "pale",
-  "bright",
-  "matte",
-  "glossy",
-  "metallic",
-  "jet",
-  "triple",
-  "core",
-  "classic",
-  "solid",
-  "pure",
-  "natural",
-  "rich",
-  "warm",
-  "cool",
-  "soft",
-  "midnight",
-  "true",
-  "raw",
-  "distressed",
-]);
-
-const ALPHA_SIZE_MAP: Readonly<Record<string, string>> = {
-  "2xs": "xxs",
-  xxs: "xxs",
-  "extra extra small": "xxs",
-  xs: "xs",
-  "x-small": "xs",
-  "extra small": "xs",
-  s: "s",
-  sm: "s",
-  small: "s",
-  m: "m",
-  med: "m",
-  medium: "m",
-  l: "l",
-  lg: "l",
-  large: "l",
-  xl: "xl",
-  "x-large": "xl",
-  "extra large": "xl",
-  xxl: "xxl",
-  "2xl": "xxl",
-  "xx-large": "xxl",
-  "extra extra large": "xxl",
-  xxxl: "xxxl",
-  "3xl": "xxxl",
-  "xxx-large": "xxxl",
-  os: "os",
-  osfa: "os",
-  onesize: "os",
-  "one size": "os",
-};
-
-const ALPHA_SIZE_VALUES = new Set(Object.values(ALPHA_SIZE_MAP));
-
-const SIZE_SYSTEM_MAP: Readonly<Record<string, string>> = {
-  us: "us",
-  usa: "us",
-  eu: "eu",
-  eur: "eu",
-  uk: "uk",
-  jp: "jp",
-  jpn: "jp",
-  cm: "cm",
-  alpha: "alpha",
-  letter: "alpha",
-  numeric: "numeric",
-  waist: "waist",
-};
-
-function canonicalColorWord(word: string): string {
-  const lower = word.toLowerCase();
-  if (lower === "grey") return "gray";
-  return lower;
-}
-
-function splitCamelCase(value: string): string {
-  return value
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function stripBrandFromText(text: string, brandName?: string | null): string {
-  const trimmed = brandName?.trim();
-  if (!trimmed || trimmed.length < 2) return text;
-  return text.replace(new RegExp(escapeRegExp(trimmed), "gi"), " ");
-}
-
-/** Normalize a structured color/colorway value into canonical color string and tokens. */
-export function normalizeColorValue(raw: string | null | undefined): {
-  color: string | null;
-  tokens: Set<string>;
-} {
-  const trimmed = raw?.trim();
-  if (!trimmed) return { color: null, tokens: new Set() };
-  const lowered = splitCamelCase(trimmed)
-    .toLowerCase()
-    .replace(/\boff[\s-]+white\b/g, "offwhite")
-    .replace(/\bcolour\b/g, "color");
-  const rawWords = lowered
-    .split(/[^a-z]+/)
-    .filter((word) => word.length >= 2)
-    .map(canonicalColorWord);
-  if (rawWords.length === 0) return { color: null, tokens: new Set() };
-
-  const known = rawWords.filter((word) => KNOWN_COLOR_WORDS.has(word));
-  if (known.length > 0) {
-    const uniqueKnown = [...new Set(known)];
-    return {
-      color: uniqueKnown.join(" "),
-      tokens: new Set(uniqueKnown),
-    };
-  }
-
-  const meaningful = rawWords.filter(
-    (word) => !COLOR_MODIFIERS.has(word) && word !== "color",
-  );
-  const kept = meaningful.length > 0 ? meaningful : rawWords;
-  const uniqueKept = [...new Set(kept)];
-  return {
-    color: uniqueKept.join(" "),
-    tokens: new Set(uniqueKept),
-  };
-}
-
-/** Extract a normalized color from unstructured text (title / OCR), excluding brand words. */
-export function extractColorFromText(
-  text: string,
-  brandName?: string | null,
-): { color: string | null; tokens: Set<string> } {
-  const stripped = stripBrandFromText(text, brandName);
-  const labeled = stripped.match(
-    /\b(?:color|colour|colorway)\s*[:#-]?\s*([a-z]+(?:\s*[/&-]\s*[a-z]+)?)/i,
-  );
-  if (labeled?.[1]) {
-    const parsed = normalizeColorValue(labeled[1]);
-    if (parsed.color) return parsed;
-  }
-
-  const normalized = splitCamelCase(stripped)
-    .toLowerCase()
-    .replace(/\boff[\s-]+white\b/g, "offwhite");
-  const found: string[] = [];
-  for (const word of normalized.split(/[^a-z]+/)) {
-    if (!word) continue;
-    const canonical = canonicalColorWord(word);
-    if (KNOWN_COLOR_WORDS.has(canonical) && !found.includes(canonical)) {
-      found.push(canonical);
-    }
-  }
-  if (found.length === 0) return { color: null, tokens: new Set() };
-  return { color: found.join(" "), tokens: new Set(found) };
-}
-
-/** Compare two normalized colors symmetrically. */
-export function compareNormalizedColor(
-  a: { color: string | null; tokens: ReadonlySet<string> },
-  b: { color: string | null; tokens: ReadonlySet<string> },
-): VariantRelation {
-  if (!a.color || !b.color) return "unknown";
-  if (a.color === b.color) return "same";
-
-  const shared = [...a.tokens].filter((token) => b.tokens.has(token));
-  if (shared.length > 0) {
-    // Identical base color sets (e.g. "black white" vs "white black").
-    if (shared.length === a.tokens.size && shared.length === b.tokens.size) {
-      return "same";
-    }
-    // Subset (e.g. "black" vs "black/white"): compatible, not a clear disagreement.
-    if (shared.length === a.tokens.size || shared.length === b.tokens.size) {
-      return "unknown";
-    }
-  }
-  return "different";
-}
-
-function normalizeSizeSystem(raw: string | null | undefined): string | null {
-  const cleaned = raw
-    ?.trim()
-    .toLowerCase()
-    .replace(/[^a-z]+/g, "");
-  if (!cleaned) return null;
-  return SIZE_SYSTEM_MAP[cleaned] ?? cleaned;
-}
-
-function normalizeFractionText(value: string): string {
-  return value
-    .replaceAll("½", ".5")
-    .replaceAll("¼", ".25")
-    .replaceAll("¾", ".75")
-    .replace(/(\d+)\s+1\/2\b/g, "$1.5")
-    .replace(/(\d+)\s+1\/4\b/g, "$1.25")
-    .replace(/(\d+)\s+3\/4\b/g, "$1.75");
-}
-
-/** Normalize a structured size + optional sizeSystem value. */
-export function normalizeSizeValue(
-  rawSize: string | null | undefined,
-  rawSystem?: string | null,
-): { size: string | null; sizeSystem: string | null } {
-  const systemHint = normalizeSizeSystem(rawSystem);
-  const trimmed = rawSize?.trim();
-  if (!trimmed) return { size: null, sizeSystem: systemHint };
-
-  const cleaned = normalizeFractionText(trimmed)
-    .toLowerCase()
-    .replace(/^(?:size|sz)\s*[:#-]?\s*/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!cleaned) return { size: null, sizeSystem: systemHint };
-
-  // Waist x length (e.g. "W32 L30", "32x30", "32 / 30")
-  const waistLength = cleaned.match(/^w?(\d{2})\s*[x×/\s]\s*l?(\d{2})$/);
-  if (waistLength?.[1] && waistLength[2]) {
-    return {
-      size: `${waistLength[1]}x${waistLength[2]}`,
-      sizeSystem: systemHint ?? "waist",
-    };
-  }
-
-  // System-prefixed numeric size (e.g. "US 9.5", "EU 42", "UK 8M")
-  const prefixed = cleaned.match(
-    /^(us|usa|eu|eur|uk|jp|jpn|cm)\s*[:#-]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/,
-  );
-  if (prefixed?.[1] && prefixed[2]) {
-    const parsedSystem = normalizeSizeSystem(prefixed[1]);
-    return {
-      size: String(Number(prefixed[2])),
-      sizeSystem: systemHint ?? parsedSystem,
-    };
-  }
-
-  // Alpha size (e.g. "M", "Large", "XL", "One Size")
-  const alphaDirect = ALPHA_SIZE_MAP[cleaned];
-  if (alphaDirect) {
-    return { size: alphaDirect, sizeSystem: systemHint ?? "alpha" };
-  }
-
-  // Plain numeric size with optional standard shoe width M/D (e.g. "9", "9.5", "9M", "42")
-  const numeric = cleaned.match(/^(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/);
-  if (numeric?.[1]) {
-    return {
-      size: String(Number(numeric[1])),
-      sizeSystem: systemHint,
-    };
-  }
-
-  return {
-    size: cleaned.replace(/[^a-z0-9.x]+/g, ""),
-    sizeSystem: systemHint,
-  };
-}
-
-/** Extract a normalized size from unstructured title/OCR text. */
-export function extractSizeFromText(text: string): {
-  size: string | null;
-  sizeSystem: string | null;
-} {
-  const prepared = normalizeFractionText(
-    splitCamelCase(text).replace(/\b\d+(?:\.\d+)?\s*%/g, " "),
-  );
-
-  // 1. Explicit labeled size ("Size 9", "Size: M", "Sz XL", "Size 32x30")
-  const labeled = prepared.match(
-    /\b(?:size|sz)\s*[:#-]?\s*((?:us|eu|uk|jp)\s*\d{1,2}(?:\.\d+)?|\d{2}\s*[x×/]\s*\d{2}|\d{1,2}(?:\.\d+)?(?:\s*[md])?|extra\s+extra\s+(?:small|large)|extra\s+(?:small|large)|one\s+size|x-?small|x-?large|xx-?large|xxs|2xs|xs|small|medium|large|sm|med|lg|xxl|2xl|3xl|xxxl|xl|s|m|l|os)\b/i,
-  );
-  if (labeled?.[1]) {
-    return normalizeSizeValue(labeled[1]);
-  }
-
-  // 2. System-prefixed numeric size ("US 9.5", "EU 42", "UK 8")
-  const systemPrefixed = prepared.match(
-    /\b(us|eu|uk|jp)\s*[:#-]?\s*(\d{1,2}(?:\.\d+)?)(?:\s*[md])?\b/i,
-  );
-  if (systemPrefixed?.[1] && systemPrefixed[2]) {
-    return normalizeSizeValue(`${systemPrefixed[1]} ${systemPrefixed[2]}`);
-  }
-
-  // 3. Apparel waist x inseam ("W32 L30", "32x30", "32/30")
-  const waist = prepared.match(/\bw?(\d{2})\s*[x×/]\s*l?(\d{2})\b/i);
-  if (waist?.[1] && waist[2]) {
-    const w = Number(waist[1]);
-    const l = Number(waist[2]);
-    if (w >= 24 && w <= 48 && l >= 26 && l <= 38) {
-      return { size: `${w}x${l}`, sizeSystem: "waist" };
-    }
-  }
-
-  // 4. Multi-letter unambiguous alpha sizes ("Small", "Medium", "Large", "XS", "XL", "XXL", "2XL", "One Size")
-  const multiAlpha = prepared.match(
-    /\b(extra\s+extra\s+small|extra\s+extra\s+large|extra\s+small|extra\s+large|x-small|x-large|xx-large|one\s+size|osfa|xxs|2xs|xs|small|medium|large|xxl|2xl|3xl|xxxl|xl)\b/i,
-  );
-  if (multiAlpha?.[1]) {
-    return normalizeSizeValue(multiAlpha[1]);
-  }
-
-  // 5. Single-letter alpha size (S/M/L) only in explicit variant delimiter positions
-  const delimitedAlpha = prepared.match(
-    /(?:[-/,(\s]\s*|\()([sml])(?:\s*\)|\s*[-/,]\s*|\s+(?:black|white|gray|grey|charcoal|navy|blue|red|green|olive|slate|brown|tan|beige|cream|ivory|khaki|pink|purple|yellow|orange)\b|\s*$)/i,
-  );
-  if (delimitedAlpha?.[1]) {
-    const matchIndex = delimitedAlpha.index ?? 0;
-    const prefix = prepared.slice(0, matchIndex);
-    // Require a preceding delimiter (-, /, ,, () so ordinary words aren't matched.
-    if (/[-/,(]\s*$/.test(prefix + delimitedAlpha[0].slice(0, 2))) {
-      return normalizeSizeValue(delimitedAlpha[1]);
-    }
-  }
-
-  return { size: null, sizeSystem: null };
-}
-
-/** Compare two normalized sizes symmetrically. */
-export function compareNormalizedSize(
-  a: { size: string | null; sizeSystem: string | null },
-  b: { size: string | null; sizeSystem: string | null },
-): VariantRelation {
-  if (!a.size || !b.size) return "unknown";
-  // Consumable sizes (`16 oz` vs `1 lb`) compare by normalized quantity, not spelling.
-  if (isNetQuantityText(a.size) && isNetQuantityText(b.size)) {
-    return compareNetQuantities(
-      extractNetQuantities([a.size]),
-      extractNetQuantities([b.size]),
-    );
-  }
-  if (a.size === b.size) {
-    // Same value: if both specify different non-alpha numeric systems (e.g. US 8 vs UK 8), they disagree.
-    if (
-      a.sizeSystem &&
-      b.sizeSystem &&
-      a.sizeSystem !== b.sizeSystem &&
-      a.sizeSystem !== "alpha" &&
-      b.sizeSystem !== "alpha"
-    ) {
-      return "different";
-    }
-    return "same";
-  }
-
-  // Different systems (e.g. US 9 vs EU 42) could represent the same physical size; treat as unknown rather than false conflict.
-  if (
-    a.sizeSystem &&
-    b.sizeSystem &&
-    a.sizeSystem !== b.sizeSystem &&
-    !ALPHA_SIZE_VALUES.has(a.size) &&
-    !ALPHA_SIZE_VALUES.has(b.size)
-  ) {
-    return "unknown";
-  }
-
-  return "different";
-}
 
 function normalizeFullName(value: string): string {
   return value
@@ -866,6 +473,8 @@ type ConvergenceSignals = {
   flavorRelation: VariantRelation;
   hasVariantConflict: boolean;
   visualSimilarity: number | null;
+  /** Deterministic proof basis after every conflict guard. */
+  provenBasis: ProductIdentityProvenBasis | null;
   highVisualMatch: boolean;
   corroboratedVisualMatch: boolean;
   reviewVisualMatch: boolean;
@@ -908,9 +517,19 @@ function scoreConvergenceSignals(signals: ConvergenceSignals): number {
   );
 }
 
-function classifyConvergenceTier(signals: ConvergenceSignals): ConvergenceTier {
-  if (signals.hasVariantConflict) return "distinct_variant";
-  if (signals.brandConflict) return "none";
+function classifyConvergenceTier(signals: ConvergenceSignals): {
+  tier: ConvergenceTier;
+  proofTier: ProductIdentityProofTier;
+} {
+  if (signals.hasVariantConflict) {
+    return { tier: "distinct_variant", proofTier: "none" };
+  }
+  if (signals.brandConflict) return { tier: "none", proofTier: "none" };
+
+  // Only deterministic proof binds or merges without a member.
+  if (signals.provenBasis !== null && signals.categoryCompatible) {
+    return { tier: "auto_merge", proofTier: "proven" };
+  }
 
   const strongTitleMatch =
     signals.sharedDistinctiveCount >= 2 &&
@@ -921,6 +540,7 @@ function classifyConvergenceTier(signals: ConvergenceSignals): ConvergenceTier {
       signals.colorRelation === "same" ||
       signals.sizeRelation === "same");
 
+  // Strong but unproven: ranks first, but a member reviews it before binding.
   if (
     signals.categoryCompatible &&
     (signals.exactIdentifierMatch ||
@@ -931,7 +551,7 @@ function classifyConvergenceTier(signals: ConvergenceSignals): ConvergenceTier {
           signals.highVisualMatch ||
           signals.corroboratedVisualMatch)))
   ) {
-    return "auto_merge";
+    return { tier: "review_queue", proofTier: "inferred" };
   }
 
   const brandReviewMatch =
@@ -950,9 +570,9 @@ function classifyConvergenceTier(signals: ConvergenceSignals): ConvergenceTier {
       signals.reviewVisualMatch);
 
   if (signals.exactNameMatch || brandReviewMatch || crossBrandReviewMatch) {
-    return "review_queue";
+    return { tier: "review_queue", proofTier: "candidate" };
   }
-  return "none";
+  return { tier: "none", proofTier: "none" };
 }
 
 function buildConvergenceReasons(
@@ -961,6 +581,11 @@ function buildConvergenceReasons(
   b: NormalizedProductIdentity,
 ): string[] {
   const reasons: string[] = [];
+  if (signals.provenBasis === "gtin") reasons.push("proven: shared GTIN");
+  else if (signals.provenBasis === "exact_variant_id")
+    reasons.push("proven: shared exact variant identifier");
+  else if (signals.provenBasis === "brand_model_color_size")
+    reasons.push("proven: same brand, model, color and size");
   if (signals.exactIdentifierMatch)
     reasons.push("exact external identifier match");
   if (signals.exactNameMatch) reasons.push("exact normalized name/alias match");
@@ -995,6 +620,34 @@ function buildConvergenceReasons(
   return reasons;
 }
 
+export type ProductConvergenceOptions = {
+  /** A shared identifier token found by the caller: ranking signal, never proof. */
+  exactIdentifierMatch?: boolean;
+  exactNameMatch?: boolean;
+  visualSimilarity?: number | null;
+  externalVariantComparison?: ProductVariantComparison | null;
+  /**
+   * Proof the caller already established (e.g. `findProvenProducts`). Every
+   * convergence conflict guard still applies; omit to let the inputs prove it.
+   */
+  provenBasis?: ProductIdentityProvenBasis | null;
+  provenIdentifier?: string | null;
+};
+
+const provenFieldsOf = (input: ProductIdentityInput) => ({
+  name: input.name,
+  aliases: input.aliases,
+  brandId: input.brandId,
+  brandName: input.brandName,
+  categoryId: input.categoryId,
+  model: input.model,
+  color: input.color,
+  size: input.size,
+  sizeSystem: input.sizeSystem,
+  fit: input.fit,
+  ...input.verifiedIdentifiers,
+});
+
 /**
  * Symmetrically evaluate convergence between any two Product identities
  * (photo group <-> catalog Product, purchase line <-> catalog Product,
@@ -1003,18 +656,25 @@ function buildConvergenceReasons(
 export function evaluateProductIdentityConvergence(
   firstInput: ProductIdentityInput,
   secondInput: ProductIdentityInput,
-  options: {
-    exactIdentifierMatch?: boolean;
-    exactNameMatch?: boolean;
-    visualSimilarity?: number | null;
-    externalVariantComparison?: ProductVariantComparison | null;
-  } = {},
+  options: ProductConvergenceOptions = {},
 ): ProductConvergenceEvaluation {
   const a = normalizeProductIdentity(firstInput);
   const b = normalizeProductIdentity(secondInput);
 
+  const proven = evaluateProvenIdentityMatch(
+    provenFieldsOf(firstInput),
+    provenFieldsOf(secondInput),
+  );
+  const candidateBasis =
+    options.provenBasis ?? (proven.proven ? proven.basis : null);
+  const provenIdentifier =
+    options.provenBasis != null
+      ? (options.provenIdentifier ?? null)
+      : proven.matchedIdentifier;
   const exactIdentifierMatch =
     Boolean(options.exactIdentifierMatch) ||
+    candidateBasis === "gtin" ||
+    candidateBasis === "exact_variant_id" ||
     [...a.externalIds].some((id) => b.externalIds.has(id));
   const exactNameMatch =
     Boolean(options.exactNameMatch) ||
@@ -1044,6 +704,18 @@ export function evaluateProductIdentityConvergence(
     options.externalVariantComparison,
     exactIdentifierMatch,
   );
+  // An injected basis skips `evaluateProvenIdentityMatch`'s own guards, so
+  // only its verdict on these inputs (not an absent proof) may veto.
+  const provenConflict =
+    options.provenBasis != null ? proven.variantConflict : false;
+  const provenBasis =
+    candidateBasis !== null &&
+    !provenConflict &&
+    !hasVariantConflict &&
+    !brandConflict &&
+    !categoryConflict
+      ? candidateBasis
+      : null;
 
   const sharedBrandTokens = brandConflict
     ? new Set<string>()
@@ -1115,6 +787,7 @@ export function evaluateProductIdentityConvergence(
     flavorRelation,
     hasVariantConflict,
     visualSimilarity,
+    provenBasis,
     highVisualMatch:
       visualSimilarity !== null &&
       visualSimilarity >= CONVERGENCE_VISUAL_AUTO_THRESHOLD,
@@ -1129,8 +802,12 @@ export function evaluateProductIdentityConvergence(
       visualSimilarity >= CONVERGENCE_VISUAL_REVIEW_THRESHOLD,
   };
 
+  const { tier, proofTier } = classifyConvergenceTier(signals);
   return {
-    tier: classifyConvergenceTier(signals),
+    tier,
+    proofTier,
+    provenBasis: proofTier === "proven" ? provenBasis : null,
+    provenIdentifier: proofTier === "proven" ? provenIdentifier : null,
     score: scoreConvergenceSignals(signals),
     exactIdentifierMatch,
     exactNameMatch,
@@ -1178,37 +855,24 @@ export type ConvergenceCandidateDecision<T extends ProductIdentityInput> =
       candidates: EvaluatedConvergenceCandidate<T>[];
     };
 
-const AUTO_BIND_TIE_MARGIN = 15;
-
 /**
  * Resolve an incoming Product (from photo import or purchase import) against
  * a set of catalog candidates symmetrically:
- * - auto_bind: exactly one high-confidence `auto_merge` winner with no close ambiguous rival
- * - review_queue: any plausible `review_queue` candidate or multiple tying `auto_merge` candidates (never silently mint `new`)
+ * - auto_bind: exactly one proven `auto_merge` winner
+ * - review_queue: any inferred or plausible candidate, or several proven ones (never silently mint `new`)
  * - new: no plausible non-conflicting candidates exist
  */
 export function decideProductConvergence<T extends ProductIdentityInput>(
   incoming: ProductIdentityInput,
-  candidates: readonly {
-    candidate: T;
-    exactIdentifierMatch?: boolean;
-    exactNameMatch?: boolean;
-    visualSimilarity?: number | null;
-    externalVariantComparison?: ProductVariantComparison | null;
-  }[],
+  candidates: readonly ({ candidate: T } & ProductConvergenceOptions)[],
 ): ConvergenceCandidateDecision<T> {
   const evaluated = candidates
-    .map((entry) => ({
-      candidate: entry.candidate,
+    .map(({ candidate, ...options }) => ({
+      candidate,
       evaluation: evaluateProductIdentityConvergence(
         incoming,
-        entry.candidate,
-        {
-          exactIdentifierMatch: entry.exactIdentifierMatch,
-          exactNameMatch: entry.exactNameMatch,
-          visualSimilarity: entry.visualSimilarity,
-          externalVariantComparison: entry.externalVariantComparison,
-        },
+        candidate,
+        options,
       ),
     }))
     .filter(({ evaluation }) => evaluation.tier !== "none")
@@ -1227,26 +891,13 @@ export function decideProductConvergence<T extends ProductIdentityInput>(
     ({ evaluation }) => evaluation.tier === "review_queue",
   );
 
-  if (autoCandidates.length === 1) {
-    const winner = autoCandidates[0]!;
-    const closeReviewRival = reviewCandidates.find(
-      (rival) =>
-        !winner.evaluation.exactIdentifierMatch &&
-        winner.evaluation.score - rival.evaluation.score < AUTO_BIND_TIE_MARGIN,
-    );
-    if (!closeReviewRival) {
-      return {
-        decision: "auto_bind",
-        target: winner,
-        candidates: evaluated,
-      };
-    }
+  // Proof is deterministic, so an unproven rival's score cannot outrank it.
+  const [winner] = autoCandidates;
+  if (autoCandidates.length === 1 && winner) {
     return {
-      decision: "review_queue",
-      target: null,
+      decision: "auto_bind",
+      target: winner,
       candidates: evaluated,
-      reason:
-        "Top candidate closely ties with another plausible catalog Product; review before binding.",
     };
   }
 
@@ -1256,7 +907,7 @@ export function decideProductConvergence<T extends ProductIdentityInput>(
       target: null,
       candidates: evaluated,
       reason:
-        "Multiple high-confidence catalog candidates match without a variant conflict; review before binding.",
+        "Multiple catalog Products are proven matches; review before binding.",
     };
   }
 
@@ -1265,7 +916,11 @@ export function decideProductConvergence<T extends ProductIdentityInput>(
       decision: "review_queue",
       target: null,
       candidates: evaluated,
-      reason: CONVERGENCE_REVIEW_MATCH_REASON,
+      reason: reviewCandidates.some(
+        ({ evaluation }) => evaluation.proofTier === "inferred",
+      )
+        ? CONVERGENCE_INFERRED_MATCH_REASON
+        : CONVERGENCE_REVIEW_MATCH_REASON,
     };
   }
 
@@ -1440,6 +1095,15 @@ export function findDuplicatePairsFromCatalog(
     }
     if (profile.explicitModel) {
       addBucket(buckets, `model:${profile.explicitModel}`, idx);
+    }
+    const structuredKey = provenStructuredKey(item);
+    if (structuredKey) addBucket(buckets, `proven:${structuredKey}`, idx);
+    const verified = item.verifiedIdentifiers;
+    for (const gtin of verified?.gtins ?? []) {
+      addBucket(buckets, `gtin:${gtin}`, idx);
+    }
+    for (const asin of verified?.asins ?? []) {
+      addBucket(buckets, `asin:${asin.toUpperCase()}`, idx);
     }
     for (const externalId of profile.externalIds) {
       addBucket(buckets, `ext:${externalId}`, idx);
@@ -1667,6 +1331,10 @@ export async function findPhotoPurchaseDuplicatePairs(
     if (list) list.push(token);
     else externalIdsByProduct.set(row.entityId, [token]);
   }
+  const verifiedByProduct = await loadVerifiedIdentifiers(
+    getDb(db),
+    productIds,
+  );
 
   const catalogProducts: CatalogConvergenceProduct[] = rows.map((row) => ({
     id: row.id,
@@ -1683,6 +1351,7 @@ export async function findPhotoPurchaseDuplicatePairs(
     fit: row.fit,
     materialComposition: row.materialComposition,
     externalIds: externalIdsByProduct.get(row.id) ?? [],
+    verifiedIdentifiers: verifiedByProduct.get(row.id),
     hasOwnPhoto: row.hasOwnPhoto,
     hasPhotoImport: row.hasPhotoImport,
     hasPurchase: row.hasPurchase,

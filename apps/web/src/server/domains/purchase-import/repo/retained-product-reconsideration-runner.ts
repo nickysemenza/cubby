@@ -1,4 +1,4 @@
-import type { ActorContext } from "@cubby/schemas/context";
+import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { dataCheck } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
 import { costTypeSchema } from "@cubby/schemas/expense-fields";
@@ -12,7 +12,6 @@ import {
 import {
   extractedPurchaseLine,
   type CommitAcceptedSourceOrderReconciliationInput,
-  type ExtractedPurchaseLine,
   type preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
 import { createLogger } from "@cubby/worker-tracing";
@@ -21,27 +20,31 @@ import { z } from "zod";
 
 import { scrubErrorMessage } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { runAfterCommit, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  entityExternalId,
-  externalSource,
-  product,
-  vendor,
-} from "~/server/db/schema";
+import { product, vendor } from "~/server/db/schema";
 import { convergePhysicalCopyAcquisitionLinks } from "~/server/domains/inventory/repo/acquisition-convergence";
 import {
   externalIdKey,
   findProductsByExternalIds,
 } from "~/server/domains/product/repo/find-by-external-ids";
+import {
+  evaluateProvenIdentityMatch,
+  extractOrderLineStructuredIdentity,
+  findProvenProducts,
+  loadVerifiedIdentifiers,
+  type ProvenIdentityFields,
+  type ProvenProductMatch,
+} from "~/server/domains/product/repo/proven-identity";
 import { acceptedOrderLinesForObservationsSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { orderScopeSubjectsOfObservationSql } from "~/server/domains/purchase-money/repo/order-observation-keys";
 import { lineIdentifierRequests } from "~/server/domains/purchase-money/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/server/domains/purchase/repo/purchase-evidence-policy";
+
+import { loadSellerVendors, orderLineProvenQuery } from "./order-line-proof";
 
 const log = createLogger("retained-product-reconsideration");
 
@@ -89,6 +92,7 @@ const unboundAcceptedLine = z.object({
   retainedLine: extractedPurchaseLine,
 });
 type UnboundAcceptedLine = z.infer<typeof unboundAcceptedLine>;
+type LineKey = Pick<UnboundAcceptedLine, "sourceOrderId" | "lineIndex">;
 
 export type LearnedSku = {
   productId: ProductId;
@@ -96,444 +100,25 @@ export type LearnedSku = {
   externalId: string;
 };
 
-type TargetProductProfile = {
-  id: ProductId;
-  shortcode: string;
-  name: string;
-  aliases: string[];
-  brandId: string | null;
-  brandName: string | null;
-  model: string | null;
-  size: string | null;
-  sizeSystem: string | null;
-  color: string | null;
-  fit: string | null;
-  skus: Array<{ source: string; externalId: string; vendorId: string | null }>;
-  asins: string[];
-  gtins: string[];
-};
+const DEFAULT_BATCH_SIZE = 100;
+const MAX_BATCH_SIZE = 500;
+/** One sweep's ceiling; `remaining` reports what a later sweep still owes. */
+const MAX_SWEEP_LINES = 5_000;
 
-const normalizeToken = (value: string): string =>
-  value.trim().toLowerCase().replace(/\s+/g, " ");
-
-const normalizeDigits = (value: string): string =>
-  value.replace(/\D+/g, "").replace(/^0+(?=\d{8,}$)/, "");
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function containsWholeToken(haystack: string, needle: string): boolean {
-  const cleaned = normalizeToken(needle);
-  if (!cleaned) return false;
-  const pattern = new RegExp(
-    `(?:^|[^a-z0-9])${escapeRegex(cleaned)}(?:$|[^a-z0-9])`,
-    "i",
-  );
-  return pattern.test(haystack);
-}
-
-const KNOWN_ALPHA_SIZES = [
-  "xxs",
-  "xs",
-  "s",
-  "m",
-  "l",
-  "xl",
-  "xxl",
-  "2xl",
-  "3xl",
-];
-const KNOWN_COLORS = [
-  "black",
-  "white",
-  "navy",
-  "blue",
-  "slate",
-  "gray",
-  "grey",
-  "heather",
-  "charcoal",
-  "green",
-  "olive",
-  "sage",
-  "red",
-  "burgundy",
-  "maroon",
-  "brown",
-  "tan",
-  "khaki",
-  "beige",
-  "cream",
-  "ivory",
-  "yellow",
-  "orange",
-  "pink",
-  "purple",
-];
-
-function extractExplicitSizeToken(text: string): string | null {
-  const labeled = text.match(
-    /\bsize\s*[:#-]?\s*(xxs|xs|s|m|l|xl|xxl|2xl|3xl|\d{1,2}(?:\.\d)?)\b/i,
-  );
-  if (labeled?.[1]) return normalizeToken(labeled[1]);
-  return null;
-}
-
-function extractExplicitColorToken(text: string): string | null {
-  const labeled = text.match(
-    /\b(?:color|colour|colorway)\s*[:#-]?\s*([a-z]+)\b/i,
-  );
-  if (labeled?.[1]) return normalizeToken(labeled[1]);
-  return null;
-}
+const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
 
 /**
- * Guard against auto-binding conflicting apparel variants: if the line
- * explicitly names a different size or color than the Product, refuse.
+ * Eligible unbound accepted order lines across every live household member
+ * (never one actor): a principal goods line whose newest line decision is a
+ * system/agent `unresolved` abstention, with no `DataException` waiver and no
+ * member-held Expense Product. A member's own `unresolved` is never revisited.
  */
-export function hasConflictingApparelVariant(
-  lineTitle: string,
-  profile: Pick<TargetProductProfile, "size" | "color">,
-): boolean {
-  const lineSize = extractExplicitSizeToken(lineTitle);
-  if (lineSize && profile.size) {
-    const prodSize = normalizeToken(profile.size);
-    if (lineSize !== prodSize) return true;
-  }
-  const lineColor = extractExplicitColorToken(lineTitle);
-  if (lineColor && profile.color) {
-    const prodColor = normalizeToken(profile.color);
-    if (lineColor !== prodColor) return true;
-  }
-  if (profile.color) {
-    const prodColor = normalizeToken(profile.color);
-    if (
-      KNOWN_COLORS.includes(prodColor) &&
-      !containsWholeToken(lineTitle, prodColor)
-    ) {
-      const otherColor = KNOWN_COLORS.find(
-        (candidate) =>
-          candidate !== prodColor && containsWholeToken(lineTitle, candidate),
-      );
-      if (otherColor) return true;
-    }
-  }
-  if (profile.size) {
-    const prodSize = normalizeToken(profile.size);
-    if (
-      KNOWN_ALPHA_SIZES.includes(prodSize) &&
-      !containsWholeToken(lineTitle, prodSize)
-    ) {
-      const bracketed = lineTitle.match(
-        /(?:\(|-\s*|,\s*)(xxs|xs|s|m|l|xl|xxl|2xl|3xl)(?:\)|\s*$)/i,
-      );
-      if (bracketed?.[1] && normalizeToken(bracketed[1]) !== prodSize)
-        return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Evaluate whether one retained unbound purchase line unambiguously matches
- * a target Product profile via:
- * 1. Exact issuer SKU (with title matching Product name/alias), ASIN, or canonical GTIN (barcode)
- * 2. Exact trimmed case-insensitive Product name or alias (without variant conflict)
- * 3. Structured apparel variant match: brand or model + all non-null size/color tokens
- */
-function matchLineToProductProfile(
-  line: ExtractedPurchaseLine,
-  vendorId: string,
-  issuerSource: string | null,
-  profile: TargetProductProfile,
-): "exact_id" | "exact_name_or_alias" | "structured_apparel" | null {
-  if (hasConflictingApparelVariant(line.title, profile)) return null;
-
-  const normalizedTitle = normalizeToken(line.title);
-  const titleMatchesNameOrAlias =
-    normalizedTitle === normalizeToken(profile.name) ||
-    profile.aliases.some((alias) => normalizeToken(alias) === normalizedTitle);
-
-  const lineSku = line.sku ? line.sku.trim() : null;
-  if (lineSku) {
-    const skuMatch =
-      titleMatchesNameOrAlias &&
-      profile.skus.some(
-        (sku) =>
-          sku.externalId === lineSku &&
-          (sku.vendorId === vendorId ||
-            (issuerSource !== null && sku.source === issuerSource)),
-      );
-    if (skuMatch) return "exact_id";
-
-    const skuDigits = normalizeDigits(lineSku);
-    if (
-      skuDigits.length >= 8 &&
-      profile.gtins.some((gtin) => normalizeDigits(gtin) === skuDigits)
-    ) {
-      return "exact_id";
-    }
-  }
-
-  const requests = issuerSource
-    ? lineIdentifierRequests(issuerSource, line)
-    : [];
-  for (const request of requests) {
-    if (
-      request.kind === externalIdKind.enum.asin &&
-      profile.asins.includes(request.externalId)
-    ) {
-      return "exact_id";
-    }
-    if (
-      request.kind === externalIdKind.enum.gtin_14 &&
-      profile.gtins.some(
-        (gtin) => normalizeDigits(gtin) === normalizeDigits(request.externalId),
-      )
-    ) {
-      return "exact_id";
-    }
-  }
-
-  if (titleMatchesNameOrAlias) {
-    return "exact_name_or_alias";
-  }
-
-  const hasBrand =
-    profile.brandName !== null &&
-    containsWholeToken(line.title, profile.brandName);
-  const hasModel =
-    profile.model !== null && containsWholeToken(line.title, profile.model);
-  const variantTokens = [profile.size, profile.color].filter(
-    (token): token is string => Boolean(token?.trim()),
-  );
-  if (
-    (hasBrand || hasModel) &&
-    variantTokens.length > 0 &&
-    variantTokens.every((token) => containsWholeToken(line.title, token))
-  ) {
-    if (hasModel) return "structured_apparel";
-    const excluded = new Set(
-      [
-        profile.brandName,
-        profile.size,
-        profile.color,
-        profile.fit,
-        profile.sizeSystem,
-      ]
-        .filter((item): item is string => Boolean(item))
-        .flatMap((item) => normalizeToken(item).split(" ")),
-    );
-    const distinctiveNameTokens = normalizeToken(profile.name)
-      .split(/[^a-z0-9]+/)
-      .filter((token) => token.length >= 3 && !excluded.has(token));
-    if (
-      distinctiveNameTokens.length > 0 &&
-      distinctiveNameTokens.every((token) =>
-        containsWholeToken(line.title, token),
-      )
-    ) {
-      return "structured_apparel";
-    }
-  }
-
-  return null;
-}
-
-async function loadTargetProductProfiles(
-  db: Database,
-  productIds: readonly ProductId[],
-): Promise<TargetProductProfile[]> {
-  const uniqueIds = [...new Set(productIds)];
-  if (uniqueIds.length === 0) return [];
-  const client = unwrapDb(db);
-  const [products, identifiers] = await Promise.all([
-    client
-      .select({
-        id: product.id,
-        shortcode: product.shortcode,
-        name: product.name,
-        aliases: product.aliases,
-        brandId: product.brandId,
-        brandName: vendor.name,
-        model: product.model,
-        size: product.size,
-        sizeSystem: product.sizeSystem,
-        color: product.color,
-        fit: product.fit,
-      })
-      .from(product)
-      .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
-      .where(and(inArray(product.id, uniqueIds), notDeleted(product))),
-    client
-      .select({
-        entityId: entityExternalId.entityId,
-        source: entityExternalId.source,
-        kind: entityExternalId.kind,
-        externalId: entityExternalId.externalId,
-        vendorId: externalSource.vendorId,
-      })
-      .from(entityExternalId)
-      .leftJoin(
-        externalSource,
-        and(
-          eq(externalSource.slug, entityExternalId.source),
-          eq(externalSource.issuer, true),
-        ),
-      )
-      .where(
-        and(
-          eq(entityExternalId.entityKind, entitySchema.enum.product),
-          inArray(entityExternalId.entityId, uniqueIds),
-          notDeleted(entityExternalId),
-        ),
-      ),
-  ]);
-
-  const idsByProduct = new Map<string, typeof identifiers>();
-  for (const row of identifiers) {
-    const list = idsByProduct.get(row.entityId) ?? [];
-    list.push(row);
-    idsByProduct.set(row.entityId, list);
-  }
-
-  return products.map((row) => {
-    const ext = idsByProduct.get(row.id) ?? [];
-    return {
-      id: row.id,
-      shortcode: row.shortcode,
-      name: row.name,
-      aliases: row.aliases ?? [],
-      brandId: row.brandId,
-      brandName: row.brandName,
-      model: row.model,
-      size: row.size,
-      sizeSystem: row.sizeSystem,
-      color: row.color,
-      fit: row.fit,
-      skus: ext
-        .filter((e) => e.kind === externalIdKind.enum.retailer_sku)
-        .map((e) => ({
-          source: e.source,
-          externalId: e.externalId,
-          vendorId: e.vendorId,
-        })),
-      asins: ext
-        .filter((e) => e.kind === externalIdKind.enum.asin)
-        .map((e) => e.externalId),
-      gtins: ext
-        .filter((e) => e.kind === externalIdKind.enum.gtin_14)
-        .map((e) => e.externalId),
-    };
-  });
-}
-
-function buildLinePrefilterSql(
-  lineExpr: SQL,
-  profiles: readonly TargetProductProfile[],
-): SQL {
-  const predicates: SQL[] = [];
-
-  const normalizedNames = [
-    ...new Set(
-      profiles.flatMap((profile) => [
-        normalizeToken(profile.name),
-        ...profile.aliases.map(normalizeToken),
-      ]),
-    ),
-  ].filter(Boolean);
-  if (normalizedNames.length > 0) {
-    predicates.push(
-      sql`lower(regexp_replace(trim(coalesce(${lineExpr}->>'title', '')), '\\s+', ' ', 'g')) = ANY(${textArrayParam(normalizedNames)})`,
-    );
-  }
-
-  const gtinDigits = [
-    ...new Set(
-      profiles
-        .flatMap((profile) => profile.gtins.map(normalizeDigits))
-        .filter((digits) => digits.length >= 8),
-    ),
-  ];
-  if (gtinDigits.length > 0) {
-    predicates.push(
-      sql`(length(regexp_replace(coalesce(${lineExpr}->>'sku', ''), '\\D+', '', 'g')) >= 8 AND regexp_replace(regexp_replace(coalesce(${lineExpr}->>'sku', ''), '\\D+', '', 'g'), '^0+(?=\\d{8,}$)', '') = ANY(${textArrayParam(gtinDigits)}))`,
-    );
-  }
-
-  const asins = [
-    ...new Set(
-      profiles
-        .flatMap((profile) =>
-          profile.asins.map((asin) => asin.trim().toUpperCase()),
-        )
-        .filter(Boolean),
-    ),
-  ];
-  if (asins.length > 0) {
-    predicates.push(
-      sql`(upper(trim(coalesce(${lineExpr}->>'sku', ''))) = ANY(${textArrayParam(asins)}) OR EXISTS (SELECT 1 FROM unnest(${textArrayParam(asins)}) asin WHERE strpos(upper(coalesce(${lineExpr}->>'productUrl', '')), asin) > 0))`,
-    );
-  }
-
-  for (const profile of profiles) {
-    const variantTokens = [profile.size, profile.color]
-      .map((token) => (token ? normalizeToken(token) : ""))
-      .filter(Boolean);
-    if (variantTokens.length === 0) continue;
-    const anchors = [profile.brandName, profile.model]
-      .map((token) => (token ? normalizeToken(token) : ""))
-      .filter(Boolean);
-    if (anchors.length === 0) continue;
-
-    const anchorClause = sql`(${sql.join(
-      anchors.map(
-        (anchor) =>
-          sql`strpos(lower(coalesce(${lineExpr}->>'title', '')), ${anchor}) > 0`,
-      ),
-      sql` OR `,
-    )})`;
-    const variantClause = sql.join(
-      variantTokens.map(
-        (token) =>
-          sql`strpos(lower(coalesce(${lineExpr}->>'title', '')), ${token}) > 0`,
-      ),
-      sql` AND `,
-    );
-    predicates.push(sql`(${anchorClause} AND ${variantClause})`);
-  }
-
-  if (predicates.length === 0) return sql`false`;
-  return sql`(${sql.join(predicates, sql` OR `)})`;
-}
-
-/**
- * Load eligible unbound accepted retained order lines owned by the actor that
- * pass the SQL prefilter for at least one target Product profile. Never overrides
- * member-authored `unresolved` decisions and applies no arbitrary row limit.
- */
-async function loadCandidateUnboundLines(
-  db: Database,
-  actor: ActorContext,
-  profiles: readonly TargetProductProfile[],
-): Promise<UnboundAcceptedLine[]> {
-  if (profiles.length === 0) return [];
-  const lineExpr = sql`line.extraction->'candidate'->'lines'->line."lineIndex"`;
-  const prefilter = buildLinePrefilterSql(lineExpr, profiles);
-
+function eligibleUnboundLinesSql(extra: SQL) {
   const acceptedLines = acceptedOrderLinesForObservationsSql(sql`
     observation."ledgerPartyId" IN (SELECT id FROM "LedgerParty" party
-      WHERE party."userId"=${actor.userId} AND ${notDeleted("party")})
+      WHERE party.kind IN (${"member"}, ${"household"}) AND ${notDeleted("party")})
   `);
-  const { rows } = await repositoryQueries(db).execute<UnboundAcceptedLine>(sql`
-    SELECT DISTINCT
-      line."sourceOrderId",
-      line."lineIndex",
-      observation."vendorId",
-      issuer.slug AS "issuerSource",
-      expense.shortcode AS "expenseCode",
-      ${lineExpr} AS "retainedLine"
+  return sql`
     FROM ${acceptedLines} line
     JOIN "SourceOrderObservation" observation ON observation.id=line."sourceOrderId"
     JOIN "Purchase" target ON target.id=line."purchaseId"
@@ -561,7 +146,6 @@ async function loadCandidateUnboundLines(
       AND ${lineExpr}->>'lineKind'=${expenseLineKindSchema.enum.principal}
       AND ${lineExpr}->>'costType' IN (${costTypeSchema.enum.tools},${costTypeSchema.enum.materials})
       AND coalesce((${lineExpr}->>'amount')::numeric,0) >= 0
-      AND ${prefilter}
       AND NOT EXISTS (
         SELECT 1 FROM "DataException" waiver WHERE waiver."entityId"=expense.id
           AND waiver."check"=${dataCheck.enum.expense_product_resolution}
@@ -573,247 +157,303 @@ async function loadCandidateUnboundLines(
           AND held.field='productId'
           AND held."actorKind"=${"member"}
       )
+      AND ${extra}`;
+}
+
+const afterKey = (cursor: LineKey | null) =>
+  cursor
+    ? sql`(line."sourceOrderId", line."lineIndex") > (${cursor.sourceOrderId}::uuid, ${cursor.lineIndex}::int)`
+    : sql`true`;
+
+const amongKeys = (keys: readonly LineKey[]) => {
+  const requested = requestedRows(
+    keys,
+    { sourceOrderId: "uuid", lineIndex: "int" },
+    "requested_lines",
+  );
+  return sql`EXISTS (SELECT 1 FROM ${requested.from}
+    WHERE ${requested.col("sourceOrderId")}=line."sourceOrderId"
+      AND ${requested.col("lineIndex")}=line."lineIndex")`;
+};
+
+/** One keyset page of eligible lines, or exactly `keys` when given. */
+async function loadEligibleUnboundLines(
+  db: Database,
+  window: { after: LineKey | null; limit: number } | { keys: LineKey[] },
+): Promise<UnboundAcceptedLine[]> {
+  if ("keys" in window && window.keys.length === 0) return [];
+  const { rows } = await repositoryQueries(db).execute<UnboundAcceptedLine>(sql`
+    SELECT DISTINCT
+      line."sourceOrderId",
+      line."lineIndex",
+      observation."vendorId",
+      issuer.slug AS "issuerSource",
+      expense.shortcode AS "expenseCode",
+      ${lineExpr} AS "retainedLine"
+    ${eligibleUnboundLinesSql("keys" in window ? amongKeys(window.keys) : afterKey(window.after))}
+    ORDER BY line."sourceOrderId", line."lineIndex"
+    ${"keys" in window ? sql`` : sql`LIMIT ${window.limit}`}
   `);
   return z.array(unboundAcceptedLine).parse(rows);
 }
 
-/**
- * Check across the ENTIRE live Product catalog (no arbitrary row sample) whether
- * any other live Product could also match `line`.
- */
-async function hasCompetingLiveProduct(
+async function countEligibleUnboundLines(
   db: Database,
-  line: UnboundAcceptedLine,
-  winnerId: ProductId,
-): Promise<boolean> {
-  const normalizedTitle = normalizeToken(line.retainedLine.title);
-  const lowerTitle = line.retainedLine.title.toLowerCase();
-  const lineSku = line.retainedLine.sku ? line.retainedLine.sku.trim() : null;
-  const skuDigits = lineSku ? normalizeDigits(lineSku) : "";
-  const lineReqs = line.issuerSource
-    ? lineIdentifierRequests(line.issuerSource, line.retainedLine)
-    : [];
-  const reqAsins = [
-    ...new Set(
-      lineReqs
-        .filter((req) => req.kind === externalIdKind.enum.asin)
-        .map((req) => req.externalId),
-    ),
-  ];
-  const reqGtinDigits = [
-    ...new Set(
-      [
-        ...(skuDigits.length >= 8 ? [skuDigits] : []),
-        ...lineReqs
-          .filter((req) => req.kind === externalIdKind.enum.gtin_14)
-          .map((req) => normalizeDigits(req.externalId)),
-      ].filter((digits) => digits.length >= 8),
-    ),
-  ];
-
-  const externalIdPredicates: SQL[] = [];
-  if (lineSku) {
-    externalIdPredicates.push(
-      sql`(ext.kind = ${externalIdKind.enum.retailer_sku} AND ext."externalId" = ${lineSku})`,
-    );
-  }
-  if (reqAsins.length > 0) {
-    externalIdPredicates.push(
-      sql`(ext.kind = ${externalIdKind.enum.asin} AND ext."externalId" = ANY(${textArrayParam(reqAsins)}))`,
-    );
-  }
-  if (reqGtinDigits.length > 0) {
-    externalIdPredicates.push(
-      sql`(ext.kind = ${externalIdKind.enum.gtin_14} AND regexp_replace(regexp_replace(ext."externalId", '\\D+', '', 'g'), '^0+(?=\\d{8,}$)', '') = ANY(${textArrayParam(reqGtinDigits)}))`,
-    );
-  }
-
-  const externalIdCondition =
-    externalIdPredicates.length > 0
-      ? sql`OR EXISTS (
-          SELECT 1 FROM "EntityExternalId" ext
-          WHERE ext."entityKind" = ${entitySchema.enum.product}
-            AND ext."entityId" = p.id
-            AND ${notDeleted("ext")}
-            AND (${sql.join(externalIdPredicates, sql` OR `)})
-        )`
-      : sql``;
-
-  const { rows } = await repositoryQueries(db).execute<{ id: ProductId }>(sql`
-    SELECT p.id
-    FROM "Product" p
-    LEFT JOIN "Vendor" v ON v.id = p."brandId" AND ${notDeleted("v")}
-    WHERE ${notDeleted("p")}
-      AND p.id <> ${winnerId}
-      AND (
-        lower(regexp_replace(trim(p.name), '\\s+', ' ', 'g')) = ${normalizedTitle}
-        OR EXISTS (
-          SELECT 1
-          FROM unnest(coalesce(p.aliases, ARRAY[]::text[])) alias
-          WHERE lower(regexp_replace(trim(alias), '\\s+', ' ', 'g')) = ${normalizedTitle}
-        )
-        OR (
-          (p.size IS NOT NULL OR p.color IS NOT NULL)
-          AND (
-            (v.name IS NOT NULL AND trim(v.name) <> '' AND strpos(${lowerTitle}, lower(trim(v.name))) > 0)
-            OR (p.model IS NOT NULL AND trim(p.model) <> '' AND strpos(${lowerTitle}, lower(trim(p.model))) > 0)
-          )
-        )
-        ${externalIdCondition}
-      )
+  after: LineKey | null,
+): Promise<number> {
+  const { rows } = await repositoryQueries(db).execute<{ count: number }>(sql`
+    SELECT count(*)::int AS count FROM (
+      SELECT DISTINCT line."sourceOrderId", line."lineIndex"
+      ${eligibleUnboundLinesSql(afterKey(after))}
+    ) eligible
   `);
+  return z.object({ count: z.number().int() }).parse(rows[0]).count;
+}
 
-  if (rows.length === 0) return false;
-  const candidateProfiles = await loadTargetProductProfiles(
-    db,
-    rows.map((row) => row.id),
+type TargetProfile = ProvenIdentityFields & { id: ProductId };
+
+/** Target Products' identity, with their verified identifiers, for prefiltering. */
+async function loadTargetProfiles(
+  db: Database,
+  productIds: readonly ProductId[],
+): Promise<TargetProfile[]> {
+  const ids = [...new Set(productIds)];
+  if (!ids.length) return [];
+  const client = unwrapDb(db);
+  const rows = await client
+    .select({
+      id: product.id,
+      name: product.name,
+      aliases: product.aliases,
+      brandId: product.brandId,
+      brandName: vendor.name,
+      categoryId: product.categoryId,
+      model: product.model,
+      color: product.color,
+      size: product.size,
+      sizeSystem: product.sizeSystem,
+      fit: product.fit,
+    })
+    .from(product)
+    .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
+    .where(and(inArray(product.id, ids), notDeleted(product)));
+  const identifiers = await loadVerifiedIdentifiers(
+    client,
+    rows.map(({ id }) => id),
   );
-  return candidateProfiles.some(
-    (other) =>
-      matchLineToProductProfile(
-        line.retainedLine,
-        line.vendorId,
-        line.issuerSource,
-        other,
-      ) !== null,
+  return rows.map((row) => ({ ...row, ...identifiers.get(row.id) }));
+}
+
+type ProvenBinding = { line: UnboundAcceptedLine; winner: ProvenProductMatch };
+
+/**
+ * The lines live proof binds: a unique `proven` Product across the whole
+ * live catalog (`findProvenProducts`, zero LLM), restricted to `targets` when
+ * given, and never a line whose identifier another Product already owns.
+ */
+async function provenBindings(
+  db: Database,
+  lines: readonly UnboundAcceptedLine[],
+  targets: readonly TargetProfile[] | null,
+): Promise<ProvenBinding[]> {
+  if (!lines.length) return [];
+  const sellers = await loadSellerVendors(
+    db,
+    lines.map(({ vendorId }) => vendorId),
+  );
+  const staged: ProvenBinding[] = [];
+  for (const line of lines) {
+    const seller = sellers.get(line.vendorId);
+    const identity = await extractOrderLineStructuredIdentity(
+      db,
+      line.retainedLine,
+      seller ? { ...seller, issuerSource: line.issuerSource } : null,
+    );
+    const query = orderLineProvenQuery(line.retainedLine, identity);
+    if (
+      targets &&
+      !targets.some(
+        (target) => evaluateProvenIdentityMatch(query, target).proven,
+      )
+    )
+      continue;
+    const lookup = await findProvenProducts(db, query);
+    const winner = lookup.status === "unique" ? lookup.winner : null;
+    if (!winner) continue;
+    if (targets && !targets.some((target) => target.id === winner.productId))
+      continue;
+    staged.push({ line, winner });
+  }
+  if (!staged.length) return staged;
+  const requestsOf = (line: UnboundAcceptedLine) =>
+    lineIdentifierRequests(line.issuerSource ?? "", line.retainedLine);
+  const owners = await findProductsByExternalIds(
+    db,
+    staged.flatMap(({ line }) => requestsOf(line)),
+  );
+  return staged.filter(
+    ({ line, winner }) =>
+      !requestsOf(line).some((request) =>
+        owners
+          .get(externalIdKey(request))
+          ?.some((owner) => owner.id !== winner.productId),
+      ),
   );
 }
 
+type SweepResult = {
+  scanned: number;
+  bound: number;
+  linkedCopies: number;
+  skipped: number;
+  remaining: number;
+};
+
 /**
- * Re-evaluate eligible unbound accepted order lines against newly created/enriched
- * Products (matching exact issuer SKU + title, ASIN, GTIN, name/alias, or structured
- * apparel variant facts), binding unique unambiguous matches via `attach_only`
- * and converging durable physical-copy acquisition links.
+ * Pages through eligible unbound lines, stages unique proven bindings outside
+ * the money gate, then re-reads and re-proves them inside it before binding
+ * with `attach_only` and converging physical-copy acquisition links.
+ */
+async function sweepUnboundLines(
+  db: Database,
+  options: {
+    actor: ActorContext;
+    targets: readonly ProductId[] | null;
+    dryRun: boolean;
+    batchSize: number;
+  },
+): Promise<SweepResult> {
+  const result: SweepResult = {
+    scanned: 0,
+    bound: 0,
+    linkedCopies: 0,
+    skipped: 0,
+    remaining: 0,
+  };
+  const targets = options.targets
+    ? await loadTargetProfiles(db, options.targets)
+    : null;
+  if (targets && targets.length === 0) return result;
+  const batchSize = Math.min(
+    Math.max(1, Math.trunc(options.batchSize)),
+    MAX_BATCH_SIZE,
+  );
+  const commitActor: ActorContext = { ...options.actor, channel: "system" };
+  let cursor: LineKey | null = null;
+  while (result.scanned < MAX_SWEEP_LINES) {
+    const page = await loadEligibleUnboundLines(db, {
+      after: cursor,
+      limit: Math.min(batchSize, MAX_SWEEP_LINES - result.scanned),
+    });
+    if (!page.length) break;
+    const last: UnboundAcceptedLine = page[page.length - 1]!;
+    cursor = { sourceOrderId: last.sourceOrderId, lineIndex: last.lineIndex };
+    result.scanned += page.length;
+    const staged = await provenBindings(db, page, targets);
+    if (options.dryRun || !staged.length) {
+      result.bound += options.dryRun ? staged.length : 0;
+      result.skipped += page.length - (options.dryRun ? staged.length : 0);
+      continue;
+    }
+    const commit = resolveCommitAcceptedReconciliation();
+    let boundInPage = 0;
+    await withMoneyLock(db, async (database) => {
+      const current = await loadEligibleUnboundLines(database, {
+        keys: staged.map(({ line }) => ({
+          sourceOrderId: line.sourceOrderId,
+          lineIndex: line.lineIndex,
+        })),
+      });
+      const confirmed = await provenBindings(database, current, targets);
+      const newlyBound: ProductId[] = [];
+      for (const { line, winner } of confirmed) {
+        try {
+          await commit(
+            database,
+            {
+              sourceOrderId: line.sourceOrderId,
+              resolution: {
+                kind: "attach_only",
+                lines: [
+                  {
+                    lineIndex: line.lineIndex,
+                    expenseId: parseShortcodeFor("expense", line.expenseCode),
+                    productId: parseShortcodeFor("product", winner.shortcode),
+                  },
+                ],
+              },
+            },
+            commitActor,
+          );
+          boundInPage += 1;
+          newlyBound.push(winner.productId);
+        } catch (error) {
+          log.warn("Accepted source refused automatic Product binding", {
+            sourceOrderId: line.sourceOrderId,
+            lineIndex: line.lineIndex,
+            error: scrubErrorMessage(String(error)),
+          });
+        }
+      }
+      if (newlyBound.length) {
+        const converged = await convergePhysicalCopyAcquisitionLinks(
+          database,
+          [...new Set(newlyBound)],
+          commitActor,
+        );
+        result.linkedCopies += converged.linkedCount;
+      }
+    });
+    result.bound += boundInPage;
+    result.skipped += page.length - boundInPage;
+    if (!options.dryRun && result.bound >= batchSize) break;
+  }
+  if (
+    result.scanned >= MAX_SWEEP_LINES ||
+    (!options.dryRun && result.bound >= batchSize)
+  )
+    result.remaining = await countEligibleUnboundLines(db, cursor);
+  return result;
+}
+
+/**
+ * Re-evaluate eligible unbound accepted order lines against newly created or
+ * enriched Products: a line binds (`attach_only`) only when live proof finds
+ * exactly one proven Product across the whole catalog and it is one of
+ * `productIds`. Converges durable physical-copy acquisition links.
  */
 export async function reconsiderRetainedImportProductsForProducts(
   db: Database,
   actor: ActorContext,
   productIds: readonly ProductId[],
 ): Promise<{ boundCount: number; linkedCopyCount: number }> {
-  const uniqueIds = [...new Set(productIds)];
-  if (uniqueIds.length === 0) return { boundCount: 0, linkedCopyCount: 0 };
-
-  const precheckProfiles = await loadTargetProductProfiles(db, uniqueIds);
-  if (precheckProfiles.length === 0) {
-    return { boundCount: 0, linkedCopyCount: 0 };
-  }
-  const precheckLines = await loadCandidateUnboundLines(
-    db,
+  if (productIds.length === 0) return { boundCount: 0, linkedCopyCount: 0 };
+  const swept = await sweepUnboundLines(db, {
     actor,
-    precheckProfiles,
-  );
-  const hasAnyCandidate = precheckLines.some((line) =>
-    precheckProfiles.some(
-      (profile) =>
-        matchLineToProductProfile(
-          line.retainedLine,
-          line.vendorId,
-          line.issuerSource,
-          profile,
-        ) !== null,
-    ),
-  );
-  if (!hasAnyCandidate) return { boundCount: 0, linkedCopyCount: 0 };
-
-  const commitAcceptedSourceOrderReconciliation =
-    await resolveCommitAcceptedReconciliation();
-
-  let boundCount = 0;
-  let linkedCopyCount = 0;
-
-  await withMoneyLock(db, async (database) => {
-    const targetProfiles = await loadTargetProductProfiles(database, uniqueIds);
-    if (targetProfiles.length === 0) return;
-    const lines = await loadCandidateUnboundLines(
-      database,
-      actor,
-      targetProfiles,
-    );
-    if (lines.length === 0) return;
-
-    const identifierRequests = lines.flatMap((line) =>
-      line.issuerSource
-        ? lineIdentifierRequests(line.issuerSource, line.retainedLine)
-        : [],
-    );
-    const owners = await findProductsByExternalIds(
-      database,
-      identifierRequests,
-    );
-
-    const newlyBoundProducts: ProductId[] = [];
-
-    for (const line of lines) {
-      const targetMatches = targetProfiles.filter(
-        (profile) =>
-          matchLineToProductProfile(
-            line.retainedLine,
-            line.vendorId,
-            line.issuerSource,
-            profile,
-          ) !== null,
-      );
-      if (targetMatches.length !== 1) continue;
-      const [winner] = targetMatches;
-      if (!winner) continue;
-
-      const lineReqs = line.issuerSource
-        ? lineIdentifierRequests(line.issuerSource, line.retainedLine)
-        : [];
-      if (
-        lineReqs.some((request) =>
-          owners
-            .get(externalIdKey(request))
-            ?.some((owner) => owner.id !== winner.id),
-        )
-      ) {
-        continue;
-      }
-
-      if (await hasCompetingLiveProduct(database, line, winner.id)) {
-        continue;
-      }
-
-      try {
-        await commitAcceptedSourceOrderReconciliation(
-          database,
-          {
-            sourceOrderId: line.sourceOrderId,
-            resolution: {
-              kind: "attach_only",
-              lines: [
-                {
-                  lineIndex: line.lineIndex,
-                  expenseId: parseShortcodeFor("expense", line.expenseCode),
-                  productId: parseShortcodeFor("product", winner.shortcode),
-                },
-              ],
-            },
-          },
-          { ...actor, channel: "system" },
-        );
-        boundCount += 1;
-        newlyBoundProducts.push(winner.id);
-      } catch (error) {
-        log.warn("Accepted source refused automatic Product binding", {
-          sourceOrderId: line.sourceOrderId,
-          lineIndex: line.lineIndex,
-          error: scrubErrorMessage(String(error)),
-        });
-      }
-    }
-
-    if (newlyBoundProducts.length > 0) {
-      const converged = await convergePhysicalCopyAcquisitionLinks(
-        database,
-        newlyBoundProducts,
-        { ...actor, channel: "system" },
-      );
-      linkedCopyCount += converged.linkedCount;
-    }
+    targets: productIds,
+    dryRun: false,
+    batchSize: DEFAULT_BATCH_SIZE,
   });
+  return { boundCount: swept.bound, linkedCopyCount: swept.linkedCopies };
+}
 
-  return { boundCount, linkedCopyCount };
+/**
+ * Household maintenance sweep: re-prove every eligible unbound accepted
+ * order line across all live members and bind each unique proven match.
+ * Bounded per call (`remaining` counts what is left), idempotent, and it
+ * never overrides a member's `unresolved` decision or a `DataException`
+ * waiver. `dryRun` reports what would bind without taking the money gate.
+ */
+export async function reconsiderAllUnboundOrderLines(
+  db: Database,
+  options: { dryRun?: boolean; batchSize?: number } = {},
+): Promise<SweepResult> {
+  return sweepUnboundLines(db, {
+    actor: systemActor(),
+    targets: null,
+    dryRun: options.dryRun ?? false,
+    batchSize: options.batchSize ?? DEFAULT_BATCH_SIZE,
+  });
 }
 
 /** One authoritative newly learned issuer SKU can revisit older automatic abstentions matching its SKU and title. */

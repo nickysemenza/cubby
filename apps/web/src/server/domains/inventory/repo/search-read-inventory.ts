@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, and, eq, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -106,7 +107,7 @@ export const inventorySearch = {
       SELECT ${entitySchema.enum.inventory}, ie."id"::text, ie."shortcode", p."name", l."name", ${categorySummarySql(sql`p."categoryId"`)}->>${"name"}, p."aliases",
         ARRAY[l."name", l."type", ${productBrandNameSql(sql`p."brandId"`)}]::text[] ||
         COALESCE((SELECT array_agg(pei."externalId") FROM "EntityExternalId" pei
-                  WHERE pei."entityId" = p."id" AND pei."source" = 'gtin' AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
+                  WHERE pei."entityId" = p."id" AND pei."source" = ${GTIN_SOURCE} AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
                  ARRAY[]::text[])
       FROM "InventoryEntry" ie JOIN "Product" p ON p."id" = ie."productId" AND ${notDeleted(alias(searchTableproduct, "p"))} JOIN "Location" l ON l."id" = ie."locationId" AND ${notDeleted(alias(searchTablelocation, "l"))}
       WHERE ${notDeleted(alias(searchTableinventoryEntry, "ie"))} AND ${entitySchema.enum.inventory} IN (${types}) AND ${requested?.match({ entity: "inventory", id: sql`ie."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ie."createdAt"`)}`,
