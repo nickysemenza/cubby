@@ -292,6 +292,52 @@ describe("imports.ingestMessage", () => {
     );
     expect(missing).toMatchObject({ status: "unmatched", candidates: [] });
 
+    // A replayed text is judged as of its own day: delivery after it does not hide the Shipment.
+    const later = await seed("later", "SYN-4004");
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          url: "https://tracking.example/package",
+          externalKey: "later-delivered",
+          capturedAt: "2026-07-21T09:00:00Z",
+          content: "Synthetic tracking evidence later-delivered",
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            ...incoming("later"),
+            shipmentId: later,
+            carrierName: null,
+            trackingNumber: "SYNTHETIC-LATER",
+            observations: [
+              {
+                ...incoming("later").observations[0]!,
+                sourceEventKey: "later-delivered",
+                kind: "delivered",
+                time: { kind: "instant", value: "2026-07-20T20:00:00Z" },
+                rawStatus: "Synthetic delivered",
+                carrierName: null,
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const replayed = await ingestMessage(
+      ctx.db,
+      who,
+      message("UPS: A package for order #SYN-4004 is out for delivery today."),
+      deps(),
+    );
+    expect(replayed.status).toBe("recorded");
+    expect(replayed.entityRefs).toContainEqual({
+      entity: "shipment",
+      id: later,
+    });
+
     const kept = (await receipts()).filter((row) => row.status === "unmatched");
     expect(kept).toHaveLength(2);
     for (const row of kept) {

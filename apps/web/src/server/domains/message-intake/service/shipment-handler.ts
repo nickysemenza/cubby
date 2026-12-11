@@ -103,7 +103,7 @@ export async function recordSmsShipment(
         vendorName: parse.vendorName,
         orderId: parse.orderId,
       },
-      now,
+      new Date(source.receivedAt),
     );
     if (candidates.length !== 1)
       return {
