@@ -54,6 +54,7 @@ mod food_mappings;
 mod isbn;
 mod needs;
 mod parse;
+mod quantity;
 mod reconcile;
 mod scaling;
 mod scrub;

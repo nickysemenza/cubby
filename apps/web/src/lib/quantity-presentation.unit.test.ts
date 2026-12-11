@@ -110,9 +110,9 @@ describe("computeDualCost", () => {
     expect(summary.overageDelta).toBeCloseTo(0.5);
   });
 
-  it("suppresses minor negative delta from 5% package-count slack rounding", () => {
+  it("suppresses trivial sub-5-cent float rounding differences", () => {
     const summary = computeDualCost([
-      { estimatedCost: 11.02, checkoutCost: 10.95 },
+      { estimatedCost: 11.02, checkoutCost: 11.04 },
     ]);
     expect(summary.hasOverages).toBe(false);
   });

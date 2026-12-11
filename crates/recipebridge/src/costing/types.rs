@@ -302,6 +302,9 @@ pub enum WRowWarningCode {
     RawCookedMismatch,
     SubrecipeWeightYieldMissing,
     SubrecipeYieldUnitMismatch,
+    SubrecipeRawWeightFallback,
+    DrainedWeightMismatch,
+    SaltDensityMismatch,
     SuspiciousUnitConversion,
     ImprobableEnergyDensity,
 }

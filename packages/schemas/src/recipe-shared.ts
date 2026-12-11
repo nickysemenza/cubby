@@ -264,6 +264,9 @@ const rowWarningCode = z.enum([
   "raw_cooked_mismatch",
   "subrecipe_weight_yield_missing",
   "subrecipe_yield_unit_mismatch",
+  "subrecipe_raw_weight_fallback",
+  "drained_weight_mismatch",
+  "salt_density_mismatch",
   "suspicious_unit_conversion",
   "improbable_energy_density",
 ]);

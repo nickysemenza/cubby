@@ -34,6 +34,7 @@ import {
 } from "~/server/generic/search/repo/search-lexical";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
+import { isSafeIngredientAlias } from "./alias-guard";
 import { buildIngredientWhere } from "./internal-types";
 import { ingredientScaffold } from "./search";
 
@@ -300,7 +301,13 @@ export const appendIngredientAliasIfSafe = async (
   alias: string,
 ): Promise<boolean> => {
   const trimmed = alias.trim();
-  if (trimmed.length === 0 || isPipeTableMetadata(trimmed)) return false;
+  if (
+    trimmed.length === 0 ||
+    isPipeTableMetadata(trimmed) ||
+    !isSafeIngredientAlias(trimmed)
+  ) {
+    return false;
+  }
   const trimmedLower = trimmed.toLowerCase();
 
   const [target] = await unwrapDb(db)
@@ -320,6 +327,7 @@ export const appendIngredientAliasIfSafe = async (
     .limit(1);
 
   if (!target) return false;
+  if (!isSafeIngredientAlias(trimmed, target.name)) return false;
   if (
     target.name.trim().toLowerCase() === trimmedLower ||
     target.aliases.some(

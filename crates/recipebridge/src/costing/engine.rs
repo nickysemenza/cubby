@@ -63,11 +63,83 @@ struct Planned<'r> {
     line_path: String,
     resolved: ResolvedLine,
     measures: Vec<Measure>,
+    /// Residual cross-dimension quantified `plus_extra` measures that need the
+    /// ingredient's unit graph to combine with `measures` (e.g. `"200 g flour, plus 2 tbsp"`).
+    extra_measures: Vec<Measure>,
     usage: IngredientUsage,
     plan: PlanTrio,
     /// Whether this row is a flour (the baker's-percentage base), classified
     /// from the resolved row name — see `is_flour`.
     is_flour: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaltClass {
+    DiamondCrystal,
+    MortonKosher,
+    FineOrTable,
+    Flaky,
+    CoarseSea,
+}
+
+fn detect_salt_class(text: &str) -> Option<SaltClass> {
+    let lower = text.to_ascii_lowercase();
+    if !has_word(&lower, "salt") {
+        return None;
+    }
+    if lower.contains("diamond crystal") {
+        return Some(SaltClass::DiamondCrystal);
+    }
+    if lower.contains("morton") {
+        return Some(SaltClass::MortonKosher);
+    }
+    if has_word(&lower, "flaky") || has_word(&lower, "flaked") || has_word(&lower, "maldon") {
+        return Some(SaltClass::Flaky);
+    }
+    if has_word(&lower, "fine") || has_word(&lower, "table") || has_word(&lower, "iodized") {
+        return Some(SaltClass::FineOrTable);
+    }
+    if has_word(&lower, "coarse") {
+        return Some(SaltClass::CoarseSea);
+    }
+    None
+}
+
+fn line_specifies_drained_container_weight(p: &Planned<'_>) -> bool {
+    if p.resolved.retained_fraction.is_some() {
+        return false;
+    }
+    let raw = p.row.raw_line.as_deref().unwrap_or("");
+    let modifier = p.resolved.modifier.as_deref().unwrap_or("");
+    let combined = format!("{raw} {modifier}").to_ascii_lowercase();
+    if !has_word(&combined, "drained")
+        || has_word(&combined, "undrained")
+        || combined.contains("do not drain")
+        || combined.contains("without draining")
+        || combined.contains("with liquid")
+        || combined.contains("liquid reserved")
+    {
+        return false;
+    }
+    let has_container_word = has_word(&combined, "can")
+        || has_word(&combined, "cans")
+        || has_word(&combined, "tin")
+        || has_word(&combined, "tins")
+        || has_word(&combined, "jar")
+        || has_word(&combined, "jars");
+    let has_per_unit_container = p
+        .resolved
+        .quantity
+        .as_ref()
+        .and_then(|q| q.as_measured())
+        .is_some_and(|mq| {
+            mq.equivalents
+                .iter()
+                .any(|eq| eq.terms.iter().any(|t| t.per_unit.is_some()))
+        });
+    let canonical_is_weight = crate::quantity::canonical_measure(&p.measures)
+        .is_some_and(|m| matches!(m.kind(), MeasureKind::Weight));
+    canonical_is_weight && (has_container_word || has_per_unit_container)
 }
 
 fn has_word(haystack: &str, word: &str) -> bool {
@@ -201,6 +273,9 @@ struct Trio {
     calorie_steps: Option<Vec<ConversionStep>>,
     inferred_nutrient_codes: HashSet<String>,
     opted_out_nutrient_codes: HashSet<String>,
+    /// True when a sub-recipe row's reported weight fell back to summing raw
+    /// ingredients because the sub-recipe declares no cooked weight yield.
+    used_raw_weight_fallback: bool,
 }
 
 impl Trio {
@@ -213,7 +288,75 @@ impl Trio {
             calorie_steps: None,
             inferred_nutrient_codes: HashSet::new(),
             opted_out_nutrient_codes: HashSet::new(),
+            used_raw_weight_fallback: false,
         }
+    }
+}
+
+fn sum_measure_res(base: MeasureRes, add: MeasureRes) -> MeasureRes {
+    match (base, add) {
+        (Ok(b), Ok(a)) if b.value.is_finite() && a.value.is_finite() => {
+            let lo = b.value + a.value;
+            let hi = match (b.upper, a.upper) {
+                (Some(bu), Some(au)) => Some(bu + au),
+                (Some(bu), None) => Some(bu + a.value),
+                (None, Some(au)) => Some(b.value + au),
+                (None, None) => None,
+            }
+            .filter(|u| u.is_finite() && *u > lo);
+            Ok(MeasureVal {
+                value: lo,
+                unit: b.unit,
+                upper: hi,
+                steps: b.steps,
+            })
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(_), _) => Err("non-finite measure".to_string()),
+    }
+}
+
+fn sum_nutrients_res(base: NutrientsRes, add: NutrientsRes) -> NutrientsRes {
+    match (base, add) {
+        (Ok(mut b_entries), Ok(a_entries)) => {
+            for (code, a_lo, a_hi) in a_entries {
+                if !a_lo.is_finite() {
+                    continue;
+                }
+                if let Some((_, b_lo, b_hi)) = b_entries.iter_mut().find(|(c, ..)| *c == code) {
+                    let next_lo = *b_lo + a_lo;
+                    let next_hi = match (*b_hi, a_hi) {
+                        (Some(bh), Some(ah)) => Some(bh + ah),
+                        (Some(bh), None) => Some(bh + a_lo),
+                        (None, Some(ah)) => Some(*b_lo + ah),
+                        (None, None) => None,
+                    }
+                    .filter(|u| u.is_finite() && *u > next_lo);
+                    *b_lo = next_lo;
+                    *b_hi = next_hi;
+                } else {
+                    b_entries.push((code, a_lo, a_hi));
+                }
+            }
+            Ok(b_entries)
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
+fn combine_extra_trio(base: Trio, add: Trio) -> Trio {
+    let mut inferred = base.inferred_nutrient_codes;
+    inferred.extend(add.inferred_nutrient_codes);
+    let mut opted_out = base.opted_out_nutrient_codes;
+    opted_out.extend(add.opted_out_nutrient_codes);
+    Trio {
+        price: sum_measure_res(base.price, add.price),
+        gram: sum_measure_res(base.gram, add.gram),
+        nutrients: sum_nutrients_res(base.nutrients, add.nutrients),
+        calorie_steps: base.calorie_steps,
+        inferred_nutrient_codes: inferred,
+        opted_out_nutrient_codes: opted_out,
+        used_raw_weight_fallback: base.used_raw_weight_fallback || add.used_raw_weight_fallback,
     }
 }
 
@@ -529,7 +672,9 @@ impl<'a> Engine<'a> {
                     options: &row.options,
                 };
                 let resolved = resolve_line(&primary, &line_path, decisions, default_sub);
-                let measures = resolved.effective_measures();
+                let resolved_qty = resolved.effective_quantity();
+                let measures = resolved_qty.primary;
+                let extra_measures = resolved_qty.extra;
                 let kept_primary_ingredient = row.kind == WRowKind::Ingredient
                     && resolved.kind == WRowKind::Ingredient
                     && resolved.active_option_index == Some(0);
@@ -576,6 +721,7 @@ impl<'a> Engine<'a> {
                     line_path,
                     resolved,
                     measures,
+                    extra_measures,
                     usage,
                     plan,
                     is_flour: flour,
@@ -664,9 +810,36 @@ impl<'a> Engine<'a> {
                         message: "Sub-recipe yield unit cannot convert to this line's unit; add a matching yield equivalent or use a matching unit."
                             .to_string(),
                     });
+                } else if trio.used_raw_weight_fallback {
+                    warnings.push(WRowWarning {
+                        code: WRowWarningCode::SubrecipeRawWeightFallback,
+                        message: "Sub-recipe has no declared cooked weight yield; reported weight sums raw inputs before cooking reduction or evaporation."
+                            .to_string(),
+                    });
                 }
             }
             WRowKind::Ingredient => {
+                if line_specifies_drained_container_weight(p) {
+                    warnings.push(WRowWarning {
+                        code: WRowWarningCode::DrainedWeightMismatch,
+                        message: "Line specifies a drained canned/jarred weight without an explicit retained fraction; nutrition may include discarded packing liquid. Set retainedFraction or measure drained weight."
+                            .to_string(),
+                    });
+                }
+                if crate::quantity::canonical_measure(&p.measures)
+                    .is_some_and(|m| matches!(m.kind(), MeasureKind::Volume))
+                    && let Some(line_salt) = p.row.raw_line.as_deref().and_then(detect_salt_class)
+                    && let Some(target_salt) = detect_salt_class(&p.resolved.name)
+                    && line_salt != target_salt
+                {
+                    warnings.push(WRowWarning {
+                        code: WRowWarningCode::SaltDensityMismatch,
+                        message: format!(
+                            "Volume-measured line names a different salt crystal class than \"{}\" (volume-to-weight density differs significantly across salt grinds).",
+                            p.resolved.name
+                        ),
+                    });
+                }
                 let ctx = self.ctx_for(&p.resolved.target_id);
                 let skip_raw_cooked = ctx
                     .derived_from
@@ -920,6 +1093,7 @@ impl<'a> Engine<'a> {
                 .ok_or_else(|| "Error converting to weight".to_string()),
             inferred_nutrient_codes: HashSet::new(),
             opted_out_nutrient_codes: HashSet::new(),
+            used_raw_weight_fallback: false,
             nutrients: if entries.is_empty() {
                 Err("No nutrient conversions succeeded".to_string())
             } else {
@@ -1067,6 +1241,7 @@ impl<'a> Engine<'a> {
                         calorie_steps,
                         inferred_nutrient_codes: src_trio.inferred_nutrient_codes,
                         opted_out_nutrient_codes: src_trio.opted_out_nutrient_codes,
+                        used_raw_weight_fallback: false,
                     }
                 }
                 _ => Trio {
@@ -1076,6 +1251,7 @@ impl<'a> Engine<'a> {
                     calorie_steps: None,
                     inferred_nutrient_codes: HashSet::new(),
                     opted_out_nutrient_codes: ctx.opted_out_nutrient_codes.clone(),
+                    used_raw_weight_fallback: false,
                 },
             },
             WDerivedNutritionMode::Override => {
@@ -1087,6 +1263,7 @@ impl<'a> Engine<'a> {
                     calorie_steps: own_trio.calorie_steps,
                     inferred_nutrient_codes: own_trio.inferred_nutrient_codes,
                     opted_out_nutrient_codes: own_trio.opted_out_nutrient_codes,
+                    used_raw_weight_fallback: false,
                 }
             }
         }
@@ -1181,6 +1358,7 @@ impl<'a> Engine<'a> {
                                     upper: hi,
                                     steps,
                                 });
+                                trio.used_raw_weight_fallback = true;
                             }
                         }
                         trio.inferred_nutrient_codes = sub.inferred_nutrient_codes;
@@ -1206,11 +1384,13 @@ impl<'a> Engine<'a> {
             }
             WRowKind::Ingredient => {
                 let ctx = self.ctx_for(&p.resolved.target_id);
-                (
-                    self.ingredient_measures(measures, qualifier, ctx),
-                    WRowMissing::default(),
-                    HashSet::new(),
-                )
+                let mut trio = self.ingredient_measures(measures, qualifier, ctx);
+                for extra in &p.extra_measures {
+                    let extra_trio =
+                        self.ingredient_measures(std::slice::from_ref(extra), qualifier, ctx);
+                    trio = combine_extra_trio(trio, extra_trio);
+                }
+                (trio, WRowMissing::default(), HashSet::new())
             }
         };
         let direct = trio_missing(&trio);
@@ -1496,6 +1676,7 @@ impl<'a> Engine<'a> {
             price: amount_for(plan.cost, |t| &t.price),
             gram: amount_for(plan.weight, |t| &t.gram),
             nutrients: nutrients_for(plan.nutrients),
+            used_raw_weight_fallback: own_ref().is_some_and(|o| o.used_raw_weight_fallback),
         };
         if p.resolved.kind == WRowKind::Ingredient {
             trio.opted_out_nutrient_codes.extend(
@@ -2377,11 +2558,16 @@ mod tests {
             WRowWarningCode::SubrecipeWeightYieldMissing
         );
 
-        // Volume-based parent line still scales cleanly and reports output weight.
+        // Volume-based parent line still scales cleanly, reports raw fallback
+        // weight, and discloses that the sub-recipe lacks a cooked weight yield.
         let vol_res = engine.cost_recipe(engine.recipe("parent-volume").unwrap(), false);
         assert!((vol_res.price - 0.375).abs() < 1e-3);
         assert!((vol_res.weight - 75.0).abs() < 1e-3);
-        assert!(vol_res.rows[0].warnings.is_empty());
+        assert_eq!(vol_res.rows[0].warnings.len(), 1);
+        assert_eq!(
+            vol_res.rows[0].warnings[0].code,
+            WRowWarningCode::SubrecipeRawWeightFallback
+        );
     }
 
     #[test]
