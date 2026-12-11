@@ -34,7 +34,10 @@ import {
   shipmentObservationDaySql,
   shipmentObservationEtaDaySql,
 } from "~/server/domains/shipment/repo/delivery-state";
-import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
+import {
+  type EntityDisplayImageRef,
+  resolveEntityDisplayCovers,
+} from "~/server/entity-kernel/repo/entity-display-image";
 import {
   getCronGateStub,
   readCronGateStatus,
@@ -127,9 +130,16 @@ export function readVitals(db: Database, now: Date) {
 const event = shipmentEventKind.enum;
 const lineKind = expenseLineKindSchema.enum;
 const arrivalRow = shape.arriving.element
-  .omit({ vendorName: true, itemSummary: true, imageUrl: true, items: true })
+  .omit({
+    vendorName: true,
+    itemSummary: true,
+    imageUrl: true,
+    carrierImageUrl: true,
+    items: true,
+  })
   .extend({
     shipmentId: z.string(),
+    carrierId: z.string().nullable(),
     sellerName: z.string().nullable(),
     shipmentName: z.string().nullable(),
     topItem: z.string().nullable(),
@@ -195,7 +205,7 @@ export async function readArrivals(
         OR (t.status=${event.delivered} AND t."statusDay">=${today}-1))
     ORDER BY "outForDelivery" DESC,(t.status=${event.delivered}) DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,s.shortcode
     LIMIT 50)
-    SELECT a.id::text AS "shipmentId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",v.name AS "sellerName",a.name AS "shipmentName",
+    SELECT a.id::text AS "shipmentId",carrier.id::text AS "carrierId",a.shortcode AS "shipmentShortcode",p.shortcode AS "purchaseShortcode",v.name AS "sellerName",a.name AS "shipmentName",
       carrier.name AS carrier,a."trackingNumber" AS "trackingNumber",coalesce(a.status,${event.unknown}) AS status,a."statusDay"::text AS "statusDay",a."outForDelivery",
       coalesce(a.status=${event.delayed},false) AS delayed,a.eta::text AS "etaDate",
       CASE WHEN a."etaFrom"<a.eta THEN a."etaFrom"::text END AS "etaFrom",
@@ -227,18 +237,27 @@ export async function readArrivals(
     LEFT JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")} LEFT JOIN "Vendor" carrier ON carrier.id=a."carrierId" AND ${notDeleted("carrier")}
     ORDER BY a."outForDelivery" DESC,a.eta NULLS LAST,a."statusDay" DESC NULLS LAST,a.shortcode`,
   );
-  const covers = rows.length
-    ? await resolveEntityDisplayCovers(
-        db,
-        rows.map((row) => ({
-          entityKind: "shipment" as const,
-          entityId: row.shipmentId,
-        })),
-      )
+  const coverRefs: EntityDisplayImageRef[] = rows.map((row) => ({
+    entityKind: "shipment" as const,
+    entityId: row.shipmentId,
+  }));
+  const seenCarrierIds = new Set<string>();
+  for (const row of rows) {
+    if (row.carrierId && !seenCarrierIds.has(row.carrierId)) {
+      seenCarrierIds.add(row.carrierId);
+      coverRefs.push({
+        entityKind: "vendor" as const,
+        entityId: row.carrierId,
+      });
+    }
+  }
+  const covers = coverRefs.length
+    ? await resolveEntityDisplayCovers(db, coverRefs)
     : null;
   return rows.map(
     ({
       shipmentId,
+      carrierId,
       sellerName,
       shipmentName,
       topItem,
@@ -250,6 +269,9 @@ export async function readArrivals(
       const cover = covers?.displayCovers.get(
         entityRefKey("shipment", shipmentId),
       )?.image;
+      const carrierCover = carrierId
+        ? covers?.displayCovers.get(entityRefKey("vendor", carrierId))?.image
+        : null;
       const items = boxItems ?? [];
       // A box with known contents names its own items; otherwise the order's lead line.
       const itemCount = boxItemCount > 0 ? boxItemCount : rest.itemCount;
@@ -272,6 +294,8 @@ export async function readArrivals(
           vendorName,
         ),
         imageUrl: cover?.representations?.preferred ?? cover?.url ?? null,
+        carrierImageUrl:
+          carrierCover?.representations?.preferred ?? carrierCover?.url ?? null,
       };
     },
   );

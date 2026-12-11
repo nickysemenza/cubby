@@ -142,14 +142,28 @@ struct DeviceWorkLiveActivitySelectionTests {
 
     #if os(iOS)
         @Test func deliveryLiveActivityStartsConsolidatedOffMainAndSyncsThumbnails() async throws {
-            let items = (1...3).map { index in
+            let items = [
                 HouseholdPulseSnapshot.Delivery(
-                    shipmentShortcode: "SHIP-000\(index)", purchaseShortcode: "PUR-000\(index)",
-                    vendorName: "Synthetic Vendor \(index)", carrier: "Carrier", etaDate: nil,
-                    itemSummary: "Synthetic Item \(index)", itemCount: 1,
-                    imageURL: "https://media.example.invalid/item-\(index).jpg",
-                    hasEmail: true, hasShop: false, hasCharge: true, delivered: false)
-            }
+                    shipmentShortcode: "SHIP-0001", purchaseShortcode: "PUR-0001",
+                    vendorName: "Synthetic Vendor 1", carrier: "Carrier", etaDate: nil,
+                    itemSummary: "Synthetic Item 1", itemCount: 1,
+                    imageURL: "https://media.example.invalid/item-1.jpg",
+                    carrierImageURL: "https://media.example.invalid/carrier.png",
+                    hasEmail: true, hasShop: false, hasCharge: true, delivered: false),
+                HouseholdPulseSnapshot.Delivery(
+                    shipmentShortcode: "SHIP-0002", purchaseShortcode: "PUR-0002",
+                    vendorName: "Synthetic Vendor 2", carrier: "Carrier", etaDate: nil,
+                    itemSummary: "Synthetic Item 2", itemCount: 1,
+                    imageURL: nil,
+                    carrierImageURL: "https://media.example.invalid/carrier.png",
+                    hasEmail: true, hasShop: true, hasCharge: true, delivered: false),
+                HouseholdPulseSnapshot.Delivery(
+                    shipmentShortcode: "SHIP-0003", purchaseShortcode: "PUR-0003",
+                    vendorName: "Synthetic Vendor 3", carrier: "Carrier", etaDate: nil,
+                    itemSummary: "Synthetic Item 3", itemCount: 1,
+                    imageURL: "https://media.example.invalid/item-3.jpg",
+                    hasEmail: true, hasShop: false, hasCharge: true, delivered: false),
+            ]
             let firstKey = try #require(items[0].thumbnailKey)
             let thumbStore = HouseholdPulseThumbnailStore.inMemory([
                 firstKey: Data([9, 9]), "STALE": Data([1]),
@@ -163,15 +177,20 @@ struct DeviceWorkLiveActivitySelectionTests {
             #expect(synced.changed)
             #expect(Set(synced.keys.keys) == ["SHIP-0001", "SHIP-0002", "SHIP-0003"])
             #expect(synced.keys["SHIP-0001"] == firstKey)
-            #expect(fetched.withLock { $0 } == ["item-2.jpg", "item-3.jpg"])
+            #expect(fetched.withLock { $0 } == ["carrier.png", "item-3.jpg"])
             #expect(thumbStore.load()["STALE"] == nil)
 
-            let summary = DeliveryActivityPlan.Summary(items: items, totalCount: 5, allDelivered: false)
+            let summary = DeliveryActivityPlan.Summary(
+                items: items, totalCount: 7, outForDeliveryCount: 3, allDelivered: false)
             let state = DeliveryActivityAttributes.ContentState(
                 summary, thumbnailKeys: synced.keys, now: .now)
             #expect(state.items.map(\.title) == ["Synthetic Item 1", "Synthetic Item 2", "Synthetic Item 3"])
             #expect(state.items.map(\.hasThumbnail) == [true, true, true])
-            #expect(state.overflowCount == 2)
+            #expect(state.items.map { $0.isLogoThumbnail == true } == [false, true, false])
+            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Carrier · Out for delivery")
+            #expect(state.items[1].subtitle == "Synthetic Vendor 2 · Out for delivery")
+            #expect(state.outForDeliveryCount == 3)
+            #expect(state.overflowCount == 4)
             let encoded = try JSONEncoder().encode(state)
             #expect(encoded.count < 2_048)
 
@@ -179,7 +198,7 @@ struct DeviceWorkLiveActivitySelectionTests {
             // ActivityKit redraw identity (`thumbnailKey`) rather than reusing bytes by shortcode.
             var updatedItems = items
             updatedItems[0].imageURL = "https://media.example.invalid/item-1-v2.jpg"
-            updatedItems[1].imageURL = nil
+            updatedItems[1].carrierImageURL = nil
             let refetched = Mutex<[String]>([])
             let resynced = await HouseholdPulseCoordinator.syncThumbnails(
                 for: updatedItems, store: thumbStore
@@ -194,12 +213,15 @@ struct DeviceWorkLiveActivitySelectionTests {
             #expect(resynced.keys["SHIP-0003"] == synced.keys["SHIP-0003"])
             #expect(thumbStore.load()[firstKey] == nil)
             let updatedState = DeliveryActivityAttributes.ContentState(
-                DeliveryActivityPlan.Summary(items: updatedItems, totalCount: 5, allDelivered: false),
+                DeliveryActivityPlan.Summary(
+                    items: updatedItems, totalCount: 7, outForDeliveryCount: 3, allDelivered: false),
                 thumbnailKeys: resynced.keys, now: .now)
             #expect(updatedState != state)
             #expect(updatedState.items[0].thumbnailKey != state.items[0].thumbnailKey)
             #expect(updatedState.items[1].thumbnailKey == nil)
             #expect(updatedState.items[1].hasThumbnail == false)
+            #expect(updatedState.items[1].isLogoThumbnail == false)
+            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Carrier · Out for delivery")
 
             let seenMainThread = Mutex(false)
             let quota = await HouseholdPulseCoordinator.startActivity(

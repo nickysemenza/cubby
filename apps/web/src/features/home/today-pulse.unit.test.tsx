@@ -84,6 +84,7 @@ const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
       items: [],
       receivable: [],
       imageUrl: null,
+      carrierImageUrl: null,
       convergence: {
         hasEmail: true,
         hasShop: true,

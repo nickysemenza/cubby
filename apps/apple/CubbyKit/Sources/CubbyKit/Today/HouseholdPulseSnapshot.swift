@@ -37,6 +37,12 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var itemCount: Int
         /// Canonical cover URL from the server's display-image policy, when available.
         public var imageURL: String?
+        /// Carrier Vendor display image URL, used when the shipment has no product cover.
+        public var carrierImageURL: String?
+        /// Latest non-forecast carrier event kind (`out_for_delivery`, `in_transit`, `label_created`, etc.).
+        public var status: String
+        /// Household calendar day (`yyyy-MM-dd`) of the latest status observation, when known.
+        public var statusDay: String?
         public var hasEmail: Bool
         public var hasShop: Bool
         public var hasCharge: Bool
@@ -57,7 +63,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public init(
             shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
             carrier: String?, etaDate: String?, itemSummary: String? = nil, itemCount: Int = 0,
-            imageURL: String? = nil, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
+            imageURL: String? = nil, carrierImageURL: String? = nil, status: String? = nil,
+            statusDay: String? = nil, hasEmail: Bool, hasShop: Bool, hasCharge: Bool,
             delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
             etaFrom: String? = nil, itemNames: [String] = [], receivableCount: Int = 0
         ) {
@@ -69,6 +76,12 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             self.itemSummary = itemSummary
             self.itemCount = itemCount
             self.imageURL = imageURL
+            self.carrierImageURL = carrierImageURL
+            self.status =
+                status
+                ?? (delivered
+                    ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : "in_transit")
+            self.statusDay = statusDay
             self.hasEmail = hasEmail
             self.hasShop = hasShop
             self.hasCharge = hasCharge
@@ -82,7 +95,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate
-            case itemSummary, itemCount, imageURL
+            case itemSummary, itemCount, imageURL, carrierImageURL, status, statusDay
             case hasEmail, hasShop, hasCharge, delivered
             case outForDelivery, delayed, etaFrom, itemNames, receivableCount
         }
@@ -97,6 +110,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             itemSummary = try container.decodeIfPresent(String.self, forKey: .itemSummary)
             itemCount = try container.decodeIfPresent(Int.self, forKey: .itemCount) ?? 0
             imageURL = try container.decodeIfPresent(String.self, forKey: .imageURL)
+            carrierImageURL = try container.decodeIfPresent(String.self, forKey: .carrierImageURL)
             hasEmail = try container.decode(Bool.self, forKey: .hasEmail)
             hasShop = try container.decode(Bool.self, forKey: .hasShop)
             hasCharge = try container.decode(Bool.self, forKey: .hasCharge)
@@ -104,6 +118,11 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             // A snapshot stored before these fields held only out-for-delivery packages.
             outForDelivery = try container.decodeIfPresent(Bool.self, forKey: .outForDelivery) ?? true
             delayed = try container.decodeIfPresent(Bool.self, forKey: .delayed) ?? false
+            status =
+                try container.decodeIfPresent(String.self, forKey: .status)
+                ?? (delivered
+                    ? "delivered" : delayed ? "delayed" : outForDelivery ? "out_for_delivery" : "in_transit")
+            statusDay = try container.decodeIfPresent(String.self, forKey: .statusDay)
             etaFrom = try container.decodeIfPresent(String.self, forKey: .etaFrom)
             itemNames = try container.decodeIfPresent([String].self, forKey: .itemNames) ?? []
             receivableCount = try container.decodeIfPresent(Int.self, forKey: .receivableCount) ?? 0
@@ -131,11 +150,43 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             return vendor
         }
 
+        /// Product cover when available, otherwise carrier logo URL.
+        public var resolvedThumbnailURL: String? {
+            if let imageURL, !imageURL.isEmpty { return imageURL }
+            if let carrierImageURL, !carrierImageURL.isEmpty { return carrierImageURL }
+            return nil
+        }
+
+        /// True when the resolved thumbnail is a carrier logo rather than a product photo.
+        public var thumbnailIsLogo: Bool {
+            let hasProductImage = imageURL.map { !$0.isEmpty } ?? false
+            let hasCarrierImage = carrierImageURL.map { !$0.isEmpty } ?? false
+            return !hasProductImage && hasCarrierImage
+        }
+
+        /// Human-readable status label matching web Today's Arriving list.
+        public var statusDisplayLabel: String {
+            if delivered { return "Delivered" }
+            if delayed { return "Delayed" }
+            if outForDelivery { return "Out for delivery" }
+            return switch status {
+            case "out_for_delivery": "Out for delivery"
+            case "in_transit": "In transit"
+            case "carrier_possession": "With carrier"
+            case "vendor_shipped": "Shipped"
+            case "label_created": "Label created"
+            case "delivery_attempt": "Delivery attempt"
+            case "delayed": "Delayed"
+            case "delivered": "Delivered"
+            default: "In transit"
+            }
+        }
+
         /// Stable cache key combining shipment identity and current cover URL so cover edits
         /// or removals invalidate cached bytes and force ActivityKit/WidgetKit redraws.
         public var thumbnailKey: String? {
-            guard let imageURL, !imageURL.isEmpty else { return nil }
-            return Self.thumbnailKey(shipmentShortcode: shipmentShortcode, imageURL: imageURL)
+            guard let url = resolvedThumbnailURL else { return nil }
+            return Self.thumbnailKey(shipmentShortcode: shipmentShortcode, imageURL: url)
         }
 
         public static func thumbnailKey(shipmentShortcode: String, imageURL: String) -> String {
@@ -160,8 +211,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public var statusTone: Tone
     public var needsYouCount: Int
     public var arrivingCount: Int
-    /// Shipments out for delivery, delayed, or delivered since yesterday; the rest of `arriving`
-    /// is a count.
+    /// Arriving shipments from the pulse so the Home Screen widget and Live Activity can render
+    /// today's deliveries without dropping in-transit or label-created boxes due today.
     public var outForDeliveryItems: [Delivery]
     public var quietHoursActive: Bool
     public var quietHoursUntil: Date?
