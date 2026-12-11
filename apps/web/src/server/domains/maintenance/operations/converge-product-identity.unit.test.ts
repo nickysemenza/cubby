@@ -51,7 +51,7 @@ describe("agreedStructuredIdentity", () => {
     });
   });
 
-  it("drops a field two lines disagree on", () => {
+  it("drops a field two lines disagree on, including color shades, compound order, and size systems", () => {
     const agreed = agreedStructuredIdentity([
       line({ brandId: BRAND_A, color: "Navy", size: "M" }),
       line({ brandId: BRAND_B, color: "Black", size: "M" }),
@@ -59,6 +59,31 @@ describe("agreedStructuredIdentity", () => {
     expect(agreed.brandId).toBeNull();
     expect(agreed.color).toBeNull();
     expect(agreed.size).toBe("M");
+
+    expect(
+      agreedStructuredIdentity([
+        line({ color: "Light Blue" }),
+        line({ color: "Dark Blue" }),
+      ]).color,
+    ).toBeNull();
+    expect(
+      agreedStructuredIdentity([
+        line({ color: "Black/White" }),
+        line({ color: "White/Black" }),
+      ]).color,
+    ).toBeNull();
+    expect(
+      agreedStructuredIdentity([
+        line({ size: "8", sizeSystem: "US" }),
+        line({ size: "8", sizeSystem: "UK" }),
+      ]),
+    ).toMatchObject({ size: null, sizeSystem: null });
+    expect(
+      agreedStructuredIdentity([
+        line({ size: "8" }),
+        line({ size: "8", sizeSystem: "US" }),
+      ]),
+    ).toMatchObject({ size: "8", sizeSystem: "US" });
   });
 
   it("returns nothing without lines", () => {

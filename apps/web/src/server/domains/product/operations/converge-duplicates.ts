@@ -2,6 +2,7 @@ import { systemActor } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
 import type { Database } from "~/server/db";
+import { getDb } from "~/server/db/helpers/core";
 import {
   existingNeedsYouDedupeKeys,
   upsertNeedsYouQuestion,
@@ -16,6 +17,12 @@ import {
   loadEmbeddedSameBrandPhotoPurchaseCandidates,
   type FindPhotoPurchaseDuplicatePairsResult,
 } from "~/server/domains/product/repo/product-identity-convergence";
+import {
+  evaluateProvenIdentityMatch,
+  findProvenProducts,
+  loadVerifiedIdentifiers,
+} from "~/server/domains/product/repo/proven-identity";
+import { createAppError } from "~/server/errors/app-error";
 import {
   currentPairDecision,
   researchDuplicateKey,
@@ -280,6 +287,59 @@ export async function convergePhotoPurchaseDuplicatesPage(
             mergeIds: [parseShortcodeFor("product", lose.shortcode)],
           },
           actor,
+          {
+            // Re-verify veto, proven match, and full-catalog 1:1 uniqueness
+            // under the money lock so concurrent edits or catalog rows beyond
+            // the discovery window cannot cause an unsafe automatic merge.
+            verifyUnderLock: async (txDb, { keeper, losers }) => {
+              const loser = losers[0];
+              if (!loser) return;
+              const liveDecision = await currentPairDecision(
+                txDb,
+                "product",
+                keeper.id,
+                loser.id,
+              );
+              if (liveDecision?.kind === "distinct") {
+                throw createAppError(
+                  "CONSTRAINT_VIOLATION",
+                  "pair was marked distinct by a member",
+                );
+              }
+              const ids = await loadVerifiedIdentifiers(getDb(txDb), [
+                keeper.id,
+                loser.id,
+              ]);
+              const keepFields = { ...keeper, ...ids.get(keeper.id) };
+              const loseFields = { ...loser, ...ids.get(loser.id) };
+              const check = evaluateProvenIdentityMatch(keepFields, loseFields);
+              if (!check.proven) {
+                throw createAppError(
+                  "CONSTRAINT_VIOLATION",
+                  "pair is no longer deterministically proven",
+                );
+              }
+              const fromLoser = await findProvenProducts(txDb, {
+                ...loseFields,
+                excludeProductIds: [loser.id],
+              });
+              const fromKeeper = await findProvenProducts(txDb, {
+                ...keepFields,
+                excludeProductIds: [keeper.id],
+              });
+              if (
+                fromLoser.status !== "unique" ||
+                fromLoser.winner?.productId !== keeper.id ||
+                fromKeeper.status !== "unique" ||
+                fromKeeper.winner?.productId !== loser.id
+              ) {
+                throw createAppError(
+                  "CONSTRAINT_VIOLATION",
+                  "pair is no longer uniquely 1:1 across the catalog",
+                );
+              }
+            },
+          },
         );
       } catch (error) {
         // A concurrent edit can still refuse a merge the preview admitted.

@@ -76,6 +76,7 @@ describe("duplicate card targets", () => {
 
 describe("mergesProductsDirectly", () => {
   const productPair = {
+    clusterKey: "photoPurchaseProductDuplicate",
     primaryEntity: "product",
     secondaryEntity: "product",
     secondaryShortcode: "PRD-TST02",
@@ -92,9 +93,18 @@ describe("mergesProductsDirectly", () => {
 
   it("leaves a research card's Review merge to the merge dialog", () => {
     expect(
-      mergesProductsDirectly(productPair, {
-        researchMerge: { entity: "product", records: [] },
-      }),
+      mergesProductsDirectly(
+        { ...productPair, clusterKey: "researchDuplicate" },
+        {
+          researchMerge: { entity: "product", records: [] },
+        },
+      ),
+    ).toBe(false);
+    expect(
+      mergesProductsDirectly(
+        { ...productPair, clusterKey: "researchDuplicate" },
+        {},
+      ),
     ).toBe(false);
   });
 

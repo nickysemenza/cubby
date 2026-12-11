@@ -16,7 +16,6 @@
  */
 import {
   GTIN_KIND,
-  manufacturerSource,
   normalizeGtin,
   type ProductIdentityProvenBasis,
 } from "@cubby/schemas/external-id";
@@ -200,14 +199,68 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Remove a brand phrase so its color/flavor words are not read as variant facts. */
+/** Remove a brand phrase (whole-word bounded) so its color/flavor words are not read as variant facts. */
 export function stripBrandFromText(
   text: string,
   brandName?: string | null,
 ): string {
   const trimmed = brandName?.trim();
   if (!trimmed || trimmed.length < 2) return text;
-  return text.replace(new RegExp(escapeRegExp(trimmed), "gi"), " ");
+  return text
+    .replace(
+      new RegExp(`(?<![a-z0-9])${escapeRegExp(trimmed)}(?![a-z0-9])`, "gi"),
+      " ",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Exact normalized color string preserving shade modifiers ("light blue" !=
+ * "dark blue") and compound order ("black/white" != "white/black"), while
+ * unifying spelling variants ("grey" -> "gray", "off-white" -> "offwhite").
+ * Used for deterministic `proven` equality; loose color comparison stays for
+ * candidate ranking and conflict detection.
+ */
+export function normalizeExactColor(
+  raw: string | null | undefined,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const lowered = splitCamelCase(trimmed)
+    .toLowerCase()
+    .replace(/\boff[\s-]+white\b/g, "offwhite")
+    .replace(/\bcolour\b/g, "color")
+    .replace(/\bgrey\b/g, "gray");
+  // Preserve compound separator ("/") while collapsing spaces/hyphens inside each part.
+  const parts = lowered
+    .split(/\s*[/&]\s*/)
+    .map((part) =>
+      part
+        .split(/[^a-z0-9]+/)
+        .filter((word) => word.length > 0 && word !== "color")
+        .join(" "),
+    )
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join("/") : null;
+}
+
+function explicitColorModifiers(raw: string | null | undefined): Set<string> {
+  const exact = normalizeExactColor(raw);
+  if (!exact) return new Set();
+  return new Set(
+    exact.split(/[\s/]+/).filter((word) => COLOR_MODIFIERS.has(word)),
+  );
+}
+
+function normalizeFit(raw: string | null | undefined): string | null {
+  const cleaned = raw
+    ?.trim()
+    .toLowerCase()
+    .replace(/\bfit\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  return cleaned || null;
 }
 
 /** Normalize a structured color/colorway value into canonical color string and tokens. */
@@ -719,9 +772,6 @@ export function extractOrderLineStructuredFields(
   const asin = urlAsin(line.productUrl);
   if (asin) asins.add(asin);
   if (sku && !skuGtin) {
-    if (brandName) {
-      pushSourced(manufacturerParts, manufacturerSource(brandName), sku);
-    }
     pushSourced(issuerSkus, seller?.issuerSource, sku);
   }
 
@@ -780,18 +830,10 @@ export async function extractOrderLineStructuredIdentity(
     brandName = sellerVendor.name;
   }
 
-  const manufacturerParts = new Map(
-    fields.manufacturerParts.map((id) => [sourcedKey(id), id] as const),
-  );
-  const sku = line.sku?.trim() || null;
-  if (brandName && sku && fields.gtins.length === 0) {
-    pushSourced(manufacturerParts, manufacturerSource(brandName), sku);
-  }
   return {
     ...fields,
     brandName,
     brandId,
-    manufacturerParts: [...manufacturerParts.values()],
   };
 }
 
@@ -944,9 +986,9 @@ function structuredMatch(
   if (!a.brandId || !b.brandId || a.brandId !== b.brandId) return null;
   const model = normalizeProvenModel(a.model);
   if (!model || model !== normalizeProvenModel(b.model)) return null;
-  const aColor = normalizeColorValue(a.color);
-  const bColor = normalizeColorValue(b.color);
-  if (!aColor.color || compareNormalizedColor(aColor, bColor) !== "same") {
+  const aColor = normalizeExactColor(a.color);
+  const bColor = normalizeExactColor(b.color);
+  if (!aColor || aColor !== bColor) {
     return null;
   }
   const aSize = normalizeSizeValue(a.size, a.sizeSystem);
@@ -954,7 +996,32 @@ function structuredMatch(
   if (!aSize.size || compareNormalizedSize(aSize, bSize) !== "same") {
     return null;
   }
+  const aFit = normalizeFit(a.fit);
+  const bFit = normalizeFit(b.fit);
+  if (aFit && bFit && aFit !== bFit) return null;
   return `${a.model?.trim()} / ${a.color?.trim()} / ${a.size?.trim()}`;
+}
+
+function explicitShadeOrCompoundColorConflict(
+  aRaw: string | null | undefined,
+  bRaw: string | null | undefined,
+): boolean {
+  const aExact = normalizeExactColor(aRaw);
+  const bExact = normalizeExactColor(bRaw);
+  if (!aExact || !bExact || aExact === bExact) return false;
+  // Reversed or different explicit compound colorways ("black/white" vs "white/black").
+  if (aExact.includes("/") && bExact.includes("/") && aExact !== bExact) {
+    return true;
+  }
+  // Both explicitly specify shade modifiers that disagree ("light blue" vs "dark blue").
+  const aMods = explicitColorModifiers(aRaw);
+  const bMods = explicitColorModifiers(bRaw);
+  if (aMods.size > 0 && bMods.size > 0) {
+    const sameMods =
+      aMods.size === bMods.size && [...aMods].every((mod) => bMods.has(mod));
+    if (!sameMods) return true;
+  }
+  return false;
 }
 
 function identityConflicts(
@@ -972,15 +1039,29 @@ function identityConflicts(
   const aModel = normalizeProvenModel(a.model);
   const bModel = normalizeProvenModel(b.model);
   if (aModel && bModel && aModel !== bModel) conflicts.push("model");
+  const aFit = normalizeFit(a.fit);
+  const bFit = normalizeFit(b.fit);
+  if (aFit && bFit && aFit !== bFit) conflicts.push("fit");
+
+  // Barcodes and ASINs already encode variant identity, pack size, and flavor;
+  // never let noisy title-scraped words ("Black Beans", "Small Parts") veto them.
+  const aColor = barcodeMatch ? normalizeColorValue(a.color) : identityColor(a);
+  const bColor = barcodeMatch ? normalizeColorValue(b.color) : identityColor(b);
   if (
-    compareNormalizedColor(identityColor(a), identityColor(b)) === "different"
+    compareNormalizedColor(aColor, bColor) === "different" ||
+    explicitShadeOrCompoundColorConflict(a.color, b.color)
   ) {
     conflicts.push("color");
   }
-  if (compareNormalizedSize(identitySize(a), identitySize(b)) === "different") {
+  const aSize = barcodeMatch
+    ? normalizeSizeValue(a.size, a.sizeSystem)
+    : identitySize(a);
+  const bSize = barcodeMatch
+    ? normalizeSizeValue(b.size, b.sizeSystem)
+    : identitySize(b);
+  if (compareNormalizedSize(aSize, bSize) === "different") {
     conflicts.push("size");
   }
-  // Barcodes and ASINs already encode pack size and flavor.
   if (!barcodeMatch) {
     if (
       compareNetQuantities(netQuantitiesOf(a), netQuantitiesOf(b)) ===
@@ -1063,15 +1144,10 @@ export function provenStructuredKey(
   >,
 ): string | null {
   const model = normalizeProvenModel(input.model);
-  const color = normalizeColorValue(input.color);
+  const color = normalizeExactColor(input.color);
   const size = normalizeSizeValue(input.size, input.sizeSystem);
-  if (!input.brandId || !model || !color.color || !size.size) return null;
-  return [
-    input.brandId,
-    model,
-    [...color.tokens].sort().join("+"),
-    size.size,
-  ].join("|");
+  if (!input.brandId || !model || !color || !size.size) return null;
+  return [input.brandId, model, color, size.size].join("|");
 }
 
 // ---------------------------------------------------------------------------
@@ -1261,16 +1337,15 @@ export async function findProvenProducts(
       left.shortcode.localeCompare(right.shortcode),
   );
 
-  for (const basis of BASIS_PRECEDENCE) {
-    const atBasis = matches.filter((match) => match.basis === basis);
-    if (atBasis.length === 1) {
-      return { status: "unique", winner: atBasis[0]!, matches };
-    }
-    if (atBasis.length > 1) {
-      return { status: "ambiguous", winner: null, matches };
-    }
+  // One domain uniqueness rule: any competing proven Product at any basis
+  // makes the verdict ambiguous instead of silently picking one winner.
+  if (matches.length === 1) {
+    return { status: "unique", winner: matches[0]!, matches };
   }
-  return { status: "none", winner: null, matches };
+  if (matches.length > 1) {
+    return { status: "ambiguous", winner: null, matches };
+  }
+  return { status: "none", winner: null, matches: [] };
 }
 
 type DbClient = ReturnType<typeof getDb>;

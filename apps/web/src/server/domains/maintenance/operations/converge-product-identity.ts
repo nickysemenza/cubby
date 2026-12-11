@@ -18,8 +18,8 @@ import { extractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -27,8 +27,9 @@ import { convergeOpenPhotoProposalsForProducts } from "~/server/domains/photo-im
 import { convergePhotoPurchaseDuplicatesPage } from "~/server/domains/product/operations/converge-duplicates";
 import { updateProduct } from "~/server/domains/product/repo/crud";
 import {
+  compareNormalizedSize,
   extractOrderLineStructuredIdentity,
-  normalizeColorValue,
+  normalizeExactColor,
   normalizeProvenModel,
   normalizeSizeValue,
   type OrderLineStructuredIdentity,
@@ -39,10 +40,12 @@ import { orderLineProductFields } from "~/server/domains/purchase-import/repo/wr
 import { acceptedOrderLinesSql } from "~/server/domains/purchase-money/repo/accepted-order-read";
 import { requireMemberControl } from "~/server/domains/run/repo/agent-capabilities";
 import { AppError } from "~/server/errors/app-error";
+import { isUniqueViolation } from "~/server/errors/db-errors";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** Product fields the backfill may fill from retained order lines. */
 const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
+const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS, "sizeSystem"] as const;
 type BackfillField = (typeof BACKFILL_FIELDS)[number];
 
 export type AgreedStructuredIdentity = {
@@ -81,14 +84,28 @@ export function agreedStructuredIdentity(
     }
     return chosen;
   };
-  const sized = agree(
-    identities.map((identity) =>
-      identity.size
-        ? { size: identity.size, system: identity.sizeSystem }
-        : null,
-    ),
-    (value) => normalizeSizeValue(value.size, value.system).size,
-  );
+  let chosenSize: { size: string; system: string | null } | null = null;
+  for (const identity of identities) {
+    const rawSize = identity.size?.trim();
+    if (!rawSize) continue;
+    if (!normalizeSizeValue(rawSize, identity.sizeSystem).size) continue;
+    const rawSystem = identity.sizeSystem?.trim() || null;
+    if (!chosenSize) {
+      chosenSize = { size: rawSize, system: rawSystem };
+      continue;
+    }
+    if (
+      compareNormalizedSize(
+        { size: chosenSize.size, sizeSystem: chosenSize.system },
+        { size: rawSize, sizeSystem: rawSystem },
+      ) !== "same"
+    ) {
+      chosenSize = null;
+      break;
+    }
+    if (!chosenSize.system && rawSystem)
+      chosenSize = { size: rawSize, system: rawSystem };
+  }
   return {
     brandId: agree(
       identities.map((identity) => identity.brandId),
@@ -100,10 +117,10 @@ export function agreedStructuredIdentity(
     ),
     color: agree(
       identities.map((identity) => identity.color?.trim()),
-      (value) => normalizeColorValue(value).color,
+      normalizeExactColor,
     ),
-    size: sized?.size.trim() ?? null,
-    sizeSystem: sized?.system?.trim() || null,
+    size: chosenSize?.size ?? null,
+    sizeSystem: chosenSize?.system ?? null,
   };
 }
 
@@ -181,8 +198,6 @@ const sellerRow = z.object({
   issuerSource: z.string().nullable(),
 });
 
-const heldRow = z.object({ subject: z.string(), field: z.string() });
-
 /** Live Products with an empty structured field and an accepted order line. */
 const backfillCandidatesSql = sql`
   WITH linked AS (
@@ -218,10 +233,11 @@ async function loadSellers(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT v.id, v.name, v.aliases, issuer.slug AS "issuerSource"
+    SELECT DISTINCT ON (v.id) v.id, v.name, v.aliases, issuer.slug AS "issuerSource"
     FROM "Vendor" v
     LEFT JOIN "ExternalSource" issuer ON issuer."vendorId" = v.id AND issuer.issuer = true
-    WHERE v.id = ANY(${uuidArrayParam(vendorIds)}) AND ${notDeleted("v")}`);
+    WHERE v.id = ANY(${uuidArrayParam(vendorIds)}) AND ${notDeleted("v")}
+    ORDER BY v.id, issuer.slug`);
   return new Map(
     z
       .array(sellerRow)
@@ -238,31 +254,19 @@ async function loadSellers(
   );
 }
 
-/** Fields a person holds per Product: the newest assignment is not `release`. */
-async function loadHeldFields(
+async function loadFreshProduct(
   db: Database,
-  ids: readonly ProductId[],
-): Promise<Map<string, Set<string>>> {
-  const subjects = ids.map((id) => `product:${id}`);
+  id: ProductId,
+): Promise<z.infer<typeof productRow> | null> {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT newest.subject, newest.field FROM (
-      SELECT DISTINCT ON (d.subject, d.slot) d.subject, d.field, d.kind
-      FROM "Decision" d
-      WHERE d.subject = ANY(${textArrayParam(subjects)}) AND d.channel = ${"assignment"}
-        AND d.field IN (${sql.join(
-          [...BACKFILL_FIELDS, "sizeSystem"].map((field) => sql`${field}`),
-          sql`, `,
-        )})
-      ORDER BY d.subject, d.slot, d.at DESC, d.id DESC
-    ) newest WHERE newest.kind <> ${"release"}`);
-  const held = new Map<string, Set<string>>();
-  for (const row of z.array(heldRow).parse(rows)) {
-    const id = row.subject.slice("product:".length);
-    held.set(id, (held.get(id) ?? new Set()).add(row.field));
-  }
-  return held;
+    SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem"
+    FROM "Product" p
+    WHERE p.id = ${id}::uuid AND ${notDeleted("p")}
+    LIMIT 1`);
+  const [row] = z.array(productRow).parse(rows);
+  return row ?? null;
 }
 
 /** Another live Product already has this name and Brand (`Product_name_brandId_key`). */
@@ -290,12 +294,9 @@ async function vendorShortcode(db: Database, id: VendorId) {
   return row ? parseShortcodeFor("vendor", row.shortcode) : null;
 }
 
-const isUniqueViolation = (error: unknown) =>
+const isBrandNameCollision = (error: unknown) =>
   (error instanceof AppError && error.reason === "PRODUCT_ALREADY_EXISTS") ||
-  (typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === "23505");
+  isUniqueViolation(error, "Product_name_brandId_key");
 
 const BACKFILL_PAGE_SIZE = 200;
 
@@ -348,7 +349,6 @@ async function backfillStructuredIdentity(
     const sellers = await loadSellers(db, [
       ...new Set(lines.map((line) => line.vendorId)),
     ]);
-    const held = await loadHeldFields(db, ids);
     const identities = new Map<string, AgreedStructuredIdentity[]>();
     for (const line of lines) {
       const parsed = extractedPurchaseLine.safeParse(line.retainedLine);
@@ -379,14 +379,30 @@ async function backfillStructuredIdentity(
       lastShortcode = row.shortcode;
 
       const agreed = agreedStructuredIdentity(identities.get(row.id) ?? []);
-      const plan = planStructuredBackfill(
-        row,
-        agreed,
-        held.get(row.id) ?? new Set(),
+      const preliminary = planStructuredBackfill(row, agreed, new Set());
+      if (Object.keys(preliminary.patch).length === 0) continue;
+
+      // Re-check canonical assignmentsInForce (and live columns right before
+      // writing) so a concurrent member edit or clear is never overwritten.
+      const current = input.dryRun ? row : await loadFreshProduct(db, row.id);
+      if (!current) continue;
+      const heldFields = new Set(
+        (
+          await assignmentsInForce(
+            db,
+            "product",
+            current.id,
+            BACKFILL_HELD_FIELDS,
+          )
+        ).keys(),
       );
+      const plan = planStructuredBackfill(current, agreed, heldFields);
       counts.skippedMemberCleared += plan.held.length;
       const { patch } = plan;
-      if (patch.brandId && (await brandPeerExists(db, row, patch.brandId))) {
+      if (
+        patch.brandId &&
+        (await brandPeerExists(db, current, patch.brandId))
+      ) {
         delete patch.brandId;
         counts.skippedCollisions += 1;
       }
@@ -398,14 +414,14 @@ async function backfillStructuredIdentity(
         try {
           await updateProduct(
             db,
-            row.id,
+            current.id,
             { ...fields, ...(brand && { brandId: brand }) },
             actor,
             (_tx, updated) => Promise.resolve(updated),
             { deferConvergence: true },
           );
         } catch (error) {
-          if (!isUniqueViolation(error)) throw error;
+          if (!isBrandNameCollision(error)) throw error;
           counts.skippedCollisions += 1;
           continue;
         }

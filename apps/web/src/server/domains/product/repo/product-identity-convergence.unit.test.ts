@@ -302,7 +302,7 @@ describe("symmetric ProductIdentity convergence", () => {
       brandId: BRAND_RUNNER,
       brandName: "VeloSport",
       model: "lt2041",
-      color: "Midnight Black",
+      color: "black",
       size: "US 9",
     };
 
@@ -316,6 +316,15 @@ describe("symmetric ProductIdentity convergence", () => {
     expect(decision.target.evaluation.provenBasis).toBe(
       "brand_model_color_size",
     );
+
+    // Distinct shade ("Midnight Black" vs "Black") is inferred, never proven.
+    const shadeDiff = evaluateProductIdentityConvergence(
+      { ...incoming, color: "Midnight Black" },
+      existing,
+    );
+    expect(shadeDiff.tier).toBe("review_queue");
+    expect(shadeDiff.proofTier).toBe("inferred");
+    expect(shadeDiff.provenBasis).toBeNull();
 
     // Missing size on one side is a partial variant: inferred, not proven.
     const partial = evaluateProductIdentityConvergence(

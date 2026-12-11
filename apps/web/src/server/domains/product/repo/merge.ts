@@ -32,9 +32,16 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
 
 import { wasm } from "~/lib/wasm";
-import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
+import {
+  assignmentsInForce,
+  holdFieldsValues,
+} from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { lockAndValidateForDelete } from "~/server/db/helpers/query";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
@@ -64,6 +71,7 @@ import {
 } from "~/server/db/schema";
 import { validateLiveInheritedPolicies } from "~/server/domains/expense/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
+import { convergePhysicalCopyAcquisitionLinks } from "~/server/domains/inventory/repo/acquisition-convergence";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/server/domains/photo-import/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
@@ -85,6 +93,7 @@ import {
   type AuditEntryInput,
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
+import { recordChange } from "~/server/generic/changes/repo/change";
 import {
   assertLiveLinkEndpoints,
   linkQuantity,
@@ -122,6 +131,11 @@ const CARRIED_COLUMNS = [
   "brandId",
   "fdc_id",
   "model",
+  "color",
+  "size",
+  "sizeSystem",
+  "fit",
+  "materialComposition",
   "price",
   "notes",
   "categoryId",
@@ -141,6 +155,11 @@ const CARRIED_FIELD_LABELS = {
   brandId: "Brand",
   fdc_id: "USDA food identity",
   model: "model",
+  color: "color",
+  size: "size",
+  sizeSystem: "size system",
+  fit: "fit",
+  materialComposition: "material composition",
   price: "price",
   notes: "notes",
   categoryId: "classification",
@@ -680,16 +699,26 @@ const loadLoserAssociations = async <TTable extends PgTable>(
 async function buildProductMergePlan(
   db: DrizzleClient | DrizzleTransaction,
   input: { keepId: ProductId; loserIds: ProductId[] },
+  options?: {
+    allowMissingKeeper?: false;
+    keeperClearedFields?: ReadonlySet<string>;
+  },
 ): Promise<ProductMergePlan>;
 async function buildProductMergePlan(
   db: DrizzleClient | DrizzleTransaction,
   input: { keepId: ProductId; loserIds: ProductId[] },
-  options: { allowMissingKeeper: true },
+  options: {
+    allowMissingKeeper: true;
+    keeperClearedFields?: ReadonlySet<string>;
+  },
 ): Promise<ProductMergePlan | null>;
 async function buildProductMergePlan(
   db: DrizzleClient | DrizzleTransaction,
   input: { keepId: ProductId; loserIds: ProductId[] },
-  options?: { allowMissingKeeper?: boolean },
+  options?: {
+    allowMissingKeeper?: boolean;
+    keeperClearedFields?: ReadonlySet<string>;
+  },
 ): Promise<ProductMergePlan | null> {
   const requestedIds = [input.keepId, ...input.loserIds];
   // Deliberately sequential: this function also runs on one transaction
@@ -707,6 +736,11 @@ async function buildProductMergePlan(
 
         fdc_id: product.fdc_id,
         model: product.model,
+        color: product.color,
+        size: product.size,
+        sizeSystem: product.sizeSystem,
+        fit: product.fit,
+        materialComposition: product.materialComposition,
         price: product.price,
         notes: product.notes,
         categoryId: product.categoryId,
@@ -938,6 +972,7 @@ async function buildProductMergePlan(
     value == null || value === "";
   const carryColumn = <K extends CarriedColumn>(column: K): void => {
     if (!isEmpty(keeper[column])) return;
+    if (options?.keeperClearedFields?.has(column)) return;
     const donor = losers.find((row) => !isEmpty(row[column]));
     if (donor) {
       carried[column] = donor[column];
@@ -1262,10 +1297,31 @@ const productMergeSurvivorChanges = (
  * fills the survivor's null columns from them, then soft-deletes them through
  * {@link finalizeMerge} — which is also what cascades their embeddings.
  */
+async function loadKeeperClearedFields(
+  db: Database,
+  keepId: ProductId,
+): Promise<Set<string>> {
+  const inForce = await assignmentsInForce(db, "product", keepId, [
+    ...CARRIED_COLUMNS,
+  ]);
+  const cleared = new Set<string>();
+  for (const [field, entry] of inForce) {
+    if (entry.kind === "none") cleared.add(field);
+  }
+  return cleared;
+}
+
 export const mergeProducts = async (
   db: Database,
   input: MergeProductsInput,
   actor: ActorContext,
+  options?: {
+    /** Re-verify caller preconditions (e.g. automatic convergence proof/veto) under lock before writing. */
+    verifyUnderLock?: (
+      txDb: Database,
+      plan: { keeper: ProductMergeRow; losers: ProductMergeRow[] },
+    ) => Promise<void>;
+  },
 ): Promise<ProductMergeSummary> => {
   const { keepId, loserIds } = await resolveMergeTargets(db, {
     entity: "product",
@@ -1291,12 +1347,21 @@ export const mergeProducts = async (
       })),
     );
 
+    const txDb = databaseForTransaction(tx);
+    const keeperClearedFields = await loadKeeperClearedFields(txDb, keepId);
     // Rebuild after the locks: preview is advisory, while this is the plan the
     // executor is allowed to trust.
-    const plan = await buildProductMergePlan(tx, { keepId, loserIds });
+    const plan = await buildProductMergePlan(
+      tx,
+      { keepId, loserIds },
+      { keeperClearedFields },
+    );
     const { keeper, losers } = plan;
     if (losers.length === 0) {
       return emptySummary(keeper.shortcode, keepId);
+    }
+    if (options?.verifyUnderLock) {
+      await options.verifyUnderLock(txDb, { keeper, losers });
     }
 
     const now = new Date();
@@ -1396,6 +1461,16 @@ export const mergeProducts = async (
     // the survivor must wait for the shared rebuild before it can match a
     // persisted conversion filter.
     await markProductConversionCoverageInputStale(tx, [keepId]);
+    // If a merged loser brought an Expense and the keeper held stock (or vice
+    // versa), link the surviving physical copy's acquisition Expense now.
+    await convergePhysicalCopyAcquisitionLinks(tx, [keepId], actor);
+    const hasLinkedIngredient = [keeper, ...losers].some(
+      (row) => row.ingredientId !== null,
+    );
+    await recordChange(tx, {
+      kind: "source",
+      categories: hasLinkedIngredient ? ["product", "ingredient"] : ["product"],
+    });
     // Open photo proposals pre-bound to a loser re-verify against the keeper
     // once this (money-locked) transaction commits.
     await convergeOpenPhotoProposalsForProductsAfterCommit(tx, [keepId]);
@@ -1467,10 +1542,11 @@ export const previewMergeProducts = async (
     return { blockers: [], changes: [], sideEffects: [] };
   }
   const dbClient = getDb(db);
+  const keeperClearedFields = await loadKeeperClearedFields(db, keepId);
   const plan = await buildProductMergePlan(
     dbClient,
     { keepId, loserIds: losers },
-    { allowMissingKeeper: true },
+    { allowMissingKeeper: true, keeperClearedFields },
   );
   if (plan === null) {
     return { blockers: [], changes: [], sideEffects: [] };

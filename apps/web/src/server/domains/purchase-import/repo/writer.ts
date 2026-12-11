@@ -1,5 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  GTIN_KIND,
+  GTIN_SOURCE,
+  normalizeGtin,
+} from "@cubby/schemas/external-id";
+import {
   parseEntityId,
   parseShortcodeFor,
   type ProductId,
@@ -194,7 +199,7 @@ export async function assertNewLineProductIdentity(
 
 type LearnedIdentifier = {
   source: string;
-  kind: ReturnType<typeof lineIdentifiers>[number]["kind"];
+  kind: ReturnType<typeof lineIdentifiers>[number]["kind"] | typeof GTIN_KIND;
   externalId: string;
 };
 type IdentifierSlot = Pick<LearnedIdentifier, "source" | "externalId"> & {
@@ -308,49 +313,19 @@ type IdentityFieldKey = (typeof IDENTITY_FIELD_KEYS)[number];
 type ProductIdentityFields = Partial<Record<IdentityFieldKey, string | null>>;
 type ProductIdentityPatch = Partial<Record<IdentityFieldKey, string>>;
 
-const ALPHA_SIZES = new Set([
-  "xxs",
-  "xs",
-  "s",
-  "m",
-  "l",
-  "xl",
-  "xxl",
-  "xxxl",
-  "os",
-]);
-const titleCaseWords = (value: string) =>
-  value.replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
-/** A title-derived size reads as a size: `M`, `XL`, `9.5`, `32x30`. */
-const formatTitleSize = (size: string) =>
-  ALPHA_SIZES.has(size) ? size.toUpperCase() : size;
-/** A title-derived size system reads as a label: `US`, `EU`, `Alpha`. */
-const formatTitleSizeSystem = (system: string) =>
-  system.length <= 2 ? system.toUpperCase() : titleCaseWords(system);
-
 /**
- * The Product fields an order line states: explicit line fields verbatim;
- * title-derived color and size only when the line reads as a variant (it
- * carries a model or an explicit apparel field), formatted for display.
+ * The Product fields an order line states explicitly. Never writes title-regex
+ * guesses for model, color, or size onto catalog Products; verified `brandId`
+ * (unique live Vendor or DTC seller phrase) rides along.
  */
 export function orderLineProductFields(
   line: ExtractedPurchaseLine,
-  identity: OrderLineStructuredIdentity,
+  identity: Pick<OrderLineStructuredIdentity, "brandId">,
 ): ProductIdentityPatch {
-  const explicit = extractApparelFields(line);
-  const variantLine =
-    Boolean(identity.model) || Object.keys(explicit).length > 0;
-  const fields: ProductIdentityPatch = { ...explicit };
+  const fields: ProductIdentityPatch = { ...extractApparelFields(line) };
   if (identity.brandId) fields.brandId = identity.brandId;
-  const model = identity.model?.trim();
+  const model = line.model?.trim();
   if (model) fields.model = model;
-  if (variantLine && !fields.color && identity.color)
-    fields.color = titleCaseWords(identity.color);
-  if (variantLine && !fields.size && identity.size) {
-    fields.size = formatTitleSize(identity.size);
-    if (!fields.sizeSystem && identity.sizeSystem)
-      fields.sizeSystem = formatTitleSizeSystem(identity.sizeSystem);
-  }
   return fields;
 }
 
@@ -412,10 +387,7 @@ const identityColumns = {
   materialComposition: product.materialComposition,
 };
 
-/** A resolver decision; `provenMatch` says live proof already bound this line. */
-export type ResolverDecision = LineIdentityDecision & {
-  provenMatch?: boolean;
-};
+export type ResolverDecision = LineIdentityDecision;
 
 /**
  * Resolves each line's Product in line order, as a per-line resolve would,
@@ -472,13 +444,23 @@ export function lineProductResolver(
     reviewedExisting: boolean;
   })[] = [];
 
-  const learnedIdentifiers = (line: ExtractedPurchaseLine, source: string) => {
+  const learnedIdentifiers = (
+    line: ExtractedPurchaseLine,
+    source: string,
+  ): LearnedIdentifier[] => {
     const normalized = source.trim().toLowerCase();
-    return lineIdentifiers(line).map(({ kind, externalId }) => ({
-      source: normalized,
-      kind,
-      externalId,
-    }));
+    const out: LearnedIdentifier[] = lineIdentifiers(line).map(
+      ({ kind, externalId }) => ({
+        source: normalized,
+        kind,
+        externalId,
+      }),
+    );
+    const gtin = line.sku ? normalizeGtin(line.sku.trim()) : null;
+    if (gtin) {
+      out.push({ source: GTIN_SOURCE, kind: GTIN_KIND, externalId: gtin });
+    }
+    return out;
   };
   // Reads that need no issuer, after the caller's locks.
   const start = async () => {
@@ -663,7 +645,6 @@ export function lineProductResolver(
     source: string,
     automatic: boolean,
     reviewedExisting?: LineIdentityDecision["reviewedExisting"],
-    provenMatch?: boolean,
   ) => {
     const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
@@ -690,7 +671,7 @@ export function lineProductResolver(
       !(await findExactProductNameMatchesByName(tx, [line.title]))
         .get(line.title)
         ?.some((match) => match.id === productId) &&
-      !(provenMatch ?? (await provenBinds(productId, line, source)))
+      !(await provenBinds(productId, line, source))
     )
       return;
     for (const identifier of identifiers) {
@@ -781,7 +762,6 @@ export function lineProductResolver(
           source,
           decision.automatic ?? false,
           decision.reviewedExisting,
-          decision.provenMatch,
         );
         await fillMissingIdentityFields(reviewedId, line, source);
         if (externalIdentity) byIdentity.set(externalIdentity, reviewedId);
