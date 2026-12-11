@@ -12,9 +12,11 @@ import {
   type PurchaseShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { minorToMoney } from "@cubby/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { plainDateDaysBetween } from "~/lib/household-date";
+import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
@@ -326,6 +328,46 @@ async function loadTransferShortcodes(
   return map;
 }
 
+/**
+ * The copy's allocation can only go when its Purchase stays funded for its own
+ * lines without it. Two real charges on one order (two tickets, each charged
+ * separately) look like copies by account, amount and date; the Purchase whose
+ * lines add up to both is the proof that they are not. Returns the refusal, or
+ * null when every Purchase the copy funds is double-funded.
+ */
+async function copyAllocationStillNeeded(
+  db: Database,
+  loserId: FinancialTransactionId,
+  loserShortcode: string,
+  keeperShortcode: string,
+): Promise<string | null> {
+  const rows = await repositoryQueries(db).execute<{
+    shortcode: string;
+    lines: string;
+    funded: string;
+    copy: string;
+  }>(sql`
+    SELECT p.shortcode,
+      coalesce((SELECT sum(e."costMinor") FROM "Expense" e
+        WHERE e."purchaseId" = p.id AND ${notDeleted("e")}), 0) AS lines,
+      coalesce((SELECT sum(a."amountMinor") FROM "FinancialTransactionAllocation" a
+        WHERE a."purchaseId" = p.id AND ${notDeleted("a")}), 0) AS funded,
+      sum(l."amountMinor") AS copy
+    FROM "FinancialTransactionAllocation" l
+    JOIN "Purchase" p ON p.id = l."purchaseId"
+    WHERE l."transactionId" = ${loserId} AND ${notDeleted("l")}
+    GROUP BY p.id, p.shortcode
+  `);
+  for (const row of rows.rows) {
+    const lines = BigInt(row.lines);
+    const remaining = BigInt(row.funded) - BigInt(row.copy);
+    if (remaining < lines) {
+      return `Cannot merge ${loserShortcode} into ${keeperShortcode}: ${row.shortcode}'s lines total ${formatCurrency(minorToMoney(lines))}, and without ${loserShortcode} it would be funded ${formatCurrency(minorToMoney(remaining))}. Both charges look real.`;
+    }
+  }
+  return null;
+}
+
 async function dedupeDuplicateAllocationsOnKeeper(
   tx: Database,
   keepId: FinancialTransactionId,
@@ -491,6 +533,13 @@ export async function mergeFinancialTransactionsCore(
         }
 
         if (plan.kind === "same_purchase_dedupe") {
+          const needed = await copyAllocationStillNeeded(
+            tx,
+            loserId,
+            loser.shortcode,
+            keeper.shortcode,
+          );
+          if (needed) throw createAppError("CONSTRAINT_VIOLATION", needed);
           await dedupeDuplicateAllocationsOnKeeper(
             tx,
             keepId,
@@ -542,6 +591,13 @@ export async function mergeFinancialTransactionsCore(
                 notDeleted(financialTransactionAllocation),
               ),
             );
+          const needed = await copyAllocationStillNeeded(
+            tx,
+            loserId,
+            loser.shortcode,
+            keeper.shortcode,
+          );
+          if (needed) throw createAppError("CONSTRAINT_VIOLATION", needed);
           await dedupeDuplicateAllocationsOnKeeper(
             tx,
             keepId,
@@ -788,6 +844,18 @@ export async function previewFinancialTransactionMerge(
     if (plan.kind === "refuse") {
       blockers.push(plan.message);
       continue;
+    }
+    if (plan.kind === "same_purchase_dedupe") {
+      const needed = await copyAllocationStillNeeded(
+        db,
+        loserId,
+        loser.shortcode,
+        keeperRow.shortcode,
+      );
+      if (needed) {
+        blockers.push(needed);
+        continue;
+      }
     }
 
     if (plan.kind === "move_to_keeper") {

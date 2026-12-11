@@ -482,6 +482,56 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     expect(liveAllocs[0]?.confirmsMerchant).toBe(true);
   });
 
+  it("refuses when the shared Purchase's lines need both charges", async () => {
+    const account = await mkAccount("Synthetic Card TwoTickets");
+    const order = await mkPurchase(
+      "Synthetic Airline",
+      "2026-08-10",
+      "SYN-PNR1",
+    );
+    for (const name of ["Synthetic Ticket A", "Synthetic Ticket B"]) {
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.entityId,
+        name,
+        date: "2026-08-10",
+        cost: moneyToMinor(250),
+        costType: "services",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      });
+    }
+    const first = await mkTx(account.output.id, {
+      amount: 250,
+      allocations: [{ purchaseId: order.output.id, amount: 250 }],
+    });
+    const second = await mkTx(account.output.id, {
+      amount: 250,
+      allocations: [{ purchaseId: order.output.id, amount: 250 }],
+    });
+
+    const preview = await previewFinancialTransactionMerge(ctx.db, {
+      keepId: first.output.id,
+      mergeIds: [second.output.id],
+    });
+    expect(preview.canProceed).toBe(false);
+    expect(preview.blockers.join(" ")).toMatch(/Both charges look real/u);
+
+    await expect(
+      mergeViaKernel(first.output.id, [second.output.id]),
+    ).rejects.toThrow(/Both charges look real/u);
+    const live = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.entityId),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(live).toHaveLength(2);
+  });
+
   it("refuses when allocated Purchases belong to different Vendors (and leaves rows untouched)", async () => {
     const account = await mkAccount("Synthetic Card DiffVendor");
     const purchaseA = await mkPurchase("Synthetic Vendor Alpha", "2026-08-10");
