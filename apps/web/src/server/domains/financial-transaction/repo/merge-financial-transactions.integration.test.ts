@@ -532,6 +532,78 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
     expect(live).toHaveLength(2);
   });
 
+  it("retires a copy's own lump when folding it into a multi-charge order", async () => {
+    const account = await mkAccount("Synthetic Card CopyLump");
+    const order = await mkPurchase(
+      "Synthetic Airline",
+      "2026-08-10",
+      "SYN-PNR2",
+    );
+    for (const name of ["Synthetic Ticket A", "Synthetic Ticket B"]) {
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.entityId,
+        name,
+        date: "2026-08-10",
+        cost: moneyToMinor(250),
+        costType: "services",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      });
+    }
+    await mkTx(account.output.id, {
+      amount: 250,
+      allocations: [{ purchaseId: order.output.id, amount: 250 }],
+    });
+    const second = await mkTx(account.output.id, {
+      amount: 250,
+      allocations: [{ purchaseId: order.output.id, amount: 250 }],
+    });
+    const lumpPurchase = await mkPurchase("Synthetic Airline", "2026-08-10");
+    const copy = await mkTx(account.output.id, {
+      amount: 250,
+      allocations: [{ purchaseId: lumpPurchase.output.id, amount: 250 }],
+    });
+    const lump = await insertWithShortcode(ctx.db, "expense", {
+      purchaseId: lumpPurchase.entityId,
+      name: "Synthetic Airline",
+      date: "2026-08-10",
+      cost: moneyToMinor(250),
+      costType: "services",
+      lineBasis: "allocation",
+      lineKind: "principal",
+      economicRole: "vendor",
+      bookingTransactionCode: copy.output.id,
+    });
+
+    await mergeViaKernel(second.output.id, [copy.output.id]);
+
+    const [retired] = await unwrapDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.id, lump.id));
+    expect(retired?.deletedAt).not.toBeNull();
+    const lines = await unwrapDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, order.entityId), notDeleted(expense)));
+    const funding = await unwrapDb(ctx.db)
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.entityId),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(lines.reduce((sum, e) => sum + (e.cost ?? 0n), 0n)).toBe(
+      moneyToMinor(500),
+    );
+    expect(funding.reduce((sum, a) => sum + a.amountMinor, 0n)).toBe(
+      moneyToMinor(500),
+    );
+  });
+
   it("refuses when allocated Purchases belong to different Vendors (and leaves rows untouched)", async () => {
     const account = await mkAccount("Synthetic Card DiffVendor");
     const purchaseA = await mkPurchase("Synthetic Vendor Alpha", "2026-08-10");

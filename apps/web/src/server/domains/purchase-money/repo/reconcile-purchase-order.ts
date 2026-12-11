@@ -7095,6 +7095,15 @@ export async function reconcilePurchaseOrder(
   });
 }
 
+type RetireBankLumpOptions = {
+  allowUnitemizedSurvivor?: boolean;
+  /**
+   * Also retire the lump when its total equals this amount: the money of a
+   * duplicated charge the keeper already counts.
+   */
+  matchTotalMinor?: bigint;
+};
+
 /**
  * Soft-deletes a matching un-edited bank-lump `allocation` Expense on `loserId`
  * before folding `loserId` into an itemized `keeperId` so merging a bank lump
@@ -7105,7 +7114,7 @@ export async function retireMatchingBankLumpBeforeFold(
   keeperId: PurchaseId,
   loserId: PurchaseId,
   actor: ActorContext,
-  options: { allowUnitemizedSurvivor?: boolean } = {},
+  options: RetireBankLumpOptions = {},
 ): Promise<void> {
   const q = repositoryQueries(tx);
   const liveExpenses = await q
@@ -7133,7 +7142,7 @@ async function retireMatchingBankLumpFromLoaded(
   keeperExpenses: readonly (typeof expense.$inferSelect)[],
   loserExpenses: readonly (typeof expense.$inferSelect)[],
   actor: ActorContext,
-  options: { allowUnitemizedSurvivor?: boolean } = {},
+  options: RetireBankLumpOptions = {},
 ): Promise<void> {
   const keeperIsItemized = keeperExpenses.some(
     (e) => e.lineBasis === "item_line",
@@ -7173,7 +7182,8 @@ async function retireMatchingBankLumpFromLoaded(
   const loserTotal = sumMinor(
     loserExpenses.filter((e) => e.cost !== null).map((e) => e.cost!),
   );
-  if (keeperTotal !== loserTotal) return;
+  if (keeperTotal !== loserTotal && loserTotal !== options.matchTotalMinor)
+    return;
 
   const q = repositoryQueries(tx);
   const now = new Date();
