@@ -1,10 +1,18 @@
-import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type {
+  LedgerPartyShortcode,
+  PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { type SQL, sql } from "drizzle-orm";
 
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  repositoryQueries as unwrapDb,
+  type RepositoryQueryInput,
+} from "~/server/db/repository-access.boundary";
 import { soleCardAccessSql } from "~/server/domains/financial-account/repo/purchaser";
 import {
   purchaseMailMembersSql,
@@ -100,3 +108,36 @@ export const purchasePurchaserSetSql = sql`
   FROM (${purchasePurchasersSql(sql`${purchaseRowSql(sql`"Purchase"`)} FROM "Purchase"`)}) purchaser
   WHERE purchaser.value IS NOT NULL
 `;
+
+const PURCHASER_LOOKUP_CHUNK_SIZE = 2000;
+
+/**
+ * Resolve effective purchaser shortcodes for a set of live purchases in one
+ * set-based `purchasePurchasersSql` pass (chunked for very large sets).
+ */
+export async function loadPurchasePurchasers(
+  db: RepositoryQueryInput,
+  purchaseIds: readonly PurchaseId[],
+): Promise<Map<PurchaseId, LedgerPartyShortcode | null>> {
+  const uniqueIds = [...new Set(purchaseIds)];
+  const result = new Map<PurchaseId, LedgerPartyShortcode | null>();
+  if (uniqueIds.length === 0) return result;
+  const client = unwrapDb(db);
+  for (let i = 0; i < uniqueIds.length; i += PURCHASER_LOOKUP_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + PURCHASER_LOOKUP_CHUNK_SIZE);
+    const selection = sql`
+      ${purchaseRowSql(sql`p`)}
+      FROM "Purchase" p
+      WHERE p.id = ANY(${uuidArrayParam(chunk)})
+        AND ${notDeleted("p")}
+    `;
+    const resolved = await client.execute<{
+      id: PurchaseId;
+      value: LedgerPartyShortcode | null;
+    }>(purchasePurchasersSql(selection));
+    for (const row of resolved.rows) {
+      result.set(row.id, row.value);
+    }
+  }
+  return result;
+}
