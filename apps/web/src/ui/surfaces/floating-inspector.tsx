@@ -805,7 +805,18 @@ function PhoneInspectorSheet({
     };
   }, [inset]);
   return (
-    <Sheet open={open} modal={false} disablePointerDismissal>
+    <Sheet
+      open={open}
+      modal={false}
+      disablePointerDismissal
+      // The stack owns Esc (pop a level, then close). Base UI's own dismissal
+      // would preventDefault and stop it, so the stack's handler never ran.
+      onOpenChange={(_next, details) => {
+        if (details.reason !== "escape-key") return;
+        details.cancel();
+        details.allowPropagation();
+      }}
+    >
       <SheetDetentContent
         ref={sheetRef}
         detent={detent}
