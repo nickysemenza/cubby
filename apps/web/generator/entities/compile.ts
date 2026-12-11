@@ -2180,6 +2180,7 @@ const compiledInspector = (
   ...compilePresentation(
     declaration.presentation,
     {
+      entityKey: declaration.key,
       fieldModel,
       relations: declaration.relations,
       capabilities: declaration.capabilities,

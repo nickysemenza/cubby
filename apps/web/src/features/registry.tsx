@@ -30,6 +30,7 @@ import type {
   SectionActionComponent,
   SectionActionTable,
 } from "~/entity/entity-detail/section-actions";
+import type { DetailSummaryTable } from "~/entity/entity-detail/summary-registry";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import type { ListSlotTable } from "~/entity/entity-list/list-slots";
 import { installFeatureRegistry } from "~/entity/feature-registry";
@@ -669,6 +670,19 @@ const detailEditOverrides = {
   ),
 } satisfies DetailEditOverrideTable;
 
+/** `DetailSummaryTable`: entities whose Summary lens is hand-built. */
+const detailSummaries = {
+  recipe: lazy(() =>
+    named(import("~/features/recipe/recipe-summary"), "RecipeSummary"),
+  ),
+  meal: lazy(() =>
+    named(import("~/features/meal/meal-summary"), "MealSummary"),
+  ),
+  project: lazy(() =>
+    named(import("~/features/project/project-summary"), "ProjectSummary"),
+  ),
+} satisfies DetailSummaryTable;
+
 const SpendingCategoryMergeReview = lazy(() =>
   named(
     import("~/features/finance/spending-classification-review"),
@@ -696,6 +710,7 @@ export function installFeatures(): void {
     sectionActions,
     collectionActions,
     detailEditOverrides,
+    detailSummaries,
     workActions,
     detailFieldRenderers: {
       expense: {

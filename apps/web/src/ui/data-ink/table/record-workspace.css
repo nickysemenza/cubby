@@ -7,8 +7,10 @@
 
   A record is one sheet: the identity row, then the bands on a 12-track grid
   beside the pinned machinery column. Under 47.5rem of pane (the inspector, a
-  phone) the bands stack, gutters become inline headings and the machinery
-  follows the facts.
+  phone) the bands stack and the machinery follows the facts. A band's title
+  sits in the gutter only while the band column itself (`record-bands`) is at
+  least 47.5rem; narrower, it is a stacked header over the content, so the
+  rail never crushes a band into a two-column gutter.
 */
 :root {
   --record-card-gap: 0.625rem;
@@ -94,14 +96,100 @@
   text-wrap: pretty;
 }
 
-/* Dossier facts: 12px muted labels over 13px–14px foreground values. */
+/* Dossier facts: a fixed 132px label column in 13px secondary ink beside
+   14px foreground values, on 36px rows with 8px of vertical padding. Every
+   row is its own grid, so labels align on one edge without the ledger's
+   subgrid, and a wide fact list pairs short facts two per row while prose
+   keeps the full width. */
 .record-workspace [data-record-facts] [data-slot="fact-label"] {
-  font-size: var(--text-xs);
-  line-height: 1.125rem;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
 }
 .record-workspace [data-record-facts] [data-slot="fact-value"] {
-  font-size: var(--text-sm);
-  line-height: 1.375rem;
+  font-size: var(--text-base);
+  line-height: 1.25rem;
+}
+.record-workspace
+  [data-record-facts]
+  .ledger-container
+  > .ledger[data-ledger="facts"] {
+  display: block;
+  columns: auto;
+}
+.record-workspace
+  [data-record-facts]
+  .ledger-container
+  > .ledger[data-ledger="facts"]
+  > .ledger-row {
+  grid-template-columns: 8.25rem minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 0.75rem;
+  min-height: 2.25rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--hairline-soft);
+  border-bottom: 0;
+}
+.record-workspace
+  [data-record-facts]
+  .ledger-container
+  > .ledger[data-ledger="facts"]
+  > .ledger-row:first-child {
+  border-top: 0;
+}
+.record-workspace
+  [data-record-facts]
+  .ledger-container
+  > .ledger[data-ledger="facts"]
+  > .ledger-row
+  > [data-ledger-slot="actions"] {
+  align-self: start;
+}
+@container ledger (min-width: 40rem) {
+  .record-workspace
+    [data-record-facts]
+    .ledger-container
+    > .ledger[data-ledger="facts"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 2rem;
+  }
+  .record-workspace
+    [data-record-facts]
+    .ledger-container
+    > .ledger[data-ledger="facts"]
+    > .ledger-row {
+    grid-column: auto;
+  }
+  .record-workspace
+    [data-record-facts]
+    .ledger-container
+    > .ledger[data-ledger="facts"]
+    > .ledger-row:nth-child(2):not([data-full-width="true"]) {
+    border-top: 0;
+  }
+  .record-workspace
+    [data-record-facts]
+    .ledger-container
+    > .ledger[data-ledger="facts"]
+    > .ledger-row[data-full-width="true"] {
+    grid-column: 1 / -1;
+  }
+}
+.record-workspace
+  [data-record-facts]
+  [data-facts-group][data-single-matching-label]
+  .ledger-container
+  > .ledger[data-ledger="facts"]
+  > .ledger-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+/* An unconfirmed value: a dotted underline whose title names its source. */
+.record-workspace [data-unconfirmed-value] {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--muted-foreground);
+  text-underline-offset: 4px;
+  cursor: help;
 }
 /* Skip repeating a lone field's label visually when it matches its band title. */
 [data-facts-group][data-single-matching-label] [data-slot="fact-label"] {
@@ -218,6 +306,10 @@
 }
 .record-tab-count[data-zero] {
   opacity: 0.55;
+}
+.record-tab-caret {
+  font-size: var(--text-2xs);
+  color: var(--muted-foreground);
 }
 .record-tabs-slot + .record-band {
   border-top: 0;
@@ -402,6 +494,7 @@
     column-gap: 1.25rem;
     padding-inline: var(--record-sheet-pad);
     align-content: start;
+    container: record-bands / inline-size;
   }
   .record-bands > * {
     grid-column: 1 / -1;
@@ -411,6 +504,28 @@
   .record-needs-slot {
     margin-inline: calc(-1 * var(--record-sheet-pad));
   }
+  .record-bands > [data-span="ghost"] {
+    grid-column: span 6;
+  }
+  .record-strip {
+    display: none;
+  }
+  .record-machinery {
+    position: sticky;
+    top: calc(var(--app-chrome-top) + var(--record-sticky-height));
+    max-height: calc(
+      100dvh - var(--app-chrome-top) - var(--record-sticky-height)
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-top: 0;
+    border-inline-start: 1px solid var(--border);
+    padding: 0.75rem 1rem;
+  }
+}
+/* A band column wide enough for a gutter: the title, count and commands
+   beside the content. Narrower, the gutter stays a stacked header. */
+@container record-bands (min-width: 47.5rem) {
   .record-band:not([data-band="ghost"], [data-band="pending"]) {
     display: grid;
     grid-template-columns: var(--record-band-gutter) minmax(0, 1fr);
@@ -433,24 +548,6 @@
   }
   .record-band[data-band="bare"] > .record-band-body {
     grid-column: 1 / -1;
-  }
-  .record-bands > [data-span="ghost"] {
-    grid-column: span 6;
-  }
-  .record-strip {
-    display: none;
-  }
-  .record-machinery {
-    position: sticky;
-    top: calc(var(--app-chrome-top) + var(--record-sticky-height));
-    max-height: calc(
-      100dvh - var(--app-chrome-top) - var(--record-sticky-height)
-    );
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    border-top: 0;
-    border-inline-start: 1px solid var(--border);
-    padding: 0.75rem 1rem;
   }
 }
 /* A pane wide enough to read two bands side by side pairs the small ones. */
@@ -493,6 +590,7 @@
   grid-template-columns: repeat(12, minmax(0, 1fr));
   column-gap: 1.25rem;
   padding-inline: var(--record-sheet-pad);
+  container: record-bands / inline-size;
 }
 .record-band-group .record-bands > * {
   grid-column: 1 / -1;

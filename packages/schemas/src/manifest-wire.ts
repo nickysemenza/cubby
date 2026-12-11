@@ -292,6 +292,19 @@ export const manifestWire = {
     slot: {},
   }),
   DetailVariant: raw({ standard: "standard", journal: "journal" }),
+  DetailLens: raw({ summary: "summary", record: "record" }),
+  DetailSummaryLayout: raw({
+    editorial: "editorial",
+    passport: "passport",
+    receipt: "receipt",
+    atlas: "atlas",
+    fieldNote: "fieldNote",
+    shelf: "shelf",
+    dossierBrief: "dossierBrief",
+    recipe: "recipe",
+    project: "project",
+    meal: "meal",
+  }),
   BoardCap: record({
     field: "string",
     value: "string",
@@ -384,6 +397,8 @@ export const manifestWire = {
   ListSwipe: record({ leading: "[string]?", trailing: "[string]?" }),
   EntityPresentation: record({
     detailVariant: "DetailVariant",
+    detailDefaultLens: "DetailLens",
+    detailSummaryLayout: "DetailSummaryLayout",
     heroChip: "string~",
     summarySlots: "[DetailSummarySlot]",
     heroBreadcrumb: "string~",

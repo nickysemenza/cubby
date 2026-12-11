@@ -32,6 +32,11 @@ package struct EntityDetailView: View {
     @State private var handledMutationRevision: Int?
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
+    /// The member's last explicit lens for this kind, sticky across records and launches; empty
+    /// falls back to the manifest's `detailDefaultLens`.
+    @AppStorage private var lensOverride: String
+    /// The Full Record band a Summary bridge chip asked for, consumed when the Full Record mounts.
+    @State private var fullRecordTarget: String?
     #if os(iOS)
         @State private var showingConnections = false
     #endif
@@ -41,6 +46,34 @@ package struct EntityDetailView: View {
     package init(key: EntityKey, id: String) {
         self.key = key
         self.id = id
+        _lensOverride = AppStorage(wrappedValue: "", Self.lensStorageKey(key))
+    }
+
+    /// The per-kind sticky lens key.
+    static func lensStorageKey(_ key: EntityKey) -> String { "detail.lens.\(key.rawValue)" }
+
+    /// The lens on screen: the member's sticky choice for this kind, else the declared default.
+    private var lens: DetailLens {
+        DetailLens(rawValue: lensOverride) ?? descriptor.presentation.detailDefaultLens
+    }
+
+    private var lensBinding: Binding<DetailLens> {
+        Binding(
+            get: { lens },
+            set: { next in
+                fullRecordTarget = nil
+                lensOverride = next.rawValue
+            })
+    }
+
+    /// Opens the Full Record from a Summary, at a band when one is named.
+    private func openFullRecord(_ band: String?) {
+        fullRecordTarget = band
+        lensOverride = DetailLens.record.rawValue
+    }
+
+    private func toggleLens() {
+        lensBinding.wrappedValue = lens == .summary ? .record : .summary
     }
 
     /// The real screen over an already loaded model and relation sections (the preview catalog),
@@ -48,6 +81,7 @@ package struct EntityDetailView: View {
     package init(loaded model: GenericEntityDetailModel, relationSections: [RelationSectionModel]) {
         key = model.descriptor.key
         id = model.row?.id ?? ""
+        _lensOverride = AppStorage(wrappedValue: "", Self.lensStorageKey(model.descriptor.key))
         _model = State(initialValue: model)  // state-init-ok: injected preview model
         _relationSections = State(initialValue: relationSections)  // state-init-ok: injected preview model
     }
@@ -159,6 +193,9 @@ package struct EntityDetailView: View {
         if developerOverlays, let row = model?.row {
             ToolbarItem { copyDiagnosticsButton(row: row, fetchedAt: model?.fetchedAt) }
         }
+        if model?.row != nil {
+            ToolbarItem(placement: .principal) { lensPicker }
+        }
         if let row = model?.row {
             if key.nativeActions.contains(.update) {
                 ToolbarItem(placement: .primaryAction) {
@@ -182,6 +219,19 @@ package struct EntityDetailView: View {
                 .accessibilityIdentifier("detail.\(key.rawValue).more")
             }
         }
+    }
+
+    /// Summary | Full Record: the native segmented control in the bar's centre.
+    private var lensPicker: some View {
+        Picker("View", selection: lensBinding) {
+            Text("Summary").tag(DetailLens.summary)
+            Text("Full Record").tag(DetailLens.record)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Switch between the curated Summary and the Full Record (⇧⌘L)")
+        .accessibilityIdentifier("detail.\(key.rawValue).lens")
     }
 
     /// More renders `ActionPlacement.more` in its groups: declared verbs (unavailable ones dimmed
@@ -317,15 +367,23 @@ package struct EntityDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.md)
                 }
-                EntityDetailContent(
-                    descriptor: descriptor, row: row, requestedID: id,
-                    relationSections: relationSections,
-                    connectedRecords: connectedRecords,
-                    quality: quality,
-                    onChanged: { Task { await refresh() } },
-                    onAction: perform,
-                    actionsBusy: actions?.isBusy ?? false
-                )
+                if lens == .summary {
+                    EntitySummaryView(
+                        descriptor: descriptor, row: row, relationSections: relationSections,
+                        onAction: perform, actionsBusy: actions?.isBusy ?? false,
+                        openFullRecord: openFullRecord)
+                } else {
+                    EntityDetailContent(
+                        descriptor: descriptor, row: row, requestedID: id,
+                        relationSections: relationSections,
+                        connectedRecords: connectedRecords,
+                        quality: quality,
+                        onChanged: { Task { await refresh() } },
+                        onAction: perform,
+                        actionsBusy: actions?.isBusy ?? false,
+                        initialSectionID: fullRecordTarget
+                    )
+                }
             }
         } else if let model {
             switch model.phase {
@@ -463,7 +521,9 @@ package struct EntityDetailView: View {
                 guard action.id != "delete", case .plan = action.kind else { return false }
                 return true
             },
-            perform: perform)
+            perform: perform,
+            toggleLens: toggleLens,
+            lensToggleTitle: lens == .summary ? "Show Full Record" : "Show Summary")
     }
 }
 
@@ -483,6 +543,8 @@ struct EntityDetailContent: View {
     /// Runs a placed action (action bar, section handoff); nil (previews) draws no action bar.
     var onAction: ((PlacedAction) -> Void)? = nil
     var actionsBusy = false
+    /// The band a Summary bridge chip opened the Full Record at.
+    var initialSectionID: String? = nil
 
     /// The narrowest detail that seats Properties beside the record.
     nonisolated static let inspectorMinimumWidth: CGFloat = 700
@@ -680,7 +742,8 @@ struct EntityDetailContent: View {
         .frame(maxWidth: 900)
         .frame(maxWidth: .infinity, alignment: .top)
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
-        .modifier(DetailContentsNavigation(entries: contentsEntries(bands)))
+        .modifier(
+            DetailContentsNavigation(entries: contentsEntries(bands), initialSectionID: initialSectionID))
     }
 
     /// The lead, Properties, open standalone sections, Relations, Evidence, Provenance, Activity,

@@ -8,7 +8,10 @@ import {
   type ProjectId,
 } from "@cubby/schemas/identifiers";
 import { LEDGER_PARTY_KIND_LABELS } from "@cubby/schemas/ledger-party-fields";
-import { type ExpenseAnalyticsOut } from "@cubby/schemas/project";
+import {
+  type ExpenseAnalyticsOut,
+  type ExpenseProjectAggregate,
+} from "@cubby/schemas/project";
 import { rawTaskListItemOut } from "@cubby/schemas/work-raw-read";
 import { countLabel } from "@cubby/shared/pluralize";
 import { sum } from "es-toolkit";
@@ -41,16 +44,82 @@ const unpricedNote = (count: number): ReportBlock => ({
   text: `${countLabel(count, "expense")} ${count === 1 ? "has" : "have"} no recorded cost and ${count === 1 ? "is" : "are"} not in these figures.`,
 });
 
-/** Estimate against actual, committed and credited spend over the subtree. */
-export async function projectBudgetReport(
-  { id, tree }: ProjectReportContext,
-  spend: ExpenseAnalyticsOut["summary"],
-): Promise<ReportBlock[]> {
-  // The subtree estimate is the sum of the non-null estimates; none stays unknown, not $0.
+/** Sum of the non-null estimates over a subtree; none stays unknown, not $0. */
+function subtreeEstimate(tree: ProjectTree, id: ProjectId): number | null {
   const estimates = [id, ...collectDescendantIds(tree.childrenByParent, id)]
     .map((projectId) => tree.rowsById.get(projectId)?.costEstimate)
     .filter((value): value is number => value != null);
-  const estimate = estimates.length > 0 ? sum(estimates) : null;
+  return estimates.length > 0 ? sum(estimates) : null;
+}
+
+/**
+ * One row per direct child, each rolled up over its own subtree. `byProject`
+ * groups spend by the expense's own project, so a child sums its descendants.
+ */
+function subProjectBudgetTable(
+  { id, tree }: ProjectReportContext,
+  byProject: readonly ExpenseProjectAggregate[],
+): Extract<ReportBlock, { kind: "table" }> | null {
+  const children = tree.childrenByParent.get(id) ?? [];
+  if (children.length === 0) return null;
+  const spendByShortcode = new Map(
+    byProject.map((row) => [String(row.projectId), row]),
+  );
+  const money = (value: number | null) =>
+    value == null ? "—" : formatCurrency(value, 2, { fixedCents: true });
+  const byName = [...children].sort((a, b) =>
+    (tree.nameById.get(a) ?? "").localeCompare(tree.nameById.get(b) ?? ""),
+  );
+  const rows = byName.flatMap((childId) => {
+    const child = tree.rowsById.get(childId);
+    if (!child) return [];
+    const split = { actual: 0, committed: 0, credits: 0, net: 0 };
+    for (const projectId of [
+      childId,
+      ...collectDescendantIds(tree.childrenByParent, childId),
+    ]) {
+      const shortcode = tree.shortcodeById.get(projectId);
+      const row = shortcode ? spendByShortcode.get(shortcode) : undefined;
+      if (!row) continue;
+      split.actual += row.actual;
+      split.committed += row.committed;
+      split.credits += row.credits;
+      split.net += row.net;
+    }
+    const estimate = subtreeEstimate(tree, childId);
+    return [
+      {
+        id: child.shortcode,
+        cells: [
+          child.name,
+          money(estimate),
+          money(split.actual),
+          money(split.committed),
+          money(budgetRemaining(estimate, split)),
+        ],
+        ref: { entity: "project" as const, id: child.shortcode },
+      },
+    ];
+  });
+  return {
+    kind: "table",
+    title: "Sub-projects",
+    columns: ["Sub-project", "Estimate", "Actual", "Committed", "Remaining"],
+    rows,
+  };
+}
+
+/**
+ * Estimate against actual, committed and credited spend over the subtree.
+ * `byProject` (when the project has sub-projects) appends a per-child rollup.
+ */
+export async function projectBudgetReport(
+  context: ProjectReportContext,
+  spend: ExpenseAnalyticsOut["summary"],
+  byProject?: readonly ExpenseProjectAggregate[],
+): Promise<ReportBlock[]> {
+  const { id, tree } = context;
+  const estimate = subtreeEstimate(tree, id);
   const priced = spend.count - spend.unpricedCount;
   if (estimate == null && priced === 0)
     return [
@@ -105,6 +174,8 @@ export async function projectBudgetReport(
   if (estimate != null && estimate > 0) chart.marker = estimate;
   const blocks: ReportBlock[] = [{ kind: "stats", figures }, chart];
   if (spend.unpricedCount > 0) blocks.push(unpricedNote(spend.unpricedCount));
+  const subProjects = byProject && subProjectBudgetTable(context, byProject);
+  if (subProjects) blocks.push(subProjects);
   return blocks;
 }
 

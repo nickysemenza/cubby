@@ -15,8 +15,6 @@ import {
   locationShortcode,
   plantingShortcode,
 } from "@cubby/schemas/identifiers";
-import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
-import { publicOriginalImageUrl } from "@cubby/schemas/image-summary";
 import { parseShortcode } from "@cubby/shared";
 import {
   useQuery,
@@ -33,10 +31,6 @@ import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenan
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordEmoji, recordEmojiOf } from "~/entity/components/record-emoji";
 import { heroChipLabel } from "~/entity/display/enum-field-display";
-import {
-  fieldOptions,
-  readRecordState,
-} from "~/entity/display/list-renderers/generic-state";
 import { detailEditRequest } from "~/entity/editing/editor-requests";
 import {
   EntityEditDialog,
@@ -62,7 +56,7 @@ import {
   rowDisplayImages,
 } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
-import { Page } from "~/entity/page/page";
+import { Page, usePageDetailContext } from "~/entity/page/page";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -70,7 +64,7 @@ import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsAddProvider } from "~/ui/domain/facts";
 import { KindTag } from "~/ui/domain/kind-tag";
-import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
+import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 
@@ -90,6 +84,7 @@ import {
 import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
 import { DetailActivity } from "./detail-activity";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
+import { useDetailLens } from "./detail-lens";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailSlotsFor } from "./detail-slots";
 import { detailSectionFields, railFieldKeys } from "./detail-summary";
@@ -100,6 +95,11 @@ import {
   planRelationSection,
   RelationSectionActions,
 } from "./entity-relation-table";
+import {
+  detailFiles,
+  GenericEntitySummary,
+  RecordLifecycle,
+} from "./generic-entity-summary";
 import { OperatorSection } from "./operator-section";
 import { factBandIds, factBands } from "./record-facts";
 import {
@@ -116,6 +116,8 @@ import {
 import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
+import type { FullRecordBridgeItem } from "./summary-contract";
+import { resolveEntitySummaryComponent } from "./summary-registry";
 
 /** What every detail read carries that the generic page reads by name. */
 const detailRecordSchema = z.looseObject({
@@ -165,43 +167,6 @@ function headerStatus<E extends GenericDetailEntity>(
       {kind ? <KindTag option={kind} /> : null}
       {chip !== null ? <Badge variant="secondary">{chip}</Badge> : null}
     </>
-  );
-}
-
-/**
- * The record's lifecycle from its declared `presentation.state`: the state
- * field's options in declared order, a failure (Stuck) or closed outcome
- * only when it is where the record stands. Null for a record without a
- * declared state or with fewer than three steps to show.
- */
-function RecordLifecycle<E extends GenericDetailEntity>({
-  entity,
-  record,
-}: {
-  entity: E;
-  record: DetailRecordOf<E>;
-}) {
-  const queryClient = useQueryClient();
-  const state = readRecordState(queryClient, entity, record);
-  const declared = presentationOf(queryClient, entity).state;
-  if (!state || !declared) return null;
-  const steps = fieldOptions(queryClient, entity, declared.field).filter(
-    (option) =>
-      option.value === state.option.value ||
-      (option.stage !== "stuck" && option.closed !== true),
-  );
-  const current = steps.findIndex(
-    (option) => option.value === state.option.value,
-  );
-  if (steps.length < 3 || current === -1) return null;
-  return (
-    <LifecycleStepper
-      label={`${presentationOf(queryClient, entity).singular} lifecycle`}
-      steps={steps.map((option) => ({ id: option.value, label: option.label }))}
-      current={current}
-      failed={state.failed}
-      finished={state.phase === "finished"}
-    />
   );
 }
 
@@ -452,32 +417,6 @@ function editRequestFor<E extends GenericDetailEntity>(
   return request as EntityEditDialogRequest<EditableEntity>;
 }
 
-/** Keep the complete attachment list separate from Product's item gallery. */
-function detailFiles<E extends GenericDetailEntity>(
-  entity: E,
-  record: DetailRecordOf<E>,
-  bag: DetailRecordBag,
-) {
-  const attachments = partitionEntityFiles(bag.attachments ?? []);
-  // Product's domain gallery excludes confirmed labels; the universal
-  // attachment list remains complete for documents and write preconditions.
-  // An empty outcome has no local gallery; the canonical cover can still apply.
-  const images =
-    entity === "product"
-      ? partitionEntityFiles(
-          readRecordField(record, "images", z.array(imageOut).nullish()) ?? [],
-        ).images
-      : attachments.images;
-  const toDisplayFile = (image: z.output<typeof imageOut>) => {
-    const url = publicOriginalImageUrl(image);
-    return url ? [{ ...image, url }] : [];
-  };
-  return {
-    images: images.flatMap(toDisplayFile),
-    documents: attachments.documents.flatMap(toDisplayFile),
-  };
-}
-
 function detailWayfinding<E extends GenericDetailEntity>(
   entity: E,
   record: DetailRecordOf<E>,
@@ -519,7 +458,7 @@ function useRecordSections<E extends GenericDetailEntity>(
   const queryClient = useQueryClient();
   const { detail } = presentationOf(queryClient, entity);
   const bag = detailRecordSchema.parse(record);
-  const { images, documents } = detailFiles(entity, record, bag);
+  const { images, documents } = detailFiles(entity, record);
   const declaredRelations = detail.sections.flatMap((section) =>
     section.kind === "relation" &&
     onDetailSurface(section, "web") &&
@@ -892,6 +831,129 @@ export function RecordDetailBody<E extends GenericDetailEntity>({
   );
 }
 
+/** The Summary's bridge footer never lists more bands than this. */
+const BRIDGE_LINKS = 8;
+
+/**
+ * The Full Record bands a Summary leaves out, in declared order: each
+ * relation the batched count proved non-empty, each slot and timeline, the
+ * Photos and Documents the record carries, and Activity. Each id is a band
+ * anchor the dossier opens from its fragment.
+ */
+function useFullRecordLinks<E extends GenericDetailEntity>(
+  entity: E,
+  record: DetailRecordOf<E>,
+  operations: GenericEntityDetailOperations,
+): FullRecordBridgeItem[] {
+  const queryClient = useQueryClient();
+  const { detail, singular } = presentationOf(queryClient, entity);
+  const bag = detailRecordSchema.parse(record);
+  const declared = detail.sections.filter((section) =>
+    onDetailSurface(section, "web"),
+  );
+  const counted = declared.flatMap((section) =>
+    section.kind === "relation" &&
+    graphCountsRelation(queryClient, entity, section.relation, detail)
+      ? [section.relation]
+      : [],
+  );
+  const counts = useRelationCounts(entity, bag.id, counted, operations.graph);
+  const slots = detailSlotsFor(entity);
+  const links = declared.flatMap((section): FullRecordBridgeItem[] => {
+    switch (section.kind) {
+      case "fields":
+        return [];
+      case "relation": {
+        if (!counted.includes(section.relation))
+          return [{ id: section.id, label: section.title }];
+        const count = counts.count(section.relation);
+        // A relation the count proved empty, or one still counting, waits.
+        return count === undefined || count === 0
+          ? []
+          : [{ id: section.id, label: section.title, count }];
+      }
+      case "timeline":
+        return [{ id: section.id, label: section.title }];
+      case "slot": {
+        const slot = slots?.[section.id];
+        // SAFETY: `detailSlotsFor` hands back this entity's own slots, each
+        // typed against the record this page received.
+        if (slot === undefined || slot.applies?.(record as never) === false)
+          return [];
+        return [
+          {
+            id: section.id,
+            label: section.title ?? slot.indexTitle ?? singular,
+          },
+        ];
+      }
+    }
+  });
+  const { images, documents } = detailFiles(entity, record);
+  const tail: FullRecordBridgeItem[] = [
+    ...(images.length > 0
+      ? [{ id: "images", label: "Photos", count: images.length }]
+      : []),
+    ...(documents.length > 0
+      ? [{ id: "documents", label: "Documents", count: documents.length }]
+      : []),
+    ...(entityMetadata(queryClient, entity).descriptor.auditable ||
+    detail.activityRelations.length > 0
+      ? [{ id: "activity", label: "Activity" }]
+      : []),
+  ];
+  return [...links.slice(0, BRIDGE_LINKS - tail.length), ...tail];
+}
+
+/**
+ * The Summary lens body: the page's identity row on the canvas, then the
+ * entity's specialized Summary (or the generic one) on the record sheet,
+ * matching where Full Record draws the same identity and sheet.
+ */
+function RecordSummaryLens<E extends GenericDetailEntity>({
+  entity,
+  record,
+  operations,
+  onOpenFullRecord,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  operations: GenericEntityDetailOperations;
+  onOpenFullRecord: (sectionId?: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const identity = usePageDetailContext()?.identity;
+  const { detail } = presentationOf(queryClient, entity);
+  const fullRecordLinks = useFullRecordLinks(entity, record, operations);
+  const Specialized = resolveEntitySummaryComponent(entity);
+  const props = {
+    entity,
+    record,
+    layout: detail.summaryLayout,
+    onOpenFullRecord,
+    fullRecordLinks,
+  };
+  return (
+    <div className="record-workspace" data-detail-lens="summary">
+      {identity != null ? <div className="record-title">{identity}</div> : null}
+      <div className="record-sheet">
+        {Specialized ? (
+          <Suspense fallback={<BandPending />}>
+            <Specialized {...props} />
+          </Suspense>
+        ) : (
+          <GenericEntitySummary {...props} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+const LENS_OPTIONS = [
+  { value: "summary", label: "Summary" },
+  { value: "record", label: "Full Record" },
+] as const;
+
 function FullEntityDetail<E extends GenericDetailEntity>({
   entity,
   record,
@@ -904,6 +966,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const { detail, titleField, singular } = presentationOf(queryClient, entity);
+  const { lens, setLens } = useDetailLens(entity, detail.defaultLens);
   const bag = detailRecordSchema.parse(record);
   const title =
     readRecordField(record, titleField, z.string().catch("")) || bag.id;
@@ -931,7 +994,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
     heroActions.includes("edit") &&
     (EditOverride !== undefined || isGeneratedBrowserCrudEntity(entity));
 
-  const { images } = detailFiles(entity, record, bag);
+  const { images } = detailFiles(entity, record);
   const heroImages = detail.hero.images ? images : undefined;
   const emoji = recordEmojiOf(entity, record);
   const heroDisplayImage =
@@ -946,21 +1009,43 @@ function FullEntityDetail<E extends GenericDetailEntity>({
   // SAFETY: `detailEditOverrideFor` hands back this entity's own override,
   // typed against the record this page received.
   const overrideRecord = record as never;
+  const lensToggle = (
+    <span
+      className="inline-flex"
+      title="Switch Summary / Full Record (V)"
+      aria-keyshortcuts="V"
+    >
+      <Picker
+        mode="segmented"
+        label="Record lens"
+        options={LENS_OPTIONS}
+        value={lens}
+        onValueChange={(next) => {
+          if (next === "summary" || next === "record") setLens(next);
+        }}
+      />
+    </span>
+  );
   const plateActions: DetailHeroActions = {
     // Visible text stays "Edit"; the name carries the entity so the
     // control reads "Edit Ingredient" to assistive tech and tests.
-    primary: editable ? (
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label={`Edit ${singular}`}
-        aria-keyshortcuts="E"
-        title="Edit (E)"
-        onClick={() => setEditing(true)}
-      >
-        Edit
-      </Button>
-    ) : undefined,
+    primary: (
+      <span className="inline-flex items-center gap-2">
+        {lensToggle}
+        {editable ? (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Edit ${singular}`}
+            aria-keyshortcuts="E"
+            title="Edit (E)"
+            onClick={() => setEditing(true)}
+          >
+            Edit
+          </Button>
+        ) : null}
+      </span>
+    ),
     secondary: (
       <EntityActionButtons
         entity={entity}
@@ -1012,7 +1097,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
                 <EntityRefLink entity={entity} id={bag.id} name={title} />
               </p>
             ) : null}
-            {summary ? (
+            {summary && lens === "record" ? (
               <div className="basis-full">
                 <RecordAiSummary
                   text={summary.text}
@@ -1028,38 +1113,47 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         }
         heroActions={plateActions}
       >
-        <RecordDetailBody
-          entity={entity}
-          record={record}
-          operations={operations}
-          onEdit={editable ? () => setEditing(true) : null}
-          compact={
-            <>
-              {emoji ? (
-                <RecordEmoji
-                  entity={entity}
-                  record={record}
-                  emoji={emoji}
-                  size={16}
-                />
-              ) : heroImages?.length || heroDisplayImage ? (
-                <EntityCover
-                  images={
-                    heroImages?.length
-                      ? heroImages
-                      : heroDisplayImage
-                        ? [heroDisplayImage]
-                        : []
-                  }
-                  entity={entity}
-                  alt=""
-                  size={20}
-                />
-              ) : null}
-              <span className="min-w-0 truncate">{title}</span>
-            </>
-          }
-        />
+        {lens === "summary" ? (
+          <RecordSummaryLens
+            entity={entity}
+            record={record}
+            operations={operations}
+            onOpenFullRecord={(sectionId) => setLens("record", sectionId)}
+          />
+        ) : (
+          <RecordDetailBody
+            entity={entity}
+            record={record}
+            operations={operations}
+            onEdit={editable ? () => setEditing(true) : null}
+            compact={
+              <>
+                {emoji ? (
+                  <RecordEmoji
+                    entity={entity}
+                    record={record}
+                    emoji={emoji}
+                    size={16}
+                  />
+                ) : heroImages?.length || heroDisplayImage ? (
+                  <EntityCover
+                    images={
+                      heroImages?.length
+                        ? heroImages
+                        : heroDisplayImage
+                          ? [heroDisplayImage]
+                          : []
+                    }
+                    entity={entity}
+                    alt=""
+                    size={20}
+                  />
+                ) : null}
+                <span className="min-w-0 truncate">{title}</span>
+              </>
+            }
+          />
+        )}
         {editable && editing ? (
           EditOverride ? (
             <Suspense fallback={null}>

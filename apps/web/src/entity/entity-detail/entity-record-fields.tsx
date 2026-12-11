@@ -2,6 +2,8 @@ import { classificationFieldRefusal } from "@cubby/schemas/classification-field-
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
+import { FIELD_STALE_LABEL } from "@cubby/schemas/field-envelope-presentation";
+import { countLabel } from "@cubby/shared/pluralize";
 import { PencilIcon } from "@phosphor-icons/react/dist/csr/Pencil";
 import {
   useQuery,
@@ -31,10 +33,16 @@ import { entityReport } from "~/integrations/tanstack-query/generated/domains/en
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { isReferencePickerEntity } from "~/ui/forms/reference-picker-entities";
 import { Button } from "~/ui/primitives/button";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { readPathValue } from "../read-path";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
+import {
+  fieldQualityChecks,
+  type RecordQualityCheck,
+  useFieldQuality,
+} from "./record-quality";
 
 type Field = EntityFieldModel["fields"][number];
 
@@ -311,9 +319,56 @@ function useLiveRecipeCostText(entity: GenericDetailEntity, id: string) {
   return null;
 }
 
+/** A group folds its unrecorded fields once at least this many are empty. */
+const EMPTY_FOLD_MIN = 2;
+
 /**
- * A fact group: every named field as a row, an unrecorded one with its quiet
- * Add, so the same facts keep the same place on every record of the type.
+ * Why a recorded value is not the record's own confirmed fact, or null when
+ * it is: an inherited or default value, a stale cached read, or an open
+ * quality check against the field.
+ */
+function unconfirmedReason(
+  record: unknown,
+  key: string,
+  checks: readonly RecordQualityCheck[],
+): string | null {
+  const envelope = fieldResolutionFor(record, key);
+  const provenance = envelope
+    ? fieldDecisionOf(envelope)?.provenance
+    : undefined;
+  if (provenance?.kind === "inherited")
+    return `Inherited from ${provenance.source.name ?? "another record"}`;
+  if (provenance?.kind === "default")
+    return provenance.source?.name
+      ? `Default from ${provenance.source.name}`
+      : "Default value";
+  if (
+    envelope?.result.kind === "cached" &&
+    envelope.result.freshness === "stale"
+  )
+    return `Value ${FIELD_STALE_LABEL}`;
+  const open = checks.find((check) => check.state === "gap");
+  return open ? `${open.label} · ${open.stateLabel}` : null;
+}
+
+/** The overrides an `EntityBasicInfo` over `keys` may receive. */
+function pickOverrides<T>(
+  overrides: Readonly<Record<string, T>>,
+  keys: readonly string[],
+): Record<string, T> {
+  return Object.fromEntries(
+    Object.entries(overrides).filter(([key]) => keys.includes(key)),
+  );
+}
+
+/**
+ * A fact group: every recorded field as a row, so the same facts keep the
+ * same place on every record of the type. Unrecorded fields fold into one
+ * quiet "N empty fields" disclosure once two or more are empty beside a
+ * recorded one; an empty field a quality check names stays a row, so its
+ * check's anchor still lands. Unconfirmed values (inherited, default, stale
+ * or flagged) wear a dotted underline naming their source, counted once in a
+ * quiet line over the group instead of a mark on every row.
  */
 export function EntityRecordFields<E extends GenericDetailEntity>({
   entity,
@@ -330,6 +385,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   const queryClient = useQueryClient();
   const baseOverrides = useDetailFieldOverrides(entity, record, fields);
   const liveRecipeCost = useLiveRecipeCostText(entity, record.id);
+  const quality = useFieldQuality(entity, record.id);
   const model: readonly Field[] = entityMetadata(queryClient, entity).fields
     .fields;
   const singleMatchingLabel =
@@ -339,13 +395,16 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
       .find((candidate) => candidate.key === fields[0])
       ?.label.toLocaleLowerCase() === sectionTitle.toLocaleLowerCase();
 
-  const overrides = useMemo(() => {
+  const overrides = useMemo((): Record<
+    string,
+    DetailFieldRenderer<{ id: string }>
+  > => {
     if (entity !== "recipe" || !fields.includes("totals") || !liveRecipeCost) {
       return baseOverrides;
     }
     return {
       ...baseOverrides,
-      totals: (row: DetailRecordOf<E>) => {
+      totals: (row: { id: string }) => {
         const storedLabel = readPathValue(row, "totalsLabel");
         if (typeof storedLabel === "string" && storedLabel.length > 0) {
           // `totalsLabel` is `"<cost> · <kcal>"`; replace the stored cost
@@ -363,20 +422,89 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
     };
   }, [baseOverrides, entity, fields, liveRecipeCost]);
 
+  const checks = quality?.checks ?? [];
+  const recorded: string[] = [];
+  const empty: string[] = [];
+  const unconfirmed = new Map<string, string>();
+  for (const key of fields) {
+    const field = model.find((candidate) => candidate.key === key);
+    const fieldChecks = fieldQualityChecks(checks, key);
+    if (field && !fieldRecorded(entity, record, field)) {
+      if (fieldChecks.length > 0) recorded.push(key);
+      else empty.push(key);
+      continue;
+    }
+    recorded.push(key);
+    const reason = unconfirmedReason(record, key, fieldChecks);
+    if (reason) unconfirmed.set(key, reason);
+  }
+  const foldEmpty = empty.length >= EMPTY_FOLD_MIN && recorded.length > 0;
+  const shown = foldEmpty ? recorded : fields;
+
+  const marked = { ...overrides };
+  for (const [key, reason] of unconfirmed) {
+    const field = model.find((candidate) => candidate.key === key);
+    if (!field) continue;
+    const drawn = overrides[key];
+    marked[key] = (row, client) => {
+      const fact = drawn?.(row, client) ?? {
+        value: renderDetailFieldValue(queryClient, entity, record, field),
+      };
+      return {
+        ...fact,
+        value: (
+          <span data-unconfirmed-value title={reason}>
+            {fact.value}
+            <span className="sr-only">, unconfirmed: {reason}</span>
+          </span>
+        ),
+      };
+    };
+  }
+
   return (
     <div
       data-facts-group
       data-single-matching-label={singleMatchingLabel ? "" : undefined}
       className="grid min-w-0 gap-1"
     >
-      {fields.length > 0 ? (
+      {unconfirmed.size > 0 ? (
+        <p
+          data-unconfirmed-count
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <span aria-hidden>◐</span>
+          {countLabel(unconfirmed.size, "fact")} unconfirmed
+        </p>
+      ) : null}
+      {shown.length > 0 ? (
         <EntityBasicInfo
           entity={entity}
-          fields={fields}
+          fields={shown}
           record={record}
-          overrides={overrides}
+          overrides={pickOverrides(marked, shown)}
           sectionTitle={sectionTitle}
         />
+      ) : null}
+      {foldEmpty ? (
+        <div data-empty-fields className="pt-1">
+          <Disclosure
+            keepFolded
+            summary={
+              <span className="text-xs font-normal text-muted-foreground">
+                {countLabel(empty.length, "empty field")}
+              </span>
+            }
+          >
+            <EntityBasicInfo
+              entity={entity}
+              fields={empty}
+              record={record}
+              overrides={pickOverrides(marked, empty)}
+              sectionTitle={sectionTitle}
+            />
+          </Disclosure>
+        </div>
       ) : null}
     </div>
   );

@@ -19,6 +19,7 @@ import { RouteErrorComponent } from "~/ui/primitives/route-error";
  * mode are URL keys the generic detail route has no search schema for.
  */
 const searchSchema = z.object({
+  lens: z.enum(["summary", "record"]).optional().catch(undefined),
   nutritionBasis: nutritionBasisSchema.optional().catch(undefined),
   costingGap: z.boolean().optional().catch(undefined),
   edit: z.boolean().optional().catch(undefined),
@@ -29,6 +30,7 @@ const searchSchema = z.object({
 });
 
 const searchDefaults = {
+  lens: undefined,
   nutritionBasis: undefined,
   costingGap: undefined,
   edit: undefined,

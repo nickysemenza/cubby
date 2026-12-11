@@ -195,6 +195,17 @@ describe("entity report", () => {
     const [chart] = blocksOf(blocks, "chart");
     expect(chart).toMatchObject({ mark: "stack", marker: 1000 });
     expect(chart?.series.map((entry) => entry.value)).toEqual([300, 50]);
+    // The child rolls up its own spend; no estimate stays unknown, not $0.
+    const [subProjects] = blocksOf(blocks, "table");
+    expect(subProjects).toMatchObject({
+      title: "Sub-projects",
+      rows: [
+        {
+          id: child.id,
+          cells: ["Budget child", "—", "$100.00", "$50.00", "—"],
+        },
+      ],
+    });
 
     // Batch reuse must work in either requested order.
     for (const slots of [

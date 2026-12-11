@@ -44,7 +44,7 @@ test("wardrobe lists only the owner's entries and follows explicit ownership edi
 
   await gotoAuthenticatedPage(
     page,
-    `/inventory/${entry.id}`,
+    `/inventory/${entry.id}?lens=record`,
     page.locator("[data-record-facts]").first(),
   );
   await page

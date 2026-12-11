@@ -14,6 +14,12 @@ import {
 } from "~/lib/hooks/use-overflow-fade";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
 import { Kbd } from "~/ui/primitives/kbd";
 
 import { SectionIndexRegistryContext } from "./detail-section-state";
@@ -305,18 +311,54 @@ function tabForHash(
   return ALL;
 }
 
+interface DossierTab {
+  id: string;
+  label: string;
+  count?: number;
+}
+
+/** Tabs that always keep their place in the strip, whatever their count. */
+const LEADING_TABS = 2;
+
+/**
+ * Splits the strip: a band tab past the first two whose live count is zero
+ * folds into More, unless it is the open tab, so a fragment or a programmatic
+ * switch to an empty band still shows where the reader is. All stays last.
+ */
+function foldTabs(tabs: readonly DossierTab[], active: string) {
+  const strip: DossierTab[] = [];
+  const folded: DossierTab[] = [];
+  tabs.forEach((tab, index) => {
+    if (index >= LEADING_TABS && tab.count === 0 && tab.id !== active)
+      folded.push(tab);
+    else strip.push(tab);
+  });
+  const all = strip.at(-1)?.id === ALL ? strip.pop() : undefined;
+  return { strip, folded, all };
+}
+
+function TabCount({ count }: { count: number | undefined }) {
+  if (count === undefined) return null;
+  return (
+    <span className="record-tab-count" data-zero={count === 0 ? "" : undefined}>
+      {formatCount(count)}
+    </span>
+  );
+}
+
 /**
  * Counted tabs over the dossier's bands: Overview (figures, Needs you and the
  * fact bands), one tab per declared band with its live count, Activity, and
- * All — the whole stacked dossier, so ⌘F reaches every band. Switching is
- * instant and keeps every band mounted, so counts stay live.
+ * All — the whole stacked dossier, so ⌘F reaches every band. Empty band tabs
+ * past the first two wait under More. Switching is instant and keeps every
+ * band mounted, so counts stay live.
  */
 function DossierTabs({
   tabs,
   active,
   onSelect,
 }: {
-  tabs: readonly { id: string; label: string; count?: number }[];
+  tabs: readonly DossierTab[];
   active: string;
   onSelect: (id: string) => void;
 }) {
@@ -355,6 +397,21 @@ function DossierTabs({
   };
   const navRef = useRef<HTMLElement | null>(null);
   useOverflowFade(navRef);
+  const { strip, folded, all } = foldTabs(tabs, active);
+  const tabButton = (tab: DossierTab) => (
+    <button
+      key={tab.id}
+      type="button"
+      aria-pressed={tab.id === active}
+      data-dossier-tab={tab.id}
+      onClick={() => onSelect(tab.id)}
+      onKeyDown={onKeyDown}
+      className={cn("record-tab", tab.id === active && "record-tab-active")}
+    >
+      {tab.label}
+      <TabCount count={tab.count} />
+    </button>
+  );
   return (
     <nav
       ref={navRef}
@@ -362,27 +419,35 @@ function DossierTabs({
       data-dossier-tabs=""
       className={cn("record-tabs", OVERFLOW_FADE_X)}
     >
-      {tabs.map((tab) => (
-        <button
-          key={tab.id}
-          type="button"
-          aria-pressed={tab.id === active}
-          data-dossier-tab={tab.id}
-          onClick={() => onSelect(tab.id)}
-          onKeyDown={onKeyDown}
-          className={cn("record-tab", tab.id === active && "record-tab-active")}
-        >
-          {tab.label}
-          {tab.count !== undefined ? (
-            <span
-              className="record-tab-count"
-              data-zero={tab.count === 0 ? "" : undefined}
-            >
-              {formatCount(tab.count)}
+      {strip.map(tabButton)}
+      {folded.length > 0 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            data-dossier-more=""
+            aria-label={`More sections, ${formatCount(folded.length)} empty`}
+            className="record-tab"
+          >
+            More
+            <span aria-hidden className="record-tab-caret">
+              ▾
             </span>
-          ) : null}
-        </button>
-      ))}
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-44">
+            {folded.map((tab) => (
+              <DropdownMenuItem
+                key={tab.id}
+                data-dossier-folded-tab={tab.id}
+                onClick={() => onSelect(tab.id)}
+                className="justify-between gap-4 text-sm"
+              >
+                {tab.label}
+                <TabCount count={tab.count} />
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+      {all ? tabButton(all) : null}
     </nav>
   );
 }
@@ -494,7 +559,7 @@ export function RecordWorkspace({
     const frame = requestAnimationFrame(() => focusTarget(id));
     return () => cancelAnimationFrame(frame);
   }, [tabs, tab, focusTarget]);
-  const tabList = tabs
+  const tabList: DossierTab[] = tabs
     ? [
         { id: OVERVIEW, label: "Overview" },
         ...tabbed.map((section) => ({

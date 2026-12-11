@@ -10,6 +10,7 @@ import type { HeaderActionTable } from "~/entity/entity-detail/detail-action-bar
 import type { DetailEditOverrideTable } from "~/entity/entity-detail/detail-edit-overrides";
 import type { DetailSlotTable } from "~/entity/entity-detail/detail-slots";
 import type { SectionActionTable } from "~/entity/entity-detail/section-actions";
+import type { DetailSummaryTable } from "~/entity/entity-detail/summary-registry";
 import type { ListSlotTable } from "~/entity/entity-list/list-slots";
 import type { WorkActionTable } from "~/entity/work-queue/work-actions";
 import type { FinancialTransactionFormFields } from "~/features/finance/financial-transaction-form";
@@ -37,6 +38,8 @@ export interface FeatureRegistry {
   sectionActions: SectionActionTable;
   collectionActions: CollectionActionTable;
   detailEditOverrides: DetailEditOverrideTable;
+  /** Hand-built Summary lenses; every other entity draws the generic Summary. */
+  detailSummaries: DetailSummaryTable;
   /** What performs each work source's declared row and group actions. */
   workActions: WorkActionTable;
   detailFieldRenderers: {

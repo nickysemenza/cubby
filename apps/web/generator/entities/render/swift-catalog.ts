@@ -715,6 +715,8 @@ const presentationJSON = (
   const entityConnectedViews = connections.views(entity);
   return {
     detailVariant: detail.variant,
+    detailDefaultLens: detail.defaultLens,
+    detailSummaryLayout: detail.summaryLayout,
     heroChip: detail.hero.chip ?? null,
     // Web-only slots and sections never reach the native manifest.
     summarySlots: detail.summary.flatMap((slot) => {

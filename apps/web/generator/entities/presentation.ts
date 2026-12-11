@@ -19,6 +19,8 @@ import { relationSectionPlanSchema } from "@cubby/schemas/entity-definitions/rel
 import type {
   CompiledEditSection,
   CompiledRecordGlyph,
+  DetailLens,
+  DetailSummaryLayout,
   EntityDeclarationMetadata,
   EntityPresentation,
 } from "@cubby/schemas/entity-definitions/definition";
@@ -46,6 +48,7 @@ const RESERVED_SECTION_IDS = new Set<string>([
 ]);
 
 type PresentationFacts = Readonly<{
+  entityKey: string;
   fieldModel: EntityFieldModel;
   relations: EntityDeclarationMetadata["relations"];
   capabilities: EntityDeclarationMetadata["capabilities"];
@@ -53,6 +56,55 @@ type PresentationFacts = Readonly<{
   hasUpdate: boolean;
   readSchemas: RawReadSchemas;
 }>;
+
+/** Human-facing household entities open in the curated Summary lens by default;
+ * operational, forensic, and evidence entities open in Full Record by default. */
+const SUMMARY_DEFAULT_ENTITIES = new Set<string>([
+  "recipe",
+  "meal",
+  "project",
+  "product",
+  "purchase",
+  "cookbook",
+  "plant",
+  "planting",
+  "location",
+  "vendor",
+  "inventory",
+  "task",
+  "expense",
+  "financialAccount",
+  "ledgerParty",
+]);
+
+const DEFAULT_SUMMARY_LAYOUT_BY_ENTITY: Readonly<
+  Record<string, DetailSummaryLayout>
+> = {
+  recipe: "recipe",
+  project: "project",
+  meal: "meal",
+  product: "passport",
+  inventory: "passport",
+  purchase: "receipt",
+  expense: "receipt",
+  shipment: "receipt",
+  shopOrder: "receipt",
+  cookbook: "shelf",
+  planting: "fieldNote",
+  plant: "fieldNote",
+  gardenEntry: "fieldNote",
+  location: "atlas",
+  vendor: "editorial",
+  task: "editorial",
+};
+
+const defaultLensForEntity = (entityKey: string): DetailLens =>
+  SUMMARY_DEFAULT_ENTITIES.has(entityKey) ? "summary" : "record";
+
+const defaultSummaryLayoutForEntity = (
+  entityKey: string,
+): DetailSummaryLayout =>
+  DEFAULT_SUMMARY_LAYOUT_BY_ENTITY[entityKey] ?? "dossierBrief";
 
 type Surface = "list" | "detail";
 const PATH =
@@ -1267,6 +1319,9 @@ export const compilePresentation = (
     detail: {
       summary: detail.summary,
       variant: detail.variant,
+      defaultLens: detail.defaultLens ?? defaultLensForEntity(facts.entityKey),
+      summaryLayout:
+        detail.summaryLayout ?? defaultSummaryLayoutForEntity(facts.entityKey),
       hero: {
         ...detail.hero,
         images: capabilities.images.storage === "gallery",

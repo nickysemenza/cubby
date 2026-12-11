@@ -192,6 +192,7 @@ package enum DesignSystemCatalog {
         KitchenSinkTokensSection.entries
         + KitchenSinkPrimitivesSection.entries
         + KitchenSinkSurfacesSection.entries
+        + KitchenSinkSummarySection.entries
         + KitchenSinkDataInkSection.entries
         + KitchenSinkMachinerySection.entries
         + KitchenSinkDomainSection.entries
