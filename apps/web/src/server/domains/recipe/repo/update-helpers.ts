@@ -26,7 +26,7 @@ import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -47,6 +47,7 @@ import {
   webProvenance,
 } from "~/server/domains/recipe/repo/source";
 import { createAppError } from "~/server/errors/app-error";
+import { requestDerivedForWrite } from "~/server/generic/derived/repo/rebuild";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -576,6 +577,20 @@ export async function updateRecipeBasicProperties(
     .update(recipe)
     .set(updateData)
     .where(and(eq(recipe.id, recipeId), notDeleted(recipe)));
+
+  const writtenColumns = Object.entries(updateData)
+    .filter(([, value]) => value !== undefined)
+    .map(([column]) => column);
+  if (writtenColumns.length > 0) {
+    await requestDerivedForWrite(databaseForTransaction(tx), {
+      table: "Recipe",
+      entity: "recipe",
+      ids: [recipeId],
+      columns: writtenColumns,
+      before: [existingRecipe],
+      after: [{ ...existingRecipe, ...updateData }],
+    });
+  }
 
   return { forkedFromRecipeId, defaultSubstituteIngredientId };
 }
