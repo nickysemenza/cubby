@@ -44,6 +44,7 @@ import {
 } from "~/server/db/schema";
 import { validateExpenseInheritance } from "~/server/domains/expense/repo/expense-inheritance";
 import { validateProductPolicy } from "~/server/domains/expense/repo/inheritance-validation";
+import { removeExpenseChildren } from "~/server/domains/expense/repo/remove-children";
 import { insertPurchaseEventRows } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { createPurchaseEventRecord } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
 import { updatePurchaseEventWhere } from "~/server/domains/financial-transaction/repo/purchase-event-mutations";
@@ -476,6 +477,7 @@ async function applyAggregateReplacement(
     .set({ deletedAt: new Date() })
     .where(eq(expense.id, aggregate.id))
     .returning();
+  await removeExpenseChildren(tx, [aggregate.id]);
   await cascadeRemoval(tx, {
     entity: "expense",
     ids: [aggregate.id],

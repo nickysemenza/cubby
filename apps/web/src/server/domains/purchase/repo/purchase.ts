@@ -132,6 +132,7 @@ import {
   type ExpenseLineRoleClassifier,
 } from "~/server/domains/expense/repo/line-role-classifier";
 import { expenseScaffold } from "~/server/domains/expense/repo/lookup";
+import { removeExpenseChildren } from "~/server/domains/expense/repo/remove-children";
 import {
   calculateFinancialReconciliation,
   hasPostedSettlementCharge,
@@ -1844,6 +1845,9 @@ export const splitExpense = async (
         .set({ deletedAt: new Date() })
         .where(eq(expense.id, expenseId))
         .returning();
+      // The parts carry copies of the original's party shares; the original's
+      // own shares and source references go with it.
+      await removeExpenseChildren(tx, [expenseId]);
 
       const auditEntries: AuditEntryInput[] = inserted.map((id) => ({
         entityKind: "expense" as const,
