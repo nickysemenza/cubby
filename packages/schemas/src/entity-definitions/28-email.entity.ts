@@ -1112,6 +1112,13 @@ const { definition, readSchemas } = defineEntityModel({
         where:
           "{deletedAt} IS NULL AND {orderMailId} IS NOT NULL AND {classification} = 'related' AND ({status} NOT IN ('completed', 'excluded', 'deleted') OR {runId} IS NULL)",
       },
+      {
+        // Delivery-state shipment lookups probe live Emails by orderKeys (`?|`).
+        name: "Email_live_orderKeys_gin_idx",
+        on: ["orderKeys"],
+        using: "gin",
+        where: "{deletedAt} IS NULL AND jsonb_typeof({orderKeys}) = 'array'",
+      },
     ],
     checks: [
       {
@@ -1372,6 +1379,7 @@ const { definition, readSchemas } = defineEntityModel({
               to: "value",
               jsonKey: "eventId",
               where: { channel: "assignment" },
+              prefix: { field: "link:" },
             },
             { table: "OrderMailEvent", from: "id", to: "orderMailId" },
             { table: "Email", from: "orderMailId", to: "id" },
@@ -1390,6 +1398,7 @@ const { definition, readSchemas } = defineEntityModel({
               to: "value",
               jsonKey: "eventId",
               where: { channel: "assignment" },
+              prefix: { field: "link:" },
             },
             { table: "OrderMailEvent", from: "id", to: "orderMailId" },
             { table: "Email", from: "orderMailId", to: "id" },

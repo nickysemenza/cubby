@@ -121,6 +121,18 @@ export const decision = pgTable(
       .where(
         sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.field} = 'reimport-purchase' AND ${table.kind} = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}`,
       ),
+    // Email quality write-target hops map Purchase ids to mail-link event ids without scanning Decision.
+    index("Decision_link_purchase_value_idx")
+      .on(sql`(${table.value} ->> 'purchaseId')`)
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.field} LIKE 'link:%'`,
+      ),
+    // Review idempotency and command-application checks probe review:<subjectId>:<operationId> directly.
+    index("Decision_review_field_idx")
+      .on(sql`${table.field} text_pattern_ops`)
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.kind} = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)} AND ${table.field} LIKE 'review:%'`,
+      ),
     check(
       "Decision_retired_link_shape_check",
       sql`${table.subject} NOT LIKE 'connection/%'

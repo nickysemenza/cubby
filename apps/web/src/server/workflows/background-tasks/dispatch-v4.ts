@@ -357,6 +357,14 @@ async function runScheduledJob(
             recoveryThreshold: 1,
           },
         );
+        // Daily lightweight backstop for stale Recipe.totals, MealRecipe.decisionTotals,
+        // unindexed SearchDocuments, and lost commit-time derived wakes; the full-DB
+        // `derived-rebuild` snapshot sweep runs weekly.
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_catch_up",
+        });
+        await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
         break;
       }
       case "retention": {
@@ -477,14 +485,6 @@ async function runScheduledJob(
           (claim) => rebuildSnapshotPage(db, derivedComputes, null, claim),
           singletonSweep("derived_snapshot"),
         );
-        // Also kick off catch-up as a daily backstop for stale Recipe.totals,
-        // MealRecipe.decisionTotals, and unindexed SearchDocuments, and a
-        // drain for captured writes whose commit-time wake was lost.
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "derived_catch_up",
-        });
-        await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
         break;
       default: {
         const unreachable: never = jobKey;

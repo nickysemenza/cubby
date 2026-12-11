@@ -2,7 +2,7 @@ import { buildActorContext, systemActor } from "@cubby/schemas/context";
 import { userId } from "@cubby/schemas/identifiers";
 import type { MailboxClassification } from "@cubby/schemas/mailbox-research";
 import { suggestionCorrection } from "@cubby/schemas/suggestion";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -13,7 +13,8 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
-  emailReviewsRead,
+  emailReviewsReadForField,
+  emailReviewsReadForId,
   type EmailReviewRow,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -94,13 +95,15 @@ export async function appendEmailReviewWithInsertion(
   };
   return repositoryTransactionDatabase(db, async (transactionDb) => {
     const client = getDb(transactionDb);
+    const field = `review:${input.subjectId}:${input.operationId}`;
+    const existingReviews = emailReviewsReadForField(sql`${field}`);
     const [previous] = await client
       .select()
-      .from(emailReviewsRead)
+      .from(existingReviews)
       .where(
         and(
-          eq(emailReviewsRead.subjectId, input.subjectId),
-          eq(emailReviewsRead.operationId, input.operationId),
+          eq(existingReviews.subjectId, input.subjectId),
+          eq(existingReviews.operationId, input.operationId),
         ),
       )
       .limit(1);
@@ -118,7 +121,6 @@ export async function appendEmailReviewWithInsertion(
           input.authority === "member" ? "web" : "system",
         )
       : systemActor();
-    const field = `review:${input.subjectId}:${input.operationId}`;
     const actorKind =
       actor.channel === "system"
         ? ("system" as const)
@@ -140,10 +142,11 @@ export async function appendEmailReviewWithInsertion(
       })
       .returning({ id: decision.id });
     if (!ref) throw new Error("Email review decision returned no row");
+    const insertedReview = emailReviewsReadForId(sql`${ref.id}`);
     const [event] = await client
       .select()
-      .from(emailReviewsRead)
-      .where(eq(emailReviewsRead.id, ref.id))
+      .from(insertedReview)
+      .where(eq(insertedReview.id, ref.id))
       .limit(1);
     if (!event) throw new Error("Email review decision returned no row");
     return { event, inserted: true };

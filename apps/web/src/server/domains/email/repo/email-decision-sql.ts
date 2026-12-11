@@ -282,12 +282,41 @@ export const emailReviewsForIntentSql = (emailId: SQL, originalId: SQL) =>
   emailReviewProjection(
     sql`d.subject IN ('email:'||${emailId}, 'mailOriginal:'||${originalId})`,
   );
-const emailReviewsFrom = sql`${emailReviewsSql} "EmailReview"`;
-export const emailReviewsRead = new QueryBuilder()
-  .select(decisionProjectionColumns(emailReviewShape))
-  .from(emailReviewsFrom)
-  .as("EmailReview");
-export const emailReviewsReadFields = emailReviewsRead._.selectedFields;
+const emailReviewsReadFrom = (projection: SQL) =>
+  new QueryBuilder()
+    .select(decisionProjectionColumns(emailReviewShape))
+    .from(sql`${projection} "EmailReview"`)
+    .as("EmailReview");
+export const emailReviewsRead = emailReviewsReadFrom(emailReviewsSql);
+/** One review Decision row by primary key. */
+export const emailReviewsReadForId = (decisionId: SQL) =>
+  emailReviewsReadFrom(emailReviewProjection(sql`d.id=${decisionId}`));
+/** One review Decision row by its canonical `review:<subjectId>:<operationId>` field. */
+export const emailReviewsReadForField = (field: SQL) =>
+  emailReviewsReadFrom(emailReviewProjection(sql`d.field=${field}`));
+/** Review Decision rows matching a canonical `review:<subjectId>:<prefix>%` field prefix. */
+export const emailReviewsReadForFieldPrefix = (prefix: SQL) =>
+  emailReviewsReadFrom(emailReviewProjection(sql`d.field LIKE ${prefix}`));
+/** Review history for one Email subject (`Decision_slot_idx`). */
+export const emailReviewsReadForEmail = (emailId: SQL) =>
+  emailReviewsReadFrom(emailReviewsForEmailSql(emailId));
+/** Review history for a bounded Email page (`Decision_slot_idx`). */
+export const emailReviewsReadForEmails = (emailIds: SQL) =>
+  emailReviewsReadFrom(
+    emailReviewProjection(
+      sql`d.subject = ANY(SELECT 'email:' || scoped.id::text FROM unnest(${emailIds}) scoped(id))`,
+    ),
+  );
+/** Review history covering both the Email and its original Mail subject (`Decision_slot_idx`). */
+export const emailReviewsReadForIntent = (
+  emailId: SQL,
+  originalId: SQL | null,
+) =>
+  emailReviewsReadFrom(
+    originalId
+      ? emailReviewsForIntentSql(emailId, originalId)
+      : emailReviewProjection(sql`d.subject='email:'||${emailId}`),
+  );
 
 const emailFinancialAssociationProjection = (
   emailId?: SQL,

@@ -205,6 +205,32 @@ function nextHourlyTick(now: Date): Date {
   return quietHoursEnd(hour) ?? hour;
 }
 
+/** The next two-hour daytime tick aligned to 07:00 PT (07, 09, 11, ... 21 PT). */
+function nextTwoHourTick(now: Date): Date {
+  let candidate = nextHourlyTick(now);
+  for (let i = 0; i < 24; i += 1) {
+    const localHour = Number(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: HOUSEHOLD_TIMEZONE,
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).format(candidate),
+    );
+    if (localHour >= QUIET_HOURS_END && (localHour - QUIET_HOURS_END) % 2 === 0)
+      return candidate;
+    const next = new Date(candidate.getTime() + HOUR_MS);
+    candidate = quietHoursEnd(next) ?? next;
+  }
+  return candidate;
+}
+
+/** Sunday YYYY-MM-DD starting the household calendar week containing `day`. */
+function householdWeekStart(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+  return weekday === 0 ? day : shiftPlainDate(day, -weekday);
+}
+
 async function readCronGate(): Promise<CronGateStatus | null> {
   const stub = getCronGateStub();
   if (!stub) return null;
@@ -335,14 +361,16 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const nextTickAt = nextMailCheck(now);
   const staggerMs = (job: ScheduledJobDescriptor) =>
     job.staggerMinutes * 60_000;
-  /** Admitted today, but its staggered queue delivery has not run yet. */
+  const weekStart = householdWeekStart(day);
+  /** Admitted for the current day/week, but its staggered queue delivery has not run yet. */
   const staggeredUntil = (job: ScheduledJobDescriptor): number | null => {
     const record = cronJobs.get(job.key);
+    const slotFloor = job.cadence === "weekly_upkeep" ? weekStart : day;
     if (
-      job.cadence !== "daily_upkeep" ||
+      (job.cadence !== "daily_upkeep" && job.cadence !== "weekly_upkeep") ||
       !job.staggerMinutes ||
       record?.lastStatus !== "running" ||
-      (record.lastSlot ?? "") < day ||
+      (record.lastSlot ?? "") < slotFloor ||
       record.lastStartedAtMs === null
     )
       return null;
@@ -351,10 +379,18 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   };
   const nextRunAt = (job: ScheduledJobDescriptor): string | null => {
     if (job.cadence === "event_driven") return null;
-    if (job.cadence === "hourly") return nextHourlyTick(now).toISOString();
+    if (job.cadence === "every_two_hours")
+      return nextTwoHourTick(now).toISOString();
     if (job.cadence === "twice_daily") return nextTickAt.toISOString();
     const pending = staggeredUntil(job);
     if (pending !== null) return new Date(pending).toISOString();
+    if (job.cadence === "weekly_upkeep") {
+      const admitted = (cronJobs.get(job.key)?.lastSlot ?? "") >= weekStart;
+      const slot = admitted
+        ? householdDateTime(shiftPlainDate(weekStart, 7), QUIET_HOURS_END * 60)
+        : nextHourlyTick(now);
+      return new Date(slot.getTime() + staggerMs(job)).toISOString();
+    }
     const admitted = (cronJobs.get(job.key)?.lastSlot ?? "") >= day;
     const slot = admitted
       ? householdDateTime(shiftPlainDate(day, 1), QUIET_HOURS_END * 60)

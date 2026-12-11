@@ -67,7 +67,7 @@ const pathsOf = (input: StoredInput): StoredPathStep[][] =>
 const equalities = (alias: string, where: Record<string, string> = {}) =>
   Object.entries(where).map(
     ([column, value]) =>
-      sql`${sql.identifier(alias)}.${sql.identifier(column)}::text = ${value}`,
+      sql`${sql.identifier(alias)}.${sql.identifier(column)} = ${value}`,
   );
 
 /** `column LIKE 'prefix%'`, the shape a partial index predicate on the prefix proves. */

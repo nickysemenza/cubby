@@ -1518,7 +1518,7 @@ async function mailImportHeldBack(db: Database, ledgerPartyId: LedgerPartyId) {
     .select({ failureCode: run.failureCode, endedAt: run.endedAt })
     .from(run)
     .where(and(ownMailImports, isNotNull(run.endedAt)))
-    .orderBy(desc(run.endedAt))
+    .orderBy(sql`${run.endedAt} DESC NULLS LAST`)
     .limit(1);
   return (
     (latest?.failureCode === agentFailureCode.enum.agent_transient ||

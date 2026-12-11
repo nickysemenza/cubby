@@ -51,8 +51,7 @@ import {
 } from "~/server/db/schema";
 import { readEmailAssociations } from "~/server/domains/email/repo/email";
 import {
-  emailReviewsRead,
-  emailReviewsReadFields,
+  emailReviewsReadForEmail,
   type EmailReviewRow,
 } from "~/server/domains/email/repo/email-decision-sql";
 import { readEmailPurchaseLinks } from "~/server/domains/email/repo/email-purchase-links";
@@ -1043,26 +1042,29 @@ export async function emailReviewReport(
       .where(eq(emailRetrievalFailure.emailId, id))
       .orderBy(desc(emailRetrievalFailure.createdAt))
       .limit(5),
-    client
-      .select({
-        label: emailReviewsReadFields,
-        prediction: emailClassificationObservation,
-      })
-      .from(emailReviewsRead)
-      .innerJoin(
-        emailClassificationObservation,
-        eq(emailClassificationObservation.id, emailReviewsRead.subjectId),
-      )
-      .where(
-        and(
-          eq(emailClassificationObservation.emailId, id),
-          eq(emailReviewsRead.actorUserId, actor.userId),
-          eq(emailReviewsRead.authority, "member"),
-          isNotNull(emailReviewsRead.classification),
-        ),
-      )
-      .orderBy(desc(emailReviewsRead.createdAt), desc(emailReviewsRead.id))
-      .limit(20),
+    (() => {
+      const scopedReviews = emailReviewsReadForEmail(sql`${id}`);
+      return client
+        .select({
+          label: scopedReviews._.selectedFields,
+          prediction: emailClassificationObservation,
+        })
+        .from(scopedReviews)
+        .innerJoin(
+          emailClassificationObservation,
+          eq(emailClassificationObservation.id, scopedReviews.subjectId),
+        )
+        .where(
+          and(
+            eq(emailClassificationObservation.emailId, id),
+            eq(scopedReviews.actorUserId, actor.userId),
+            eq(scopedReviews.authority, "member"),
+            isNotNull(scopedReviews.classification),
+          ),
+        )
+        .orderBy(desc(scopedReviews.createdAt), desc(scopedReviews.id))
+        .limit(20);
+    })(),
   ]);
   const retained = await hasRetainedEmailImportContent(
     client,

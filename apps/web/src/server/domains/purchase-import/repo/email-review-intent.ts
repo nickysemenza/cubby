@@ -22,6 +22,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import {
   emailReviewsRead,
   emailReviewsForIntentSql,
+  emailReviewsReadForIntent,
 } from "~/server/domains/email/repo/email-decision-sql";
 import {
   assertEmailEvidenceScope,
@@ -88,19 +89,23 @@ export async function readEmailProtectingIntent(
       emailId: id,
       reason: "Email intent subject is no longer live",
     };
+  const scopedReviews = emailReviewsReadForIntent(
+    sql`${id}`,
+    mail.originalId ? sql`${mail.originalId}` : null,
+  );
   const rows = await getDb(db)
     .select({
-      id: emailReviewsRead.id,
-      authority: emailReviewsRead.authority,
+      id: scopedReviews.id,
+      authority: scopedReviews.authority,
       kind: sql<
         string | null
-      >`${emailReviewsRead.metadata}->>${suggestionProducer.keyof().enum.kind}`,
-      family: emailReviewsRead.family,
-      subject: emailReviewsRead.subject,
+      >`${scopedReviews.metadata}->>${suggestionProducer.keyof().enum.kind}`,
+      family: scopedReviews.family,
+      subject: scopedReviews.subject,
     })
-    .from(emailReviewsRead)
+    .from(scopedReviews)
     .where(emailIntentSubjectSql(sql`${id}`, sql`${mail.originalId}`))
-    .orderBy(asc(emailReviewsRead.id));
+    .orderBy(asc(scopedReviews.id));
   const feedbackIds: string[] = [];
   for (const row of rows) {
     const command =

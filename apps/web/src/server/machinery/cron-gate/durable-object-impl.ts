@@ -1,7 +1,7 @@
 import type { SqlStorage } from "@cloudflare/workers-types";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/shared/client-constants";
 
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 
 import {
   admission,
@@ -33,7 +33,7 @@ const DEFAULT_LEASE_MS = 10 * 60_000;
 const LEGACY_SLOT_KEY_PREFIX = "slot:";
 const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
 
-const HOURLY_JOBS: readonly CronGateJobKey[] = [
+const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] = [
   "mailbox-discovery",
   "parcel-sync",
 ];
@@ -48,13 +48,21 @@ const DAILY_JOBS: readonly CronGateJobKey[] = [
   "purchase-discovery",
   "embedding-sync",
   "photo-embedding-sync",
-  "derived-rebuild",
 ];
+const WEEKLY_JOBS: readonly CronGateJobKey[] = ["derived-rebuild"];
 const ALL_JOBS: readonly CronGateJobKey[] = [
-  ...HOURLY_JOBS,
+  ...EVERY_TWO_HOURS_JOBS,
   ...TWICE_DAILY_JOBS,
   ...DAILY_JOBS,
+  ...WEEKLY_JOBS,
 ];
+
+/** Sunday YYYY-MM-DD starting the household calendar week containing `day`. */
+function householdWeekStart(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+  return weekday === 0 ? day : shiftPlainDate(day, -weekday);
+}
 
 let householdHourFormat: Intl.DateTimeFormat | undefined;
 
@@ -224,15 +232,20 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     const day = householdLocalDate(instant);
     const hour = householdLocalHour(instant);
     const hourSlot = `${day}T${String(hour).padStart(2, "0")}`;
+    // Two-hour daytime buckets aligned to 07:00 PT (07, 09, 11, 13, 15, 17, 19, 21)
+    // so Neon can scale to zero between daytime sync windows.
+    const twoHourBucket = hour - Math.abs((hour - 7) % 2);
+    const twoHourSlot = `${day}T${String(twoHourBucket).padStart(2, "0")}`;
     const halfDaySlot = `${day}:${hour >= 19 ? "pm" : "am"}`;
+    const weekSlot = householdWeekStart(day);
 
     const dueJobs: CronGateJobKey[] = [];
 
-    for (const jobKey of HOURLY_JOBS) {
+    for (const jobKey of EVERY_TWO_HOURS_JOBS) {
       const existing = this.getCronRow(`job:${jobKey}`);
-      if (!existing?.last_slot || existing.last_slot < hourSlot) {
+      if (!existing?.last_slot || existing.last_slot < twoHourSlot) {
         dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, hourSlot, scheduledTimeMs);
+        this.upsertJobSlot(jobKey, twoHourSlot, scheduledTimeMs);
       }
     }
 
@@ -249,6 +262,14 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       if (!existing?.last_slot || existing.last_slot < day) {
         dueJobs.push(jobKey);
         this.upsertJobSlot(jobKey, day, scheduledTimeMs);
+      }
+    }
+
+    for (const jobKey of WEEKLY_JOBS) {
+      const existing = this.getCronRow(`job:${jobKey}`);
+      if (!existing?.last_slot || existing.last_slot < weekSlot) {
+        dueJobs.push(jobKey);
+        this.upsertJobSlot(jobKey, weekSlot, scheduledTimeMs);
       }
     }
 

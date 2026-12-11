@@ -1716,6 +1716,12 @@ const { definition, readSchemas } = defineEntityModel({
         name: "Run_party_started_idx",
         on: ["ledgerPartyId", { column: "startedAt", desc: true }],
       },
+      {
+        // Latest ended Run per party and purpose (`readLatestFailure` / health probes).
+        name: "Run_live_party_purpose_endedAt_idx",
+        on: ["ledgerPartyId", "purpose", { column: "endedAt", desc: true }],
+        where: "{deletedAt} IS NULL AND {endedAt} IS NOT NULL",
+      },
       { name: "Run_parent_started_idx", on: ["parentRunId", "startedAt"] },
       {
         // The AI summary admission scans ended non-ephemeral Runs by end time.

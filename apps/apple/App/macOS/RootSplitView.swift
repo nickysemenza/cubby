@@ -467,6 +467,7 @@ private struct SidebarWorkingSection: View {
 /// the Needs You count, refreshed on its own so the count is live on every sidebar destination.
 private struct DispatchStatusCard: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let working = model.backgroundActivity.visibleActivities
@@ -506,12 +507,12 @@ private struct DispatchStatusCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Dispatch, \(statusLine(working)), \(model.needsYouCount) need you")
         .accessibilityIdentifier("sidebar.dispatch")
-        .task(id: model.host) {
-            while !Task.isCancelled {
-                if let page = try? await model.client.todayNeedsYou() {
-                    model.needsYouCount = page.badgeCount
-                }
-                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+        // Refresh on host switch and when the window becomes active — never poll on a
+        // background timer, so an idle Mac app cannot keep a scale-to-zero database awake.
+        .task(id: "\(model.host)-\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            if let page = try? await model.client.todayNeedsYou() {
+                model.needsYouCount = page.badgeCount
             }
         }
     }

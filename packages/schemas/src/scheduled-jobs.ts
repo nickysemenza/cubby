@@ -1,10 +1,11 @@
 import { z } from "zod";
 
-/** How a job is started: every daytime hourly tick, the twice-daily mail check, its once-a-day upkeep, or an event. */
+/** How a job is started: every 2 daytime hours, twice daily, daily upkeep, weekly upkeep, or an event. */
 const scheduledJobCadence = z.enum([
-  "hourly",
+  "every_two_hours",
   "twice_daily",
   "daily_upkeep",
+  "weekly_upkeep",
   "event_driven",
 ]);
 export type ScheduledJobCadence = z.infer<typeof scheduledJobCadence>;
