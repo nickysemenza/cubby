@@ -112,8 +112,10 @@ export const purchasePurchaserSetSql = sql`
 const PURCHASER_LOOKUP_CHUNK_SIZE = 2000;
 
 /**
- * Resolve effective purchaser shortcodes for a set of live purchases in one
- * set-based `purchasePurchasersSql` pass (chunked for very large sets).
+ * `purchasePurchaserSql` for many purchases at once: one set-based
+ * `purchasePurchasersSql` pass per chunk instead of the chain per row. Like
+ * the correlated form it reads each given purchase as it is, deleted or not;
+ * callers choose the ids.
  */
 export async function loadPurchasePurchasers(
   db: RepositoryQueryInput,
@@ -129,7 +131,6 @@ export async function loadPurchasePurchasers(
       ${purchaseRowSql(sql`p`)}
       FROM "Purchase" p
       WHERE p.id = ANY(${uuidArrayParam(chunk)})
-        AND ${notDeleted("p")}
     `;
     const resolved = await client.execute<{
       id: PurchaseId;
