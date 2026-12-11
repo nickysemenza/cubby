@@ -66,14 +66,7 @@ delivery, cancellation and refund times describe those events and do not
 supply an order-date fallback. Without a printed date or eligible Email time,
 nonzero Expense writes remain blocked. New acquiring Expenses use the resolved
 Purchase date; financial posting and lifecycle event dates remain separate.
-If priced itemization is absent, preserve the known order headers and original
-descriptions with no invented priced lines. For each line of a saved confirmation, copy the item's own product-page
-link into `productUrl`, its item image into `imageUrl`, and a printed SKU or item
-number into `sku`, exactly as the HTML writes them (`href`/`src`). Product links
-and images must belong to the literal item, never a logo, tracking pixel, or
-promotion; leave a field null rather than compose or guess a URL. Cubby keeps
-only URLs that appear verbatim in the email, and only product links on the
-Vendor's own site.
+If priced itemization is absent, keep known order headers and descriptions with no invented priced lines. Copy each line's literal `productUrl`, `imageUrl`, `sku`, and any printed `brand`, `model`, `color`, `size`, `sizeSystem`, `fit`, or `materialComposition` verbatim (leave unprinted fields null; mail commits verify explicit fields appear in the Email, and only explicit fields write to Product columns). Keep only verbatim item URLs on the Vendor's own site, never logos, pixels, or promotions.
 
 ## Discounts and tender
 

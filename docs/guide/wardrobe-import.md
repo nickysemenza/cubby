@@ -85,8 +85,9 @@ Either:
 
 The agent reads the photos in the order they were taken, checks each garment against existing
 Products (including ones from past orders), and proposes one group per garment:
-a name such as `Brand Model — Color, Size`, the tag text copied verbatim into
-notes, the owner, and a Location from your note. Unclear sizes or other
+a name such as `Brand Model — Color, Size`, legible structured fields (`brandId`,
+`model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`) and verified
+barcodes, the tag text copied verbatim into notes, the owner, and a Location from your note. Unclear sizes or other
 identity details are called out in the proposal for you to resolve during review.
 Where the owner or location is unclear it leaves inventory out and says why. Then it stops.
 
@@ -147,7 +148,10 @@ barcode, an exact variant identifier, or the same Brand with the same model,
 color and size. A later order that creates such a Product converges open
 groups the same way. Pre-binding never replaces a member-edited group, a
 rejected candidate (**Not this one**) or a member's own choice, and a
-pre-bound group whose proof stops holding returns to **Create**. Grouping
+pre-bound group whose proof stops holding returns to **Create**. Moving off a
+pre-bound Product or clicking **Not this one** records a photo-lineage veto
+that becomes a durable **distinct** Decision on approval (even across regrouping
+or later Product merges), so duplicate convergence keeps them separate. Grouping
 photos and the stock decision still wait for member approval.
 
 Choose a stock decision: catalog evidence, already counted, and historical or
