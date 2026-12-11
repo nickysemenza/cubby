@@ -1,4 +1,5 @@
 import {
+  financialTransactionKind,
   purchaseSettlementKindAllowedExpression,
   purchaseSettlementSignSatisfiedExpression,
 } from "@cubby/schemas/financial-transaction";
@@ -28,6 +29,9 @@ export const allocationIntegrityDefectSql = (transactionAlias: string) => {
       (sum(a."amountMinor") IS DISTINCT FROM ${transactionAlias}."amountMinor")
       OR NOT (${kindAllowed})
       OR NOT (${signSatisfied})
-      OR COALESCE(bool_or(sign(a."amountMinor") <> sign(${transactionAlias}."amountMinor")), false)
+      OR (
+        ${transactionAlias}.kind <> '${financialTransactionKind.enum.income}'
+        AND bool_or(sign(a."amountMinor") <> sign(${transactionAlias}."amountMinor"))
+      )
   )`);
 };

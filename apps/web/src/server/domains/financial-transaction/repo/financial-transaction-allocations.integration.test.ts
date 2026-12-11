@@ -338,6 +338,44 @@ describe("settlement allocations — write path", () => {
     );
   });
 
+  it("accepts net income splits and removes slices that cancel when purchases are merged", async () => {
+    const account = await mkAccount();
+    const proceeds = await mkPurchase();
+    const offset = await mkPurchase();
+    const charge = await mkPurchase();
+    const allocations = [
+      { purchaseId: proceeds.id, amount: -30 },
+      { purchaseId: offset.id, amount: -5 },
+      { purchaseId: charge.id, amount: 5 },
+    ];
+    const created = await mkTransaction(account.id, {
+      kind: "income",
+      amount: -30,
+      allocations,
+    });
+    const updated = await mkTransaction(account.id, {
+      kind: "income",
+      amount: -30,
+    });
+    await update(updated.id, { allocations });
+    expect(await defects()).toEqual([]);
+
+    await mergePurchases(
+      ctx.db,
+      { keepId: offset.id, mergeIds: [charge.id] },
+      ctx.actor,
+    );
+
+    for (const txn of [created, updated]) {
+      const after = await allocationsOf(txn.id);
+      expect(after?.purchaseId).toBe(proceeds.id);
+      expect(after?.allocations).toMatchObject([
+        { purchaseId: proceeds.id, amount: -30 },
+      ]);
+    }
+    expect(await defects()).toEqual([]);
+  });
+
   it("SUMS both slices when merging two purchases that share one transaction", async () => {
     // The regression this test exists for: copying the images/product-links
     // `onConflictDoNothing` onto this edge would silently drop one slice, losing

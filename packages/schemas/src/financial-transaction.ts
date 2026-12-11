@@ -159,6 +159,10 @@ export const purchaseSettlementKindAllowedExpression = (kindColumn: string) =>
 export const financialTransactionAllocationInput =
   financialTransactionAllocation;
 
+/** Marketplace income can include selling costs withheld from the deposit. */
+export const purchaseSettlementAllowsMixedAllocations = (kind: string) =>
+  kind === financialTransactionKind.enum.income;
+
 const financialTransactionCreateFields =
   generatedFinancialTransactionFieldSchemas.create;
 
@@ -222,6 +226,7 @@ const validSettlementState = <T extends z.ZodType>(schema: T) =>
           path: ["allocations"],
         });
       if (
+        !purchaseSettlementAllowsMixedAllocations(transaction.kind) &&
         allocations.some(
           (row) => Math.sign(row.amount) !== Math.sign(transaction.amount),
         )

@@ -110,7 +110,7 @@ describe("checkSettlementAllocationDraft", () => {
   ];
 
   it("accepts a complete split and returns typed allocations", () => {
-    expect(checkSettlementAllocationDraft(rows, 91)).toEqual({
+    expect(checkSettlementAllocationDraft(rows, 91, "purchase")).toEqual({
       allocations: [
         { purchaseId: "PUR-2345", amount: 42.5 },
         { purchaseId: "PUR-3456", amount: 48.5 },
@@ -125,6 +125,7 @@ describe("checkSettlementAllocationDraft", () => {
     const result = checkSettlementAllocationDraft(
       [rows[0]!, { purchaseId: "", amount: "48.50" }],
       91,
+      "purchase",
     );
     expect(result.allocations).toBeNull();
     expect(result.reason).toMatch(/Purchase/);
@@ -134,12 +135,14 @@ describe("checkSettlementAllocationDraft", () => {
     const short = checkSettlementAllocationDraft(
       [rows[0]!, { purchaseId: "PUR-3456", amount: "48.49" }],
       91,
+      "purchase",
     );
     expect(short.allocations).toBeNull();
     expect(short.remaining).toBe(0.01);
     const over = checkSettlementAllocationDraft(
       [rows[0]!, { purchaseId: "PUR-3456", amount: "48.51" }],
       91,
+      "purchase",
     );
     expect(over.allocations).toBeNull();
     expect(over.remaining).toBe(-0.01);
@@ -154,6 +157,7 @@ describe("checkSettlementAllocationDraft", () => {
           { purchaseId: "PUR-3456", amount: "0.20" },
         ],
         0.3,
+        "purchase",
       ).allocations,
     ).toEqual([
       { purchaseId: "PUR-2345", amount: 0.1 },
@@ -166,7 +170,24 @@ describe("checkSettlementAllocationDraft", () => {
       checkSettlementAllocationDraft(
         [{ purchaseId: "PUR-2345", amount: "15.00" }],
         -15,
+        "refund",
       ).allocations,
+    ).toBeNull();
+  });
+
+  it("accepts withheld selling costs in a net income deposit", () => {
+    const rows = [
+      { purchaseId: "PUR-2345", amount: "-20.00" },
+      { purchaseId: "PUR-3456", amount: "5.00" },
+    ];
+    expect(
+      checkSettlementAllocationDraft(rows, -15, "income").allocations,
+    ).toEqual([
+      { purchaseId: "PUR-2345", amount: -20 },
+      { purchaseId: "PUR-3456", amount: 5 },
+    ]);
+    expect(
+      checkSettlementAllocationDraft(rows, -15, "refund").allocations,
     ).toBeNull();
   });
 
@@ -176,7 +197,9 @@ describe("checkSettlementAllocationDraft", () => {
       [{ purchaseId: "PUR-2345", amount: "91.001" }],
       [{ purchaseId: "PUR-2345", amount: "  " }],
     ]) {
-      expect(checkSettlementAllocationDraft(bad, 91).allocations).toBeNull();
+      expect(
+        checkSettlementAllocationDraft(bad, 91, "purchase").allocations,
+      ).toBeNull();
     }
     const repeated = checkSettlementAllocationDraft(
       [
@@ -184,16 +207,20 @@ describe("checkSettlementAllocationDraft", () => {
         { purchaseId: "PUR-2345", amount: "51.00" },
       ],
       91,
+      "purchase",
     );
     expect(repeated.allocations).toBeNull();
     expect(repeated.reason).toMatch(/PUR-2345/);
   });
 
   it("refuses an empty draft and a malformed Purchase code", () => {
-    expect(checkSettlementAllocationDraft([], 91).allocations).toBeNull();
+    expect(
+      checkSettlementAllocationDraft([], 91, "purchase").allocations,
+    ).toBeNull();
     const malformed = checkSettlementAllocationDraft(
       [{ purchaseId: "not-a-code", amount: "91.00" }],
       91,
+      "purchase",
     );
     expect(malformed.allocations).toBeNull();
     expect(malformed.reason).toMatch(/Purchase code/);

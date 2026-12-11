@@ -1,6 +1,7 @@
 import {
   financialTransactionSettlementViolation,
   allocationSumViolation,
+  purchaseSettlementAllowsMixedAllocations,
   type FinancialTransactionKind,
 } from "@cubby/schemas/financial-transaction";
 const sign = (value: bigint) => (value < 0n ? -1 : value > 0n ? 1 : 0);
@@ -17,7 +18,10 @@ export function allocationSetViolation(input: {
   for (const row of input.next) {
     if (row.amountMinor === 0n)
       return "An allocation of zero says nothing — remove it instead.";
-    if (sign(row.amountMinor) !== sign(input.transactionAmountMinor))
+    if (
+      !purchaseSettlementAllowsMixedAllocations(input.kind) &&
+      sign(row.amountMinor) !== sign(input.transactionAmountMinor)
+    )
       return "Every allocation must carry the same sign as its transaction. A charge and a credit are two settlement events; record them as two transactions.";
   }
   if (!input.next.length) return null;
