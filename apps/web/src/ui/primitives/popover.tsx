@@ -89,8 +89,6 @@ function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
   )
 }
 
-const createPopoverHandle = PopoverPrimitive.createHandle
-
 /**
  * Renders only its trigger at rest; mounts the Base UI Popover and invokes
  * `content` on first press so repeated rows, cards and headers pay zero
@@ -157,5 +155,4 @@ export {
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
-  createPopoverHandle,
 }
