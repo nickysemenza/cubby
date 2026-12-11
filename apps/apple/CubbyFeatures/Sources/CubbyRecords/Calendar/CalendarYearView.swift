@@ -265,7 +265,8 @@ struct CalendarMiniYear: View {
         let months = (0..<12).map { CalendarDays.addMonths(range.start, $0) }
         LazyVGrid(
             columns: [
-                GridItem(.adaptive(minimum: cell * 7 + 24), spacing: CubbyTokens.Space.lg, alignment: .topLeading)
+                GridItem(
+                    .adaptive(minimum: cell * 7 + 24), spacing: CubbyTokens.Space.lg, alignment: .topLeading)
             ],
             spacing: CubbyTokens.Space.lg
         ) {
