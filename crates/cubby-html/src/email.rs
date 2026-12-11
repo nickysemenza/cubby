@@ -733,9 +733,30 @@ fn opens_street_address(tokens: &[&str], index: usize) -> bool {
     if number.is_empty() || number.len() > 6 || !number.chars().all(|c| c.is_ascii_digit()) {
         return false;
     }
-    let word = |offset: usize| tokens.get(index + offset).map(|token| bare_word(token));
-    word(1).is_some_and(|next| DIRECTIONS.contains(&next.as_str()) || is_ordinal(&next))
-        || word(2).is_some_and(|suffix| ADDRESS_WORDS.contains(&suffix.as_str()))
+    let mut words = tokens[index + 1..]
+        .iter()
+        .filter(|token| !is_quote_mark(token))
+        .map(|token| bare_word(token));
+    let next = words.next();
+    next.is_some_and(|next| DIRECTIONS.contains(&next.as_str()) || is_ordinal(&next))
+        || words
+            .next()
+            .is_some_and(|suffix| ADDRESS_WORDS.contains(&suffix.as_str()))
+}
+
+/// A forwarded or replied Email's quote marker (`>`, `> >`, `|`), which splits
+/// an address across what were its lines.
+fn is_quote_mark(token: &str) -> bool {
+    token.chars().all(|c| matches!(c, '>' | '|'))
+}
+
+/// The word before `index`, past any quote markers.
+fn previous_word<'a>(tokens: &[&'a str], index: usize) -> Option<&'a str> {
+    tokens[..index]
+        .iter()
+        .rev()
+        .find(|token| !is_quote_mark(token))
+        .copied()
 }
 
 /// A CSS color leaked into the text (`color: #c5c5c5;`, `solid #FF9900;`,
@@ -786,7 +807,8 @@ fn identifiers(text: &str) -> Vec<&str> {
                 && rest.chars().filter(char::is_ascii_digit).count() >= 3
                 && !is_date(rest)
                 && !is_css_color(token, rest, previous)
-                && !previous.is_some_and(|word| ADDRESS_WORDS.contains(&bare_word(word).as_str()))
+                && !previous_word(&tokens, index)
+                    .is_some_and(|word| ADDRESS_WORDS.contains(&bare_word(word).as_str()))
             {
                 found.push(rest);
                 continue;
@@ -1591,6 +1613,8 @@ mod tests {
             "Synthetic Co 440 N Sample Ave #3955 Sampletown, CA 91723",
             "CUSTOMER COPY 200 Sample Ave, Suite #205 Sampletown, CA",
             "110 Sample Street, #6012, New York, NY 10005",
+            "> > Delivery address > > 1700 Sample Street > > #201 > > Sampletown",
+            "Your receipt > 201 > W 11th St",
             "a:visited { color: #d6001a; } .header a { color: #c5c5c5; }",
             "border-bottom: 6px solid #FF9900; height: 0px",
             "Reservation 03/04/2014 confirmed",
